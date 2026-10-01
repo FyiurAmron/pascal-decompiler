@@ -2,13 +2,16 @@
 
 - TP executables store Pascal short strings as a one-byte length followed by the string bytes.
   BOMBKI's pre-entry area begins with a contiguous table in this format; OTCHLAN also contains
-  string tables mixed with code and other data. The pre-entry listing now renders strong chains
-  (and long/leading standalone candidates) as `db length, 'text'`; a complete two-byte `Hi`
-  short string is also recognized. Apostrophes are doubled and non-ASCII codepage bytes remain
-  numeric. The current heuristic finds 636 records in BOMBKI and 622 in OTCHLAN. Other bytes
-  remain hexadecimal because they may be instructions, numeric tables, pointers, or
-  non-Pascal/zero-terminated strings. Tests cover both executables, escaped literals, extended
-  bytes, comment delimiters, and TP 7.0 BASM literal syntax.
+  string tables mixed with code and other data. The pre-entry listing renders strong chains
+  (and long/leading standalone candidates) as compiled `db length, 'text'` directives for TP
+  7.0 and equivalent `inline` byte lists for TP 5.5; a complete two-byte `Hi` short string is
+  also recognized. Apostrophes are doubled, high bytes are literal Latin-1 source bytes, and
+  source-breaking controls remain numeric inside the string. NUL is rejected inside a candidate
+  string; other byte values are allowed by Pascal short-string boundaries. Lines are wrapped at
+  100 characters. The current heuristic finds 1,065 records in BOMBKI and 1,524 in OTCHLAN. Other
+  bytes remain hexadecimal unless they form a plausible length-prefixed sequence. Tests cover
+  both executables, controls, high bytes, escaped literals, and compiler acceptance of long DB
+  strings.
 
 - BOMBKI's TP 7.0 startup has two relocated far calls before the main frame. After the usual
   `push bp; mov bp,sp` and `xor ax,ax; lcall System`, it emits `lcall System; call near; lcall`

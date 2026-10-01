@@ -24,9 +24,10 @@ def main(argv=None) -> int:
         print(f"tpdecomp: {e}", file=sys.stderr)
         return 2
     if a.output:
-        open(a.output, "w", newline="\n").write(text)
+        with open(a.output, "w", encoding="latin1", newline="\n") as stream:
+            stream.write(text)
     else:
-        sys.stdout.write(text)
+        sys.stdout.buffer.write(text.encode("latin1"))
     return 0
 
 
