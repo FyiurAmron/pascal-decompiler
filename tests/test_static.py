@@ -6,7 +6,7 @@ import pytest
 from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
 from tpdecomp.cli import main
-from tpdecomp.reconstruct import analyse, normalized_body
+from tpdecomp.reconstruct import _pascal_string_runs, _pre_entry_listing, analyse, normalized_body
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
 VERS = [("tp70", "7.0"), ("tp55", "5.5")]
@@ -80,7 +80,40 @@ def test_hello_keeps_only_user_visible_code(sub, ver):
     body = normalized_body(data)
     assert sum(t.startswith("lcall") for t in body) == 3          # Write(str), WriteLn, IOCheck
     assert "push bp" not in body and "pop bp" not in body
-    assert "02 48 69" in reconstruct(data, "HELLO.EXE")           # the 'Hi' constant precedes entry
+    assert "{ 0000h: db 02h, 'Hi' }" in reconstruct(data, "HELLO.EXE")
+
+
+def test_pre_entry_listing_formats_pascal_short_strings_and_keeps_other_bytes_hex():
+    data = b"\x0bHELLO THERE\x0bIT'S A T\xe0ST\xff\x00"
+    assert _pascal_string_runs(data) == [
+        (0, [(0, b"HELLO THERE"), (12, b"IT'S A T\xe0ST")])]
+    assert _pre_entry_listing(data) == [
+        "{ code-segment bytes before entry (Pascal-style strings assumed where detected): }",
+        "{ 0000h: db 0Bh, 'HELLO THERE' }",
+        "{ 000Ch: db 0Bh, 'IT''S A T', 0E0h, 'ST' }",
+        "{ 0018h: db 0FFh, 00h }",
+    ]
+
+
+def test_pre_entry_listing_accepts_short_pascal_strings_in_a_table():
+    data = b"\x01A" * 10
+    assert _pascal_string_runs(data) == [
+        (0, [(offset, b"A") for offset in range(0, len(data), 2)])]
+    assert _pre_entry_listing(data)[1] == "{ 0000h: db 01h, 'A' }"
+
+
+def test_bombki_pre_entry_listing_exposes_short_string_table():
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    text = reconstruct(data, "BOMBKI.EXE")
+    assert "{ 0000h: db 0Fh, 'NOSISZ ZE SOBA:' }" in text
+    assert "{ 0010h: db 17h, 'STARY ZARDZEWIALY MIECZ' }" in text
+
+
+def test_string_listing_keeps_comment_delimiters_numeric():
+    data = b"\x0cLEFT {RIGHT}\x05EXTRA\x04TAIL"
+    listing = _pre_entry_listing(data)
+    assert listing[1] == "{ 0000h: db 0Ch, 'LEFT ', 7Bh, 'RIGHT', 7Dh }"
+    assert listing[2] == "{ 000Dh: db 05h, 'EXTRA' }"
 
 
 def test_asm2_labels_generated():

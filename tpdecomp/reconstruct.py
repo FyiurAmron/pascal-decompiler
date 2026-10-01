@@ -107,6 +107,136 @@ def body_bytes(data: bytes) -> bytes:
     return b"".join(i.raw for i in analyse(data)[1].body)
 
 
+def _pascal_string_runs(data: bytes) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
+    """Find likely tables of adjacent Pascal short strings in an opaque data range.
+
+    A string table needs at least two length-prefixed printable strings and 20
+    bytes of total data. Also retain longer isolated strings and a short string
+    at offset zero. This avoids most accidental opcode matches while handling
+    actual TP short-string tables and leading banner strings.
+    """
+    size = len(data)
+    next_record = [-1] * size
+    for start, length in enumerate(data):
+        end = start + length + 1
+        if not length or end > size:
+            continue
+        text = data[start + 1:end]
+        ascii_count = sum(0x20 <= byte <= 0x7E for byte in text)
+        if (all(0x20 <= byte <= 0x7E or byte >= 0x80 for byte in text)
+                and ascii_count * 10 >= length * 9):
+            next_record[start] = end
+
+    chain_count = [0] * size
+    chain_end = [0] * size
+    for start in range(size - 1, -1, -1):
+        end = next_record[start]
+        if end < 0:
+            continue
+        chain_count[start] = 1
+        chain_end[start] = end
+        if end < size and next_record[end] >= 0:
+            chain_count[start] += chain_count[end]
+            chain_end[start] = chain_end[end]
+
+    candidates = []
+    for start, count in enumerate(chain_count):
+        if not count:
+            continue
+        end = chain_end[start]
+        length = data[start]
+        is_chain = count >= 2 and end - start >= 20
+        is_standalone = count == 1 and (
+            length >= 12 or (start == 0 and (length >= 4 or end == size)))
+        if is_chain or is_standalone:
+            candidates.append((start, end, count))
+
+    # Prefer the strongest complete chains, and ignore candidate starts which
+    # fall inside a selected Pascal string's payload.
+    candidates.sort(key=lambda item: (-item[2], -(item[1] - item[0]), item[0]))
+    selected = []
+    for candidate in candidates:
+        start, end, count = candidate
+        if not any(start < other_end and other_start < end
+                   for other_start, other_end, _ in selected):
+            selected.append((start, end, count))
+    selected.sort(key=lambda item: item[0])
+    runs = []
+    for start, end, _ in selected:
+        strings = []
+        pos = start
+        while pos < end:
+            string_end = pos + data[pos] + 1
+            strings.append((pos, data[pos + 1:string_end]))
+            pos = string_end
+        runs.append((start, strings))
+    return runs
+
+
+def _data_byte(byte: int) -> str:
+    digits = f"{byte:02X}"
+    if digits[0] in "ABCDEF":
+        digits = "0" + digits
+    return digits + "h"
+
+
+def _db_string_items(text: bytes) -> List[str]:
+    """Render safe ASCII spans as literals; keep codepage and comment delimiters numeric."""
+    items = []
+    pos = 0
+    while pos < len(text):
+        byte = text[pos]
+        comment_delimiter = (
+            byte in (ord("{"), ord("}"))
+            or (byte == ord("(") and pos + 1 < len(text) and text[pos + 1] == ord("*"))
+            or (byte == ord("*") and
+                ((pos > 0 and text[pos - 1] == ord("("))
+                 or (pos + 1 < len(text) and text[pos + 1] == ord(")"))))
+        )
+        if 0x20 <= byte <= 0x7E and not comment_delimiter:
+            end = pos + 1
+            while end < len(text) and 0x20 <= text[end] <= 0x7E \
+                    and text[end] not in (ord("{"), ord("}")) \
+                    and not (text[end] == ord("(") and end + 1 < len(text)
+                             and text[end + 1] == ord("*")) \
+                    and not (text[end] == ord("*") and end + 1 < len(text)
+                             and text[end + 1] == ord(")")):
+                end += 1
+            literal = text[pos:end].decode("ascii").replace("'", "''")
+            items.append(f"'{literal}'")
+            pos = end
+        else:
+            items.append(_data_byte(text[pos]))
+            pos += 1
+    return items
+
+
+def _pre_entry_listing(data: bytes) -> List[str]:
+    """Format pre-entry bytes as a readable, comment-only DB listing."""
+    if not data:
+        return []
+    lines = ["{ code-segment bytes before entry (Pascal-style strings assumed where detected): }"]
+    pos = 0
+
+    def emit_hex(end: int) -> None:
+        nonlocal pos
+        while pos < end:
+            stop = min(pos + 32, end)
+            values = ", ".join(_data_byte(byte) for byte in data[pos:stop])
+            lines.append(f"{{ {pos:04X}h: db {values} }}")
+            pos = stop
+
+    for start, strings in _pascal_string_runs(data):
+        emit_hex(start)
+        for string_start, text in strings:
+            length = len(text)
+            values = ", ".join([_data_byte(length), *_db_string_items(text)])
+            lines.append(f"{{ {string_start:04X}h: db {values} }}")
+            pos = string_start + length + 1
+    emit_hex(len(data))
+    return lines
+
+
 def render_inline(insns: List[Insn], indent: str = "    ") -> List[str]:
     """`inline($xx/$yy/...)` form used where the compiler has no assembler (TP 5.5)."""
     lines: List[str] = []
@@ -139,8 +269,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
     else:
         out.append("{ WARNING: compiler glue pattern not recognised; whole block kept }")
     if split.pre_entry:
-        out.append("{ code-segment data before entry (string/typed constants): "
-                   + " ".join(f"{b:02X}" for b in split.pre_entry) + " }")
+        out.extend(_pre_entry_listing(split.pre_entry))
     out.append(f"program {_pascal_ident(name)};")
     out.append("begin")
     if split.body:
