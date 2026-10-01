@@ -53,7 +53,7 @@ def test_program_bodies_match_source(sub, ver, name):
 @pytest.mark.parametrize("sub,ver", VERS)
 def test_glue_recognised_for_every_program(sub, ver):
     for name in PROGRAMS:
-        _, split, _, _ = analyse(fx(sub, f"{name}.EXE"))
+        _, split, _, _, _ = analyse(fx(sub, f"{name}.EXE"))
         assert split.matched, name
         assert split.epilogue[-1].far_call is not None
 
@@ -61,7 +61,7 @@ def test_glue_recognised_for_every_program(sub, ver):
 @pytest.mark.parametrize("name", ["BOMBKI.EXE", "OTCHLAN.EXE"])
 def test_large_program_startup_glue_is_recognised(name):
     data = (Path(__file__).parent / name).read_bytes()
-    _, split, _, _ = analyse(data)
+    _, split, _, _, _ = analyse(data)
     assert split.matched
     assert split.prologue[0].far_call[1] == 0
     assert [insn.text for insn in split.prologue[2:4]] == ["push bp", "mov bp, sp"]
@@ -110,7 +110,7 @@ def test_pre_entry_listing_formats_pascal_short_strings_and_keeps_other_bytes_he
         "{ Pascal short string at 0000h }",
         "    db 0Bh, 'HELLO TH', 01h, 'RE'",
         "{ Pascal short string at 000Ch }",
-        "    db 0Bh, 'IT''S A TàST'",
+        "    db 0Bh, 'IT''S A T', 0E0h, 'ST'",
         "{ pre-entry bytes at 0018h }",
         "    db 0FFh, 00h",
     ]
@@ -131,7 +131,7 @@ def test_large_executable_pre_entry_data_is_compiled_and_wrapped(name, needle):
     data = (Path(__file__).parent / name).read_bytes()
     text = reconstruct(data, name)
     assert needle in text
-    assert "à" in text
+    assert "0E0h" in text  # high byte encoded as numeric
     assert all(len(line) <= 100 for line in text.splitlines())
 
 
@@ -145,7 +145,7 @@ def test_string_listing_emits_pascal_punctuation_literally():
 def test_pascal_string_detection_allows_cp437_control_and_high_bytes():
     data = b"\x06A\x01\x1b\xe0{B"
     assert _pascal_string_runs(data) == [(0, [(0, b"A\x01\x1b\xe0{B")])]
-    assert _pre_entry_listing(data)[1] == "    db 06h, 'A', 01h, 1Bh, 'à{B'"
+    assert _pre_entry_listing(data)[1] == "    db 06h, 'A', 01h, 1Bh, 0E0h, '{B'"
 
 
 def test_asm2_labels_generated():
@@ -223,7 +223,7 @@ def test_cli(tmp_path, capsys):
     p = Path(__file__).parent / "BOMBKI.EXE"
     out = tmp_path / "bombki.pas"
     assert main([str(p), "-o", str(out)]) == 0
-    assert b"\xe0" in out.read_bytes() and b"\xc3\xa0" not in out.read_bytes()
+    assert b"0E0h" in out.read_bytes()
     q = tmp_path / "u.tpu"
     q.write_bytes(fx("tp55", "UNIT1.TPU"))
     assert main([str(q)]) == 0

@@ -90,7 +90,7 @@ def _pascal_ident(name: str) -> str:
     return stem[:1].upper() + stem[1:].lower()
 
 
-def analyse(data: bytes) -> Tuple[Artifact, Split, Optional[int], Dict[int, str]]:
+def analyse(data: bytes) -> Tuple[Artifact, Split, Optional[int], Dict[int, str], Set[int]]:
     art = detect(data)
     if art.kind != "exe":
         raise NotImplementedError("use reconstruct() for TPU files")
@@ -110,7 +110,9 @@ def analyse(data: bytes) -> Tuple[Artifact, Split, Optional[int], Dict[int, str]
     addrs = {b.addr for b in split.body}
     labels = {i.branch_target: f"@L{i.branch_target:04X}" for i in split.body
               if i.branch_target in addrs}
-    return art, split, system_seg, labels
+    # Relocation offsets that fall in the pre-entry area (segment-relative)
+    pre_entry_relocs = {r for r in relocs if r < mz.ip}
+    return art, split, system_seg, labels, pre_entry_relocs
 
 
 def normalized_body(data: bytes) -> List[str]:
@@ -122,15 +124,16 @@ def body_bytes(data: bytes) -> bytes:
     return b"".join(i.raw for i in analyse(data)[1].body)
 
 
-def _pascal_string_runs(data: bytes) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
+def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
     """Find likely tables of adjacent Pascal short strings in an opaque data range.
 
     A string table needs at least two length-prefixed, non-NUL strings and 20
     bytes of total data. Also retain longer isolated strings and a short string
-    at offset zero. Turbo Pascal strings may contain control and high-codepage
-    bytes; the length-prefixed boundaries, rather than an ASCII test, identify
-    the candidate.
+    at offset zero. Candidates overlapping known code offsets (relocations,
+    branch targets, instruction starts) are discarded.
     """
+    if code_offsets is None:
+        code_offsets = set()
     size = len(data)
     next_record = [-1] * size
     for start, length in enumerate(data):
@@ -139,6 +142,9 @@ def _pascal_string_runs(data: bytes) -> List[Tuple[int, List[Tuple[int, bytes]]]
             continue
         text = data[start + 1:end]
         if 0 not in text:
+            # reject if any byte of the record (length + payload) hits a code offset
+            if any((start + k) in code_offsets for k in range(end - start)):
+                continue
             next_record[start] = end
 
     chain_count = [0] * size
@@ -195,16 +201,16 @@ def _data_byte(byte: int) -> str:
 
 
 def _db_string_items(text: bytes, max_literal: int = 64) -> List[str]:
-    """Render printable ASCII and high bytes as literals; keep source controls numeric."""
+    """Render printable ASCII (0x20-0x7E) as literals; controls and high bytes as numeric."""
     items = []
     pos = 0
     while pos < len(text):
         byte = text[pos]
-        if 0x20 <= byte <= 0x7E or byte >= 0x80:
+        if 0x20 <= byte <= 0x7E:
             end = pos + 1
-            while end < len(text) and (0x20 <= text[end] <= 0x7E or text[end] >= 0x80):
+            while end < len(text) and 0x20 <= text[end] <= 0x7E:
                 end += 1
-            span = text[pos:end].decode("latin1")
+            span = text[pos:end].decode("ascii")
             literal = ""
             for char in span:
                 escaped = char.replace("'", "''")
@@ -221,11 +227,12 @@ def _db_string_items(text: bytes, max_literal: int = 64) -> List[str]:
     return items
 
 
-def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100) -> List[str]:
+def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
+                       code_offsets: Optional[Set[int]] = None) -> List[str]:
     """Format pre-entry bytes as compilable BASM DB directives within max_line."""
     if not data:
         return []
-    lines: List[str] = []
+    lines: list[str] = []
     pos = 0
 
     def emit_db(items: List[str]) -> None:
@@ -247,7 +254,7 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100) -
         emit_db([_data_byte(byte) for byte in data[pos:end]])
         pos = end
 
-    for start, strings in _pascal_string_runs(data):
+    for start, strings in _pascal_string_runs(data, code_offsets):
         emit_hex(start)
         for string_start, text in strings:
             lines.append(f"{{ Pascal short string at {string_start:04X}h }}")
@@ -293,7 +300,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
     if art.kind == "tpu":
         from .tpu import reconstruct_unit
         return reconstruct_unit(data, name)
-    art, split, system_seg, labels = analyse(data)
+    art, split, system_seg, labels, pre_entry_relocs = analyse(data)
     prof = PROFILES[art.version]
     out: List[str] = [f"{{ tpdecomp: reconstructed from {os.path.basename(name)} (Turbo Pascal {art.version}) }}"]
     if split.matched:
@@ -308,7 +315,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
     if split.pre_entry:
         if prof.dialect == "asm":
             out.append("  asm")
-            out.extend(_pre_entry_listing(split.pre_entry))
+            out.extend(_pre_entry_listing(split.pre_entry, code_offsets=pre_entry_relocs))
             out.append("  end;")
         else:
             out.extend(render_data_inline(split.pre_entry, "  "))
