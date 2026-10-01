@@ -9,3 +9,9 @@
   remain hexadecimal because they may be instructions, numeric tables, pointers, or
   non-Pascal/zero-terminated strings. Tests cover both executables, escaped literals, extended
   bytes, comment delimiters, and TP 7.0 BASM literal syntax.
+
+- BOMBKI's TP 7.0 startup has two relocated far calls before the main frame. After the usual
+  `push bp; mov bp,sp` and `xor ax,ax; lcall System`, it emits `lcall System; call near; lcall`
+  into the unit whose initializer ran before the frame. Those three calls are startup glue as
+  well, not user code. OTCHLAN uses the standard init/frame/stack-check shape. The startup
+  matcher now handles both patterns; BOMBKI's retained body begins at offset `B0F0h`.
