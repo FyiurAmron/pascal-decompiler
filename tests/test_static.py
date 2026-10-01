@@ -58,6 +58,21 @@ def test_glue_recognised_for_every_program(sub, ver):
         assert split.epilogue[-1].far_call is not None
 
 
+@pytest.mark.parametrize("name", ["BOMBKI.EXE", "OTCHLAN.EXE"])
+def test_large_program_startup_glue_is_recognised(name):
+    data = (Path(__file__).parent / name).read_bytes()
+    _, split, _, _ = analyse(data)
+    assert split.matched
+    assert split.prologue[0].far_call[1] == 0
+    assert [insn.text for insn in split.prologue[2:4]] == ["push bp", "mov bp, sp"]
+    assert split.epilogue[-1].far_call is not None
+    if name == "BOMBKI.EXE":
+        assert len(split.prologue) == 9
+        assert [insn.mnemonic for insn in split.prologue[6:9]] == ["lcall", "call", "lcall"]
+        assert split.prologue[1].far_call[0] == split.prologue[8].far_call[0]
+        assert split.body[0].addr == 0xB0F0
+
+
 def test_version_specific_glue_shapes():
     # 7.0 main has a stack check unless {$S-}; 5.5 main never has one but always `mov sp,bp`.
     p70 = analyse(fx("tp70", "ASM1.EXE"))[1]

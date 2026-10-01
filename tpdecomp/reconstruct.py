@@ -51,10 +51,25 @@ def _is_far_reloc_call(i: Insn) -> bool:
 def split_main(insns: List[Insn], profile: Profile) -> Split:
     """Peel the synthetic prologue/epilogue off a swept main block."""
     n = len(insns)
-    ok = n >= 3 and _is_far_reloc_call(insns[0]) and insns[1].text == "push bp" and insns[2].text == "mov bp, sp"
-    p = 3 if ok else 0
+    ok = n >= 4 and _is_far_reloc_call(insns[0])
+    p = 1 if ok else 0
+    unit_init = None
+    if ok and p + 2 < n and _is_far_reloc_call(insns[p]) \
+            and insns[p + 1].text == "push bp" and insns[p + 2].text == "mov bp, sp":
+        unit_init = insns[p]
+        p += 1
+    ok = ok and p + 1 < n and insns[p].text == "push bp" and insns[p + 1].text == "mov bp, sp"
+    p += 2 if ok else 0
     if ok and profile.stack_check and n >= p + 2 and insns[p].text == "xor ax, ax" and _is_far_reloc_call(insns[p + 1]):
         p += 2
+    # Some TP 7.0 programs have an extended unit-startup sequence around the
+    # frame: far System call, near helper call, then a far call back into the
+    # unit whose initializer ran before the frame was established.
+    if ok and unit_init and p + 2 < n and _is_far_reloc_call(insns[p]) \
+            and insns[p + 1].mnemonic == "call" and insns[p + 1].branch_target is not None \
+            and _is_far_reloc_call(insns[p + 2]) \
+            and insns[p + 2].far_call[0] == unit_init.far_call[0]:
+        p += 3
     e = n
     if ok and n - p >= 3 and _is_far_reloc_call(insns[-1]) and insns[-2].text == "xor ax, ax" \
             and insns[-3].text == "pop bp":

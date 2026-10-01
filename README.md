@@ -9,9 +9,9 @@ python3 de.py FOO.TPU -o FOO.PAS      # reconstructed unit
 ## What it does
 * **EXE**: MZ + relocations -> main code segment -> Capstone (16-bit) -> drop compiler glue
   (System init call, `push bp/mov bp,sp`, 7.0's stack-check pair, `[mov sp,bp] pop bp`,
-  `xor ax,ax / call Halt`) -> remaining code in `begin ... end.`. Pre-entry bytes are shown in a
-  comment-only `db` listing; likely Pascal short-string tables use length-prefixed quoted text,
-  while ambiguous and non-string bytes stay hexadecimal.
+  linked-unit startup calls, `xor ax,ax / call Halt`) -> remaining code in `begin ... end.`.
+  Pre-entry bytes are shown in a comment-only `db` listing; likely Pascal short-string tables
+  use length-prefixed quoted text, while ambiguous and non-string bytes stay hexadecimal.
 * **TPU**: decoded with the record layouts from INTRFC (HEAD/BLOCKS/RELOC/NAMETYPE.PAS):
   header, entry points, code/const/var blocks, relocation records, unit list and the symbol
   hash tables. Recovered: unit name, routine names (and interface vs implementation-only),
