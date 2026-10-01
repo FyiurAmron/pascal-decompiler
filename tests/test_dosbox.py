@@ -51,7 +51,7 @@ def test_tpu_version_detected(tp, name):
 def test_compiler_glue_recognised_and_dropped(tp, name):
     """Generated structure: init call + frame [+ stack check] ... [mov sp,bp] pop bp, Halt."""
     version = tp[0]
-    _, split, _, _ = analyse(get(tp, f"{name}.EXE"))
+    _, split, _, _, _ = analyse(get(tp, f"{name}.EXE"))
     assert split.matched
     assert split.prologue[0].far_call is not None
     assert [i.text for i in split.prologue[1:3]] == ["push bp", "mov bp, sp"]
