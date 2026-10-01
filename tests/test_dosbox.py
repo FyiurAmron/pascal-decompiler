@@ -19,6 +19,20 @@ def get(tp, file):
     return out[file]
 
 
+def test_pascal_shortstring_db_literal_compiles(tp):
+    if tp[0] != "7.0":
+        pytest.skip("TP 5.5 has no BASM DB string literals")
+    source = """program StringDb;
+begin
+  asm
+    db 0Bh, 'IT''S A T', 0E0h, 'ST'
+  end;
+end.
+"""
+    output = dosbox.compile_all("7.0", {"STRINGDB": source})
+    assert "STRINGDB.EXE" in output, output.get("STRINGDB.LOG", b"").decode("latin1")
+
+
 @pytest.mark.parametrize("name", list(PROGRAMS))
 def test_exe_version_detected(tp, name):
     assert detect(get(tp, f"{name}.EXE")).version == tp[0]
