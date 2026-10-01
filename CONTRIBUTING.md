@@ -3,6 +3,7 @@
 ## Docs
 
 - `analysis-log.md` records findings.
+- `implemented-features.md` lists implemented features.
 - `TODO.md` is the maintained active work queue; keep it current as work lands.
 
 ## Commits
