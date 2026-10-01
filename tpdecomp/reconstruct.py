@@ -125,10 +125,11 @@ def body_bytes(data: bytes) -> bytes:
 def _pascal_string_runs(data: bytes) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
     """Find likely tables of adjacent Pascal short strings in an opaque data range.
 
-    A string table needs at least two length-prefixed printable strings and 20
+    A string table needs at least two length-prefixed, non-NUL strings and 20
     bytes of total data. Also retain longer isolated strings and a short string
-    at offset zero. This avoids most accidental opcode matches while handling
-    actual TP short-string tables and leading banner strings.
+    at offset zero. Turbo Pascal strings may contain control and high-codepage
+    bytes; the length-prefixed boundaries, rather than an ASCII test, identify
+    the candidate.
     """
     size = len(data)
     next_record = [-1] * size
@@ -137,9 +138,7 @@ def _pascal_string_runs(data: bytes) -> List[Tuple[int, List[Tuple[int, bytes]]]
         if not length or end > size:
             continue
         text = data[start + 1:end]
-        ascii_count = sum(0x20 <= byte <= 0x7E for byte in text)
-        if (all(0x20 <= byte <= 0x7E or byte >= 0x80 for byte in text)
-                and ascii_count * 10 >= length * 9):
+        if 0 not in text:
             next_record[start] = end
 
     chain_count = [0] * size
@@ -195,30 +194,26 @@ def _data_byte(byte: int) -> str:
     return digits + "h"
 
 
-def _db_string_items(text: bytes) -> List[str]:
-    """Render safe ASCII spans as literals; keep codepage and comment delimiters numeric."""
+def _db_string_items(text: bytes, max_literal: int = 64) -> List[str]:
+    """Render printable ASCII and high bytes as literals; keep source controls numeric."""
     items = []
     pos = 0
     while pos < len(text):
         byte = text[pos]
-        comment_delimiter = (
-            byte in (ord("{"), ord("}"))
-            or (byte == ord("(") and pos + 1 < len(text) and text[pos + 1] == ord("*"))
-            or (byte == ord("*") and
-                ((pos > 0 and text[pos - 1] == ord("("))
-                 or (pos + 1 < len(text) and text[pos + 1] == ord(")"))))
-        )
-        if 0x20 <= byte <= 0x7E and not comment_delimiter:
+        if 0x20 <= byte <= 0x7E or byte >= 0x80:
             end = pos + 1
-            while end < len(text) and 0x20 <= text[end] <= 0x7E \
-                    and text[end] not in (ord("{"), ord("}")) \
-                    and not (text[end] == ord("(") and end + 1 < len(text)
-                             and text[end + 1] == ord("*")) \
-                    and not (text[end] == ord("*") and end + 1 < len(text)
-                             and text[end + 1] == ord(")")):
+            while end < len(text) and (0x20 <= text[end] <= 0x7E or text[end] >= 0x80):
                 end += 1
-            literal = text[pos:end].decode("ascii").replace("'", "''")
-            items.append(f"'{literal}'")
+            span = text[pos:end].decode("latin1")
+            literal = ""
+            for char in span:
+                escaped = char.replace("'", "''")
+                if literal and len(literal) + len(escaped) > max_literal - 2:
+                    items.append(f"'{literal}'")
+                    literal = ""
+                literal += escaped
+            if literal:
+                items.append(f"'{literal}'")
             pos = end
         else:
             items.append(_data_byte(text[pos]))
@@ -226,29 +221,52 @@ def _db_string_items(text: bytes) -> List[str]:
     return items
 
 
-def _pre_entry_listing(data: bytes) -> List[str]:
-    """Format pre-entry bytes as a readable, comment-only DB listing."""
+def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100) -> List[str]:
+    """Format pre-entry bytes as compilable BASM DB directives within max_line."""
     if not data:
         return []
-    lines = ["{ code-segment bytes before entry (Pascal-style strings assumed where detected): }"]
+    lines: List[str] = []
     pos = 0
+
+    def emit_db(items: List[str]) -> None:
+        line = indent + "db"
+        for item in items:
+            addition = (" " if line.endswith("db") else ", ") + item
+            if len(line) + len(addition) > max_line:
+                lines.append(line)
+                line = indent + "db " + item
+            else:
+                line += addition
+        if not line.endswith("db"):
+            lines.append(line)
 
     def emit_hex(end: int) -> None:
         nonlocal pos
-        while pos < end:
-            stop = min(pos + 32, end)
-            values = ", ".join(_data_byte(byte) for byte in data[pos:stop])
-            lines.append(f"{{ {pos:04X}h: db {values} }}")
-            pos = stop
+        if pos < end:
+            lines.append(f"{{ pre-entry bytes at {pos:04X}h }}")
+        emit_db([_data_byte(byte) for byte in data[pos:end]])
+        pos = end
 
     for start, strings in _pascal_string_runs(data):
         emit_hex(start)
         for string_start, text in strings:
-            length = len(text)
-            values = ", ".join([_data_byte(length), *_db_string_items(text)])
-            lines.append(f"{{ {string_start:04X}h: db {values} }}")
-            pos = string_start + length + 1
+            lines.append(f"{{ Pascal short string at {string_start:04X}h }}")
+            emit_db([_data_byte(len(text)), *_db_string_items(text)])
+            pos = string_start + len(text) + 1
     emit_hex(len(data))
+    return lines
+
+
+def render_data_inline(data: bytes, indent: str = "  ", bytes_per_line: int = 16) -> List[str]:
+    """Emit raw data bytes using TP 5.5's INLINE directive (which has no BASM DB)."""
+    if not data:
+        return []
+    lines = [f"{indent}inline("]
+    for start in range(0, len(data), bytes_per_line):
+        chunk = data[start:start + bytes_per_line]
+        suffix = "/" if start + len(chunk) < len(data) else ""
+        lines.append(f"{indent}  " + "/".join(f"${byte:02X}" for byte in chunk) + suffix)
+    lines.append(f"{indent});")
     return lines
 
 
@@ -284,9 +302,16 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
     else:
         out.append("{ WARNING: compiler glue pattern not recognised; whole block kept }")
     if split.pre_entry:
-        out.extend(_pre_entry_listing(split.pre_entry))
+        out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
     out.append(f"program {_pascal_ident(name)};")
     out.append("begin")
+    if split.pre_entry:
+        if prof.dialect == "asm":
+            out.append("  asm")
+            out.extend(_pre_entry_listing(split.pre_entry))
+            out.append("  end;")
+        else:
+            out.extend(render_data_inline(split.pre_entry, "  "))
     if split.body:
         if prof.dialect == "asm":
             out.append("  asm")

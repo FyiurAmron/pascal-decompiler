@@ -7,7 +7,10 @@ import pytest
 import dosbox
 from samples import PROGRAMS, ROUNDTRIP_UNITS, ROUNDTRIPPABLE, UNITS
 from tpdecomp import detect, reconstruct
-from tpdecomp.reconstruct import analyse, body_bytes, normalized_body
+from tpdecomp.mz import parse_mz
+from tpdecomp.reconstruct import (
+    _pre_entry_listing, analyse, body_bytes, normalized_body, render_data_inline,
+)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
 pytestmark = pytest.mark.dosbox
@@ -19,18 +22,19 @@ def get(tp, file):
     return out[file]
 
 
-def test_pascal_shortstring_db_literal_compiles(tp):
-    if tp[0] != "7.0":
-        pytest.skip("TP 5.5 has no BASM DB string literals")
-    source = """program StringDb;
-begin
-  asm
-    db 0Bh, 'IT''S A T', 0E0h, 'ST'
-  end;
-end.
-"""
-    output = dosbox.compile_all("7.0", {"STRINGDB": source})
+def test_pascal_shortstring_data_literal_compiles(tp):
+    text = b"A" * 119 + b"\xe0\x01'{}" + b"B" * 131
+    raw = bytes([len(text)]) + text
+    if tp[0] == "7.0":
+        data_lines = _pre_entry_listing(raw)
+        block = "  asm\n" + "\n".join(data_lines) + "\n  end;"
+    else:
+        block = "\n".join(render_data_inline(raw, "  "))
+    source = "program StringDb;\nbegin\n" + block + "\nend.\n"
+    assert max(map(len, source.splitlines())) <= 100
+    output = dosbox.compile_all(tp[0], {"STRINGDB": source})
     assert "STRINGDB.EXE" in output, output.get("STRINGDB.LOG", b"").decode("latin1")
+    assert raw in parse_mz(output["STRINGDB.EXE"]).image
 
 
 @pytest.mark.parametrize("name", list(PROGRAMS))

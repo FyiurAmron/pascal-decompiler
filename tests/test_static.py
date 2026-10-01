@@ -95,18 +95,24 @@ def test_hello_keeps_only_user_visible_code(sub, ver):
     body = normalized_body(data)
     assert sum(t.startswith("lcall") for t in body) == 3          # Write(str), WriteLn, IOCheck
     assert "push bp" not in body and "pop bp" not in body
-    assert "{ 0000h: db 02h, 'Hi' }" in reconstruct(data, "HELLO.EXE")
+    text = reconstruct(data, "HELLO.EXE")
+    if ver == "7.0":
+        assert "db 02h, 'Hi'" in text
+    else:
+        assert "inline(\n    $02/$48/$69" in text
 
 
 def test_pre_entry_listing_formats_pascal_short_strings_and_keeps_other_bytes_hex():
-    data = b"\x0bHELLO THERE\x0bIT'S A T\xe0ST\xff\x00"
+    data = b"\x0bHELLO TH\x01RE\x0bIT'S A T\xe0ST\xff\x00"
     assert _pascal_string_runs(data) == [
-        (0, [(0, b"HELLO THERE"), (12, b"IT'S A T\xe0ST")])]
+        (0, [(0, b"HELLO TH\x01RE"), (12, b"IT'S A T\xe0ST")])]
     assert _pre_entry_listing(data) == [
-        "{ code-segment bytes before entry (Pascal-style strings assumed where detected): }",
-        "{ 0000h: db 0Bh, 'HELLO THERE' }",
-        "{ 000Ch: db 0Bh, 'IT''S A T', 0E0h, 'ST' }",
-        "{ 0018h: db 0FFh, 00h }",
+        "{ Pascal short string at 0000h }",
+        "    db 0Bh, 'HELLO TH', 01h, 'RE'",
+        "{ Pascal short string at 000Ch }",
+        "    db 0Bh, 'IT''S A TàST'",
+        "{ pre-entry bytes at 0018h }",
+        "    db 0FFh, 00h",
     ]
 
 
@@ -114,21 +120,32 @@ def test_pre_entry_listing_accepts_short_pascal_strings_in_a_table():
     data = b"\x01A" * 10
     assert _pascal_string_runs(data) == [
         (0, [(offset, b"A") for offset in range(0, len(data), 2)])]
-    assert _pre_entry_listing(data)[1] == "{ 0000h: db 01h, 'A' }"
+    assert _pre_entry_listing(data)[1] == "    db 01h, 'A'"
 
 
-def test_bombki_pre_entry_listing_exposes_short_string_table():
-    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    text = reconstruct(data, "BOMBKI.EXE")
-    assert "{ 0000h: db 0Fh, 'NOSISZ ZE SOBA:' }" in text
-    assert "{ 0010h: db 17h, 'STARY ZARDZEWIALY MIECZ' }" in text
+@pytest.mark.parametrize("name,needle", [
+    ("BOMBKI.EXE", "db 0Fh, 'NOSISZ ZE SOBA:'"),
+    ("OTCHLAN.EXE", "db 04h, '****'"),
+])
+def test_large_executable_pre_entry_data_is_compiled_and_wrapped(name, needle):
+    data = (Path(__file__).parent / name).read_bytes()
+    text = reconstruct(data, name)
+    assert needle in text
+    assert "à" in text
+    assert all(len(line) <= 100 for line in text.splitlines())
 
 
-def test_string_listing_keeps_comment_delimiters_numeric():
+def test_string_listing_emits_pascal_punctuation_literally():
     data = b"\x0cLEFT {RIGHT}\x05EXTRA\x04TAIL"
     listing = _pre_entry_listing(data)
-    assert listing[1] == "{ 0000h: db 0Ch, 'LEFT ', 7Bh, 'RIGHT', 7Dh }"
-    assert listing[2] == "{ 000Dh: db 05h, 'EXTRA' }"
+    assert listing[1] == "    db 0Ch, 'LEFT {RIGHT}'"
+    assert listing[3] == "    db 05h, 'EXTRA'"
+
+
+def test_pascal_string_detection_allows_cp437_control_and_high_bytes():
+    data = b"\x06A\x01\x1b\xe0{B"
+    assert _pascal_string_runs(data) == [(0, [(0, b"A\x01\x1b\xe0{B")])]
+    assert _pre_entry_listing(data)[1] == "    db 06h, 'A', 01h, 1Bh, 'à{B'"
 
 
 def test_asm2_labels_generated():
@@ -203,6 +220,10 @@ def test_cli(tmp_path, capsys):
     assert "version=7.0" in capsys.readouterr().out
     assert main([str(p)]) == 0
     assert "program X;" in capsys.readouterr().out
+    p = Path(__file__).parent / "BOMBKI.EXE"
+    out = tmp_path / "bombki.pas"
+    assert main([str(p), "-o", str(out)]) == 0
+    assert b"\xe0" in out.read_bytes() and b"\xc3\xa0" not in out.read_bytes()
     q = tmp_path / "u.tpu"
     q.write_bytes(fx("tp55", "UNIT1.TPU"))
     assert main([str(q)]) == 0
