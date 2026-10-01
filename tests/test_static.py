@@ -1,0 +1,161 @@
+"""No-emulator tests over checked-in compiler outputs in tests/fixtures/{tp70,tp55}."""
+from pathlib import Path
+
+import pytest
+
+from samples import PROGRAMS, UNITS
+from tpdecomp import detect, reconstruct
+from tpdecomp.cli import main
+from tpdecomp.reconstruct import analyse, normalized_body
+from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
+
+VERS = [("tp70", "7.0"), ("tp55", "5.5")]
+FIX = Path(__file__).parent / "fixtures"
+
+
+def fx(sub, name):
+    return (FIX / sub / name).read_bytes()
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+def test_detect_versions(sub, ver):
+    a = detect(fx(sub, "EMPTY.EXE"))
+    assert (a.kind, a.version, a.verified) == ("exe", ver, True)
+    b = detect(fx(sub, "UNIT1.TPU"))
+    assert (b.kind, b.version, b.verified) == ("tpu", ver, True)
+
+
+def test_tpu_magics_differ():
+    assert fx("tp70", "UNIT1.TPU")[:4] == b"TPUQ"
+    assert fx("tp55", "UNIT1.TPU")[:4] == b"TPU6"
+
+
+def test_detect_rejects_garbage_and_flags_unknown():
+    with pytest.raises(ValueError):
+        detect(b"hello world")
+    assert detect(b"TPU9" + bytes(60)).version is None      # TP 6.0: out of scope
+    assert detect(b"MZ" + bytes(60)).version is None
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+def test_empty_program_reduces_to_empty_main(sub, ver):
+    text = reconstruct(fx(sub, "EMPTY.EXE"), "EMPTY.EXE")
+    assert "program Empty;\nbegin\nend.\n" in text
+    assert "WARNING" not in text
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+@pytest.mark.parametrize("name", [n for n, d in PROGRAMS.items() if d["body"] is not None])
+def test_program_bodies_match_source(sub, ver, name):
+    assert normalized_body(fx(sub, f"{name}.EXE")) == PROGRAMS[name]["body"]
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+def test_glue_recognised_for_every_program(sub, ver):
+    for name in PROGRAMS:
+        _, split, _, _ = analyse(fx(sub, f"{name}.EXE"))
+        assert split.matched, name
+        assert split.epilogue[-1].far_call is not None
+
+
+def test_version_specific_glue_shapes():
+    # 7.0 main has a stack check unless {$S-}; 5.5 main never has one but always `mov sp,bp`.
+    p70 = analyse(fx("tp70", "ASM1.EXE"))[1]
+    assert len(p70.prologue) == 5 and [i.text for i in p70.epilogue] == ["pop bp", "xor ax, ax", p70.epilogue[2].text]
+    assert len(analyse(fx("tp70", "NOSC.EXE"))[1].prologue) == 3
+    p55 = analyse(fx("tp55", "ASM1.EXE"))[1]
+    assert len(p55.prologue) == 3
+    assert [i.text for i in p55.epilogue[:3]] == ["mov sp, bp", "pop bp", "xor ax, ax"]
+
+
+def test_dialects():
+    assert "  asm\n" in reconstruct(fx("tp70", "ASM1.EXE"), "ASM1.EXE")
+    t55 = reconstruct(fx("tp55", "ASM1.EXE"), "ASM1.EXE")
+    assert "inline(" in t55 and "$B8/$01/$00" in t55 and "asm" not in t55.replace("Asm1", "")
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+def test_hello_keeps_only_user_visible_code(sub, ver):
+    data = fx(sub, "HELLO.EXE")
+    body = normalized_body(data)
+    assert sum(t.startswith("lcall") for t in body) == 3          # Write(str), WriteLn, IOCheck
+    assert "push bp" not in body and "pop bp" not in body
+    assert "02 48 69" in reconstruct(data, "HELLO.EXE")           # the 'Hi' constant precedes entry
+
+
+def test_asm2_labels_generated():
+    t = reconstruct(fx("tp70", "ASM2.EXE"), "ASM2.EXE")
+    assert "loop @L" in t and t.count("@L") >= 4 and "jmp @L" in t
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+@pytest.mark.parametrize("name", list(UNITS))
+def test_unit_routines_match_source(sub, ver, name):
+    data = fx(sub, f"{name}.TPU")
+    low = lambda d: {k.lower(): [x.lower() for x in v] for k, v in d.items()}   # 5.5 upper-cases names
+    want = UNITS[name]["procs"]
+    if want is not None:
+        assert low(unit_body_texts(data)) == low(want)
+    assert init_body_texts(data) == UNITS[name]["init"]
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+def test_unit_symbols(sub, ver):
+    t = parse_tpu(fx(sub, "UNIT4.TPU"))
+    assert t.name.lower() == "unit4"                                   # 5.5: upper-cased in the file
+    assert [(p.name.lower(), p.in_interface) for p in t.procs] == [("outer", True), ("inner", False)]
+    assert [n.lower() for n in t.units.values()] == ["unit4"]         # unit list holds referenced units (here: itself)
+    assert t.init_block() is not None and len(t.blocks) == 3          # Inner, Outer, init
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+def test_unit_constants_extracted(sub, ver):
+    assert parse_tpu(fx(sub, "UNIT3.TPU")).consts == UNITS["UNIT3"]["consts"]
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+def test_unit_data_declarations(sub, ver):
+    t = parse_tpu(fx(sub, "UNIT3.TPU"))
+    assert [(v.name.lower(), v.size, v.in_interface) for v in t.var_blocks] == [("gv", 2, True)]
+    assert [(c.name.lower(), c.data) for c in t.const_blocks] == [("tc", bytes([1, 2, 3, 4]))]
+    text = reconstruct(fx(sub, "UNIT3.TPU"), "UNIT3.TPU").lower()
+    assert "gv: array[0..1] of byte;" in text and "tc: array[0..3] of byte = (1,2,3,4);" in text
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+def test_unit_reconstruction_shape(sub, ver):
+    text = reconstruct(fx(sub, "UNIT4.TPU"), "UNIT4.TPU")
+    low = text.lower()
+    assert "unit unit4;" in low and "procedure outer;" in low
+    assert "procedure inner; forward;" in low                      # implementation-only routine
+    assert ("call inner" in low) == (ver == "7.0")                 # 5.5 expresses it as `Inner;`
+    assert ("  inner;\n" in low) == (ver == "5.5")
+    assert "{$S-}" in text and text.rstrip().endswith("end.")
+
+
+@pytest.mark.parametrize("sub,ver", VERS)
+def test_unit_args_flagged(sub, ver):
+    # F(a: integer) in the round-trip reference units: argument count is detected but not recovered
+    t = parse_tpu(fx(sub, "UNIT5.TPU"))
+    assert [(p.name.lower(), p.num_args) for p in t.procs] == [("f", 1), ("g", 0)]
+    assert "1 argument(s) NOT recovered" in reconstruct(fx(sub, "UNIT5.TPU"), "UNIT5.TPU")
+
+
+@pytest.mark.parametrize("sub", ["tp70", "tp55"])
+def test_output_is_deterministic(sub):
+    for f in ("HELLO.EXE", "UNIT2.TPU"):
+        d = fx(sub, f)
+        assert reconstruct(d, f) == reconstruct(d, f)
+
+
+def test_cli(tmp_path, capsys):
+    p = tmp_path / "x.exe"
+    p.write_bytes(fx("tp70", "HELLO.EXE"))
+    assert main(["--detect", str(p)]) == 0
+    assert "version=7.0" in capsys.readouterr().out
+    assert main([str(p)]) == 0
+    assert "program X;" in capsys.readouterr().out
+    q = tmp_path / "u.tpu"
+    q.write_bytes(fx("tp55", "UNIT1.TPU"))
+    assert main([str(q)]) == 0
+    assert "unit u" in capsys.readouterr().out.lower()

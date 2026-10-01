@@ -1,0 +1,477 @@
+"""TPU parser (Turbo Pascal 7.0 'TPUQ' and 5.5 'TPU6') and unit reconstruction.
+
+Layout follows D. Murdoch's / M. Dadok's INTRFC sources (HEAD.PAS, BLOCKS.PAS, RELOC.PAS,
+NAMETYPE.PAS), cross-checked against units compiled with the real compilers:
+
+  file:  [symbol section, sym_size bytes, rounded up to 16]  (starts at file offset 0)
+         [code section  = all code blocks back to back,       rounded up to 16]
+         [const section = all const blocks back to back,      rounded up to 16]
+         [code relocation records, 8 bytes each, in block order]
+  symbol section (offsets in the header are file offsets):
+         header | hash tables + object records | entry points | code blocks | const blocks |
+         var blocks | dll list | unit list | source names | line info
+  entry point  7.0: w1:u16 flags:u8 b1:u8 code_block:u16 offset:u16   (8 bytes)
+               5.5: code_block:u16 offset:u16                         (4 bytes)
+               entry 0 is the unit initialisation; code_block is a byte offset into the block array
+  code block   w1 size relocbytes owner (u16 each)
+  reloc        unit_num:u8 rtype:u8 rblock:u16 roffset:u16 offset:u16
+               rtype: bits 4-5 ref kind (0 relative, 1 offset, 2 segment, 3 pointer), bits 6-7 target
+               (0 code, 1 CS const, 2 var, 3 DS const); unit_num = byte offset into the unit list;
+               for code targets rblock = byte offset into the *target unit's* entry array
+  object       next_obj:u16 type:u8 name:pstring, then type-specific info.
+               proc (7.0: 0x52, 5.5: 0x53): code_type:u8 [obj_type:u8, 7.0 only] entry_ofs:u16 ...
+"""
+from __future__ import annotations
+
+import os
+import re
+import struct
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Set, Tuple
+
+from .detect import detect
+from .disasm import Insn, basm, disassemble
+from .reconstruct import PROFILES, render_inline
+
+# ---- per-version header layouts (u16 fields, offsets from file start) -------------------
+FIELDS = {
+    "7.0": ["i4", "i6", "this_unit", "hashtable", "entry_pts", "code_blocks", "const_blocks",
+            "var_blocks", "dll_list", "unit_list", "src_name", "line_count", "line_lengths",
+            "sym_size", "browser_size", "code_size", "const_size", "reloc_size",
+            "const_reloc_size", "var_size", "full_hash"],
+    "5.5": ["i4", "i6", "this_unit", "hashtable", "entry_pts", "code_blocks", "const_blocks",
+            "var_blocks", "unit_list", "src_name", "line_lengths", "sym_size", "code_size",
+            "const_size", "reloc_size", "vmt_size", "var_size", "full_hash"],
+}
+ENTRY_SIZE = {"7.0": 8, "5.5": 4}
+PROC_ID = {"7.0": 0x52, "5.5": 0x53}
+VAR_ID = {"7.0": 0x51, "5.5": 0x52}
+
+# code_type flag bits (NAMETYPE.PAS)
+FAR_ENTRY, ASSEMBLER_70 = 0x01, 0x80
+
+
+def _r16(d: bytes, o: int) -> int:
+    return struct.unpack_from("<H", d, o)[0]
+
+
+def _up16(n: int) -> int:
+    return (n + 15) & ~15
+
+
+@dataclass
+class Reloc:
+    unit_num: int
+    rtype: int
+    rblock: int
+    roffset: int
+    offset: int                      # offset inside the owning code block
+
+    @property
+    def ref(self) -> str:
+        return ("relative", "offset", "segment", "pointer")[(self.rtype >> 4) & 3]
+
+    @property
+    def target(self) -> str:
+        return ("code", "cs_const", "var", "ds_const")[self.rtype >> 6]
+
+
+@dataclass
+class Block:
+    index: int
+    size: int
+    code: bytes
+    relocs: List[Reloc]
+    owner: int = 0
+
+
+@dataclass
+class Entry:
+    index: int
+    block: Optional[int]             # block index or None (e.g. no initialisation code)
+    offset: int
+
+
+@dataclass
+class ProcSym:
+    name: str
+    entry: int                       # entry index
+    code_type: int
+    num_args: int
+    in_interface: bool
+
+    @property
+    def assembler(self) -> bool:     # 7.0 only flag; in 5.5 bit 7 is unused
+        return bool(self.code_type & ASSEMBLER_70)
+
+
+@dataclass
+class DataBlock:
+    name: str
+    size: int
+    data: bytes              # initialised bytes (typed constants); empty for variables
+    in_interface: bool
+
+
+@dataclass
+class Tpu:
+    version: str
+    hdr: Dict[str, int]
+    blocks: List[Block]
+    entries: List[Entry]
+    procs: List[ProcSym]
+    units: Dict[int, str]            # unit-list byte offset -> unit name
+    consts: bytes
+    reloc_count: int
+    code_offset: int
+    const_blocks: List[DataBlock] = field(default_factory=list)
+    var_blocks: List[DataBlock] = field(default_factory=list)
+
+    @property
+    def code(self) -> bytes:
+        return b"".join(b.code for b in self.blocks)
+
+    @property
+    def var_size(self) -> int:
+        return self.hdr.get("var_size", 0)
+
+    def proc_by_entry(self) -> Dict[int, ProcSym]:
+        return {p.entry: p for p in self.procs}
+
+    def block_of(self, p: ProcSym) -> Optional[Block]:
+        e = self.entries[p.entry]
+        return None if e.block is None else self.blocks[e.block]
+
+    def init_block(self) -> Optional[Block]:
+        return None if not self.entries or self.entries[0].block is None else self.blocks[self.entries[0].block]
+
+    @property
+    def self_unit_num(self) -> Optional[int]:
+        for off, name in self.units.items():
+            if name.lower() == self.name.lower():
+                return off
+        return None
+
+    name: str = ""
+
+
+def _hash_objects(d: bytes, table_ofs: int) -> List[Tuple[int, int, str, int]]:
+    """All (offset, type, name, info_offset) reachable from one hash table."""
+    if not table_ofs:
+        return []
+    n = _r16(d, table_ofs) // 2 + 1
+    out, seen = [], set()
+    for i in range(n):
+        t = _r16(d, table_ofs + 2 + 2 * i)
+        while t and t not in seen and t + 4 <= len(d):
+            seen.add(t)
+            ln = d[t + 3]
+            out.append((t, d[t + 2], d[t + 4:t + 4 + ln].decode("latin1"), t + 4 + ln))
+            t = _r16(d, t)
+    return out
+
+
+def parse_tpu(data: bytes) -> Tpu:
+    art = detect(data)
+    if art.kind != "tpu":
+        raise ValueError("not a TPU file")
+    if art.version not in FIELDS:
+        raise ValueError(f"unsupported TPU ({art.detail})")
+    v = art.version
+    hdr = {n: _r16(data, 4 + 2 * i) for i, n in enumerate(FIELDS[v])}
+    es = ENTRY_SIZE[v]
+
+    blocks_raw = []
+    for o in range(hdr["code_blocks"], hdr["const_blocks"], 8):
+        blocks_raw.append((_r16(data, o + 2), _r16(data, o + 4), _r16(data, o + 6)))
+    code_start = _up16(hdr["sym_size"])
+    const_start = code_start + _up16(hdr["code_size"])
+    reloc_start = const_start + _up16(hdr["const_size"])
+    if reloc_start > len(data) + 16 or sum(b[0] for b in blocks_raw) != hdr["code_size"]:
+        raise ValueError("TPU layout mismatch (code block sizes disagree with header)")
+
+    blocks, pos, rpos = [], code_start, reloc_start
+    for i, (size, relocbytes, owner) in enumerate(blocks_raw):
+        relocs = [Reloc(*struct.unpack_from("<BBHHH", data, rpos + 8 * k)) for k in range(relocbytes // 8)]
+        rpos += relocbytes
+        blocks.append(Block(i, size, data[pos:pos + size], relocs, owner))
+        pos += size
+
+    entries = []
+    for k, o in enumerate(range(hdr["entry_pts"], hdr["code_blocks"], es)):
+        cb, off = struct.unpack_from("<HH", data, o + (4 if v == "7.0" else 0))
+        entries.append(Entry(k, None if cb == 0xFFFF else cb // 8, off))
+
+    units, o = {}, hdr["unit_list"]
+    while o < hdr["src_name"]:
+        hlen = 4 if v == "7.0" else 2
+        ln = data[o + hlen]
+        units[o - hdr["unit_list"]] = data[o + hlen + 1:o + hlen + 1 + ln].decode("latin1")
+        o += hlen + 1 + ln
+
+    iface = {off for off, *_ in _hash_objects(data, hdr["hashtable"])}
+    objs = _hash_objects(data, hdr["full_hash"] or hdr["hashtable"])
+    procs = []
+    for off, typ, name, info in objs:
+        if typ != PROC_ID[v]:
+            continue
+        code_type = data[info]
+        if v == "7.0":
+            entry_ofs, nargs = _r16(data, info + 2), _r16(data, info + 22)
+        else:
+            entry_ofs, nargs = _r16(data, info + 1), _r16(data, info + 19)
+        procs.append(ProcSym(name, entry_ofs // es, code_type, nargs, off in iface))
+    procs.sort(key=lambda p: p.entry)
+
+    cstart = const_start
+    t = Tpu(v, hdr, blocks, entries, procs, units, data[cstart:cstart + hdr["const_size"]],
+            sum(len(b.relocs) for b in blocks), code_start)
+
+    def owner_name(o: int, fallback: str) -> str:
+        if 0 < o < len(data) - 4 and data[o + 3] and o + 4 + data[o + 3] <= len(data):
+            return data[o + 4:o + 4 + data[o + 3]].decode("latin1")
+        return fallback
+
+    end_var = hdr.get("dll_list") or hdr["unit_list"]
+    pos = 0
+    for k, o in enumerate(range(hdr["const_blocks"], hdr["var_blocks"], 8)):
+        size, owner = _r16(data, o + 2), _r16(data, o + 6)
+        t.const_blocks.append(DataBlock(owner_name(owner, f"Const{k}"), size,
+                                        t.consts[pos:pos + size], owner in iface))
+        pos += size
+    for k, o in enumerate(range(hdr["var_blocks"], end_var, 8)):
+        size, owner = _r16(data, o + 2), _r16(data, o + 6)
+        t.var_blocks.append(DataBlock(owner_name(owner, f"Var{k}"), size, b"", owner in iface))
+    # Global variables / typed constants: var_info = flags:u8 offset:u16 in_unit:u16 ... where
+    # in_unit is the byte offset of the owning record in the var/const block array.
+    for off, typ, name, info in objs:
+        if typ != VAR_ID[v] or data[info] & ~1:
+            continue
+        idx = _r16(data, info + 3) // 8
+        blocks_ = t.const_blocks if data[info] & 1 else t.var_blocks
+        if idx < len(blocks_):
+            blocks_[idx].name, blocks_[idx].in_interface = name, off in iface
+    t.name = _own_name(data, hdr)
+    return t
+
+
+def _own_name(data, hdr) -> str:
+    """The unit's own name object sits at header.this_unit."""
+    o = hdr["this_unit"]
+    if o + 4 < len(data):
+        ln = data[o + 3]
+        return data[o + 4:o + 4 + ln].decode("latin1")
+    return ""
+
+
+# ---------------------------------------------------------------------------- rendering
+def _ident(name: str) -> str:
+    stem = re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(os.path.basename(name))[0]) or "Unit1"
+    if stem[0].isdigit():
+        stem = "U" + stem
+    return stem[:1].upper() + stem[1:].lower()
+
+
+def _is_ret(i: Insn) -> bool:
+    return i.mnemonic in ("ret", "retf", "lret")
+
+
+def _stack_check_len(ins: List[Insn], k: int) -> int:
+    if k + 1 < len(ins) and ins[k + 1].mnemonic == "lcall" and ins[k + 1].reloc \
+            and (ins[k].text == "xor ax, ax" or (ins[k].mnemonic == "mov" and ins[k].op_str.startswith("ax, "))):
+        return 2
+    return 0
+
+
+def strip_frame(ins: List[Insn]) -> Tuple[List[Insn], bool, bool]:
+    """(visible, had_frame, had_stack_check). Removes `push bp/mov bp,sp[/check]` ... `[mov sp,bp] pop bp/ret`."""
+    n = len(ins)
+    if n >= 4 and ins[0].text == "push bp" and ins[1].text == "mov bp, sp" \
+            and _is_ret(ins[-1]) and ins[-2].text == "pop bp":
+        pro = 2 + _stack_check_len(ins, 2)
+        epi = 2 + (1 if n - 3 >= pro and ins[-3].text == "mov sp, bp" else 0)
+        if pro + epi <= n:
+            return ins[pro:n - epi], True, pro > 2
+    return ins, False, False
+
+
+def _block_insns(t: Tpu, b: Block) -> List[Insn]:
+    marks = set()
+    for r in b.relocs:
+        marks |= {r.offset, r.offset + 1} if r.ref in ("relative", "offset") else \
+                 {r.offset, r.offset + 1, r.offset + 2, r.offset + 3}
+    return disassemble(b.code, 0, marks)
+
+
+def _reloc_at(b: Block) -> Dict[int, Reloc]:
+    return {r.offset: r for r in b.relocs}
+
+
+@dataclass
+class Item:
+    """One rendered element of a routine body."""
+    kind: str                # "insn" | "call" (near call to a routine of this unit) | "far" (runtime/other unit)
+    insn: Optional[Insn] = None
+    target: str = ""
+    text: str = ""
+
+
+def body_items(t: Tpu, b: Block, frame: bool = True) -> Tuple[List[Item], bool, bool]:
+    """Visible instructions of a block as Items, resolving relocations where possible."""
+    insns = _block_insns(t, b)
+    vis, had_frame, had_check = strip_frame(insns) if frame else (insns, False, False)
+    at = _reloc_at(b)
+    names = {p.entry * ENTRY_SIZE[t.version]: p.name for p in t.procs}
+    items: List[Item] = []
+    for i in vis:
+        r = at.get(i.addr + 1)
+        if i.mnemonic == "call" and r and r.ref == "relative" and r.target == "code" \
+                and r.unit_num == t.self_unit_num and r.rblock in names:
+            # A near call to a routine of this unit. A far routine is reached as `push cs; call`;
+            # both are a plain call of the routine's name at source level.
+            if items and items[-1].kind == "insn" and items[-1].insn.text == "push cs" \
+                    and items[-1].insn.end == i.addr:
+                items.pop()
+            items.append(Item("call", i, names[r.rblock]))
+        elif i.mnemonic == "lcall" and r and r.ref == "pointer" and r.target == "code":
+            unit = t.units.get(r.unit_num, f"unit@{r.unit_num:02X}")
+            items.append(Item("far", i, f"{unit}.entry@{r.rblock:04X}h"))
+        else:
+            items.append(Item("insn", i))
+    if not frame and items and items[-1].kind == "insn" and items[-1].insn.text in ("retf", "ret"):
+        items.pop()                                   # `assembler` routines get their return added back
+    return items, had_frame, had_check
+
+
+def _render_items(t: Tpu, items: List[Item], dialect: str, indent: str) -> List[str]:
+    if dialect == "asm":
+        addrs = {it.insn.addr for it in items if it.insn}
+        labels = {it.insn.branch_target: f"@L{it.insn.branch_target:04X}" for it in items
+                  if it.insn and it.kind == "insn" and it.insn.branch_target in addrs}
+        if not items:
+            return []
+        out = [f"{indent}asm"]
+        for it in items:
+            if it.kind == "call":
+                out.append(f"{indent}  call {it.target}")
+                continue
+            if it.kind == "far":
+                out.append(f"{indent}  {{ call far {it.target}: not assemblable as-is }}")
+                continue
+            if it.insn.addr in labels:
+                out.append(f"{indent} {labels[it.insn.addr]}:")
+            out.append(f"{indent}  " + basm(it.insn, labels, None))
+        out.append(f"{indent}end;")
+        return out
+    # TP 5.5: no assembler. Plain byte runs go into inline(), near calls become statements.
+    out: List[str] = []
+    run: List[Insn] = []
+
+    def flush():
+        if run:
+            out.extend(render_inline(run, indent))
+            run.clear()
+
+    for it in items:
+        if it.kind == "call":
+            flush()
+            out.append(f"{indent}{it.target};")
+        elif it.kind == "far":
+            flush()
+            out.append(f"{indent}{{ call far {it.target}: not expressible in TP 5.5 source }}")
+        else:
+            run.append(it.insn)
+    flush()
+    return out
+
+
+def visible_texts(t: Tpu, b: Block) -> List[str]:
+    return [it.insn.text if it.kind == "insn" else f"call {it.target}" for it in body_items(t, b)[0]]
+
+
+def _texts(t: Tpu, b: Block, frame: bool) -> List[str]:
+    return [it.insn.text if it.kind == "insn" else f"call {it.target}" for it in body_items(t, b, frame)[0]]
+
+
+def unit_body_texts(data: bytes) -> Dict[str, List[str]]:
+    """{routine name: user-visible instruction text} for the routines of the unit."""
+    t = parse_tpu(data)
+    return {p.name: _texts(t, t.block_of(p), not (t.version == "7.0" and p.assembler))
+            for p in t.procs if t.block_of(p)}
+
+
+def init_body_texts(data: bytes) -> Optional[List[str]]:
+    t = parse_tpu(data)
+    b = t.init_block()
+    return None if b is None else visible_texts(t, b)
+
+
+def _array_decl(v: DataBlock) -> str:
+    return f"{v.name}: array[0..{v.size - 1}] of byte"
+
+
+def reconstruct_unit(data: bytes, name: str) -> str:
+    t = parse_tpu(data)
+    prof = PROFILES[t.version]
+    uname = t.name or _ident(name)
+    out = [f"{{ tpdecomp: reconstructed from {os.path.basename(name)} (Turbo Pascal {t.version} unit) }}",
+           f"{{ {len(t.blocks)} code block(s) / {len(t.code)} bytes, {len(t.consts)} bytes typed constants, "
+           f"{t.reloc_count} relocation record(s) }}"]
+    rendered = []
+    saw_check = saw_frame = False
+    # Bodies appear in code order (= source order); entry numbers follow declaration order.
+    for p in sorted((p for p in t.procs if t.block_of(p)), key=lambda p: t.block_of(p).index):
+        b = t.block_of(p)
+        frame = not (t.version == "7.0" and p.assembler)
+        items, hf, hc = body_items(t, b, frame)
+        saw_frame |= hf
+        saw_check |= hc
+        rendered.append((p, items, hf))
+    init = t.init_block()
+    init_items = None
+    if init is not None:
+        init_items, hf, hc = body_items(t, init, True)
+        saw_frame |= hf
+        saw_check |= hc
+    if saw_frame and not saw_check:
+        out.append("{$S-}")
+    if t.version == "5.5" and any(not hf for _, _, hf in rendered):
+        out.append("{ WARNING: frameless routine in a TP 5.5 unit: no `assembler` keyword, output is approximate }")
+    out += [f"unit {uname};", "interface"]
+    ivars = [v for v in t.var_blocks if v.in_interface]
+    if ivars:
+        out.append("var")
+        out += [f"  {_array_decl(v)};" for v in ivars]
+    out += [f"procedure {p.name};" for p in t.procs if p.in_interface and t.block_of(p)]
+    out.append("implementation")
+    if any(not v.in_interface for v in t.var_blocks):
+        out.append("var")
+        out += [f"  {_array_decl(v)};" for v in t.var_blocks if not v.in_interface]
+    if t.const_blocks:
+        out.append("const")
+        out += [f"  {c.name}: array[0..{c.size - 1}] of byte = ({','.join(str(b) for b in c.data)});"
+                for c in t.const_blocks]
+    if t.var_blocks or t.const_blocks:
+        out.append("{ data declarations: only names and sizes are known, types are shown as byte arrays }")
+    fwd = [p for p in t.procs if not p.in_interface and t.block_of(p)]
+    # Routines only visible in the implementation get a forward declaration so order never matters.
+    for p in fwd:
+        out.append(f"procedure {p.name}; forward;")
+    for p, items, hf in rendered:
+        out.append("")
+        note = f"{{ entry {p.entry}" + (f", {p.num_args} argument(s) NOT recovered" if p.num_args else "") + " }"
+        out.append(note)
+        if hf or t.version == "5.5":
+            out.append(f"procedure {p.name};")
+            out.append("begin")
+            out += _render_items(t, items, prof.dialect, "  ")
+            out.append("end;")
+        else:
+            out.append(f"procedure {p.name}; assembler;")
+            out += _render_items(t, items, "asm", "") or ["asm", "end;"]
+    out.append("")
+    if init_items:
+        out.append("begin")
+        out += _render_items(t, init_items, prof.dialect, "  ")
+    out.append("end.")
+    return "\n".join(out) + "\n"

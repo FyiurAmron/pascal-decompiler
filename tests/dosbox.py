@@ -1,0 +1,65 @@
+"""Compile PAS sources with a real Turbo Pascal compiler running in headless DOSBox-X."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Dict, Optional
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def compiler_dir(version: str) -> Optional[Path]:
+    env = os.environ.get("TP70_DIR" if version == "7.0" else "TP55_DIR")
+    cand = Path(env) if env else ROOT / "tools" / ("tp70" if version == "7.0" else "tp55")
+    return cand if (cand / "TPC.EXE").exists() else None
+
+
+def dosbox_cmd() -> Optional[list]:
+    exe = shutil.which("dosbox-x")
+    if not exe:
+        return None
+    if not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
+        return ["xvfb-run", "-a", exe]
+    return [exe]
+
+
+def compile_all(version: str, sources: Dict[str, str], timeout: int = 180) -> Dict[str, bytes]:
+    """Compile every source (name -> PAS text, 8.3 names) in one DOSBox session.
+
+    Returns {OUTPUT_FILE_NAME: bytes} for every .EXE/.TPU produced; a missing entry
+    means the compiler rejected the source (its `NAME.LOG` is returned under that key).
+    """
+    tp = compiler_dir(version)
+    cmd = dosbox_cmd()
+    if tp is None or cmd is None:
+        raise FileNotFoundError("DOSBox-X or the Turbo Pascal compiler is not available")
+    with tempfile.TemporaryDirectory() as td:
+        work = Path(td)
+        for f in tp.iterdir():
+            if f.is_file():
+                shutil.copy(f, work / f.name)
+        lines = []
+        for name, text in sources.items():
+            (work / f"{name}.PAS").write_bytes(text.replace("\n", "\r\n").encode("latin1"))
+            lines.append(f"tpc {name}.PAS > {name}.LOG")
+        conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n" \
+               f"mount c {work}\nc:\n" + "\n".join(lines) + "\nexit\n"
+        (work / "run.conf").write_text(conf)
+        env = dict(os.environ, SDL_VIDEODRIVER="dummy")
+        subprocess.run(cmd + ["-conf", str(work / "run.conf"), "-nogui", "-silent", "-exit"],
+                       env=env, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        out: Dict[str, bytes] = {}
+        for name in sources:
+            produced = False
+            for ext in (".EXE", ".TPU"):
+                p = work / f"{name}{ext}"
+                if p.exists():
+                    out[f"{name}{ext}"] = p.read_bytes()
+                    produced = True
+            log = work / f"{name}.LOG"
+            if not produced and log.exists():
+                out[f"{name}.LOG"] = log.read_bytes()
+        return out

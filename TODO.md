@@ -1,0 +1,15 @@
+# Pascal reconstruction - TODO
+
+This file lists only remaining work. Historical findings and completed changes
+are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
+
+## Remaining work
+
+1. Make `tests/BOMBKI.EXE` compiler glue pattern understandable
+
+2. Resolve far relocs
+
+3. Resolve procedure/function boundaries
+
+4. Add all other features required to fully decompile and recompile `tests/BOMBKI.EXE`
+   byte-perfectly.

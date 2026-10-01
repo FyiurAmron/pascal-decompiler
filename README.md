@@ -1,0 +1,49 @@
+# tpdecomp — minimal Turbo Pascal EXE/TPU → PAS (asm) reconstructor
+
+```
+python3 de.py --detect FOO.EXE        # kind + Turbo Pascal version (5.5 / 7.0)
+python3 de.py FOO.EXE -o FOO.PAS      # reconstructed program
+python3 de.py FOO.TPU -o FOO.PAS      # reconstructed unit
+```
+
+## What it does
+* **EXE**: MZ + relocations -> main code segment -> Capstone (16-bit) -> drop compiler glue
+  (System init call, `push bp/mov bp,sp`, 7.0's stack-check pair, `[mov sp,bp] pop bp`,
+  `xor ax,ax / call Halt`) -> remaining code in `begin ... end.`.
+* **TPU**: decoded with the record layouts from INTRFC (HEAD/BLOCKS/RELOC/NAMETYPE.PAS):
+  header, entry points, code/const/var blocks, relocation records, unit list and the symbol
+  hash tables. Recovered: unit name, routine names (and interface vs implementation-only),
+  the unit init section, argument *counts*, global variable / typed-constant names and sizes,
+  calls between routines of the unit (`push cs; call` and near calls -> `call Name` / `Name;`).
+* **Dialects**: 7.0 -> `asm ... end` (`assembler;` routines when the symbol table says so).
+  5.5 has no assembler, so code is emitted as `inline($xx/$yy/...)` with the disassembly in
+  comments; calls between routines become ordinary statements.
+* Near branches inside a block become `@Lxxxx` labels. Far calls into other units (System
+  runtime) are kept as comments naming the target unit and entry offset.
+
+## Verified against real compilers (TPC 5.5 and 7.0 under DOSBox-X)
+| | 7.0 | 5.5 |
+|---|---|---|
+| EXE detect | `Portions Copyright ... 1983,92` | heuristic: `Runtime error ` text, no Borland copyright |
+| TPU magic | `TPUQ` (BP7 family) | `TPU6` |
+| main glue | init, frame, `xor/call StackCheck` (unless `{$S-}`), `pop bp` | init, frame, no check, `mov sp,bp / pop bp` |
+| entry record | 8 bytes | 4 bytes |
+| identifiers in symbol table | as written | UPPER-CASED (case is unrecoverable) |
+| implementation-only routines | near (`ret`) | near (`ret`) |
+
+Round-trip tests: TPU -> PAS -> TPU' gives identical names, entry table, code bytes,
+relocation records and typed-constant bytes; EXE -> PAS -> EXE' gives identical main-block code.
+
+## Not done
+* Parameter names/types, result types, locals (argument *count* is detected and flagged),
+  real types for variables/constants (shown as `array of byte`), record/object/type sections.
+* Real Pascal statements beyond calls between routines; calls into other units are comments.
+* Fixups for const blocks, TP 6.0 (`TPU9`), TPP/TPW, overlays, `{$D+}` line-number maps.
+
+## Tests
+* `tests/test_static.py` — no emulator; uses checked-in compiler outputs in `tests/fixtures/`.
+* `tests/test_dosbox.py` — compiles `tests/samples.py` with each installed compiler: glue
+  structure, source→binary equivalence, stability, and EXE→PAS→EXE′ / TPU→PAS→TPU′ round trips
+  (identical code bytes, PAS is a fixed point).
+* `tools/fetch_tp70.sh`, `tools/fetch_tp55.sh` install the compilers; `tools/make_fixtures.py`
+  regenerates fixtures. Env: `TP70_DIR`, `TP55_DIR`. Needs `dosbox-x` (+ `xvfb-run` headless).

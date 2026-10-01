@@ -1,0 +1,19 @@
+[project]
+name = "tpdecomp"
+version = "0.1.0"
+description = "Minimal Turbo Pascal 5.5/7.0 EXE/TPU -> PAS (asm) reconstructor"
+requires-python = ">=3.9"
+dependencies = ["capstone>=5"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+tpdecomp = "tpdecomp.cli:main"
+
+[tool.setuptools]
+packages = ["tpdecomp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["dosbox: needs DOSBox-X plus a Turbo Pascal compiler (skipped if unavailable)"]
