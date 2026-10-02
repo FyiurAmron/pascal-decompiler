@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from capstone import CS_ARCH_X86, CS_GRP_BRANCH_RELATIVE, CS_GRP_CALL, CS_GRP_JUMP, CS_MODE_16, Cs
 from capstone.x86 import X86_OP_IMM
@@ -54,7 +54,9 @@ def disassemble(code: bytes, base: int, reloc_offsets: Set[int]) -> List[Insn]:
             off, seg = int.from_bytes(raw[1:3], "little"), int.from_bytes(raw[3:5], "little")
             ins.far_call = (seg, off)
         elif is_branch and i.operands and i.operands[0].type == X86_OP_IMM:
-            ins.branch_target = i.operands[0].imm
+            # Capstone keeps 32-bit/sign-extended targets; a 16-bit near branch
+            # wraps within the segment (e.g. 0FFFFEEB0h is really 0EEB0h).
+            ins.branch_target = i.operands[0].imm & 0xFFFF
         out.append(ins)
         pos += len(raw)
     return out
@@ -94,6 +96,146 @@ def _pas_hex(m: "re.Match[str]") -> str:
     return ("0" + v if v[0] in "ABCDEF" else v) + "h" if int(v, 16) > 9 else str(int(v, 16))
 
 
+_STR_OPCODES = {
+    "movsb": 0xA4, "movsw": 0xA5, "cmpsb": 0xA6, "cmpsw": 0xA7,
+    "stosb": 0xAA, "stosw": 0xAB, "lodsb": 0xAC, "lodsw": 0xAD,
+    "scasb": 0xAE, "scasw": 0xAF,
+    "insb": 0x6C, "insw": 0x6D, "outsb": 0x6E, "outsw": 0x6F,
+}
+_SEG_PREFIX = {0x26: "es", 0x2E: "cs", 0x36: "ss", 0x3E: "ds"}
+_NEEDS_G_PLUS = {0x60, 0x61, 0x62, 0x68, 0x69, 0x6A, 0x6B, 0xC0, 0xC1, 0xC8, 0xC9}
+_NEEDS_G_IO = {0x6C, 0x6D, 0x6E, 0x6F}   # INS/OUTS are gated like 186 forms (probe: Error 159)
+_386_ONLY = {0x63, 0x66, 0x67}
+_PTR_SIZES = {"byte", "word", "dword", "fword", "qword", "tbyte", "oword",
+              "near", "far", "short"}
+
+
+def _bare_string_mnemonic(mnemonic: str) -> Tuple[str, str]:
+    """Split `rep movsb` into its repeat prefix and the bare mnemonic."""
+    parts = mnemonic.split(" ", 1)
+    if len(parts) == 2 and parts[0] in ("rep", "repe", "repne"):
+        return parts[0], parts[1]
+    return "", mnemonic
+
+
+def string_op_text(ins: Insn) -> Optional[str]:
+    """Bare `rep movsb` style rendering when raw is exactly [F2/F3] + opcode.
+
+    Capstone writes the full `byte ptr es:[di], al` operands, which TPC's
+    assembler rejects (Error 155); the bare mnemonic assembles to the same
+    bytes. Returns None when the raw bytes carry anything beyond the
+    prefix/opcode pair (extra segment prefixes cannot be re-assembled away).
+    """
+    prefix, m = _bare_string_mnemonic(ins.mnemonic)
+    if m not in _STR_OPCODES:
+        return None
+    op = bytes([_STR_OPCODES[m]])
+    if ins.raw not in (op, b"\xf2" + op, b"\xf3" + op):
+        return None
+    if (ins.raw[:1] in (b"\xf2", b"\xf3")) != bool(prefix):
+        return None
+    return (prefix + " " if prefix else "") + m
+
+
+def _strip_bare_ptr(op_str: str) -> str:
+    """Drop the unqualified `ptr` TPC rejects (`lds si, ptr [bp+4]`, Error 5)."""
+    out, prev = [], ""
+    for tok in op_str.split():
+        if tok == "ptr":
+            if prev in _PTR_SIZES:
+                out.append(tok)
+                prev = tok
+            continue
+        out.append(tok)
+        prev = tok
+    return " ".join(out)
+
+
+def _pas_text(ins: Insn) -> str:
+    """Instruction text in spellings TPC 7.0 accepts (Capstone quirks fixed)."""
+    m, o = ins.mnemonic, ins.op_str
+    if m == "cdq" and ins.raw == b"\x99":        # Capstone's 32-bit name for the
+        return "cwd"                             # 16-bit single-byte opcode 99
+    if m == "cwde" and ins.raw == b"\x98":
+        return "cbw"
+    if m == "int3" and ins.raw == b"\xCC":
+        return "int 3"
+    bare = string_op_text(ins)
+    if bare is not None:
+        return bare
+    return f"{m} {_strip_bare_ptr(o)}".strip()
+
+
+def _form_db_reason(ins: Insn) -> Optional[str]:
+    """Why TPC cannot assemble this instruction as text, or None.
+
+    Everything listed here was verified against TPC 7.0 (see analysis-log.md):
+    fs:/gs: overrides, x87, 186/286/386-only opcodes, and prefixes TPC's
+    assembler would re-encode differently than the original bytes.
+    """
+    raw, op_str, m = ins.raw, ins.op_str, ins.mnemonic
+    if not raw:
+        return None
+    # es/cs/ss/ds prefixes precede the opcode; opcode-based checks must skip them
+    # (e.g. `3E 62 ...` is a ds:-prefixed bound, still an 80186-only opcode).
+    op_idx = 0
+    while op_idx < len(raw) - 1 and raw[op_idx] in _SEG_PREFIX:
+        op_idx += 1
+    b = raw[op_idx]
+    first = raw[0]
+    if m == "salc":
+        return "mnemonic rejected by TPC, emitted as data"
+    if "fs:" in op_str or "gs:" in op_str or first in (0x64, 0x65):
+        return "fs:/gs: override, emitted as data"
+    if b in _386_ONLY:
+        return "80386 form, emitted as data"
+    if 0xD8 <= b <= 0xDF:
+        return "x87 form, emitted as data"
+    if b == 0x0F:
+        return "80286+ form, emitted as data"
+    if b in _NEEDS_G_IO:
+        return "needs G+ directive, emitted as data"
+    if b in _NEEDS_G_PLUS:
+        return "80186+ form, emitted as data"
+    if ins.branch_target is not None and first in _SEG_PREFIX:
+        return "redundant segment prefix, emitted as data"   # prefix lost by label rewriting
+    _, bare = _bare_string_mnemonic(m)
+    if bare in _STR_OPCODES and string_op_text(ins) is None:
+        return "redundant segment prefix, emitted as data"
+    if first in _SEG_PREFIX:
+        seg = _SEG_PREFIX[first]
+        if f"{seg}:" not in op_str:
+            return "redundant segment prefix, emitted as data"
+        # TPC drops an explicit override that equals the operand's default
+        # segment (probe: `mov ax, word ptr ss:[bp + 2]` loses the 36h byte),
+        # so those raw bytes only survive as data.
+        parts = op_str.split(f"{seg}:[", 1)
+        if len(parts) == 2:
+            addr = parts[1].split("]", 1)[0]
+            if seg == ("ss" if "bp" in addr else "ds"):
+                return "redundant segment prefix, emitted as data"
+    return None
+
+
+def db_note(ins: Insn, labels: Dict[int, str]) -> Optional[str]:
+    """Comment reason to emit `ins` as db data rather than an instruction line.
+
+    None means the instruction assembles as written. Callers must check this
+    before basm(); undecodable single bytes (mnemonic `db`) are handled by the
+    callers themselves and stay silent.
+    """
+    if ins.reloc:
+        return "segment reloc, emitted as data"
+    if ins.far_call is not None:
+        return "far transfer, emitted as data"
+    reason = _form_db_reason(ins)
+    if reason is not None:
+        return reason
+    if ins.branch_target is not None and ins.branch_target not in labels:
+        return "no label at target, emitted as data"
+    return None
+
+
 def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int]) -> str:
     """Render one instruction as a BASM line (label rewriting, hex style, reloc notes)."""
     if ins.far_call is not None:
@@ -103,7 +245,7 @@ def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int]) -> str:
                f"  {{ far reloc: not assemblable as-is }}"
     if ins.branch_target is not None and ins.branch_target in labels:
         return f"{ins.mnemonic} {labels[ins.branch_target]}"
-    text = _HEX.sub(_pas_hex, ins.text)
+    text = _HEX.sub(_pas_hex, _pas_text(ins))
     if ins.reloc:
         text += "  { segment reloc }"
     elif ins.branch_target is not None:

@@ -8,10 +8,10 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
-from .disasm import Insn, basm, disassemble, sweep_until
+from .disasm import Insn, basm, db_note, disassemble, sweep_until
 from .mz import main_segment, parse_mz
 
 
@@ -254,54 +254,96 @@ def _procedure_spans(data: bytes, max_span: int = 0x10000) -> List[Tuple[int, in
     return spans
 
 
-def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
-                       code_offsets: Optional[Set[int]] = None) -> List[str]:
-    """Format pre-entry bytes as compilable BASM within max_line.
-
-    String records become `db length, 'text'` records; gaps are classified.
-    `code` gaps are disassembled and emitted as instructions (with labels for
-    in-range branch targets), not as hex dumps. Instructions carrying a
-    segment reloc or a far transfer cannot be assembled as-is, so those keep
-    their exact bytes as `db` data with an explanatory comment.
-    """
-    if not data:
-        return []
-    lines: list[str] = []
-
-    def emit_db(items: List[str]) -> None:
-        line = indent + "db"
-        for item in items:
-            addition = (" " if line.endswith("db") else ", ") + item
-            if len(line) + len(addition) > max_line:
-                lines.append(line)
-                line = indent + "db " + item
-            else:
-                line += addition
-        if not line.endswith("db"):
+def _emit_db(items: List[str], lines: List[str], indent: str, max_line: int) -> None:
+    """Append `db` line(s) for items, wrapping at max_line."""
+    line = indent + "db"
+    for item in items:
+        addition = (" " if line.endswith("db") else ", ") + item
+        if len(line) + len(addition) > max_line:
             lines.append(line)
+            line = indent + "db " + item
+        else:
+            line += addition
+    if not line.endswith("db"):
+        lines.append(line)
 
+
+def _comment_line(indent: str, text: str, note: str, max_line: int) -> str:
+    """`{ <instruction>  -- <reason> }` comment, shortened if it would wrap."""
+    line = f"{indent}{{ {text}  -- {note} }}"
+    return line if len(line) <= max_line else f"{indent}{{ {note} }}"
+
+
+@dataclass
+class _Line:
+    """One emitted source line plus its Error 124 statement-metric facts.
+
+    TPC 7.0 rejects a statement part whose metric exceeds 32759 with
+    Error 124; the metric is emitted bytes + 1.5 per non-comment line +
+    1.5 per label definition + 2 per reference to a label defined later
+    + 2 per short backward jump (a jump opcode 0x70-0x7F/0xE0-0xE3/0xEB
+    referencing a label defined earlier - probes 12, 18, 19 in
+    analysis-log.md). `defs`/`refs` hold label targets.
+    """
+    text: str
+    nbytes: int = 0
+    is_comment: bool = False
+    defs: Tuple[int, ...] = ()
+    refs: Tuple[int, ...] = ()
+    insn: Optional[Insn] = None
+
+
+# Opcodes whose backward label reference TPC charges 2 metric units
+# for (probes PJP200/PJL200/PJE200: every short-jump opcode is
+# charged; near jmp E9 and call E8 backward are not - probe D100).
+_SHORT_JUMP_OPS = frozenset([*range(0x70, 0x80), 0xE0, 0xE1, 0xE2, 0xE3,
+                              0xEB])
+
+
+def _item_size(item: str) -> int:
+    """Bytes one `db` item emits: a hex byte is 1, a literal its characters."""
+    if item.startswith("'"):
+        return len(item) - 2 - item.count("''")   # quotes are syntax, '' one byte
+    return 1
+
+
+def _emit_db_lines(items: List[str], indent: str, max_line: int) -> List[Tuple[str, int]]:
+    """`db` line(s) for items, wrapped at max_line, each with its byte count."""
+    out: List[Tuple[str, int]] = []
+    line = indent + "db"
+    size = 0
+    for item in items:
+        addition = (" " if line.endswith("db") else ", ") + item
+        if len(line) + len(addition) > max_line:
+            out.append((line, size))
+            line = indent + "db " + item
+            size = _item_size(item)
+        else:
+            line += addition
+            size += _item_size(item)
+    if not line.endswith("db"):
+        out.append((line, size))
+    return out
+
+
+def _emit_db(items: List[str], lines: List[str], indent: str, max_line: int) -> None:
+    """Append `db` line(s) for items, wrapping at max_line."""
+    lines.extend(text for text, _ in _emit_db_lines(items, indent, max_line))
+
+
+def _db_lines(items: List[str], indent: str = "    ", max_line: int = 100) -> List[_Line]:
+    """`db` line(s) as metric-bearing _Line records."""
+    return [_Line(text, nbytes=size) for text, size in _emit_db_lines(items, indent, max_line)]
+
+
+def _pre_entry_segments(data: bytes, code_offsets: Optional[Set[int]] = None):
+    """Split pre-entry bytes into string records and gaps; disassemble code gaps.
+
+    Returns (segments, gaps, code_insns): ordered (kind, start, end, payload)
+    segments, gap region classification, and the decoded instructions of each
+    `code` gap keyed by gap start.
+    """
     spans = _procedure_spans(data)
-
-    def _classify_region(start: int, end: int, reloc_offsets: Optional[Set[int]]) -> str:
-        """Heuristic classification of a pre-entry byte range."""
-        if start >= end:
-            return "empty"
-        if reloc_offsets is None:
-            reloc_offsets = set()
-        # Relocation fixup density
-        reloc_count = sum(1 for off in reloc_offsets if start <= off < end - 1)
-        if reloc_count * 2 >= (end - start):
-            return "relocation fixups"
-        # Majority of the range lies inside a located procedure span.
-        covered = sum(max(0, min(end, b) - max(start, a)) for a, b in spans)
-        if covered * 2 >= end - start:
-            return "code"
-        # Remaining regions are gaps between records the string detector
-        # already rejected and no procedure covers: nothing here qualifies
-        # as likely strings and there is no evidence of code.
-        return "unclassified"
-
-    # Split into ordered segments: gap regions and string records.
     segments: List[Tuple[str, int, int, object]] = []
     pos = 0
     for run_start, strings in _pascal_string_runs(data, code_offsets):
@@ -314,40 +356,246 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
     if pos < len(data):
         segments.append(("gap", pos, len(data), None))
 
-    # Disassemble code gaps up front so branch labels can be shared across them.
-    gaps = {start: (end, _classify_region(start, end, code_offsets))
+    def _classify_region(start: int, end: int) -> str:
+        """Heuristic classification of a pre-entry byte range."""
+        if start >= end:
+            return "empty"
+        relocs = code_offsets or set()
+        # Relocation fixup density
+        reloc_count = sum(1 for off in relocs if start <= off < end - 1)
+        if reloc_count * 2 >= (end - start):
+            return "relocation fixups"
+        # Majority of the range lies inside a located procedure span.
+        covered = sum(max(0, min(end, b) - max(start, a)) for a, b in spans)
+        if covered * 2 >= end - start:
+            return "code"
+        # Remaining regions are gaps between records the string detector
+        # already rejected and no procedure covers: nothing here qualifies
+        # as likely strings and there is no evidence of code.
+        return "unclassified"
+
+    gaps = {start: (end, _classify_region(start, end))
             for kind, start, end, _ in segments if kind == "gap"}
     code_insns = {start: disassemble(data[start:end], start, set(code_offsets or ()))
                   for start, (end, kind) in gaps.items() if kind == "code"}
-    insn_addrs = {i.addr for insns in code_insns.values() for i in insns}
-    labels = {i.branch_target: f"@L{i.branch_target:04X}"
-              for insns in code_insns.values() for i in insns
-              if i.branch_target is not None and i.branch_target in insn_addrs}
+    return segments, gaps, code_insns
+
+
+def _label_placeable(segments, gaps, code_insns, target: int) -> bool:
+    """Can a label be emitted at `target` inside this listing?
+
+    String records and data gaps split at any byte offset; a code gap only
+    offers instruction starts (a label cannot sit in the middle of an
+    instruction line).
+    """
+    for kind, start, end, _ in segments:
+        if start <= target < end:
+            if kind != "gap" or gaps[start][1] != "code":
+                return True
+            return any(i.addr == target for i in code_insns[start])
+    return False
+
+
+def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 100,
+                     code_offsets: Optional[Set[int]] = None,
+                     labels: Optional[Dict[int, str]] = None) -> List[_Line]:
+    """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
+
+    String records become `db length, 'text'` records; gaps are classified.
+    `code` gaps are disassembled and emitted as instructions. `labels` maps
+    branch targets to label names: every target inside `data` is placed by
+    splitting the record/data run at that offset (code gaps only label
+    instruction starts), and branch instructions whose target has no label
+    keep their exact bytes as `db` data with an explanatory comment - as do
+    undecodable bytes, segment relocations, far transfers, and instruction
+    forms TPC does not accept.
+    """
+    if not data:
+        return []
+    segments, gaps, code_insns = _pre_entry_segments(data, code_offsets)
+    if labels is None:
+        labels = {i.branch_target: f"@L{i.branch_target:04X}"
+                  for insns in code_insns.values() for i in insns
+                  if i.branch_target is not None
+                  and 0 <= i.branch_target < len(data)
+                  and _label_placeable(segments, gaps, code_insns, i.branch_target)}
+    placed = {t for t in labels if 0 <= t < len(data)
+              and _label_placeable(segments, gaps, code_insns, t)}
+    lines: List[_Line] = []
+    placed_done: set = set()
+
+    def put_label(pos: int) -> None:
+        if pos in placed and pos not in placed_done:
+            placed_done.add(pos)
+            lines.append(_Line(f"{indent}{labels[pos]}:", defs=(pos,)))
+
+    def put_note(text: str) -> None:
+        lines.append(_Line(text, is_comment=True))
+
+    def byte_items(start: int, end: int) -> List[str]:
+        return [_data_byte(byte) for byte in data[start:end]]
+
+    def run_db(start: int, end: int, items_for) -> None:
+        """Emit data[start:end] as db items, placing labels at every cut."""
+        put_label(start)
+        cuts = sorted(c for c in placed if start < c < end)
+        bounds = [start] + cuts + [end]
+        for idx in range(len(bounds) - 1):
+            if idx:
+                put_label(bounds[idx])
+            for text, size in _emit_db_lines(items_for(bounds[idx], bounds[idx + 1]),
+                                             indent, max_line):
+                lines.append(_Line(text, nbytes=size))
 
     for kind, start, end, payload in segments:
         if kind == "string":
-            lines.append(f"{{ Pascal short string at {start:04X}h }}")
-            emit_db([_data_byte(len(payload)), *_db_string_items(payload)])  # type: ignore[arg-type]
+            put_note(f"{{ Pascal short string at {start:04X}h }}")
+
+            def record_items(s: int, e: int, start: int = start) -> List[str]:
+                # the length byte belongs to the record; payload re-splits by items
+                if s == start:
+                    return [_data_byte(data[s]), *_db_string_items(data[s + 1:e])]
+                return _db_string_items(data[s:e])
+
+            run_db(start, end, record_items)
             continue
         region_kind = gaps[start][1]
-        lines.append(f"{{ {region_kind} at {start:04X}h..{end:04X}h }}")
+        put_note(f"{{ {region_kind} at {start:04X}h..{end:04X}h }}")
         if region_kind != "code":
-            emit_db([_data_byte(byte) for byte in data[start:end]])
+            run_db(start, end, byte_items)
             continue
         for i in code_insns[start]:
-            if i.addr in labels:
-                lines.append(f"{indent}{labels[i.addr]}:")
+            put_label(i.addr)
             if i.mnemonic == "db":
-                emit_db([_data_byte(b) for b in i.raw])
-            elif i.reloc:
-                lines.append(f"{indent}{{ {i.text}  -- segment reloc, emitted as data }}")
-                emit_db([_data_byte(b) for b in i.raw])
-            elif i.far_call is not None:
-                lines.append(f"{indent}{{ {i.text}  -- far transfer, emitted as data }}")
-                emit_db([_data_byte(b) for b in i.raw])
-            else:
-                lines.append(indent + basm(i, labels, None))
+                run_db(i.addr, i.end, byte_items)
+                continue
+            note = db_note(i, labels)
+            if note is not None:
+                put_note(_comment_line(indent, i.text, note, max_line))
+                run_db(i.addr, i.end, byte_items)
+                continue
+            refs = ((i.branch_target,) if i.branch_target is not None
+                    and i.branch_target in labels else ())
+            lines.append(_Line(indent + basm(i, labels, None), nbytes=len(i.raw),
+                               refs=refs, insn=i))
     return lines
+
+
+def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
+                       code_offsets: Optional[Set[int]] = None,
+                       labels: Optional[Dict[int, str]] = None) -> List[str]:
+    """Format pre-entry bytes as compilable BASM within max_line (see _pre_entry_items)."""
+    return [line.text for line in _pre_entry_items(data, indent, max_line, code_offsets, labels)]
+
+
+# Cut a statement part once its metric reaches this, leaving
+# headroom below TPC's Error 124 limit of 32760 for the line
+# that crosses it and for the close-time overhead (probes
+# C1976..C1985: the check at the routine `end;` adds a further
+# 24..40 units; BOMBKI's passing part bounds it below 57 for
+# composed parts).
+_STMT_TARGET = 32700.0
+
+
+def _line_cost(line: _Line, def_index: Dict[int, int], idx: int) -> float:
+    """Metric one line adds to its statement part (see _Line docstring)."""
+    if line.is_comment:
+        return 0.0                       # comment lines cost nothing (probe KD77)
+    cost = line.nbytes + 1.5 + 1.5 * len(line.defs)
+    for target in line.refs:
+        if def_index.get(target, len(def_index)) > idx:
+            cost += 2.0                  # forward reference: fixup (probe BRAN)
+        elif (line.insn is not None and line.insn.raw
+                and line.insn.raw[0] in _SHORT_JUMP_OPS):
+            cost += 2.0                  # short backward jump (probes 18/19)
+    return cost
+
+
+def _group_metric(group: List[_Line]) -> float:
+    def_index: Dict[int, int] = {}
+    for idx, line in enumerate(group):
+        for target in line.defs:
+            def_index[target] = idx
+    return sum(_line_cost(line, def_index, idx) for idx, line in enumerate(group))
+
+
+def _split_statements(items: List[_Line]) -> List[List[_Line]]:
+    """Cut `items` into statement parts, each within TPC's Error 124 limit.
+
+    A cut may not separate a label definition from one of its references
+    (TPC rejects cross-statement label references with Error 82); where a
+    cut would, the crossing instruction lines are re-emitted as `db` data
+    with their exact bytes, which removes the reference.
+    """
+    while True:
+        def_index: Dict[int, int] = {}
+        for idx, line in enumerate(items):
+            for target in line.defs:
+                def_index[target] = idx
+        # forbid[c]..: number of label edges spanning the cut after line c
+        forbid = [0] * (len(items) + 1)
+        for idx, line in enumerate(items):
+            for target in line.refs:
+                other = def_index.get(target)
+                if other is None or other == idx:
+                    continue
+                lo, hi = min(idx, other), max(idx, other)
+                forbid[lo] += 1
+                forbid[hi] -= 1
+        groups: List[List[_Line]] = []
+        start = 0
+        acc = 0.0
+        pending = 0
+        blocked_at = None
+        for idx, line in enumerate(items):
+            cost = _line_cost(line, def_index, idx)
+            # Cut before a line that would push the part over the
+            # target, so no part's metric exceeds it - not even the
+            # last part, and not by the overshoot of a large `db`
+            # line (a wrapped string line can cost over 80 units).
+            # `pending` is the number of label edges spanning the cut
+            # after line idx-1, which is where this cut would go.
+            if acc + cost > _STMT_TARGET:
+                if pending:
+                    blocked_at = idx - 1
+                    break
+                groups.append(items[start:idx])
+                start = idx
+                acc = 0.0
+                pending = 0
+            acc += cost
+            pending += forbid[idx]
+        if blocked_at is None:
+            groups.append(items[start:])
+            return groups
+        # A label edge blocks the cut: re-emit the crossing references as
+        # data (removing those edges) and walk again.
+        if not _convert_crossed(items, blocked_at, def_index):
+            raise RuntimeError("statement split blocked by an irreducible label edge")
+
+
+def _convert_crossed(items: List[_Line], cut: int, def_index: Dict[int, int]) -> Set[int]:
+    """Rewrite instructions whose label reference crosses the cut after `cut` as data.
+
+    Returns the indexes of the rewritten instruction lines.
+    """
+    crossed = set()
+    for idx, line in enumerate(items):
+        if line.insn is None or not line.refs:
+            continue
+        for target in line.refs:
+            other = def_index.get(target)
+            if other is None:
+                continue
+            if min(idx, other) <= cut < max(idx, other):
+                crossed.add(idx)
+    for idx in sorted(crossed, reverse=True):
+        ins = items[idx].insn
+        note = "label in another asm statement, emitted as data"
+        replacement = [_Line(_comment_line("    ", ins.text, note, 100), is_comment=True)]
+        replacement += _db_lines([_data_byte(b) for b in ins.raw])
+        items[idx:idx + 1] = replacement
+    return crossed
 
 
 def render_data_inline(data: bytes, indent: str = "  ", bytes_per_line: int = 16) -> List[str]:
@@ -381,13 +629,73 @@ def render_inline(insns: List[Insn], indent: str = "    ") -> List[str]:
     return [f"{indent}inline("] + lines + [f"{indent});"]
 
 
+def _asm_groups(data: bytes) -> List[List[_Line]]:
+    """Statement groups for an asm-dialect program's main-block code.
+
+    Empty for inline dialects and for programs without code; a single group
+    when everything fits into one statement part (the common case), else one
+    group per procedure wrapper - see _split_statements.
+    """
+    art = detect(data)
+    if art.kind != "exe" or art.version not in PROFILES \
+            or PROFILES[art.version].dialect != "asm":
+        return []
+    _, split, system_seg, labels, pre_entry_relocs = analyse(data)
+    if not (split.pre_entry or split.body):
+        return []
+    # Labels are local to an asm statement (across statements TPC reports
+    # Error 82), so the splitter either keeps both sides of a reference
+    # together or re-enters the instruction as data.
+    pre_segments = pre_gaps = pre_insns = None
+    if split.pre_entry:
+        pre_segments, pre_gaps, pre_insns = _pre_entry_segments(
+            split.pre_entry, pre_entry_relocs)
+    targets = {i.branch_target for i in split.body if i.branch_target is not None}
+    if pre_insns is not None:
+        targets |= {i.branch_target for insns in pre_insns.values() for i in insns
+                    if i.branch_target is not None}
+    if pre_segments is not None:
+        for t in targets:
+            if 0 <= t < len(split.pre_entry) and _label_placeable(
+                    pre_segments, pre_gaps, pre_insns, t):
+                labels[t] = f"@L{t:04X}"
+    body_end = split.body[-1].end if split.body else None
+    if body_end is not None and body_end in targets:
+        labels[body_end] = f"@L{body_end:04X}"
+    items: List[_Line] = []
+    if split.pre_entry:
+        items.extend(_pre_entry_items(split.pre_entry, code_offsets=pre_entry_relocs,
+                                      labels=labels))
+    for i in split.body:
+        if i.addr in labels:
+            items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+        if i.mnemonic == "db":
+            items.extend(_db_lines([_data_byte(b) for b in i.raw]))
+            continue
+        note = db_note(i, labels)
+        if note is not None:
+            items.append(_Line(_comment_line("    ", i.text, note, 100), is_comment=True))
+            items.extend(_db_lines([_data_byte(b) for b in i.raw]))
+            continue
+        refs = ((i.branch_target,) if i.branch_target is not None
+                and i.branch_target in labels else ())
+        items.append(_Line("    " + basm(i, labels, system_seg), nbytes=len(i.raw),
+                           refs=refs, insn=i))
+    if body_end is not None and body_end in labels:
+        items.append(_Line(f"  {labels[body_end]}:", defs=(body_end,)))
+    return _split_statements(items)
+
+
 def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
     art = detect(data)
     if art.kind == "tpu":
         from .tpu import reconstruct_unit
         return reconstruct_unit(data, name)
-    art, split, system_seg, labels, pre_entry_relocs = analyse(data)
+    art, split, _, _, _ = analyse(data)
     prof = PROFILES[art.version]
+    # The statement split (Error 124) is known before anything is written out.
+    groups = _asm_groups(data) if prof.dialect == "asm" else []
+
     out: List[str] = [f"{{ tpdecomp: reconstructed from {os.path.basename(name)} (Turbo Pascal {art.version}) }}"]
     if split.matched:
         out.append("{ dropped synthetic code: System init call, main frame (push/pop bp), "
@@ -395,25 +703,35 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
     else:
         out.append("{ WARNING: compiler glue pattern not recognised; whole block kept }")
     if split.pre_entry:
-        out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
+        if len(groups) > 1:
+            out.append("{ pre-entry code-segment bytes are emitted in the procedures below }")
+        else:
+            out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
     out.append(f"program {_pascal_ident(name)};")
+    if len(groups) > 1:
+        # One statement part cannot hold the whole code (TPC rejects it with
+        # Error 124), so each piece becomes a called procedure: procedures are
+        # emitted in declaration order, keeping the original byte order, and
+        # the calls keep the pieces referenced so TPC emits them at all.
+        out.append("{ code is split into procedures: one statement part has a size limit (Error 124) }")
+        for index, group in enumerate(groups):
+            out.append(f"procedure _C{index};")
+            out.append("begin")
+            out.append("  asm")
+            out.extend(line.text for line in group)
+            out.append("  end;")
+            out.append("end;")
     out.append("begin")
-    if split.pre_entry:
-        if prof.dialect == "asm":
-            out.append("  asm")
-            out.extend(_pre_entry_listing(split.pre_entry, code_offsets=pre_entry_relocs))
-            out.append("  end;")
-        else:
+    if len(groups) > 1:
+        out.extend(f"  _C{index};" for index in range(len(groups)))
+    elif prof.dialect == "asm" and groups:
+        out.append("  asm")
+        out.extend(line.text for line in groups[0])
+        out.append("  end;")
+    elif prof.dialect != "asm":
+        if split.pre_entry:
             out.extend(render_data_inline(split.pre_entry, "  "))
-    if split.body:
-        if prof.dialect == "asm":
-            out.append("  asm")
-            for i in split.body:
-                if i.addr in labels:
-                    out.append(f"  {labels[i.addr]}:")
-                out.append("    " + basm(i, labels, system_seg))
-            out.append("  end;")
-        else:
+        if split.body:
             out.extend(render_inline(split.body, "  "))
     out.append("end.")
     return "\n".join(out) + "\n"

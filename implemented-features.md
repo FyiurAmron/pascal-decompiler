@@ -25,6 +25,27 @@
   branch targets, which TP's assembler never accepts, still need label emission for
   targets inside emitted records and a separate device for cross-block jumps.
 
+## EXE pre-entry code compiles under TPC 7.0
+
+- The whole pre-entry code-segment listing compiles under TPC 7.0 for both
+  BOMBKI (64560 bytes) and OTCHLAN (54784 bytes). TPC's Error 124 (statement
+  part too large) limits one statement part to a metric of 32760: generated
+  bytes + 1.5 per line + 1.5 per label + 2 per forward reference + 2 per short
+  backward jump, plus a close-time overhead of 24..40 at the routine `end;`
+  (all calibrated by probes 10-19, see `analysis-log.md`). The listing is
+  therefore cut into statement parts at a 32700 cap - each part becomes a
+  `procedure _C<i>` called from the main block in byte order - cutting before
+  the line that would cross the cap so no part exceeds it. A cut never
+  separates a label from one of its references (Error 82); a crossing
+  instruction is re-emitted as `db` data instead.
+- Capstone forms TPC 7.0 rejects are rewritten where a same-bytes spelling
+  exists (`lds si, [bp + 4]` with `dword ptr`, bare string mnemonics,
+  `int 3`, `cwd`/`cbw` for the bare 99/98 bytes); forms with no accepted
+  spelling (fs:/gs: overrides, `salc`, 80186+/80286+/x87 forms under the
+  default directives, far transfers, undecodable bytes, and instructions
+  whose label reference would cross a statement-part cut) are kept as exact
+  `db` data with a comment stating the reason.
+
 ## EXE startup glue
 
 - TP 7.0 startup matching handles the extended linked-unit startup sequence present in BOMBKI,

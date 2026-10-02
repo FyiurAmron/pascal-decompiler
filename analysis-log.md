@@ -102,3 +102,54 @@
   upper-cased. TPC stops at the first error, so compiling the full reconstructed listing is
   an iterative fix-and-retry loop (first failures seen: BOMBKI line 277 `cdq`, OTCHLAN line
   18 `lds si, ptr [bp + 4]`).
+
+- Error 124 ("Statement part too large") was calibrated with synthetic probes
+  (build/tmp/probe10-probe19.py). The metric a statement part accumulates is:
+  generated code bytes + 1.5 per non-comment source line + 1.5 per label
+  definition + 2 per forward label reference + 2 per short backward jump (a
+  backward label reference on a jump opcode 0x70-0x7F, 0xE0-0xE3 or 0xEB),
+  checked against a limit of 32760 after every line. Exact fits: P30K (packed
+  db lines) crosses at its 1986th db line, N20K (one nop per line) at the
+  13104th, W11K (dw items) at the 9360th - each the first line where the
+  metric reaches the limit. Comment lines and comment characters are free
+  (KC77 blanked comment contents, KD77 removed the lines entirely, both still
+  compiled at the same content size); string-literal characters only count
+  through the bytes they occupy (S350). The budget is per compound statement,
+  not per asm statement: separate asm statements in one begin..end share it
+  (probe13: two/three statements fail at the same cumulative size as one), but
+  it resets for every procedure (probe14: several full-size procedures compile
+  together). Procedure code that is never referenced is not emitted at all
+  (probe14/15: unreferenced procedures compile but the EXE stays tiny), so any
+  split wrapper procedures must be called from the main block.
+
+- The backward-jump charge was pinned by self-jump probes (probe18 JNB/JNC,
+  probe19 PJP/PJL/PJE): a label immediately followed by a backward jump to it
+  costs 2 units per pair beyond the line/label/byte terms - jmp and jne fail
+  at identical lines, and jp/jle/je do too (PJP200, PJL200, PJE200 all fail
+  at line 2235 = the 166th pair). Near backward jumps (E9) and backward calls
+  (E8) are not charged: OTCHLAN's first statement part (D100 in probe17, the
+  real 8513-line part) fails only at its closing `end;` even though charging
+  all 31 of its short backward jumps would cross the limit mid-part; TPC's
+  own charge for that part is between 10 and 29 of those 31 jumps (the exact
+  subset rule is unidentified - possibly a displacement bound - but charging
+  all of them is the safe upper bound for splitting).
+
+- There is also a close-time check at the routine `end;`: the part's final
+  metric plus an overhead of 24..40 units (probes C1976..C1985 in probe19:
+  C1983 with metric 32719.5 compiles, C1984 with 32736.0 fails at `end;`).
+  For composed parts the only upper bound is BOMBKI's passing first part
+  (metric 32703, 301 forward refs, 7550 lines), which bounds the overhead
+  below 57. The splitter therefore caps every part's metric at 32700 and
+  cuts before the line that would cross the cap (not after it), so no part
+  exceeds the cap even by a large wrapped `db` line's overshoot (up to ~80
+  units) or in the final part.
+
+- The statement split: `reconstruct.py` cuts the instruction stream into
+  statement parts at that cap and emits each part as a `procedure _C<i>`
+  called from the main block, preserving declaration order = byte order.
+  A cut may not separate a label definition from one of its references
+  (TPC rejects cross-statement label references with Error 82 in both
+  directions), so where a cut would, the crossing instruction lines are
+  re-emitted as `db` data with their exact bytes and a comment saying why.
+  With the calibrated model both full listings compile under TPC 7.0:
+  BOMBKI (64560 bytes, 3 parts) and OTCHLAN (54784 bytes, 3 parts).
