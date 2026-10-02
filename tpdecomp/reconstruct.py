@@ -262,18 +262,8 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
         code_signature = sum(1 for b in region if b in (0x55, 0x89, 0xE5, 0x8B, 0xEC, 0xE8, 0xE9, 0x9A, 0xEA, 0xB8, 0xBA, 0xBB, 0xB9))
         if code_signature * 4 >= len(region) and len(region) >= 8:
             return "code"
-        # Pascal short string table (dense length-prefixed)
-        ps_count = 0
-        i = 0
-        while i < len(region):
-            L = region[i]
-            if 1 <= L <= 80 and i + 1 + L <= len(region):
-                ps_count += 1
-                i += 1 + L
-            else:
-                i += 1
-        if ps_count >= 3:
-            return "Pascal short-string table"
+        # Remaining regions are gaps between records the string detector
+        # already rejected: nothing here qualifies as likely strings.
         return "raw data"
 
     def emit_hex(end: int) -> None:
