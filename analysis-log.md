@@ -14,6 +14,21 @@
   they form a plausible length-prefixed sequence. Tests cover both executables, controls, high
   bytes, escaped literals, and compiler acceptance of long DB strings.
 
+- Each recognized string record also carries a confidence kind in its comment.
+  A record is code-referenced when an instruction in the main block or a
+  pre-entry code gap names its address directly: Capstone renders an
+  immediate operand and a register-free (direct) memory operand as `0xHEX`,
+  while a displacement always follows a register inside brackets
+  (`[bx + 0x30]`) and names no absolute address, so only bare `0xHEX`
+  operands count. Measured on the sample EXEs this is the expected
+  reference set: BOMBKI 592 of 736 records and OTCHLAN 567 of 847, every
+  one carrying at least one `mov di, <addr>`-style address load or a
+  direct memory access (arithmetic constants alone mark no record on
+  either executable). Unreferenced records classify by content: a one-byte
+  payload, a control (1-31) or 127 byte, or under 80% printable ASCII
+  marks only a possible string (BOMBKI 107, OTCHLAN 221); the rest keep
+  the plain Pascal short string name (BOMBKI 37, OTCHLAN 59).
+
 - Pre-entry regions are classified into four kinds: likely strings (emitted individually by the
   record detector), relocation fixups, code, and unclassified. Gap regions that the record
   detector rejected are never re-labeled as string tables; they are annotated only as

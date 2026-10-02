@@ -336,6 +336,50 @@ def _db_lines(items: List[str], indent: str = "    ", max_line: int = 100) -> Li
     return [_Line(text, nbytes=size) for text, size in _emit_db_lines(items, indent, max_line)]
 
 
+_HEX = r"0x[0-9A-Fa-f]+"
+
+
+def _direct_references(insns: List[Insn]) -> Set[int]:
+    """Addresses an instruction names directly.
+
+    Capstone renders an immediate operand and a register-free
+    (direct) memory operand as `0xHEX`; a displacement always
+    sits in brackets after a register (`[bx + 0x12]`) and names
+    no absolute address, so only bare `0xHEX` operands count.
+    """
+    out: Set[int] = set()
+    for ins in insns:
+        for operand in ins.op_str.split(", "):
+            if "[" in operand:
+                inner = operand[operand.index("[") + 1:operand.rindex("]")]
+                if inner.startswith("0x") and re.fullmatch(_HEX, inner):
+                    out.add(int(inner, 16))
+            elif re.fullmatch(_HEX, operand):
+                out.add(int(operand, 16))
+    return out
+
+
+def _string_kind(start: int, text: bytes,
+                 referenced: Optional[Set[int]]) -> str:
+    """Comment name for one Pascal short-string record.
+
+    A record with a direct code reference to its address is a
+    code-referenced string. Otherwise a record whose length byte
+    is 01h, that holds a control (1-31) or 127 byte, or that is
+    under 80% printable ASCII is only a possible string - all
+    three are unlikely but not impossible. Everything else is a
+    plain Pascal short string.
+    """
+    if referenced is not None and start in referenced:
+        return "code-referenced Pascal short string"
+    printable = sum(1 for byte in text if 0x20 <= byte <= 0x7E)
+    if (len(text) == 1
+            or any(byte <= 0x1F or byte == 0x7F for byte in text)
+            or printable < len(text) * 0.8):
+        return "possible Pascal short string"
+    return "Pascal short string"
+
+
 def _pre_entry_segments(data: bytes, code_offsets: Optional[Set[int]] = None):
     """Split pre-entry bytes into string records and gaps; disassemble code gaps.
 
@@ -398,7 +442,9 @@ def _label_placeable(segments, gaps, code_insns, target: int) -> bool:
 
 def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 100,
                      code_offsets: Optional[Set[int]] = None,
-                     labels: Optional[Dict[int, str]] = None) -> List[_Line]:
+                     labels: Optional[Dict[int, str]] = None,
+                     referenced: Optional[Set[int]] = None
+                     ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
     String records become `db length, 'text'` records; gaps are classified.
@@ -408,11 +454,18 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 100,
     instruction starts), and branch instructions whose target has no label
     keep their exact bytes as `db` data with an explanatory comment - as do
     undecodable bytes, segment relocations, far transfers, and instruction
-    forms TPC does not accept.
+    forms TPC does not accept. `referenced` holds addresses named directly
+    by code outside `data` (the main block); each string record's comment
+    states whether code references it (see _string_kind).
     """
     if not data:
         return []
     segments, gaps, code_insns = _pre_entry_segments(data, code_offsets)
+    if referenced is None:
+        referenced = set()
+    # Code inside the pre-entry area references records directly too.
+    referenced = referenced | _direct_references(
+        [i for insns in code_insns.values() for i in insns])
     if labels is None:
         labels = {i.branch_target: f"@L{i.branch_target:04X}"
                   for insns in code_insns.values() for i in insns
@@ -449,7 +502,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 100,
 
     for kind, start, end, payload in segments:
         if kind == "string":
-            put_note(f"{{ Pascal short string at {start:04X}h }}")
+            put_note(f"{{ {_string_kind(start, payload, referenced)} "
+                     f"at {start:04X}h }}")
 
             def record_items(s: int, e: int, start: int = start) -> List[str]:
                 # the length byte belongs to the record; payload re-splits by items
@@ -483,9 +537,12 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 100,
 
 def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
                        code_offsets: Optional[Set[int]] = None,
-                       labels: Optional[Dict[int, str]] = None) -> List[str]:
+                       labels: Optional[Dict[int, str]] = None,
+                       referenced: Optional[Set[int]] = None) -> List[str]:
     """Format pre-entry bytes as compilable BASM within max_line (see _pre_entry_items)."""
-    return [line.text for line in _pre_entry_items(data, indent, max_line, code_offsets, labels)]
+    return [line.text for line in _pre_entry_items(data, indent, max_line,
+                                                   code_offsets, labels,
+                                                   referenced)]
 
 
 # Cut a statement part once its metric reaches this, leaving
@@ -662,10 +719,13 @@ def _asm_groups(data: bytes) -> List[List[_Line]]:
     body_end = split.body[-1].end if split.body else None
     if body_end is not None and body_end in targets:
         labels[body_end] = f"@L{body_end:04X}"
+    # Addresses the main block names directly: a string record
+    # with such a reference is code-referenced (see _string_kind).
+    referenced = _direct_references(split.body)
     items: List[_Line] = []
     if split.pre_entry:
         items.extend(_pre_entry_items(split.pre_entry, code_offsets=pre_entry_relocs,
-                                      labels=labels))
+                                      labels=labels, referenced=referenced))
     for i in split.body:
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))

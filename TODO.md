@@ -5,8 +5,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 ## Remaining work
 
-1. Extend Pascal short-string recognition beyond pre-entry tables and improve confidence for
-   isolated strings. Keep ambiguous bytes hexadecimal rather than guessing at code or other data.
+1. Extend Pascal short-string recognition beyond pre-entry tables (pre-entry records
+   already carry the three-kind confidence split: code-referenced, plain, possible).
+   Keep ambiguous bytes hexadecimal rather than guessing at code or other data.
 
 2. Resolve far relocs
 
