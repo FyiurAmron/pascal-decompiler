@@ -168,3 +168,46 @@
   re-emitted as `db` data with their exact bytes and a comment saying why.
   With the calibrated model both full listings compile under TPC 7.0:
   BOMBKI (64560 bytes, 3 parts) and OTCHLAN (54784 bytes, 3 parts).
+
+- Round-trip accuracy, measured end to end (build/tmp/roundtrip.py,
+  fidelity.py, bytecmp.py): the byte stream the listing intends to emit
+  is byte-identical to the original's pre-entry area plus main-block body
+  (BOMBKI 62881 bytes, OTCHLAN 53125 bytes - exact). TPC re-assembles
+  that stream with only benign re-encodings: near jumps (E9) shortened
+  to short jumps (EB) when the target is in range, mov/add/sub opcode
+  direction swapped (8B/89, 03/01, 2B/29), and imm16 forms shortened to
+  sign-extended imm8 (81 -> 83); relative displacements adjust to the
+  shifted layout so every branch and call still reaches its label. Net
+  content change: BOMBKI -4 bytes, OTCHLAN -24 bytes.
+
+- The recompiled EXE is compile-clean and instruction-equivalent but not
+  byte-identical and not runtime-correct. Measured causes: (1) each of
+  the three wrapper procedures adds 12 bytes of TPC-generated glue
+  (push bp; mov bp,sp; xor ax,ax; call far StackCheck ... pop bp; ret),
+  so the pre-entry content lands shifted - the net displacement between
+  an original offset and its rebuilt position is about +10 to +31 bytes
+  in BOMBKI and -2 to +12 in OTCHLAN (glue minus re-encoding savings),
+  and the entry point moves (BOMBKI B0CF -> F5C1). Every absolute data
+  reference in the body and pre-entry code (mov di, 7A2h-style immediates
+  and direct memory operands like mov ax, [182h]) still names the
+  original offset, so the rebuilt EXE reads data from the wrong address:
+  a reference to offset X reads the bytes that were at X minus the local
+  shift. (2) The original's extended unit-startup is dropped: a second
+  far call before the frame (BOMBKI call far 1C0F:000D, OTCHLAN call
+  far 1B4C:000D) and, for BOMBKI only, a three-instruction sequence
+  after the stack check (call far 1C71:0C79; call near 116EF; call far
+  1C0F:031A). split_main recognizes the unit-init call but Split does
+  not carry it, so those unit initializers never run in the rebuilt EXE.
+  (3) The image beyond the main code segment is not reconstructed at all:
+  BOMBKI 57120 of 120048 image bytes and OTCHLAN 65280 of 118448 - the
+  program's data segments and the System unit code segment (BOMBKI's far
+  relocations resolve to segments at image offsets 62928, 76240, 114928
+  and 116496; the last 3552 bytes are the System unit's own code). The
+  rebuilt image is 64480 (BOMBKI) and 54704 (OTCHLAN) bytes.
+
+- Compiler-build fingerprint: OTCHLAN's original was compiled with a
+  different TPC 7.0 build than the one used for recompilation - its
+  StackCheck routine sits at offset 0530 while the recompiling TPC
+  generates the stack-check call to 02CD. BOMBKI matches the recompiling
+  build exactly (StackCheck at 02CD in both), so its startup glue is
+  reproduced one-for-one apart from the dropped unit-init calls above.
