@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from .detect import Artifact, detect
-from .disasm import Insn, basm, disassemble
+from .disasm import Insn, basm, disassemble, sweep_until
 from .mz import main_segment, parse_mz
 
 
@@ -227,49 +227,31 @@ def _db_string_items(text: bytes, max_literal: int = 64) -> List[str]:
     return items
 
 
-_FLOW_MNEMONICS = frozenset({
-    "jmp", "ljmp", "jnz", "jz", "je", "jne", "ja", "jb", "jae", "jbe", "jg", "jl",
-    "jge", "jle", "call", "lcall", "ret", "retn", "retf", "loop", "loopz", "loopnz",
-    "jcxz",
-})
+_PROLOGUE = b"\x55\x89\xe5"
 
 
-def _looks_like_code(region: bytes) -> bool:
-    """Linear-sweep evidence that an opaque range is machine code.
+def _procedure_spans(data: bytes, max_span: int = 0x10000) -> List[Tuple[int, int]]:
+    """Locate procedure bodies: prologue -> matching epilogue.
 
-    Requirements:
-    - >= 32 bytes;
-    - 100% of bytes decode as 16-bit instructions, except undecodable bytes
-      within 8 bytes of either edge: gaps are delimited by string-record
-      adjacency, not instruction boundaries, so the first/last few bytes can
-      be padding or an orphaned prefix byte - real code never fails to decode
-      in its middle (verified on all BOMBKI/OTCHLAN gaps);
-    - either a TP procedure prologue (`push bp; mov bp,sp`) somewhere in the
-      region, or >= 12% of decoded instructions being control flow
-      (branches, calls, returns). The prologue alone only covers ~20-30% of
-      code gaps (most start mid-procedure), so it is OR-ed with the flow
-      ratio, which was calibrated on known unit code vs string payloads.
+    A span runs from a prologue (`push bp; mov bp,sp`) to its epilogue
+    (`[mov sp,bp] pop bp; ret*`), and the linear sweep in between must decode
+    without a single undecodable byte. Everything inside a located span is
+    code - including fragments the string record detector split out of the
+    middle: strings sitting between a procedure's prologue and epilogue do not
+    end the procedure, so mid-procedure gaps need no prologue of their own.
     """
-    if len(region) < 32:
-        return False
-    insns = disassemble(region, 0, set())
-    n = len(region)
-    edge = 8
-    for k, i in enumerate(insns):
-        if i.mnemonic != "db":
-            continue
-        start = sum(len(x.raw) for x in insns[:k])
-        if start >= edge and start + len(i.raw) <= n - edge:
-            return False
-    real = [i for i in insns if i.mnemonic != "db"]
-    if not real:
-        return False
-    has_prologue = any(a.raw == b"\x55" and b.raw == b"\x89\xe5"
-                       for a, b in zip(real, real[1:]))
-    if has_prologue:
-        return True
-    flow = sum(1 for i in real if i.mnemonic.split()[0] in _FLOW_MNEMONICS)
-    return flow / len(real) >= 0.12
+    spans: List[Tuple[int, int]] = []
+    i = data.find(_PROLOGUE)
+    while i >= 0:
+        start = i + len(_PROLOGUE)
+        end = sweep_until(
+            data[start:min(len(data), i + max_span)], start,
+            lambda prev, ins: prev == "pop bp"
+            and ins.mnemonic in ("ret", "retn", "retf"))
+        if end is not None:
+            spans.append((i, end))
+        i = data.find(_PROLOGUE, start)
+    return spans
 
 
 def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
@@ -292,27 +274,31 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
         if not line.endswith("db"):
             lines.append(line)
 
-    def _classify_region(data: bytes, start: int, end: int, reloc_offsets: Optional[Set[int]]) -> str:
+    spans = _procedure_spans(data)
+
+    def _classify_region(start: int, end: int, reloc_offsets: Optional[Set[int]]) -> str:
         """Heuristic classification of a pre-entry byte range."""
         if start >= end:
             return "empty"
         if reloc_offsets is None:
             reloc_offsets = set()
-        region = data[start:end]
         # Relocation fixup density
         reloc_count = sum(1 for off in reloc_offsets if start <= off < end - 1)
         if reloc_count * 2 >= (end - start):
             return "relocation fixups"
-        if _looks_like_code(region):
+        # Majority of the range lies inside a located procedure span.
+        covered = sum(max(0, min(end, b) - max(start, a)) for a, b in spans)
+        if covered * 2 >= end - start:
             return "code"
         # Remaining regions are gaps between records the string detector
-        # already rejected: nothing here qualifies as likely strings.
+        # already rejected and no procedure covers: nothing here qualifies
+        # as likely strings and there is no evidence of code.
         return "unclassified"
 
     def emit_hex(end: int) -> None:
         nonlocal pos
         if pos < end:
-            kind = _classify_region(data, pos, end, code_offsets)
+            kind = _classify_region(pos, end, code_offsets)
             lines.append(f"{{ {kind} at {pos:04X}h..{end:04X}h }}")
         emit_db([_data_byte(byte) for byte in data[pos:end]])
         pos = end
