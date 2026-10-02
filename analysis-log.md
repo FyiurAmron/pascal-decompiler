@@ -353,3 +353,51 @@
   practical limit of the round trip: the intended
   byte stream is exact, but TPC re-assembly lands
   each part a few bytes past its original offset.
+
+- Probes N2-N4 (build/tmp/const_scope.py)
+  pin down the const mechanism. A
+  procedure-level `const` declaration is
+  placed before its procedure (interleaved)
+  when it is used, but an unused
+  procedure-level const is dropped entirely
+  (N2 and N4 keep only the frame: push bp;
+  mov bp,sp; nop; pop bp; ret). A used one
+  (N3) lands at offset 0 ahead of the
+  procedure, and the referencing assignment
+  (x := s) compiles to a string-move
+  sequence (mov di,0; push cs; push di; lea
+  di,[bp-N]; push ss; push di; mov ax,0ffh;
+  push ax; lcall MoveLeft) inside the
+  procedure. So the interleaved constants
+  are reachable in principle via used
+  procedure-level consts, but each used const
+  drags in its referencing assignment, and
+  that generated move code must byte-match
+  the original's - which means decompiling
+  the assignment patterns out of the
+  assembly. The wrapper glue shift
+  (+3/+5/+10 bytes for parts 0/1/2)
+  therefore remains the practical limit of
+  the round trip.
+
+- Probes N6-N8 (build/tmp/const_chain.py)
+  close the remaining avenue. A
+  const-to-const reference (const t = s)
+  does NOT keep the constant (N6 drops
+  both), but a dead assignment (x := s
+  with x never read, N7) does keep it
+  interleaved at offset 0 - and still
+  compiles to the full string-move
+  sequence (mov di,0; push cs; push di;
+  lea di,[bp-N]; push ss; push di; mov
+  ax,0ffh; push ax; lcall MoveLeft). So
+  every route that keeps a procedure-level
+  constant interleaved also emits its
+  referencing assignment's move code,
+  which must byte-match the original's.
+  The interleaved layout therefore
+  requires decompiling the assignment
+  patterns (to recover the variable
+  layout and strip the move code from the
+  asm block), and the wrapper glue shift
+  (+3/+5/+10) remains the practical limit.
