@@ -15,8 +15,10 @@
   bytes, escaped literals, and compiler acceptance of long DB strings.
 
 - Pre-entry regions are classified into four kinds: likely strings (emitted individually by the
-  record detector), relocation fixups, code, and raw data. Gap regions that the record detector
-  rejected are never re-labeled as string tables; they are annotated only as relocation fixups,
-  code, or raw data. BOMBKI's pre-entry area shows alternating string records and code/raw
-  regions; OTCHLAN has string records interleaved with code and raw data. Relocations are
-  embedded in code rather than forming dense fixup tables.
+  record detector), relocation fixups, code, and unclassified. Gap regions that the record
+  detector rejected are never re-labeled as string tables; they are annotated only as
+  relocation fixups, code, or unclassified (the fallback makes no type claim, since code-like
+  byte streams can fail the density test). BOMBKI's pre-entry area shows alternating string
+  records and code/unclassified regions; OTCHLAN has string records interleaved with code-like
+  and unclassified regions. Relocations are embedded in code rather than forming dense fixup
+  tables.
