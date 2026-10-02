@@ -284,3 +284,30 @@
   F5C1 -> F5AC; OTCHLAN CF9D -> CF7C). Rebuilt images: BOMBKI
   64528 and OTCHLAN 54752 bytes. Both listings still compile
   under TPC 7.0 and all 114 tests pass.
+
+- The pre-entry string detector has false positives in
+  code regions. Example (BOMBKI): the first code gap
+  was taken as 073Ch..076Bh (47 bytes), but the bytes
+  at 076Bh are not a string record - they are the tail
+  of the code. The detector read the cmp immediate 0C
+  at 076Bh as a length prefix and the next 12 code
+  bytes as a "string". Disassembling the raw bytes
+  straight through shows the code runs on: 83 3E 90 01
+  0C (cmp word ptr [0x190],0x0C), 7E 0D (jle), 83 3E
+  90 01 10 (cmp ...0x10), 7D 06 (jge), C7 06 62 00
+  0C 00 (mov word ptr [0x62],0x0C), and so on. So the
+  real boundary between the leading string table and
+  the first procedure is later than 073Ch, and the
+  "alternating string-run / code-gap" map overstates
+  the amount of string data: much of it is code the
+  detector misread as records.
+
+- Procedure boundaries are not recoverable by linear
+  disassembly alone: the procedure at 073Ch has no pop
+  bp; ret within the first 159 disassembled instructions
+  (the walk reaches 08FFh and stalls on a db B8h),
+  because the procedure body embeds data (jump tables
+  or inline literals) that a linear sweep decodes as
+  garbage. Recovering the real layout needs recursive
+  descent from the entry point and the call targets,
+  not a linear sweep.
