@@ -60,6 +60,32 @@ def disassemble(code: bytes, base: int, reloc_offsets: Set[int]) -> List[Insn]:
     return out
 
 
+def sweep_until(code: bytes, base: int, is_match) -> Optional[int]:
+    """Linear sweep that stops at the first undecodable byte or on a match.
+
+    `base` is the address of code[0]. For each decoded instruction,
+    `is_match(prev_text, ins)` is consulted (`prev_text` is the previous
+    instruction's full text - mnemonic plus operands - and None for the first
+    instruction); when it returns True, the sweep ends and the end address of
+    the matching instruction is returned. Returns None if decoding fails (or
+    the buffer runs out) before a match.
+    """
+    md = Cs(CS_ARCH_X86, CS_MODE_16)
+    view = memoryview(code)
+    pos = 0
+    prev = None
+    while pos < len(view):
+        got = list(md.disasm(view[pos:], base + pos, count=1))
+        if not got:
+            return None
+        ins = got[0]
+        if is_match(prev, ins):
+            return ins.address + len(ins.bytes)
+        prev = f"{ins.mnemonic} {ins.op_str}".strip()
+        pos += len(ins.bytes)
+    return None
+
+
 _HEX = re.compile(r"0x([0-9a-fA-F]+)")
 
 

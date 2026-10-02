@@ -123,12 +123,36 @@ def test_pre_entry_listing_accepts_short_pascal_strings_in_a_table():
     assert _pre_entry_listing(data)[1] == "    db 01h, 'A'"
 
 
-def test_pre_entry_region_with_tp_prologue_is_labeled_code():
-    # push bp; mov bp,sp followed by fully decodable instructions
-    data = b"\x55\x89\xE5" + b"\xB8\x01\x00\x50\x58" * 8
+def test_pre_entry_region_with_located_procedure_is_labeled_code():
+    # push bp; mov bp,sp ... mov sp,bp; pop bp; ret
+    data = b"\x55\x89\xE5" + b"\xB8\x01\x00\x50\x58" * 8 + b"\x8B\xE5\x5D\xC3"
     assert _pascal_string_runs(data) == []
     lines = _pre_entry_listing(data)
     assert lines[0] == f"{{ code at 0000h..{len(data):04X}h }}"
+
+
+def test_procedure_span_keeps_fragments_code_across_interrupting_string():
+    # A record detector string sits inside the procedure; the code fragments
+    # before and after it have no prologue/epilogue of their own but lie
+    # inside the located span, so both are still labeled code.
+    data = (b"\x55\x89\xE5"            # push bp; mov bp,sp
+            + b"\xB8\x01\x00\x50\x58"   # code
+            + b"\x0CINTERRUPTED!"       # length-prefixed record inside the procedure
+            + b"\xB8\x02\x00\x50\x58"   # code after the record
+            + b"\x8B\xE5\x5D\xC3")      # mov sp,bp; pop bp; ret
+    runs = _pascal_string_runs(data)
+    assert runs and runs[0][1][0] == (8, b"INTERRUPTED!")
+    lines = _pre_entry_listing(data)
+    assert lines[0] == "{ code at 0000h..0008h }"
+    assert "{ Pascal short string at 0008h }" in lines
+    assert "{ code at 0015h..001Eh }" in lines
+
+
+def test_prologue_without_epilogue_is_not_code():
+    # The trace must reach pop bp; ret - a lone prologue proves nothing.
+    data = b"\x55\x89\xE5" + b"\xB8\x01\x00\x50\x58" * 8
+    lines = _pre_entry_listing(data)
+    assert lines[0] == f"{{ unclassified at 0000h..{len(data):04X}h }}"
 
 
 def test_pre_entry_region_without_code_evidence_is_unclassified():

@@ -19,13 +19,13 @@
   detector rejected are never re-labeled as string tables; they are annotated only as
   relocation fixups, code, or unclassified (the fallback makes no type claim). The top header
   already says the emitted bytes are pre-entry data, so region comments carry only the kind -
-  repeating the prefix on every comment was noise. The code kind uses a linear-sweep
-  heuristic: >= 32 bytes, 100% instruction decode except within 8 bytes of either edge
-  (gaps are delimited by string-record adjacency, so edge bytes can be padding or an orphaned
-  prefix byte; real code never fails to decode in its middle), plus either a TP procedure
-  prologue (`push bp; mov bp,sp`) or >= 12% control-flow instructions. The prologue alone only
-  covers ~20-30% of code gaps (most start mid-procedure), hence the OR. Calibrated on known
-  unit code vs detected string payloads: BOMBKI 53/75 and OTCHLAN 144/225 gaps classified as
-  code; the rest are below 32 bytes or lack evidence (e.g. `out`/`in`/`rcl` sequences that are
-  data decoding as instructions). Relocations are embedded in code rather than forming dense
-  fixup tables.
+  repeating the prefix on every comment was noise. The code kind locates procedure spans over
+  the whole pre-entry area first: a span runs from a prologue (`push bp; mov bp,sp`) to its
+  matching epilogue (`[mov sp,bp] pop bp; ret*`), with the linear sweep in between required to
+  decode without a single undecodable byte. A gap is code when a majority of its bytes lie
+  inside a located span - so fragments split off by an interrupting string record need no
+  prologue of their own; the span covers them. Every prologue occurrence traces successfully
+  (BOMBKI 19/19, OTCHLAN 39/39 procedures), covering 74/75 and 225/225 gaps respectively;
+  an earlier control-flow-ratio proxy was dropped because it classified no gap the spans did
+  not already cover. The one uncovered BOMBKI fragment (43 bytes at 870Ch) has no prologue
+  overhead and stays unclassified.
