@@ -9,8 +9,11 @@
   Candidates overlapping relocation fixups are discarded. The likely-string records themselves
   are the string classification; remaining gap regions are heuristically annotated as
   relocation fixups, code, or unclassified - gaps the record detector rejected are never labeled
-  as string tables. This is a readability heuristic, not an assertion that every candidate is
-  a string. Directives are wrapped to stay within a 100-character source line.
+  as string tables, and region comments carry only the kind (the output header already states
+  the bytes are pre-entry data). The code kind requires a full linear-sweep decode with an
+  8-byte edge slack, plus a TP procedure prologue or a control-flow ratio of at least 12%.
+  This is a readability heuristic, not an assertion that every candidate is a string.
+  Directives are wrapped to stay within a 100-character source line.
 
 ## EXE startup glue
 

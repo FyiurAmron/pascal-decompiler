@@ -17,8 +17,15 @@
 - Pre-entry regions are classified into four kinds: likely strings (emitted individually by the
   record detector), relocation fixups, code, and unclassified. Gap regions that the record
   detector rejected are never re-labeled as string tables; they are annotated only as
-  relocation fixups, code, or unclassified (the fallback makes no type claim, since code-like
-  byte streams can fail the density test). BOMBKI's pre-entry area shows alternating string
-  records and code/unclassified regions; OTCHLAN has string records interleaved with code-like
-  and unclassified regions. Relocations are embedded in code rather than forming dense fixup
-  tables.
+  relocation fixups, code, or unclassified (the fallback makes no type claim). The top header
+  already says the emitted bytes are pre-entry data, so region comments carry only the kind -
+  repeating the prefix on every comment was noise. The code kind uses a linear-sweep
+  heuristic: >= 32 bytes, 100% instruction decode except within 8 bytes of either edge
+  (gaps are delimited by string-record adjacency, so edge bytes can be padding or an orphaned
+  prefix byte; real code never fails to decode in its middle), plus either a TP procedure
+  prologue (`push bp; mov bp,sp`) or >= 12% control-flow instructions. The prologue alone only
+  covers ~20-30% of code gaps (most start mid-procedure), hence the OR. Calibrated on known
+  unit code vs detected string payloads: BOMBKI 53/75 and OTCHLAN 144/225 gaps classified as
+  code; the rest are below 32 bytes or lack evidence (e.g. `out`/`in`/`rcl` sequences that are
+  data decoding as instructions). Relocations are embedded in code rather than forming dense
+  fixup tables.
