@@ -8,6 +8,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 1. Extend Pascal short-string recognition beyond pre-entry tables (pre-entry records
    already carry the three-kind confidence split: code-referenced, plain, possible).
    Keep ambiguous bytes hexadecimal rather than guessing at code or other data.
+   The detector also has false positives in code regions (analysis-log.md, 2026-10-02):
+   it misreads cmp immediates and following code bytes as length-prefixed string
+   records, so the pre-entry has less real string data and more code than the
+   segment map shows; boundary detection must align with instruction boundaries.
 
 2. Resolve far relocs
 
