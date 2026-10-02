@@ -111,7 +111,7 @@ def test_pre_entry_listing_formats_pascal_short_strings_and_keeps_other_bytes_he
         "    db 0Bh, 'HELLO TH', 01h, 'RE'",
         "{ Pascal short string at 000Ch }",
         "    db 0Bh, 'IT''S A T', 0E0h, 'ST'",
-        "{ pre-entry unclassified at 0018h..001Ah }",
+        "{ unclassified at 0018h..001Ah }",
         "    db 0FFh, 00h",
     ]
 
@@ -121,6 +121,20 @@ def test_pre_entry_listing_accepts_short_pascal_strings_in_a_table():
     assert _pascal_string_runs(data) == [
         (0, [(offset, b"A") for offset in range(0, len(data), 2)])]
     assert _pre_entry_listing(data)[1] == "    db 01h, 'A'"
+
+
+def test_pre_entry_region_with_tp_prologue_is_labeled_code():
+    # push bp; mov bp,sp followed by fully decodable instructions
+    data = b"\x55\x89\xE5" + b"\xB8\x01\x00\x50\x58" * 8
+    assert _pascal_string_runs(data) == []
+    lines = _pre_entry_listing(data)
+    assert lines[0] == f"{{ code at 0000h..{len(data):04X}h }}"
+
+
+def test_pre_entry_region_without_code_evidence_is_unclassified():
+    data = b"\x00" * 40
+    lines = _pre_entry_listing(data)
+    assert lines[0] == "{ unclassified at 0000h..0028h }"
 
 
 @pytest.mark.parametrize("name,needle", [

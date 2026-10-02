@@ -227,6 +227,51 @@ def _db_string_items(text: bytes, max_literal: int = 64) -> List[str]:
     return items
 
 
+_FLOW_MNEMONICS = frozenset({
+    "jmp", "ljmp", "jnz", "jz", "je", "jne", "ja", "jb", "jae", "jbe", "jg", "jl",
+    "jge", "jle", "call", "lcall", "ret", "retn", "retf", "loop", "loopz", "loopnz",
+    "jcxz",
+})
+
+
+def _looks_like_code(region: bytes) -> bool:
+    """Linear-sweep evidence that an opaque range is machine code.
+
+    Requirements:
+    - >= 32 bytes;
+    - 100% of bytes decode as 16-bit instructions, except undecodable bytes
+      within 8 bytes of either edge: gaps are delimited by string-record
+      adjacency, not instruction boundaries, so the first/last few bytes can
+      be padding or an orphaned prefix byte - real code never fails to decode
+      in its middle (verified on all BOMBKI/OTCHLAN gaps);
+    - either a TP procedure prologue (`push bp; mov bp,sp`) somewhere in the
+      region, or >= 12% of decoded instructions being control flow
+      (branches, calls, returns). The prologue alone only covers ~20-30% of
+      code gaps (most start mid-procedure), so it is OR-ed with the flow
+      ratio, which was calibrated on known unit code vs string payloads.
+    """
+    if len(region) < 32:
+        return False
+    insns = disassemble(region, 0, set())
+    n = len(region)
+    edge = 8
+    for k, i in enumerate(insns):
+        if i.mnemonic != "db":
+            continue
+        start = sum(len(x.raw) for x in insns[:k])
+        if start >= edge and start + len(i.raw) <= n - edge:
+            return False
+    real = [i for i in insns if i.mnemonic != "db"]
+    if not real:
+        return False
+    has_prologue = any(a.raw == b"\x55" and b.raw == b"\x89\xe5"
+                       for a, b in zip(real, real[1:]))
+    if has_prologue:
+        return True
+    flow = sum(1 for i in real if i.mnemonic.split()[0] in _FLOW_MNEMONICS)
+    return flow / len(real) >= 0.12
+
+
 def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
                        code_offsets: Optional[Set[int]] = None) -> List[str]:
     """Format pre-entry bytes as compilable BASM DB directives within max_line."""
@@ -258,9 +303,7 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
         reloc_count = sum(1 for off in reloc_offsets if start <= off < end - 1)
         if reloc_count * 2 >= (end - start):
             return "relocation fixups"
-        # Check for code-like patterns (common prologue bytes, jumps, calls)
-        code_signature = sum(1 for b in region if b in (0x55, 0x89, 0xE5, 0x8B, 0xEC, 0xE8, 0xE9, 0x9A, 0xEA, 0xB8, 0xBA, 0xBB, 0xB9))
-        if code_signature * 4 >= len(region) and len(region) >= 8:
+        if _looks_like_code(region):
             return "code"
         # Remaining regions are gaps between records the string detector
         # already rejected: nothing here qualifies as likely strings.
@@ -270,7 +313,7 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
         nonlocal pos
         if pos < end:
             kind = _classify_region(data, pos, end, code_offsets)
-            lines.append(f"{{ pre-entry {kind} at {pos:04X}h..{end:04X}h }}")
+            lines.append(f"{{ {kind} at {pos:04X}h..{end:04X}h }}")
         emit_db([_data_byte(byte) for byte in data[pos:end]])
         pos = end
 
