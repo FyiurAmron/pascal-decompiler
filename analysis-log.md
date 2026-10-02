@@ -401,3 +401,55 @@
   layout and strip the move code from the
   asm block), and the wrapper glue shift
   (+3/+5/+10) remains the practical limit.
+
+
+- Procedure-span map (epilogue
+  scan + forward string-run
+  verification, this session).
+  Scanning each of the 18
+  near-call entry targets backward
+  for the final pop bp; ret /
+  ret imm16 whose end begins a
+  clean length-prefixed string run
+  to the entry splits the 45263-
+  byte pre-entry EXACTLY: 18/19
+  sentinels resolve (the first
+  sentinel 073Ch has no preceding
+  procedure - it is the 1852-byte
+  program string table at offset
+  0), and code+const sums to 45263
+  with no residue. The interleaved
+  layout is therefore real and
+  fully mapped: [string table
+  1852B][P1 code 4994B][P2 const
+  364B][P2 code 622B][P3 const
+  1278B]...
+- P2 disassembly (1C2Ah). The
+  10 string moves in P2 reference
+  exactly the 10 constants in its
+  own constant run (offsets 0x1ABEh,
+  0x1ACDh, 0x1ADAh, 0x1AE7h,
+  0x1B74h, 0x1B80h, 0x1B91h,
+  0x1BA2h, 0x1BD9h, 0x1BE5h -
+  all inside [1ABEh,1C2Ah)). Each
+  move is: mov di,<const>; push
+  cs; push di (source) preceded by
+  mov di,0x564; push ds; push di
+  (destination), then lcall
+  1C71:09D7 (MoveLeft). So the
+  assignment destination is a GLOBAL
+  variable at fixed data-segment
+  address ds:0x564, identical for
+  all 10 moves. The interleaved
+  layout therefore needs x := s
+  with x a global at a data-segment
+  address TPC derives from the
+  variable declarations - the same
+  beyond-segment blocker: without
+  the declaration layout TPC cannot
+  place x at 0x564, so the generated
+  move code cannot byte-match. The
+  procedure spans are recovered, but
+  the assignment code remains the
+  blocker for in-segment byte
+  perfection.
