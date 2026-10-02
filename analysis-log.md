@@ -14,7 +14,9 @@
   they form a plausible length-prefixed sequence. Tests cover both executables, controls, high
   bytes, escaped literals, and compiler acceptance of long DB strings.
 
-- Pre-entry regions are heuristically classified (Pascal short-string table, code, relocation
-  fixups, raw data) and annotated in the output. BOMBKI's pre-entry area shows alternating
-  Pascal string tables and code/raw regions; OTCHLAN has Pascal string tables interleaved with
-  code and raw data. Relocations are embedded in code rather than forming dense fixup tables.
+- Pre-entry regions are classified into four kinds: likely strings (emitted individually by the
+  record detector), relocation fixups, code, and raw data. Gap regions that the record detector
+  rejected are never re-labeled as string tables; they are annotated only as relocation fixups,
+  code, or raw data. BOMBKI's pre-entry area shows alternating string records and code/raw
+  regions; OTCHLAN has string records interleaved with code and raw data. Relocations are
+  embedded in code rather than forming dense fixup tables.

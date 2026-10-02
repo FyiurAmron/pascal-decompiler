@@ -6,10 +6,11 @@
   compiled `db` directives in TP 7.0, with a length byte and quoted printable-ASCII spans.
   TP 5.5 uses equivalent `inline` byte lists. Apostrophes are escaped; high bytes (≥0x80) and
   control bytes (1-31) are emitted as separate numeric `XXh` items in the same `db` line.
-  Candidates overlapping relocation fixups are discarded. Intervening regions are heuristically
-  classified (Pascal short-string table, code, relocation fixups, raw data) and annotated in
-  comments. This is a readability heuristic, not an assertion that every candidate is a string.
-  Directives are wrapped to stay within a 100-character source line.
+  Candidates overlapping relocation fixups are discarded. The likely-string records themselves
+  are the string classification; remaining gap regions are heuristically annotated as
+  relocation fixups, code, or raw data - gaps the record detector rejected are never labeled
+  as string tables. This is a readability heuristic, not an assertion that every candidate is
+  a string. Directives are wrapped to stay within a 100-character source line.
 
 ## EXE startup glue
 
