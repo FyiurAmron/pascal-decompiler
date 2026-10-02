@@ -43,6 +43,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    segment (data segments, System unit code).
 
 5. Add all other features required to fully decompile and recompile `tests/OTCHLAN.EXE`
-   byte-perfectly. Same wrapper-glue and unit-init gaps; additionally the original was
-   compiled with a different TPC 7.0 build (StackCheck at 0530, not 02CD), and 65280
-   image bytes beyond the code segment are not reconstructed.
+   byte-perfectly. Same wrapper-glue (per-part displacement +3/-2/-7) and unit-init
+   gaps; additionally the original was compiled with a different TPC 7.0 build
+   (StackCheck at 0530, not 02CD), 65280 image bytes beyond the code segment are not
+   reconstructed, and the System unit code sits in a separate segment (1B4Ch).
