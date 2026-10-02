@@ -29,3 +29,76 @@
   an earlier control-flow-ratio proxy was dropped because it classified no gap the spans did
   not already cover. The one uncovered BOMBKI fragment (43 bytes at 870Ch) has no prologue
   overhead and stays unclassified.
+
+- Code-classified gaps are now disassembled and emitted as BASM instruction lines instead of
+  `db` hex dumps. Branch targets that land on a decoded instruction start inside any code gap
+  become shared `@Lxxxx:` labels (one label table for the whole pre-entry block, so a jump in
+  one gap can name a label in another). Bytes that cannot be assembled as written keep their
+  exact representation as `db` data with a comment stating why: undecodable bytes,
+  instructions carrying a segment relocation, and far transfers. 7063 instruction lines are
+  emitted for BOMBKI and 12976 for OTCHLAN.
+
+- TPC 7.0 assembler acceptance was probed form by form (build/tmp/probe_forms.py and
+  probe2-probe8.py, run as DOSBox-X sessions through tests/dosbox.py compile_all). Verified
+  accepted: `lds si, [bp + 4]` and the `dword ptr` form, bare string mnemonics (`stosb`,
+  `rep movsb`, `lodsb`, `scasb`, `cmpsb`, `cmpsw`, `movsw`), `hlt`, `iret`, `aas`, `retf`,
+  `aam 1`, `int 3` (assembles to CC), `int 21h`, `in`/`out` with an immediate port, `xchg
+  cx, ax`, `mov ax, 302h`, `cwd`, `cbw`, raw `db 0EBh, 0FEh`, same-block label references
+  (`je @L`, `jmp @L`, `call @L`, `loop @L`, `jmp near ptr @L`, forward and backward), and a
+  label placed immediately before `db` items (byte-identical output). Verified rejected:
+  bare unqualified `ptr` (`lds si, ptr [bp + 4]` gives Error 5; drop the qualifier or write
+  `dword ptr`), verbose string operands (`stosb byte ptr es:[di], al` gives Error 155 while
+  the bare mnemonic assembles to the same bytes), `fs:`/`gs:` overrides (Error 3: TP 7.0 has
+  no FS/GS identifiers - they are 386-only), the `cdq`/`cwde`/`salc`/`int3` mnemonics (Error
+  5 even with {$G+}; `int3` must be written `int 3`), and `org`/`equ` inside an `asm`
+  statement (Error 5).
+
+- Numeric branch and call targets never assemble. `je 0B189h`, `jmp 0AACCh`, `call 1234h`,
+  `jz/js/ja`, `loopne`, the `near ptr` and `offset` spellings, a Pascal `const` used as the
+  operand, and `equ` in the declaration part all fail (Error 155 or an earlier parse error);
+  `$` and `$+n` are rejected as well (Error 155). `jmp word ptr [addr]` / `call word ptr
+  [addr]` do assemble but are memory-indirect - a different instruction - so they are no
+  substitute. The only accepted target form is a label defined in the same `asm` statement:
+  cross-references between two `asm` blocks fail with Error 82 "Undefined label in preceding
+  statement part" in both directions, so the pre-entry block and the body block cannot share
+  labels as emitted today. `jmp short <label>` is rejected (Error 3) even backward, while a
+  plain `jmp <label>` works.
+
+- Inventory of the numeric-target blocker (targets masked to 16 bits first - Capstone does
+  not mask them). BOMBKI's pre-entry has 36 numeric branch/call lines: 34 land in the middle
+  of an emitted string record (all 34 inside a located procedure span, i.e. the record
+  detector split bytes that the span tracer treats as code and the branch enters there), 1 is
+  mid-instruction in a code gap, and 1 (from the sign-extended `jmp 0FFFFEEB0h`) lands at
+  0EEB0h, mid-instruction in the body. OTCHLAN's pre-entry has 110: 6 land exactly on decoded
+  instruction starts (labelable once masked), 70 inside string records (again all within
+  procedure spans), 34 mid-instruction in code gaps. On the body side BOMBKI has 51
+  unlabeled branches - 19 into pre-entry instruction starts, 2 into pre-entry data, and 30
+  into the dropped Halt epilogue at 0F5C2h - while OTCHLAN has 7 (6 into pre-entry, 1 into
+  its dropped epilogue). Splitting a record or gap at the target offset to place a label is
+  available because a label before `db` items compiles byte-identically; the cross-block and
+  dropped-epilogue jumps need a separate device (one merged `asm` block, or equivalent).
+
+- Capstone 5.0.7 quirks found while probing: in 16-bit mode it names the bare single-byte
+  opcodes 99/98 as `cdq`/`cwde` (the 32-bit names); every occurrence in both EXEs is the
+  bare byte with no 66h prefix, i.e. really `cwd`/`cbw`, which TPC 7.0 accepts (BOMBKI 187+48
+  lines, OTCHLAN 196+6). It emits `int3` although TPC only accepts `int 3` (same byte CC).
+  It keeps 32-bit jump targets: `jmp 0FFFFEEB0h` is a negative displacement sign-extended,
+  whose real 16-bit target is 0EEB0h, so branch targets must be masked to 16 bits. It writes
+  `lds`/`les` operands as bare `ptr [..]` and string instructions with full `byte ptr
+  es:[di]` operands. One probe byte-check expected `c5 75 04` for `lds si, [bp + 4]`; the
+  correct encoding is `c5 76 04` (ModRM 76h = [bp]+disp8, reg=SI) and TPC produced exactly
+  that - the needle, not the compiler, was wrong.
+
+- {$G+} and {$N+}: 186/286 forms (`push 0FFFFh`, `bound`, `lldt`, bare `outsw`) give Error
+  159 without {$G+} and compile with it (bytes verified); `outsw` still fails with explicit
+  operands even under {$G+}. x87 (`fadd qword ptr`, `ficom dword ptr`, `fsub dword ptr`)
+  gives Error 116 without {$N+} and compiles with it. OTCHLAN's pre-entry needs {$G+} on 6
+  lines and {$N+} on 3; whether adding those directives perturbs the compiler-generated glue
+  is untested, so keeping those few lines as `db` data is the safer default.
+
+- Probe harness caveats: tests/dosbox.py compile_all keys its outputs by the requested
+  source name, but TPC writes uppercase 8.3 names, so lowercase or longer-than-8-character
+  probe names silently yield empty logs - probe names must be at most 8 chars and looked up
+  upper-cased. TPC stops at the first error, so compiling the full reconstructed listing is
+  an iterative fix-and-retry loop (first failures seen: BOMBKI line 277 `cdq`, OTCHLAN line
+  18 `lds si, ptr [bp + 4]`).

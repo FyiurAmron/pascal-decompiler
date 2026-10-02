@@ -11,10 +11,11 @@ python3 de.py FOO.TPU -o FOO.PAS      # reconstructed unit
   (System init call, `push bp/mov bp,sp`, 7.0's stack-check pair, `[mov sp,bp] pop bp`,
   linked-unit startup calls, `xor ax,ax / call Halt`) -> remaining code in `begin ... end.`.
   Pre-entry bytes are emitted at the start of the main block: TP 7.0 uses compilable `db`
-  directives, while TP 5.5 uses `inline` byte lists. Likely Pascal short-string tables use
-  length-prefixed records; printable ASCII (0x20-0x7E) is quoted, controls (1-31) and high
-  bytes (≥0x80) are separate numeric `XXh` items. Records overlapping relocations are discarded.
-  Unclassified bytes stay hexadecimal.
+  directives for data and BASM instructions (with `@Lxxxx` labels for in-range branches) for
+  regions classified as code, while TP 5.5 uses `inline` byte lists. Likely Pascal
+  short-string tables use length-prefixed records; printable ASCII (0x20-0x7E) is quoted,
+  controls (1-31) and high bytes (≥0x80) are separate numeric `XXh` items. Records
+  overlapping relocations are discarded. Unclassified bytes stay hexadecimal.
 * **TPU**: decoded with the record layouts from INTRFC (HEAD/BLOCKS/RELOC/NAMETYPE.PAS):
   header, entry points, code/const/var blocks, relocation records, unit list and the symbol
   hash tables. Recovered: unit name, routine names (and interface vs implementation-only),

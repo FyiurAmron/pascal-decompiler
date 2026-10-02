@@ -16,6 +16,14 @@
   still covered by their enclosing procedure. This is a readability heuristic, not an
   assertion that every candidate is a string. Directives are wrapped to stay within a
   100-character source line.
+- Code-classified gaps are emitted as disassembled BASM instructions, not as hex dumps.
+  Near branch targets that land on a decoded instruction start inside any code gap become
+  shared `@Lxxxx:` labels across gaps. Instructions that cannot be assembled as written
+  keep their exact bytes as `db` data with a comment saying why: undecodable bytes,
+  segment-reloc operands, and far transfers. The instruction forms themselves are checked
+  against TPC 7.0 (accepted/rejected forms are listed in `analysis-log.md`); numeric
+  branch targets, which TP's assembler never accepts, still need label emission for
+  targets inside emitted records and a separate device for cross-block jumps.
 
 ## EXE startup glue
 
