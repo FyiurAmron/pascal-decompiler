@@ -211,3 +211,76 @@
   generates the stack-check call to 02CD. BOMBKI matches the recompiling
   build exactly (StackCheck at 02CD in both), so its startup glue is
   reproduced one-for-one apart from the dropped unit-init calls above.
+
+- TPC 7.0 code-segment layout, measured with probe programs
+  compiled through tests/dosbox.py (build/tmp/layout_probe.py,
+  const_probe.py, const_probe2.py, interleave_probe.py):
+  (a) string constants land at offset 0 of the code segment,
+  in declaration order, contiguous; (b) a string constant is
+  stored as a one-byte length prefix followed by the
+  constant's characters, so any byte sequence is expressible
+  as a constant using #xx escapes (const a = #2#65#66 stores
+  02 41 42); (c) constants combined in one expression are
+  folded into a single concatenated record (const a='AAAA';
+  b='BBBB'; x:=a+b stores one record 10 41..42), but
+  separate use (x:=a; x:=b) keeps them distinct and
+  contiguous; (d) unused constants are dropped; (e) a
+  procedure carries a frame (push bp; mov bp,sp) plus, while
+  $S+ is in effect, a stack probe and a far StackCheck call
+  (mov ax,N; call far StackCheck; sub sp,N when it has N
+  bytes of locals) and a pop bp; ret epilogue - 12 bytes of
+  glue with $S+, 5 with $S-; (f) $S- scoped to the
+  procedures and $S+ restored before the main block keeps
+  the main block's own stack check while dropping the
+  wrappers'; (g) TPC interleaves each procedure's string
+  constants with the procedure that uses them, in the order
+  [main program's constants][P1's constants][P1][P2's
+  constants][P2]...[main block] - which is exactly the
+  original BOMBKI/OTCHLAN pre-entry layout (string runs
+  immediately before the code gaps).
+
+- Consequence for byte-perfection: the pre-entry area is the
+  original source's own constants and procedures in TPC's
+  natural layout, so a source that re-declares each string
+  run as a constant and each code gap as a procedure (with
+  the frame stripped, letting TPC regenerate it) would
+  reproduce the offsets exactly. Blockers: procedure
+  boundaries inside the code gaps are not yet resolved (17 of
+  BOMBKI's 74 code gaps are complete procedures with push bp;
+  mov bp,sp ... pop bp; ret; the other 57 are fragments -
+  mid-procedure code, far calls into the System unit, or data
+  the string detector rejected); each procedure's frame must
+  be stripped; each string run must be assigned to the
+  procedure that follows it; and each procedure's asm part
+  stays well under the Error 124 cap, so no wrapper split is
+  needed for them.
+
+- Structural limit on the whole-image round trip: the original
+  keeps the System unit's code in a separate segment (BOMBKI
+  far calls name segment 1C71h, which after relocation
+  resolves to image offset 116496, the last 3552 bytes;
+  OTCHLAN likewise names 1B4Ch). The recompiling TPC 7.0
+  instead inlines the System unit's code into the main code
+  segment (the wrapper stack-check calls name the program's
+  own segment). So even a perfect source reconstruction
+  produces a different segment map than the original: the
+  rebuilt main code segment carries System unit code the
+  original kept separately. Whole-image byte-perfection is
+  therefore not reachable with stock TPC 7.0; the reachable
+  target is byte-perfection of the intended code stream
+  (already exact) plus correct in-segment placement.
+
+- Wrapper-glue reduction landed (tpdecomp/reconstruct.py,
+  reconstruct): $S- is now emitted around the _C wrapper
+  procedures and $S+ restored before the main block, so each
+  wrapper's TPC glue is 5 bytes (push bp; mov bp,sp ... pop
+  bp; ret) instead of 12. The first pre-entry byte now lands
+  at offset +3 (was +10) and each later part's displacement
+  drops by a further 7 bytes per preceding wrapper. Measured
+  per-part displacement (part 0/1/2): BOMBKI +3/+5/+10,
+  OTCHLAN +3/-2/-7 (negative where TPC's benign re-encodings
+  save more bytes than the remaining glue adds). The entry
+  point moves back by the three removed stack checks (BOMBKI
+  F5C1 -> F5AC; OTCHLAN CF9D -> CF7C). Rebuilt images: BOMBKI
+  64528 and OTCHLAN 54752 bytes. Both listings still compile
+  under TPC 7.0 and all 114 tests pass.

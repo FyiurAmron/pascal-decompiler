@@ -773,7 +773,13 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
         # Error 124), so each piece becomes a called procedure: procedures are
         # emitted in declaration order, keeping the original byte order, and
         # the calls keep the pieces referenced so TPC emits them at all.
-        out.append("{ code is split into procedures: one statement part has a size limit (Error 124) }")
+        # Stack checking is off for the wrapper procedures: TPC then emits
+        # only a frame (push bp; mov bp,sp ... pop bp; ret) around each
+        # part instead of a frame plus a StackCheck call, so the part's
+        # bytes stay 7 bytes closer to their original offsets.  The main
+        # block turns checking back on (its own startup keeps the check,
+        # matching the original's entry sequence).
+        out.append("{$S-}")
         for index, group in enumerate(groups):
             out.append(f"procedure _C{index};")
             out.append("begin")
@@ -781,6 +787,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
             out.extend(line.text for line in group)
             out.append("  end;")
             out.append("end;")
+        out.append("{$S+}")
     out.append("begin")
     if len(groups) > 1:
         out.extend(f"  _C{index};" for index in range(len(groups)))
