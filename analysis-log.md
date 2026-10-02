@@ -14,8 +14,7 @@
   they form a plausible length-prefixed sequence. Tests cover both executables, controls, high
   bytes, escaped literals, and compiler acceptance of long DB strings.
 
-- BOMBKI's TP 7.0 startup has two relocated far calls before the main frame. After the usual
-  `push bp; mov bp,sp` and `xor ax,ax; lcall System`, it emits `lcall System; call near; lcall`
-  into the unit whose initializer ran before the frame. Those three calls are startup glue as
-  well, not user code. OTCHLAN uses the standard init/frame/stack-check shape. The startup
-  matcher now handles both patterns; BOMBKI's retained body begins at offset `B0F0h`.
+- Pre-entry regions are heuristically classified (relocation fixups, code, Pascal short-string
+  table, zero-terminated strings, raw data) and annotated in the output. BOMBKI's pre-entry
+  area shows alternating Pascal string tables, zero-terminated string clusters, and code/raw
+  regions; OTCHLAN has large zero-terminated string blocks interleaved with code.
