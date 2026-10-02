@@ -256,11 +256,17 @@ def _procedure_spans(data: bytes, max_span: int = 0x10000) -> List[Tuple[int, in
 
 def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
                        code_offsets: Optional[Set[int]] = None) -> List[str]:
-    """Format pre-entry bytes as compilable BASM DB directives within max_line."""
+    """Format pre-entry bytes as compilable BASM within max_line.
+
+    String records become `db length, 'text'` records; gaps are classified.
+    `code` gaps are disassembled and emitted as instructions (with labels for
+    in-range branch targets), not as hex dumps. Instructions carrying a
+    segment reloc or a far transfer cannot be assembled as-is, so those keep
+    their exact bytes as `db` data with an explanatory comment.
+    """
     if not data:
         return []
     lines: list[str] = []
-    pos = 0
 
     def emit_db(items: List[str]) -> None:
         line = indent + "db"
@@ -295,21 +301,52 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
         # as likely strings and there is no evidence of code.
         return "unclassified"
 
-    def emit_hex(end: int) -> None:
-        nonlocal pos
-        if pos < end:
-            kind = _classify_region(pos, end, code_offsets)
-            lines.append(f"{{ {kind} at {pos:04X}h..{end:04X}h }}")
-        emit_db([_data_byte(byte) for byte in data[pos:end]])
-        pos = end
-
-    for start, strings in _pascal_string_runs(data, code_offsets):
-        emit_hex(start)
+    # Split into ordered segments: gap regions and string records.
+    segments: List[Tuple[str, int, int, object]] = []
+    pos = 0
+    for run_start, strings in _pascal_string_runs(data, code_offsets):
+        if run_start > pos:
+            segments.append(("gap", pos, run_start, None))
         for string_start, text in strings:
-            lines.append(f"{{ Pascal short string at {string_start:04X}h }}")
-            emit_db([_data_byte(len(text)), *_db_string_items(text)])
-            pos = string_start + len(text) + 1
-    emit_hex(len(data))
+            segments.append(("string", string_start, string_start + len(text) + 1, text))
+        last_start, last_text = strings[-1]
+        pos = last_start + len(last_text) + 1
+    if pos < len(data):
+        segments.append(("gap", pos, len(data), None))
+
+    # Disassemble code gaps up front so branch labels can be shared across them.
+    gaps = {start: (end, _classify_region(start, end, code_offsets))
+            for kind, start, end, _ in segments if kind == "gap"}
+    code_insns = {start: disassemble(data[start:end], start, set(code_offsets or ()))
+                  for start, (end, kind) in gaps.items() if kind == "code"}
+    insn_addrs = {i.addr for insns in code_insns.values() for i in insns}
+    labels = {i.branch_target: f"@L{i.branch_target:04X}"
+              for insns in code_insns.values() for i in insns
+              if i.branch_target is not None and i.branch_target in insn_addrs}
+
+    for kind, start, end, payload in segments:
+        if kind == "string":
+            lines.append(f"{{ Pascal short string at {start:04X}h }}")
+            emit_db([_data_byte(len(payload)), *_db_string_items(payload)])  # type: ignore[arg-type]
+            continue
+        region_kind = gaps[start][1]
+        lines.append(f"{{ {region_kind} at {start:04X}h..{end:04X}h }}")
+        if region_kind != "code":
+            emit_db([_data_byte(byte) for byte in data[start:end]])
+            continue
+        for i in code_insns[start]:
+            if i.addr in labels:
+                lines.append(f"{indent}{labels[i.addr]}:")
+            if i.mnemonic == "db":
+                emit_db([_data_byte(b) for b in i.raw])
+            elif i.reloc:
+                lines.append(f"{indent}{{ {i.text}  -- segment reloc, emitted as data }}")
+                emit_db([_data_byte(b) for b in i.raw])
+            elif i.far_call is not None:
+                lines.append(f"{indent}{{ {i.text}  -- far transfer, emitted as data }}")
+                emit_db([_data_byte(b) for b in i.raw])
+            else:
+                lines.append(indent + basm(i, labels, None))
     return lines
 
 

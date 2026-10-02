@@ -129,6 +129,20 @@ def test_pre_entry_region_with_located_procedure_is_labeled_code():
     assert _pascal_string_runs(data) == []
     lines = _pre_entry_listing(data)
     assert lines[0] == f"{{ code at 0000h..{len(data):04X}h }}"
+    # emitted as instructions, not as a hex dump
+    assert "    push bp" in lines
+    assert "    mov bp, sp" in lines
+    assert "    mov ax, 1" in lines
+    assert "    ret" in lines
+    assert not any(line.lstrip().startswith("db") for line in lines)
+
+
+def test_pre_entry_code_jump_uses_label_for_in_range_target():
+    # push bp; mov bp,sp; jmp +1 (over nop); pop bp; ret
+    data = b"\x55\x89\xE5\xEB\x01\x90\x5D\xC3"
+    lines = _pre_entry_listing(data)
+    assert "    jmp @L0006" in lines
+    assert "    @L0006:" in lines
 
 
 def test_procedure_span_keeps_fragments_code_across_interrupting_string():
