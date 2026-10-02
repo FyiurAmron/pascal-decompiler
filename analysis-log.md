@@ -311,3 +311,45 @@
   garbage. Recovering the real layout needs recursive
   descent from the entry point and the call targets,
   not a linear sweep.
+
+- The pre-entry code is 18 procedures, not 74
+  fragments. Every near-call target that points
+  into the pre-entry area (18 of them, from the
+  body and from the pre-entry code itself) starts
+  with the standard prologue (push bp; mov bp,sp;
+  xor ax,ax; call far StackCheck), and all 18 lie
+  inside the detector's code gaps. The "gaps" are
+  regions within these 18 large procedures, and the
+  detector's false-positive string records are
+  scattered inside them. The 18 entries (BOMBKI):
+  073C, 1C2A, 2396, 2BA1, 36F4, 39BE, 3E8E,
+  43A5, 4ADD, 4F53, 51C3, 548A, 571E, 5923,
+  5C36, 68BC, 7D80, 872E.
+
+- Each procedure's string constants sit immediately
+  before it (verified: the two records before the
+  procedure at 1C2Ah are "Z GRUBEGO PORTFELA
+  ZEBRAKA WYCIAGASZ BONUS !!!" and " MONET!",
+  found by matching length-prefixed strings that
+  end exactly at the procedure's start). This is
+  TPC's interleaving of a procedure's literals
+  with its code.
+
+- The interleaved layout is not reproducible with
+  asm-block procedures. Probe N1 shows a Pascal
+  string literal ('LIT') is placed before the
+  procedure (at offset 0), but db data inside an
+  asm block is placed inside the procedure, after
+  the frame. So a procedure's constants can only
+  be interleaved by emitting them as string
+  literals in the procedure's Pascal statements -
+  and those statements generate assignment code
+  (lea/mov) that would have to match the original's
+  byte-for-byte. The reconstruction's procedure
+  bodies are assembly, so recovering that requires
+  decompiling the literal-assignment patterns out
+  of the code. The wrapper glue shift (+3/+5/+10
+  bytes for parts 0/1/2) therefore remains the
+  practical limit of the round trip: the intended
+  byte stream is exact, but TPC re-assembly lands
+  each part a few bytes past its original offset.
