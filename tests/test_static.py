@@ -6,7 +6,10 @@ import pytest
 from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
 from tpdecomp.cli import main
-from tpdecomp.reconstruct import _pascal_string_runs, _pre_entry_listing, analyse, normalized_body
+from tpdecomp.disasm import disassemble
+from tpdecomp.reconstruct import (_direct_references, _pascal_string_runs,
+                                  _pre_entry_items, _pre_entry_listing,
+                                  analyse, normalized_body)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
 VERS = [("tp70", "7.0"), ("tp55", "5.5")]
@@ -107,7 +110,7 @@ def test_pre_entry_listing_formats_pascal_short_strings_and_keeps_other_bytes_he
     assert _pascal_string_runs(data) == [
         (0, [(0, b"HELLO TH\x01RE"), (12, b"IT'S A T\xe0ST")])]
     assert _pre_entry_listing(data) == [
-        "{ Pascal short string at 0000h }",
+        "{ possible Pascal short string at 0000h }",
         "    db 0Bh, 'HELLO TH', 01h, 'RE'",
         "{ Pascal short string at 000Ch }",
         "    db 0Bh, 'IT''S A T', 0E0h, 'ST'",
@@ -198,6 +201,50 @@ def test_pascal_string_detection_allows_cp437_control_and_high_bytes():
     data = b"\x06A\x01\x1b\xe0{B"
     assert _pascal_string_runs(data) == [(0, [(0, b"A\x01\x1b\xe0{B")])]
     assert _pre_entry_listing(data)[1] == "    db 06h, 'A', 01h, 1Bh, 0E0h, '{B'"
+
+
+def test_string_records_split_by_code_reference_and_content():
+    clean = b"\x0bplain text!"          # 11 printable bytes
+    assert _pre_entry_listing(clean)[0] == \
+        "{ Pascal short string at 0000h }"
+    listing = _pre_entry_items(clean, referenced={0})
+    assert listing[0].text == \
+        "{ code-referenced Pascal short string at 0000h }"
+    # a direct code reference outranks a record body that
+    # would otherwise only be a possible string
+    short = b"\x01A"
+    listing = _pre_entry_items(short, referenced={0})
+    assert listing[0].text == \
+        "{ code-referenced Pascal short string at 0000h }"
+
+
+def test_possible_string_records_flagged_by_content():
+    # length 01h cannot tell a string from data unless code
+    # references it directly
+    assert _pre_entry_listing(b"\x01A")[0] == \
+        "{ possible Pascal short string at 0000h }"
+    # a control (1-31) or 127 byte makes it unlikely, not impossible
+    assert _pre_entry_listing(b"\x04ab\x01c")[0] == \
+        "{ possible Pascal short string at 0000h }"
+    assert _pre_entry_listing(b"\x04ab\x7fc")[0] == \
+        "{ possible Pascal short string at 0000h }"
+    # under 80% printable ASCII is also only possible; high
+    # bytes alone keep the plain name at or above that share
+    assert _pre_entry_listing(b"\x05ab\x80\x80\x80")[0] == \
+        "{ possible Pascal short string at 0000h }"
+    assert _pre_entry_listing(b"\x05abcd\x80")[0] == \
+        "{ Pascal short string at 0000h }"
+
+
+def test_direct_references_take_immediates_and_bare_memory_operands():
+    raw = bytes.fromhex(
+        "BF1000"     # mov di, 0x10
+        "8D362000"   # lea si, [0x20]
+        "A14200"     # mov ax, [0x42]
+        "8B4730"     # mov ax, [bx + 0x30]  (displacement)
+        "054000")    # add ax, 0x40
+    assert _direct_references(disassemble(raw, 0, set())) == \
+        {0x10, 0x20, 0x40, 0x42}
 
 
 def test_asm2_labels_generated():

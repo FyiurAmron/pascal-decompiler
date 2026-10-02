@@ -6,8 +6,16 @@
   compiled `db` directives in TP 7.0, with a length byte and quoted printable-ASCII spans.
   TP 5.5 uses equivalent `inline` byte lists. Apostrophes are escaped; high bytes (≥0x80) and
   control bytes (1-31) are emitted as separate numeric `XXh` items in the same `db` line.
-  Candidates overlapping relocation fixups are discarded. The likely-string records themselves
-  are the string classification; remaining gap regions are heuristically annotated as
+  Candidates overlapping relocation fixups are discarded. Each recognized
+  string record is classified into one of three kinds, stated in its
+  comment. A code-referenced Pascal short string has an instruction naming
+  its address directly: an immediate operand (`mov di, 0x28`, the idiomatic
+  TP address load) or a register-free memory operand (`mov ax, [0x28]`); a
+  displacement after a register (`[bx + 0x30]`) names no absolute address
+  and does not count. A possible Pascal short string is one byte long, holds
+  a control (1-31) or 127 byte, or is under 80% printable ASCII - all
+  unlikely to be strings but not impossible. Everything else keeps the plain
+  Pascal short string name. Remaining gap regions are heuristically annotated as
   relocation fixups, code, or unclassified - gaps the record detector rejected are never labeled
   as string tables, and region comments carry only the kind (the output header already states
   the bytes are pre-entry data). The code kind locates procedure spans (prologue to matching
