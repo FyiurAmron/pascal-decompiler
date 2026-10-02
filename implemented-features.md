@@ -8,7 +8,7 @@
   control bytes (1-31) are emitted as separate numeric `XXh` items in the same `db` line.
   Candidates overlapping relocation fixups are discarded. The likely-string records themselves
   are the string classification; remaining gap regions are heuristically annotated as
-  relocation fixups, code, or raw data - gaps the record detector rejected are never labeled
+  relocation fixups, code, or unclassified - gaps the record detector rejected are never labeled
   as string tables. This is a readability heuristic, not an assertion that every candidate is
   a string. Directives are wrapped to stay within a 100-character source line.
 

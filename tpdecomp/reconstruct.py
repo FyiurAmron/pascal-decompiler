@@ -264,7 +264,7 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
             return "code"
         # Remaining regions are gaps between records the string detector
         # already rejected: nothing here qualifies as likely strings.
-        return "raw data"
+        return "unclassified"
 
     def emit_hex(end: int) -> None:
         nonlocal pos

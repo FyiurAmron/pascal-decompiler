@@ -111,7 +111,7 @@ def test_pre_entry_listing_formats_pascal_short_strings_and_keeps_other_bytes_he
         "    db 0Bh, 'HELLO TH', 01h, 'RE'",
         "{ Pascal short string at 000Ch }",
         "    db 0Bh, 'IT''S A T', 0E0h, 'ST'",
-        "{ pre-entry raw data at 0018h..001Ah }",
+        "{ pre-entry unclassified at 0018h..001Ah }",
         "    db 0FFh, 00h",
     ]
 
