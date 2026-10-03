@@ -51,5 +51,7 @@ relocation records and typed-constant bytes; EXE -> PAS -> EXE' gives identical 
 * `tests/test_dosbox.py` — compiles `tests/samples.py` with each installed compiler: glue
   structure, source→binary equivalence, stability, and EXE→PAS→EXE′ / TPU→PAS→TPU′ round trips
   (identical code bytes, PAS is a fixed point).
-* `tools/fetch_tp70.sh`, `tools/fetch_tp55.sh` install the compilers; `tools/make_fixtures.py`
-  regenerates fixtures. Env: `TP70_DIR`, `TP55_DIR`. Needs `dosbox-x` (+ `xvfb-run` headless).
+* `tools/extract_bpo70.sh`, `tools/extract_bpo701.sh` (from the vendored
+  `tools/bpo70.all`, `tools/bpo701.all` floppy archives) and `tools/fetch_tp55.sh`
+  install the compilers; `tools/make_fixtures.py`
+  regenerates fixtures. Env: `TP70_DIR`, `TP701_DIR`, `TP55_DIR`. Needs `dosbox-x` (+ `xvfb-run` headless).
