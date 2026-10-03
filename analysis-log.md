@@ -772,3 +772,15 @@
   far - an earlier framing-difference suspicion was an
   analyse-classification artifact (glue-held prologue),
   not a compiler delta.
+
+  Strict 7.0-vs-7.01 user-code diff (this session):
+  SHLMAT compiled under both toolchains, far calls fully
+  masked, images resynced - zero differing bytes outside
+  the System-helper region (22 events, all helper bodies
+  and their size skew, plus RTL data). Main-segment user
+  code, startup glue included, is byte-identical: the two
+  TPCs are indistinguishable on all probed constructs,
+  and every measured delta lives in the RTL (shift
+  helper bodies/sizes, initialized data). The 32-byte
+  TPC.EXE size difference stays unattributed but
+  behaviorally silent.
