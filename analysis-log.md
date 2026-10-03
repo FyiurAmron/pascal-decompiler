@@ -670,18 +670,20 @@
   two archives' DOS TPC.EXE and TURBO.TPL are
   bit-identical, and the floppy docs/IDE all say 7.0
   with no 7.01 marker anywhere - so no mix-up can hurt
-  (same bits, same behavior), but the labels mislead:
-  our "7.0" behaves as 7.01 and genuine 7.0 is absent.
-  The BPL README documents the real difference: 7.0
-  miscomputes LongInt shifts by more than 16 on 386+,
-  fixed in 7.01+. A probe program run under DOSBox-X
+  (same bits, same behavior), but the "7.0" label is
+  provenance (upstream path) plus family version
+  (banner/TPUQ, shared with 7.01), not a verified
+  release identity. A probe program run under DOSBox-X
   (build/tmp/shiftprobe.py) prints the exact 32-bit
   wraparound values (shl 17 of $12345678 = -1393557504),
-  so the fix is present in our bits. Caveat: this trusts
-  DOSBox-X to reproduce the 386 shift quirk faithfully;
-  shifts are functionally emulated, so the trust is
-  narrow. detect_build therefore reports "7.0/7.01"
-  (layout match, patch indeterminate in-image). Oddity
+  and the called helper (System+07CBh) is correct by
+  inspection too: it dispatches on CPU type, and both
+  paths are sound arithmetic (the 16-bit fallback masks
+  the count with 1Fh and loops double-precision, right
+  on any 8086+ without quirk dependence) - so the fix
+  is present and genuine 7.0 is absent. detect_build
+  therefore reports "7.0/7.01" (layout match, patch
+  indeterminate in-image). Oddity
   on file: a five-writeln shift probe runs silent
   deterministically while a marker-spiked subset prints
   fine - unexplained, orthogonal, left for later.
