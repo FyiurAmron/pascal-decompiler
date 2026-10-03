@@ -702,3 +702,30 @@
   One test compiles both probes in a single DOSBox
   session and pins all of the above; a toolchain swap
   or a different TP 7 build shows up here first.
+
+  Shift-helper discriminator, both sides verified (this
+  session): genuine 7.0 (tools/bp70) builds SHL/SHR
+  helpers on SHLD/SHRD (`shld dx,ax,cl` at its 07C1,
+  `shrd ax,dx,cl` at its 07A8 - BVSH.EXE, System seg 8);
+  our toolchain builds them on 66 C1 sequences with no
+  SHLD/SHRD (value pair 07CB/07A8 and assignment pair
+  059F/057C, ASNSHF.EXE). The CPU dispatcher shape
+  (`cmp byte ptr [4C],2; jb`) is identical in both; only
+  the 386 path differs. Both toolchains also split
+  value-context shifts (writeln args) from assignment
+  shifts (`R := L shl 17`): ours 07CB/07A8 vs 059F/057C,
+  bp70 07C1/07A8 vs 0595/057C (shr-assignment coincides
+  at 057C). The fingerprint test now pins our value and
+  assignment pairs (tests/probes.py ASNSHF_SRC).
+  Assembler note: TPC shortens near label-jumps and
+  re-encodes some reg-reg moves (89C2 for `mov dx,ax`
+  text), while BOMBKI user code carries 8BD0/03C2 at 27
+  verified sites no probed construct reproduces (types,
+  orders, nesting, calls, $G/$R/$Q/$S/$I, main/procedure
+  contexts - all yield cx/bx or xor forms). Working
+  theory: our TPC predates BOMBKI's builder (mixed set:
+  7.0-grade compiler with 7.01-grade RTL); falsifier is
+  any construct emitting dx-shapes from our toolchain,
+  or a second TPC specimen. Until then those sites can
+  only byte-match as db data, never as assembled
+  instructions - mechanize as a db_note rule next.

@@ -55,7 +55,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    statements (the ten x := s moves into the global at
    ds:0564h and the constant-carrying writeln calls) to
    native Pascal with procedure-level constants, then
-   re-measure the data base and the fillers. Other remaining
+   re-measure the data base and the fillers. 27 P1 sites
+   (`mov dx,ax`/`add ax,dx` as 8BD0/03C2) reproduce with no
+   probed construct on our toolchain, so they can only
+   byte-match as db data until a db_note rule covers
+   re-encoded forms. Other remaining
    differences: the relocation sites sit off the original's
    (pre-entry 0..+13 bytes from the wrapper frames, body -18
    from the dropped 33-byte startup glue versus the 15-byte

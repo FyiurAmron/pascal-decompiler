@@ -8,6 +8,7 @@ identical RTL. The offsets below are OUR toolchain's
 SHLMAT: every LongInt shift goes through a helper call -
 `x shl N` uses 07CB, `x shr N` uses 07A8, for every count
 in 0, 1, 7, 8, 15, 16, 17, 23, 24, 31 plus variable counts.
+Stored shifts (`R := L shl 17`) use 059F and 057C instead.
 No count is ever inlined.
 
 RNGCHK (`{$R+}{$Q+}`): narrowing stores call the range
@@ -60,5 +61,14 @@ begin
   B := B + 1;
   S := S - 1;
   W := 65535; I := W;
+end.
+"""
+
+ASNSHF_SRC = """program ASNSHF;
+var L, R: LongInt;
+begin
+  L := $12345678;
+  R := L shl 17;
+  R := L shr 17;
 end.
 """

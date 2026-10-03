@@ -219,12 +219,13 @@ def test_bundled_toolchain_helper_fingerprint(tp):
     See tests/probes.py for the probe sources.
     """
     from collections import Counter
-    from probes import RNGCHK_SRC, SHLMAT_SRC
+    from probes import ASNSHF_SRC, RNGCHK_SRC, SHLMAT_SRC
     from tpdecomp.reconstruct import _verified_code, analyse
     if tp[0] != "7.0":
         pytest.skip("probes target the TP 7.0 toolchain")
     out = dosbox.compile_all("7.0", {"SHLMAT": SHLMAT_SRC,
-                                      "RNGCHK": RNGCHK_SRC})
+                                      "RNGCHK": RNGCHK_SRC,
+                                      "ASNSHF": ASNSHF_SRC})
     exe = out.get("SHLMAT.EXE")
     assert exe is not None, "SHLMAT did not compile"
     art, split, sys_seg, _, relocs = analyse(exe)
@@ -259,3 +260,9 @@ def test_bundled_toolchain_helper_fingerprint(tp):
                 overflows += 1
     assert tags == {0: 5, 8: 5, 7: 1}
     assert overflows == 2
+    exe = out.get("ASNSHF.EXE")
+    assert exe is not None, "ASNSHF did not compile"
+    art, split, sys_seg, _, relocs = analyse(exe)
+    stored = [i.far_call[1] for i in _verified_code(split, relocs)
+              if i.far_call is not None and i.far_call[0] == sys_seg]
+    assert stored == [0x59F, 0x57C]
