@@ -5,6 +5,7 @@ Runs once per compiler (7.0, 5.5); a compiler that is not installed is skipped.
 import pytest
 
 import dosbox
+from collections import Counter
 from pathlib import Path
 from samples import PROGRAMS, ROUNDTRIP_UNITS, ROUNDTRIPPABLE, UNITS
 
@@ -167,32 +168,50 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(tp):
     main_segment = next(segment for segment, name in map_segments.items()
                         if name.lower() == "bombki")
     # Every far call the linear disassembly resolves (pre-entry and
-    # body) becomes a real linkable call: the rebuilt main segment
-    # carries exactly that many relocations ahead of the TPC startup
-    # (which begins at the entry point and adds five of its own).
-    # The sites sit a few bytes off the original's: the wrapper
-    # procedures TPC frames around each statement part shift the
-    # code, and the body starts where the dropped compiler startup
-    # glue was. Assembler-procedure chunks with RET-aligned
-    # boundaries remove both shifts; see TODO item 4. Far calls
-    # whose opcodes the disassembly cannot resolve (misclassified
-    # string records, misaligned code gaps) stay as db data.
+    # body) becomes a real linkable call. The pre-entry sites sit
+    # at the original offsets: the RET-aligned chunk procedures
+    # add no frame glue (see _chunk_bounds). Body sites sit off
+    # the original's: the body starts where the dropped 33-byte
+    # compiler startup glue was. Far calls whose opcodes the
+    # disassembly cannot resolve (misclassified string records,
+    # misaligned code gaps) stay as db data.
     art, split, _, _, pre_relocs = analyse(original_data)
     _, _, code_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
-    resolved = ({i.addr + 3 for insns in code_insns.values() for i in insns
-                 if i.far_call is not None}
+    resolved_pre = {i.addr + 3 for insns in code_insns.values()
+                    for i in insns if i.far_call is not None}
+    resolved = (resolved_pre
                 | {i.addr + 3 for i in split.body if i.far_call is not None})
-    rebuilt_content_relocs = {site - main_segment * 16
-                              for site in rebuilt.reloc_linear()
-                              if main_segment * 16 <= site
-                              < main_segment * 16 + rebuilt.ip}
-    assert len(rebuilt_content_relocs) == len(resolved)
     assert resolved <= original.reloc_linear()
+    bombki_end = min(segment for segment in map_segments
+                     if segment != main_segment) * 16
+    rebuilt_pre = {site - main_segment * 16
+                   for site in rebuilt.reloc_linear()
+                   if main_segment * 16 <= site
+                   < main_segment * 16 + original.ip}
+    assert rebuilt_pre == resolved_pre
+    # Per-target check over the whole main segment (the body
+    # sites shift with the dropped startup glue, so only counts
+    # travel): every resolved far call links against its unit's
+    # segment, and the fresh System segment carries exactly the
+    # three calls TPC generates itself (startup init and
+    # StackCheck, epilogue Halt).
     linked_segments = {
         start_para: next(segment for segment, name in map_segments.items()
                          if name == f"TPD{start_para:04X}")
         for start_para, _ in original.relocation_segment_ranges()[1:]
     }
+    expected = Counter()
+    for reloc_segment, reloc_offset in original.relocs:
+        site = reloc_segment * 16 + reloc_offset
+        if site in resolved:
+            expected[linked_segments[original.word(site)]] += 1
+    system_para = next(segment for segment, name in map_segments.items()
+                       if name.lower() == "system")
+    expected[system_para] += 3
+    rebuilt_targets = Counter(
+        rebuilt.word(site) for site in rebuilt.reloc_linear()
+        if main_segment * 16 <= site < main_segment * 16 + bombki_end)
+    assert rebuilt_targets == expected
     for start_para, end_para in original.relocation_segment_ranges()[1:]:
         unit = f"TPD{start_para:04X}"
         linked_segment = linked_segments[start_para]

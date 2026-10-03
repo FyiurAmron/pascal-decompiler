@@ -629,3 +629,48 @@
   kept as the reference implementation for the
   RET-aligned pre-entry chunking that removes the
   site shifts.
+
+  RET-aligned chunk procedures (this session, ported from
+  ref/pre-entry-chunking, which is dropped afterwards):
+  the pre-entry is partitioned at RET bytes into
+  `assembler;` procedures with no frame glue, so every
+  resolved pre-entry relocation site lands at its
+  original offset. Two TPC behaviors shape the port,
+  both pinned by probes. First, one `end;` closes the
+  asm block and completes an `assembler;` procedure; a
+  second `end;` is Error 36 (this single variable
+  explains all contradictory micro-probe results around
+  labels, db lines, comments, and names - content was
+  never the issue). Second, TPC shortens a near jump
+  whose label fits in a byte (E9 becomes EB); there is
+  no `near`/`short` override syntax (both are rejected),
+  so near jumps within 127+16 of their target stay
+  exact bytes as db data (the margin covers local
+  non-uniformity; uniform shifts preserve distances).
+  Same-length re-encodings need nothing (mov dx,ax as
+  89C2 for 8BD0, add ax,dx as 01D0 for 03C2).
+  The port differs from the branch: chunks are called
+  from the main block, so no per-chunk call-target
+  roots are needed; cuts must also avoid straddling
+  instructions (the branch emits raw db and never
+  cares). Lines carry their pre-entry byte span;
+  notes and labels flush with the next spanned line;
+  cross-chunk label references become db data by one
+  global pass; each piece is metric-checked with
+  recursive RET-aligned subdivision. _asm_groups now
+  returns (pre-entry chunk groups, body groups); the
+  single-group fast path keeps the old inline behavior
+  exactly. Measured for BOMBKI: 4 chunks (metrics
+  15.8K/17.8K/13.1K/15.3K), 3 trimmed RET bytes the
+  only missing bytes of 45263, 1843/1843 pre-entry
+  sites exact, body a uniform -5, entry 0xB0D0 versus
+  0xB0CF, TPD1BC4 kept (its lone far call now links),
+  and the fresh System segment carries exactly its
+  own three calls (init, StackCheck, Halt). Listings
+  still rebuild byte-identical EXEs (64528/54752).
+  Deliberately not ported (documented for later):
+  chunk-symbol routine binding, System routine naming
+  (nondeterministic across installs, zero byte value),
+  TPU cross-unit resolution, single-far-call bodies;
+  the branch's cli encoding and mz bound match or
+  trail main's and were skipped.

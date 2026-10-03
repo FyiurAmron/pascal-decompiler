@@ -6,10 +6,12 @@ import pytest
 from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
 from tpdecomp.cli import main
-from tpdecomp.disasm import disassemble
-from tpdecomp.reconstruct import (_direct_references, _pascal_string_runs,
+from tpdecomp.disasm import Insn, db_note, disassemble
+from tpdecomp.reconstruct import (_Line, _asm_groups, _chunk_bounds,
+                                  _convert_cross_chunk, _direct_references,
+                                  _group_metric, _pascal_string_runs,
                                   _pre_entry_items, _pre_entry_listing,
-                                  analyse, normalized_body)
+                                  _split_chunks, analyse, normalized_body)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
 VERS = [("tp70", "7.0"), ("tp55", "5.5")]
@@ -330,3 +332,67 @@ def test_cli(tmp_path, capsys):
     q.write_bytes(fx("tp55", "UNIT1.TPU"))
     assert main([str(q)]) == 0
     assert "unit u" in capsys.readouterr().out.lower()
+
+
+def test_chunk_bounds_align_on_ret_bytes():
+    data = b"\x90" * 11000 + b"\xC3" + b"\x90" * 20000
+    assert _chunk_bounds(data, []) == [(0, 11001), (11001, len(data))]
+
+
+def test_chunk_bounds_without_candidate_covers_all():
+    data = b"\x90" * 20000
+    assert _chunk_bounds(data, []) == [(0, len(data))]
+
+
+def test_chunk_bounds_skip_cuts_inside_instructions():
+    insn = Insn(100, b"\x90\x90\xC3\x90\x90", "nop", "")
+    data = b"\x90" * 100 + insn.raw + b"\x90" * 20000
+    assert _chunk_bounds(data, [insn]) == [(0, len(data))]
+
+
+def test_split_chunks_flushes_notes_with_content():
+    note = _Line("{ rec }", is_comment=True)
+    db = _Line("    db 01h", nbytes=1, span=(0, 1))
+    label = _Line("  @L0001:", defs=(1,))
+    insn = _Line("    ret", nbytes=1, span=(1, 2))
+    pieces = _split_chunks([note, db, label, insn], [(0, 1), (1, 2)])
+    assert [line.text for line in pieces[0]] == ["{ rec }", "    db 01h"]
+    assert [line.text for line in pieces[1]] == ["  @L0001:", "    ret"]
+
+
+def test_convert_cross_chunk_rewrites_crossing_reference():
+    insn = Insn(20, b"\x74\x00", "je", "0x10", branch_target=16)
+    target = _Line("  @L0010:", defs=(16,))
+    same = _Line("    nop", nbytes=1,
+                 insn=Insn(16, b"\x90", "nop", ""))
+    other = _Line("    je @L0010", nbytes=2, refs=(16,), insn=insn)
+    pieces = [[target, same], [other]]
+    _convert_cross_chunk(pieces)
+    assert [line.text for line in pieces[0]] == ["  @L0010:", "    nop"]
+    assert pieces[1][0].is_comment
+    assert "label in another asm statement" in pieces[1][0].text
+    assert "".join(line.text for line in pieces[1][1:]) == "    db 74h, 00h"
+
+
+def test_near_jump_to_label_is_emitted_as_data():
+    labels = {5: "@L0005", 5000: "@L1388"}
+    near = Insn(0, b"\xE9\x05\x00", "jmp", "0x5", branch_target=5)
+    assert db_note(near, labels) == "TPC shortens near jumps, emitted as data"
+    far = Insn(0, b"\xE9\x05\x00", "jmp", "0x1388", branch_target=5000)
+    assert db_note(far, labels) is None
+    short = Insn(0, b"\xEB\x05", "jmp", "0x7", branch_target=7)
+    assert db_note(short, {7: "@L0007"}) is None
+    call = Insn(0, b"\xE8\x05\x00", "call", "0x5", branch_target=5)
+    assert db_note(call, labels) is None
+
+
+@pytest.mark.parametrize("name", ["BOMBKI.EXE", "OTCHLAN.EXE"])
+def test_large_executable_chunk_procedures_fit_metric(name):
+    data = (Path(__file__).parent / name).read_bytes()
+    text = reconstruct(data, name)
+    assert "procedure TPD_CODE_PREFIX_00;" in text
+    assert "\nassembler;\n" in text
+    pre, body = _asm_groups(data)
+    assert pre
+    for group in pre + body:
+        assert _group_metric(group) < 32700

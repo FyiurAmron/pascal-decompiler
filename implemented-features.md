@@ -123,3 +123,24 @@ relocation per resolved far call (3222 = 3222).
 The standalone single-file listing is unchanged:
 without `--project-dir` the far calls stay as db
 data exactly as before.
+
+## RET-aligned pre-entry chunk procedures (TP 7.0)
+
+When the code does not fit one statement part, the
+pre-entry is partitioned at RET bytes into `assembler;`
+procedures (tpdecomp/reconstruct.py: _chunk_bounds,
+_split_chunks, _convert_cross_chunk). TPC appends a RET
+byte to every `assembler;` procedure, so a range ending
+on an original RET byte costs nothing; ranges aim at
+12000 bytes under 16000, cuts never straddle an
+instruction, and each piece is metric-checked with
+recursive RET-aligned subdivision. Lines carry their
+pre-entry byte span so notes and labels flush with
+their content, and label references crossing pieces
+become db data (a TPC asm statement cannot reference
+another's labels). A single `end;` completes each
+procedure. Near jumps TPC would shorten stay exact
+bytes as db data. Verified for BOMBKI: 4 chunks cover
+45260 of 45263 pre-entry bytes (the 3 trimmed RET bytes
+are re-added by TPC) and all 1843 resolved pre-entry
+relocation sites land at the original offsets.
