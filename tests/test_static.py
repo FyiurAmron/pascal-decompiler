@@ -5,6 +5,7 @@ import pytest
 
 from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
+from tpdecomp.detect import detect_build, stackcheck_offset
 from tpdecomp.cli import main
 from tpdecomp.disasm import disassemble
 from tpdecomp.reconstruct import (_direct_references, _pascal_string_runs,
@@ -330,3 +331,16 @@ def test_cli(tmp_path, capsys):
     q.write_bytes(fx("tp55", "UNIT1.TPU"))
     assert main([str(q)]) == 0
     assert "unit u" in capsys.readouterr().out.lower()
+
+
+def test_detect_build_matches_sample_exes():
+    bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    assert stackcheck_offset(bombki) == 0x2CD
+    assert detect_build(bombki) == "7.0"
+    otchlan = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    assert stackcheck_offset(otchlan) == 0x530
+    assert detect_build(otchlan) is None
+
+
+def test_detect_build_rejects_non_exe():
+    assert detect_build(fx("tp70", "UNIT1.TPU")) is None

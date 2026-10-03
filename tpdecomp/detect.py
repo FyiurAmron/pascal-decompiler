@@ -31,6 +31,62 @@ class Artifact:
     detail: str = ""
 
 
+# System library builds, all MEASURED (see analysis-log 2026-10-03):
+# (name, StackCheck helper offset in the linked System segment).
+# TP 7.0 and 7.01 ship bit-identical DOS compilers and RTLs here,
+# so one entry covers both; BPL 1.6 ships another System build.
+KNOWN_SYSTEM_BUILDS = (
+    ("7.0", 0x02CD),
+    ("BPL 1.6", 0x03C0),
+)
+
+
+def stackcheck_offset(data: bytes) -> Optional[int]:
+    """Offset of the StackCheck helper in the input's System segment.
+
+    Identified by shape: `push bp; mov bp,sp; xor ax,ax` calling
+    into the System segment from a framed procedure prologue.
+    None when the input is not an EXE, has no framed procedures
+    (e.g. $S- programs), or prologues disagree (ambiguous).
+    """
+    from .reconstruct import _verified_code, analyse
+    if detect(data).kind != "exe":
+        return None
+    _, split, system_seg, _, relocs = analyse(data)
+    code = _verified_code(split, relocs)
+    byaddr = {i.addr: i for i in code}
+    found = set()
+    for i in code:
+        if i.mnemonic != "lcall" or i.far_call is None \
+                or i.far_call[0] != system_seg:
+            continue
+        frame = byaddr.get(i.addr - 5)
+        mov = byaddr.get(i.addr - 4)
+        xor = byaddr.get(i.addr - 2)
+        if frame is not None and frame.text == "push bp" \
+                and mov is not None and mov.text == "mov bp, sp" \
+                and xor is not None and xor.text == "xor ax, ax":
+            found.add(i.far_call[1])
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def detect_build(data: bytes) -> Optional[str]:
+    """TP build that linked the input's System unit, or None.
+
+    The version strings cannot separate builds (7.0 and 7.01
+    embed identical RTL text); the StackCheck offset can (see
+    KNOWN_SYSTEM_BUILDS). None means unknown: no evidence, or
+    no matching toolchain in this repo.
+    """
+    offset = stackcheck_offset(data)
+    if offset is None:
+        return None
+    for name, stackcheck in KNOWN_SYSTEM_BUILDS:
+        if stackcheck == offset:
+            return name
+    return None
+
+
 def detect(data: bytes) -> Artifact:
     if data[:3] == b"TPU":
         vb = data[3:4]

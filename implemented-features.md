@@ -123,3 +123,17 @@ relocation per resolved far call (3222 = 3222).
 The standalone single-file listing is unchanged:
 without `--project-dir` the far calls stay as db
 data exactly as before.
+
+## System build detection (EXE)
+
+`tpdecomp.detect.detect_build` names the TP build that
+linked an input's System unit, or None when unknown.
+Version strings cannot separate builds (7.0 and 7.01
+embed identical RTL text and ship bit-identical DOS
+compilers and libraries here); the StackCheck helper
+offset can (`tpdecomp.detect.stackcheck_offset`,
+identified by prologue shape). Known builds: stock
+7.0/7.01 (02CD), BPL 1.6 (03C0). BOMBKI reads "7.0";
+OTCHLAN reads unknown (0530 with a foreign helper
+profile). No StackCheck evidence ($S- programs) also
+reads unknown.

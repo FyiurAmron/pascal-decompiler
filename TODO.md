@@ -74,6 +74,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 5. Improve the OTCHLAN round trip as far as stock TPC 7.0 allows.
    Same achieved state and blockers; per-part displacement +3/-2/-7
    (negative where TPC's benign re-encodings save more than the glue
-   adds). Additionally the original was compiled with a different TPC
-   7.0 build (StackCheck at 0530, not 02CD), and 65280 image bytes
+   adds). OTCHLAN links an unknown TP build (StackCheck at 0530,
+   not 02CD; 34 helper offsets foreign to every bundled TPL;
+   detect_build reads None), so no toolchain in this repo
+   matches it - matching needs a TURBO.TPL whose System puts
+   StackCheck at 0530. Additionally the 65280 image bytes
    beyond the code segment are not reconstructed.

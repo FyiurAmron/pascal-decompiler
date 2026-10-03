@@ -629,3 +629,39 @@
   kept as the reference implementation for the
   RET-aligned pre-entry chunking that removes the
   site shifts.
+
+  TP build detection (this session): OTCHLAN's "different
+  TPC build" is now verified, and 7.0 vs 7.01 is settled.
+  The 7.01 floppy set (tools/tp701.all, vendored in git)
+  yields TPC.EXE and TURBO.TPL bit-identical to the 7.0
+  ones (same SHA-256, same banner, same 48464-byte TPL,
+  same 83-name dictionary): the 7.01 patch did not touch
+  the DOS compiler or RTL, so one entry covers both and
+  no separate 7.01 toolchain is wired (extract with two
+  unzips into tools/tp701 when needed: Disk10/TPC.ZIP,
+  Disk8/RTPL.ZIP). The bundled BPL 1.6 TURBO.TPL is a
+  third variant (51536 bytes, partly overlapping units,
+  same interface offsets): a probe program linked
+  against it via a TP70_DIR override puts StackCheck at
+  03C0. Fingerprint method: the StackCheck helper is
+  identified by shape (push bp; mov bp,sp; xor ax,ax
+  calling the System segment from a framed prologue -
+  large-frame alloc sites reuse the same helper), and
+  its offset is layout-fixed per library build (shared
+  routines keep canonical offsets: BOMBKI's ParamCount
+  059D equals the TPL dictionary). Measured: BOMBKI
+  02CD (17 prologues, matches ours), BPL 03C0, OTCHLAN
+  0530 (4 prologues + 33 alloc sites). OTCHLAN's bulk
+  helper profile shares zero of 34 offsets with either
+  dictionary and its System range runs 4848 bytes
+  against BOMBKI's 3456, so no toolchain in this repo
+  matches it - unknown build. Caveats: version strings
+  cannot separate builds (both EXEs embed identical
+  1983,92 text); segment sizes come from the
+  relocation-delimited heuristic (a lower bound, and
+  tiny programs show subset-sized ranges), so only
+  offsets fingerprint; $S- programs carry no StackCheck
+  evidence and read unknown. Matching OTCHLAN needs a
+  TURBO.TPL whose System puts StackCheck at 0530.
+  `tpdecomp.detect.detect_build` implements the table
+  lookup (BOMBKI "7.0", OTCHLAN None).
