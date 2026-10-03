@@ -443,7 +443,8 @@ def _label_placeable(segments, gaps, code_insns, target: int) -> bool:
 def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      code_offsets: Optional[Set[int]] = None,
                      labels: Optional[Dict[int, str]] = None,
-                     referenced: Optional[Set[int]] = None
+                     referenced: Optional[Set[int]] = None,
+                     code_units: Optional[Dict[int, Tuple[str, str]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -523,6 +524,15 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             if i.mnemonic == "db":
                 run_db(i.addr, i.end, byte_items)
                 continue
+            if i.far_call is not None and code_units \
+                    and i.far_call[0] in code_units:
+                # A relocated far transfer into a bundled segment
+                # assembles as a linkable inter-segment call, so
+                # it stays an instruction instead of becoming data.
+                lines.append(_Line(
+                    indent + basm(i, labels, None, code_units),
+                    nbytes=len(i.raw), insn=i))
+                continue
             note = db_note(i, labels)
             if note is not None:
                 put_note(_comment_line(indent, i.text, note, max_line))
@@ -538,11 +548,13 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
 def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 120,
                        code_offsets: Optional[Set[int]] = None,
                        labels: Optional[Dict[int, str]] = None,
-                       referenced: Optional[Set[int]] = None) -> List[str]:
+                       referenced: Optional[Set[int]] = None,
+                       code_units: Optional[Dict[int, Tuple[str, str]]] = None
+                       ) -> List[str]:
     """Format pre-entry bytes as compilable BASM within max_line (see _pre_entry_items)."""
     return [line.text for line in _pre_entry_items(data, indent, max_line,
                                                    code_offsets, labels,
-                                                   referenced)]
+                                                   referenced, code_units)]
 
 
 # Cut a statement part once its metric reaches this, leaving
@@ -686,7 +698,9 @@ def render_inline(insns: List[Insn], indent: str = "    ") -> List[str]:
     return [f"{indent}inline("] + lines + [f"{indent});"]
 
 
-def _asm_groups(data: bytes) -> List[List[_Line]]:
+def _asm_groups(data: bytes,
+                code_units: Optional[Dict[int, Tuple[str, str]]] = None,
+               ) -> List[List[_Line]]:
     """Statement groups for an asm-dialect program's main-block code.
 
     Empty for inline dialects and for programs without code; a single group
@@ -725,7 +739,8 @@ def _asm_groups(data: bytes) -> List[List[_Line]]:
     items: List[_Line] = []
     if split.pre_entry:
         items.extend(_pre_entry_items(split.pre_entry, code_offsets=pre_entry_relocs,
-                                      labels=labels, referenced=referenced))
+                                      labels=labels, referenced=referenced,
+                                      code_units=code_units))
     for i in split.body:
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
@@ -733,6 +748,15 @@ def _asm_groups(data: bytes) -> List[List[_Line]]:
             items.extend(_db_lines([_data_byte(b) for b in i.raw]))
             continue
         note = db_note(i, labels)
+        if i.far_call is not None and code_units \
+                and i.far_call[0] in code_units:
+            # A relocated far transfer into a bundled segment
+            # assembles as a linkable inter-segment call, so it
+            # stays an instruction instead of becoming data.
+            items.append(_Line("    " + basm(i, labels, system_seg,
+                                             code_units),
+                               nbytes=len(i.raw), insn=i))
+            continue
         if note is not None:
             items.append(_Line(_comment_line("    ", i.text, note, 120), is_comment=True))
             items.extend(_db_lines([_data_byte(b) for b in i.raw]))
@@ -1110,7 +1134,9 @@ def _synthetic_var_section(
     return _emit_var_section(items)
 
 
-def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
+def reconstruct(data: bytes, name: str = "PROG.EXE",
+                code_units: Optional[Dict[int, Tuple[str, str]]] = None,
+               ) -> str:
     art = detect(data)
     if art.kind == "tpu":
         from .tpu import reconstruct_unit
@@ -1118,7 +1144,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
     art, split, _, _, pre_relocs = analyse(data)
     prof = PROFILES[art.version]
     # The statement split (Error 124) is known before anything is written out.
-    groups = _asm_groups(data) if prof.dialect == "asm" else []
+    groups = _asm_groups(data, code_units) if prof.dialect == "asm" else []
     var_section: Optional[str] = None
     if prof.dialect == "asm":
         var_section = _synthetic_var_section(
@@ -1136,6 +1162,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
         else:
             out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
     out.append(f"program {_pascal_ident(name)};")
+    if code_units:
+        out.append("uses " + ", ".join(
+            code_units[segment][0] for segment in sorted(code_units)) + ";")
     if len(groups) > 1:
         # One statement part cannot hold the whole code (TPC rejects it with
         # Error 124), so each piece becomes a called procedure: procedures are

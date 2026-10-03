@@ -88,3 +88,38 @@
   declaring exactly these variables places all 127 referenced offsets at their original ds
   addresses under TPC 7.0, and the listing with and without the section rebuilds
   byte-identical executables (zero-initialized data is omitted from the MZ image).
+
+## Multi-file project bundle (TP 7.0)
+
+`tpdecomp --project-dir DIR` writes a compilable
+multi-file TP 7.0 project: the main program as the
+single-file Pascal reconstruction, plus one unit per
+relocation-delimited segment beyond the main code
+segment. Each unit's raw segment bytes are stored in
+a BINOBJ-compatible OMF object (tpdecomp/omf.py)
+linked through `{$L}` and an `external` procedure
+declaration, with the segment's internal
+cross-references emitted as OMF FIXUPP records
+naming the other units' symbols; the unit's own
+`uses` clause lists the units it references, and
+the files are emitted in dependency order. In the
+main program, every relocated far call the linear
+disassembly resolves is bound to the target
+segment's unit symbol (`call TPDRxxxx + XXh`), so
+TPC's linker emits the relocation the original image
+carries instead of the call becoming db data. The
+segment layout itself comes from the MZ relocation
+table: the relocated segment values delimit the
+load-image ranges (mz.relocation_segment_ranges),
+and a segment is bundled when a relocation targets
+it, either from a far call (opcode 9Ah three bytes
+before the site) or from any relocated word beyond
+the main segment. Verified for BOMBKI: the whole
+project compiles under TPC 7.0 in DOSBox-X, all six
+unit segments (57120 image bytes) reproduce their
+original bytes exactly at the paragraphs the linker
+chooses, and the rebuilt main segment carries one
+relocation per resolved far call (3222 = 3222).
+The standalone single-file listing is unchanged:
+without `--project-dir` the far calls stay as db
+data exactly as before.

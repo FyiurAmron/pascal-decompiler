@@ -25,6 +25,20 @@ class MZ:
         """Segment values (paragraphs) stored in relocated words."""
         return {self.word(l) for l in self.reloc_linear() if l + 2 <= len(self.image)}
 
+    def relocation_segment_ranges(self) -> List[Tuple[int, int]]:
+        """Return paragraph ranges delimited by relocated segment values.
+
+        This is a layout heuristic, not a full linker map: Turbo Pascal EXEs
+        place the main code segment first and subsequent linked code/data
+        segments at the segment values referenced by relocations.
+        """
+        image_paras = (len(self.image) + 15) // 16
+        starts = {self.cs}
+        starts.update(target for target in self.reloc_targets()
+                      if self.cs < target < image_paras)
+        ordered = sorted(starts)
+        return [(start, end) for start, end in zip(ordered, ordered[1:] + [image_paras])]
+
 
 def parse_mz(data: bytes) -> MZ:
     if data[:2] not in (b"MZ", b"ZM"):

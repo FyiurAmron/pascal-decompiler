@@ -1,0 +1,91 @@
+"""Small OMF writer for binary procedures accepted by Turbo Pascal's linker."""
+from __future__ import annotations
+
+import struct
+from typing import Mapping, Optional
+
+
+def _record(record_type: int, payload: bytes) -> bytes:
+    """Build one 16-bit OMF record with its additive checksum."""
+    if len(payload) > 0xFFFD:
+        raise ValueError("OMF record payload is too large")
+    header = bytes((record_type,)) + struct.pack("<H", len(payload) + 1)
+    return header + payload + bytes(((-sum(header + payload)) & 0xFF,))
+
+
+def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
+                      segment_relocations: Optional[Mapping[int, Optional[str]]] = None) -> bytes:
+    """Create a BINOBJ-compatible OMF object containing an exact code byte stream.
+
+    Turbo Pascal links the public symbol at offset zero without adding a procedure
+    prologue or return instruction. `segment_relocations` maps word offsets to a
+    public symbol whose segment base should be stored there. Use None for this
+    object's own segment. Those words receive DOS loader relocation entries.
+    """
+    if not data:
+        raise ValueError("binary object data must not be empty")
+    if len(data) > 0xFFFF:
+        raise ValueError("one OMF segment cannot exceed 65535 bytes")
+    if not 1 <= chunk_size <= 0xFFF0:
+        raise ValueError("chunk_size must be between 1 and 65520")
+    if not public_name.isascii() or not public_name.isidentifier() or len(public_name) > 255:
+        raise ValueError("public_name must be an ASCII Pascal identifier")
+    relocation_targets = dict(segment_relocations or {})
+    relocations = sorted(relocation_targets)
+    if any(offset < 0 or offset + 2 > len(data) for offset in relocations):
+        raise ValueError("segment relocation offset is outside the object data")
+    if any(offset < previous + 2 for previous, offset in zip(relocations, relocations[1:])):
+        raise ValueError("segment relocation words must not overlap")
+    for target in relocation_targets.values():
+        if target is not None and (not target.isascii() or not target.isidentifier()
+                                   or len(target) > 255):
+            raise ValueError("relocation targets must be ASCII Pascal identifiers")
+    if relocations and chunk_size > 0x400:
+        raise ValueError("OMF fixup records support at most 1024 data bytes per chunk")
+
+    name = public_name.upper().encode("ascii")
+    external_names = sorted({target.upper() for target in relocation_targets.values()
+                             if target is not None and target.upper() != public_name.upper()})
+    records = [
+        _record(0x80, b"\x02::"),
+        # BINOBJ's segment uses an empty segment name and the CODE class.
+        _record(0x96, b"\x00\x04CODE\x00"),
+        _record(0x98, b"\x28" + struct.pack("<H", len(data)) + b"\x02\x01\x01"),
+        _record(0x90, b"\x00\x01" + bytes((len(name),)) + name + b"\x00\x00\x00"),
+    ]
+    external_indexes = {symbol: index for index, symbol in enumerate(external_names, 1)}
+    if external_names:
+        extdefs = b"".join(bytes((len(symbol),)) + symbol.encode("ascii") + b"\x00"
+                            for symbol in external_names)
+        records.append(_record(0x8C, extdefs))
+    offset = 0
+    while offset < len(data):
+        end = min(offset + chunk_size, len(data))
+        crossing = next((position for position in relocations
+                         if offset < position < end and position + 2 > end), None)
+        if crossing is not None:
+            end = crossing
+        contents = bytearray(data[offset:end])
+        local_relocations = [position - offset for position in relocations
+                             if offset <= position and position + 2 <= end]
+        for position in local_relocations:
+            contents[position:position + 2] = b"\0\0"
+        records.append(_record(0xA0, b"\x01" + struct.pack("<H", offset)
+                               + contents))
+        if local_relocations:
+            fixups = bytearray()
+            for position in local_relocations:
+                target = relocation_targets[offset + position]
+                if target is None or target.upper() == public_name.upper():
+                    fixdata, datum = 0x54, b"\x01"  # target SEGDEF 1, no displacement
+                else:
+                    fixdata = 0x56  # frame by target, target is EXTDEF, no displacement
+                    datum = bytes((external_indexes[target.upper()],))
+                # 16-bit base fixup (M=1), framed by and targeted at the segment base.
+                fixups.extend((0xC8 | ((position >> 8) & 0x03), position & 0xFF,
+                               fixdata))
+                fixups.extend(datum)
+            records.append(_record(0x9C, bytes(fixups)))
+        offset = end
+    records.append(_record(0x8A, b"\x00"))
+    return b"".join(records)

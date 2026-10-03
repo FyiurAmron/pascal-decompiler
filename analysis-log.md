@@ -545,3 +545,87 @@
   programs must be named in uppercase; and the CLI and the audit
   harness regenerate build/tmp/*.EXE.pas from the executables, so
   manual edits to those listings are silently lost.
+
+  Multi-file project bundle (the union of the two code
+  lineages): `tpdecomp --project-dir` emits the main
+  program as the single-file Pascal reconstruction plus
+  one OMF-backed unit per relocation-delimited segment
+  beyond the main one (TPD0F5D, TPD129D, TPD1BC4,
+  TPD1C0F, TPD1C71, TPD1D49 for BOMBKI). Each unit is
+  `unit TPDxxxx; interface procedure TPDRxxxx; {$L
+  TPDxxxx.OBJ} implementation uses ...; procedure
+  TPDRxxxx; external; end.` - the raw segment bytes live
+  in a BINOBJ-compatible OMF object whose FIXUPP records
+  carry the segment's internal cross-references, so the
+  compiler cannot add procedure returns or reinterpret
+  embedded strings. The main program lists the units in
+  its uses clause, and every relocated far call the
+  linear disassembly resolves is emitted as a real
+  inter-segment call (`call TPDRxxxx + XXh`) instead of
+  db data, so TPC's linker emits the relocation the
+  original image carries.
+
+  Findings that shape the design:
+  - Every one of the 3282 relocated words in BOMBKI's
+    main segment is a far-call segment operand (the byte
+    three before each relocation site is opcode 9Ah):
+    1897 in the pre-entry, 1385 in the body. There are
+    no relocated non-call instructions, so far-call
+    conversion covers the whole relocation table.
+  - The linear disassembly resolves 3222 of the 3282
+    far calls (1843 pre-entry, 1379 body). The 60 misses
+    sit in misaligned code gaps (36: the gap start falls
+    inside an instruction, so the decode drifts onto the
+    call opcode), inside string records the classifier
+    misread as data (17), and one unclassified gap. They
+    stay as db data and keep no relocation.
+  - TPC links the used units in reverse-dependency order
+    (a reverse-DFS post-order of the uses graph), so the
+    rebuilt segments land at 0F5D/0FA8/12E8/1C0F/1C71/
+    1D49 while the original's order is 0F5D/129D/1BC4/
+    1C0F/1C71/1D49. The original's order follows its
+    lost uses clause; the startup's unit-init call
+    sequence would recover it.
+  - TPC appends a RET to every assembler procedure
+    (probe: `asm nop nop end;` compiles to 90 90 C3),
+    and places the generated startup (System init call,
+    unit-init calls, stack check) at the entry point,
+    after the program's procedures. The ref/pre-entry-chunking
+    branch aligns chunk boundaries on original RET bytes
+    so the appended RET replaces the original's byte.
+  - The original image ends at paragraph 1D4F: it holds
+    only the main segment and the six unit segments; the
+    System unit's code is the 1C71h segment itself
+    (ParamCount at 1C71:059D, SSeg at 1C71:072D,
+    StackCheck at 1C71:0291). The rebuilt image carries
+    the compiler's own System/DATA/STACK segments past
+    1D4F, so it is 1312 bytes larger overall.
+  - The rebuilt main segment is 62924 bytes, 4 short of
+    the original's 62928: the dropped 33-byte compiler
+    startup glue versus the 15-byte wrapper-procedure
+    glue (three 3-byte frames and three 2-byte epilogues)
+    plus TPC's 32-byte generated startup.
+
+  Verification (tests/test_dosbox.py,
+  test_bombki_bundle_reproduces_all_relocated_code_segment_bytes):
+  the whole project compiles under TPC 7.0 in DOSBox-X;
+  each of the six unit segments matches the original's
+  bytes exactly at the paragraph the linker chose (after
+  rewriting relocated segment words to the linked
+  paragraphs, and each rewritten site is a relocation in
+  the rebuilt EXE); and the rebuilt main segment carries
+  exactly 3222 relocations ahead of the TPC startup -
+  one per resolved far call. The relocation sites are not
+  yet at the original offsets: pre-entry sites sit 0..+13
+  bytes later (the wrapper frames) and body sites 18
+  bytes earlier (the dropped 33-byte startup glue versus
+  the 15-byte wrapper glue). Assembler-procedure chunks
+  with RET-aligned boundaries remove both shifts.
+
+  Branch housekeeping (2026-10-03): the parallel
+  fix/bombki-glue branch is renamed to
+  ref/pre-entry-chunking on the remote. The union
+  above absorbs its OMF-bundle work; the branch is
+  kept as the reference implementation for the
+  RET-aligned pre-entry chunking that removes the
+  site shifts.

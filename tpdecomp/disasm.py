@@ -236,10 +236,19 @@ def db_note(ins: Insn, labels: Dict[int, str]) -> Optional[str]:
     return None
 
 
-def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int]) -> str:
+def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int],
+         code_units: Optional[Dict[int, Tuple[str, str]]] = None) -> str:
     """Render one instruction as a BASM line (label rewriting, hex style, reloc notes)."""
     if ins.far_call is not None:
         seg, off = ins.far_call
+        if code_units and seg in code_units:
+            # The target segment is bundled as its own unit: bind the
+            # transfer to the unit's exported symbol so the linker emits
+            # the relocation the original image carries.
+            _, symbol = code_units[seg]
+            suffix = f" + {off:04X}h" if off else ""
+            mnemonic = ins.mnemonic.replace("lcall", "call").replace("ljmp", "jmp")
+            return f"{mnemonic} {symbol}{suffix}"
         target = "System" if seg == system_seg else f"Seg{seg:04X}"
         return f"{ins.mnemonic.replace('lcall', 'call').replace('ljmp', 'jmp')} far {target}_{off:04X}h" \
                f" {{ far reloc: not assemblable as-is }}"

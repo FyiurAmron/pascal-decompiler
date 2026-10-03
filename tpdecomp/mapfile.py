@@ -1,0 +1,56 @@
+"""Read the public code symbols from a Turbo Pascal /GD linker MAP file."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Dict, Optional, Tuple, Union
+
+
+_SEGMENT = re.compile(
+    r"^\s*([0-9A-F]+)H\s+[0-9A-F]+H\s+[0-9A-F]+H\s+(\S+)\s+(CODE|DATA|STACK|HEAP)\s*$",
+    re.IGNORECASE,
+)
+_PUBLIC = re.compile(r"^\s*([0-9A-F]{4}):([0-9A-F]{4})\s+(\S+)\s*$", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class LinkMap:
+    segments: Dict[int, str]
+    publics: Dict[Tuple[int, int], str]
+
+    def resolve(self, segment: int, offset: int) -> Optional[Tuple[str, str]]:
+        """Return (unit/segment name, public symbol) for a mapped code address."""
+        unit = self.segments.get(segment)
+        symbol = self.publics.get((segment, offset))
+        if not unit or not symbol:
+            return None
+        matches = {(seg, name.lower()) for (seg, _), name in self.publics.items()
+                   if seg in self.segments and name.lower() == symbol.lower()}
+        return (unit, symbol) if len(matches) == 1 else None
+
+
+def parse_map(data: Union[bytes, str]) -> LinkMap:
+    """Parse code segment names and public symbols from a Turbo Pascal MAP."""
+    text = data.decode("latin1") if isinstance(data, bytes) else data
+    segments: Dict[int, str] = {}
+    publics: Dict[Tuple[int, int], str] = {}
+    in_publics = False
+    for line in text.splitlines():
+        if "Publics by Value" in line:
+            in_publics = True
+            continue
+        if in_publics and (line.lstrip().startswith("Line numbers")
+                           or line.lstrip().startswith("Program entry point")):
+            in_publics = False
+        if in_publics:
+            match = _PUBLIC.match(line)
+            if match:
+                segment, offset = int(match[1], 16), int(match[2], 16)
+                publics[(segment, offset)] = match[3]
+            continue
+        match = _SEGMENT.match(line)
+        if match and match[3].upper() == "CODE":
+            start = int(match[1], 16)
+            if start % 16 == 0:
+                segments[start // 16] = match[2]
+    return LinkMap(segments, publics)

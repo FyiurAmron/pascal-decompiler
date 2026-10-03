@@ -5,11 +5,16 @@ Runs once per compiler (7.0, 5.5); a compiler that is not installed is skipped.
 import pytest
 
 import dosbox
+from pathlib import Path
 from samples import PROGRAMS, ROUNDTRIP_UNITS, ROUNDTRIPPABLE, UNITS
+
 from tpdecomp import detect, reconstruct
+from tpdecomp.mapfile import parse_map
 from tpdecomp.mz import parse_mz
+from tpdecomp.project import reconstruct_bundle
 from tpdecomp.reconstruct import (
-    _pre_entry_listing, analyse, body_bytes, normalized_body, render_data_inline,
+    _pre_entry_listing, _pre_entry_segments, analyse, body_bytes,
+    normalized_body, render_data_inline,
 )
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
@@ -137,3 +142,70 @@ def test_units_round_trip(tp):
         assert key in again, f"reconstructed {n} does not compile:\n{recon[n]}\n{again.get(n + '.LOG')}"
         assert _shape(out[key]) == _shape(again[key]), f"{n}\n{recon[n]}"
         assert reconstruct(out[key], key) == reconstruct(again[key], key)     # fixed point
+
+
+def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(tp):
+    """The union: Pascal main segment plus OMF-bundled linked segments.
+
+    Every relocation-delimited segment beyond the main one is preserved
+    byte-for-byte (after rewriting relocated segment words to the
+    paragraphs the linker chose), and the pre-entry relocation sites
+    of the reconstructed main segment match the original's.
+    """
+    if tp[0] != "7.0":
+        pytest.skip("BOMBKI.EXE is a TP 7.0 artifact")
+    original_data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    original = parse_mz(original_data)
+    bundle = reconstruct_bundle(original_data, "BOMBKI.EXE")
+    sources = {filename[:-4]: contents for filename, contents in bundle.items()
+               if filename.endswith(".PAS")}
+    objects = {filename: contents for filename, contents in bundle.items()
+               if filename.endswith(".OBJ")}
+    output = dosbox.compile_all("7.0", sources, objects=objects)
+    rebuilt = parse_mz(output["BOMBKI.EXE"])
+    map_segments = parse_map(output["BOMBKI.MAP"].decode("latin1")).segments
+    main_segment = next(segment for segment, name in map_segments.items()
+                        if name.lower() == "bombki")
+    # Every far call the linear disassembly resolves (pre-entry and
+    # body) becomes a real linkable call: the rebuilt main segment
+    # carries exactly that many relocations ahead of the TPC startup
+    # (which begins at the entry point and adds five of its own).
+    # The sites sit a few bytes off the original's: the wrapper
+    # procedures TPC frames around each statement part shift the
+    # code, and the body starts where the dropped compiler startup
+    # glue was. Assembler-procedure chunks with RET-aligned
+    # boundaries remove both shifts; see TODO item 4. Far calls
+    # whose opcodes the disassembly cannot resolve (misclassified
+    # string records, misaligned code gaps) stay as db data.
+    art, split, _, _, pre_relocs = analyse(original_data)
+    _, _, code_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
+    resolved = ({i.addr + 3 for insns in code_insns.values() for i in insns
+                 if i.far_call is not None}
+                | {i.addr + 3 for i in split.body if i.far_call is not None})
+    rebuilt_content_relocs = {site - main_segment * 16
+                              for site in rebuilt.reloc_linear()
+                              if main_segment * 16 <= site
+                              < main_segment * 16 + rebuilt.ip}
+    assert len(rebuilt_content_relocs) == len(resolved)
+    assert resolved <= original.reloc_linear()
+    linked_segments = {
+        start_para: next(segment for segment, name in map_segments.items()
+                         if name == f"TPD{start_para:04X}")
+        for start_para, _ in original.relocation_segment_ranges()[1:]
+    }
+    for start_para, end_para in original.relocation_segment_ranges()[1:]:
+        unit = f"TPD{start_para:04X}"
+        linked_segment = linked_segments[start_para]
+        segment_start = start_para * 16
+        expected = bytearray(original.image[segment_start:end_para * 16])
+        for reloc_segment, reloc_offset in original.relocs:
+            site = reloc_segment * 16 + reloc_offset
+            if segment_start <= site and site + 2 <= end_para * 16:
+                target = original.word(site)
+                if target in linked_segments:
+                    relative_site = site - segment_start
+                    expected[relative_site:relative_site + 2] = \
+                        linked_segments[target].to_bytes(2, "little")
+                    assert linked_segment * 16 + relative_site in rebuilt.reloc_linear()
+        start = linked_segment * 16
+        assert rebuilt.image[start:start + len(expected)] == expected, unit

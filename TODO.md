@@ -13,7 +13,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    records, so the pre-entry has less real string data and more code than the
    segment map shows; boundary detection must align with instruction boundaries.
 
-2. Resolve far relocs
+2. Resolve far relocs. DONE for bundle projects (this
+   session): --project-dir binds every relocated far
+   call to its target segment's unit symbol
+   (`call TPDRxxxx + XXh`), so TPC's linker emits the
+   relocation the original image carries, and the
+   extracted segments' internal references become OMF
+   fixups. The standalone listing still emits relocated
+   far calls as db data (no linker is involved there).
 
 3. Resolve procedure/function boundaries. DONE for BOMBKI
    (this session): the epilogue scan - backward from each
@@ -35,7 +42,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    glue reduction cuts the per-part displacement to +3/+5/+10
    bytes; the synthetic global var section (2026-10-03) places
    every global at its original data-segment offset, so
-   procedure-level constants can interleave with the globals.
+   procedure-level constants can interleave with the globals;
+   the multi-file project bundle (2026-10-03) preserves the
+   57120 image bytes beyond the main code segment
+   byte-for-byte as OMF-backed units, and every far call the
+   disassembly resolves becomes a real relocation (3222
+   rebuilt = 3222 resolved).
    Not reachable: whole-image byte-perfection (the
    original keeps the System unit code in a separate segment
    1C71h, which TPC inlines into the main code segment).
@@ -44,10 +56,20 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    ds:0564h and the constant-carrying writeln calls) to
    native Pascal with procedure-level constants, then
    re-measure the data base and the fillers. Other remaining
-   differences: the wrapper-glue shift, the dropped extended
+   differences: the relocation sites sit off the original's
+   (pre-entry 0..+13 bytes from the wrapper frames, body -18
+   from the dropped 33-byte startup glue versus the 15-byte
+   wrapper glue; assembler-procedure chunks with RET-aligned
+   boundaries remove both), the unit link order (TPC places
+   units in reverse-dependency order; the original's order
+   follows its lost uses clause, recoverable from the
+   startup's unit-init call sequence), the 60 far calls whose
+   opcodes the linear disassembly cannot resolve (misclassified
+   string records, misaligned code gaps), the dropped extended
    unit-startup far calls (their targets live in the separate
-   segments), and the 57120 image bytes beyond the main code
-   segment (data segments, System unit code).
+   segments), and the compiler's own System/DATA/STACK
+   segments the rebuilt image carries past the original's
+   1D4F image end.
 
 5. Improve the OTCHLAN round trip as far as stock TPC 7.0 allows.
    Same achieved state and blockers; per-part displacement +3/-2/-7

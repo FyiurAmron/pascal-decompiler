@@ -26,11 +26,13 @@ def dosbox_cmd() -> Optional[list]:
     return [exe]
 
 
-def compile_all(version: str, sources: Dict[str, str], timeout: int = 180) -> Dict[str, bytes]:
+def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
+                objects: Optional[Dict[str, bytes]] = None) -> Dict[str, bytes]:
     """Compile every source (name -> PAS text, 8.3 names) in one DOSBox session.
 
-    Returns {OUTPUT_FILE_NAME: bytes} for every .EXE/.TPU produced; a missing entry
+    Returns {OUTPUT_FILE_NAME: bytes} for every .EXE/.TPU/.MAP produced; a missing entry
     means the compiler rejected the source (its `NAME.LOG` is returned under that key).
+    Object-linked projects compile with /GD so the linker MAP file is produced.
     """
     tp = compiler_dir(version)
     cmd = dosbox_cmd()
@@ -41,10 +43,12 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180) -> Di
         for f in tp.iterdir():
             if f.is_file():
                 shutil.copy(f, work / f.name)
+        for filename, contents in (objects or {}).items():
+            (work / filename).write_bytes(contents)
         lines = []
         for name, text in sources.items():
             (work / f"{name}.PAS").write_bytes(text.replace("\n", "\r\n").encode("latin1"))
-            lines.append(f"tpc {name}.PAS > {name}.LOG")
+            lines.append(f"tpc{' /GD' if objects else ''} {name}.PAS > {name}.LOG")
         conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n" \
                f"mount c {work}\nc:\n" + "\n".join(lines) + "\nexit\n"
         (work / "run.conf").write_text(conf)
@@ -54,7 +58,7 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180) -> Di
         out: Dict[str, bytes] = {}
         for name in sources:
             produced = False
-            for ext in (".EXE", ".TPU"):
+            for ext in (".EXE", ".TPU", ".MAP"):
                 p = work / f"{name}{ext}"
                 if p.exists():
                     out[f"{name}{ext}"] = p.read_bytes()
