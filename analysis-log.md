@@ -531,6 +531,16 @@
   procedure-level constants, then re-measuring the base and the
   fillers.
 
+  Line-length probe: TPC 7.0 accepts source lines of up
+  to 127 chars (comment lines and db lines alike) and
+  fails with Error 11 "Line too long" at 128. The
+  listing formatting width therefore moves from 100 to
+  120, a single uniform width replacing the two-tier
+  100/119 policy; 120 sits safely below the hard limit.
+  Emitted comments and notes also drop double spacing:
+  one space after a period, one space before the "--"
+  separator and the "{ ds:... }" notes.
+
   Gotchas: DOS-era tools uppercase output filenames, so probe
   programs must be named in uppercase; and the CLI and the audit
   harness regenerate build/tmp/*.EXE.pas from the executables, so

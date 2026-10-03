@@ -269,8 +269,8 @@ def _emit_db(items: List[str], lines: List[str], indent: str, max_line: int) -> 
 
 
 def _comment_line(indent: str, text: str, note: str, max_line: int) -> str:
-    """`{ <instruction>  -- <reason> }` comment, shortened if it would wrap."""
-    line = f"{indent}{{ {text}  -- {note} }}"
+    """`{ <instruction> -- <reason> }` comment, shortened if it would wrap."""
+    line = f"{indent}{{ {text} -- {note} }}"
     return line if len(line) <= max_line else f"{indent}{{ {note} }}"
 
 
@@ -331,7 +331,7 @@ def _emit_db(items: List[str], lines: List[str], indent: str, max_line: int) -> 
     lines.extend(text for text, _ in _emit_db_lines(items, indent, max_line))
 
 
-def _db_lines(items: List[str], indent: str = "    ", max_line: int = 100) -> List[_Line]:
+def _db_lines(items: List[str], indent: str = "    ", max_line: int = 120) -> List[_Line]:
     """`db` line(s) as metric-bearing _Line records."""
     return [_Line(text, nbytes=size) for text, size in _emit_db_lines(items, indent, max_line)]
 
@@ -440,7 +440,7 @@ def _label_placeable(segments, gaps, code_insns, target: int) -> bool:
     return False
 
 
-def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 100,
+def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      code_offsets: Optional[Set[int]] = None,
                      labels: Optional[Dict[int, str]] = None,
                      referenced: Optional[Set[int]] = None
@@ -535,7 +535,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 100,
     return lines
 
 
-def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 100,
+def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 120,
                        code_offsets: Optional[Set[int]] = None,
                        labels: Optional[Dict[int, str]] = None,
                        referenced: Optional[Set[int]] = None) -> List[str]:
@@ -649,7 +649,7 @@ def _convert_crossed(items: List[_Line], cut: int, def_index: Dict[int, int]) ->
     for idx in sorted(crossed, reverse=True):
         ins = items[idx].insn
         note = "label in another asm statement, emitted as data"
-        replacement = [_Line(_comment_line("    ", ins.text, note, 100), is_comment=True)]
+        replacement = [_Line(_comment_line("    ", ins.text, note, 120), is_comment=True)]
         replacement += _db_lines([_data_byte(b) for b in ins.raw])
         items[idx:idx + 1] = replacement
     return crossed
@@ -674,13 +674,13 @@ def render_inline(insns: List[Insn], indent: str = "    ") -> List[str]:
     real = [i for i in insns if not i.reloc]
     last_real = real[-1] if real else None
     for i in insns:
-        note = i.text if not i.reloc else f"{i.text}  -- segment reloc, NOT encodable in inline()"
+        note = i.text if not i.reloc else f"{i.text} -- segment reloc, NOT encodable in inline()"
         if i.reloc:
             lines.append(f"{indent}  {{ {note} }}")
             continue
         bs = "/".join(f"${b:02X}" for b in i.raw)
         sep = "" if i is last_real else "/"
-        lines.append(f"{indent}  {bs}{sep}  {{ {i.text} }}")
+        lines.append(f"{indent}  {bs}{sep} {{ {i.text} }}")
     if not real:
         return lines
     return [f"{indent}inline("] + lines + [f"{indent});"]
@@ -734,7 +734,7 @@ def _asm_groups(data: bytes) -> List[List[_Line]]:
             continue
         note = db_note(i, labels)
         if note is not None:
-            items.append(_Line(_comment_line("    ", i.text, note, 100), is_comment=True))
+            items.append(_Line(_comment_line("    ", i.text, note, 120), is_comment=True))
             items.extend(_db_lines([_data_byte(b) for b in i.raw]))
             continue
         refs = ((i.branch_target,) if i.branch_target is not None
@@ -750,9 +750,9 @@ def _asm_groups(data: bytes) -> List[List[_Line]]:
 # Synthetic global var section (TP 7.0 `asm` dialect only)
 #
 # TP 7.0 starts the program's own data at ds:0052h once the program
-# performs file I/O, and at ds:0050h otherwise.  Reconstructing
+# performs file I/O, and at ds:0050h otherwise. Reconstructing
 # procedure-level constants needs the globals in declaration order so
-# TPC reproduces the original offsets.  The declarations are derived
+# TPC reproduces the original offsets. The declarations are derived
 # from the image alone:
 #
 # - The verified code stream (pre-entry procedure spans plus the main
@@ -795,7 +795,7 @@ def _verified_code(split: Split,
 
 
 def _data_segment_size(mz) -> int:
-    """Size of the program's data segment.  TP lays the
+    """Size of the program's data segment. TP lays the
     data segment out last in the image, immediately
     before the stack segment, so the header's stack
     segment bounds it."""
@@ -840,7 +840,7 @@ def _native_file_io(code: List[Insn]) -> bool:
 
 def _collect_ds_refs(code: List[Insn]):
     """(word refs, byte refs, pointer-push sites) of the
-    verified code stream.  Only ds-relative bare operands
+    verified code stream. Only ds-relative bare operands
     count; ss-relative operands are frame or spill slots."""
     word_refs: Set[int] = set()
     byte_refs: Set[int] = set()
@@ -1049,36 +1049,36 @@ def _emit_var_section(
         items: List[Tuple[str, int, int]]) -> str:
     lines = [
         "var",
-        "  { synthetic global list: reproduces the original",
-        "    data-segment layout.  Names encode the original",
-        "    ds: offset.  F entries are unreferenced gaps.",
-        "    TPC 7.0 starts program data at ds:0052h",
-        "    when the program reads or writes file",
-        "    data and at ds:0050h otherwise, so the",
-        "    offsets hold as soon as the first read",
-        "    or write lands. }",
+        "  { synthetic global list: reproduces the original"
+        " data-segment layout. Names encode the original"
+        " ds: offset.",
+        "    F entries are unreferenced gaps. TPC 7.0"
+        " starts program data at ds:0052h when the program"
+        " reads or writes file",
+        "    data and at ds:0050h otherwise, so the offsets"
+        " hold as soon as the first read or write lands. }",
     ]
     for kind, off, size in items:
         if kind == "filler":
             lines.append("  F%04X: array[0..%d] of Byte;"
-                         "   { unreferenced gap filler bytes"
+                         " { unreferenced gap filler bytes"
                          " at ds:%04Xh }"
                          % (off, size - 1, off))
         elif kind == "word":
-            lines.append("  G%04X: Word;   { ds:%04Xh }"
+            lines.append("  G%04X: Word; { ds:%04Xh }"
                          % (off, off))
         elif kind == "longint":
-            lines.append("  G%04X: LongInt;   { ds:%04Xh }"
+            lines.append("  G%04X: LongInt; { ds:%04Xh }"
                          % (off, off))
         elif kind == "string":
-            lines.append("  G%04X: string;   { ds:%04Xh }"
+            lines.append("  G%04X: string; { ds:%04Xh }"
                          % (off, off))
         elif kind == "text":
-            lines.append("  G%04X: Text;   { ds:%04Xh }"
+            lines.append("  G%04X: Text; { ds:%04Xh }"
                          % (off, off))
         else:
             lines.append("  B%04X: array[0..%d] of Byte;"
-                         "   { ds:%04Xh }" % (off, size - 1,
+                         " { ds:%04Xh }" % (off, size - 1,
                                               off))
     return "\n".join(lines) + "\n"
 
@@ -1144,7 +1144,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
         # Stack checking is off for the wrapper procedures: TPC then emits
         # only a frame (push bp; mov bp,sp ... pop bp; ret) around each
         # part instead of a frame plus a StackCheck call, so the part's
-        # bytes stay 7 bytes closer to their original offsets.  The main
+        # bytes stay 7 bytes closer to their original offsets. The main
         # block turns checking back on (its own startup keeps the check,
         # matching the original's entry sequence).
         out.append("{$S-}")
