@@ -784,3 +784,23 @@
   helper bodies/sizes, initialized data). The 32-byte
   TPC.EXE size difference stays unattributed but
   behaviorally silent.
+
+  PascalTools BP7BUGS2 suite (sibling checkout, this
+  session): an 18-test DOSBox suite over BP7BUGS2.LST +
+  700.LST, runnable with minimal TPC+TURBO.TPL, voting
+  LIKELY 7.0 / 7.01 / UNKNOWN. Both suites rerun here
+  byte-identically (7.0: 18xFAIL; 7.01: #29,#33,#37,
+  #38,#46 PASS), and its build/tp70+tp701 SHAs match
+  ours file-for-file, so it tests the same bits.
+  700.LST grounds the version story (Oct-1992 7.00 bugs
+  fixed in the March-1993 7.01 release, matching our
+  floppy stamps). For tpdecomp it is a complement, not
+  a replacement: our detect_build stays static (no
+  execution), while the suite pins behavior requiring
+  a runtime (missed $Q+ overflow, Hi() misread, decimal
+  DD truncation, float Str/FPU cases). Our emitter
+  sidesteps its assembler-acceptance class by
+  construction (hex-only numerics, no INT/FADD/SEG/
+  WITH/x87 forms emitted - see the db notes), so no
+  new tests are ported; INTRFC70 layouts were already
+  the basis of tpu.py, and TP6BUGS7 is out of scope.
