@@ -12,8 +12,17 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def compiler_dir(version: str) -> Optional[Path]:
-    env = os.environ.get("TP70_DIR" if version == "7.0" else "TP55_DIR")
-    cand = Path(env) if env else ROOT / "tools" / ("tp70" if version == "7.0" else "tp55")
+    if version == "7.0":
+        env = os.environ.get("TP70_DIR")
+        cand = Path(env) if env else ROOT / "tools" / "tp70"
+    elif version == "7.01":
+        env = os.environ.get("TP701_DIR")
+        cand = Path(env) if env else ROOT / "tools" / "tp701"
+    elif version == "5.5":
+        env = os.environ.get("TP55_DIR")
+        cand = Path(env) if env else ROOT / "tools" / "tp55"
+    else:
+        return None
     return cand if (cand / "TPC.EXE").exists() else None
 
 
@@ -33,11 +42,17 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
     Returns {OUTPUT_FILE_NAME: bytes} for every .EXE/.TPU/.MAP produced; a missing entry
     means the compiler rejected the source (its `NAME.LOG` is returned under that key).
     Object-linked projects compile with /GD so the linker MAP file is produced.
+    Recorded toolchain files that mismatch their SHA pin fail loudly.
     """
     tp = compiler_dir(version)
     cmd = dosbox_cmd()
     if tp is None or cmd is None:
         raise FileNotFoundError("DOSBox-X or the Turbo Pascal compiler is not available")
+    from tpdecomp.toolchain import check_recorded
+    for required in ("TPC.EXE", "TURBO.TPL"):
+        candidate = tp / required
+        if candidate.exists():
+            check_recorded(candidate)
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
         for f in tp.iterdir():

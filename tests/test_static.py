@@ -344,3 +344,54 @@ def test_detect_build_matches_sample_exes():
 
 def test_detect_build_rejects_non_exe():
     assert detect_build(fx("tp70", "UNIT1.TPU")) is None
+
+
+def test_toolchain_records_parse():
+    from tpdecomp.toolchain import expected_hashes
+    expected = expected_hashes()
+    assert expected["tools/tp70/TPC.EXE"] == \
+        "970fa7aca0b85e773a9cabaca521b3790170297e797117d1312c00a30f2dd3e8"
+    assert expected["tools/tp70/TURBO.TPL"] == \
+        "656ba42e0220e911277089e1f239d89f84abb8a06bdcf94a8a2c55340b53678d"
+    assert expected["tools/tp701/TPC.EXE"] == \
+        "72211facc2159c758fd6db2a6076517568d82654f1a6b92539745af50274e3f0"
+    assert expected["tools/tp701/TURBO.TPL"] == \
+        "025cf348b34b737f7db84e98b77041d25c7d62e6210e2c410e660f5149c05896"
+
+
+def test_toolchain_verify_file(tmp_path):
+    from tpdecomp.toolchain import verify_file
+    probe = tmp_path / "TPC.EXE"
+    probe.write_bytes(b"fake-toolchain")
+    import hashlib
+    digest = hashlib.sha256(b"fake-toolchain").hexdigest()
+    assert verify_file(probe, {str(probe): digest}) is True
+    assert verify_file(probe, {str(probe): "0" * 64}) is False
+    assert verify_file(probe, {}) is None
+
+
+def test_toolchain_live_pins():
+    from tpdecomp.toolchain import verify_file, expected_hashes
+    from pathlib import Path as P
+    root = P(__file__).parent.parent
+    expected = expected_hashes()
+    live = [rel for rel in expected if (root / rel).exists()]
+    if not live:
+        pytest.skip("no extracted toolchains present")
+    for rel in live:
+        assert verify_file(root / rel, expected) is True
+
+
+def test_toolchain_mismatch_fails_compile(tmp_path, monkeypatch):
+    import dosbox
+    import tpdecomp.toolchain as toolchain
+    if dosbox.dosbox_cmd() is None:
+        pytest.skip("DOSBox-X unavailable")
+    fake = tmp_path / "tp70x"
+    fake.mkdir()
+    (fake / "TPC.EXE").write_bytes(b"tampered")
+    monkeypatch.setenv("TP70_DIR", str(fake))
+    monkeypatch.setattr(toolchain, "expected_hashes",
+                        lambda: {str(fake / "TPC.EXE"): "0" * 64})
+    with pytest.raises(ValueError, match="recorded SHA"):
+        dosbox.compile_all("7.0", {"X": "program X;\nbegin\nend.\n"})
