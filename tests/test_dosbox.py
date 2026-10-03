@@ -31,7 +31,7 @@ def test_pascal_shortstring_data_literal_compiles(tp):
     else:
         block = "\n".join(render_data_inline(raw, "  "))
     source = "program StringDb;\nbegin\n" + block + "\nend.\n"
-    assert max(map(len, source.splitlines())) <= 100
+    assert max(map(len, source.splitlines())) <= 120
     output = dosbox.compile_all(tp[0], {"STRINGDB": source})
     assert "STRINGDB.EXE" in output, output.get("STRINGDB.LOG", b"").decode("latin1")
     assert raw in parse_mz(output["STRINGDB.EXE"]).image

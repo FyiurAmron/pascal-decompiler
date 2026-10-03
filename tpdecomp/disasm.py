@@ -40,7 +40,7 @@ def disassemble(code: bytes, base: int, reloc_offsets: Set[int]) -> List[Insn]:
     pos = 0
     while pos < len(code):
         got = list(md.disasm(code[pos:], base + pos, count=1))
-        if not got:  # undecodable byte: keep it as data so output stays total
+        if not got: # undecodable byte: keep it as data so output stays total
             out.append(Insn(base + pos, code[pos:pos + 1], "db", f"{code[pos]:02X}h"))
             pos += 1
             continue
@@ -242,12 +242,12 @@ def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int]) -> str:
         seg, off = ins.far_call
         target = "System" if seg == system_seg else f"Seg{seg:04X}"
         return f"{ins.mnemonic.replace('lcall', 'call').replace('ljmp', 'jmp')} far {target}_{off:04X}h" \
-               f"  {{ far reloc: not assemblable as-is }}"
+               f" {{ far reloc: not assemblable as-is }}"
     if ins.branch_target is not None and ins.branch_target in labels:
         return f"{ins.mnemonic} {labels[ins.branch_target]}"
     text = _HEX.sub(_pas_hex, _pas_text(ins))
     if ins.reloc:
-        text += "  { segment reloc }"
+        text += " { segment reloc }"
     elif ins.branch_target is not None:
-        text += "  { target outside reconstructed block }"
+        text += " { target outside reconstructed block }"
     return text

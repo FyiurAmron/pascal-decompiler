@@ -187,7 +187,10 @@ def test_large_executable_pre_entry_data_is_compiled_and_wrapped(name, needle):
     text = reconstruct(data, name)
     assert needle in text
     assert "0E0h" in text  # high byte encoded as numeric
-    assert all(len(line) <= 100 for line in text.splitlines())
+    # TPC 7.0 rejects source lines over 127 chars
+    # (Error 11); the listing wraps at 120
+    for line in text.splitlines():
+        assert len(line) <= 120, line
 
 
 def test_string_listing_emits_pascal_punctuation_literally():
