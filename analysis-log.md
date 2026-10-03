@@ -804,3 +804,18 @@
   WITH/x87 forms emitted - see the db notes), so no
   new tests are ported; INTRFC70 layouts were already
   the basis of tpu.py, and TP6BUGS7 is out of scope.
+
+  Two more static fingerprints, committed as HIBYTE and
+  DECDD probes (tests/probes.py): `R := Word(Hi(W))`
+  word-reads the high byte plus neighbour on 7.0
+  (`mov ax,[Hi]`) but byte-reads zero-extended on 7.01
+  (`mov al,[Hi]; xor ah,ah`, anchored on the
+  `W := $1234` store); BASM `DD 666777` keeps
+  `99 2C 0A 00` on 7.01 but `99 2C 00 00` on 7.0
+  (low word identical - the bug zeroes only the high
+  word - anchored on JMP-over-data into `mov ax,cs:`).
+  B33 ($Q+ overflow) stays execution-only: both builds
+  emit identical bytes, the helper differs at runtime.
+  Trap recorded for byte-pattern work: Python `.` never
+  matches 0x0A, which sits inside real data (it hid
+  7.01's dword) - always re.DOTALL binary patterns.

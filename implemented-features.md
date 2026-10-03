@@ -145,7 +145,9 @@ offsets per toolchain (tests/probes.py): 7.0 shl-value
 7.01 shl-value 07CB / shr-value 07A8, shl-assign 059F /
 shr-assign 057C; both share range check 029F (di: 0 Byte,
 7 Word, 8 ShortInt), overflow 02C7 on jno fallthrough,
-and StackCheck 02CD. The sibling PascalTools checkout
+and StackCheck 02CD. `Word(Hi())` reads neighbour-inclusive
+on 7.0, zero-extended on 7.01; BASM decimal `DD` keeps the
+full dword on 7.01, low word only on 7.0. The sibling PascalTools checkout
 carries an 18-test DOSBox execution suite over the same
 bug lists (5 discriminating tests); both suites rerun
 byte-identically here against the same toolchain bits.

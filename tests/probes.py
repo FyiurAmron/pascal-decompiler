@@ -18,6 +18,13 @@ RNGCHK (`{$R+}{$Q+}`): narrowing stores call the range
 helper 029F with the target type in di (0 = Byte, 7 = Word,
 8 = ShortInt); overflowing arithmetic calls 02C7 when the
 jump-no-overflow falls through.
+
+HIBYTE: `R := Word(Hi(W))` reads the high byte zero-extended
+(`mov al,[Hi]; xor ah,ah`) on 7.01; 7.0 word-reads the high
+byte plus its neighbour (`mov ax,[Hi]`).
+
+DECDD: BASM `DD 666777` stores the full dword on 7.01 but
+only the low word on 7.0 (high word zero).
 """
 SHLMAT_SRC = """program SHLMAT;
 var x: LongInt; c: Byte;
@@ -64,6 +71,30 @@ begin
   B := B + 1;
   S := S - 1;
   W := 65535; I := W;
+end.
+"""
+
+HIBYTE_SRC = """program HIBYTE;
+var W, R: Word;
+begin
+  W := $1234;
+  R := Word(Hi(W));
+end.
+"""
+
+DECDD_SRC = """program DECDD;
+function GetDD46: Longint; assembler;
+asm
+  JMP @Skip
+@Val:
+  DD 666777
+@Skip:
+  MOV AX, WORD PTR @Val
+  MOV DX, WORD PTR @Val+2
+end;
+var L: LongInt;
+begin
+  L := GetDD46;
 end.
 """
 

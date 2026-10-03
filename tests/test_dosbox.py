@@ -5,6 +5,8 @@ Runs once per compiler (7.0, 5.5); a compiler that is not installed is skipped.
 import pytest
 
 import dosbox
+import re
+from collections import Counter
 from pathlib import Path
 from samples import PROGRAMS, ROUNDTRIP_UNITS, ROUNDTRIPPABLE, UNITS
 
@@ -262,23 +264,59 @@ def _check_range_checks(exe):
     assert overflows == 2
 
 
+def _check_hibyte(exe, fixed):
+    """`R := Word(Hi(W))` reads Hi zero-extended (7.01) or with its
+    neighbour byte (7.0): anchored on the `W := $1234` store."""
+    assert exe is not None, "HIBYTE did not compile"
+    stores = list(re.finditer(rb"\xc7\x06..\x34\x12", exe, re.DOTALL))
+    assert len(stores) == 1
+    var = int.from_bytes(stores[0].group(0)[2:4], "little")
+    read = (var + 1).to_bytes(2, "little")
+    if fixed:
+        at = exe.find(b"\xa0" + read)
+        assert at >= 0 and exe[at + 3:at + 5] == b"\x30\xe4"
+    else:
+        assert b"\xa1" + read in exe
+        assert b"\x30\xe4" not in exe
+
+
+def _check_decdd(exe, fixed):
+    """BASM `DD 666777` keeps the full dword (7.01) or only the
+    low word (7.0): anchored on JMP-over-data into `mov ax, cs:`."""
+    assert exe is not None, "DECDD did not compile"
+    sites = [m.start() for m in re.finditer(rb"\xeb\x04....\x2e\xa1", exe, re.DOTALL)]
+    assert len(sites) == 1
+    dword = exe[sites[0] + 2:sites[0] + 6]
+    assert dword == (b"\x99\x2c\x0a\x00" if fixed else b"\x99\x2c\x00\x00")
+
+
 def test_bundled_toolchain_helper_fingerprint_70():
     """Behavioral fingerprint of the default (7.0) toolchain."""
-    from probes import RNGCHK_SRC, SHLMAT_SRC
+    from probes import DECDD_SRC, HIBYTE_SRC, RNGCHK_SRC, SHLMAT_SRC
     _require_toolchain("7.0")
     out = dosbox.compile_all("7.0", {"SHLMAT": SHLMAT_SRC,
-                                      "RNGCHK": RNGCHK_SRC})
+                                      "RNGCHK": RNGCHK_SRC,
+                                      "HIBYTE": HIBYTE_SRC,
+                                      "DECDD": DECDD_SRC})
     _check_shift_matrix(out.get("SHLMAT.EXE"), 0x7C1, 0x7A8)
     _check_range_checks(out.get("RNGCHK.EXE"))
+    _check_hibyte(out.get("HIBYTE.EXE"), fixed=False)
+    _check_decdd(out.get("DECDD.EXE"), fixed=False)
 
 
 def test_bundled_toolchain_helper_fingerprint_701():
     """Same fingerprint against the 7.01 toolchain."""
-    from probes import ASNSHF_SRC, RNGCHK_SRC, SHLMAT_SRC
+    from probes import ASNSHF_SRC, DECDD_SRC, HIBYTE_SRC, RNGCHK_SRC, SHLMAT_SRC
     _require_toolchain("7.01")
     out = dosbox.compile_all("7.01", {"SHLMAT": SHLMAT_SRC,
                                        "RNGCHK": RNGCHK_SRC,
-                                       "ASNSHF": ASNSHF_SRC})
+                                       "ASNSHF": ASNSHF_SRC,
+                                       "HIBYTE": HIBYTE_SRC,
+                                       "DECDD": DECDD_SRC})
+    _check_shift_matrix(out.get("SHLMAT.EXE"), 0x7CB, 0x7A8)
+    _check_range_checks(out.get("RNGCHK.EXE"))
+    _check_hibyte(out.get("HIBYTE.EXE"), fixed=True)
+    _check_decdd(out.get("DECDD.EXE"), fixed=True)
     _check_shift_matrix(out.get("SHLMAT.EXE"), 0x7CB, 0x7A8)
     _check_range_checks(out.get("RNGCHK.EXE"))
     exe = out.get("ASNSHF.EXE")
