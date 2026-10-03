@@ -674,3 +674,28 @@
   TPU cross-unit resolution, single-far-call bodies;
   the branch's cli encoding and mz bound match or
   trail main's and were skipped.
+
+  System routine naming (this session): the earlier
+  deferral note was wrong - naming is P2-pattern
+  infrastructure, not polish. Moving any span to native
+  Pascal means recognizing statement shapes by their
+  System helper (compare, Write variants, Random), and
+  hand-mapping offsets per span does not scale past P2.
+  `tpu.SystemSymbols` plus `load_system_symbols()` port
+  the branch's offset dictionary (interface intrinsics
+  only: 83 names from the bundled TURBO.TPL, e.g.
+  059Dh ParamCount, 072Dh SSeg). The internal runtime
+  helpers have no symbol entries at all (09D7, 0701,
+  0789, 0BE4, 02CD, 0116, 05DD, 0291 resolve to
+  nothing), so they stay numeric pending entry-shape
+  identification. Measured hit rate on BOMBKI: 137 of
+  3059 System calls named. Determinism holds two ways:
+  names are comments only (a named bundle rebuilds the
+  byte-identical EXE, asserted by test), and loading is
+  explicit (`reconstruct(..., far_names=...)`, CLI
+  `--system-names`) - the default output never depends
+  on the installed toolchain. Provenance travels with
+  the names (`{ System routine names from TURBO.TPL
+  sha256:... }`) because the TP 7 builds form a small
+  closed set and another build may reuse an offset for
+  another routine. Applied to TP 7.0 inputs only.

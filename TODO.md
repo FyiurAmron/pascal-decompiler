@@ -58,7 +58,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    statements (the ten x := s moves into the global at
    ds:0564h and the constant-carrying writeln calls) to
    native Pascal with procedure-level constants, then
-   re-measure the data base and the fillers. Other remaining
+   re-measure the data base and the fillers; the SystemSymbols
+   dictionary names interface offsets for recognizing those
+   statement shapes (runtime helpers stay numeric). Other remaining
    differences: the body relocation sites sit a uniform -5
    bytes off the original's (the dropped 33-byte startup glue
    versus the chunk calls and TPC startup), the unit link order (TPC places

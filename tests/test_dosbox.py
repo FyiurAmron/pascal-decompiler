@@ -228,3 +228,32 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(tp):
                     assert linked_segment * 16 + relative_site in rebuilt.reloc_linear()
         start = linked_segment * 16
         assert rebuilt.image[start:start + len(expected)] == expected, unit
+
+
+def test_bombki_bundle_system_names_keep_bytes(tp):
+    """System names are comments only: the named project rebuilds
+    the byte-identical EXE (readability without byte cost)."""
+    from tpdecomp.tpu import load_system_symbols
+    if tp[0] != "7.0":
+        pytest.skip("BOMBKI.EXE is a TP 7.0 artifact")
+    syms = load_system_symbols()
+    if not syms:
+        pytest.skip("bundled TP 7.0 symbols unavailable")
+    original_data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    exes = {}
+    for tag, names in (("plain", None), ("named", syms)):
+        bundle = reconstruct_bundle(original_data, "BOMBKI.EXE",
+                                    far_names=names)
+        main = bundle["BOMBKI.PAS"]
+        assert ("System.ParamCount" in main) == (tag == "named")
+        if tag == "named":
+            assert f"sha256:{syms.sha256}" in main
+        sources = {filename[:-4]: contents
+                   for filename, contents in bundle.items()
+                   if filename.endswith(".PAS")}
+        objects = {filename: contents
+                   for filename, contents in bundle.items()
+                   if filename.endswith(".OBJ")}
+        output = dosbox.compile_all("7.0", sources, objects=objects)
+        exes[tag] = output["BOMBKI.EXE"]
+    assert exes["named"] == exes["plain"]

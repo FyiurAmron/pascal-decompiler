@@ -1,15 +1,19 @@
 """Multi-file TP 7.0 reconstruction for relocation-delimited executable segments."""
 from __future__ import annotations
 
-from typing import Dict, Optional, Union
+from typing import TYPE_CHECKING, Dict, Optional, Union
 
 from .detect import detect
 from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import _pascal_ident, reconstruct
 
+if TYPE_CHECKING:
+    from .tpu import SystemSymbols
+
 
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
+                       far_names: Optional["SystemSymbols"] = None,
                       ) -> Dict[str, Union[str, bytes]]:
     """Return a compilable multi-file TP 7.0 project with raw linked code segments.
 
@@ -100,7 +104,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             mz.image[start:end], symbol,
             segment_relocations=segment_relocations[start_para])
 
-    main_source = reconstruct(data, name, code_units=code_units)
+    main_source = reconstruct(data, name, code_units=code_units,
+                              far_names=far_names)
     files: Dict[str, Union[str, bytes]] = {
         **unit_sources,
         _pascal_ident(name).upper() + ".PAS": main_source,
