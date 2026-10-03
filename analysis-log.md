@@ -665,3 +665,23 @@
   TURBO.TPL whose System puts StackCheck at 0530.
   `tpdecomp.detect.detect_build` implements the table
   lookup (BOMBKI "7.0", OTCHLAN None).
+
+  7.0 vs 7.01, settled behaviorally (this session): the
+  two archives' DOS TPC.EXE and TURBO.TPL are
+  bit-identical, and the floppy docs/IDE all say 7.0
+  with no 7.01 marker anywhere - so no mix-up can hurt
+  (same bits, same behavior), but the labels mislead:
+  our "7.0" behaves as 7.01 and genuine 7.0 is absent.
+  The BPL README documents the real difference: 7.0
+  miscomputes LongInt shifts by more than 16 on 386+,
+  fixed in 7.01+. A probe program run under DOSBox-X
+  (build/tmp/shiftprobe.py) prints the exact 32-bit
+  wraparound values (shl 17 of $12345678 = -1393557504),
+  so the fix is present in our bits. Caveat: this trusts
+  DOSBox-X to reproduce the 386 shift quirk faithfully;
+  shifts are functionally emulated, so the trust is
+  narrow. detect_build therefore reports "7.0/7.01"
+  (layout match, patch indeterminate in-image). Oddity
+  on file: a five-writeln shift probe runs silent
+  deterministically while a marker-spiked subset prints
+  fine - unexplained, orthogonal, left for later.

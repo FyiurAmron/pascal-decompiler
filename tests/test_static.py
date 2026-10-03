@@ -336,7 +336,7 @@ def test_cli(tmp_path, capsys):
 def test_detect_build_matches_sample_exes():
     bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     assert stackcheck_offset(bombki) == 0x2CD
-    assert detect_build(bombki) == "7.0"
+    assert detect_build(bombki) == "7.0/7.01"
     otchlan = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     assert stackcheck_offset(otchlan) == 0x530
     assert detect_build(otchlan) is None

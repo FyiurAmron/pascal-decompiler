@@ -34,9 +34,11 @@ class Artifact:
 # System library builds, all MEASURED (see analysis-log 2026-10-03):
 # (name, StackCheck helper offset in the linked System segment).
 # TP 7.0 and 7.01 ship bit-identical DOS compilers and RTLs here,
-# so one entry covers both; BPL 1.6 ships another System build.
+# so one entry covers both patches (indistinguishable in-image;
+# the bundled toolchain behaves as 7.01 - see the LongInt-shift
+# probe note below); BPL 1.6 ships another System build.
 KNOWN_SYSTEM_BUILDS = (
-    ("7.0", 0x02CD),
+    ("7.0/7.01", 0x02CD),
     ("BPL 1.6", 0x03C0),
 )
 
