@@ -750,3 +750,25 @@
   dx-shape absence is established for the 7.01-grade TPC
   over 40+ probed shapes; bp70's TPC saw only a handful,
   so its evaluator is thinly covered.)
+
+  Patch-level detection, automatic (this session):
+  `tpdecomp.detect.shift_helper_form` scans the System
+  code range for CPU dispatchers (`cmp byte ptr
+  [imm16],2` + `jb`) and classifies each body by
+  disassembly: bodies with imul/idiv are arithmetic
+  helpers (shared idiom, never vote); bodies that shift
+  without multiplying vote 7.0 on SHLD/SHRD, 7.01 on
+  66-prefixed shifts without. Unanimous votes decide,
+  else the layout table stands; a non-stock layout wins
+  outright, and layout absence still allows unanimous
+  shift votes. BOMBKI self-identifies as 7.01 from its
+  own bytes (2x66C1 shift votes); OTCHLAN has no
+  dispatchers and stays unknown; a fresh genuine-7.0
+  build reads 7.0 by test. stackcheck_offset also scans
+  the leading glue, which holds the main frame and its
+  check (tiny programs keep no other prologue).
+  Negative result, recorded: both toolchains emit
+  byte-identical code for identical sources probed so
+  far - an earlier framing-difference suspicion was an
+  analyse-classification artifact (glue-held prologue),
+  not a compiler delta.

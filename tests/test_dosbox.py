@@ -9,6 +9,7 @@ from pathlib import Path
 from samples import PROGRAMS, ROUNDTRIP_UNITS, ROUNDTRIPPABLE, UNITS
 
 from tpdecomp import detect, reconstruct
+from tpdecomp.detect import detect_build
 from tpdecomp.mapfile import parse_map
 from tpdecomp.mz import parse_mz
 from tpdecomp.project import reconstruct_bundle
@@ -287,3 +288,16 @@ def test_bundled_toolchain_helper_fingerprint_701():
     stored = [i.far_call[1] for i in _verified_code(split, relocs)
               if i.far_call is not None and i.far_call[0] == sys_seg]
     assert stored == [0x59F, 0x57C]
+
+
+def test_shift_form_identifies_genuine_70():
+    """A 7.0-built program self-identifies via SHLD shift helpers."""
+    _require_toolchain("7.0")
+    src = ("program SHF70;\nvar L, R: LongInt;\n"
+           "procedure P(a: Integer);\nvar X, Y: Integer;\n"
+           "begin\n  X := a + 1;\n  Y := X * 2;\n  if Y > 100 then X := Y;\nend;\n"
+           "begin\n  L := $12345678;\n  R := L shl 17;\n  R := L shr 17;\n  P(5);\nend.\n")
+    out = dosbox.compile_all("7.0", {"SHF70": src})
+    exe = out.get("SHF70.EXE")
+    assert exe is not None, "SHF70 did not compile"
+    assert detect_build(exe) == "7.0"

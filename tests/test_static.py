@@ -5,7 +5,7 @@ import pytest
 
 from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
-from tpdecomp.detect import detect_build, stackcheck_offset
+from tpdecomp.detect import detect_build, shift_helper_form, stackcheck_offset
 from tpdecomp.cli import main
 from tpdecomp.disasm import disassemble
 from tpdecomp.reconstruct import (_direct_references, _pascal_string_runs,
@@ -336,9 +336,11 @@ def test_cli(tmp_path, capsys):
 def test_detect_build_matches_sample_exes():
     bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     assert stackcheck_offset(bombki) == 0x2CD
-    assert detect_build(bombki) == "7.0/7.01"
+    assert shift_helper_form(bombki) == "7.01"
+    assert detect_build(bombki) == "7.01"
     otchlan = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     assert stackcheck_offset(otchlan) == 0x530
+    assert shift_helper_form(otchlan) is None
     assert detect_build(otchlan) is None
 
 

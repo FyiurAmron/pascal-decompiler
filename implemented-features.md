@@ -145,4 +145,6 @@ offsets per toolchain (tests/probes.py): 7.0 shl-value
 7.01 shl-value 07CB / shr-value 07A8, shl-assign 059F /
 shr-assign 057C; both share range check 029F (di: 0 Byte,
 7 Word, 8 ShortInt), overflow 02C7 on jno fallthrough,
-and StackCheck 02CD.
+and StackCheck 02CD. Patch level within the stock layout
+comes from the shift-helper form (SHLD/SHRD is 7.0, 66 C1
+without is 7.01), also automatic via shift_helper_form.

@@ -46,15 +46,17 @@ def stackcheck_offset(data: bytes) -> Optional[int]:
     """Offset of the StackCheck helper in the input's System segment.
 
     Identified by shape: `push bp; mov bp,sp; xor ax,ax` calling
-    into the System segment from a framed procedure prologue.
-    None when the input is not an EXE, has no framed procedures
-    (e.g. $S- programs), or prologues disagree (ambiguous).
+    into the System segment from a framed procedure prologue
+    (verified spans, the main block, or the leading glue, which
+    holds the main frame and its check). None when the input is
+    not an EXE, has no framed procedures (e.g. $S- programs),
+    or prologues disagree (ambiguous).
     """
     from .reconstruct import _verified_code, analyse
     if detect(data).kind != "exe":
         return None
     _, split, system_seg, _, relocs = analyse(data)
-    code = _verified_code(split, relocs)
+    code = list(split.prologue) + _verified_code(split, relocs)
     byaddr = {i.addr: i for i in code}
     found = set()
     for i in code:
@@ -71,21 +73,92 @@ def stackcheck_offset(data: bytes) -> Optional[int]:
     return next(iter(found)) if len(found) == 1 else None
 
 
+def _system_range(data: bytes, system_seg: int):
+    """(start, end) linear bounds of the System code segment: the
+    relocation-delimited range starting at its paragraph."""
+    from .mz import parse_mz
+    mz = parse_mz(data)
+    for start_para, end_para in mz.relocation_segment_ranges():
+        if start_para == system_seg:
+            return start_para * 16, min(end_para * 16, len(mz.image))
+    return None
+
+
+def shift_helper_form(data: bytes) -> Optional[str]:
+    """"7.0" or "7.01" from the System LongInt shift helpers, or None.
+
+    CPU-dispatched helpers (`cmp byte ptr [imm16], 2` + `jb`)
+    whose bodies shift but never multiply/divide are the
+    LongShl/LongShr routines: SHLD/SHRD bodies mean 7.0,
+    66-prefixed shifts without mean 7.01. Arithmetic helpers
+    share the dispatcher idiom in both builds and never vote.
+    None when no classifiable shift helper is linked.
+    """
+    from .disasm import disassemble
+    from .mz import parse_mz
+    from .reconstruct import analyse
+    if detect(data).kind != "exe":
+        return None
+    _, _, system_seg, _, _ = analyse(data)
+    if system_seg is None:
+        return None
+    bounds = _system_range(data, system_seg)
+    if bounds is None:
+        return None
+    lo, hi = bounds
+    image = parse_mz(data).image
+    insns = disassemble(image[lo:hi], lo, set())
+    byaddr = {i.addr: i for i in insns}
+    votes = set()
+    for i in insns:
+        if len(i.raw) != 5 or i.raw[:2] != b"\x80\x3e" or i.raw[4:] != b"\x02":
+            continue
+        follower = byaddr.get(i.end)
+        if follower is None or follower.mnemonic != "jb":
+            continue
+        body = []
+        addr = follower.end
+        while len(body) < 16:
+            insn = byaddr.get(addr)
+            if insn is None or insn.addr >= hi:
+                break
+            body.append(insn.mnemonic)
+            addr = insn.end
+            if insn.mnemonic in ("ret", "retf", "iret"):
+                break
+        else:
+            continue
+        if not body or body[-1] not in ("ret", "retf", "iret"):
+            continue
+        if "imul" in body or "idiv" in body:
+            continue
+        shifts = {"shl", "shr", "shld", "shrd"} & set(body)
+        if not shifts:
+            continue
+        votes.add("7.0" if shifts & {"shld", "shrd"} else "7.01")
+    return next(iter(votes)) if len(votes) == 1 else None
+
+
 def detect_build(data: bytes) -> Optional[str]:
     """TP build that linked the input's System unit, or None.
 
     The version strings cannot separate builds (7.0 and 7.01
-    embed identical RTL text); the StackCheck offset can (see
-    KNOWN_SYSTEM_BUILDS). None means unknown: no evidence, or
-    no matching toolchain in this repo.
+    embed identical RTL text). Two independent evidences combine:
+    the StackCheck offset names the System layout (see
+    KNOWN_SYSTEM_BUILDS), and the LongInt shift-helper form
+    names the patch (SHLD/SHRD bodies are 7.0, 66-prefixed
+    shifts without are 7.01). A layout other than the stock
+    one wins outright (unit identity beats helper style);
+    within the stock layout, or with no layout evidence at
+    all, unanimous shift votes decide. Conflicting or missing
+    evidence reads unknown.
     """
     offset = stackcheck_offset(data)
-    if offset is None:
-        return None
-    for name, stackcheck in KNOWN_SYSTEM_BUILDS:
-        if stackcheck == offset:
-            return name
-    return None
+    layout = next((build for build, stackcheck in KNOWN_SYSTEM_BUILDS
+                   if stackcheck == offset), None)
+    if layout is not None and layout != "7.0/7.01":
+        return layout
+    return shift_helper_form(data) or layout
 
 
 def detect(data: bytes) -> Artifact:
