@@ -1061,7 +1061,9 @@ def _emit_var_section(
     for kind, off, size in items:
         if kind == "filler":
             lines.append("  F%04X: array[0..%d] of Byte;"
-                         % (off, size - 1))
+                         "   { unreferenced gap filler bytes"
+                         " at ds:%04Xh }"
+                         % (off, size - 1, off))
         elif kind == "word":
             lines.append("  G%04X: Word;   { ds:%04Xh }"
                          % (off, off))
