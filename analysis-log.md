@@ -453,3 +453,85 @@
   the assignment code remains the
   blocker for in-segment byte
   perfection.
+
+# 2026-10-03
+
+- Synthetic global var section (TP 7.0 `asm` dialect only), emitted
+  by tpdecomp/reconstruct.py between the wrapper procedures and
+  {$S+}. TP 7.0 starts the program's own data at ds:0052h once the
+  program performs file I/O and at ds:0050h otherwise, so a listing
+  that reconstructs procedure-level constants needs the globals in
+  declaration order for TPC to reproduce the original offsets. The
+  declarations are derived from the image alone:
+
+  - The verified code stream - pre-entry procedure spans plus the
+    main block - holds the real data references. Bare ds-relative
+    memory operands are the referenced offsets; ss-relative
+    operands are frame or spill slots and do not count. Wide
+    registers, "word ptr" and pushes of bare operands mark word
+    references; narrow registers and "byte ptr" mark byte
+    references; the triple mov di,<imm> / push ds / push di marks
+    a far pointer push.
+  - The data segment is the last segment in the image, immediately
+    before the stack segment, so its size is (SS - largest
+    relocated segment value) * 16: BOMBKI 2288 bytes (ds:0000h..
+    ds:08EFh), OTCHLAN 23376 bytes. References beyond that bound
+    are misdecoded body bytes and are dropped.
+  - Pointer-pushed addresses are the 256-byte variables (String
+    and Text share the layout). The statement shape tells them
+    apart: a jump right after the consuming call (a compare) or a
+    second pointer pushed inside the same statement means a
+    string; a lone first pointer of a file operation means a Text
+    file. One string-shaped site makes the variable a string.
+  - Word references that move together in adjacent pairs -
+    consecutive pair pushes, or paired loads into two different
+    registers, always two bytes apart - are the halves of 32-bit
+    longints. BOMBKI: exactly ds:021A/021C and ds:021E/0220.
+  - Remaining word references are Word variables (2 bytes,
+    word-aligned). Dense byte references form byte arrays; a run
+    bridges a single unreferenced byte. Gaps between variables are
+    unreferenced bytes and become byte-array fillers. Record
+    sizes: Word 2, LongInt 4, String/Text 256, byte arrays as
+    referenced. Word, LongInt, String and Text are word-aligned;
+    byte arrays and fillers are byte-aligned.
+  - The base is ds:0052h when the program performs native file
+    I/O (a write/read triad leaves three consecutive far calls, or
+    a far call whose result is stored straight into a variable),
+    else ds:0050h. BOMBKI performs file I/O (base 0052h); the
+    detection is a heuristic with a known false-positive risk from
+    unit-function result stores.
+
+  The derivation bails out without a section whenever the image
+  does not fit the model: a reference outside the data segment, a
+  reference strictly inside a 256-byte variable or a longint
+  (other than its high half), an odd word reference, or
+  overlapping variables. OTCHLAN is rejected: its far-pointer
+  pushes are var parameters naming small records and arrays (30
+  pushed-pointer pairs closer together than 256 bytes),
+  which the 256-byte model would place on top of each other, so
+  its listing is unchanged.
+
+  Verified for BOMBKI: the emitted section matches the hand-derived
+  reference exactly (95 Word, 2 LongInt, 2 string, 3 Text, one
+  23-byte array at ds:024Ch, 11 fillers, contiguous ds:0052h..
+  ds:08A1h, 2128 bytes); a probe program declaring exactly these
+  variables and performing native I/O places all 127 referenced
+  offsets at their original ds addresses under TPC 7.0; and the
+  listing with and without the section rebuilds byte-identical
+  64528-byte executables (zero-initialized data is omitted from
+  the MZ image). Both sample listings still compile under TPC 7.0
+  (BOMBKI 64528 bytes, OTCHLAN 54752 bytes) and all 114 tests
+  pass.
+
+  This resolves the declaration-layout blocker of TODO item 4: the
+  interleaved constants can now sit beside the globals at their
+  original offsets. The remaining in-segment work is converting the
+  P2 statements (the ten x := s moves into the global at ds:0564h
+  and the constant-carrying writeln calls) to native Pascal with
+  procedure-level constants, then re-measuring the base and the
+  fillers.
+
+  Gotchas: DOS-era tools uppercase output filenames, so probe
+  programs must be named in uppercase; and the CLI and the audit
+  harness regenerate build/tmp/*.EXE.pas from the executables, so
+  manual edits to those listings are silently lost.
