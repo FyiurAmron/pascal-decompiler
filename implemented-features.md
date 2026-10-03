@@ -138,8 +138,11 @@ identified by prologue shape). Known builds: stock
 OTCHLAN reads unknown (0530 with a foreign helper
 profile). No StackCheck evidence ($S- programs) also
 reads unknown. Shift-helper form separates the builds
-below detection level: genuine 7.0 builds them on
-SHLD/SHRD, ours on 66 C1 sequences without. Pinned helper offsets of our toolchain
-(tests/probes.py): LongInt shl 07CB / shr 07A8 at every
-count, range check 029F (di: 0 Byte, 7 Word, 8 ShortInt),
-overflow 02C7 on jno fallthrough.
+below detection level: 7.0 builds them on
+SHLD/SHRD, 7.01 on 66 C1 sequences without. Pinned helper
+offsets per toolchain (tests/probes.py): 7.0 shl-value
+07C1 / shr-value 07A8, shl-assign 0595 / shr-assign 057C;
+7.01 shl-value 07CB / shr-value 07A8, shl-assign 059F /
+shr-assign 057C; both share range check 029F (di: 0 Byte,
+7 Word, 8 ShortInt), overflow 02C7 on jno fallthrough,
+and StackCheck 02CD.

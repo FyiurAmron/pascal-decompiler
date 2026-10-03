@@ -21,6 +21,6 @@ def tp(request):
     v = request.param
     if dosbox.compiler_dir(v) is None or dosbox.dosbox_cmd() is None:
         pytest.skip(f"DOSBox-X and/or Turbo Pascal {v} compiler not available "
-                    f"(tools/fetch_tp70.sh, tools/fetch_tp55.sh)")
+                    f"(tools/extract_bpo70.sh, tools/extract_bpo701.sh, tools/fetch_tp55.sh)")
     srcs = {k: d[v] for k, d in {**PROGRAMS, **UNITS}.items()}
     return v, dosbox.compile_all(v, srcs)

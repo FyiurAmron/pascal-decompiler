@@ -681,7 +681,7 @@
   paths are sound arithmetic (the 16-bit fallback masks
   the count with 1Fh and loops double-precision, right
   on any 8086+ without quirk dependence) - so the fix
-  is present and genuine 7.0 is absent. detect_build
+  is present in our bits (bp70.all now provides 7.0 for comparison). detect_build
   therefore reports "7.0/7.01" (layout match, patch
   indeterminate in-image). Oddity
   on file: a five-writeln shift probe runs silent
@@ -704,7 +704,7 @@
   or a different TP 7 build shows up here first.
 
   Shift-helper discriminator, both sides verified (this
-  session): genuine 7.0 (tools/bp70) builds SHL/SHR
+  session): 7.0 (tools/bp70) builds SHL/SHR
   helpers on SHLD/SHRD (`shld dx,ax,cl` at its 07C1,
   `shrd ax,dx,cl` at its 07A8 - BVSH.EXE, System seg 8);
   our toolchain builds them on 66 C1 sequences with no
@@ -724,8 +724,29 @@
   orders, nesting, calls, $G/$R/$Q/$S/$I, main/procedure
   contexts - all yield cx/bx or xor forms). Working
   theory: our TPC predates BOMBKI's builder (mixed set:
-  7.0-grade compiler with 7.01-grade RTL); falsifier is
+  7.0 compiler with 7.01 RTL); falsifier is
   any construct emitting dx-shapes from our toolchain,
   or a second TPC specimen. Until then those sites can
   only byte-match as db data, never as assembled
   instructions - mechanize as a db_note rule next.
+
+  Toolchain swap (this session): tools/tp70 now holds
+  genuine 7.0 from bpo70.all (TPC 75400 bytes, TPL 48432,
+  Oct-1992 stamps), and tools/tp701 holds the 7.01-grade
+  bits from bpo701.all (TPC 75432, TPL 48464). Both
+  extraction scripts verify SHA pins (tools/*.sha256),
+  and the decompiler re-checks recorded files on use
+  (tpdecomp/toolchain.py; unrecorded custom setups skip).
+  The dosbox harness addresses "7.01" explicitly
+  (TP701_DIR or tools/tp701); BOMBKI builds against it,
+  everything else against the 7.0 default. Residual
+  uncertainty, stated plainly: tp701's TPL is verified
+  7.01-grade (shift fix, BOMBKI-matching offsets) but
+  its TPC never emitted BOMBKI's dx-shapes in 40+
+  probes - same as bp70's TPC - so neither in-repo
+  compiler is proven to be 7.01's; "7.01" names the
+  RTL grade plus end-to-end BOMBKI rebuild capability,
+  both verified, not the compiler binary itself. (The
+  dx-shape absence is established for the 7.01-grade TPC
+  over 40+ probed shapes; bp70's TPC saw only a handful,
+  so its evaluator is thinly covered.)

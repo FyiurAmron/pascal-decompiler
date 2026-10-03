@@ -2,14 +2,17 @@
 
 Recompile these sources against any TP 7 build and compare the
 emitted System helper offsets: identical helpers mean an
-identical RTL. The offsets below are OUR toolchain's
-(recorded 2026-10-03; see analysis-log.md).
+identical RTL. Recorded 2026-10-03 (see analysis-log.md):
+
+- 7.0 (tools/tp70): shl-value 07C1, shr-value 07A8,
+  shl-assign 0595, shr-assign 057C; range 029F (di 0/7/8),
+  overflow 02C7.
+- 7.01 (tools/tp701): shl-value 07CB, shr-value 07A8,
+  shl-assign 059F, shr-assign 057C; range/overflow identical.
 
 SHLMAT: every LongInt shift goes through a helper call -
-`x shl N` uses 07CB, `x shr N` uses 07A8, for every count
-in 0, 1, 7, 8, 15, 16, 17, 23, 24, 31 plus variable counts.
-Stored shifts (`R := L shl 17`) use 059F and 057C instead.
-No count is ever inlined.
+value-context and assignment-context use different pairs
+(see above); no count is ever inlined.
 
 RNGCHK (`{$R+}{$Q+}`): narrowing stores call the range
 helper 029F with the target type in di (0 = Byte, 7 = Word,

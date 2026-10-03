@@ -144,16 +144,16 @@ def test_units_round_trip(tp):
         assert reconstruct(out[key], key) == reconstruct(again[key], key)     # fixed point
 
 
-def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(tp):
+def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     """The union: Pascal main segment plus OMF-bundled linked segments.
 
     Every relocation-delimited segment beyond the main one is preserved
     byte-for-byte (after rewriting relocated segment words to the
     paragraphs the linker chose), and the pre-entry relocation sites
     of the reconstructed main segment match the original's.
+    BOMBKI links the 7.01 toolchain (see detect_build).
     """
-    if tp[0] != "7.0":
-        pytest.skip("BOMBKI.EXE is a TP 7.0 artifact")
+    _require_toolchain("7.01")
     original_data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     original = parse_mz(original_data)
     bundle = reconstruct_bundle(original_data, "BOMBKI.EXE")
@@ -161,7 +161,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(tp):
                if filename.endswith(".PAS")}
     objects = {filename: contents for filename, contents in bundle.items()
                if filename.endswith(".OBJ")}
-    output = dosbox.compile_all("7.0", sources, objects=objects)
+    output = dosbox.compile_all("7.01", sources, objects=objects)
     rebuilt = parse_mz(output["BOMBKI.EXE"])
     map_segments = parse_map(output["BOMBKI.MAP"].decode("latin1")).segments
     main_segment = next(segment for segment, name in map_segments.items()
@@ -211,40 +211,39 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(tp):
         assert rebuilt.image[start:start + len(expected)] == expected, unit
 
 
-def test_bundled_toolchain_helper_fingerprint(tp):
-    """Behavioral fingerprint of the bundled TP 7.0 toolchain.
+def _require_toolchain(version):
+    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+        pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
 
-    The System helper offsets below pin our RTL: a toolchain
-    swap (or a different TP 7 build) shows up here first.
-    See tests/probes.py for the probe sources.
-    """
-    from collections import Counter
-    from probes import ASNSHF_SRC, RNGCHK_SRC, SHLMAT_SRC
+
+def _shift_calls(exe):
     from tpdecomp.reconstruct import _verified_code, analyse
-    if tp[0] != "7.0":
-        pytest.skip("probes target the TP 7.0 toolchain")
-    out = dosbox.compile_all("7.0", {"SHLMAT": SHLMAT_SRC,
-                                      "RNGCHK": RNGCHK_SRC,
-                                      "ASNSHF": ASNSHF_SRC})
-    exe = out.get("SHLMAT.EXE")
-    assert exe is not None, "SHLMAT did not compile"
     art, split, sys_seg, _, relocs = analyse(exe)
     assert sys_seg is not None
-    calls = [i.far_call for i in _verified_code(split, relocs)
-             if i.far_call is not None and i.far_call[0] == sys_seg]
+    return [i.far_call for i in _verified_code(split, relocs)
+            if i.far_call is not None and i.far_call[0] == sys_seg]
+
+
+def _check_shift_matrix(exe, shl, shr):
+    assert exe is not None, "SHLMAT did not compile"
+    calls = _shift_calls(exe)
     assert len(calls) == 88
     for position, (segment, offset) in enumerate(calls):
         part = position % 4
         if part == 0:
             # shl statements come first in each pair, then shr
-            assert offset == (0x7CB if (position // 4) % 2 == 0 else 0x7A8)
+            assert offset == (shl if (position // 4) % 2 == 0 else shr)
         elif part == 1:
             assert offset == 0x691
         elif part == 2:
             assert offset == 0x5DD
         else:
             assert offset == 0x291
-    exe = out.get("RNGCHK.EXE")
+
+
+def _check_range_checks(exe):
+    from collections import Counter
+    from tpdecomp.reconstruct import _verified_code, analyse
     assert exe is not None, "RNGCHK did not compile"
     art, split, sys_seg, _, relocs = analyse(exe)
     code = _verified_code(split, relocs)
@@ -260,8 +259,30 @@ def test_bundled_toolchain_helper_fingerprint(tp):
                 overflows += 1
     assert tags == {0: 5, 8: 5, 7: 1}
     assert overflows == 2
+
+
+def test_bundled_toolchain_helper_fingerprint_70():
+    """Behavioral fingerprint of the default (7.0) toolchain."""
+    from probes import RNGCHK_SRC, SHLMAT_SRC
+    _require_toolchain("7.0")
+    out = dosbox.compile_all("7.0", {"SHLMAT": SHLMAT_SRC,
+                                      "RNGCHK": RNGCHK_SRC})
+    _check_shift_matrix(out.get("SHLMAT.EXE"), 0x7C1, 0x7A8)
+    _check_range_checks(out.get("RNGCHK.EXE"))
+
+
+def test_bundled_toolchain_helper_fingerprint_701():
+    """Same fingerprint against the 7.01 toolchain."""
+    from probes import ASNSHF_SRC, RNGCHK_SRC, SHLMAT_SRC
+    _require_toolchain("7.01")
+    out = dosbox.compile_all("7.01", {"SHLMAT": SHLMAT_SRC,
+                                       "RNGCHK": RNGCHK_SRC,
+                                       "ASNSHF": ASNSHF_SRC})
+    _check_shift_matrix(out.get("SHLMAT.EXE"), 0x7CB, 0x7A8)
+    _check_range_checks(out.get("RNGCHK.EXE"))
     exe = out.get("ASNSHF.EXE")
     assert exe is not None, "ASNSHF did not compile"
+    from tpdecomp.reconstruct import _verified_code, analyse
     art, split, sys_seg, _, relocs = analyse(exe)
     stored = [i.far_call[1] for i in _verified_code(split, relocs)
               if i.far_call is not None and i.far_call[0] == sys_seg]
