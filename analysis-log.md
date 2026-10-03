@@ -687,3 +687,18 @@
   on file: a five-writeln shift probe runs silent
   deterministically while a marker-spiked subset prints
   fine - unexplained, orthogonal, left for later.
+
+  Behavioral fingerprint probes (this session, committed
+  as tests/probes.py with test_bundled_toolchain_helper_
+  fingerprint): LongInt shifts always call helpers, never
+  inline - `x shl N` uses 07CB and `x shr N` uses 07A8
+  for every N in 0, 1, 7, 8, 15, 16, 17, 23, 24, 31 plus
+  variable counts (11 calls each). {$R+}{$Q+} narrowing
+  stores call the range helper 029F with the target type
+  in di (0 = Byte x5, 8 = ShortInt x5, 7 = Word x1 - the
+  two extra Byte/ShortInt checks are the $R+ stores in
+  `B := B + 1` and `S := S - 1`), and overflowing
+  arithmetic calls 02C7 when jno falls through (x2).
+  One test compiles both probes in a single DOSBox
+  session and pins all of the above; a toolchain swap
+  or a different TP 7 build shows up here first.

@@ -209,3 +209,53 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(tp):
                     assert linked_segment * 16 + relative_site in rebuilt.reloc_linear()
         start = linked_segment * 16
         assert rebuilt.image[start:start + len(expected)] == expected, unit
+
+
+def test_bundled_toolchain_helper_fingerprint(tp):
+    """Behavioral fingerprint of the bundled TP 7.0 toolchain.
+
+    The System helper offsets below pin our RTL: a toolchain
+    swap (or a different TP 7 build) shows up here first.
+    See tests/probes.py for the probe sources.
+    """
+    from collections import Counter
+    from probes import RNGCHK_SRC, SHLMAT_SRC
+    from tpdecomp.reconstruct import _verified_code, analyse
+    if tp[0] != "7.0":
+        pytest.skip("probes target the TP 7.0 toolchain")
+    out = dosbox.compile_all("7.0", {"SHLMAT": SHLMAT_SRC,
+                                      "RNGCHK": RNGCHK_SRC})
+    exe = out.get("SHLMAT.EXE")
+    assert exe is not None, "SHLMAT did not compile"
+    art, split, sys_seg, _, relocs = analyse(exe)
+    assert sys_seg is not None
+    calls = [i.far_call for i in _verified_code(split, relocs)
+             if i.far_call is not None and i.far_call[0] == sys_seg]
+    assert len(calls) == 88
+    for position, (segment, offset) in enumerate(calls):
+        part = position % 4
+        if part == 0:
+            # shl statements come first in each pair, then shr
+            assert offset == (0x7CB if (position // 4) % 2 == 0 else 0x7A8)
+        elif part == 1:
+            assert offset == 0x691
+        elif part == 2:
+            assert offset == 0x5DD
+        else:
+            assert offset == 0x291
+    exe = out.get("RNGCHK.EXE")
+    assert exe is not None, "RNGCHK did not compile"
+    art, split, sys_seg, _, relocs = analyse(exe)
+    code = _verified_code(split, relocs)
+    tags = Counter()
+    overflows = 0
+    for first, second in zip(code, code[1:]):
+        if second.mnemonic == "lcall" and second.far_call is not None \
+                and second.far_call[0] == sys_seg:
+            if second.far_call[1] == 0x29F and first.text.startswith("mov di, "):
+                tags[int(first.text.split(", ")[1], 16)] += 1
+            if second.far_call[1] == 0x2C7:
+                assert first.text.startswith("jno")
+                overflows += 1
+    assert tags == {0: 5, 8: 5, 7: 1}
+    assert overflows == 2

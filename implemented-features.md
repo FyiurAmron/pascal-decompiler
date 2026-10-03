@@ -137,4 +137,7 @@ identified by prologue shape). Known builds: stock
 7.0/7.01 (02CD), BPL 1.6 (03C0). BOMBKI reads "7.0/7.01";
 OTCHLAN reads unknown (0530 with a foreign helper
 profile). No StackCheck evidence ($S- programs) also
-reads unknown.
+reads unknown. Pinned helper offsets of our toolchain
+(tests/probes.py): LongInt shl 07CB / shr 07A8 at every
+count, range check 029F (di: 0 Byte, 7 Word, 8 ShortInt),
+overflow 02C7 on jno fallthrough.
