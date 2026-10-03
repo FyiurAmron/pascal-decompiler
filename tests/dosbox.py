@@ -26,6 +26,15 @@ def compiler_dir(version: str) -> Optional[Path]:
     return cand if (cand / "TPC.EXE").exists() else None
 
 
+def compiler_units_dir(version: str) -> Optional[Path]:
+    """Installed unit TPUs beside the compiler, if the split units exist."""
+    compiler = compiler_dir(version)
+    if compiler is None:
+        return None
+    candidates = (compiler / "units", compiler / "UNITS", compiler.parent / "UNITS")
+    return next((path for path in candidates if path.is_dir()), None)
+
+
 def dosbox_cmd() -> Optional[list]:
     exe = shutil.which("dosbox-x")
     if not exe:
@@ -60,6 +69,10 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
                 shutil.copy(f, work / f.name)
         for filename, contents in (objects or {}).items():
             (work / filename).write_bytes(contents)
+        units = compiler_units_dir(version)
+        if units:
+            for f in units.glob("*.TPU"):
+                shutil.copy(f, work / f.name)
         lines = []
         for name, text in sources.items():
             (work / f"{name}.PAS").write_bytes(text.replace("\n", "\r\n").encode("latin1"))
