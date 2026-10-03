@@ -1,0 +1,19 @@
+#!/bin/sh
+# Enforces the project text rules on staged files (AGENTS.md):
+# LF-only (no CR bytes), no trailing whitespace, newline at EOF.
+set -e
+for f in $(git diff --cached --name-only --diff-filter=ACM); do
+    [ -f "$f" ] || continue
+    if LC_ALL=C grep -q "$(printf '\r')" "$f"; then
+        echo "pre-commit: CR byte in $f (files must be LF-only)" >&2
+        exit 1
+    fi
+    if LC_ALL=C grep -q '[[:space:]]$' "$f"; then
+        echo "pre-commit: trailing whitespace in $f" >&2
+        exit 1
+    fi
+    if [ -n "$(tail -c 1 "$f")" ]; then
+        echo "pre-commit: missing newline at EOF in $f" >&2
+        exit 1
+    fi
+done
