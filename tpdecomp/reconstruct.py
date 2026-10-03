@@ -291,6 +291,8 @@ class _Line:
     defs: Tuple[int, ...] = ()
     refs: Tuple[int, ...] = ()
     insn: Optional[Insn] = None
+    span: Optional[Tuple[int, int]] = None   # pre-entry byte range the
+                                            # line covers, for chunking
 
 
 # Opcodes whose backward label reference TPC charges 2 metric units
@@ -309,20 +311,28 @@ def _item_size(item: str) -> int:
 
 def _emit_db_lines(items: List[str], indent: str, max_line: int) -> List[Tuple[str, int]]:
     """`db` line(s) for items, wrapped at max_line, each with its byte count."""
-    out: List[Tuple[str, int]] = []
+    return [(text, size) for text, size, _ in _emit_db_spans(items, indent, max_line, 0)]
+
+
+def _emit_db_spans(items: List[str], indent: str, max_line: int, start: int
+                   ) -> List[Tuple[str, int, Tuple[int, int]]]:
+    """`db` line(s) for items, wrapped at max_line: each with its byte
+    count and its [start, start + size) span over the covered bytes."""
+    out: List[Tuple[str, int, Tuple[int, int]]] = []
     line = indent + "db"
     size = 0
     for item in items:
         addition = (" " if line.endswith("db") else ", ") + item
         if len(line) + len(addition) > max_line:
-            out.append((line, size))
+            out.append((line, size, (start, start + size)))
+            start += size
             line = indent + "db " + item
             size = _item_size(item)
         else:
             line += addition
             size += _item_size(item)
     if not line.endswith("db"):
-        out.append((line, size))
+        out.append((line, size, (start, start + size)))
     return out
 
 
@@ -497,9 +507,11 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
         for idx in range(len(bounds) - 1):
             if idx:
                 put_label(bounds[idx])
-            for text, size in _emit_db_lines(items_for(bounds[idx], bounds[idx + 1]),
-                                             indent, max_line):
-                lines.append(_Line(text, nbytes=size))
+            items = items_for(bounds[idx], bounds[idx + 1])
+            cursor = bounds[idx]
+            for text, size, span in _emit_db_spans(items, indent, max_line, cursor):
+                lines.append(_Line(text, nbytes=size, span=span))
+                cursor = span[1]
 
     for kind, start, end, payload in segments:
         if kind == "string":
@@ -531,7 +543,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # it stays an instruction instead of becoming data.
                 lines.append(_Line(
                     indent + basm(i, labels, None, code_units),
-                    nbytes=len(i.raw), insn=i))
+                    nbytes=len(i.raw), insn=i, span=(i.addr, i.end)))
                 continue
             note = db_note(i, labels)
             if note is not None:
@@ -541,7 +553,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             refs = ((i.branch_target,) if i.branch_target is not None
                     and i.branch_target in labels else ())
             lines.append(_Line(indent + basm(i, labels, None), nbytes=len(i.raw),
-                               refs=refs, insn=i))
+                               refs=refs, insn=i, span=(i.addr, i.end)))
     return lines
 
 
@@ -660,11 +672,120 @@ def _convert_crossed(items: List[_Line], cut: int, def_index: Dict[int, int]) ->
                 crossed.add(idx)
     for idx in sorted(crossed, reverse=True):
         ins = items[idx].insn
-        note = "label in another asm statement, emitted as data"
-        replacement = [_Line(_comment_line("    ", ins.text, note, 120), is_comment=True)]
-        replacement += _db_lines([_data_byte(b) for b in ins.raw])
-        items[idx:idx + 1] = replacement
+        items[idx:idx + 1] = _data_fallback(ins, span=items[idx].span)
     return crossed
+
+
+def _data_fallback(ins: Insn, max_line: int = 120,
+                   span: Optional[Tuple[int, int]] = None) -> List[_Line]:
+    """Comment plus db lines preserving one instruction's exact bytes.
+
+    Used when an instruction cannot stay assembled: its label
+    reference leaves the asm statement (another statement part
+    or another chunk procedure), so the reference is dropped and
+    the raw bytes are kept as data.
+    """
+    note = "label in another asm statement, emitted as data"
+    out = [_Line(_comment_line("    ", ins.text, note, max_line),
+                 is_comment=True)]
+    for line in _db_lines([_data_byte(b) for b in ins.raw]):
+        line.span = span
+        out.append(line)
+    return out
+
+
+def _chunk_bounds(data: bytes, insns: List[Insn],
+                  lo: int = 0, hi: Optional[int] = None) -> List[Tuple[int, int]]:
+    """Partition [lo, hi) into RET-aligned assembler-procedure ranges.
+
+    TPC appends a RET byte to every `assembler;` procedure, so a
+    range ending on an original RET byte costs nothing: the
+    appended byte replaces the source byte instead of shifting
+    the code that follows (the ref/pre-entry-chunking branch's
+    technique). A cut is clean when no instruction straddles
+    it; data bytes cut anywhere. Ranges aim at 12000 bytes and
+    stay under 16000; a range with no inner candidate runs to
+    hi and is left for the statement splitter.
+    """
+    if hi is None:
+        hi = len(data)
+    inside = sorted((i.addr, i.end) for i in insns if i.end > lo and i.addr < hi)
+    ends = {e for _, e in inside}
+
+    def clean(cut: int) -> bool:
+        if cut <= lo or cut >= hi:
+            return cut == hi
+        if cut in ends:
+            return True
+        return not any(a < cut < e for a, e in inside)
+
+    bounds: List[Tuple[int, int]] = []
+    start = lo
+    while hi - start > 16000:
+        end = min(start + 12000, hi - 16000)
+        cands = [c for c in range(start + 1, min(start + 16000, hi - 1) + 1)
+                 if data[c - 1] == 0xC3 and clean(c)]
+        if not cands:
+            break
+        end = min(cands, key=lambda c: (abs(c - end), c))
+        bounds.append((start, end))
+        start = end
+    bounds.append((start, hi))
+    return bounds
+
+
+def _split_chunks(lines: List[_Line],
+                  bounds: List[Tuple[int, int]]) -> List[List[_Line]]:
+    """Split pre-entry lines into one list per bound range.
+
+    Lines carry their byte span; notes and label lines carry
+    none and flush with the next spanned line, so a label
+    always lands with its instruction. A line straddling a
+    bound joins by its start: its bytes stay whole in one
+    piece (bounds are clean, so this is a safety net only).
+    """
+    pieces: List[List[_Line]] = [[] for _ in bounds]
+    pending: List[_Line] = []
+
+    def home(start: int) -> int:
+        for idx, (lo, hi) in enumerate(bounds):
+            if start < hi:
+                return idx
+        return len(bounds) - 1
+
+    for line in lines:
+        if line.span is None:
+            pending.append(line)
+            continue
+        piece = pieces[home(line.span[0])]
+        piece.extend(pending)
+        pending = []
+        piece.append(line)
+    pieces[-1].extend(pending)
+    return pieces
+
+
+def _convert_cross_chunk(pieces: List[List[_Line]]) -> None:
+    """Rewrite instructions whose label reference leaves their
+    piece as data, in place (see _convert_crossed: a TPC asm
+    statement cannot reference another statement's labels,
+    and each chunk procedure is its own statement)."""
+    home: Dict[int, int] = {}
+    for idx, lines in enumerate(pieces):
+        for line in lines:
+            for target in line.defs:
+                home.setdefault(target, idx)
+    for idx, lines in enumerate(pieces):
+        at = 0
+        while at < len(lines):
+            line = lines[at]
+            if line.insn is not None and line.refs and any(
+                    home.get(t) is not None and home[t] != idx
+                    for t in line.refs):
+                lines[at:at + 1] = _data_fallback(
+                    line.insn, span=line.span)
+            else:
+                at += 1
 
 
 def render_data_inline(data: bytes, indent: str = "  ", bytes_per_line: int = 16) -> List[str]:
@@ -700,20 +821,21 @@ def render_inline(insns: List[Insn], indent: str = "    ") -> List[str]:
 
 def _asm_groups(data: bytes,
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
-               ) -> List[List[_Line]]:
-    """Statement groups for an asm-dialect program's main-block code.
+               ) -> Tuple[List[List[_Line]], List[List[_Line]]]:
+    """(pre-entry chunk groups, body groups) for an asm-dialect program.
 
-    Empty for inline dialects and for programs without code; a single group
-    when everything fits into one statement part (the common case), else one
-    group per procedure wrapper - see _split_statements.
+    Empty when there is no code; a single combined body group when
+    everything fits into one statement part (the common case) -
+    else the pre-entry becomes RET-aligned chunk groups and the
+    body is split on its own (see _chunk_bounds).
     """
     art = detect(data)
     if art.kind != "exe" or art.version not in PROFILES \
             or PROFILES[art.version].dialect != "asm":
-        return []
+        return [], []
     _, split, system_seg, labels, pre_entry_relocs = analyse(data)
     if not (split.pre_entry or split.body):
-        return []
+        return [], []
     # Labels are local to an asm statement (across statements TPC reports
     # Error 82), so the splitter either keeps both sides of a reference
     # together or re-enters the instruction as data.
@@ -736,11 +858,38 @@ def _asm_groups(data: bytes,
     # Addresses the main block names directly: a string record
     # with such a reference is code-referenced (see _string_kind).
     referenced = _direct_references(split.body)
-    items: List[_Line] = []
+    pre_items: List[_Line] = []
     if split.pre_entry:
-        items.extend(_pre_entry_items(split.pre_entry, code_offsets=pre_entry_relocs,
-                                      labels=labels, referenced=referenced,
-                                      code_units=code_units))
+        pre_items = _pre_entry_items(
+            split.pre_entry, code_offsets=pre_entry_relocs,
+            labels=labels, referenced=referenced,
+            code_units=code_units)
+    body_items = _body_items(split, labels, system_seg, code_units)
+    groups = _split_statements(pre_items + body_items)
+    if len(groups) <= 1:
+        return [], groups
+    # Multi-part output: rebuild fresh (the probe split above may
+    # have re-emitted crossing references as data) and split the
+    # pre-entry into chunk procedures plus body groups.
+    pre_fresh = _pre_entry_items(
+        split.pre_entry, code_offsets=pre_entry_relocs,
+        labels=labels, referenced=referenced,
+        code_units=code_units) if split.pre_entry else []
+    body_fresh = _body_items(split, labels, system_seg, code_units)
+    pre_groups = _chunk_pieces(
+        split.pre_entry, pre_entry_relocs, pre_fresh)
+    _convert_cross_chunk(pre_groups + [body_fresh])
+    body_groups = [g for g in _split_statements(body_fresh) if g]
+    pre_final = []
+    for group in pre_groups:
+        pre_final.extend(g for g in _split_statements(group) if g)
+    return pre_final, body_groups
+def _body_items(split: Split, labels: Dict[int, str],
+                system_seg: Optional[int],
+                code_units: Optional[Dict[int, Tuple[str, str]]] = None,
+                ) -> List[_Line]:
+    """Main-block lines: labels, data fallbacks, and instructions."""
+    items: List[_Line] = []
     for i in split.body:
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
@@ -765,9 +914,75 @@ def _asm_groups(data: bytes,
                 and i.branch_target in labels else ())
         items.append(_Line("    " + basm(i, labels, system_seg), nbytes=len(i.raw),
                            refs=refs, insn=i))
+    body_end = split.body[-1].end if split.body else None
     if body_end is not None and body_end in labels:
         items.append(_Line(f"  {labels[body_end]}:", defs=(body_end,)))
-    return _split_statements(items)
+    return items
+
+
+def _snap_bounds(bounds: List[Tuple[int, int]],
+                 lines: List[_Line]) -> List[Tuple[int, int]]:
+    """Move each internal bound to the end of the emission unit
+    covering it, so no db line or instruction is split across
+    pieces (bounds already avoid straddling instructions)."""
+    spans = sorted({line.span for line in lines if line.span is not None})
+    out = [bounds[0][0]]
+    for _, hi in bounds[:-1]:
+        for start, end in spans:
+            if start < hi < end:
+                hi = end
+                break
+        out.append(hi)
+    return list(zip(out, out[1:] + [bounds[-1][1]]))
+
+
+def _trim_piece(data: bytes, refs: Set[int], part: List[_Line],
+                end: int, total: int) -> None:
+    """Drop a trailing original RET byte in place: TPC appends
+    RET to every `assembler;` procedure, so the appended byte
+    replaces the source byte instead of shifting what follows.
+    Keeps the byte when it is not a RET or when a kept line
+    references it (a shared epilogue)."""
+    if end >= total or not part or data[end - 1] != 0xC3:
+        return
+    if end - 1 in refs:
+        return
+    while part and part[-1].span == (end - 1, end):
+        part.pop()
+
+
+def _fit_range(data: bytes, code: List[Insn], lines: List[_Line],
+               lo: int, hi: int, depth: int = 0) -> List[List[_Line]]:
+    """Split lines (spans within [lo, hi)) into metric-fitting
+    groups, cutting at RET-aligned bounds; see _chunk_bounds.
+    A range with no inner candidate is left for the statement
+    splitter, whose cut costs one untrimmed RET byte."""
+    bounds = _snap_bounds(_chunk_bounds(data, code, lo, hi), lines)
+    parts = _split_chunks(lines, bounds)
+    refs = {t for line in lines for t in line.refs}
+    out: List[List[_Line]] = []
+    for (slo, shi), part in zip(bounds, parts):
+        _trim_piece(data, refs, part, shi, len(data))
+        if _group_metric(part) <= _STMT_TARGET or depth >= 5 \
+                or shi - slo <= 1:
+            out.append(part)
+            continue
+        sub = _chunk_bounds(data, code, slo, shi)
+        if len(sub) <= 1:
+            out.append(part)
+        else:
+            out.extend(_fit_range(data, code, part, slo, shi, depth + 1))
+    return [part for part in out if part]
+
+
+def _chunk_pieces(data: bytes, relocs: Set[int],
+                  items: List[_Line]) -> List[List[_Line]]:
+    """Pre-entry lines as RET-aligned chunk groups (see
+    _chunk_bounds); cross-chunk label references are left for
+    _convert_cross_chunk, which sees every piece at once."""
+    _, _, pre_insns = _pre_entry_segments(data, relocs)
+    code = [i for insns in pre_insns.values() for i in insns]
+    return _fit_range(data, code, items, 0, len(data))
 
 
 # ---------------------------------------------------------------------------
@@ -1144,7 +1359,10 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     art, split, _, _, pre_relocs = analyse(data)
     prof = PROFILES[art.version]
     # The statement split (Error 124) is known before anything is written out.
-    groups = _asm_groups(data, code_units) if prof.dialect == "asm" else []
+    pre_groups: List[List[_Line]] = []
+    body_groups: List[List[_Line]] = []
+    if prof.dialect == "asm":
+        pre_groups, body_groups = _asm_groups(data, code_units)
     var_section: Optional[str] = None
     if prof.dialect == "asm":
         var_section = _synthetic_var_section(
@@ -1157,27 +1375,41 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     else:
         out.append("{ WARNING: compiler glue pattern not recognised; whole block kept }")
     if split.pre_entry:
-        if len(groups) > 1:
-            out.append("{ pre-entry code-segment bytes are emitted in the procedures below }")
-        else:
+        if pre_groups:
+            out.append("{ pre-entry code-segment bytes are emitted in the chunk "
+                       "procedures below }")
+        elif body_groups:
             out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
     out.append(f"program {_pascal_ident(name)};")
     if code_units:
         out.append("uses " + ", ".join(
             code_units[segment][0] for segment in sorted(code_units)) + ";")
-    if len(groups) > 1:
+    if pre_groups or len(body_groups) > 1:
         # One statement part cannot hold the whole code (TPC rejects it with
         # Error 124), so each piece becomes a called procedure: procedures are
         # emitted in declaration order, keeping the original byte order, and
         # the calls keep the pieces referenced so TPC emits them at all.
-        # Stack checking is off for the wrapper procedures: TPC then emits
-        # only a frame (push bp; mov bp,sp ... pop bp; ret) around each
-        # part instead of a frame plus a StackCheck call, so the part's
-        # bytes stay 7 bytes closer to their original offsets. The main
-        # block turns checking back on (its own startup keeps the check,
-        # matching the original's entry sequence).
+        # The pre-entry pieces are `assembler;` chunk procedures with
+        # RET-aligned boundaries (see _chunk_bounds): TPC appends RET to
+        # each, replacing an original RET byte instead of shifting the
+        # code that follows. Stack checking is off for the wrapper
+        # procedures: TPC then emits only a frame (push bp; mov bp,sp
+        # ... pop bp; ret) around each part instead of a frame plus a
+        # StackCheck call, so the part's bytes stay 7 bytes closer to
+        # their original offsets. The main block turns checking back
+        # on (its own startup keeps the check, matching the original's
+        # entry sequence).
         out.append("{$S-}")
-        for index, group in enumerate(groups):
+        for index, group in enumerate(pre_groups):
+            out.append(f"procedure TPD_CODE_PREFIX_{index:02X};")
+            out.append("assembler;")
+            out.append("asm")
+            out.extend(line.text for line in group)
+            # A single `end;` closes the asm block and completes
+            # the `assembler;` procedure (a second one is Error 36).
+            out.append("end;")
+        for index, group in enumerate(body_groups
+                                      if len(body_groups) > 1 else []):
             out.append(f"procedure _C{index};")
             out.append("begin")
             out.append("  asm")
@@ -1190,11 +1422,18 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     elif var_section is not None:
         out.extend(var_section.splitlines())
     out.append("begin")
-    if len(groups) > 1:
-        out.extend(f"  _C{index};" for index in range(len(groups)))
-    elif prof.dialect == "asm" and groups:
+    if pre_groups or len(body_groups) > 1:
+        out.extend(f"  TPD_CODE_PREFIX_{index:02X};"
+                   for index in range(len(pre_groups)))
+        if len(body_groups) > 1:
+            out.extend(f"  _C{index};" for index in range(len(body_groups)))
+        elif body_groups:
+            out.append("  asm")
+            out.extend(line.text for line in body_groups[0])
+            out.append("  end;")
+    elif prof.dialect == "asm" and body_groups:
         out.append("  asm")
-        out.extend(line.text for line in groups[0])
+        out.extend(line.text for line in body_groups[0])
         out.append("  end;")
     elif prof.dialect != "asm":
         if split.pre_entry:
