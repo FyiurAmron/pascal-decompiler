@@ -46,11 +46,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    exact bytes as db data; the synthetic global var section
    (2026-10-03) places every global at its original
    data-segment offset, so procedure-level constants can
-   interleave with the globals; and the multi-file project
+   interleave with the globals; the multi-file project
    bundle (2026-10-03) preserves the 57120 image bytes beyond
    the main code segment byte-for-byte as OMF-backed units,
    with every resolved far call a real relocation (3222
-   rebuilt = 3222 resolved).
+   rebuilt = 3222 resolved); and the Integer inference
+   (2026-10-03) types 72 of the 95 word globals signed
+   (signed-jump compares, cwd promotion), which the P2
+   codegen shapes require (jge, single-byte cwd).
    Not reachable: whole-image byte-perfection (the
    original keeps the System unit code in a separate segment
    1C71h, which TPC inlines into the main code segment).
@@ -58,13 +61,15 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    statements (the ten x := s moves into the global at
    ds:0564h and the constant-carrying writeln calls) to
    native Pascal with procedure-level constants, then
-   re-measure the data base and the fillers; the SystemSymbols
-   dictionary names interface offsets for recognizing those
-   statement shapes (runtime helpers stay numeric). 27 P1
-   sites (`mov dx,ax`/`add ax,dx` as 8BD0/03C2) reproduce with
-   no probed construct on our toolchain, so they can only
-   byte-match as db data until a db_note rule covers
-   re-encoded forms. Other remaining
+   re-measure the data base and the fillers (the base and
+   fillers are unaffected by the Integer inference: Integer
+   is 2 bytes and word-aligned exactly like Word); the
+   SystemSymbols dictionary names interface offsets for
+   recognizing those statement shapes (runtime helpers stay
+   numeric). 27 P1 sites (`mov dx,ax`/`add ax,dx` as
+   8BD0/03C2) reproduce with no probed construct on our
+   toolchain, so they can only byte-match as db data until a
+   db_note rule covers re-encoded forms. Other remaining
    differences: the body relocation sites sit a uniform -5
    bytes off the original's (the dropped 33-byte startup glue
    versus the chunk calls and TPC startup; the pre-entry sites

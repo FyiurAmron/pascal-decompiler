@@ -77,14 +77,17 @@
   call, or a second pointer pushed inside the same statement, means a string; a lone first
   pointer of a file operation means a Text file); word references moving together in adjacent
   pairs (consecutive pair pushes, or paired loads into two different registers, two bytes
-  apart) are 32-bit longint halves; dense byte references form byte arrays bridging single
-  unreferenced bytes; gaps between variables become byte-array fillers. The derivation bails
+  apart) are 32-bit longint halves; word references used signed are Integer variables
+  (a `cmp word ptr [X], imm` feeding jl/jle/jg/jge, or a `mov r16, word ptr [X]` feeding
+  cwd - a Word operand takes ja/jae/jb/jbe and `xor dx,dx`); dense byte references form
+  byte arrays bridging single unreferenced bytes; gaps between variables become byte-array
+  fillers. The derivation bails
   out without a section when the image does not fit the model (a reference outside the data
   segment, a reference strictly inside a 256-byte variable or a longint other than its high
   half, an odd word reference, or overlapping variables) - OTCHLAN is rejected because its
   far-pointer pushes are var parameters naming small records and arrays. Verified for BOMBKI:
-  the emitted section (95 Word, 2 LongInt, 2 string, 3 Text, one 23-byte array, 11 fillers,
-  contiguous ds:0052h..ds:08A1h) matches the hand-derived reference exactly, a probe program
+  the emitted section (23 Word, 72 Integer, 2 LongInt, 2 string, 3 Text, one 23-byte
+  array, 11 fillers, contiguous ds:0052h..ds:08A1h) matches the hand-derived reference exactly, a probe program
   declaring exactly these variables places all 127 referenced offsets at their original ds
   addresses under TPC 7.0, and the listing with and without the section rebuilds
   byte-identical executables (zero-initialized data is omitted from the MZ image).
