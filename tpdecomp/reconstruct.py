@@ -8,11 +8,14 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .disasm import Insn, basm, db_note, disassemble, sweep_until
 from .mz import main_segment, parse_mz
+
+if TYPE_CHECKING:
+    from .tpu import SystemSymbols
 
 
 @dataclass(frozen=True)
@@ -454,7 +457,9 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      code_offsets: Optional[Set[int]] = None,
                      labels: Optional[Dict[int, str]] = None,
                      referenced: Optional[Set[int]] = None,
-                     code_units: Optional[Dict[int, Tuple[str, str]]] = None
+                     code_units: Optional[Dict[int, Tuple[str, str]]] = None,
+                     system_seg: Optional[int] = None,
+                     far_names: Optional[Dict[int, str]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -542,17 +547,20 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # assembles as a linkable inter-segment call, so
                 # it stays an instruction instead of becoming data.
                 lines.append(_Line(
-                    indent + basm(i, labels, None, code_units),
+                    indent + basm(i, labels, system_seg, code_units,
+                                  far_names),
                     nbytes=len(i.raw), insn=i, span=(i.addr, i.end)))
                 continue
-            note = db_note(i, labels)
+            note = db_note(i, labels, system_seg, far_names)
             if note is not None:
                 put_note(_comment_line(indent, i.text, note, max_line))
                 run_db(i.addr, i.end, byte_items)
                 continue
             refs = ((i.branch_target,) if i.branch_target is not None
                     and i.branch_target in labels else ())
-            lines.append(_Line(indent + basm(i, labels, None), nbytes=len(i.raw),
+            lines.append(_Line(indent + basm(i, labels, system_seg, None,
+                                              far_names),
+                               nbytes=len(i.raw),
                                refs=refs, insn=i, span=(i.addr, i.end)))
     return lines
 
@@ -821,13 +829,15 @@ def render_inline(insns: List[Insn], indent: str = "    ") -> List[str]:
 
 def _asm_groups(data: bytes,
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
+                far_names: Optional[Dict[int, str]] = None,
                ) -> Tuple[List[List[_Line]], List[List[_Line]]]:
     """(pre-entry chunk groups, body groups) for an asm-dialect program.
 
     Empty when there is no code; a single combined body group when
     everything fits into one statement part (the common case) -
     else the pre-entry becomes RET-aligned chunk groups and the
-    body is split on its own (see _chunk_bounds).
+    body is split on its own (see _chunk_bounds). `far_names`
+    maps System segment offsets to routine names for comments.
     """
     art = detect(data)
     if art.kind != "exe" or art.version not in PROFILES \
@@ -863,8 +873,10 @@ def _asm_groups(data: bytes,
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
             labels=labels, referenced=referenced,
-            code_units=code_units)
-    body_items = _body_items(split, labels, system_seg, code_units)
+            code_units=code_units, system_seg=system_seg,
+            far_names=far_names)
+    body_items = _body_items(split, labels, system_seg, code_units,
+                             far_names)
     groups = _split_statements(pre_items + body_items)
     if len(groups) <= 1:
         return [], groups
@@ -874,8 +886,10 @@ def _asm_groups(data: bytes,
     pre_fresh = _pre_entry_items(
         split.pre_entry, code_offsets=pre_entry_relocs,
         labels=labels, referenced=referenced,
-        code_units=code_units) if split.pre_entry else []
-    body_fresh = _body_items(split, labels, system_seg, code_units)
+        code_units=code_units, system_seg=system_seg,
+        far_names=far_names) if split.pre_entry else []
+    body_fresh = _body_items(split, labels, system_seg, code_units,
+                             far_names)
     pre_groups = _chunk_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     _convert_cross_chunk(pre_groups + [body_fresh])
@@ -887,6 +901,7 @@ def _asm_groups(data: bytes,
 def _body_items(split: Split, labels: Dict[int, str],
                 system_seg: Optional[int],
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
+                far_names: Optional[Dict[int, str]] = None,
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, and instructions."""
     items: List[_Line] = []
@@ -896,14 +911,14 @@ def _body_items(split: Split, labels: Dict[int, str],
         if i.mnemonic == "db":
             items.extend(_db_lines([_data_byte(b) for b in i.raw]))
             continue
-        note = db_note(i, labels)
+        note = db_note(i, labels, system_seg, far_names)
         if i.far_call is not None and code_units \
                 and i.far_call[0] in code_units:
             # A relocated far transfer into a bundled segment
             # assembles as a linkable inter-segment call, so it
             # stays an instruction instead of becoming data.
             items.append(_Line("    " + basm(i, labels, system_seg,
-                                             code_units),
+                                             code_units, far_names),
                                nbytes=len(i.raw), insn=i))
             continue
         if note is not None:
@@ -912,8 +927,9 @@ def _body_items(split: Split, labels: Dict[int, str],
             continue
         refs = ((i.branch_target,) if i.branch_target is not None
                 and i.branch_target in labels else ())
-        items.append(_Line("    " + basm(i, labels, system_seg), nbytes=len(i.raw),
-                           refs=refs, insn=i))
+        items.append(_Line("    " + basm(i, labels, system_seg, None,
+                                         far_names),
+                           nbytes=len(i.raw), refs=refs, insn=i))
     body_end = split.body[-1].end if split.body else None
     if body_end is not None and body_end in labels:
         items.append(_Line(f"  {labels[body_end]}:", defs=(body_end,)))
@@ -1351,24 +1367,39 @@ def _synthetic_var_section(
 
 def reconstruct(data: bytes, name: str = "PROG.EXE",
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
+                far_names: Optional["SystemSymbols"] = None,
                ) -> str:
+    """Reconstruct Pascal source for an EXE or TPU image.
+
+    `far_names` names System segment offsets in comments (an
+    explicit opt-in: the default output never depends on the
+    installed toolchain). Only TP 7.0 inputs use it; the names
+    come from that toolchain's System unit, so inputs built by
+    another build may carry other routines at the same offsets.
+    """
     art = detect(data)
     if art.kind == "tpu":
         from .tpu import reconstruct_unit
         return reconstruct_unit(data, name)
+    if far_names is not None and (art.version != "7.0" or not far_names):
+        far_names = None
     art, split, _, _, pre_relocs = analyse(data)
     prof = PROFILES[art.version]
     # The statement split (Error 124) is known before anything is written out.
     pre_groups: List[List[_Line]] = []
     body_groups: List[List[_Line]] = []
     if prof.dialect == "asm":
-        pre_groups, body_groups = _asm_groups(data, code_units)
+        offsets = far_names.offsets if far_names else None
+        pre_groups, body_groups = _asm_groups(data, code_units, offsets)
     var_section: Optional[str] = None
     if prof.dialect == "asm":
         var_section = _synthetic_var_section(
             data, split, pre_relocs)
 
     out: List[str] = [f"{{ tpdecomp: reconstructed from {os.path.basename(name)} (Turbo Pascal {art.version}) }}"]
+    if far_names and far_names.source and far_names.sha256:
+        out.append(f"{{ System routine names from {os.path.basename(far_names.source)}"
+                   f" sha256:{far_names.sha256} }}")
     if split.matched:
         out.append("{ dropped synthetic code: System init call, main frame (push/pop bp), "
                    "stack check, Halt epilogue }")

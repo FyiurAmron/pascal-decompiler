@@ -177,3 +177,16 @@ bytes as db data. Verified for BOMBKI: 4 chunks cover
 45260 of 45263 pre-entry bytes (the 3 trimmed RET bytes
 are re-added by TPC) and all 1843 resolved pre-entry
 relocation sites land at the original offsets.
+
+## System routine names (TP 7.0, opt-in)
+
+`reconstruct(..., far_names=...)` (CLI `--system-names`)
+names System segment offsets in comments from the bundled
+TP 7.0 symbols (`tpu.SystemSymbols`, loaded by
+`load_system_symbols()` with source file and SHA-256
+provenance). Only interface intrinsics have symbol
+entries (83 names, e.g. ParamCount, SSeg); internal
+runtime helpers stay numeric. Names are comments only:
+a named project rebuilds the byte-identical EXE.
+Applied to TP 7.0 inputs only; the default output never
+depends on the installed toolchain.

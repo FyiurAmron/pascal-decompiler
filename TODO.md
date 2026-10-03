@@ -58,20 +58,18 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    statements (the ten x := s moves into the global at
    ds:0564h and the constant-carrying writeln calls) to
    native Pascal with procedure-level constants, then
-   re-measure the data base and the fillers. 27 P1 sites
-   (`mov dx,ax`/`add ax,dx` as 8BD0/03C2) reproduce with no
-   probed construct on our toolchain, so they can only
+   re-measure the data base and the fillers; the SystemSymbols
+   dictionary names interface offsets for recognizing those
+   statement shapes (runtime helpers stay numeric). 27 P1
+   sites (`mov dx,ax`/`add ax,dx` as 8BD0/03C2) reproduce with
+   no probed construct on our toolchain, so they can only
    byte-match as db data until a db_note rule covers
    re-encoded forms. Other remaining
-   differences: the relocation sites sit off the original's
-   (pre-entry 0..+13 bytes from the wrapper frames, body -18
-   from the dropped 33-byte startup glue versus the 15-byte
-   wrapper glue; assembler-procedure chunks with RET-aligned
-   boundaries remove both), the unit link order (TPC places
-   re-measure the data base and the fillers. Other remaining
    differences: the body relocation sites sit a uniform -5
    bytes off the original's (the dropped 33-byte startup glue
-   versus the chunk calls and TPC startup), the unit link order (TPC places
+   versus the chunk calls and TPC startup; the pre-entry sites
+   sit at the original offsets under the RET-aligned chunks),
+   the unit link order (TPC places
    units in reverse-dependency order; the original's order
    follows its lost uses clause, recoverable from the
    startup's unit-init call sequence), the 60 far calls whose

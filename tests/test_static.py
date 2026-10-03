@@ -462,3 +462,41 @@ def test_large_executable_chunk_procedures_fit_metric(name):
     assert pre
     for group in pre + body:
         assert _group_metric(group) < 32700
+
+
+def test_far_names_name_system_calls():
+    from tpdecomp.tpu import SystemSymbols
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    plain = reconstruct(data, "BOMBKI.EXE")
+    assert "System.ParamCount" not in plain
+    syms = SystemSymbols({0x59D: "ParamCount"})
+    named = reconstruct(data, "BOMBKI.EXE", far_names=syms)
+    assert "{ lcall 0x1c71, 0x59d -- far transfer to System.ParamCount" in named
+    assert "sha256" not in named
+    proven = reconstruct(data, "BOMBKI.EXE", far_names=SystemSymbols(
+        {0x59D: "ParamCount"}, source="/x/TURBO.TPL", sha256="ab" * 32))
+    assert "{ System routine names from TURBO.TPL sha256:" in proven
+    # names are comments only: strip them and the sources match
+    strip = lambda text: "\n".join(
+        line.split("{")[0] for line in text.splitlines())
+    assert strip(named) == strip(plain)
+
+
+def test_far_names_db_note_names_system_transfer():
+    from tpdecomp.disasm import Insn, db_note
+    ins = Insn(0, b"\x9A\x9D\x05\x71\x1C", "lcall", "0x1c71, 0x59d",
+               reloc=True, far_call=(0x1C71, 0x59D))
+    assert db_note(ins, {}, 0x1C71, {0x59D: "ParamCount"}) == \
+        "far transfer to System.ParamCount, emitted as data"
+    assert db_note(ins, {}, 0x1C71, None) == "segment reloc, emitted as data"
+    assert db_note(ins, {}, 0x1C71, {}) == "segment reloc, emitted as data"
+
+
+def test_system_symbols_load_from_bundled_toolchain():
+    from tpdecomp.tpu import load_system_symbols
+    syms = load_system_symbols()
+    if not syms:
+        pytest.skip("bundled TP 7.0 symbols unavailable")
+    assert syms.offsets[0x59D] == "ParamCount"
+    assert len(syms.sha256) == 64
+    assert syms.source.endswith((".TPL", ".TPU"))
