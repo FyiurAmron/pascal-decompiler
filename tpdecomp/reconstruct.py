@@ -746,15 +746,381 @@ def _asm_groups(data: bytes) -> List[List[_Line]]:
     return _split_statements(items)
 
 
+# ---------------------------------------------------------------------------
+# Synthetic global var section (TP 7.0 `asm` dialect only)
+#
+# TP 7.0 starts the program's own data at ds:0052h once the program
+# performs file I/O, and at ds:0050h otherwise.  Reconstructing
+# procedure-level constants needs the globals in declaration order so
+# TPC reproduces the original offsets.  The declarations are derived
+# from the image alone:
+#
+# - The verified code stream (pre-entry procedure spans plus the main
+#   block) holds the real data references: bare ds-relative memory
+#   operands, and mov di,<imm> / push ds / push di pointer pushes.
+# - Pointer-pushed addresses are the 256-byte file and string
+#   variables; the statement shape around each push tells the two
+#   apart (a compare jump or a second pointer inside the statement
+#   means a string; a lone first pointer means a Text file).
+# - Word references that move in adjacent pairs (consecutive pair
+#   pushes, or paired loads into two different registers) are the
+#   halves of 32-bit longints.
+# - Remaining word references are Word variables, dense byte
+#   references form byte arrays, and gaps between variables are
+#   unreferenced bytes that become byte-array fillers.
+#
+# The derivation bails out without a section whenever the image does
+# not fit the model - most importantly when the program pushes
+# pointers to small records or arrays as var parameters, which the
+# 256-byte model would place on top of each other.
+
+
+def _verified_code(split: Split,
+                   pre_relocs: Set[int]) -> List[Insn]:
+    """Pre-entry procedure-span instructions plus the main
+    block, in address order: the only instruction stream
+    whose bare memory operands are real data references."""
+    code: List[Insn] = []
+    if split.pre_entry:
+        _, _, pre_insns = _pre_entry_segments(
+            split.pre_entry, pre_relocs)
+        inside: Set[int] = set()
+        for start, end in _procedure_spans(split.pre_entry):
+            inside.update(range(start, end))
+        code = [i for _, insns in sorted(pre_insns.items())
+                for i in insns if i.addr in inside]
+    code.extend(split.body)
+    code.sort(key=lambda i: i.addr)
+    return code
+
+
+def _data_segment_size(mz) -> int:
+    """Size of the program's data segment.  TP lays the
+    data segment out last in the image, immediately
+    before the stack segment, so the header's stack
+    segment bounds it."""
+    targets = mz.reloc_targets()
+    if not targets:
+        return 0
+    return (mz.ss - max(targets)) * 16
+
+
+def _is_mem_dest(ins: Insn) -> bool:
+    """Memory destination: the operand list opens with
+    a bracketed (or sized bracketed) address."""
+    return bool(re.match(
+        r"(?:word|byte) ptr \[0x[0-9a-f]+\]"
+        r"|\[0x[0-9a-f]+\]", ins.op_str))
+
+
+def _is_reg_store(ins: Insn) -> bool:
+    return bool(re.match(
+        r"(?:word ptr )?\[0x[0-9a-f]+\], "
+        r"(?:ax|bx|cx|dx|si|di)$", ins.op_str))
+
+
+def _native_file_io(code: List[Insn]) -> bool:
+    """Whether the program performs native file I/O, which
+    moves TP's program-data base from ds:0050h to
+    ds:0052h: a write/read triad leaves three consecutive
+    far calls, or a far call whose result is stored
+    straight into a variable."""
+    n = len(code)
+    for i in range(n - 2):
+        if (code[i].mnemonic == "lcall"
+                and code[i + 1].mnemonic == "lcall"
+                and code[i + 2].mnemonic == "lcall"):
+            return True
+    for i in range(n - 1):
+        if (code[i].mnemonic == "lcall"
+                and _is_reg_store(code[i + 1])):
+            return True
+    return False
+
+
+def _collect_ds_refs(code: List[Insn]):
+    """(word refs, byte refs, pointer-push sites) of the
+    verified code stream.  Only ds-relative bare operands
+    count; ss-relative operands are frame or spill slots."""
+    word_refs: Set[int] = set()
+    byte_refs: Set[int] = set()
+    sites: List[Tuple[int, int]] = []
+    n = len(code)
+    for i, ins in enumerate(code):
+        text = ins.text
+        if "ss:" in text:
+            continue
+        m = re.search(r"\[(0x[0-9a-f]+)\]", text)
+        if m:
+            off = int(m.group(1), 16)
+            if "word ptr" in text:
+                word_refs.add(off)
+            elif "byte ptr" in text:
+                byte_refs.add(off)
+            else:
+                regs = re.findall(
+                    r"\b(?:ax|bx|cx|dx|si|di|bp|sp"
+                    r"|al|ah|bl|bh|cl|ch|dl|dh)\b", text)
+                wide = any(r[1] in "xpsi" for r in regs)
+                narrow = any(r[1] in "lhb" for r in regs)
+                if ins.mnemonic == "push":
+                    wide, narrow = True, False
+                if wide and not narrow:
+                    word_refs.add(off)
+                elif narrow and not wide:
+                    byte_refs.add(off)
+        if (ins.mnemonic == "mov"
+                and text.startswith("mov di, 0x")
+                and i + 2 < n
+                and code[i + 1].text == "push ds"
+                and code[i + 2].text == "push di"):
+            sites.append(
+                (int(text.split("0x")[1], 16), i))
+    return word_refs, byte_refs, sites
+
+
+def _longint_pairs(code: List[Insn]) -> Set[Tuple[int, int]]:
+    """Adjacent word references that move together as one
+    32-bit value: consecutive pair pushes, or paired
+    loads into two different registers."""
+    pairs: Set[Tuple[int, int]] = set()
+    n = len(code)
+    load = re.compile(
+        r"^mov (ax|bx|cx|dx|si|di), "
+        r"word ptr \[(0x[0-9a-f]+)\]$")
+    for i in range(n - 1):
+        m1 = re.match(r"^push word ptr \[(0x[0-9a-f]+)\]$",
+                      code[i].text)
+        if m1:
+            m2 = re.match(
+                r"^push word ptr \[(0x[0-9a-f]+)\]$",
+                code[i + 1].text)
+            if m2:
+                a, b = (int(m1.group(1), 16),
+                        int(m2.group(1), 16))
+                if abs(a - b) == 2:
+                    pairs.add((min(a, b), max(a, b)))
+        m1 = load.match(code[i].text)
+        if m1:
+            m2 = load.match(code[i + 1].text)
+            if m2 and m1.group(1) != m2.group(1):
+                a, b = (int(m1.group(2), 16),
+                        int(m2.group(2), 16))
+                if abs(a - b) == 2:
+                    pairs.add((min(a, b), max(a, b)))
+    return pairs
+
+
+def _site_is_string(code: List[Insn], i: int) -> bool:
+    """Whether the pointer pushed at code index i names a
+    string (a value or a destination) rather than a
+    file: a jump right after the consuming call is a
+    compare, and a second pointer pushed inside the
+    statement makes this one a value or destination."""
+    n = len(code)
+    for j in range(i - 1, max(-1, i - 13), -1):
+        if (code[j].mnemonic == "lcall"
+                or code[j].text.startswith("j")
+                or _is_mem_dest(code[j])):
+            break
+        if (code[j].text in ("push ds", "push cs")
+                and j + 1 < n
+                and code[j + 1].mnemonic == "push"):
+            return True
+    k = i + 3
+    while k < n and k <= i + 48:
+        if code[k].mnemonic == "lcall":
+            break
+        if code[k].text.startswith("j"):
+            return False
+        k += 1
+    else:
+        return False
+    follow = code[k + 1] if k + 1 < n else None
+    if follow is None:
+        return False
+    if follow.text.startswith("j"):
+        return True               # compare result
+    if _is_reg_store(follow):
+        return False              # Read/FilePos result
+    if follow.mnemonic == "lcall":
+        return False              # file operation
+    if ((follow.mnemonic == "mov"
+            and follow.text.startswith("mov di, 0x"))
+            or follow.mnemonic == "push"):
+        return False              # first pointer of a
+                                  # multi-value write
+    for j in range(i + 3, k):
+        # the statement ended at the call: classify
+        # by what followed the pushed pointer itself
+        if (code[j].text == "push cs"
+                and j + 1 < n
+                and code[j + 1].mnemonic == "push"):
+            return False              # Assign(f, name)
+        if (code[j].text == "push ds"
+                and j + 1 < n
+                and code[j + 1].mnemonic == "push"):
+            return True               # second pointer
+        if code[j].mnemonic == "push":
+            return True               # word values
+    return False                      # sole pointer
+
+
+def _classify_256(code: List[Insn],
+                  sites: List[Tuple[int, int]]) -> Set[int]:
+    """Offsets of the pointer-pushed 256-byte variables
+    that are strings; the rest are Text files."""
+    strings: Set[int] = set()
+    for off, i in sites:
+        if _site_is_string(code, i):
+            strings.add(off)
+    return strings
+
+
+def _var_layout(base: int, data_size: int,
+                word_refs: Set[int], byte_refs: Set[int],
+                push_offs: Set[int],
+                longints: Set[Tuple[int, int]],
+                strings: Set[int]):
+    """Ordered (kind, offset, size) declarations, or None
+    when the references do not fit the variable model."""
+    vars_: Dict[int, Tuple[str, int]] = {}
+    for off in push_offs:
+        if not base <= off < data_size \
+                or off + 256 > data_size:
+            return None
+        vars_[off] = ("string" if off in strings
+                      else "text", 256)
+    for lo, _ in longints:
+        if not base <= lo < data_size \
+                or lo + 4 > data_size:
+            return None
+        vars_[lo] = ("longint", 4)
+    covered: Set[int] = set()
+    for off, (_, size) in vars_.items():
+        covered.update(range(off, off + size))
+    refs = word_refs | byte_refs | push_offs
+    for off in push_offs:            # a 256-byte variable
+        for ref in refs:             # holds no other
+            if off < ref < off + 256:
+                return None
+    for lo, _ in longints:           # nor a longint its
+        for ref in refs:             # neighbour's bytes
+            if lo < ref < lo + 4 \
+                    and ref != lo + 2:
+                return None
+    cand = [off for off in word_refs
+            if base <= off < data_size
+            and off not in covered]
+    if any(off % 2 for off in cand):
+        return None                  # word variables are
+                                     # word-aligned
+    words = sorted(cand)
+    pure = sorted(off for off in byte_refs
+                  if base <= off < data_size
+                  and off not in covered
+                  and off not in words
+                  and off - 1 not in words)
+    arrays: List[List[int]] = []     # [start, end) runs
+    for off in pure:
+        if arrays and off - arrays[-1][1] <= 1:
+            arrays[-1][1] = off + 1
+        else:
+            arrays.append([off, off + 1])
+    spans = [(off, size, kind)
+             for off, (kind, size) in vars_.items()]
+    spans += [(off, 2, "word") for off in words]
+    spans += [(start, end - start, "bytes")
+              for start, end in arrays]
+    spans.sort()
+    items: List[Tuple[str, int, int]] = []
+    pos = base
+    for off, size, kind in spans:
+        if off < pos:
+            return None              # overlapping variables
+        if off > pos:
+            items.append(("filler", pos, off - pos))
+        items.append((kind, off, size))
+        pos = off + size
+    return items
+
+
+def _emit_var_section(
+        items: List[Tuple[str, int, int]]) -> str:
+    lines = [
+        "var",
+        "  { synthetic global list: reproduces the original",
+        "    data-segment layout.  Names encode the original",
+        "    ds: offset.  F entries are unreferenced gaps.",
+        "    TPC 7.0 starts program data at ds:0052h",
+        "    when the program reads or writes file",
+        "    data and at ds:0050h otherwise, so the",
+        "    offsets hold as soon as the first read",
+        "    or write lands. }",
+    ]
+    for kind, off, size in items:
+        if kind == "filler":
+            lines.append("  F%04X: array[0..%d] of Byte;"
+                         % (off, size - 1))
+        elif kind == "word":
+            lines.append("  G%04X: Word;   { ds:%04Xh }"
+                         % (off, off))
+        elif kind == "longint":
+            lines.append("  G%04X: LongInt;   { ds:%04Xh }"
+                         % (off, off))
+        elif kind == "string":
+            lines.append("  G%04X: string;   { ds:%04Xh }"
+                         % (off, off))
+        elif kind == "text":
+            lines.append("  G%04X: Text;   { ds:%04Xh }"
+                         % (off, off))
+        else:
+            lines.append("  B%04X: array[0..%d] of Byte;"
+                         "   { ds:%04Xh }" % (off, size - 1,
+                                              off))
+    return "\n".join(lines) + "\n"
+
+
+def _synthetic_var_section(
+        data: bytes, split: Split,
+        pre_relocs: Set[int]) -> Optional[str]:
+    """The global var section that places the program's
+    data at its original offsets, or None when the image
+    does not fit the model (e.g. var parameters push
+    pointers to small records or arrays)."""
+    code = _verified_code(split, pre_relocs)
+    if not code:
+        return None
+    mz = parse_mz(data)
+    data_size = _data_segment_size(mz)
+    if data_size <= 0:
+        return None
+    base = 0x52 if _native_file_io(code) else 0x50
+    word_refs, byte_refs, sites = _collect_ds_refs(code)
+    push_offs = {off for off, _ in sites}
+    longints = _longint_pairs(code)
+    strings = _classify_256(code, sites)
+    items = _var_layout(base, data_size, word_refs,
+                        byte_refs, push_offs, longints,
+                        strings)
+    if not items:
+        return None
+    return _emit_var_section(items)
+
+
 def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
     art = detect(data)
     if art.kind == "tpu":
         from .tpu import reconstruct_unit
         return reconstruct_unit(data, name)
-    art, split, _, _, _ = analyse(data)
+    art, split, _, _, pre_relocs = analyse(data)
     prof = PROFILES[art.version]
     # The statement split (Error 124) is known before anything is written out.
     groups = _asm_groups(data) if prof.dialect == "asm" else []
+    var_section: Optional[str] = None
+    if prof.dialect == "asm":
+        var_section = _synthetic_var_section(
+            data, split, pre_relocs)
 
     out: List[str] = [f"{{ tpdecomp: reconstructed from {os.path.basename(name)} (Turbo Pascal {art.version}) }}"]
     if split.matched:
@@ -787,7 +1153,11 @@ def reconstruct(data: bytes, name: str = "PROG.EXE") -> str:
             out.extend(line.text for line in group)
             out.append("  end;")
             out.append("end;")
+        if var_section is not None:
+            out.extend(var_section.splitlines())
         out.append("{$S+}")
+    elif var_section is not None:
+        out.extend(var_section.splitlines())
     out.append("begin")
     if len(groups) > 1:
         out.extend(f"  _C{index};" for index in range(len(groups)))

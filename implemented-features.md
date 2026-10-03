@@ -58,3 +58,33 @@
 
 - TP 7.0 startup matching handles the extended linked-unit startup sequence present in BOMBKI,
   in addition to the standard init, frame, and stack-check patterns.
+
+## Synthetic global var section
+
+- TP 7.0 `asm`-dialect listings emit a synthetic global `var` section between the wrapper
+  procedures and `{$S+}`, derived from the image alone, so TPC places the program's data at
+  the original data-segment offsets (a prerequisite for interleaving procedure-level constants
+  with the globals). TP 7.0 starts the program's own data at ds:0052h once the program performs
+  file I/O and at ds:0050h otherwise; the base is detected from the code (three consecutive far
+  calls, or a far call whose result is stored straight into a variable, mark native file I/O).
+  The data segment is the last segment in the image, immediately before the stack segment, so
+  its size is (SS - largest relocated segment value) * 16, which also bounds the references.
+  From the verified code stream (pre-entry procedure spans plus the main block): bare
+  ds-relative memory operands are the referenced offsets (wide registers, `word ptr` and
+  pushes of bare operands mark word references; narrow registers and `byte ptr` mark byte
+  references); `mov di,<imm>` / `push ds` / `push di` triples mark far pointer pushes whose
+  addresses are the 256-byte String/Text variables (a compare jump right after the consuming
+  call, or a second pointer pushed inside the same statement, means a string; a lone first
+  pointer of a file operation means a Text file); word references moving together in adjacent
+  pairs (consecutive pair pushes, or paired loads into two different registers, two bytes
+  apart) are 32-bit longint halves; dense byte references form byte arrays bridging single
+  unreferenced bytes; gaps between variables become byte-array fillers. The derivation bails
+  out without a section when the image does not fit the model (a reference outside the data
+  segment, a reference strictly inside a 256-byte variable or a longint other than its high
+  half, an odd word reference, or overlapping variables) - OTCHLAN is rejected because its
+  far-pointer pushes are var parameters naming small records and arrays. Verified for BOMBKI:
+  the emitted section (95 Word, 2 LongInt, 2 string, 3 Text, one 23-byte array, 11 fillers,
+  contiguous ds:0052h..ds:08A1h) matches the hand-derived reference exactly, a probe program
+  declaring exactly these variables places all 127 referenced offsets at their original ds
+  addresses under TPC 7.0, and the listing with and without the section rebuilds
+  byte-identical executables (zero-initialized data is omitted from the MZ image).
