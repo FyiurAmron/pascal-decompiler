@@ -789,7 +789,9 @@ def _asm_groups(data: bytes,
 # - Word references that move in adjacent pairs (consecutive pair
 #   pushes, or paired loads into two different registers) are the
 #   halves of 32-bit longints.
-# - Remaining word references are Word variables, dense byte
+# - Word references used signed (a compare feeding jl/jle/jg/jge,
+#   or a load feeding cwd) are Integer variables; the remaining
+#   word references are Word variables. Dense byte
 #   references form byte arrays, and gaps between variables are
 #   unreferenced bytes that become byte-array fillers.
 #
@@ -935,6 +937,38 @@ def _longint_pairs(code: List[Insn]) -> Set[Tuple[int, int]]:
     return pairs
 
 
+def _integer_refs(code: List[Insn]) -> Set[int]:
+    """Word offsets used signed, so declared Integer.
+
+    Two markers, both airtight: `cmp word ptr [X], <imm>`
+    feeding a signed jump (a Word operand takes
+    ja/jae/jb/jbe), and `mov r16, word ptr [X]` feeding
+    cwd (single 0x99 byte - int-to-long promotion; a Word
+    operand takes `xor dx,dx`). Register-fed compares
+    (`cmp reg, [X]`) are skipped: the register may hold
+    a converted value, so marking X would be a guess.
+    """
+    marked: Set[int] = set()
+    load = re.compile(
+        r"^mov (ax|bx|cx|dx|si|di), "
+        r"word ptr \[(0x[0-9a-f]+)\]$")
+    cmp_imm = re.compile(
+        r"^cmp word ptr \[(0x[0-9a-f]+)\], "
+        r"(-?(?:0x[0-9a-f]+|\d+))$")
+    n = len(code)
+    for i, ins in enumerate(code):
+        if ins.raw == b"\x99" and i > 0:
+            m = load.match(code[i - 1].text)
+            if m:
+                marked.add(int(m.group(2), 16))
+        elif ins.mnemonic in ("jl", "jle", "jg", "jge") \
+                and i > 0:
+            m = cmp_imm.match(code[i - 1].text)
+            if m:
+                marked.add(int(m.group(1), 16))
+    return marked
+
+
 def _site_is_string(code: List[Insn], i: int) -> bool:
     """Whether the pointer pushed at code index i names a
     string (a value or a destination) rather than a
@@ -1005,7 +1039,8 @@ def _var_layout(base: int, data_size: int,
                 word_refs: Set[int], byte_refs: Set[int],
                 push_offs: Set[int],
                 longints: Set[Tuple[int, int]],
-                strings: Set[int]):
+                strings: Set[int],
+                integers: Set[int]):
     """Ordered (kind, offset, size) declarations, or None
     when the references do not fit the variable model."""
     vars_: Dict[int, Tuple[str, int]] = {}
@@ -1053,7 +1088,10 @@ def _var_layout(base: int, data_size: int,
             arrays.append([off, off + 1])
     spans = [(off, size, kind)
              for off, (kind, size) in vars_.items()]
-    spans += [(off, 2, "word") for off in words]
+    spans += [(off, 2, "integer") for off in words
+              if off in integers]
+    spans += [(off, 2, "word") for off in words
+              if off not in integers]
     spans += [(start, end - start, "bytes")
               for start, end in arrays]
     spans.sort()
@@ -1091,6 +1129,9 @@ def _emit_var_section(
         elif kind == "word":
             lines.append("  G%04X: Word; { ds:%04Xh }"
                          % (off, off))
+        elif kind == "integer":
+            lines.append("  G%04X: Integer; { ds:%04Xh }"
+                         % (off, off))
         elif kind == "longint":
             lines.append("  G%04X: LongInt; { ds:%04Xh }"
                          % (off, off))
@@ -1126,9 +1167,10 @@ def _synthetic_var_section(
     push_offs = {off for off, _ in sites}
     longints = _longint_pairs(code)
     strings = _classify_256(code, sites)
+    integers = _integer_refs(code)
     items = _var_layout(base, data_size, word_refs,
                         byte_refs, push_offs, longints,
-                        strings)
+                        strings, integers)
     if not items:
         return None
     return _emit_var_section(items)

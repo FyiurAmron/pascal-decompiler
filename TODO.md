@@ -47,7 +47,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    57120 image bytes beyond the main code segment
    byte-for-byte as OMF-backed units, and every far call the
    disassembly resolves becomes a real relocation (3222
-   rebuilt = 3222 resolved).
+   rebuilt = 3222 resolved); the Integer inference
+   (2026-10-03) types 72 of the 95 word globals signed
+   (signed-jump compares, cwd promotion), which the P2
+   codegen shapes require (jge, single-byte cwd).
    Not reachable: whole-image byte-perfection (the
    original keeps the System unit code in a separate segment
    1C71h, which TPC inlines into the main code segment).
@@ -55,7 +58,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    statements (the ten x := s moves into the global at
    ds:0564h and the constant-carrying writeln calls) to
    native Pascal with procedure-level constants, then
-   re-measure the data base and the fillers. Other remaining
+   re-measure the data base and the fillers (the base and
+   fillers are unaffected by the Integer inference: Integer
+   is 2 bytes and word-aligned exactly like Word). Other remaining
    differences: the relocation sites sit off the original's
    (pre-entry 0..+13 bytes from the wrapper frames, body -18
    from the dropped 33-byte startup glue versus the 15-byte
