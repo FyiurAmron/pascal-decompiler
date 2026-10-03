@@ -138,3 +138,40 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    (each family byte-verified per procedure region),
    9b after 6, 9c last. BOMBKI first; OTCHLAN stays
    blocked on its toolchain and var model.
+
+## Future goals
+
+1. Multi-pass refinement loop (pngcrush-style): keep the
+   reconstructed IR across passes, emit code, round-trip it
+   through stock TPC, score accuracy against the input EXE
+   (image-byte match plus relocation-site match, per region
+   so partial progress stays visible), and feed the scored
+   result into the next pass, which applies progressively
+   looser heuristics - including nondeterministic ones such
+   as Monte-Carlo candidate generation. Keep a pass only if
+   the score improves; stop after m passes with no gain.
+   Prerequisites: a richer IR first (procedures, statements,
+   and consts as data - today it is a _Line list carrying
+   text plus metric facts); deterministic output (seeded
+   search, logged seeds, the best artifact emitted
+   byte-identically - test_output_is_deterministic stays
+   green); and a compile budget per scored pass (each costs
+   a DOSBox build, so the loop is an overnight tool, not
+   part of the test suite). Note the gradient plateaus
+   early: TPC-linker-controlled layout (segment order,
+   System routine subset) does not move until the whole
+   program converges, so per-procedure scoring carries the
+   signal until then.
+
+2. Full TP 5.5 support: the synthetic var section, the OMF
+   bundle with linkable far calls, and statement conversion
+   are TP 7.0 asm-dialect only; 5.5 reconstructs code as
+   inline byte lists with the disassembly in comments.
+   Each 7.0-only capability needs a 5.5 counterpart (or a
+   documented reason one cannot exist) plus TPC 5.5 probes
+   for every codegen shape the converter relies on.
+
+3. Other TP versions: 6.0 (TPU9), TPP/TPW, and any further
+   formats (README lists them as not done). Each needs
+   version detection, a dialect profile, and its own probe
+   set before reconstruction support.
