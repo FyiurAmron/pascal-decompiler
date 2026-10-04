@@ -181,6 +181,28 @@ bytes as db data. Verified for BOMBKI: 4 chunks cover
 are re-added by TPC) and all 1843 resolved pre-entry
 relocation sites land at the original offsets.
 
+## Procedure frame recovery (TP 7.0)
+
+`frame_of(insns)` (tpdecomp/reconstruct.py) recovers one
+procedure's frame from its prologue, epilogue and bp-relative
+operands: parameters and locals as (bp offset, access width)
+pairs in declaration order, the compiler's own frame size from
+the StackCheck immediate after `mov bp, sp` (`mov ax, N`, or
+`xor ax, ax` for an empty frame), and the callee-popped total
+from `ret N`. The caller pushes parameters in declaration
+order, so the last declared one sits closest to bp at +4;
+locals run downward from bp, word slots at even offsets, and
+the frame rounds up to even. Value parameters occupy 2-byte
+slots (a Byte reads as access width 1); string and `var`
+parameters are far pointers (4 bytes, loaded with lds/les).
+An operand reached only through `lea` reports its address
+width, so the StackCheck immediate stays authoritative for
+the frame size. BOMBKI's 19 spans all recover empty frames
+(0 params, 0 locals, `xor ax, ax`); OTCHLAN recovers 36 of
+39. Verified against TPC 7.0 on a twelve-procedure matrix of
+declared signatures (FRAME_SRC in tests/probes.py) and
+anchored on both sample EXEs.
+
 ## System routine names (TP 7.0, opt-in)
 
 `reconstruct(..., far_names=...)` (CLI `--system-names`)

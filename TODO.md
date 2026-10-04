@@ -95,13 +95,19 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    StackCheck at 0530. Additionally the 65280 image bytes
    beyond the code segment are not reconstructed.
 
-6. Recover each procedure's frame from bp-relative operands:
-   locals and parameters with sizes from access widths,
-   frame slots distinguished from globals. Feeds procedure
-   signatures, call-site argument mapping, and operand
-   contexts (locals versus globals drive allocation, per
-   the mov-form probes). Verify by recompiling: frame and
-   StackCheck bytes must match the originals.
+6. Recover each procedure's frame from bp-relative operands.
+   DONE (recovery, this session): frame_of() reads locals and
+   parameters as (bp offset, access width) pairs in declaration
+   order, plus the frame size (the StackCheck immediate) and the
+   callee-popped `ret N` bytes; globals are the operands with no bp
+   reference. Verified against TPC 7.0 on a twelve-procedure matrix
+   of declared signatures (FRAME_SRC in tests/probes.py) and on both
+   sample EXEs, so signatures and call-site argument mapping (item 9)
+   have their input: all 19 BOMBKI spans recover empty frames, so its
+   call sites pass nothing, while OTCHLAN recovers 36 of 39 frames but
+   cannot be recompiled (item 5). Byte comparison of an emitted
+   signature's frame and StackCheck bytes against the original follows
+   with item 7, where signatures get emitted.
 
 7. Emit one Pascal procedure block per located span at its
    original position (synthetic names until symbol recovery
@@ -130,13 +136,15 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    identifiers via SystemSymbols where named, via the
    helper-shape catalog where anonymous; near
    inter-procedure calls to Pascal calls once item 6
-   yields signatures (argument pushes map to params);
-   far calls into other units stay linkable TPDR symbols
-   until those units are recursively decompiled (future).
+   yields signatures (done: BOMBKI passes no arguments at
+   any of its 21 near calls, OTCHLAN's argument lists are
+   recovered but its round trip stays blocked); far calls
+   into other units stay linkable TPDR symbols until those
+   units are recursively decompiled (future).
 
-   Order: 6, then 7 scaffolding with 8 incrementally
-   (each family byte-verified per procedure region),
-   9b after 6, 9c last. BOMBKI first; OTCHLAN stays
+   Order: 7 next, then 8 incrementally (each family
+   byte-verified per procedure region), 9b after 7 emits
+   signatures, 9c last. BOMBKI first; OTCHLAN stays
    blocked on its toolchain and var model.
 
 ## Future goals

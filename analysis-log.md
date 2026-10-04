@@ -1020,3 +1020,37 @@
   its RET-aligned chunking is now the code path in
   tpdecomp/reconstruct.py (the TPD_CODE_PREFIX chunks), and the
   suite runs at 137 passed, 1 skipped.
+
+- Frame recovery (TODO item 6) implemented and probe-verified:
+  frame_of() in tpdecomp/reconstruct.py returns a Frame per
+  procedure span - the params and locals as (bp offset, access
+  width) pairs in declaration order, the compiler's own frame size
+  from the StackCheck immediate, and the callee-popped byte count
+  from `ret N`. Verified against TPC 7.0 with a twelve-procedure
+  matrix of declared signatures (FRAME_SRC in tests/probes.py,
+  asserted in tests/test_dosbox.py) plus two static anchors on the
+  sample EXEs; the suite runs at 140 passed, 1 skipped.
+
+- Frame ABI, measured on that matrix: parameters are pushed in
+  declaration order, so the last declared sits closest to bp at +4
+  and the first one highest. Value parameters occupy 2-byte slots (a
+  Byte reads as access width 1 but is pushed as a word); string and
+  `var` parameters are far pointers - 4 bytes, loaded with lds/les
+  at the callee, with `push seg` then `push off` at the call site.
+  Locals are allocated downward from bp in declaration order, word
+  slots at even offsets, and the frame rounds up to even (three
+  byte locals give a 4-byte frame). The StackCheck immediate after
+  `mov bp, sp` (`mov ax, N`, or `xor ax, ax` for N = 0) is that
+  local frame size, and every size measured came out even.
+
+- BOMBKI's 19 procedure spans are all empty-framed: no bp slot
+  operands (the `[bp + di]` listing hits are indexed table
+  addressing or data decoded as code), no `ret imm16`, no argument
+  pushes at the 21 near calls, and `xor ax, ax` in every prologue -
+  four signals agreeing on 0 params and 0 locals. All of its state
+  lives in globals instead, which is why the synthetic var section
+  mattered. OTCHLAN recovers frames anyway: 36 of 39 spans carry
+  slots, and the first reads a far string parameter at bp+4 over a
+  770-byte frame down to bp-770. Where a buffer is reachable only
+  through indexed forms the frame size exceeds the slot inventory,
+  so `size` is authoritative and the operands are the inventory.

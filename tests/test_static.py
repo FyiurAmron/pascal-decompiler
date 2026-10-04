@@ -12,7 +12,8 @@ from tpdecomp.reconstruct import (_Line, _asm_groups, _chunk_bounds,
                                   _convert_cross_chunk, _direct_references,
                                   _group_metric, _pascal_string_runs,
                                   _pre_entry_items, _pre_entry_listing,
-                                  _split_chunks, analyse, normalized_body)
+                                  _procedure_spans, _split_chunks, analyse,
+                                  frame_of, normalized_body)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
 VERS = [("tp70", "7.0"), ("tp55", "5.5")]
@@ -515,3 +516,40 @@ def test_system_symbols_load_from_bundled_toolchain():
     assert syms.offsets[0x59D] == "ParamCount"
     assert len(syms.sha256) == 64
     assert syms.source.endswith((".TPL", ".TPU"))
+
+
+def test_frame_of_reads_bombki_frames_as_empty():
+    """BOMBKI: every procedure declares no parameters and no locals.
+
+    Four independent signals agree per span: no bp slot operands, no
+    `ret imm16`, no argument pushes at the 21 near calls, and a
+    `xor ax, ax` StackCheck immediate (frame size 0).
+    """
+    art, split, _, _, relocs = analyse((Path(__file__).parent
+                                        / "BOMBKI.EXE").read_bytes())
+    spans = _procedure_spans(split.pre_entry)
+    assert len(spans) == 19
+    for start, end in spans:
+        frame = frame_of(disassemble(split.pre_entry[start:end], start,
+                                     set(relocs)))
+        assert (frame.params, frame.locals) == ([], [])
+        assert (frame.size, frame.param_bytes) == (0, 0)
+
+
+def test_frame_of_reads_otchlan_frames():
+    """OTCHLAN: real frames survive recovery even though the round trip is blocked."""
+    art, split, _, _, relocs = analyse((Path(__file__).parent
+                                        / "OTCHLAN.EXE").read_bytes())
+    spans = _procedure_spans(split.pre_entry)
+    frames = [frame_of(disassemble(split.pre_entry[s:e], s, set(relocs)))
+              for s, e in spans]
+    assert len(frames) == 39
+    assert sum(1 for f in frames if f.params or f.locals) == 36
+    first = frames[0]
+    # a far-pointer (string) parameter at bp+4, popped by `ret 4`
+    assert (first.params, first.param_bytes) == ([(4, 4)], 4)
+    # local frame from the StackCheck immediate, buffers down to bp-770
+    assert first.size == 770
+    assert first.locals[0] == (-256, 2)
+    assert first.locals[-1] == (-770, 2)
+    assert all(f.size is None or f.size % 2 == 0 for f in frames)
