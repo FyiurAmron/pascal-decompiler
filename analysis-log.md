@@ -971,3 +971,52 @@
   for signed byte compares (`cmp byte ptr [X]`
   with jg/jge - same layout-neutral shape, one
   byte).
+
+# 2026-10-04
+
+- Relist round trip compiles (both sample EXEs). The listing of a
+  rebuilt EXE failed with TPC Error 5 on Capstone-only spellings:
+  `xlatb` (opcode D7, 3 sites in the BOMBKI relist) and `int1`
+  (opcode F1, 1 site in the OTCHLAN relist); the original listings
+  never hit either path, which is why the suite stayed green.
+  Probed against TPC 7.0: `xlat` assembles to D7 with an image
+  byte-identical to `db 0D7h`; `xlatb` and `int1` are both Error 5;
+  `int 1` compiles but adds no F1 byte, so its image differs from
+  `db 0F1h` and the raw db form is the only exact spelling.
+  tpdecomp/disasm.py therefore renders `xlatb` as `xlat` in
+  _pas_text and fences `int1` in _form_db_reason with the existing
+  mnemonic-rejection note. Both relists then compile under TPC 7.0
+  through the dosbox harness: BOMBKI (11361 lines) to a
+  64544-byte EXE, OTCHLAN (14884 lines) to 54768 bytes.
+
+- The Error 5 fix uncovered the next spelling gap at the former
+  stopping point: `aam 0FEh` in the BOMBKI relist is Error 155
+  (invalid combination of opcode and operands). Measured operand
+  boundary: aam/aad accept 0..7Fh, since 0Ah, 12h and 7Fh all
+  assemble byte-identically to `db 0D4h, imm` / `db 0D5h, imm`,
+  while 80h, decimal 128 and decimal 254 are Error 155. Decimal
+  127 matches hex 7Fh byte for byte, so this is a signed-byte
+  limit rather than a hex-literal quirk. _form_db_reason now
+  emits aam/aad operands over 7Fh as data (`aam/aad operand over
+  7Fh, emitted as data`); the original listings are unaffected,
+  since their `aam 12h` stays an instruction.
+
+- Stored OTCHLAN rebuild drift: build/tmp/OTCHLAN.rebuilt.EXE does
+  not match a fresh rebuild - 29 bytes at file offset 20983 differ
+  as a statement-boundary order (5d c3 55 89 e5 against
+  8a 86 e2 f9 30 e4) - while two fresh rebuilds are byte-identical
+  to each other, so the build itself is deterministic. The stored
+  file predates the last tpdecomp/reconstruct.py change (mtime
+  Oct 3 01:58 against the 06:18 commit), so it is stale relative
+  to the current tree; the specific commit attribution was not
+  verified against the old code. Rebuild before comparing to it.
+
+- Branch housekeeping (2026-10-04): the local feat/chunked-pre-entry
+  and feat/integer-var-inference branches are merged into
+  feat/system-build-detect (merge commits 10b1489 and b141537) and
+  then fast-forwarded into main; both branches are deleted locally
+  and on the remote. This supersedes the 2026-10-03 note that
+  ref/pre-entry-chunking is kept as the reference implementation:
+  its RET-aligned chunking is now the code path in
+  tpdecomp/reconstruct.py (the TPD_CODE_PREFIX chunks), and the
+  suite runs at 137 passed, 1 skipped.

@@ -158,6 +158,8 @@ def _pas_text(ins: Insn) -> str:
         return "cwd"                             # 16-bit single-byte opcode 99
     if m == "cwde" and ins.raw == b"\x98":
         return "cbw"
+    if m == "xlatb" and ins.raw == b"\xd7":      # TPC's spelling for the
+        return "xlat"                            # single-byte opcode D7
     if m == "int3" and ins.raw == b"\xCC":
         return "int 3"
     bare = string_op_text(ins)
@@ -183,8 +185,19 @@ def _form_db_reason(ins: Insn) -> Optional[str]:
         op_idx += 1
     b = raw[op_idx]
     first = raw[0]
-    if m == "salc":
+    # TPC rejects these mnemonics with Error 5 (`int 1` compiles but does
+    # not emit opcode F1), so the raw bytes are the only exact form
+    if m in ("salc", "int1"):
         return "mnemonic rejected by TPC, emitted as data"
+    # TPC takes the aam/aad immediate only up to 7Fh: 80h and above is
+    # Error 155 (7Fh and below assemble byte-identically to the opcode)
+    if m in ("aam", "aad"):
+        try:
+            imm = int(op_str, 16)
+        except ValueError:
+            imm = 0
+        if imm > 0x7F:
+            return "aam/aad operand over 7Fh, emitted as data"
     if "fs:" in op_str or "gs:" in op_str or first in (0x64, 0x65):
         return "fs:/gs: override, emitted as data"
     if b in _386_ONLY:

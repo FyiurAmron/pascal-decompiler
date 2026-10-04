@@ -492,6 +492,21 @@ def test_far_names_db_note_names_system_transfer():
     assert db_note(ins, {}, 0x1C71, {}) == "segment reloc, emitted as data"
 
 
+def test_tpc_rejected_spellings_become_data():
+    """Capstone spellings TPC rejects: Error 5 for xlatb/int1, Error 155 over 7Fh."""
+    from tpdecomp.disasm import basm
+    xlat, = disassemble(b"\xD7", 0, set())
+    assert db_note(xlat, {}) is None
+    assert basm(xlat, {}, None) == "xlat"
+    int1, = disassemble(b"\xF1", 0, set())
+    assert db_note(int1, {}) == "mnemonic rejected by TPC, emitted as data"
+    for raw in (b"\xD4\x0A", b"\xD4\x7F"):
+        assert db_note(disassemble(raw, 0, set())[0], {}) is None
+    for raw in (b"\xD4\x80", b"\xD4\xFE", b"\xD5\xFE"):
+        assert db_note(disassemble(raw, 0, set())[0], {}) == \
+            "aam/aad operand over 7Fh, emitted as data"
+
+
 def test_system_symbols_load_from_bundled_toolchain():
     from tpdecomp.tpu import load_system_symbols
     syms = load_system_symbols()
