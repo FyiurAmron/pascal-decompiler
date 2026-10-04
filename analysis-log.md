@@ -913,3 +913,61 @@
   sha256:... }`) because the TP 7 builds form a small
   closed set and another build may reuse an offset for
   another routine. Applied to TP 7.0 inputs only.
+
+  Integer word variables (this session): the P2
+  statement patterns need signed codegen, so the
+  var model gains an Integer kind. P2 (span
+  [1C2Ah,1E98h), 239 insns) is 10 compare blocks
+  (mov di,ds:0564 / mov di,const / lcall 1C71:09D7
+  / jne, then mov ax,[Gw] / cmp ax,[G01D6] / jne,
+  an inter-segment call, Gw := 0) plus 6 writeln
+  triads (mov di,ds:07A2 / mov di,const / xor ax,ax
+  / push ax / lcall 701 / lcall 5DD / lcall 291,
+  one with an int and a trailing const), Random
+  calls (mov ax,imm / push / lcall BE4), a longint
+  add (mov ax,[19E] / cwd / add / adc), and word
+  arithmetic. Its const run [1ABEh,1C2Ah) holds 16
+  clean records, all referenced from the span.
+  TPC 7.0 codegen probes (build/tmp/p2_probes.py,
+  p2_dump2.py, p2_int.py) show every P2 statement
+  shape matches: the compare, the triad (5DD and 291
+  land on the original offsets; only the
+  subset-chosen helpers differ - 58A/670/6F8/813
+  vs 9D7/701/789/BE4), Random, sub-assign, and the
+  multi-arg writeln. StackCheck matches at 02CD.
+  Two shapes mismatch under Word typing and match
+  under Integer: `cmp [19E],0x23` takes jae for
+  Word but the original has jge, and the longint
+  add takes `xor dx,dx` for Word but the original
+  has single-byte cwd (0x99 - Capstone prints
+  cdq for both 0x99 and 0x66 0x99; the original
+  is 0x99). An Integer-typed probe emits both
+  original shapes exactly. No conflict: `mul
+  [70]` is TPC's unsigned 16-bit product inside
+  a signed expression (cwd follows), and no
+  variable is both cwd-marked and xor-marked.
+  The inference marks two airtight shapes only:
+  `cmp word ptr [X], imm` feeding jl/jle/jg/jge
+  (a Word operand takes ja/jae/jb/jbe), and
+  `mov r16, word ptr [X]` feeding cwd (a Word
+  operand takes `xor dx,dx`). Register-fed
+  compares are skipped (the register may hold a
+  converted value). Longint halves are excluded
+  by the covered-set subtraction (the frequent
+  `cmp [21C],0 / jg` is a LongInt sign test).
+  Result for BOMBKI: 72 of 95 words become
+  Integer (G019E among them; G01D6 and the Gw
+  family stay Word - equality compares are
+  neutral); 0x21C is the only marked half and is
+  correctly excluded. Integer is 2 bytes and
+  word-aligned exactly like Word, so S, the
+  fillers, and all offsets are unchanged:
+  varlist.pas stays 118 lines over
+  ds:0052h..ds:08A1h (2128 bytes), VARPROBE
+  re-verifies 127/127 offsets, both listings
+  rebuild byte-identical EXEs (64528/54752),
+  and all 115 tests pass. Deferred: propagating
+  through register-fed compares, and ShortInt
+  for signed byte compares (`cmp byte ptr [X]`
+  with jg/jge - same layout-neutral shape, one
+  byte).

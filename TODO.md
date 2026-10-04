@@ -46,11 +46,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    exact bytes as db data; the synthetic global var section
    (2026-10-03) places every global at its original
    data-segment offset, so procedure-level constants can
-   interleave with the globals; and the multi-file project
+   interleave with the globals; the multi-file project
    bundle (2026-10-03) preserves the 57120 image bytes beyond
    the main code segment byte-for-byte as OMF-backed units,
    with every resolved far call a real relocation (3222
-   rebuilt = 3222 resolved).
+   rebuilt = 3222 resolved); and the Integer inference
+   (2026-10-03) types 72 of the 95 word globals signed
+   (signed-jump compares, cwd promotion), which the P2
+   codegen shapes require (jge, single-byte cwd).
    Not reachable: whole-image byte-perfection (the
    original keeps the System unit code in a separate segment
    1C71h, which TPC inlines into the main code segment).
@@ -58,13 +61,15 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    statements (the ten x := s moves into the global at
    ds:0564h and the constant-carrying writeln calls) to
    native Pascal with procedure-level constants, then
-   re-measure the data base and the fillers; the SystemSymbols
-   dictionary names interface offsets for recognizing those
-   statement shapes (runtime helpers stay numeric). 27 P1
-   sites (`mov dx,ax`/`add ax,dx` as 8BD0/03C2) reproduce with
-   no probed construct on our toolchain, so they can only
-   byte-match as db data until a db_note rule covers
-   re-encoded forms. Other remaining
+   re-measure the data base and the fillers (the base and
+   fillers are unaffected by the Integer inference: Integer
+   is 2 bytes and word-aligned exactly like Word); the
+   SystemSymbols dictionary names interface offsets for
+   recognizing those statement shapes (runtime helpers stay
+   numeric). 27 P1 sites (`mov dx,ax`/`add ax,dx` as
+   8BD0/03C2) reproduce with no probed construct on our
+   toolchain, so they can only byte-match as db data until a
+   db_note rule covers re-encoded forms. Other remaining
    differences: the body relocation sites sit a uniform -5
    bytes off the original's (the dropped 33-byte startup glue
    versus the chunk calls and TPC startup; the pre-entry sites
@@ -133,3 +138,40 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    (each family byte-verified per procedure region),
    9b after 6, 9c last. BOMBKI first; OTCHLAN stays
    blocked on its toolchain and var model.
+
+## Future goals
+
+1. Multi-pass refinement loop (pngcrush-style): keep the
+   reconstructed IR across passes, emit code, round-trip it
+   through stock TPC, score accuracy against the input EXE
+   (image-byte match plus relocation-site match, per region
+   so partial progress stays visible), and feed the scored
+   result into the next pass, which applies progressively
+   looser heuristics - including nondeterministic ones such
+   as Monte-Carlo candidate generation. Keep a pass only if
+   the score improves; stop after m passes with no gain.
+   Prerequisites: a richer IR first (procedures, statements,
+   and consts as data - today it is a _Line list carrying
+   text plus metric facts); deterministic output (seeded
+   search, logged seeds, the best artifact emitted
+   byte-identically - test_output_is_deterministic stays
+   green); and a compile budget per scored pass (each costs
+   a DOSBox build, so the loop is an overnight tool, not
+   part of the test suite). Note the gradient plateaus
+   early: TPC-linker-controlled layout (segment order,
+   System routine subset) does not move until the whole
+   program converges, so per-procedure scoring carries the
+   signal until then.
+
+2. Full TP 5.5 support: the synthetic var section, the OMF
+   bundle with linkable far calls, and statement conversion
+   are TP 7.0 asm-dialect only; 5.5 reconstructs code as
+   inline byte lists with the disassembly in comments.
+   Each 7.0-only capability needs a 5.5 counterpart (or a
+   documented reason one cannot exist) plus TPC 5.5 probes
+   for every codegen shape the converter relies on.
+
+3. Other TP versions: 6.0 (TPU9), TPP/TPW, and any further
+   formats (README lists them as not done). Each needs
+   version detection, a dialect profile, and its own probe
+   set before reconstruction support.
