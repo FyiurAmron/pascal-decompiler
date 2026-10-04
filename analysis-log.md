@@ -1123,3 +1123,46 @@
   "(TODO item 6/7)" tags dropped, plus the same tag in
   tests/probes.py. Remaining queue: 1 string detector, 2 BOMBKI,
   3 OTCHLAN, 4 statements, 5 calls.
+
+- Statement probes for item 4 (2026-10-04): frame shape, literal
+  placement and helper identity. build/tmp/stmt_probe1.py,
+  asg_probe.py and eq_probe*.py compiled the candidate shapes
+  under the bundled TPC 7.0 and measured:
+  - Frame: a plain Pascal procedure always gets `push bp;
+    mov bp,sp`, even under {$S-}, and gets `xor ax,ax; lcall
+    System.StackCheck` unless {$S-}; only an `assembler;`
+    procedure comes out frameless. A converted block therefore
+    needs stack checking ON to reproduce BOMBKI's span heads
+    (all 19 are frame + StackCheck + empty body).
+  - Literals: TPC puts a procedure's string literals immediately
+    before that procedure's code (ASG1: `HELLO` at 0000h with
+    its span at 0006h, `WORLD!!` at 0025h with its span at
+    002Dh), the same [literal pool][frame + body] block layout
+    BOMBKI has.
+  - Helper identity: System+09D7 in BOMBKI is a string equality
+    helper - `cld; mov bx,sp; lds si,[ss:bx+8]; les di,
+    [ss:bx+4]; lodsb; mov ah,es:[di] ... repe cmpsb` ending in
+    `retf 8`, so it takes its two far-pointer parameters off the
+    stack itself and leaves the result in the flags, which is why
+    its call sites are followed by a bare `jne`.
+  - Offsets are program-dependent, not build-dependent: the same
+    `if G1 = 'HELLO' then GW := 1;` calls System+058A in a
+    minimal program, System+083E once Writeln/Val/Str/Copy/
+    Concat/Pos/Length/ParamCount are linked too, and System+09D7
+    in BOMBKI. The helper body is byte-identical in all three
+    EXEs and StackCheck sits at System+02CD in all three. Block
+    arithmetic explains it: in TURBO.TPL StackCheck sits in
+    System block 2 at block offset 0043h and block 0 is 028Ah
+    long, so with block 1 (0263h) left out the EXE offset is
+    028Ah + 0043h = 02CDh - TPC links only the blocks a program
+    references, and every offset past the last common block
+    moves. A byte diff of the System regions (0800h minimal
+    against DE0h for BOMBKI) gives 1101, 389 and 16 inserted
+    bytes plus one 2-byte delete, otherwise identical content;
+    the remaining 2-byte differences are System's own segment
+    word (0005h against 1C71h) and the near-call displacements
+    that follow the moved targets.
+  Consequence for items 4 and 5: read helper offsets from the
+  target EXE's own System segment and reproduce them by compiling
+  the whole rebuilt program; a small probe program cannot
+  calibrate them, so tools/tp701 is not needed for this.

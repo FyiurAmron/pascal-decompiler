@@ -85,7 +85,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    a converted signature's frame/StackCheck bytes must be
    byte-compared against the original. Internal runtime
    helpers (09D7 and kin) need entry-shape identification
-   first: their offsets carry no symbol entries.
+   first: their offsets carry no symbol entries and move with
+   the program (TPC links only the System blocks a program
+   references), so they are read from BOMBKI's own System
+   segment and reproduced by compiling the whole rebuilt
+   program (analysis-log.md, 2026-10-04).
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the
