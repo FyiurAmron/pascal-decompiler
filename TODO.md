@@ -84,3 +84,47 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    matches it - matching needs a TURBO.TPL whose System puts
    StackCheck at 0530. Additionally the 65280 image bytes
    beyond the code segment are not reconstructed.
+
+6. Recover each procedure's frame from bp-relative operands:
+   locals and parameters with sizes from access widths,
+   frame slots distinguished from globals. Feeds procedure
+   signatures, call-site argument mapping, and operand
+   contexts (locals versus globals drive allocation, per
+   the mov-form probes). Verify by recompiling: frame and
+   StackCheck bytes must match the originals.
+
+7. Emit one Pascal procedure block per located span at its
+   original position (synthetic names until symbol recovery
+   exists), each with its const run attached as
+   procedure-level consts and its body converted
+   progressively; unconverted statements stay as
+   exact-bytes asm/db, so no step regresses bytes. The
+   main block calls procedures where prefix_roots
+   indicate. Re-measure S and the fillers after every
+   conversion (layout interactions).
+
+8. Convert statement patterns to native Pascal with
+   probe-verified codegen, one pattern family at a time,
+   starting with item 4's P2 statements: comparisons,
+   word/longint/string assignments, writeln arities,
+   Read/ReadLn, string operations, Random, loops, case,
+   boolean logic. Each pattern needs a TPC probe proving
+   byte-match plus anchored tests, and the Error124
+   metric needs Pascal-statement costs (it is calibrated
+   on asm/db lines only) or the splitter mis-cuts
+   converted procedures. Internal runtime helpers (09D7
+   and kin) need entry-shape identification first: their
+   offsets carry no symbol entries.
+
+9. Resolve calls: System and runtime far calls to native
+   identifiers via SystemSymbols where named, via the
+   helper-shape catalog where anonymous; near
+   inter-procedure calls to Pascal calls once item 6
+   yields signatures (argument pushes map to params);
+   far calls into other units stay linkable TPDR symbols
+   until those units are recursively decompiled (future).
+
+   Order: 6, then 7 scaffolding with 8 incrementally
+   (each family byte-verified per procedure region),
+   9b after 6, 9c last. BOMBKI first; OTCHLAN stays
+   blocked on its toolchain and var model.
