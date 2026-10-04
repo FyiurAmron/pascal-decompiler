@@ -215,3 +215,43 @@ runtime helpers stay numeric. Names are comments only:
 a named project rebuilds the byte-identical EXE.
 Applied to TP 7.0 inputs only; the default output never
 depends on the installed toolchain.
+
+## Span procedure blocks with real calls (TP 7.0)
+
+When the code does not fit one statement part, the pre-entry
+becomes one `assembler;` procedure per located span
+(tpdecomp/reconstruct.py: _span_pieces), in byte order, with
+the const run that precedes the span attached as `db` data at
+the block head (a Pascal `const` would need a string-value
+use to be emitted at all, which costs code bytes; probes,
+analysis-log.md 2026-10-04). A piece runs to the span's own
+final plain RET: TPC appends a plain RET to every
+`assembler;` procedure, and _trim_piece drops the original
+byte so the appended one replaces it instead of shifting the
+code that follows. A span ending in `ret N` cannot be cut
+(TPC's RET carries no parameter count) and joins the next
+cuttable span's piece; the trailing const run joins the last
+piece; a pre-entry with no cuttable span falls back to the
+RET-aligned chunker. Blocks take no frame and no StackCheck
+under both {$S+} and {$S-}.
+
+Every block must be referenced: TPC drops an unreferenced
+`assembler;` procedure (probe, keep_probe), and each extra
+`begin` call costs 3 bytes of main block, which matters
+because the linker starts the next segment at
+align16(main_end) - too many calls move every bundled
+segment and change its relocated paragraph words. So a
+main-block call to a block's entry is emitted as a real
+Pascal call (byte-neutral against the `db` form it
+replaces, and TPC recomputes the rel16 for the rebuilt
+layout, see _piece_entries), and `begin` only calls the
+blocks nothing else reaches: 19 converted calls plus 6
+`begin` calls for BOMBKI (20 blocks), 3 plus 16 for
+OTCHLAN (19 blocks). A label edge crossing a converted
+call is re-emitted as data first, exactly as for a metric
+cut (Error 82: labels are local to one statement part).
+Verified for BOMBKI: the rebuilt bundle reproduces the
+pre-entry up to the known P1 re-encodings (first diff at
+3751), the rebuilt asm body is exactly the original's
+17618 bytes, all bundled segments sit at their baseline
+paragraphs, and both relists compile under TPC 7.0.

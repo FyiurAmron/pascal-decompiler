@@ -465,6 +465,40 @@ def test_large_executable_chunk_procedures_fit_metric(name):
         assert _group_metric(group) < 32700
 
 
+@pytest.mark.parametrize("name, markers, begin", [
+    ("BOMBKI.EXE", 19, [1, 3, 10, 11, 18, 19]),
+    ("OTCHLAN.EXE", 3, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 16,
+                        17, 18]),
+])
+def test_body_calls_cover_pieces_and_begin_calls_the_rest(name, markers,
+                                                          begin):
+    """Every piece is referenced: a body call keeps it alive.
+
+    TPC drops an unreferenced `assembler;` procedure (probe,
+    keep_probe, analysis-log.md 2026-10-04), while each extra
+    `begin` call adds 3 bytes to the main block - enough of them
+    push the paragraph after it out of alignment and change every
+    bundled segment's relocated words. So a main-block call to a
+    piece's entry is emitted as a real Pascal call, byte-neutral
+    against the `db` form it replaces (see _piece_entries), and
+    `begin` only calls the pieces nothing else reaches.
+    """
+    data = (Path(__file__).parent / name).read_bytes()
+    pre, body = _asm_groups(data)
+    called = {line.call_to for group in body for line in group
+              if line.call_to is not None}
+    # pieces are entered by their own code only: a marker there
+    # would insert a call into the byte-exact pre-entry
+    assert not [line.call_to for group in pre for line in group
+                if line.call_to is not None]
+    assert sum(1 for group in body for line in group
+               if line.call_to is not None) == markers
+    assert all(line.nbytes == 3 for group in body for line in group
+               if line.call_to is not None)
+    assert [i for i in range(len(pre)) if i not in called] == begin
+    assert len(called | set(begin)) == len(pre)   # full coverage
+
+
 def test_far_names_name_system_calls():
     from tpdecomp.tpu import SystemSymbols
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
