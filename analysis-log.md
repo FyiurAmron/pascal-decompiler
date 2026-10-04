@@ -819,3 +819,27 @@
   Trap recorded for byte-pattern work: Python `.` never
   matches 0x0A, which sits inside real data (it hid
   7.01's dword) - always re.DOTALL binary patterns.
+
+  Fingerprints applied to both EXEs (this session).
+  BOMBKI reads 7.01 on every applicable axis: layout
+  02CD plus two 66C1 shift votes (detect_build, tested);
+  helper profile matching our 7.01 toolchain wherever
+  comparable (StackCheck, SSeg/ParamCount, epilogues,
+  write drivers per construct); shift helpers
+  subset-absent, consistent. Its 27 dx-sites stay open:
+  locals-context reproduces dx-allocation on our
+  toolchain (framed-procedure probe L1), but BOMBKI's
+  exact triple (cbw extend, dx scratch, late cwd, global
+  operands) matches no probed combination on either
+  in-repo TPC (both extend Byte with xor, both spill
+  ShortInt expressions to cx/bx early-long) - third
+  evaluator variant or exotic construct; db-exact only
+  until a db_note rule lands. OTCHLAN reads unknown
+  (0530, zero dictionary overlap, no dispatchers), yet
+  its lone 8BD0 sits in ordinary nested-call-arg code
+  with frame-relative bytes and xor extension - fully
+  mainstream shapes, reproducible in principle. So its
+  foreignness is RTL-only (offsets), not codegen; only
+  the System segment blocks its reconstruction, and a
+  future StackCheck-0530 TPL replays the whole battery
+  mechanically.
