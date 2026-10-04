@@ -171,8 +171,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                         if name.lower() == "bombki")
     # Every far call the linear disassembly resolves (pre-entry and
     # body) becomes a real linkable call. The pre-entry sites sit
-    # at the original offsets: the RET-aligned chunk procedures
-    # add no frame glue (see _chunk_bounds). Body sites sit off
+    # at the original offsets: the span-aligned procedure blocks
+    # add no frame glue (see _span_pieces). Body sites sit off
     # the original's: the body starts where the dropped 33-byte
     # compiler startup glue was. Far calls whose opcodes the
     # disassembly cannot resolve (misclassified string records,

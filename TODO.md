@@ -111,13 +111,30 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 7. Emit one Pascal procedure block per located span at its
    original position (synthetic names until symbol recovery
-   exists), each with its const run attached as
-   procedure-level consts and its body converted
-   progressively; unconverted statements stay as
-   exact-bytes asm/db, so no step regresses bytes. The
-   main block calls procedures where prefix_roots
-   indicate. Re-measure S and the fillers after every
-   conversion (layout interactions).
+   exists), each with its const run attached, and the main
+   block calling the procedures.
+   DONE (procedure blocks, this session): each span plus the
+   const run that precedes it becomes one `assembler;`
+   procedure (TPD_CODE_PREFIX_NN) in byte order, with the
+   const run as db data at the block head - a Pascal `const`
+   would need a string-value use to be emitted at all, which
+   costs code bytes (probe). A block gets no frame and no
+   StackCheck, and its final plain RET is dropped so TPC's
+   appended RET replaces it instead of shifting what follows;
+   spans ending in `ret N` cannot be cut and join the next
+   cuttable span. A main-block call to a block's entry is
+   emitted as a real Pascal call (byte-neutral against the db
+   form it replaces, _piece_entries), so `begin` only calls
+   the blocks nothing else reaches: 6 for BOMBKI, 16 for
+   OTCHLAN, every block referenced (TPC drops an unreferenced
+   assembler procedure). Verified: the rebuilt bundle
+   reproduces the pre-entry up to the known P1 re-encodings
+   (first diff 3751) with every bundled segment back at its
+   baseline paragraph, both relists compile under TPC 7.0
+   (20/19 procedures), suite at 142 passed, 1 skipped.
+   Remaining: progressive body conversion (that is item 8),
+   then re-measure S and the fillers after each conversion
+   (layout interactions).
 
 8. Convert statement patterns to native Pascal with
    probe-verified codegen, one pattern family at a time,
@@ -142,9 +159,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    into other units stay linkable TPDR symbols until those
    units are recursively decompiled (future).
 
-   Order: 7 next, then 8 incrementally (each family
-   byte-verified per procedure region), 9b after 7 emits
-   signatures, 9c last. BOMBKI first; OTCHLAN stays
+   Order: 8 next (7's procedure blocks are done, so each
+   family is byte-verified per procedure region), then 9b
+   once signatures are emitted (BOMBKI needs none - all 21
+   near calls pass nothing), 9c last. BOMBKI first; OTCHLAN stays
    blocked on its toolchain and var model.
 
 ## Future goals

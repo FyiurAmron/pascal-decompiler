@@ -403,6 +403,10 @@ class _Line:
     insn: Optional[Insn] = None
     span: Optional[Tuple[int, int]] = None   # pre-entry byte range the
                                             # line covers, for chunking
+    call_to: Optional[int] = None           # emit `text` as a Pascal
+                                            # procedure call outside the
+                                            # surrounding asm block (see
+                                            # _piece_entries)
 
 
 # Opcodes whose backward label reference TPC charges 2 metric units
@@ -415,7 +419,9 @@ _SHORT_JUMP_OPS = frozenset([*range(0x70, 0x80), 0xE0, 0xE1, 0xE2, 0xE3,
 def _item_size(item: str) -> int:
     """Bytes one `db` item emits: a hex byte is 1, a literal its characters."""
     if item.startswith("'"):
-        return len(item) - 2 - item.count("''")   # quotes are syntax, '' one byte
+        # quotes are syntax, '' inside is one byte; the count must skip the
+        # outer pair, or a literal of quotes alone reports zero bytes
+        return len(item) - 2 - item[1:-1].count("''")
     return 1
 
 
@@ -728,6 +734,18 @@ def _split_statements(items: List[_Line]) -> List[List[_Line]]:
         for idx, line in enumerate(items):
             for target in line.defs:
                 def_index[target] = idx
+        # A `call_to` line closes the asm block at emission (see
+        # _asm_block), so it is a hard statement cut: label edges
+        # crossing it become data first, exactly as for a metric cut
+        # (Error 82: labels are local to one statement part).
+        crossed = False
+        for mark, line in enumerate(items):
+            if line.call_to is not None and _convert_crossed(
+                    items, mark - 1, def_index):
+                crossed = True
+                break
+        if crossed:
+            continue
         # forbid[c]..: number of label edges spanning the cut after line c
         forbid = [0] * (len(items) + 1)
         for idx, line in enumerate(items):
@@ -903,6 +921,33 @@ def _convert_cross_chunk(pieces: List[List[_Line]]) -> None:
                 at += 1
 
 
+def _asm_block(lines: List[_Line], indent: str = "  ") -> List[str]:
+    """Emit `lines` as asm, breaking the block around Pascal calls.
+
+    A `call_to` line is a Pascal procedure call to another piece: it
+    closes the current asm statement and a new one opens after it,
+    because the target lives in a different statement (a label
+    reference across statements is Error 82, and a Pascal call needs
+    none). Empty input emits no block.
+    """
+    out: List[str] = []
+    open_block = False
+    for line in lines:
+        if line.call_to is not None:
+            if open_block:
+                out.append(f"{indent}end;")
+                open_block = False
+            out.append(line.text)
+        else:
+            if not open_block:
+                out.append(f"{indent}asm")
+                open_block = True
+            out.append(line.text)
+    if open_block:
+        out.append(f"{indent}end;")
+    return out
+
+
 def render_data_inline(data: bytes, indent: str = "  ", bytes_per_line: int = 16) -> List[str]:
     """Emit raw data bytes using TP 5.5's INLINE directive (which has no BASM DB)."""
     if not data:
@@ -942,9 +987,10 @@ def _asm_groups(data: bytes,
 
     Empty when there is no code; a single combined body group when
     everything fits into one statement part (the common case) -
-    else the pre-entry becomes RET-aligned chunk groups and the
-    body is split on its own (see _chunk_bounds). `far_names`
-    maps System segment offsets to routine names for comments.
+    else the pre-entry becomes one group per located span, with the
+    const run before each span in its group (see _span_pieces), and
+    the body is split on its own. `far_names` maps System segment
+    offsets to routine names for comments.
     """
     art = detect(data)
     if art.kind != "exe" or art.version not in PROFILES \
@@ -989,34 +1035,76 @@ def _asm_groups(data: bytes,
         return [], groups
     # Multi-part output: rebuild fresh (the probe split above may
     # have re-emitted crossing references as data) and split the
-    # pre-entry into chunk procedures plus body groups.
+    # pre-entry into span procedures plus body groups.
     pre_fresh = _pre_entry_items(
         split.pre_entry, code_offsets=pre_entry_relocs,
         labels=labels, referenced=referenced,
         code_units=code_units, system_seg=system_seg,
         far_names=far_names) if split.pre_entry else []
-    body_fresh = _body_items(split, labels, system_seg, code_units,
-                             far_names)
-    pre_groups = _chunk_pieces(
+    pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
+    # The body is built after the pieces so its calls to a piece's
+    # entry can become real Pascal calls (see _piece_entries).
+    body_fresh = _body_items(split, labels, system_seg, code_units,
+                             far_names, _piece_entries(pre_groups))
     _convert_cross_chunk(pre_groups + [body_fresh])
     body_groups = [g for g in _split_statements(body_fresh) if g]
     pre_final = []
     for group in pre_groups:
         pre_final.extend(g for g in _split_statements(group) if g)
     return pre_final, body_groups
+def _piece_entries(groups: List[List[_Line]]) -> Dict[int, int]:
+    """Map the addresses that enter a span piece to its index.
+
+    A piece starts with the const run that precedes its span, so the
+    procedure block's entry is the piece start; original code targets
+    the span start (the procedure's own first instruction), and a
+    rebuild's calls name the procedure entry. Both address forms map
+    to one piece, so a body call is convertible to a Pascal call in
+    the original and reconverts identically in the rebuild (fixed
+    point). A piece with no instruction line (a trailing const run)
+    maps only its start.
+    """
+    entries: Dict[int, int] = {}
+    for index, group in enumerate(groups):
+        spans = [line.span for line in group if line.span is not None]
+        if not spans:
+            continue
+        entries[min(start for start, _ in spans)] = index
+        first_insn = [line.span[0] for line in group
+                      if line.insn is not None and line.span is not None]
+        if first_insn:
+            entries[min(first_insn)] = index
+    return entries
+
+
 def _body_items(split: Split, labels: Dict[int, str],
                 system_seg: Optional[int],
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
                 far_names: Optional[Dict[int, str]] = None,
+                entries: Optional[Dict[int, int]] = None,
                 ) -> List[_Line]:
-    """Main-block lines: labels, data fallbacks, and instructions."""
+    """Main-block lines: labels, data fallbacks, and instructions.
+
+    A near call whose target is a span piece's entry (see
+    _piece_entries) becomes a Pascal `TPD_CODE_PREFIX_NN;` line
+    (`call_to`) instead of `db` bytes: the call keeps the piece
+    referenced from the main block at the same 3-byte cost the
+    data form had, so the `begin` block only has to call the
+    pieces nothing else reaches.
+    """
     items: List[_Line] = []
     for i in split.body:
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
         if i.mnemonic == "db":
             items.extend(_db_lines([_data_byte(b) for b in i.raw]))
+            continue
+        if entries and i.mnemonic == "call" \
+                and i.branch_target in entries:
+            items.append(_Line(
+                f"  TPD_CODE_PREFIX_{entries[i.branch_target]:02X};",
+                nbytes=len(i.raw), call_to=entries[i.branch_target]))
             continue
         note = db_note(i, labels, system_seg, far_names)
         if i.far_call is not None and code_units \
@@ -1065,13 +1153,61 @@ def _trim_piece(data: bytes, refs: Set[int], part: List[_Line],
     RET to every `assembler;` procedure, so the appended byte
     replaces the source byte instead of shifting what follows.
     Keeps the byte when it is not a RET or when a kept line
-    references it (a shared epilogue)."""
+    references it (a shared epilogue), and drops it from a data
+    run that ends on it (a string record can cover the RET)."""
     if end >= total or not part or data[end - 1] != 0xC3:
         return
     if end - 1 in refs:
         return
     while part and part[-1].span == (end - 1, end):
         part.pop()
+    if part and part[-1].insn is None and part[-1].span is not None \
+            and part[-1].span[1] == end:
+        last = part[-1]
+        part[-1:] = _data_lines(data, last.span[0], end - 1)
+
+
+def _data_lines(data: bytes, start: int, end: int, indent: str = "    ",
+                max_line: int = 120) -> List[_Line]:
+    """Data bytes [start, end) as wrapped `db` _Line records (no labels)."""
+    if start >= end:
+        return []
+    lines, cursor = [], start
+    for text, size, span in _emit_db_spans(_db_string_items(data[start:end]),
+                                           indent, max_line, cursor):
+        lines.append(_Line(text, nbytes=size, span=span))
+        cursor = span[1]
+    return lines
+
+
+def _split_straddlers(data: bytes, bounds: List[Tuple[int, int]],
+                      pieces: List[List[_Line]]) -> None:
+    """Cut a data line that runs past its piece's end, in place.
+
+    A string record detector false positive can cover a span's final
+    RET, so the data run holding a piece's last byte may reach into
+    the next piece; _trim_piece needs that line to end where the
+    piece does to drop the RET byte. Instruction lines never cross a
+    span bound (a span ends on an instruction boundary), and a run
+    already ends on a label placed inside it, so at most the piece's
+    last line is touched and the bytes keep their order.
+    """
+    for index in range(len(bounds) - 1):
+        hi = bounds[index][1]
+        head: List[_Line] = []
+        tail: List[_Line] = []
+        for line in pieces[index]:
+            span = line.span
+            if line.insn is None and span is not None \
+                    and span[0] < hi < span[1]:
+                indent = line.text[:len(line.text) - len(line.text.lstrip())]
+                head.extend(_data_lines(data, span[0], hi, indent))
+                tail.extend(_data_lines(data, hi, span[1], indent))
+            else:
+                head.append(line)
+        pieces[index] = head
+        if tail:
+            pieces[index + 1][:0] = tail
 
 
 def _fit_range(data: bytes, code: List[Insn], lines: List[_Line],
@@ -1106,6 +1242,52 @@ def _chunk_pieces(data: bytes, relocs: Set[int],
     _, _, pre_insns = _pre_entry_segments(data, relocs)
     code = [i for insns in pre_insns.values() for i in insns]
     return _fit_range(data, code, items, 0, len(data))
+
+
+def _span_pieces(data: bytes, relocs: Set[int],
+                 items: List[_Line]) -> List[List[_Line]]:
+    """Pre-entry lines as one piece per span end a plain RET can end on.
+
+    A piece runs from the previous cut (or from the start) to its own
+    cut, so it carries the const run that precedes that span and ends
+    on a plain RET byte: TPC appends a plain RET to every
+    `assembler;` procedure, and _trim_piece drops the original byte
+    so the appended one replaces it instead of shifting the code
+    that follows. A span ending in `ret N` cannot be cut, because
+    TPC's RET carries no parameter count, so it joins the next
+    cuttable span's piece. The const run after the last span precedes
+    the main block, where the pre-entry ends, so it joins the last
+    piece. A pre-entry with no cuttable span falls back to the
+    RET-aligned chunker (see _chunk_bounds), as does a piece too big
+    for one statement part. Cross-piece label references are left for
+    _convert_cross_chunk, which sees every piece at once."""
+    spans: List[Tuple[int, int]] = []
+    for start, end in _procedure_spans(data):
+        if not spans or start >= spans[-1][1]:
+            spans.append((start, end))  # a prologue inside a span stays in it
+    if not spans:
+        return _chunk_pieces(data, relocs, items)
+    _, _, pre_insns = _pre_entry_segments(data, relocs)
+    code = [i for insns in pre_insns.values() for i in insns]
+    refs = {t for line in items for t in line.refs}
+    bounds: List[Tuple[int, int]] = []
+    previous = 0
+    for _, end in spans:
+        if end < len(data) and data[end - 1] == 0xC3 \
+                and (end - 1) not in refs:
+            bounds.append((previous, end))
+            previous = end
+    bounds.append((previous, len(data)))
+    parts = _split_chunks(items, bounds)
+    _split_straddlers(data, bounds, parts)
+    out: List[List[_Line]] = []
+    for (lo, hi), part in zip(bounds, parts):
+        _trim_piece(data, refs, part, hi, len(data))
+        if _group_metric(part) <= _STMT_TARGET:
+            out.append(part)
+        else:
+            out.extend(_fit_range(data, code, part, lo, hi))
+    return [part for part in out if part]
 
 
 # ---------------------------------------------------------------------------
@@ -1556,8 +1738,8 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         out.append("{ WARNING: compiler glue pattern not recognised; whole block kept }")
     if split.pre_entry:
         if pre_groups:
-            out.append("{ pre-entry code-segment bytes are emitted in the chunk "
-                       "procedures below }")
+            out.append("{ pre-entry code-segment bytes are emitted in the "
+                       "procedure blocks below }")
         elif body_groups:
             out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
     out.append(f"program {_pascal_ident(name)};")
@@ -1568,33 +1750,33 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # One statement part cannot hold the whole code (TPC rejects it with
         # Error 124), so each piece becomes a called procedure: procedures are
         # emitted in declaration order, keeping the original byte order, and
-        # the calls keep the pieces referenced so TPC emits them at all.
-        # The pre-entry pieces are `assembler;` chunk procedures with
-        # RET-aligned boundaries (see _chunk_bounds): TPC appends RET to
-        # each, replacing an original RET byte instead of shifting the
-        # code that follows. Stack checking is off for the wrapper
-        # procedures: TPC then emits only a frame (push bp; mov bp,sp
-        # ... pop bp; ret) around each part instead of a frame plus a
-        # StackCheck call, so the part's bytes stay 7 bytes closer to
-        # their original offsets. The main block turns checking back
-        # on (its own startup keeps the check, matching the original's
-        # entry sequence).
+        # the calls keep the pieces referenced so TPC emits them at all. A
+        # piece the main block's own code already calls is referenced by
+        # that Pascal call (see _body_items) and gets no `begin` call,
+        # which keeps the main block within the original's size envelope.
+        # The pre-entry pieces are one `assembler;` block per located span
+        # (see _span_pieces), each carrying the const run that precedes its
+        # span as db data: an `assembler;` procedure with no parameters and
+        # no locals makes TPC emit exactly the asm bytes plus one appended
+        # RET, no frame, so dropping the span's own final RET (see
+        # _trim_piece) lets the appended byte replace it instead of shifting
+        # the code that follows. A Pascal `const` would need a string-value
+        # use to be emitted at all, which would cost code bytes (probe,
+        # analysis-log.md 2026-10-04). Stack checking stays off for the
+        # wrappers; the main block turns it back on (its own startup keeps
+        # the check, matching the original's entry sequence).
         out.append("{$S-}")
         for index, group in enumerate(pre_groups):
             out.append(f"procedure TPD_CODE_PREFIX_{index:02X};")
             out.append("assembler;")
-            out.append("asm")
-            out.extend(line.text for line in group)
             # A single `end;` closes the asm block and completes
             # the `assembler;` procedure (a second one is Error 36).
-            out.append("end;")
+            out.extend(_asm_block(group, ""))
         for index, group in enumerate(body_groups
                                       if len(body_groups) > 1 else []):
             out.append(f"procedure _C{index};")
             out.append("begin")
-            out.append("  asm")
-            out.extend(line.text for line in group)
-            out.append("  end;")
+            out.extend(_asm_block(group, "  "))
             out.append("end;")
         if var_section is not None:
             out.extend(var_section.splitlines())
@@ -1603,18 +1785,23 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         out.extend(var_section.splitlines())
     out.append("begin")
     if pre_groups or len(body_groups) > 1:
+        # A piece the body already calls (as a Pascal call, see
+        # _body_items) needs no call here, so the main block stays
+        # inside the original's size envelope: the paragraph that
+        # follows the main segment must not move, or every bundled
+        # segment's relocated paragraph words would differ from the
+        # original's (see analysis-log.md 2026-10-04).
+        called = {line.call_to for group in body_groups
+                  for line in group if line.call_to is not None}
         out.extend(f"  TPD_CODE_PREFIX_{index:02X};"
-                   for index in range(len(pre_groups)))
+                   for index in range(len(pre_groups))
+                   if index not in called)
         if len(body_groups) > 1:
             out.extend(f"  _C{index};" for index in range(len(body_groups)))
         elif body_groups:
-            out.append("  asm")
-            out.extend(line.text for line in body_groups[0])
-            out.append("  end;")
+            out.extend(_asm_block(body_groups[0], "  "))
     elif prof.dialect == "asm" and body_groups:
-        out.append("  asm")
-        out.extend(line.text for line in body_groups[0])
-        out.append("  end;")
+        out.extend(_asm_block(body_groups[0], "  "))
     elif prof.dialect != "asm":
         if split.pre_entry:
             out.extend(render_data_inline(split.pre_entry, "  "))

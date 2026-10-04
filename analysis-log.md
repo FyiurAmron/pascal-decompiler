@@ -1054,3 +1054,57 @@
   770-byte frame down to bp-770. Where a buffer is reachable only
   through indexed forms the frame size exceeds the slot inventory,
   so `size` is authoritative and the operands are the inventory.
+
+- Span procedure blocks with real calls (TODO item 7) implemented:
+  one `assembler;` procedure per located span (_span_pieces), the
+  const run that precedes the span attached as db data at the block
+  head. Findings behind that shape:
+  - Const placement/keep-alive probes: TPC emits an untyped string
+    const immediately before its scope's code (SA->ALPHA, SB->BETA,
+    the program const before the main block) but strips every
+    unreferenced string const, and a const only materializes on a
+    string-value use - which costs code bytes. `offset` works only
+    on typed consts, which land in a far const pool. So const runs
+    stay exact `db` lines inside the block, not Pascal `const`s.
+  - Emission glue probe: an `assembler;` procedure with no params
+    and no locals emits exactly its asm bytes plus one appended
+    RET, with no frame and no StackCheck, under both {$S+} and
+    {$S-}. The span's own final plain RET is dropped so the
+    appended byte replaces it; a span ending in `ret N` cannot be
+    cut (TPC's RET carries no parameter count) and joins the next
+    cuttable span's piece; the trailing const run joins the last
+    piece. Data lines straddling a cut split, instructions never.
+  - keep_probe (build/tmp): TPC drops an unreferenced
+    `assembler;` procedure entirely (procedure A kept at image
+    offset 0, B's `mov ax, 5678h` absent), so every block needs a
+    real reference.
+  - The main-block paragraph window: the linker starts the next
+    segment at align16(main_end), and the bundled units only keep
+    their original paragraphs while main_end stays <= 0F5D0h - a
+    main block of 17649..17664 bytes. Twenty unconditional
+    `begin` calls make it 17700, which shifts every unit +3 and
+    changes each pre-entry relocated word (System 1C71->1C74).
+    Fix: a main-block call to a block's entry is emitted as a
+    real Pascal call - byte-neutral against the `db` form it
+    replaces, and the target rel16 is recomputed by TPC for the
+    rebuilt layout - so `begin` only calls the blocks nothing
+    else reaches: 19 converted calls and 6 `begin` calls for
+    BOMBKI (main block 17659, align 0F5D0 restored), 3 and 16
+    for OTCHLAN. A label edge crossing a converted call is
+    re-emitted as data first, exactly as for a metric cut
+    (Error 82). Mid-piece span starts stay `db`: their target is
+    not a block entry, so the exact bytes are the correct form.
+  - _item_size escaped-quote fix: counting `''` over the outer
+    pair made a quotes-only literal report 0 bytes and punched
+    pre-existing holes in OTCHLAN's items (2545, 2558).
+  Measured after the change: rebuilt ip 0B0D0h, first main-segment
+  diff at 3751 (the first known P1 re-encoding), 124 diff runs =
+  32 P1-family re-encodings + 67 relocated segment words of the
+  three permuted units (the test rewrites those to the linked
+  paragraphs) + 25 body runs (the body sits +1 past the original
+  because of the dropped 33-byte startup glue; only far-call
+  counts travel there, by test design). The rebuilt asm body is
+  17618 bytes, exactly the original's, so the conversion costs no
+  bytes. Both relists compile under TPC 7.0: BOMBKI with 20
+  procedure blocks (64528-byte EXE), OTCHLAN with 19 (54784).
+  Suite: 142 passed, 1 skipped.
