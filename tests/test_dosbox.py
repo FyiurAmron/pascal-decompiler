@@ -358,6 +358,41 @@ def test_shift_form_identifies_genuine_70():
     assert exe is not None, "SHF70 did not compile"
     assert detect_build(exe) == "7.0"
 
+
+def test_frame_recovery_matches_declared_signatures():
+    """frame_of() reproduces declared params/locals from the compiled bytes."""
+    from probes import FRAME_SRC
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.reconstruct import _procedure_spans, frame_of
+    _require_toolchain("7.0")
+    out = dosbox.compile_all("7.0", {"FRAME": FRAME_SRC})
+    exe = out.get("FRAME.EXE")
+    assert exe is not None, "FRAME did not compile"
+    art, split, _, _, relocs = analyse(exe)
+    spans = _procedure_spans(split.pre_entry)
+    frames = [frame_of(disassemble(split.pre_entry[s:e], s, set(relocs)))
+              for s, e in spans]
+    # (params, locals, StackCheck frame size, callee-popped `ret N` bytes)
+    expected = [
+        ("NOARG", ([], [], 0, 0)),
+        ("PWORD1", ([(4, 2)], [], 0, 2)),
+        ("PWORD2", ([(6, 2), (4, 2)], [], 0, 4)),
+        ("PMIX1", ([(6, 1), (4, 2)], [], 0, 4)),
+        ("PMIX2", ([(6, 2), (4, 1)], [], 0, 4)),
+        ("PBYTE3", ([(8, 1), (6, 1), (4, 1)], [], 0, 6)),
+        ("PSTR2", ([(8, 4), (4, 4)], [(-256, 2), (-512, 2)], 512, 8)),
+        ("PVAR", ([(4, 4)], [], 0, 4)),  # var param: far pointer, `les` + `ret 4`
+        ("LWORD2", ([], [(-2, 2), (-4, 2)], 4, 0)),
+        ("LSTR1", ([], [(-256, 2)], 256, 0)),
+        ("LBYTE3", ([], [(-1, 1), (-2, 1), (-3, 1)], 4, 0)),
+        ("LMIX", ([(6, 1), (4, 2)], [(-1, 1)], 2, 4)),
+    ]
+    assert len(frames) == len(expected), f"{len(frames)} spans recovered"
+    for (name, want), frame in zip(expected, frames):
+        got = (frame.params, frame.locals, frame.size, frame.param_bytes)
+        assert got == want, f"{name}: {got}"
+
+
 def test_bombki_bundle_system_names_keep_bytes(tp):
     """System names are comments only: the named project rebuilds
     the byte-identical EXE (readability without byte cost)."""

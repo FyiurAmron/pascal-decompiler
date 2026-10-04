@@ -257,6 +257,113 @@ def _procedure_spans(data: bytes, max_span: int = 0x10000) -> List[Tuple[int, in
     return spans
 
 
+@dataclass
+class Frame:
+    """Recovered frame of one procedure: parameters above bp, locals below it.
+
+    Both lists hold (bp offset, access width) pairs in declaration order: the
+    caller pushes parameters in source order, so the last declared one sits
+    closest to bp at +4 and the first one highest; locals are allocated
+    downward from bp in the same order, word slots at even offsets. `size` is
+    the compiler's own local frame (the StackCheck immediate: 0 for an empty
+    frame, None when the prologue carries no check) and `param_bytes` the
+    callee-popped total read from `ret N`.
+
+    Widths come from the accesses, not from a layout table: a buffer reached
+    only through `lea` reports its address width instead of its extent, and a
+    Byte parameter reads as 1 although value parameters occupy 2-byte slots -
+    the offsets together with `param_bytes` give the exact slot boundaries.
+    String and `var` parameters read as 4: TPC passes both as far pointers
+    (`lds`/`les`, with the caller pushing segment and offset). Verified
+    against TPC 7.0 output with known signatures (analysis-log.md,
+    2026-10-04).
+    """
+    params: List[Tuple[int, int]]
+    locals: List[Tuple[int, int]]
+    size: Optional[int]
+    param_bytes: int
+
+
+_BP_OPERAND = re.compile(r"\[bp([^\]]*)\]")
+_BP_NUMBER = re.compile(r"([+-]?)\s*(0x[0-9a-f]+|\d+)")
+# any register inside the brackets makes it an indexed form, not a plain slot
+_BP_INDEX_REG = re.compile(r"\b(?:ax|bx|cx|dx|si|di|bp|sp"
+                           r"|al|ah|bl|bh|cl|ch|dl|dh)\b")
+# registers that carry an access width; bp/sp are the frame base, not a size
+_BP_SIZE_REG = re.compile(r"\b(?:ax|bx|cx|dx|si|di"
+                          r"|al|ah|bl|bh|cl|ch|dl|dh)\b")
+_FAR_LOADS = ("lds", "les", "lss", "lfs", "lgs")
+
+
+def _number(text: str) -> Optional[int]:
+    """Capstone immediate as int (decimal, or 0x-prefixed hex); None if not a number."""
+    try:
+        return int(text, 16) if text[:2].lower() == "0x" else int(text, 10)
+    except ValueError:
+        return None
+
+
+def _bp_offset(op_str: str) -> Optional[int]:
+    """Displacement of a plain `[bp +/- n]` operand; None for indexed or bare forms."""
+    m = _BP_OPERAND.search(op_str)
+    if not m:
+        return None
+    inner = m.group(1)
+    if _BP_INDEX_REG.search(inner):
+        return None  # [bp + di + n] indexes a table, and bare [bp] is saved bp
+    n = _BP_NUMBER.search(inner)
+    if not n:
+        return None
+    value = int(n.group(2), 16) if n.group(2)[:2].lower() == "0x" else int(n.group(2))
+    return -value if n.group(1) == "-" else value
+
+
+def _slot_width(ins: Insn) -> int:
+    """Access width of a bp operand: sized ptr wins, then far loads, then registers."""
+    text = ins.text
+    if "byte ptr" in text:
+        return 1
+    if "dword ptr" in text:
+        return 4
+    if ins.mnemonic in _FAR_LOADS:
+        return 4  # a string parameter is passed as a far pointer
+    if "word ptr" in text:
+        return 2
+    regs = _BP_SIZE_REG.findall(text)
+    if any(r[1] in "lhb" for r in regs) and not any(r[1] in "xpsi" for r in regs):
+        return 1
+    return 2
+
+
+def frame_of(insns: List[Insn]) -> Frame:
+    """Recover a procedure's frame from its prologue, epilogue and bp operands."""
+    params: Dict[int, int] = {}
+    slots: Dict[int, int] = {}
+    for ins in insns:
+        off = _bp_offset(ins.op_str)
+        if off is None or off == 0:
+            continue
+        width = _slot_width(ins)
+        bank = params if off > 0 else slots
+        bank[off] = max(bank.get(off, 0), width)
+    size: Optional[int] = None
+    if len(insns) >= 4 and insns[0].text == "push bp" \
+            and insns[1].text == "mov bp, sp" \
+            and insns[3].mnemonic == "lcall" and insns[3].far_call is not None:
+        if insns[2].text == "xor ax, ax":
+            size = 0
+        elif insns[2].mnemonic == "mov" and insns[2].op_str.startswith("ax, "):
+            size = _number(insns[2].op_str.split("ax, ", 1)[1])
+    tail = next((i for i in reversed(insns) if i.mnemonic == "ret"), None)
+    param_bytes = _number(tail.op_str) if tail else 0
+    return Frame(
+        params=[(o, params[o]) for o in sorted(params, reverse=True)],
+        locals=[(o, slots[o]) for o in sorted(slots, reverse=True)],
+        size=size,
+        param_bytes=param_bytes or 0,
+    )
+
+
 def _emit_db(items: List[str], lines: List[str], indent: str, max_line: int) -> None:
     """Append `db` line(s) for items, wrapping at max_line."""
     line = indent + "db"

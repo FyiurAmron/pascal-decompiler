@@ -106,3 +106,43 @@ begin
   R := L shr 17;
 end.
 """
+
+# Frame layout matrix for frame_of() (TODO item 6): one procedure per
+# parameter/local shape, each body touching every declared slot so nothing
+# is optimized away. Expected frames are asserted in test_dosbox.py.
+FRAME_SRC = """program FRAME;
+var GW: Word;
+procedure NOARG;
+begin GW := 1; end;
+procedure PWORD1(x: Word);
+begin GW := x; end;
+procedure PWORD2(x, y: Word);
+begin GW := x + y; end;
+procedure PMIX1(b: Byte; w: Word);
+begin GW := b + w; end;
+procedure PMIX2(w: Word; b: Byte);
+begin GW := w + b; end;
+procedure PBYTE3(x, y, z: Byte);
+begin GW := x + y + z; end;
+procedure PSTR2(s1, s2: string);
+begin GW := length(s1) + length(s2); end;
+procedure PVAR(var x: Word);
+begin x := 1; end;
+procedure LWORD2;
+var a, b: Word;
+begin a := 1; b := 2; GW := a + b; end;
+procedure LSTR1;
+var s: string;
+begin s := 'x'; GW := length(s); end;
+procedure LBYTE3;
+var b1, b2, b3: Byte;
+begin b1 := 1; b2 := 2; b3 := 3; GW := b1 + b2 + b3; end;
+procedure LMIX(b: Byte; w: Word);
+var v: Byte;
+begin v := b; GW := v + w; end;
+begin
+ NOARG; PWORD1(1); PWORD2(1, 2); PMIX1(1, 2); PMIX2(2, 1);
+ PBYTE3(1, 2, 3); PSTR2('a', 'b'); PVAR(GW); LWORD2; LSTR1;
+ LBYTE3; LMIX(1, 2);
+end.
+"""
