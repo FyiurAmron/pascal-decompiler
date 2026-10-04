@@ -107,7 +107,7 @@ begin
 end.
 """
 
-# Frame layout matrix for frame_of() (TODO item 6): one procedure per
+# Frame layout matrix for frame_of(): one procedure per
 # parameter/local shape, each body touching every declared slot so nothing
 # is optimized away. Expected frames are asserted in test_dosbox.py.
 FRAME_SRC = """program FRAME;
