@@ -26,7 +26,9 @@ from __future__ import annotations
 import os
 import re
 import struct
+import hashlib
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from .detect import detect
@@ -126,6 +128,7 @@ class Tpu:
     code_offset: int
     const_blocks: List[DataBlock] = field(default_factory=list)
     var_blocks: List[DataBlock] = field(default_factory=list)
+    public_offsets: Dict[int, str] = field(default_factory=dict)
 
     @property
     def code(self) -> bytes:
@@ -212,7 +215,14 @@ def parse_tpu(data: bytes) -> Tpu:
     iface = {off for off, *_ in _hash_objects(data, hdr["hashtable"])}
     objs = _hash_objects(data, hdr["full_hash"] or hdr["hashtable"])
     procs = []
+    public_offsets: Dict[int, str] = {}
+    unit_name = _own_name(data, hdr)
     for off, typ, name, info in objs:
+        if v == "7.0" and unit_name.lower() == "system" and typ in (0x56, 0x57):
+            code_offset = _r16(data, info + 2)
+            if off in iface and code_offset:
+                public_offsets[code_offset] = name
+            continue
         if typ != PROC_ID[v]:
             continue
         code_type = data[info]
@@ -226,6 +236,7 @@ def parse_tpu(data: bytes) -> Tpu:
     cstart = const_start
     t = Tpu(v, hdr, blocks, entries, procs, units, data[cstart:cstart + hdr["const_size"]],
             sum(len(b.relocs) for b in blocks), code_start)
+    t.public_offsets = public_offsets
 
     def owner_name(o: int, fallback: str) -> str:
         if 0 < o < len(data) - 4 and data[o + 3] and o + 4 + data[o + 3] <= len(data):
@@ -253,6 +264,67 @@ def parse_tpu(data: bytes) -> Tpu:
             blocks_[idx].name, blocks_[idx].in_interface = name, off in iface
     t.name = _own_name(data, hdr)
     return t
+
+
+@dataclass(frozen=True)
+class SystemSymbols:
+    """Offset -> routine name for a TP 7.0 System unit, plus the
+    providing file and its SHA-256. The TP 7 library builds form
+    a small closed set, so provenance tells which build named an
+    input's System calls (inputs from another build, e.g.
+    OTCHLAN, may use the same offsets for other routines)."""
+    offsets: Dict[int, str]
+    source: str = ""
+    sha256: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.offsets)
+
+
+def _system_tpu_candidate() -> Optional[Tuple[Path, Tpu]]:
+    """First bundled TP 7.0 System unit that parses, with its path."""
+    project_tools = Path(__file__).resolve().parent.parent / "tools" / "tp70"
+    roots = ([Path(os.environ["TP70_DIR"])] if os.environ.get("TP70_DIR") else []) + [project_tools]
+    for root in roots:
+        for directory in (root / "units", root / "UNITS", root.parent / "UNITS"):
+            try:
+                path = next((candidate for candidate in directory.iterdir()
+                             if candidate.name.lower() == "system.tpu"), None)
+            except OSError:
+                continue
+            if path is None:
+                continue
+            try:
+                unit = parse_tpu(path.read_bytes())
+            except (OSError, ValueError, struct.error):
+                continue
+            if unit.version == "7.0" and unit.name.lower() == "system":
+                return path, unit
+        for path in (root / "TURBO.TPL", root.parent / "TURBO.TPL"):
+            try:
+                unit = parse_tpu(path.read_bytes())
+            except (OSError, ValueError, struct.error):
+                continue
+            if unit.version == "7.0" and unit.name.lower() == "system":
+                return path, unit
+    return None
+
+
+def system_public_offsets() -> Dict[int, str]:
+    """Public System routine offsets from the bundled TP 7.0 symbols."""
+    found = _system_tpu_candidate()
+    return found[1].public_offsets if found else {}
+
+
+def load_system_symbols() -> SystemSymbols:
+    """System routine names with source provenance (empty when the
+    bundled symbols are unavailable; callers keep numeric targets)."""
+    found = _system_tpu_candidate()
+    if not found:
+        return SystemSymbols({})
+    path, unit = found
+    return SystemSymbols(unit.public_offsets, str(path),
+                         hashlib.sha256(path.read_bytes()).hexdigest())
 
 
 def _own_name(data, hdr) -> str:

@@ -38,15 +38,18 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    references.
 
 4. Improve the BOMBKI round trip as far as stock TPC 7.0 allows.
-   Achieved: the intended byte stream is exact, and the $S-
-   glue reduction cuts the per-part displacement to +3/+5/+10
-   bytes; the synthetic global var section (2026-10-03) places
-   every global at its original data-segment offset, so
-   procedure-level constants can interleave with the globals;
-   the multi-file project bundle (2026-10-03) preserves the
-   57120 image bytes beyond the main code segment
-   byte-for-byte as OMF-backed units, and every far call the
-   disassembly resolves becomes a real relocation (3222
+   Achieved: the intended byte stream is exact; the pre-entry
+   is emitted as RET-aligned chunk procedures with no frame
+   glue, so all 1843 resolved pre-entry relocation sites land
+   at the original offsets (the 3 trimmed RET bytes are the
+   only missing bytes); near jumps TPC would shorten stay
+   exact bytes as db data; the synthetic global var section
+   (2026-10-03) places every global at its original
+   data-segment offset, so procedure-level constants can
+   interleave with the globals; and the multi-file project
+   bundle (2026-10-03) preserves the 57120 image bytes beyond
+   the main code segment byte-for-byte as OMF-backed units,
+   with every resolved far call a real relocation (3222
    rebuilt = 3222 resolved).
    Not reachable: whole-image byte-perfection (the
    original keeps the System unit code in a separate segment
@@ -55,16 +58,18 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    statements (the ten x := s moves into the global at
    ds:0564h and the constant-carrying writeln calls) to
    native Pascal with procedure-level constants, then
-   re-measure the data base and the fillers. 27 P1 sites
-   (`mov dx,ax`/`add ax,dx` as 8BD0/03C2) reproduce with no
-   probed construct on our toolchain, so they can only
+   re-measure the data base and the fillers; the SystemSymbols
+   dictionary names interface offsets for recognizing those
+   statement shapes (runtime helpers stay numeric). 27 P1
+   sites (`mov dx,ax`/`add ax,dx` as 8BD0/03C2) reproduce with
+   no probed construct on our toolchain, so they can only
    byte-match as db data until a db_note rule covers
    re-encoded forms. Other remaining
-   differences: the relocation sites sit off the original's
-   (pre-entry 0..+13 bytes from the wrapper frames, body -18
-   from the dropped 33-byte startup glue versus the 15-byte
-   wrapper glue; assembler-procedure chunks with RET-aligned
-   boundaries remove both), the unit link order (TPC places
+   differences: the body relocation sites sit a uniform -5
+   bytes off the original's (the dropped 33-byte startup glue
+   versus the chunk calls and TPC startup; the pre-entry sites
+   sit at the original offsets under the RET-aligned chunks),
+   the unit link order (TPC places
    units in reverse-dependency order; the original's order
    follows its lost uses clause, recoverable from the
    startup's unit-init call sequence), the 60 far calls whose
