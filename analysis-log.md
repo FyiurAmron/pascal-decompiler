@@ -523,7 +523,7 @@
   (BOMBKI 64528 bytes, OTCHLAN 54752 bytes) and all 114 tests
   pass.
 
-  This resolves the declaration-layout blocker of TODO item 4: the
+  This resolves the declaration-layout blocker of TODO item 2: the
   interleaved constants can now sit beside the globals at their
   original offsets. The remaining in-segment work is converting the
   P2 statements (the ten x := s moves into the global at ds:0564h
@@ -1021,7 +1021,7 @@
   tpdecomp/reconstruct.py (the TPD_CODE_PREFIX chunks), and the
   suite runs at 137 passed, 1 skipped.
 
-- Frame recovery (TODO item 6) implemented and probe-verified:
+- Frame recovery implemented and probe-verified:
   frame_of() in tpdecomp/reconstruct.py returns a Frame per
   procedure span - the params and locals as (bp offset, access
   width) pairs in declaration order, the compiler's own frame size
@@ -1055,7 +1055,7 @@
   through indexed forms the frame size exceeds the slot inventory,
   so `size` is authoritative and the operands are the inventory.
 
-- Span procedure blocks with real calls (TODO item 7) implemented:
+- Span procedure blocks with real calls implemented:
   one `assembler;` procedure per located span (_span_pieces), the
   const run that precedes the span attached as db data at the block
   head. Findings behind that shape:
@@ -1108,3 +1108,18 @@
   bytes. Both relists compile under TPC 7.0: BOMBKI with 20
   procedure blocks (64528-byte EXE), OTCHLAN with 19 (54784).
   Suite: 142 passed, 1 skipped.
+
+- TODO queue cleanup (2026-10-04): the four completed items - far
+  relocs, procedure boundaries, frame recovery, span procedure
+  blocks - are removed from TODO.md and the rest renumbered 1-5,
+  per this file's header (only remaining work) and the
+  7bc85c2 precedent. Their records stay in implemented-features.md
+  (far-reloc binding, span location, frame recovery, procedure
+  blocks) and in this log. The two deferred notes from those items
+  folded into item 4 (statements): re-measure the data base and the
+  fillers after each conversion, and byte-compare a converted
+  signature's frame/StackCheck bytes against the original. Stale
+  item-number references fixed: this log's item 4 -> 2 and the two
+  "(TODO item 6/7)" tags dropped, plus the same tag in
+  tests/probes.py. Remaining queue: 1 string detector, 2 BOMBKI,
+  3 OTCHLAN, 4 statements, 5 calls.
