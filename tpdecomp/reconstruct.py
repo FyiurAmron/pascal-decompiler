@@ -721,12 +721,31 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 120,
 # composed parts).
 _STMT_TARGET = 32700.0
 
+# Charges beyond the byte and per-line terms _Line documents, measured
+# with TPC 7.0 probes (build/tmp/stmtmetric[234]_probe.py, findings in
+# analysis-log.md 2026-10-05):
+#
+# - A converted Pascal statement costs more than its emitted bytes and
+#   its line: `Gxxxx := N` (6 bytes) meters at 12.05, `Gxxxx := Gyyyy`
+#   (6 bytes) at 14.55, a LongInt constant store (12 bytes) at 18.53 -
+#   so 4.6 to 7.1 above `bytes + 1.5` depending on the shape.
+# - Every `asm ... end;` block costs 6.06 on top of its lines: one
+#   `nop` block meters at 8.557 and a two-`nop` block at 11.046, so
+#   2.5 more per extra `nop`.
+#
+# Both constants are upper bounds over the measured shapes, so a
+# converted part is split no later than TPC would reject it.
+_STMT_EXTRA = 8.0
+_BLOCK_EXTRA = 6.5
+
 
 def _line_cost(line: _Line, def_index: Dict[int, int], idx: int) -> float:
     """Metric one line adds to its statement part (see _Line docstring)."""
     if line.is_comment:
         return 0.0                       # comment lines cost nothing (probe KD77)
     cost = line.nbytes + 1.5 + 1.5 * len(line.defs)
+    if line.stmt:
+        cost += _STMT_EXTRA              # a Pascal statement, not an asm line
     for target in line.refs:
         if def_index.get(target, len(def_index)) > idx:
             cost += 2.0                  # forward reference: fixup (probe BRAN)
@@ -741,7 +760,12 @@ def _group_metric(group: List[_Line]) -> float:
     for idx, line in enumerate(group):
         for target in line.defs:
             def_index[target] = idx
-    return sum(_line_cost(line, def_index, idx) for idx, line in enumerate(group))
+    cost = sum(_line_cost(line, def_index, idx) for idx, line in enumerate(group))
+    # Each Pascal statement or piece call closes the open `asm` block and
+    # opens another (see _asm_block), and every block costs _BLOCK_EXTRA.
+    breaks = sum(1 for line in group
+                 if line.stmt or line.call_to is not None)
+    return cost + _BLOCK_EXTRA * (1 + breaks) if group else 0.0
 
 
 def _split_statements(items: List[_Line],
