@@ -902,9 +902,24 @@ def _convert_cross_chunk(pieces: List[List[_Line]]) -> None:
     """Rewrite instructions whose label reference leaves their
     piece as data, in place (see _convert_crossed: a TPC asm
     statement cannot reference another statement's labels,
-    and each chunk procedure is its own statement)."""
+    and each chunk procedure is its own statement).
+
+    A near call to an earlier piece's entry is the one exception:
+    the assembler resolves a declared procedure by name (probe
+    CALLD) and folds an offset into its rel16 (probe CALLF), so it
+    becomes a real `call TPD_CODE_PREFIX_NN + Kh` line that keeps
+    the exact bytes of the data form. The offset is the const run
+    the block leads with: the procedure's own entry is the start of
+    that run, while the original call enters on the span's first
+    instruction. A later piece is undeclared at that point and
+    stays data, as does a call whose target carries no label.
+    """
     home: Dict[int, int] = {}
+    piece_start: Dict[int, int] = {}
     for idx, lines in enumerate(pieces):
+        starts = [line.span[0] for line in lines if line.span is not None]
+        if starts:
+            piece_start[idx] = min(starts)
         for line in lines:
             for target in line.defs:
                 home.setdefault(target, idx)
@@ -915,8 +930,24 @@ def _convert_cross_chunk(pieces: List[List[_Line]]) -> None:
             if line.insn is not None and line.refs and any(
                     home.get(t) is not None and home[t] != idx
                     for t in line.refs):
-                lines[at:at + 1] = _data_fallback(
-                    line.insn, span=line.span)
+                target = home.get(line.refs[0]) if len(line.refs) == 1 else None
+                offset = (line.refs[0] - piece_start[target]
+                          if target in piece_start else -1) if target is not None else -1
+                if target is not None and target < idx and offset >= 0 \
+                        and line.insn.branch_target == line.refs[0] \
+                        and line.insn.mnemonic == "call" \
+                        and line.insn.raw[:1] == b"\xE8":
+                    hexs = f"{offset:X}"
+                    tail = (f" + {('0' + hexs if hexs[0] in 'ABCDEF' else hexs)}h"
+                            if offset else "")
+                    lines[at] = _Line(
+                        f"    call TPD_CODE_PREFIX_{target:02X}{tail}",
+                        nbytes=len(line.insn.raw), insn=line.insn,
+                        span=line.span)
+                    at += 1
+                else:
+                    lines[at:at + 1] = _data_fallback(
+                        line.insn, span=line.span)
             else:
                 at += 1
 
@@ -1044,38 +1075,48 @@ def _asm_groups(data: bytes,
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     # The body is built after the pieces so its calls to a piece's
-    # entry can become real Pascal calls (see _piece_entries).
+    # entry can become real calls with the piece's const-run offset
+    # (see _piece_entries).
+    entries, starts = _piece_entries(pre_groups)
     body_fresh = _body_items(split, labels, system_seg, code_units,
-                             far_names, _piece_entries(pre_groups))
+                             far_names, entries, starts)
     _convert_cross_chunk(pre_groups + [body_fresh])
     body_groups = [g for g in _split_statements(body_fresh) if g]
     pre_final = []
     for group in pre_groups:
         pre_final.extend(g for g in _split_statements(group) if g)
     return pre_final, body_groups
-def _piece_entries(groups: List[List[_Line]]) -> Dict[int, int]:
+def _piece_entries(groups: List[List[_Line]]) -> Tuple[Dict[int, int],
+                                                       Dict[int, int]]:
     """Map the addresses that enter a span piece to its index.
 
-    A piece starts with the const run that precedes its span, so the
+    Returns (entries, starts): `entries` maps each address that names
+    a piece to its index, `starts` maps the index to the piece's first
+    emitted byte (the procedure's own entry in the rebuild).
+
+    A piece starts with the const run preceding its span, so the
     procedure block's entry is the piece start; original code targets
     the span start (the procedure's own first instruction), and a
-    rebuild's calls name the procedure entry. Both address forms map
-    to one piece, so a body call is convertible to a Pascal call in
+    rebuild's call names the procedure entry plus that offset. Both
+    address forms map to one piece, so a body call is convertible in
     the original and reconverts identically in the rebuild (fixed
     point). A piece with no instruction line (a trailing const run)
     maps only its start.
     """
     entries: Dict[int, int] = {}
+    starts: Dict[int, int] = {}
     for index, group in enumerate(groups):
         spans = [line.span for line in group if line.span is not None]
         if not spans:
             continue
-        entries[min(start for start, _ in spans)] = index
+        start = min(s0 for s0, _ in spans)
+        entries[start] = index
+        starts[index] = start
         first_insn = [line.span[0] for line in group
                       if line.insn is not None and line.span is not None]
         if first_insn:
             entries[min(first_insn)] = index
-    return entries
+    return entries, starts
 
 
 def _body_items(split: Split, labels: Dict[int, str],
@@ -1083,15 +1124,18 @@ def _body_items(split: Split, labels: Dict[int, str],
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
                 far_names: Optional[Dict[int, str]] = None,
                 entries: Optional[Dict[int, int]] = None,
+                starts: Optional[Dict[int, int]] = None,
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, and instructions.
 
-    A near call whose target is a span piece's entry (see
-    _piece_entries) becomes a Pascal `TPD_CODE_PREFIX_NN;` line
-    (`call_to`) instead of `db` bytes: the call keeps the piece
-    referenced from the main block at the same 3-byte cost the
-    data form had, so the `begin` block only has to call the
-    pieces nothing else reaches.
+    A near call whose target is a span piece (see _piece_entries)
+    becomes a real call instead of `db` bytes: the plain
+    `TPD_CODE_PREFIX_NN;` form when the original called the piece
+    start, the `asm call TPD_CODE_PREFIX_NN + Kh end;` form when it
+    called past the piece's const run, whose length K the procedure
+    entry points at. The call keeps the piece referenced from the
+    main block at the same 3-byte cost the data form had, so the
+    `begin` block only has to call the pieces nothing else reaches.
     """
     items: List[_Line] = []
     for i in split.body:
@@ -1102,9 +1146,16 @@ def _body_items(split: Split, labels: Dict[int, str],
             continue
         if entries and i.mnemonic == "call" \
                 and i.branch_target in entries:
-            items.append(_Line(
-                f"  TPD_CODE_PREFIX_{entries[i.branch_target]:02X};",
-                nbytes=len(i.raw), call_to=entries[i.branch_target]))
+            target = entries[i.branch_target]
+            base = starts.get(target) if starts else None
+            offset = (i.branch_target - base) if base is not None else 0
+            text = f"  TPD_CODE_PREFIX_{target:02X};"
+            if offset > 0:
+                hexs = f"{offset:X}"
+                hexs = "0" + hexs if hexs[0] in "ABCDEF" else hexs
+                text = (f"  asm call TPD_CODE_PREFIX_{target:02X} "
+                        f"+ {hexs}h end;")
+            items.append(_Line(text, nbytes=len(i.raw), call_to=target))
             continue
         note = db_note(i, labels, system_seg, far_names)
         if i.far_call is not None and code_units \
@@ -1785,17 +1836,38 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         out.extend(var_section.splitlines())
     out.append("begin")
     if pre_groups or len(body_groups) > 1:
-        # A piece the body already calls (as a Pascal call, see
-        # _body_items) needs no call here, so the main block stays
+        # A piece the body already calls (see _body_items) needs no
+        # call here, so the main block stays
         # inside the original's size envelope: the paragraph that
         # follows the main segment must not move, or every bundled
         # segment's relocated paragraph words would differ from the
         # original's (see analysis-log.md 2026-10-04).
         called = {line.call_to for group in body_groups
                   for line in group if line.call_to is not None}
-        out.extend(f"  TPD_CODE_PREFIX_{index:02X};"
-                   for index in range(len(pre_groups))
-                   if index not in called)
+        # TPC drops a procedure that nothing calls (probe KEEP), so
+        # these calls keep the pieces the body never names emitted at
+        # all. A call must land on the piece's code, not on the const
+        # run the procedure starts with, so each names the span start
+        # the piece carries, offset from the piece's own entry.
+        span_starts = [start for start, _ in _procedure_spans(split.pre_entry)]
+        for index, group in enumerate(pre_groups):
+            if index in called:
+                continue
+            spans = [line.span for line in group if line.span is not None]
+            if not spans:
+                continue
+            start = min(s0 for s0, _ in spans)
+            end = max(e for _, e in spans)
+            inside = [s for s in span_starts if start <= s < end]
+            target = min(inside) if inside else start
+            offset = target - start
+            text = f"  TPD_CODE_PREFIX_{index:02X};"
+            if offset:
+                hexs = f"{offset:X}"
+                hexs = "0" + hexs if hexs[0] in "ABCDEF" else hexs
+                text = (f"  asm call TPD_CODE_PREFIX_{index:02X} "
+                        f"+ {hexs}h end;")
+            out.append(text)
         if len(body_groups) > 1:
             out.extend(f"  _C{index};" for index in range(len(body_groups)))
         elif body_groups:

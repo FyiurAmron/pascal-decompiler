@@ -441,6 +441,44 @@ def test_convert_cross_chunk_rewrites_crossing_reference():
     assert "".join(line.text for line in pieces[1][1:]) == "    db 74h, 00h"
 
 
+def test_convert_cross_chunk_turns_cross_piece_call_into_offset_call():
+    # A piece leads with a const run: the procedure's own entry is the
+    # run's start, so a cross-piece call to the code after it needs the
+    # run's length as an offset (probes CALLD, CALLF, CALLL).
+    const = _Line("    db 01h, 02h, 03h, 04h", nbytes=4, span=(0, 4))
+    target = _Line("  @L0004:", defs=(4,))
+    same = _Line("    nop", nbytes=1,
+                 insn=Insn(4, b"\x90", "nop", ""))
+    call = Insn(20, b"\xE8\xDE\xFF", "call", "0x4", branch_target=4)
+    other = _Line("    call @L0004", nbytes=3, refs=(4,), insn=call)
+    pieces = [[const, target, same], [other]]
+    _convert_cross_chunk(pieces)
+    assert pieces[1][0].text == "    call TPD_CODE_PREFIX_00 + 4h"
+    assert pieces[1][0].nbytes == 3
+    assert pieces[1][0].insn is not None
+
+
+def test_convert_cross_chunk_plain_call_to_piece_start():
+    # A call that targets the piece start itself (no const run) stays a
+    # plain named call, and a call to a later piece stays data (the
+    # procedure is not declared yet at that point).
+    target = _Line("  @L0000:", defs=(0,))
+    same = _Line("    nop", nbytes=1, span=(0, 1),
+                 insn=Insn(0, b"\x90", "nop", ""))
+    back = _Line("    call @L0000", nbytes=3, refs=(0,),
+                 insn=Insn(20, b"\xE8\xDB\xFF", "call", "0x0",
+                           branch_target=0))
+    fwd = _Line("    call @L0020", nbytes=3, refs=(32,),
+                insn=Insn(24, b"\xE8\x0B\x00", "call", "0x20",
+                          branch_target=32))
+    later = _Line("  @L0020:", defs=(32,))
+    pieces = [[target, same], [back], [fwd], [later]]
+    _convert_cross_chunk(pieces)
+    assert pieces[1][0].text == "    call TPD_CODE_PREFIX_00"
+    assert pieces[2][0].is_comment
+    assert "label in another asm statement" in pieces[2][0].text
+
+
 def test_near_jump_to_label_is_emitted_as_data():
     labels = {5: "@L0005", 5000: "@L1388"}
     near = Insn(0, b"\xE9\x05\x00", "jmp", "0x5", branch_target=5)
@@ -479,9 +517,10 @@ def test_body_calls_cover_pieces_and_begin_calls_the_rest(name, markers,
     `begin` call adds 3 bytes to the main block - enough of them
     push the paragraph after it out of alignment and change every
     bundled segment's relocated words. So a main-block call to a
-    piece's entry is emitted as a real Pascal call, byte-neutral
-    against the `db` form it replaces (see _piece_entries), and
-    `begin` only calls the pieces nothing else reaches.
+    piece's entry is emitted as a real call, byte-neutral against
+    the `db` form it replaces (see _piece_entries; the const run a
+    piece leads with is skipped by a `+ Kh` offset), and `begin`
+    only calls the pieces nothing else reaches.
     """
     data = (Path(__file__).parent / name).read_bytes()
     pre, body = _asm_groups(data)
