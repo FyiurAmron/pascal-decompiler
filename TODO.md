@@ -89,7 +89,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    the program (TPC links only the System blocks a program
    references), so they are read from BOMBKI's own System
    segment and reproduced by compiling the whole rebuilt
-   program (analysis-log.md, 2026-10-04).
+   program (analysis-log.md, 2026-10-04). First family catalogued
+   2026-10-05: word constant assignment (`mov word ptr [imm],imm`
+   as `Gxxxx := N;`, probe wordasg_probe plus `word_const_assign`
+   with anchored tests; BOMBKI 98 pre-entry + 89 body sites).
+   Emission needs mixed Pascal/asm procedures and Pascal metric
+   costs, so it stays deferred.
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the
