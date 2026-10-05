@@ -657,9 +657,13 @@ def test_stmt_lines_break_asm_blocks():
     Synthetic group: asm instruction, converted assignment, asm
     instruction. The block closes before the statement and reopens
     after; the splitter treats the statement as a hard cut like
-    `call_to`, and it meters like the instruction it replaces.
+    `call_to`. Its metric is the probe-calibrated one (see
+    `_STMT_EXTRA` and `_BLOCK_EXTRA`): a Pascal statement costs more
+    than the `mov` it replaces, and it opens one extra asm block.
     """
-    from tpdecomp.reconstruct import _asm_block, _group_metric, _split_statements
+    from tpdecomp.reconstruct import (_asm_block, _group_metric,
+                                      _split_statements, _BLOCK_EXTRA,
+                                      _STMT_EXTRA)
     mov = _Line("    mov word ptr [50h], 0Ah", nbytes=6,
                 insn=Insn(0, bytes.fromhex("c70650000a00"), "mov",
                           "word ptr [0x50], 0xa"))
@@ -668,7 +672,8 @@ def test_stmt_lines_break_asm_blocks():
     assert out == ["  asm", "    mov word ptr [50h], 0Ah", "  end;",
                    "  G0050 := 10;", "  asm", "    mov word ptr [50h], 0Ah",
                    "  end;"]
-    assert _group_metric([mov, stmt, mov]) == _group_metric([mov, mov, mov])
+    assert _group_metric([mov, stmt, mov]) - _group_metric([mov, mov, mov]) \
+        == _STMT_EXTRA + _BLOCK_EXTRA
     assert _split_statements([mov, stmt, mov]) == [[mov, stmt, mov]]
     head = _Line("  @L0010:", defs=(16,))
     jump = _Line("    je @L0010", nbytes=2, refs=(16,),
