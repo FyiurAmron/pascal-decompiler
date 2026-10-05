@@ -824,6 +824,44 @@ def test_bundle_merges_filler_and_annotates_stdlib():
         make_binary_object(b"\x90" * 8, "P", extra_publics={"Q": 9})
 
 
+def test_helper_shapes_bombki_system():
+    """Entry-shape catalog: 7 runtime helpers by body fingerprint.
+
+    Offsets move per program (block linking) but bodies do not;
+    5 of 7 verify byte-identically in small tp70 fixtures (the
+    string pair has no fixture coverage - no string ops there).
+    Names are working labels; probes promote each to its Pascal
+    construct.
+    """
+    from tpdecomp.helpers import helper_shape, shape_offsets
+    from tpdecomp.mz import parse_mz
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    system = parse_mz(data).image[0x1C71 * 16:0x1D49 * 16]
+    found = shape_offsets(system)
+    assert {s.name for s in found.values()} == {
+        "str_eq", "str_insert", "file_assign", "file_open",
+        "text_write_str", "text_writeln", "io_check"}
+    assert found[0x9D7].pops == 8 and not found[0x9D7].framed
+    assert found[0x900].pops == 10 and not found[0x900].framed
+    assert found[0x2E6].pops == 8 and not found[0x2E6].framed
+    assert found[0x369].pops == 4 and found[0x369].framed
+    assert found[0x701].pops == 6 and found[0x701].framed
+    assert found[0x5DD].pops == 4 and found[0x5DD].framed
+    assert found[0x291].pops == 0 and not found[0x291].framed
+    assert helper_shape(b"\x00" * 64, 0) is None
+    assert helper_shape(b"\x90", 0) is None
+
+
+def test_helper_shapes_survive_small_fixtures():
+    """5 catalogued bodies verify in tiny tp70 programs."""
+    from tpdecomp.helpers import shape_offsets
+    names = {s.name for s in shape_offsets(
+        (Path(__file__).parent / "fixtures" / "tp70" / "HELLO.EXE")
+        .read_bytes()).values()}
+    assert {"file_assign", "file_open", "text_write_str",
+            "text_writeln", "io_check"} <= names
+
+
 def test_tpc_rejected_spellings_become_data():
     """Capstone spellings TPC rejects: Error 5 for xlatb/int1, Error 155 over 7Fh."""
     from tpdecomp.disasm import basm
