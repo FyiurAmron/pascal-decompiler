@@ -129,7 +129,9 @@ and no unit is emitted for them; standard-library segments are
 annotated as never decoded. TPC links units in reverse uses
 order, so the main uses clause lists units in descending
 paragraph order and the linked units land at the original
-paragraphs (BOMBKI union_diff 57 runs, down from 124).
+paragraphs (BOMBKI union_diff 57 runs at merge time: 32
+P1-family re-encodings plus 25 body runs; the span-owned
+bytes fix later moved it to 127 with newly decoded code).
 The standalone single-file listing is unchanged:
 without `--project-dir` the far calls stay as db
 data exactly as before.

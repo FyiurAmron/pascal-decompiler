@@ -514,9 +514,16 @@ def _pre_entry_segments(data: bytes, code_offsets: Optional[Set[int]] = None):
     `code` gap keyed by gap start.
     """
     spans = _procedure_spans(data)
+    # A located span owns its bytes: the prologue-anchored span is
+    # strong evidence, the length-prefix heuristic is weak, so span
+    # bytes are excluded from string detection (this drops the
+    # cmp-immediate false positives read as records inside code).
+    claimed = {off for start, end in spans for off in range(start, end)}
+    if code_offsets:
+        claimed |= code_offsets
     segments: List[Tuple[str, int, int, object]] = []
     pos = 0
-    for run_start, strings in _pascal_string_runs(data, code_offsets):
+    for run_start, strings in _pascal_string_runs(data, claimed):
         if run_start > pos:
             segments.append(("gap", pos, run_start, None))
         for string_start, text in strings:
