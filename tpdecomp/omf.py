@@ -14,13 +14,17 @@ def _record(record_type: int, payload: bytes) -> bytes:
 
 
 def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
-                      segment_relocations: Optional[Mapping[int, Optional[str]]] = None) -> bytes:
+                      segment_relocations: Optional[Mapping[int, Optional[str]]] = None,
+                      extra_publics: Optional[Mapping[str, int]] = None) -> bytes:
     """Create a BINOBJ-compatible OMF object containing an exact code byte stream.
 
     Turbo Pascal links the public symbol at offset zero without adding a procedure
     prologue or return instruction. `segment_relocations` maps word offsets to a
     public symbol whose segment base should be stored there. Use None for this
     object's own segment. Those words receive DOS loader relocation entries.
+    `extra_publics` names further symbols at byte offsets in this object (one
+    PUBDEF record holds all of them); a merged padding tail keeps its own name
+    this way, so existing fixups naming it link unchanged.
     """
     if not data:
         raise ValueError("binary object data must not be empty")
@@ -40,18 +44,31 @@ def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
         if target is not None and (not target.isascii() or not target.isidentifier()
                                    or len(target) > 255):
             raise ValueError("relocation targets must be ASCII Pascal identifiers")
+    extra = dict(extra_publics or {})
+    for symbol, offset in extra.items():
+        if not symbol.isascii() or not symbol.isidentifier() or len(symbol) > 255:
+            raise ValueError("extra publics must be ASCII Pascal identifiers")
+        if symbol.upper() == public_name.upper():
+            raise ValueError("extra public repeats the public symbol")
+        if not 0 <= offset <= len(data):
+            raise ValueError("extra public offset is outside the object data")
     if relocations and chunk_size > 0x400:
         raise ValueError("OMF fixup records support at most 1024 data bytes per chunk")
 
     name = public_name.upper().encode("ascii")
     external_names = sorted({target.upper() for target in relocation_targets.values()
                              if target is not None and target.upper() != public_name.upper()})
+    public_blob = bytes((len(name),)) + name + b"\x00\x00\x00"
+    for symbol in sorted(extra):
+        symbol_name = symbol.upper().encode("ascii")
+        public_blob += bytes((len(symbol_name),)) + symbol_name \
+            + extra[symbol].to_bytes(2, "little") + b"\x00"
     records = [
         _record(0x80, b"\x02::"),
         # BINOBJ's segment uses an empty segment name and the CODE class.
         _record(0x96, b"\x00\x04CODE\x00"),
         _record(0x98, b"\x28" + struct.pack("<H", len(data)) + b"\x02\x01\x01"),
-        _record(0x90, b"\x00\x01" + bytes((len(name),)) + name + b"\x00\x00\x00"),
+        _record(0x90, b"\x00\x01" + public_blob),
     ]
     external_indexes = {symbol: index for index, symbol in enumerate(external_names, 1)}
     if external_names:

@@ -1271,3 +1271,22 @@
   identities, exact tiling per unit, unknown-paragraph and
   non-7.0 ValueError paths). Decoding units into Pascal stays
   with the naming and library-skipping TODO items.
+
+- Filler merge in the bundle, Plan C (2026-10-05):
+  `reconstruct_bundle` qualifies segments and merges padding
+  tails into the preceding object: BOMBKI's 1D49h filler joins
+  the System object (3552 B) with TPDR1D49 kept as an extra
+  PUBDEF at 0D80h (`extra_publics` in tpdecomp/omf.py: one
+  PUBDEF record holds all names, so existing fixups link
+  unchanged and no FIXUPP displacement encoding was needed).
+  The host stub declares the extra publics (interface plus
+  external: TPC resolves OBJ externals only through visible
+  interface declarations - first gate run failed Error 46
+  without them), the main uses clause drops the filler unit,
+  and stdlib stubs carry the never-decoded note. The byte gate
+  passes unchanged: BOMBKI bundle rebuilds with all unit bytes
+  identical. OTCHLAN's bundle still fails on cyclic references,
+  verified identical on unmodified HEAD (pre-existing, blocked
+  toolchain). Test side: the MAP gate skips filler ranges via
+  `qualify_segments` (host-mapped counts), plus an emulator-free
+  bundle-shape test.
