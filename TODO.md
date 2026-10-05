@@ -5,14 +5,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 ## Remaining work
 
-
 1. Extend Pascal short-string recognition beyond pre-entry tables (pre-entry records
    already carry the three-kind confidence split: code-referenced, plain, possible).
    Keep ambiguous bytes hexadecimal rather than guessing at code or other data.
-   The detector also has false positives in code regions (analysis-log.md, 2026-10-02):
-   it misreads cmp immediates and following code bytes as length-prefixed string
-   records, so the pre-entry has less real string data and more code than the
-   segment map shows; boundary detection must align with instruction boundaries.
+   Boundary detection aligns with instruction boundaries since 2026-10-05
+   (located spans own their bytes; the cmp-immediate false positives are gone).
 
 2. Improve the BOMBKI round trip as far as stock TPC 7.0 allows.
    Achieved: the intended byte stream is exact; the pre-entry
@@ -84,21 +81,18 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    converted procedures. Each conversion also re-measures
    the data base and the fillers (layout interactions), and
    a converted signature's frame/StackCheck bytes must be
-   byte-compared against the original. Internal runtime
-   helpers (09D7 and kin) need entry-shape identification
-   first: their offsets carry no symbol entries and move with
-   the program (TPC links only the System blocks a program
-   references), so they are read from BOMBKI's own System
-   segment and reproduced by compiling the whole rebuilt
-   program (analysis-log.md, 2026-10-04). First family catalogued
+   byte-compared against the original. Runtime-helper entry
+   shapes live in `tpdecomp/helpers.py` (7 helpers fingerprinted
+   2026-10-05, promoted to Insert/Assign/Reset/Rewrite/Append/
+   Write/WriteLn/if-= by probe). First family catalogued
    2026-10-05: word constant assignment (`mov word ptr [imm],imm`
    as `Gxxxx := N;`, probe wordasg_probe plus `word_const_assign`
    with anchored tests; BOMBKI 98 pre-entry + 89 body sites).
    Body sites emit since 2026-10-05 (89 `G :=` statements via
    the `stmt` line flag; a 2-byte pad holds ds:0052h while file
-   I/O stays hidden). Pre-entry emission needs per-piece
-   plain-procedure conversion; the writeln family removes
-   the pad.
+   I/O stays hidden). Next: pre-entry emission through per-piece
+   plain-procedure conversion, then the writeln family (which
+   removes the pad), then the 1BC4h pilot unit decode.
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the
@@ -115,6 +109,16 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    signatures once emitted (BOMBKI needs none - all 21
    near calls pass nothing). BOMBKI first; OTCHLAN stays
    blocked on its toolchain and var model.
+
+6. Cut decompilation time (BOMBKI smoke 13 to 16s;
+   cProfile and per-proposal estimates in analysis-log.md,
+   2026-10-05). Biggest first: index label edges once per
+   splitter run instead of rescanning per mark (about 10s),
+   prefix-sum blocked array for string range checks (about
+   2s), batch Capstone calls per buffer, reuse the analyse
+   pass and probe-split item lists, fold `sweep_until` into
+   the batched sweep. Gate every step against the byte gate;
+   algorithmic changes only, no heuristic changes.
 
 ## Future goals
 
