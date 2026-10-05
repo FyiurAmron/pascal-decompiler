@@ -7,13 +7,17 @@ from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build, shift_helper_form, stackcheck_offset
 from tpdecomp.cli import main
-from tpdecomp.disasm import Insn, db_note, disassemble, word_const_assign
+from tpdecomp.disasm import (Insn, db_note, disassemble, word_const_assign,
+                             writeln_call)
+from tpdecomp.helpers import HelperShape, shape_offsets
+from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import (_Line, _asm_groups, _chunk_bounds,
                                   _convert_cross_chunk, _direct_references,
                                   _group_metric, _pascal_string_runs,
                                   _pre_entry_items, _pre_entry_listing,
-                                  _procedure_spans, _split_chunks, analyse,
-                                  frame_of, normalized_body)
+                                  _pre_entry_segments, _procedure_spans,
+                                  _split_chunks, analyse, frame_of,
+                                  normalized_body)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
 VERS = [("tp70", "7.0"), ("tp55", "5.5")]
@@ -703,6 +707,81 @@ def test_body_word_stores_become_pascal_statements():
     assert ("G01D6", "11") in found
     assert ("G017E", "-10") in found
     assert ("G0066", "500") in found
+
+
+def test_writeln_call_shape_recognised():
+    """`WriteLn(Text, 'literal')` sites: 230 in BOMBKI, 28 bytes each.
+
+    The shape is the argument sequence plus three far calls identified
+    by helper fingerprint (WriteStr, WriteLn terminator, IOResult), so
+    the offsets moving per program does not matter. Every site's
+    literal must name a string record of the same pre-entry run for
+    the piece to convert (that is TPC's literal hoisting).
+    """
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    segments, gaps, code_insns = _pre_entry_segments(split.pre_entry,
+                                                    pre_relocs)
+    records = {s for kind, s, _, _ in segments if kind == "string"}
+    sites = []
+    for start, insns in sorted(code_insns.items()):
+        if gaps[start][1] != "code":
+            continue
+        for n in range(len(insns)):
+            got = writeln_call(insns, n, helpers)
+            if got is not None:
+                sites.append((insns[n].addr,) + got)
+    assert len(sites) == 230
+    assert {site[3] for site in sites} == {28}
+    assert sum(1 for site in sites if site[2] in records) == 225
+    assert all(site[1] <= 0x800 for site in sites)      # data-segment file
+    # Piece 0Bh: six sites, one literal, the run's only record.
+    piece = [(addr, file_off, lit) for addr, file_off, lit, _ in sites
+             if 0x51C3 <= addr < 0x534B]
+    assert piece == [(addr, 0x7A2, 0x5186) for addr in
+                     (0x51E3, 0x5220, 0x525D, 0x529A, 0x52DE, 0x5322)]
+
+
+def test_writeln_call_rejects_near_shape():
+    """The fingerprint gate: a bare 28-byte run without the helpers.
+
+    Each of the three far calls must resolve to its catalogued helper,
+    and the argument setup must be exactly the eight instructions, so
+    a same-length different sequence is not a call site.
+    """
+    shape = [Insn(0, bytes.fromhex("bfa207"), "mov", "di, 0x7a2"),
+             Insn(3, b"\x1e", "push", "ds"),
+             Insn(4, b"\x57", "push", "di"),
+             Insn(5, bytes.fromhex("bf8651"), "mov", "di, 0x5186"),
+             Insn(8, b"\x0e", "push", "cs"),
+             Insn(9, b"\x57", "push", "di"),
+             Insn(10, b"\x31\xc0", "xor", "ax, ax"),
+             Insn(12, b"\x50", "push", "ax")]
+    calls = [(0x701, "text_write_str"), (0x5DD, "text_writeln"),
+             (0x291, "io_check")]
+    window = shape + [
+        Insn(13 + 5 * n, b"\x9a" + off.to_bytes(2, "little") + b"\x71\x1c",
+             "lcall", f"0x1c71, {off:#x}", reloc=True,
+             far_call=(0x1C71, off))
+        for n, (off, _) in enumerate(calls)]
+    helpers = {off: HelperShape(name, 0, False, "") for off, name in calls}
+    assert writeln_call(window, 0, helpers) == (0x7A2, 0x5186, 28)
+    # No helpers at all: the bytes are not a call site.
+    assert writeln_call(window, 0, {}) is None
+    # One helper replaced by another catalogued routine.
+    wrong = dict(helpers)
+    wrong[0x5DD] = HelperShape("io_check", 0, False, "")
+    assert writeln_call(window, 0, wrong) is None
+    # Truncated run, and a shifted window.
+    assert writeln_call(window[:-1], 0, helpers) is None
+    assert writeln_call(window, 1, helpers) is None
+    # A relocated argument instruction is not the plain sequence.
+    moved = list(window)
+    moved[0] = Insn(0, bytes.fromhex("bfa207"), "mov", "di, 0x7a2", reloc=True)
+    assert writeln_call(moved, 0, helpers) is None
 
 
 def test_data_base_pad_covers_hidden_file_io():
