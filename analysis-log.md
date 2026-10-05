@@ -1471,3 +1471,53 @@
     decode as lcall (3275 lcall lines in the listing), so 6 sites
     stay as db data, not the 60 the older entry counted. All six
     sit inside located spans where the linear sweep drifts.
+
+- Error 124 metric for converted Pascal (TODO item 4, 2026-10-05).
+  The metric model was calibrated on asm and `db` lines only, and
+  item 4 required the Pascal-statement terms before any pre-entry
+  piece could host a statement. Measured with TPC 7.0 probes
+  (build/tmp/asmstmt_probe.py, stmtmetric*_probe.py,
+  dataonly_probe.py, literal_probe.py):
+
+  - An `assembler;` procedure rejects a Pascal statement (Error 36,
+    `BEGIN expected`), and a plain procedure's body must open with
+    `begin`. Mixing works inside `begin`: `{$S-}` then regenerates
+    exactly `55 8B E5` and `5D C3` at the procedure's ends (probe
+    PFRAME: `push bp ; mov bp, sp ; nop ; mov word ptr [50h], 0xa ;
+    nop ; pop bp ; ret`), so an original procedure's own frame and
+    epilogue can be stripped and TPC's take their place byte-exactly.
+    That is the pre-entry "kind switch" mechanism, confirmed.
+  - Per-statement charges, from the statement index where a probe
+    program stops compiling: `Gxxxx := N` (6 bytes) 12.05 units,
+    `Gxxxx := Gyyyy` (6 bytes) 14.55, a LongInt constant store (12
+    bytes, emitted as two word stores) 18.53 - so 4.6 to 7.1 above
+    `bytes + 1.5`. `_STMT_EXTRA = 8.0` charges an upper bound.
+  - Per-block charge: a one-`nop` `asm nop end;` block meters at
+    8.557 and a two-`nop` block at 11.046, so 6.06 on top of the
+    block's lines (the second `nop` adds exactly 2.5). `_BLOCK_EXTRA
+    = 6.5` charges that per block, counted as one plus every
+    statement or piece call that closes and reopens a block. A piece
+    split into many blocks now pays for each, which the previous
+    model ignored.
+  - BOMBKI is unaffected in practice: identical output, still 20
+    pieces, bundle gate green (2 passed, 1 skipped).
+
+- Why the pre-entry kind switch cannot land before the writeln
+  family (same probes). The pieces are `[string records][procedure]`,
+  and a plain procedure's frame comes first, so the record run would
+  have to move into the previous piece - which cannot work: an
+  `assembler;` procedure gets a RET appended at its very end
+  (probe DATAONLY: `db 41h, 42h, 43h` emits `41 42 43 C3`), so the
+  appended byte would land after the record run and shift every
+  later relocation site by one. The only glue-free way to put data
+  in front of a plain procedure is TPC's own literal hoisting, and
+  probe TWO/ONE/LITONLY confirms the exact layout:
+  `[P1's literals][P1][P2's literals][P2]`, one record per literal in
+  order of first use, no padding, and the reference is the
+  `mov di, off ; push cs ; push di` triple BOMBKI's code already
+  carries. So the pre-entry conversion needs the constant-carrying
+  writeln statements to regenerate the records; the kind switch is
+  the host, not a separate step. (A procedure-level *typed*
+  constant is not that mechanism: `const s: string[12] = ...` lands
+  in the DATA segment, and an `assembler;` procedure cannot declare
+  a constant at all - Error 90.)

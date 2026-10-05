@@ -89,13 +89,13 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    Read/ReadLn, string operations, Random, loops, case,
    boolean logic. Each pattern needs a TPC probe proving
    byte-match plus anchored tests, and the Error124
-   metric needs Pascal-statement costs (it is calibrated
-   on asm/db lines only) or the splitter mis-cuts
-   converted procedures. Each conversion also re-measures
-   the data base and the fillers (layout interactions), and
-   a converted signature's frame/StackCheck bytes must be
-   byte-compared against the original. Runtime-helper entry
-   shapes live in `tpdecomp/helpers.py` (7 helpers fingerprinted
+   metric needs Pascal-statement costs or the splitter
+   mis-cuts converted procedures. Each conversion also
+   re-measures the data base and the fillers (layout
+   interactions), and a converted signature's
+   frame/StackCheck bytes must be byte-compared against
+   the original. Runtime-helper entry shapes live in
+   `tpdecomp/helpers.py` (7 helpers fingerprinted
    2026-10-05, promoted to Insert/Assign/Reset/Rewrite/Append/
    Write/WriteLn/if-= by probe). First family catalogued
    2026-10-05: word constant assignment (`mov word ptr [imm],imm`
@@ -103,9 +103,17 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    with anchored tests; BOMBKI 98 pre-entry + 89 body sites).
    Body sites emit since 2026-10-05 (89 `G :=` statements via
    the `stmt` line flag; a 2-byte pad holds ds:0052h while file
-   I/O stays hidden). Next: pre-entry emission through per-piece
-   plain-procedure conversion, then the writeln family (which
-   removes the pad), then the 1BC4h pilot unit decode.
+   I/O stays hidden). The metric terms landed 2026-10-05
+   (`_STMT_EXTRA` 8.0, `_BLOCK_EXTRA` 6.5 per asm block; probes
+   and measurements in analysis-log.md), and the same probes show
+   the pre-entry kind switch cannot precede the writeln family: a
+   plain procedure's frame comes first, and the record run in
+   front of it can only be TPC's own hoisted literals
+   (`[P1's literals][P1][P2's literals][P2]`, probe-confirmed),
+   which is what the constant-carrying writeln statements emit.
+   Next: the writeln family (regenerates the records, hosts the
+   98 pre-entry word-const statements, and removes the pad), then
+   the 1BC4h pilot unit decode.
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the
