@@ -739,7 +739,7 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "TPD1D49.OBJ" not in bundle
     assert b"TPDR1D49" in bundle["TPD1C71.OBJ"]
     main = bundle["BOMBKI.PAS"]
-    assert "uses TPD0F5D, TPD129D, TPD1BC4, TPD1C0F, TPD1C71;" in main
+    assert "uses TPD1C71, TPD1C0F, TPD1BC4, TPD129D, TPD0F5D;" in main
     assert "never decoded" in bundle["TPD1C71.PAS"]
     host_stub = bundle["TPD1C71.PAS"]
     assert "procedure TPDR1D49;\n" in host_stub
