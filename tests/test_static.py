@@ -694,6 +694,35 @@ def test_unit_init_entries_bombki():
         unit_init_entries(fx("tp55", "EMPTY.EXE"))
 
 
+def test_bundle_merges_filler_and_annotates_stdlib():
+    """Filler emits no unit: it merges into the preceding blob.
+
+    BOMBKI's 1D49h tail joins the System object with its TPDR name
+    kept as an extra public (existing fixups link unchanged), the
+    main uses clause drops the filler unit, and the stdlib stub
+    carries the never-decoded note. Extra publics also validate.
+    """
+    from tpdecomp.omf import make_binary_object
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    assert "TPD1D49.PAS" not in bundle
+    assert "TPD1D49.OBJ" not in bundle
+    assert b"TPDR1D49" in bundle["TPD1C71.OBJ"]
+    main = bundle["BOMBKI.PAS"]
+    assert "uses TPD0F5D, TPD129D, TPD1BC4, TPD1C0F, TPD1C71;" in main
+    assert "never decoded" in bundle["TPD1C71.PAS"]
+    host_stub = bundle["TPD1C71.PAS"]
+    assert "procedure TPDR1D49;\n" in host_stub
+    assert "procedure TPDR1D49; external;\n" in host_stub
+    obj = make_binary_object(b"\x90" * 8, "P", extra_publics={"Q": 8})
+    assert b"TPDR1D49" not in obj and b"\x01Q" in obj
+    with pytest.raises(ValueError):
+        make_binary_object(b"\x90" * 8, "P", extra_publics={"P": 0})
+    with pytest.raises(ValueError):
+        make_binary_object(b"\x90" * 8, "P", extra_publics={"Q": 9})
+
+
 def test_tpc_rejected_spellings_become_data():
     """Capstone spellings TPC rejects: Error 5 for xlatb/int1, Error 155 over 7Fh."""
     from tpdecomp.disasm import basm
