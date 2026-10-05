@@ -1258,3 +1258,16 @@
   (1C0Fh:0Dh opens that segment's second span) and the non-7.0
   ValueError path. The entry-tracing half of the per-unit entry
   work; the chunk fallback lands with analyse_unit below.
+
+- Per-unit entry handling closed (2026-10-05):
+  `analyse_unit` (tpdecomp/segments.py) is the entry spec: init
+  offset from `unit_init_entries` (none for init-less units),
+  framed procedures from the main-segment span locator, and
+  every non-span gap covered by RET-aligned `_chunk_bounds`
+  ranges, so frameless code gets entry ranges too. BOMBKI's
+  four user units tile exactly (12+13, 33+31, 1+2, 2+1
+  spans+chunks); 1C0Fh's frameless tail is the single chunk
+  (3Bh, 620h). Anchored in tests/test_static.py (span/chunk
+  identities, exact tiling per unit, unknown-paragraph and
+  non-7.0 ValueError paths). Decoding units into Pascal stays
+  with the naming and library-skipping TODO items.

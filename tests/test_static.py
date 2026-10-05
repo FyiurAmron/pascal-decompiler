@@ -640,6 +640,33 @@ def test_qualify_segments_bombki():
     assert all(s.tpl_hit is None for s in segs if s.kind == "unit")
 
 
+def test_analyse_unit_tiles_bombki_units():
+    """Per-unit entry: traced init, located spans, chunked remainder.
+
+    Spans plus chunks tile each unit segment exactly; the init-less
+    units carry init None; 1C0Fh's frameless tail becomes one chunk.
+    """
+    from tpdecomp.segments import analyse_unit
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    small = analyse_unit(data, 0x1C0F)
+    assert small.init == 0xD
+    assert small.spans == [(0, 0xD), (0xD, 0x3B)]
+    assert small.chunks == [(0x3B, 0x620)]
+    assert small.size == 0x620
+    for para, nspans in ((0xF5D, 12), (0x129D, 33), (0x1BC4, 1)):
+        unit = analyse_unit(data, para)
+        assert unit.init is None
+        assert len(unit.spans) == nspans
+        tiled = sorted(unit.spans + unit.chunks)
+        assert tiled[0][0] == 0 and tiled[-1][1] == unit.size
+        for (a, b), (c, d) in zip(tiled, tiled[1:]):
+            assert b == c
+    with pytest.raises(ValueError):
+        analyse_unit(data, 0x1234)
+    with pytest.raises(ValueError):
+        analyse_unit(fx("tp55", "EMPTY.EXE"), 0)
+
+
 def test_qualify_segments_rejects_non_70():
     from tpdecomp.segments import qualify_segments
     with pytest.raises(ValueError):
