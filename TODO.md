@@ -5,11 +5,21 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 ## Remaining work
 
-1. Extend Pascal short-string recognition beyond pre-entry tables (pre-entry records
-   already carry the three-kind confidence split: code-referenced, plain, possible).
-   Keep ambiguous bytes hexadecimal rather than guessing at code or other data.
-   Boundary detection aligns with instruction boundaries since 2026-10-05
-   (located spans own their bytes; the cmp-immediate false positives are gone).
+1. Extend Pascal short-string recognition beyond pre-entry tables
+   (pre-entry records already carry the three-kind confidence split:
+   code-referenced, plain, possible). Keep ambiguous bytes
+   hexadecimal rather than guessing at code or other data. Boundary
+   detection aligns with instruction boundaries since 2026-10-05
+   (located spans own their bytes; the cmp-immediate false
+   positives are gone). Landed 2026-10-05: the main segment is
+   provably complete (no record hides in a span, no relocation
+   falls in a record) and `unit_strings` catalogues the unit
+   segments with the same detector, evidence and confidence
+   (evidence and measurements in analysis-log.md). Remaining:
+   the frameless-unit residual (BOMBKI 1C0Fh, OTCHLAN 1B4Ch) needs
+   entry discovery, so it lands with the unit decoder under item 5;
+   emitting unit records as Pascal literals waits for the same
+   emitter.
 
 2. Improve the BOMBKI round trip as far as stock TPC 7.0 allows.
    Achieved: the intended byte stream is exact; the pre-entry
@@ -26,8 +36,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    the main code segment byte-for-byte as OMF-backed units
    across five units (the padding tail merges into the
    preceding object keeping its TPDR name), with every
-   resolved far call a real relocation (3222
-   rebuilt = 3222 resolved); and the Integer inference
+   resolved far call a real relocation (3275
+   rebuilt = 3275 resolved; re-measured 2026-10-05, the
+   3222/3282 in the log counted the pre-entry's decoded
+   regions only); and the Integer inference
    (2026-10-03) types 72 of the 95 word globals signed
    (signed-jump compares, cwd promotion), which the P2
    codegen shapes require (jge, single-byte cwd).
@@ -51,9 +63,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    bytes off the original's (the dropped 33-byte startup glue
    versus the chunk calls and TPC startup; the pre-entry sites
    sit at the original offsets under the RET-aligned chunks),
-   the 60 far calls whose
-   opcodes the linear disassembly cannot resolve (misclassified
-   string records, misaligned code gaps), the dropped extended
+   the 6 far calls whose
+   opcodes the linear disassembly cannot resolve (5 in the body,
+   1 in the pre-entry; all six sit inside located spans where the
+   sweep drifts, not in string records - re-measured 2026-10-05), the dropped extended
    unit-startup far calls (their targets live in the separate
    segments), and the compiler's own System/DATA/STACK
    segments the rebuilt image carries past the original's

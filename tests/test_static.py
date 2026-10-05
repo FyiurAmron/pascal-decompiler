@@ -858,6 +858,77 @@ def test_qualify_segments_rejects_non_70():
         qualify_segments(fx("tp55", "EMPTY.EXE"))
 
 
+def test_unit_strings_catalogue_unit_literal_pools():
+    """Unit literal pools: same detector and confidence split as pre-entry.
+
+    BOMBKI's three literal-pool units hold 663 records, 654 of
+    them named by located unit code outright; 1BC4h's pool is the
+    title-screen ASCII art. The 28 records at 1C0Fh are that
+    unit's residual: one frameless routine, no prologue for the
+    span locator, so its bytes read as records until the unit
+    decoder reaches it. OTCHLAN carries the same unit at 1B4Ch plus
+    its 1CDDh keyboard table (`a`..`z` as one-byte records, weak
+    evidence by design).
+    """
+    from tpdecomp.segments import qualify_segments, unit_strings
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    got = {}
+    for seg in qualify_segments(data):
+        if seg.kind != "unit":
+            continue
+        recs = unit_strings(data, seg.paragraph)
+        got[seg.paragraph] = (len({r.run for r in recs}), len(recs),
+                              sum(1 for r in recs
+                                  if r.kind == "code-referenced Pascal short string"))
+    assert got == {0xF5D: (12, 215, 210), 0x129D: (30, 433, 430),
+                   0x1BC4: (1, 15, 14), 0x1C0F: (19, 28, 0)}
+
+    other = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    tallies = {seg.paragraph: len(unit_strings(other, seg.paragraph))
+               for seg in qualify_segments(other) if seg.kind == "unit"}
+    assert tallies == {0xCFB: 15, 0xD57: 172, 0x13ED: 163, 0x17C6: 198,
+                       0x1B44: 1, 0x1B4C: 27, 0x1CDD: 48}
+    keyboard = unit_strings(other, 0x1CDD)
+    assert [bytes(r.text) for r in keyboard[:3]] == [b"a", b"b", b"c"]
+    assert all(r.kind == "possible Pascal short string"
+               for r in keyboard[:3])
+
+    with pytest.raises(ValueError):
+        unit_strings(data, 0x1234)
+    with pytest.raises(ValueError):
+        unit_strings(fx("tp55", "EMPTY.EXE"), 0)
+
+
+def test_unit_strings_never_cover_code_or_relocations():
+    """Records sit in no located span and in no relocated word.
+
+    Both images, every unit segment: the catalogue's records are data
+    by construction, so a record overlapping a prologue-anchored span
+    or a relocation site would mean the evidence is being misapplied.
+    """
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import _procedure_spans
+    from tpdecomp.segments import qualify_segments, unit_strings
+    for name in ("BOMBKI.EXE", "OTCHLAN.EXE"):
+        data = (Path(__file__).parent / name).read_bytes()
+        mz = parse_mz(data)
+        ends = dict(mz.relocation_segment_ranges())
+        for seg in qualify_segments(data):
+            if seg.kind != "unit":
+                continue
+            para = seg.paragraph
+            body = mz.image[para * 16:ends[para] * 16]
+            spans = _procedure_spans(body)
+            relocs = {off for seg_no, off in mz.relocs
+                      if seg_no == para and off + 2 <= len(body)}
+            for rec in unit_strings(data, para):
+                covered = set(range(rec.offset, rec.offset + len(rec.text) + 1))
+                assert not any(a <= rec.offset and rec.offset + len(rec.text) < b
+                               for a, b in spans)
+                assert not covered & relocs
+                assert len(rec.text) == body[rec.offset]
+
+
 def test_unit_init_entries_bombki():
     """Init entries trace from the startup prologue in dependency order.
 
