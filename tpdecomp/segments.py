@@ -250,6 +250,74 @@ def proc_map(unit: UnitAnalysis) -> Dict[int, str]:
             for start, _ in unit.spans + unit.chunks}
 
 
+@dataclass(frozen=True)
+class UnitString:
+    """One Pascal short-string record inside a unit segment.
+
+    `kind` is the confidence comment the main segment's pre-entry
+    tables carry (see reconstruct._string_kind), so a unit record and
+    a pre-entry record read the same way: `code-referenced` when
+    located unit code names the record address outright, `plain` when
+    the payload looks like a short string, `possible` otherwise.
+    """
+    offset: int      # segment-relative offset of the length byte
+    text: bytes      # payload, without the length byte
+    kind: str        # confidence comment, e.g. "Pascal short string"
+    run: int         # start offset of the record's run
+
+
+def unit_strings(data: bytes, paragraph: int) -> List[UnitString]:
+    """Short-string records of one unit segment, in offset order.
+
+    The main segment's pre-entry detector with the same evidence
+    rules applied to a unit:
+
+    - located spans own their bytes (prologue-anchored, and their
+      linear sweep consumes them whole, so no record hides inside
+      them);
+    - relocated words are code, not record bytes: the segment's own
+      relocation sites plus their one-byte opcode are blocked. No
+      BOMBKI or OTCHLAN record contains one (checked in the tests),
+      which is what makes this evidence safe to use here;
+    - records the located spans name through a direct operand are
+      code-referenced.
+
+    Residual (analysis-log, 2026-10-05): a frameless unit routine
+    (BOMBKI unit 1C0Fh) has no prologue for the span locator, so its
+    bytes read as `possible` records until the unit decoder locates
+    that code by reachability. Standard-library and filler segments
+    are the caller's to skip (unfiltered code reads as tables there).
+    """
+    from .reconstruct import (_direct_references, _pascal_string_runs,
+                              _procedure_spans, _string_kind)
+
+    art = detect(data)
+    if art.kind != "exe" or art.version != "7.0":
+        raise ValueError("unit strings need a TP 7.0 EXE")
+    mz = parse_mz(data)
+    bounds = mz.relocation_segment_ranges()
+    if paragraph not in [start for start, _ in bounds]:
+        raise ValueError(f"paragraph {paragraph:#x} starts no segment")
+    end = next(e for s, e in bounds if s == paragraph)
+    seg = mz.image[paragraph * 16:end * 16]
+    spans = _procedure_spans(seg)
+    relocs = {off for seg_no, off in mz.relocs
+              if seg_no == paragraph and off + 2 <= len(seg)}
+    blocked = {off for start, stop in spans for off in range(start, stop)}
+    for off in relocs:
+        blocked.update(range(max(0, off - 1), off + 2))
+    span_insns = [ins for start, stop in spans
+                  for ins in disassemble(seg[start:stop], start, relocs)]
+    referenced = _direct_references(span_insns)
+    out = []
+    for run, records in _pascal_string_runs(seg, blocked):
+        for offset, text in records:
+            out.append(UnitString(offset, text,
+                                  _string_kind(offset, text, referenced),
+                                  run))
+    return out
+
+
 def far_proc_ref(target_para: int, target_off: int,
                  kinds: Dict[int, str],
                  maps: Dict[int, Dict[int, str]]) -> str:
