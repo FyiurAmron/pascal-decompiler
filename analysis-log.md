@@ -1418,3 +1418,15 @@
   15s to 5s with byte-identical PAS output; differential test
   pins `_first_crossed` against per-mark `_convert_crossed`
   (kept for the single-cut path).
+
+- Perf thread closed (2026-10-05): memoization (77 hits, 3.8s),
+  P2 prefix sums (3.3s), capstone batching via SKIPDATA (2.9s,
+  byte-identical) land BOMBKI at 15s to 2.9s. Floor audit of
+  the remaining ~2.9s: unique capstone decodes ~0.7s
+  (irreducible - every byte decodes once), sweep_until ~0.9s
+  (152 prologue-candidate sweeps incl. data false positives;
+  only shared-Cs micro-gains available without heuristic
+  changes, declined), splits/strings/labels ~0.9s of small
+  O(N) walks, defensive copies 0.1s (kept: poisoning safety).
+  P4 probe-rebuild reuse declined (saves under 0.5s for real
+  restructuring risk). Floor stands near 2.5s; thread closed.
