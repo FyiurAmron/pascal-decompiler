@@ -140,6 +140,16 @@ def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None) ->
     if code_offsets is None:
         code_offsets = set()
     size = len(data)
+    # Blocked bytes as a prefix-sum array: each candidate record
+    # tests one subtraction instead of scanning its whole range
+    # against the offset set.
+    blocked = bytearray(size + 1)
+    for off in code_offsets:
+        if 0 <= off < size:
+            blocked[off] = 1
+    pref = [0] * (size + 1)
+    for pos in range(size):
+        pref[pos + 1] = pref[pos] + blocked[pos]
     next_record = [-1] * size
     for start, length in enumerate(data):
         end = start + length + 1
@@ -148,7 +158,7 @@ def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None) ->
         text = data[start + 1:end]
         if 0 not in text:
             # reject if any byte of the record (length + payload) hits a code offset
-            if any((start + k) in code_offsets for k in range(end - start)):
+            if pref[end] - pref[start]:
                 continue
             next_record[start] = end
 
