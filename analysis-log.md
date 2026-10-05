@@ -1369,3 +1369,15 @@
   matches; 5 verify byte-identically in tp70 fixtures (the
   string pair has no fixture coverage). Names are working
   labels; probes promote each to its Pascal construct.
+
+- Construct promotions by probe (2026-10-05): build/tmp/
+  construct_probe.py compiles Insert/Assign/Reset/Rewrite/
+  Append/Writeln/if-= against TPC 7.01 and all shapes match
+  BOMBKI's sites, with the catalog cross-verifying at moved
+  offsets (str_insert CC1+04B3, str_eq CC4+058A, file_assign
+  +02E6, Reset entry +0364, Rewrite +0369, Append +036E,
+  text_write_str CC3+0670, text_writeln +05DD, io_check
+  everywhere). Complete file entry table: Reset/Rewrite/
+  Append share one body via dx=0xD7B1/B2/B3. Catalog records
+  the Reset entry fingerprint too; behavior notes upgraded
+  from shape-fit to probe-proven.
