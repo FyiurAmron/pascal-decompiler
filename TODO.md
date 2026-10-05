@@ -15,9 +15,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    provably complete (no record hides in a span, no relocation
    falls in a record) and `unit_strings` catalogues the unit
    segments with the same detector, evidence and confidence
-   (evidence and measurements in analysis-log.md). Remaining:
-   the frameless-unit residual (BOMBKI 1C0Fh, OTCHLAN 1B4Ch) needs
-   entry discovery, so it lands with the unit decoder under item 5.
+   (evidence and measurements in analysis-log.md). Remaining: the
+   frameless-unit residual (BOMBKI 1C0Fh, OTCHLAN 1B4Ch) needs
+   recursive near-call/reachability analysis to separate code from
+   candidate strings. Observed far-call targets are now named, but
+   that does not recover all internal routine boundaries.
    A conservative unit emitter landed 2026-10-06 for BOMBKI 1BC4h:
    its 15 title records regenerate as native WriteLn literals;
    other unit records still need their code entries and a verified
@@ -145,9 +147,25 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    Order: 4 next (the procedure blocks are done, so each
    family is byte-verified per procedure region), then near-call
    signatures once emitted (BOMBKI needs none - all 21
-   near calls pass nothing). Recursive unit work has a first
-   byte-verified pilot; expand it after the next statement family.
-   BOMBKI first; OTCHLAN stays blocked on its toolchain and var model.
+   near calls pass nothing). Then continue unit source decoding with
+   BOMBKI 1C0Fh, the smallest remaining unit, followed by 0F5Dh and
+   129Dh. OTCHLAN stays blocked on its toolchain and var model.
+
+   Unit-source plan (OMF remains the fallback until a whole-segment
+   byte gate passes):
+   a. For 1C0Fh, trace near-call/jump reachability from the unit init
+      and observed far-call entries; establish frameless routine and
+      literal-pool boundaries without promoting ambiguous bytes.
+   b. Generalize the emitter to multiple spans/chunks and interleaved
+      data, preserving procedure frames, literal order, relocations,
+      and the original linked paragraph. Keep uncertain bytes numeric.
+   c. Compile each candidate bundle and compare every segment byte,
+      relocation site/target, public entry, and paragraph. Replace an
+      OMF object only when its complete segment passes; otherwise retain
+      the exact OMF representation.
+   d. Apply the same evidence and gate to 0F5Dh (12 spans, 215 string
+      records) and 129Dh (33 spans, 433 records). Their larger size is
+      why they follow the 1C0Fh analysis target.
 
 ## Future goals
 

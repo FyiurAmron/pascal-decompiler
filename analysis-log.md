@@ -1624,3 +1624,33 @@
 - Follow-up verification: `PYTHONPATH=. pytest -v` passes with
   167 passed and 2 skipped; the BOMBKI bundle gate passes. Final
   verbose CLI smokes took 3.0s for BOMBKI and 3.7s for OTCHLAN.
+
+## 2026-10-06 - plan for remaining OMF-backed unit bodies
+
+- OMF backing is an intentional byte-preserving fallback, not a claim
+  that the other unit code is undecodable. The BOMBKI bundle gate
+  requires the linker to keep each complete segment at its original
+  paragraph and preserve all code and relocation bytes. The 1BC4h
+  pilot qualified because its one framed procedure, contiguous 15-
+  record literal prefix, and zero tail could all be regenerated and
+  compared. The other units interleave multiple code spans, chunks,
+  and string candidates; emitting only selected procedures would not
+  establish the segment-wide layout required to remove the OMF object.
+
+- Remaining BOMBKI source-emission inventory: 1C0Fh is 1568 bytes
+  with two located spans, a 1509-byte frameless chunk, and 28
+  catalogued string records; 0F5Dh is 13312 bytes with 12 spans and
+  215 records; 129Dh is 37488 bytes with 33 spans and 433 records.
+  In 1C0Fh, eight observed far-call offsets in the frameless chunk are
+  now named, but those public aliases do not distinguish its near-call
+  routines from the string candidates. Prior analysis found 27
+  possible records in that region whose bytes are code.
+
+- Plan: first analyze 1C0Fh by tracing near-call and branch reachability
+  from its init and observed far-call entries; use RET/RETF and control-
+  flow evidence to separate routines from literal pools, leaving any
+  unresolved bytes numeric. Then generalize source emission for multiple
+  spans/chunks and interleaved literal data. Test 0F5Dh next and 129Dh
+  after it. An OMF object is replaced only after TPC compilation proves
+  the complete unit bytes, public offsets, relocations, and paragraph;
+  otherwise the OMF representation remains authoritative.
