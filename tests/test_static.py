@@ -1079,6 +1079,19 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     host_stub = bundle["TPD1C71.PAS"]
     assert "procedure TPDR1D49;\n" in host_stub
     assert "procedure TPDR1D49; external;\n" in host_stub
+    decoded_interface = bundle["TPD1BC4.PAS"]
+    assert "procedure P022B; far;\n" in decoded_interface
+    assert "var Globals: TGlobalData;\n" in decoded_interface
+    assert "WriteLn(Globals.G07A2," in decoded_interface
+    assert decoded_interface.count("WriteLn(Globals.G07A2,") == 15
+    assert "Globals.G0664 := 50;" in decoded_interface
+    assert "db $E9, $24, $FF" in decoded_interface
+    assert "{$L TPD1BC4.OBJ}" not in decoded_interface
+    assert "TPD1BC4.OBJ" not in bundle
+    assert "\nvar\n" not in main
+    assert "TPD1BC4.Globals.G07A2" in main
+    assert "call P022B" in main
+    assert "TPDR1BC4 + 022Bh" not in main
     obj = make_binary_object(b"\x90" * 8, "P", extra_publics={"Q": 8})
     assert b"TPDR1D49" not in obj and b"\x01Q" in obj
     with pytest.raises(ValueError):
