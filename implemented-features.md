@@ -128,8 +128,8 @@ far procedure. Each unit's `uses` clause lists the units
 it references, and files are emitted in dependency order.
 In the main program, a far call to a discovered source entry
 uses its Pascal unit procedure name (for example,
-`call P022B`); other calls to verified entries use an
-entry public, and unknown offsets retain the segment
+`call P022B`); other calls to observed far-call offsets use
+an OMF entry public, and unobserved offsets retain the segment
 base form (`call TPDRxxxx + XXh`). TPC's linker emits
 the original relocation instead of the call becoming
 db data. The segment layout itself comes from the MZ relocation
@@ -307,13 +307,15 @@ whole segment. Verified for BOMBKI: main, four user units,
 stdlib, filler; unit inits System:0 and 1C0Fh:0Dh; unit tiles
 12+13, 33+31, 1+2, 2+1 spans+chunks.
 
-Anonymous unit procedures take bundle unit names (TPD{para}) with
-P{offset} procedure names (entries tile, so unique per unit;
-inits need no name - they become the unit init section). Far
-calls targeting verified far-procedure starts receive P{offset}
-external declarations and OMF publics, and BASM calls that public
-directly; unknown or frameless offsets retain the linkable TPDR
-form. The first source-emitted unit pilot is BOMBKI 1BC4h:
+Unit analysis entries use bundle unit names (TPD{para}) and P{offset}
+names; direct far-call targets can also receive a P{offset} name.
+Offsets keep these names unique per unit; init bodies need no name,
+as they become the unit init section. Observed far-call entry offsets
+receive P{offset} external declarations and OMF publics, and BASM calls
+those publics directly; unobserved offsets retain the linkable TPDR
+form. This names the frameless far-call entries in 1C0Fh without
+claiming their frames are decoded. The first
+source-emitted unit pilot is BOMBKI 1BC4h:
 P022B regenerates all 15 prefixed title strings and its frame,
 epilogue, word store, and remaining BASM bytes. Its 1200-byte code
 segment matches the input except for the probe-confirmed native

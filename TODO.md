@@ -136,11 +136,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    are emitted (recovered: BOMBKI passes no arguments at
    any of its 21 near calls, OTCHLAN's argument lists are
    recovered but its round trip stays blocked); far calls
-   into verified framed unit entries now use P{offset} publics;
+   into observed unit entry offsets now use P{offset} publics;
    BOMBKI's 1BC4h P022B is source-emitted and replaces its OMF
-   object. Other user-unit code remains linkable TPDR/OMF until the
-   conservative emitter covers it; standard-library code remains
-   skipped.
+   object. Other user-unit code bodies remain OMF-backed, with
+   observed far-call entries exposed by P{offset} publics;
+   standard-library code remains skipped.
 
    Order: 4 next (the procedure blocks are done, so each
    family is byte-verified per procedure region), then near-call

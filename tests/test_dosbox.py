@@ -248,6 +248,10 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             segment for segment, name in map_segments.items()
             if name == f"TPD{start_para:04X}")
     assert link_map.publics[(linked_segments[0x1BC4], 0x022B)] == "P022B"
+    for offset in (0x01CC, 0x0263, 0x027D, 0x02A8, 0x02D4,
+                   0x0301, 0x0308, 0x031A):
+        assert link_map.publics[(linked_segments[0x1C0F], offset)] \
+            == f"P{offset:04X}"
     hosts = {}
     for start_para, _ in original.relocation_segment_ranges()[1:]:
         if kinds.get(start_para) == "filler":

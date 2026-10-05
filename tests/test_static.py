@@ -1092,6 +1092,15 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "TPD1BC4.Globals.G07A2" in main
     assert "call P022B" in main
     assert "TPDR1BC4 + 022Bh" not in main
+    frameless_unit = bundle["TPD1C0F.PAS"]
+    for offset in (0x01CC, 0x0263, 0x027D, 0x02A8, 0x02D4,
+                   0x0301, 0x0308, 0x031A):
+        entry = f"P{offset:04X}"
+        assert f"procedure {entry}; far;\n" in frameless_unit
+        assert f"procedure {entry}; external;\n" in frameless_unit
+    assert "call P01CC" in main
+    assert "call P02A8" in main
+    assert "TPDR1C0F + " not in main
     obj = make_binary_object(b"\x90" * 8, "P", extra_publics={"Q": 8})
     assert b"TPDR1D49" not in obj and b"\x01Q" in obj
     with pytest.raises(ValueError):
