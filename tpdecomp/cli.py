@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import time
 from pathlib import Path
 
 from .detect import detect
@@ -18,6 +20,8 @@ def main(argv=None) -> int:
     ap.add_argument("--system-names", action="store_true",
                     help="name TP 7.0 System calls from the bundled symbols (comments only)")
     ap.add_argument("--detect", action="store_true", help="only print kind/version")
+    ap.add_argument("-v", "--verbose", action="store_true",
+                    help="log phase timings to stderr (a one-line summary always goes there)")
     a = ap.parse_args(argv)
     data = open(a.input, "rb").read()
     if a.detect:
@@ -27,9 +31,19 @@ def main(argv=None) -> int:
     if a.project_dir and a.output:
         ap.error("--project-dir and --output cannot be combined")
     symbols = load_system_symbols() if a.system_names else None
+    start = time.monotonic()
+    if a.verbose:
+        log = (lambda message: print(f"[{time.monotonic() - start:6.1f}s] {message}",
+                                     file=sys.stderr))
+        done = log
+    else:
+        log = (lambda message: print(".", end="", flush=True, file=sys.stderr))
+        done = (lambda message: print(f"\n{message}", file=sys.stderr))
+    name = os.path.basename(a.input)
     try:
         if a.project_dir:
-            files = reconstruct_bundle(data, a.input, far_names=symbols)
+            files = reconstruct_bundle(data, a.input, far_names=symbols,
+                                       progress=log)
             directory = Path(a.project_dir)
             directory.mkdir(parents=True, exist_ok=True)
             for filename, contents in files.items():
@@ -38,16 +52,21 @@ def main(argv=None) -> int:
                     path.write_bytes(contents)
                 else:
                     path.write_text(contents, newline="\n")
+            done(f"{name}: {len(files)} bundle files in {directory} in {time.monotonic() - start:.1f}s")
             return 0
-        text = reconstruct(data, a.input, far_names=symbols)
+        text = reconstruct(data, a.input, far_names=symbols, progress=log)
     except (NotImplementedError, ValueError) as e:
+        if not a.verbose:
+            print(file=sys.stderr)
         print(f"tpdecomp: {e}", file=sys.stderr)
         return 2
     if a.output:
         with open(a.output, "w", encoding="latin1", newline="\n") as stream:
             stream.write(text)
+        done(f"{name}: {len(text.splitlines())} PAS lines in {a.output} in {time.monotonic() - start:.1f}s")
     else:
         sys.stdout.buffer.write(text.encode("latin1"))
+        done(f"{name}: {len(text.splitlines())} PAS lines on stdout in {time.monotonic() - start:.1f}s")
     return 0
 
 
