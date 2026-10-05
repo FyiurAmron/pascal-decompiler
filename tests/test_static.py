@@ -784,19 +784,43 @@ def test_writeln_call_rejects_near_shape():
     assert writeln_call(moved, 0, helpers) is None
 
 
-def test_data_base_pad_covers_hidden_file_io():
-    """Pad first: TPC uses ds:0050h with file I/O hidden in asm.
+def test_pascal_string_literal_escapes_shortstring_bytes():
+    """Native Pascal literals keep quotes and arbitrary bytes exact."""
+    from tpdecomp.reconstruct import _pas_string_literal
+    assert _pas_string_literal(b"plain 'text'") == "'plain ''text'''"
+    assert _pas_string_literal(b"A\x01B\x80\xff") == "'A'#1'B'#128#255"
 
-    The var model claims ds:0052h (true for the original, whose
-    file I/O is visible Pascal); the rebuild hides it all, so a
-    2-byte pad variable opens the section and named references
-    land on their claimed offsets. No pad without a section
-    (OTCHLAN) or with visible file calls.
+
+def test_data_base_pad_covers_hidden_file_io():
+    """TPC uses ds:0050h with file I/O hidden in asm, ds:0052h with it.
+
+    The var model claims ds:0052h (true for the original, whose file
+    I/O is visible Pascal). With no visible file call in the emitted
+    statements a 2-byte pad variable opens the section so named
+    references land on their claimed offsets. The plain-procedure
+    pieces make file I/O visible for real (six WriteLn statements in
+    piece 0Bh), so the pad is no longer emitted and the base is
+    native - the same offsets either way. No pad without a section
+    (OTCHLAN).
     """
     from tpdecomp.reconstruct import _Line, _visible_file_io
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
-    assert "  P0050: Word; { pads TPC's data base to" in text
+    assert "P0050" not in text              # pad gone: file I/O is visible
+    assert "  G0052: Integer; { ds:0052h }" in text
+    assert "WriteLn(G07A2," in text          # the visible file calls
+    assert text.index("G07A2: Text;") < text.index(
+        "procedure TPD_CODE_PREFIX_0B;")
+    assert text.count("WriteLn(G07A2, '###################!!!CHECKPOINT!!!"
+                      "#########################');") == 6
+    piece_start = text.index("procedure TPD_CODE_PREFIX_0B;")
+    piece_end = text.index("procedure TPD_CODE_PREFIX_0C;", piece_start)
+    piece = text[piece_start:piece_end]
+    assert piece.startswith("procedure TPD_CODE_PREFIX_0B;\nbegin\n")
+    assert "assembler;" not in piece
+    assert "code-referenced Pascal short string at 5186h" not in text
+    assert max(len(line) for line in text.splitlines()
+               if "WriteLn(G07A2," in line) <= 120
     assert "P0050" not in reconstruct(
         (Path(__file__).parent / "OTCHLAN.EXE").read_bytes(), "OTCHLAN.EXE")
     assert not _visible_file_io([], [[_Line("  G01D6 := 11;", stmt=True)]])

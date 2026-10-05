@@ -1442,7 +1442,8 @@
     record set. Nothing is missed, and the current union blocking
     (spans + relocs + body starts) is the strongest of the three.
   - Unit segments were unread: the four BOMBKI user units hold 691
-    records and the seven OTCHLAN ones 599. `unit_strings` applies
+    records and the seven OTCHLAN ones 624 (15+172+163+198+1+27+48;
+    the earlier 599 total was an arithmetic error). `unit_strings` applies
     the pre-entry detector there with the same evidence rules
     (spans own their bytes, in-segment relocations own theirs) and
     the same three-kind confidence split, with code-reference
@@ -1521,3 +1522,54 @@
   constant is not that mechanism: `const s: string[12] = ...` lands
   in the DATA segment, and an `assembler;` procedure cannot declare
   a constant at all - Error 90.)
+
+# 2026-10-06
+
+- Native pre-entry WriteLn slice, TODO item 4: BOMBKI piece 0Bh
+  ([51C3h, 534Bh)) is the first whole run that satisfies the plain-
+  procedure rules. Its single record at 5186h is named by six
+  recognized `WriteLn(Text, literal)` calls, in matching first-use
+  order; all six pass the known-Text check. The emitted Pascal
+  procedure drops its original 55 89 E5 frame and 5D C3 epilogue,
+  which TPC regenerates under {$S-}; the record is omitted from the
+  db listing and reappears as TPC's hoisted literal. Its declaration
+  section now precedes procedures so G07A2 is in scope. Visible file
+  I/O removes the former 2-byte data-base pad while retaining the
+  original ds:0052h layout.
+
+- Of 230 recognized BOMBKI WriteLn(Text, literal) sites, only these
+  six currently convert. Other recognized sites remain assembly/data
+  unless their whole record run is backed in first-use order and the
+  frame/file operands meet the same constraints; TPC would drop any
+  unreferenced record or hoist a different record order, shifting
+  later relocation sites. The mixed P2 run also
+  contains records used by string comparisons, so its WriteLn sites
+  stay in assembler/data until those literals can be regenerated too.
+  Long statement lines over 120 columns are likewise not converted.
+
+- The TPC 7.0 listing compiles and the BOMBKI bundle gate passes. At
+  each converted 28-byte call site, the original argument setup and
+  call locations are unchanged; the runtime calls are at 0670h,
+  05DDh, and 0291h, where the original uses 0701h, 05DDh, and 0291h.
+  The six call-site segment words relocate to TPC's System segment
+  instead of the bundled 1C71h segment. The bundle gate checks the
+  entire 28-byte sites with those substitutions, exact pre-entry
+  relocation positions, exact linked user-unit bytes, and the
+  adjusted target counts. A TPC 7.0 probe also compiles mixed
+  printable/control/high-byte source (`'A'#1'B'#128#255`) and verifies
+  the hoisted record `05 41 01 42 80 FF`; apostrophe escaping is
+  pinned by a static test.
+
+- Codegen smoke after the conversion: `time python3 de.py -v
+  tests/BOMBKI.EXE -o build/tmp/BOMBKI.newsmoke.pas` completed in
+  3.0s (the prior byte-identical baseline was 2.9s). The verbose
+  phases report 20 pre-entry pieces, 95 Pascal statements, and 114
+  variable entries; the data-base pad is no longer among them. The
+  same verbose OTCHLAN smoke completed in 3.2s with 19 pieces and
+  no converted statements.
+
+- End-of-task verification: `PYTHONPATH=. pytest -v` passes with
+  167 passed and 2 skipped; the skips are TP 5.5-only exclusions
+  (native WriteLn conversion is TP 7.0-specific, and the BOMBKI
+  system-name round trip targets TP 7.0). The BOMBKI bundle byte gate
+  and named-vs-plain bundle check both pass.

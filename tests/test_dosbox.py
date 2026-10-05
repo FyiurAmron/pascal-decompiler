@@ -46,6 +46,20 @@ def test_pascal_shortstring_data_literal_compiles(tp):
     assert raw in parse_mz(output["STRINGDB.EXE"]).image
 
 
+def test_pascal_writeln_literal_character_codes_compile(tp):
+    """A native WriteLn literal may mix quoted runs and #byte codes."""
+    if tp[0] != "7.0":
+        pytest.skip("the native pre-entry WriteLn emitter targets TP 7.0")
+    source = ("program LITESC;\nvar T: Text;\nbegin\n"
+              "  WriteLn(T, 'A'#1'B'#128#255);\nend.\n")
+    output = dosbox.compile_all(tp[0], {"LITESC": source})
+    assert "LITESC.EXE" in output, output.get("LITESC.LOG", b"").decode("latin1")
+    # TPC hoists one length-prefixed code-segment record, preserving all
+    # control and high bytes used by the source literal.
+    assert bytes((5, 65, 1, 66, 128, 255)) in parse_mz(
+        output["LITESC.EXE"]).image
+
+
 @pytest.mark.parametrize("name", list(PROGRAMS))
 def test_exe_version_detected(tp, name):
     assert detect(get(tp, f"{name}.EXE")).version == tp[0]
@@ -178,7 +192,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # compiler startup glue was. Far calls whose opcodes the
     # disassembly cannot resolve (misclassified string records,
     # misaligned code gaps) stay as db data.
-    art, split, _, _, pre_relocs = analyse(original_data)
+    art, split, original_system_seg, _, pre_relocs = analyse(original_data)
     _, _, code_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
     resolved_pre = {i.addr + 3 for insns in code_insns.values()
                     for i in insns if i.far_call is not None}
@@ -192,12 +206,30 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                    if main_segment * 16 <= site
                    < main_segment * 16 + original.ip}
     assert rebuilt_pre == resolved_pre
+    # Piece 0Bh now regenerates its six WriteLn(Text, literal) shapes.
+    # TPC uses its own Text.WriteStr helper (0670h rather than the
+    # original's 0701h) and its own System segment; the other two helper
+    # offsets and all 28-byte call-site positions remain exact.
+    converted_sites = (0x51E3, 0x5220, 0x525D,
+                       0x529A, 0x52DE, 0x5322)
+    assert len(re.findall(r"^[ \t]*WriteLn\(G07A2,", sources["BOMBKI"], re.M)) \
+        == len(converted_sites)
+    system_para = next(segment for segment, name in map_segments.items()
+                       if name.lower() == "system")
+    for address in converted_sites:
+        expected_site = bytearray(split.pre_entry[address:address + 28])
+        for rel, helper in ((13, 0x0670), (18, 0x05DD), (23, 0x0291)):
+            expected_site[rel + 1:rel + 3] = helper.to_bytes(2, "little")
+            expected_site[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
+        rebuilt_site = rebuilt.image[
+            main_segment * 16 + address:main_segment * 16 + address + 28]
+        assert rebuilt_site == expected_site, f"WriteLn site {address:04X}h"
     # Per-target check over the whole main segment (the body
     # sites shift with the dropped startup glue, so only counts
     # travel): every resolved far call links against its unit's
-    # segment, and the fresh System segment carries exactly the
-    # three calls TPC generates itself (startup init and
-    # StackCheck, epilogue Halt).
+    # segment. The six native WriteLn statements replace their
+    # original System targets with TPC's three calls per statement;
+    # the System segment also carries its three startup/Halt calls.
     linked_segments = {}
     kinds = {segment.paragraph: segment.kind
              for segment in qualify_segments(original_data)}
@@ -218,9 +250,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         if site in resolved:
             target = original.word(site)
             expected[linked_segments[hosts.get(target, target)]] += 1
-    system_para = next(segment for segment, name in map_segments.items()
-                       if name.lower() == "system")
-    expected[system_para] += 3
+    native_calls = 3 * len(converted_sites)
+    expected[linked_segments[original_system_seg]] -= native_calls
+    expected[system_para] += 3 + native_calls
     rebuilt_targets = Counter(
         rebuilt.word(site) for site in rebuilt.reloc_linear()
         if main_segment * 16 <= site < main_segment * 16 + bombki_end)

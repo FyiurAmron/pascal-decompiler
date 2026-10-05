@@ -13,7 +13,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
-from .disasm import Insn, basm, db_note, disassemble, sweep_until, word_const_assign
+from .disasm import (Insn, basm, db_note, disassemble, sweep_until,
+                     word_const_assign, writeln_call)
+from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 
 if TYPE_CHECKING:
@@ -127,6 +129,123 @@ def normalized_body(data: bytes) -> List[str]:
 
 def body_bytes(data: bytes) -> bytes:
     return b"".join(i.raw for i in analyse(data)[1].body)
+
+
+def _pas_string_literal(text: bytes) -> str:
+    """Pascal source spelling of a short-string payload.
+
+    Printable ASCII is quoted (an apostrophe doubles, as TPC
+    requires); controls and high bytes use numeric character codes.
+    Keeping each printable run intact avoids changing the expression
+    or accidentally treating a split quote as an apostrophe.
+    """
+    parts: List[str] = []
+    literal = ""
+
+    def flush() -> None:
+        if literal:
+            parts.append(f"'{literal}'")
+
+    for byte in text:
+        if 0x20 <= byte <= 0x7E:
+            literal += chr(byte).replace("'", "''")
+        else:
+            flush()
+            literal = ""
+            parts.append(f"#{byte}")
+    flush()
+    return "".join(parts)
+
+
+def _plain_spans(data: bytes, relocs: Set[int],
+                 sites: Dict[int, Tuple[int, int, int]],
+                 literals: Dict[int, bytes],
+                 text_names: Dict[int, str]
+                 ) -> Tuple[Set[int], Set[int]]:
+    """Which pre-entry spans can be emitted as plain procedures.
+
+    Returns (plain, hoisted): `plain` holds span starts whose whole
+    piece the compiler regenerates, `hoisted` the record offsets TPC
+    would hoist for them (so those records are not also emitted as db
+    data). A piece converts only when all of that holds:
+
+    - every string record in the run before the span is the literal of
+      a `WriteLn` call inside it. TPC drops an unused constant, so a
+      record no statement names would vanish and shift every later
+      relocation site;
+    - the literals appear in the span in the same order as the run.
+      TPC emits literals in order of first use (probe TWO/ONE), so a
+      different order relocates the whole run;
+    - each call's file variable is a known Text variable, so it can be
+      named rather than spelled numerically;
+    - the span carries its own `55 8B E5` frame and `5D C3` epilogue.
+      A plain `{$S-}` procedure regenerates exactly those five bytes
+      (probe PFRAME), so dropping the originals lands them back.
+
+    A span that fails any test stays an `assembler;` procedure with its
+    records as db data, exactly as before.
+    """
+    segments, _, _ = _pre_entry_segments(data, relocs)
+    records = sorted(s for kind, s, _, _ in segments if kind == "string")
+    plain: Set[int] = set()
+    hoisted: Set[int] = set()
+    previous = 0
+    for start, end in _procedure_spans(data):
+        run = [s for s in records if previous <= s < start]
+        previous = end
+        inside = [addr for addr in sorted(sites) if start <= addr < end]
+        if not run or not inside:
+            continue
+        if data[start:start + 3] != bytes.fromhex("5589e5") \
+                or data[end - 2:end] != bytes.fromhex("5dc3"):
+            continue
+        order: List[int] = []
+        usable = True
+        for addr in inside:
+            file_off, literal, _ = sites[addr]
+            if literal not in literals or file_off not in text_names:
+                usable = False
+                break
+            pas_literal = _pas_string_literal(literals[literal])
+            if len(f"  WriteLn({text_names[file_off]}, {pas_literal});") > 120:
+                # A long source line is not folded across lines: doing so
+                # would need a separately probe-verified expression shape.
+                usable = False
+                break
+            if literal not in order:
+                order.append(literal)
+        if not usable or order != run:
+            continue
+        plain.add(start)
+        hoisted.update(run)
+    return plain, hoisted
+
+
+def _writeln_sites(data: bytes, relocs: Set[int],
+                    helpers: Dict[int, HelperShape]
+                    ) -> Tuple[Dict[int, Tuple[int, int, int]],
+                               Dict[int, bytes]]:
+    """WriteLn call sites of a pre-entry, and the records they hoist.
+
+    Returns (sites, literals): `sites` maps a site's first address to
+    its (file offset, literal offset, byte length) per
+    disasm.writeln_call; `literals` holds the record text of every
+    literal offset that names an actual string record. A literal TPC
+    would hoist but that no record backs has no text, so it cannot be
+    rendered and the caller keeps the raw bytes.
+    """
+    segments, _, insns = _pre_entry_segments(data, relocs)
+    text = {s: bytes(t) for kind, s, _, t in segments if kind == "string"}
+    sites: Dict[int, Tuple[int, int, int]] = {}
+    literals: Dict[int, bytes] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = writeln_call(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+            literals.setdefault(got[1], text.get(got[1], b""))
+    return sites, {off: value for off, value in literals.items() if value}
 
 
 def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
@@ -423,6 +542,11 @@ class _Line:
                                             # statement outside the
                                             # surrounding asm block (see
                                             # _asm_block)
+    plain: bool = False                     # the piece holding this line
+                                            # is emitted as a plain
+                                            # procedure, so TPC
+                                            # regenerates its frame and
+                                            # epilogue (see _plain_spans)
 
 
 # Opcodes whose backward label reference TPC charges 2 metric units
@@ -595,7 +719,12 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      referenced: Optional[Set[int]] = None,
                      code_units: Optional[Dict[int, Tuple[str, str]]] = None,
                      system_seg: Optional[int] = None,
-                     far_names: Optional[Dict[int, str]] = None
+                     far_names: Optional[Dict[int, str]] = None,
+                     writeln: Optional[Dict[int, Tuple[int, int, int]]] = None,
+                     literals: Optional[Dict[int, bytes]] = None,
+                     text_names: Optional[Dict[int, str]] = None,
+                     hoisted: Optional[Set[int]] = None,
+                     plain: Optional[Set[int]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -609,6 +738,20 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     forms TPC does not accept. `referenced` holds addresses named directly
     by code outside `data` (the main block); each string record's comment
     states whether code references it (see _string_kind).
+
+    `writeln` maps a call site's address to its (file offset, literal
+    offset, byte length) per disasm.writeln_call, `literals` holds the
+    record text behind each literal offset, `text_names` names the
+    data-segment Text variables, `hoisted` the records TPC emits itself,
+    and `plain` the spans whose piece becomes a plain procedure. Inside
+    such a piece a call site whose literal has a known record and whose
+    file variable is a known Text becomes a `WriteLn(F, 'x');` statement
+    covering the whole 28-byte shape, and its record is dropped from the
+    db listing. That is what lets the procedure be emitted as a plain
+    procedure (see _plain_spans): TPC hoists the literal into the code
+    segment right before that procedure and re-emits the same three
+    helper calls. A call site outside a plain piece stays as data, since
+    an `assembler;` procedure rejects a statement outright (Error 36).
     """
     if not data:
         return []
@@ -656,6 +799,11 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
 
     for kind, start, end, payload in segments:
         if kind == "string":
+            if hoisted and start in hoisted:
+                # TPC emits this record itself, hoisted ahead of the
+                # procedure that uses it (see _plain_spans), so a db
+                # copy here would double it.
+                continue
             put_note(f"{{ {_string_kind(start, payload, referenced)} "
                      f"at {start:04X}h }}")
 
@@ -672,8 +820,25 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
         if region_kind != "code":
             run_db(start, end, byte_items)
             continue
-        for i in code_insns[start]:
+        index = 0
+        while index < len(code_insns[start]):
+            i = code_insns[start][index]
             put_label(i.addr)
+            # A statement can only live in a plain procedure, and only a
+            # plain procedure's records are hoisted; every other piece
+            # keeps the shape as data (see _plain_spans).
+            site = writeln.get(i.addr) if plain and start in plain else None
+            if site is not None and site[0] in text_names \
+                    and site[1] in literals:
+                file_off, literal, length = site
+                lines.append(_Line(f"  WriteLn({text_names[file_off]}, "
+                                   f"{_pas_string_literal(literals[literal])});",
+                                   nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                # The 11 instructions of the shape are consumed here.
+                index += 11
+                continue
+            index += 1
             if i.mnemonic == "db":
                 run_db(i.addr, i.end, byte_items)
                 continue
@@ -1148,13 +1313,37 @@ def _asm_groups(data: bytes,
     # Addresses the main block names directly: a string record
     # with such a reference is code-referenced (see _string_kind).
     referenced = _direct_references(split.body)
+    # Pieces the compiler regenerates whole: their string records are
+    # hoisted literals of native WriteLn statements, so they become
+    # plain procedures (see _plain_spans). Empty when no call site is
+    # recognised or the variable model has no Text variable.
+    writeln_sites: Dict[int, Tuple[int, int, int]] = {}
+    literals: Dict[int, bytes] = {}
+    text_names: Dict[int, str] = {}
+    plain_spans: Set[int] = set()
+    hoisted: Set[int] = set()
+    if split.pre_entry and system_seg is not None:
+        from .mz import parse_mz
+        image = parse_mz(data)
+        bounds = dict(image.relocation_segment_ranges())
+        if system_seg in bounds:
+            helpers = shape_offsets(
+                image.image[system_seg * 16:bounds[system_seg] * 16])
+            writeln_sites, literals = _writeln_sites(
+                split.pre_entry, pre_entry_relocs, helpers)
+            text_names = {off: name for off, (name, kind) in (var_names or {}).items()
+                          if kind == "text"}
+            plain_spans, hoisted = _plain_spans(
+                split.pre_entry, pre_entry_relocs, writeln_sites,
+                literals, text_names)
     pre_items: List[_Line] = []
     if split.pre_entry:
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
             labels=labels, referenced=referenced,
             code_units=code_units, system_seg=system_seg,
-            far_names=far_names)
+            far_names=far_names, writeln=writeln_sites, literals=literals,
+            text_names=text_names, hoisted=hoisted, plain=plain_spans)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names)
     if progress is not None:
@@ -1169,9 +1358,12 @@ def _asm_groups(data: bytes,
         split.pre_entry, code_offsets=pre_entry_relocs,
         labels=labels, referenced=referenced,
         code_units=code_units, system_seg=system_seg,
-        far_names=far_names) if split.pre_entry else []
+        far_names=far_names, writeln=writeln_sites, literals=literals,
+        text_names=text_names, hoisted=hoisted,
+        plain=plain_spans) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
+    _mark_plain(split.pre_entry, pre_groups, plain_spans)
     # The body is built after the pieces so its calls to a piece's
     # entry can become real calls with the piece's const-run offset
     # (see _piece_entries).
@@ -1269,7 +1461,11 @@ def _body_items(split: Split, labels: Dict[int, str],
             continue
         if var_names is not None:
             hit = word_const_assign(i)
-            if hit is not None and hit[0] in var_names:
+            # `_var_name_map` also carries Text entries (for WriteLn);
+            # a word store never targets one, and rendering against it
+            # would be wrong, so the kind is checked here.
+            if hit is not None and var_names.get(hit[0], ("", ""))[1] \
+                    in ("word", "integer"):
                 name, kind = var_names[hit[0]]
                 value = hit[1]
                 if kind == "integer" and value >= 0x8000:
@@ -1413,6 +1609,40 @@ def _chunk_pieces(data: bytes, relocs: Set[int],
     _, _, pre_insns = _pre_entry_segments(data, relocs)
     code = [i for insns in pre_insns.values() for i in insns]
     return _fit_range(data, code, items, 0, len(data))
+
+
+def _mark_plain(data: bytes, groups: List[List[_Line]],
+                plain: Set[int]) -> None:
+    """Tag the pieces whose span starts in `plain`, in place.
+
+    A plain piece's own `55 8B E5` frame and `5D C3` epilogue are
+    dropped from its lines: TPC regenerates exactly those five bytes for
+    a plain `{$S-}` procedure (probe PFRAME), so keeping the originals
+    would emit them twice. The remaining lines keep their bytes and
+    order, so every offset inside the piece is unchanged.
+    """
+    for group in groups:
+        spans = [line.span for line in group if line.span is not None]
+        if not spans:
+            continue
+        start = min(s0 for s0, _ in spans)
+        stop = max(e for _, e in spans)
+        if start not in plain:
+            continue
+        kept: List[_Line] = []
+        for line in group:
+            span = line.span
+            # Drop the frame at the piece's head and the epilogue at its
+            # tail; a line covering either is a whole instruction there.
+            if line.is_comment or span is None:
+                kept.append(line)
+                continue
+            if start <= span[0] < start + 3 or stop - 2 <= span[0] < stop:
+                continue
+            kept.append(line)
+        group[:] = kept
+        if group:
+            group[0].plain = True
 
 
 def _span_pieces(data: bytes, relocs: Set[int],
@@ -1866,15 +2096,19 @@ def _var_items(data: bytes, split: Split,
 
 
 def _var_name_map(items) -> Dict[int, Tuple[str, str]]:
-    """Data offset -> (Pascal name, kind) for 2-byte word variables.
+    """Data offset -> (Pascal name, kind) for word and Text variables.
 
-    Names match `_emit_var_section` exactly (G + zero-padded hex);
-    only word/integer kinds qualify, so a C7 06 store never
-    renders against a string, longint half, or byte array.
+    Names match `_emit_var_section` exactly (G + zero-padded hex).
+    Only word/integer/text kinds qualify, so a C7 06 store never
+    renders against a string, longint half, or byte array; the
+    word-const converter additionally checks the kind (see
+    _body_items), and the Text entries exist for `WriteLn`
+    statements (see _plain_spans).
     """
     return {off: (f"G{off:04X}", kind)
             for kind, off, size in items
-            if kind in ("word", "integer") and size == 2}
+            if (kind in ("word", "integer") and size == 2)
+            or kind == "text"}
 
 
 def _visible_file_io(pre_groups: List[List[_Line]],
@@ -1884,9 +2118,9 @@ def _visible_file_io(pre_groups: List[List[_Line]],
     TPC starts program data at ds:0052h only then; with file I/O
     hidden in asm/db it uses ds:0050h, and every named variable
     resolves 2 bytes low (numeric addresses are unaffected, which
-    is why the all-asm output never noticed). No converter emits
-    file calls yet, so this is False until the writeln family
-    lands - then the pad below goes away with it.
+    is why the all-asm output never noticed). Native WriteLn
+    statements make the file I/O visible, so the pad below is
+    omitted when the converted calls are emitted.
     """
     file_call = re.compile(r"\b(read|readln|write|writeln|assign|"
                            r"reset|rewrite|append|close|erase|rename)\s*\(",
@@ -1990,9 +2224,27 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # analysis-log.md 2026-10-04). Stack checking stays off for the
         # wrappers; the main block turns it back on (its own startup keeps
         # the check, matching the original's entry sequence).
+        #
+        # A piece whose records are hoisted literals of native WriteLn
+        # statements is emitted as a plain procedure instead (see
+        # _plain_spans): TPC then emits the same `55 8B E5` / `5D C3`
+        # frame and epilogue the original carries, which is why _mark_plain
+        # drops the originals, and it hoists each literal right before the
+        # procedure that uses it, where the record run sat.
+        # Pascal declarations must precede procedure bodies that refer to
+        # them. Previously this synthetic section followed the procedures,
+        # which was harmless while all their code was assembler but made a
+        # native statement's global names invisible to TPC.
+        if var_section is not None:
+            out.extend(var_section.splitlines())
         out.append("{$S-}")
         for index, group in enumerate(pre_groups):
             out.append(f"procedure TPD_CODE_PREFIX_{index:02X};")
+            if group and group[0].plain:
+                out.append("begin")
+                out.extend(_asm_block(group, "  "))
+                out.append("end;")
+                continue
             out.append("assembler;")
             # A single `end;` closes the asm block and completes
             # the `assembler;` procedure (a second one is Error 36).
@@ -2003,8 +2255,6 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             out.append("begin")
             out.extend(_asm_block(group, "  "))
             out.append("end;")
-        if var_section is not None:
-            out.extend(var_section.splitlines())
         out.append("{$S+}")
     elif var_section is not None:
         out.extend(var_section.splitlines())
