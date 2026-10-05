@@ -10,6 +10,8 @@ from typing import Dict, List, Optional, Set, Tuple
 from capstone import CS_ARCH_X86, CS_GRP_BRANCH_RELATIVE, CS_GRP_CALL, CS_GRP_JUMP, CS_MODE_16, Cs
 from capstone.x86 import X86_OP_IMM
 
+from .helpers import HelperShape
+
 
 @dataclass
 class Insn:
@@ -262,6 +264,56 @@ def word_const_assign(ins: Insn) -> Optional[Tuple[int, int]]:
     addr = int.from_bytes(ins.raw[2:4], "little")
     value = int.from_bytes(ins.raw[4:6], "little")
     return (addr, value)
+
+
+def writeln_call(insns: List[Insn], index: int,
+                 helpers: Dict[int, HelperShape]
+                 ) -> Optional[Tuple[int, int, int]]:
+    """(file offset, literal offset, byte length) for `WriteLn(f, s)`, else None.
+
+    Item 4 statement catalog. `insns` is one gap's decoded instructions
+    in address order and `index` a position in it; the shape is the
+    28-byte argument sequence a `WriteLn(Text, 'literal')` call
+    compiles to (probe build/tmp/region01.py, WL1):
+
+        mov di, file ; push ds ; push di
+        mov di, lit  ; push cs ; push di
+        xor ax, ax ; push ax
+        call far Text.WriteStr ; call far Text.WriteLn ; call far IOResult
+
+    The three helpers are matched by fingerprint (see helpers.py), not
+    by offset, since System offsets move per program. The two `mov di`
+    immediates are returned raw: `file` is a data-segment Text
+    variable, `lit` a code-segment offset that must name a hoisted
+    literal in the same procedure's run.
+    """
+    # Each entry is (mnemonic, opcode prefix, exact encoded length).
+    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1), ("push", b"\x57", 1),
+            ("mov", b"\xbf", 3), ("push", b"\x0e", 1), ("push", b"\x57", 1),
+            ("xor", b"\x31\xc0", 2), ("push", b"\x50", 1))
+    names = ("text_write_str", "text_writeln", "io_check")
+    if index + len(want) + len(names) > len(insns):
+        return None
+    window = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(window, want):
+        # The three far calls below carry a relocated segment word (the
+        # loader rewrites it), but the argument setup is plain code, so
+        # a relocated instruction here means the bytes are not this shape.
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    calls = insns[index + len(want):index + len(want) + len(names)]
+    for ins, name in zip(calls, names):
+        if ins.far_call is None or ins.mnemonic != "lcall":
+            return None
+        found = helpers.get(ins.far_call[1])
+        if found is None or found.name != name:
+            return None
+    text_var = int.from_bytes(window[0].raw[1:3], "little")
+    literal = int.from_bytes(window[3].raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in window) \
+        + sum(len(ins.raw) for ins in calls)
+    return text_var, literal, length
 
 
 def db_note(ins: Insn, labels: Dict[int, str],

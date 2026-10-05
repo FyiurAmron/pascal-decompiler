@@ -1894,15 +1894,6 @@ def _visible_file_io(pre_groups: List[List[_Line]],
     return any(file_call.search(line.text)
                for group in pre_groups + body_groups
                for line in group if line.stmt)
-    """Data offset -> (Pascal name, kind) for 2-byte word variables.
-
-    Names match `_emit_var_section` exactly (G + zero-padded hex);
-    only word/integer kinds qualify, so a C7 06 store never
-    renders against a string, longint half, or byte array.
-    """
-    return {off: (f"G{off:04X}", kind)
-            for kind, off, size in items
-            if kind in ("word", "integer") and size == 2}
 
 
 def reconstruct(data: bytes, name: str = "PROG.EXE",
