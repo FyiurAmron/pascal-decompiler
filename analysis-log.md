@@ -1186,3 +1186,23 @@
   procedure (pieces also carry db far-calls no Pascal form can
   express), plus Pascal statement costs for the Error124 metric.
   Negative-value codegen (`GI := -10`) is unprobed.
+
+- Unit-segment inventory, TODO item 1 (2026-10-05): BOMBKI's six
+  bundled segments beyond the main code segment, by paragraph:
+  0F5Dh (13312 B, 55% ASCII, ~644 far calls), 129Dh (37488 B,
+  50% ASCII, ~1287 far calls), 1BC4h (1200 B, 58% ASCII),
+  1C0Fh (1568 B, 25% ASCII), 1C71h (3456 B, System: +09D7 is
+  the fc8bdc equality-helper body and code windows verify
+  against TURBO.TPL with reloc words masked), 1D49h (96 B of
+  zeros: tail filler, not a unit). Method: per-128B low-ASCII
+  windows matched against tools/tp70 and tp701 TURBO.TPL with
+  loader-relocated words wildcarded (verbatim match fails
+  because segment paragraphs differ after linking). Only the
+  System segment verifies against either TPL; the other four
+  code segments match neither, so they decode as user units
+  (caveat: a foreign-patch standard unit would read the same;
+  BOMBKI detects as 7.0/7.01 so both bundled TPLs apply).
+  Script: build/tmp/seg_inventory.py (paragraph ranges,
+  head bytes, sweep stats; the linear-sweep code/frame
+  fractions do not discriminate on dense x86 and were
+  replaced by ASCII share plus far-call counts).
