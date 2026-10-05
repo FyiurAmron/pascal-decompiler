@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .disasm import Insn, basm, db_note, disassemble, sweep_until, word_const_assign
@@ -732,15 +733,29 @@ def _group_metric(group: List[_Line]) -> float:
     return sum(_line_cost(line, def_index, idx) for idx, line in enumerate(group))
 
 
-def _split_statements(items: List[_Line]) -> List[List[_Line]]:
+def _split_statements(items: List[_Line],
+                      progress: Optional[Callable[[str], None]] = None
+                      ) -> List[List[_Line]]:
     """Cut `items` into statement parts, each within TPC's Error 124 limit.
 
     A cut may not separate a label definition from one of its references
     (TPC rejects cross-statement label references with Error 82); where a
     cut would, the crossing instruction lines are re-emitted as `db` data
-    with their exact bytes, which removes the reference.
+    with their exact bytes, which removes the reference. `progress`
+    hears about slow passes (one line per second at most).
     """
+    tick = [time.monotonic()]
+    passes = [0]
+
+    def note(detail: str = "") -> None:
+        now = time.monotonic()
+        if progress is not None and now - tick[0] >= 1.0:
+            tick[0] = now
+            progress(f"  split: {len(items)} lines, pass {passes[0]}{detail}")
+
     while True:
+        passes[0] += 1
+        note()
         def_index: Dict[int, int] = {}
         for idx, line in enumerate(items):
             for target in line.defs:
@@ -751,6 +766,8 @@ def _split_statements(items: List[_Line]) -> List[List[_Line]]:
         # (Error 82: labels are local to one statement part).
         crossed = False
         for mark, line in enumerate(items):
+            if mark and (line.call_to is not None or line.stmt):
+                note(f" mark {mark}/{len(items)}")
             if (line.call_to is not None or line.stmt) and _convert_crossed(
                     items, mark - 1, def_index):
                 crossed = True
@@ -1026,6 +1043,7 @@ def _asm_groups(data: bytes,
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
                 far_names: Optional[Dict[int, str]] = None,
                 var_names: Optional[Dict[int, Tuple[str, str]]] = None,
+                progress: Optional[Callable[[str], None]] = None,
                ) -> Tuple[List[List[_Line]], List[List[_Line]]]:
     """(pre-entry chunk groups, body groups) for an asm-dialect program.
 
@@ -1037,6 +1055,7 @@ def _asm_groups(data: bytes,
     offsets to routine names for comments. `var_names` maps data
     offsets to (Pascal name, kind) for statement conversion; without
     it the body keeps the assembler spelling of every store.
+    Sub-phase lines (two-space indent) go to `progress` when given.
     """
     art = detect(data)
     if art.kind != "exe" or art.version not in PROFILES \
@@ -1076,7 +1095,9 @@ def _asm_groups(data: bytes,
             far_names=far_names)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names)
-    groups = _split_statements(pre_items + body_items)
+    if progress is not None:
+        progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
+    groups = _split_statements(pre_items + body_items, progress)
     if len(groups) <= 1:
         return [], groups
     # Multi-part output: rebuild fresh (the probe split above may
@@ -1096,10 +1117,13 @@ def _asm_groups(data: bytes,
     body_fresh = _body_items(split, labels, system_seg, code_units,
                              far_names, entries, starts, var_names)
     _convert_cross_chunk(pre_groups + [body_fresh])
-    body_groups = [g for g in _split_statements(body_fresh) if g]
+    if progress is not None:
+        progress(f"  pieces: {len(pre_groups)} span pieces, "
+                 f"{len(body_fresh)} body lines")
+    body_groups = [g for g in _split_statements(body_fresh, progress) if g]
     pre_final = []
     for group in pre_groups:
-        pre_final.extend(g for g in _split_statements(group) if g)
+        pre_final.extend(g for g in _split_statements(group, progress) if g)
     return pre_final, body_groups
 def _piece_entries(groups: List[List[_Line]]) -> Tuple[Dict[int, int],
                                                        Dict[int, int]]:
@@ -1822,6 +1846,7 @@ def _visible_file_io(pre_groups: List[List[_Line]],
 def reconstruct(data: bytes, name: str = "PROG.EXE",
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
                 far_names: Optional["SystemSymbols"] = None,
+                progress: Optional[Callable[[str], None]] = None,
                ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -1830,6 +1855,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     installed toolchain). Only TP 7.0 inputs use it; the names
     come from that toolchain's System unit, so inputs built by
     another build may carry other routines at the same offsets.
+    `progress`, when given, receives one short line per phase
+    (analyse, groups, var, emit); the library stays silent
+    without it.
     """
     art = detect(data)
     if art.kind == "tpu":
@@ -1839,6 +1867,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         far_names = None
     art, split, _, _, pre_relocs = analyse(data)
     prof = PROFILES[art.version]
+    if progress is not None:
+        progress(f"analyse: {len(split.pre_entry)} pre-entry bytes, "
+                 f"{len(split.body)} body insns")
     # The statement split (Error 124) is known before anything is written out.
     pre_groups: List[List[_Line]] = []
     body_groups: List[List[_Line]] = []
@@ -1851,11 +1882,19 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             var_names = _var_name_map(var_items)
         offsets = far_names.offsets if far_names else None
         pre_groups, body_groups = _asm_groups(data, code_units, offsets,
-                                              var_names)
+                                              var_names, progress)
+        if progress is not None:
+            stmts = sum(1 for group in pre_groups + body_groups
+                        for line in group if line.stmt)
+            progress(f"groups: {len(pre_groups)} pre-entry, "
+                     f"{len(body_groups)} body, {stmts} statements")
         if var_items and var_items[0][1] == 0x52 \
                 and not _visible_file_io(pre_groups, body_groups):
             var_items = [("pad", 0x50, 2)] + var_items
             var_section = _emit_var_section(var_items)
+        if progress is not None:
+            progress(f"var: {len(var_items)} entries"
+                     if var_items else "var: none")
 
     out: List[str] = [f"{{ tpdecomp: reconstructed from {os.path.basename(name)} (Turbo Pascal {art.version}) }}"]
     if far_names and far_names.source and far_names.sha256:
@@ -1962,4 +2001,6 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         if split.body:
             out.extend(render_inline(split.body, "  "))
     out.append("end.")
+    if progress is not None:
+        progress(f"emit: {len(out)} lines")
     return "\n".join(out) + "\n"

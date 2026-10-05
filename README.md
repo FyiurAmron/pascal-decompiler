@@ -5,6 +5,9 @@ python3 de.py --detect FOO.EXE        # kind + Turbo Pascal version (5.5 / 7.0)
 python3 de.py FOO.EXE -o FOO.PAS      # reconstructed program
 python3 de.py FOO.TPU -o FOO.PAS      # reconstructed unit
 ```
+Progress goes to stderr (stdout stays clean PAS): one dot per
+phase plus a summary with elapsed time; `-v` prints each phase
+with its timing instead of dots.
 
 ## What it does
 * **EXE**: MZ + relocations -> main code segment -> Capstone (16-bit) -> drop compiler glue

@@ -1,7 +1,7 @@
 """Multi-file TP 7.0 reconstruction for relocation-delimited executable segments."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, Optional, Union
+from typing import TYPE_CHECKING, Callable, Dict, Optional, Union
 
 from .detect import detect
 from .mz import parse_mz
@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
+                       progress: Optional[Callable[[str], None]] = None,
                       ) -> Dict[str, Union[str, bytes]]:
     """Return a compilable multi-file TP 7.0 project with raw linked code segments.
 
@@ -140,10 +141,14 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             extra_publics=extra_publics[start_para] or None)
 
     main_source = reconstruct(data, name, code_units=code_units,
-                              far_names=far_names)
+                              far_names=far_names, progress=progress)
     files: Dict[str, Union[str, bytes]] = {
         **unit_sources,
         _pascal_ident(name).upper() + ".PAS": main_source,
         **objects,
     }
+    if progress is not None:
+        kind_names = sorted({kinds.get(para, "?") for para, _ in segment_bounds})
+        progress(f"bundle: {len(code_units)} units "
+                 f"({', '.join(kind_names)}), {len(files)} files")
     return files

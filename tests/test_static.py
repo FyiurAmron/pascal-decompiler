@@ -320,6 +320,57 @@ def test_output_is_deterministic(sub):
         assert reconstruct(d, f) == reconstruct(d, f)
 
 
+def test_cli_progress_reports_phases(tmp_path, capsys):
+    """Progress goes to stderr; stdout PAS stays clean; -v adds timings."""
+    from tpdecomp.cli import main
+    p = tmp_path / "x.exe"
+    p.write_bytes(fx("tp70", "HELLO.EXE"))
+    assert main([str(p)]) == 0
+    captured = capsys.readouterr()
+    assert "program X;" in captured.out
+    assert "analyse:" not in captured.err
+    assert "PAS lines on stdout" in captured.err
+    assert captured.err.count(".") >= 3
+    assert main([str(p), "-v"]) == 0
+    assert "s] analyse:" in capsys.readouterr().err
+
+
+def test_reconstruct_progress_lists_phases():
+    """Library stays silent without progress; phases arrive in order."""
+    data = fx("tp70", "HELLO.EXE")
+    reconstruct(data, "HELLO.EXE")
+    phases = []
+    reconstruct(data, "HELLO.EXE", progress=phases.append)
+    majors = [p for p in phases if not p.startswith(" ")]
+    assert [p.split(":")[0] for p in majors] == [
+        "analyse", "groups", "var", "emit"]
+
+
+def test_split_reports_slow_marks(monkeypatch):
+    """Throttled sub-phase lines fire on slow mark loops only."""
+    import importlib
+    from types import SimpleNamespace
+    R = importlib.import_module("tpdecomp.reconstruct")
+    clock = [0.0]
+
+    def tick():
+        clock[0] += 0.5
+        return clock[0]
+
+    monkeypatch.setattr(R, "time", SimpleNamespace(monotonic=tick))
+    lines = []
+    for i in range(60):
+        lines.append(_Line(f"    nop {i}", nbytes=1,
+                           insn=Insn(i, b"\x90", "nop", "")))
+        lines.append(_Line(f"  P{i};", nbytes=3, call_to=i))
+    messages = []
+    groups = R._split_statements(lines, messages.append)
+    assert groups == [lines]
+    assert messages and all(m.startswith("  split: ") for m in messages)
+    assert "mark" in messages[-1]
+    assert R._split_statements(lines) == [lines]
+
+
 def test_cli(tmp_path, capsys):
     p = tmp_path / "x.exe"
     p.write_bytes(fx("tp70", "HELLO.EXE"))
