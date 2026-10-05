@@ -346,6 +346,21 @@ def test_reconstruct_progress_lists_phases():
         "analyse", "groups", "var", "emit"]
 
 
+def test_disassemble_memoizes_defensive_copies():
+    """Repeated sweeps share cache entries but never objects.
+
+    Callers must not be able to poison the memoize cache by
+    mutating a returned Insn (the audit: only disassemble writes
+    Insn fields).
+    """
+    first = disassemble(b"\x90\x90", 0, set())
+    second = disassemble(b"\x90\x90", 0, set())
+    assert first == second
+    assert all(one is not other for one, other in zip(first, second))
+    first[0].mnemonic = "MUT"
+    assert disassemble(b"\x90\x90", 0, set())[0].mnemonic == "nop"
+
+
 def test_first_crossed_matches_convert_crossed():
     """Indexed first-mark search equals per-mark rescans.
 

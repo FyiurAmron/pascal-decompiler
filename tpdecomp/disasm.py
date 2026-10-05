@@ -1,8 +1,10 @@
 """16-bit x86 disassembly (Capstone) with relocation awareness and BASM-style output."""
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Dict, List, Optional, Set, Tuple
 
 from capstone import CS_ARCH_X86, CS_GRP_BRANCH_RELATIVE, CS_GRP_CALL, CS_GRP_JUMP, CS_MODE_16, Cs
@@ -32,8 +34,16 @@ def disassemble(code: bytes, base: int, reloc_offsets: Set[int]) -> List[Insn]:
     """Linear sweep of `code`; `base` is the segment offset of code[0].
 
     `reloc_offsets` holds segment offsets of relocated words, used to flag
-    instructions whose operands are fixed up by the DOS loader.
+    instructions whose operands are fixed up by the DOS loader. Results
+    are memoized (defensive copies out); callers never mutate Insn.
     """
+    return [copy.copy(ins)
+            for ins in _disassemble_cached(code, base, frozenset(reloc_offsets))]
+
+
+@lru_cache(maxsize=64)
+def _disassemble_cached(code: bytes, base: int,
+                        relocs: frozenset) -> Tuple[Insn, ...]:
     md = Cs(CS_ARCH_X86, CS_MODE_16)
     md.detail = True
     out: List[Insn] = []
@@ -47,7 +57,7 @@ def disassemble(code: bytes, base: int, reloc_offsets: Set[int]) -> List[Insn]:
         i = got[0]
         raw = bytes(i.bytes)
         ins = Insn(i.address, raw, i.mnemonic, i.op_str)
-        ins.reloc = any((i.address + k) in reloc_offsets for k in range(len(raw) - 1))
+        ins.reloc = any((i.address + k) in relocs for k in range(len(raw) - 1))
         # LOOP/JCXZ are relative branches that Capstone does not put in the JUMP group
         is_branch = i.group(CS_GRP_JUMP) or i.group(CS_GRP_CALL) or i.group(CS_GRP_BRANCH_RELATIVE)
         if is_branch and raw[0] in (0x9A, 0xEA):          # far call / far jmp
@@ -59,7 +69,7 @@ def disassemble(code: bytes, base: int, reloc_offsets: Set[int]) -> List[Insn]:
             ins.branch_target = i.operands[0].imm & 0xFFFF
         out.append(ins)
         pos += len(raw)
-    return out
+    return tuple(out)
 
 
 def sweep_until(code: bytes, base: int, is_match) -> Optional[int]:
