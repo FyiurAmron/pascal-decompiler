@@ -5,6 +5,7 @@ emitted as `inline($xx/$yy/...)` byte lists with the disassembly in comments.
 """
 from __future__ import annotations
 
+import bisect
 import os
 import re
 import time
@@ -764,15 +765,13 @@ def _split_statements(items: List[_Line],
         # _asm_block), so it is a hard statement cut: label edges
         # crossing it become data first, exactly as for a metric cut
         # (Error 82: labels are local to one statement part).
-        crossed = False
-        for mark, line in enumerate(items):
-            if mark and (line.call_to is not None or line.stmt):
-                note(f" mark {mark}/{len(items)}")
-            if (line.call_to is not None or line.stmt) and _convert_crossed(
-                    items, mark - 1, def_index):
-                crossed = True
-                break
+        marks = [mark for mark, line in enumerate(items)
+                 if line.call_to is not None or line.stmt]
+        _, crossed = _first_crossed(items, marks, def_index)
         if crossed:
+            for idx in sorted(crossed, reverse=True):
+                ins = items[idx].insn
+                items[idx:idx + 1] = _data_fallback(ins, span=items[idx].span)
             continue
         # forbid[c]..: number of label edges spanning the cut after line c
         forbid = [0] * (len(items) + 1)
@@ -814,6 +813,35 @@ def _split_statements(items: List[_Line],
         # data (removing those edges) and walk again.
         if not _convert_crossed(items, blocked_at, def_index):
             raise RuntimeError("statement split blocked by an irreducible label edge")
+
+
+def _first_crossed(items: List[_Line], marks: List[int],
+                   def_index: Dict[int, int]) -> Tuple[Optional[int], Set[int]]:
+    """First mark crossed by a label edge, and the crossing lines.
+
+    One indexed pass over the label edges replaces a full rescan
+    per mark (see _convert_crossed): an edge from idx to other
+    crosses exactly the marks m with min(idx, other) < m <=
+    max(idx, other), so each edge contributes to its earliest
+    such mark and the smallest marked set wins. Identical
+    results, one scan.
+    """
+    by_mark: Dict[int, Set[int]] = {}
+    for idx, line in enumerate(items):
+        if line.insn is None or not line.refs:
+            continue
+        for target in line.refs:
+            other = def_index.get(target)
+            if other is None:
+                continue
+            lo, hi = min(idx, other), max(idx, other)
+            pos = bisect.bisect_right(marks, lo)
+            if pos < len(marks) and marks[pos] <= hi:
+                by_mark.setdefault(marks[pos], set()).add(idx)
+    if not by_mark:
+        return None, set()
+    first = min(by_mark)
+    return first, by_mark[first]
 
 
 def _convert_crossed(items: List[_Line], cut: int, def_index: Dict[int, int]) -> Set[int]:

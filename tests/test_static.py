@@ -346,29 +346,47 @@ def test_reconstruct_progress_lists_phases():
         "analyse", "groups", "var", "emit"]
 
 
-def test_split_reports_slow_marks(monkeypatch):
-    """Throttled sub-phase lines fire on slow mark loops only."""
+def test_first_crossed_matches_convert_crossed():
+    """Indexed first-mark search equals per-mark rescans.
+
+    For every mark list, `_first_crossed` returns the first mark
+    with a non-empty `_convert_crossed` set and that same set.
+    """
     import importlib
-    from types import SimpleNamespace
     R = importlib.import_module("tpdecomp.reconstruct")
-    clock = [0.0]
 
-    def tick():
-        clock[0] += 0.5
-        return clock[0]
+    def jump(addr, target):
+        return _Line(f"    je @L{target:04X}", nbytes=2, refs=(target,),
+                     insn=Insn(addr, b"\x74\x00", "je", hex(target),
+                               branch_target=target))
 
-    monkeypatch.setattr(R, "time", SimpleNamespace(monotonic=tick))
-    lines = []
-    for i in range(60):
-        lines.append(_Line(f"    nop {i}", nbytes=1,
-                           insn=Insn(i, b"\x90", "nop", "")))
-        lines.append(_Line(f"  P{i};", nbytes=3, call_to=i))
-    messages = []
-    groups = R._split_statements(lines, messages.append)
-    assert groups == [lines]
-    assert messages and all(m.startswith("  split: ") for m in messages)
-    assert "mark" in messages[-1]
-    assert R._split_statements(lines) == [lines]
+    def brute(items, marks, def_index):
+        for mark in marks:
+            got = R._convert_crossed(list(items), mark - 1, def_index)
+            if got:
+                return mark, got
+        return None, set()
+
+    cases = [
+        [("def", 16), ("jump", 20), ("call",), ("jump", 16), ("def", 20)],
+        [("def", 16), ("jump", 16), ("def", 20), ("jump", 20)],
+        [("jump", 16), ("call",), ("def", 16)],
+    ]
+    for case in cases:
+        items, def_index, addr = [], {}, 0
+        for kind, *rest in case:
+            if kind == "def":
+                items.append(_Line(f"  @L{rest[0]:04X}:", defs=(rest[0],)))
+                def_index[rest[0]] = len(items) - 1
+            elif kind == "jump":
+                items.append(jump(addr, rest[0]))
+                addr += 2
+            else:
+                items.append(_Line("  P;", nbytes=3, call_to=0))
+        marks = [i for i, line in enumerate(items)
+                 if line.call_to is not None]
+        assert R._first_crossed(items, marks, def_index) == \
+            brute(items, marks, def_index)
 
 
 def test_cli(tmp_path, capsys):
