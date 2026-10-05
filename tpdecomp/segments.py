@@ -14,13 +14,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .detect import detect
 from .disasm import disassemble
 from .mz import parse_mz
 from .toolchain import repo_root
-
 _TPL_VERSIONS = ("7.0", "7.01")
 _TPL_NAMES = {"7.0": "tools/tp70/TURBO.TPL", "7.01": "tools/tp701/TURBO.TPL"}
 _WINDOW = 128
@@ -180,3 +179,51 @@ def unit_init_entries(data: bytes) -> Dict[int, int]:
         if off < _INIT_OFFSET_MAX:
             inits.setdefault(seg, off)
     return inits
+
+
+@dataclass
+class UnitAnalysis:
+    paragraph: int                      # unit segment base, in paragraphs
+    size: int                           # segment length, in bytes
+    init: Optional[int]                 # traced init offset, if the unit has one
+    spans: List[Tuple[int, int]]        # located framed procedures, segment-relative
+    chunks: List[Tuple[int, int]]       # RET-aligned ranges over the non-span rest
+
+
+def analyse_unit(data: bytes, paragraph: int) -> UnitAnalysis:
+    """Entry handling for one unit segment: init, spans, chunk fallback.
+
+    The spec for per-unit analysis entry (TODO item 1): the unit's
+    init offset comes from `unit_init_entries` (init-less units get
+    none and need no entry handling); framed procedures come from
+    the same prologue-to-epilogue locator the main segment uses;
+    every non-span gap is covered by RET-aligned chunk ranges via
+    `_chunk_bounds`, so frameless code (unit 1C0Fh's tail) still
+    gets entry ranges. Spans plus chunks tile the whole segment.
+    """
+    from .reconstruct import analyse, _chunk_bounds, _procedure_spans
+
+    art = detect(data)
+    if art.kind != "exe" or art.version != "7.0":
+        raise ValueError("unit analysis needs a TP 7.0 EXE")
+    mz = parse_mz(data)
+    bounds = mz.relocation_segment_ranges()
+    if paragraph not in [start for start, _ in bounds]:
+        raise ValueError(f"paragraph {paragraph:#x} starts no segment")
+    end = next(e for s, e in bounds if s == paragraph)
+    base, size = paragraph * 16, (end - paragraph) * 16
+    seg = mz.image[base:base + size]
+    relocs = {r - base for r in
+              {s * 16 + o for s, o in mz.relocs}
+              if base <= r < base + size}
+    spans = _procedure_spans(seg)
+    chunks = []
+    prev = 0
+    for start, stop in spans + [(size, size)]:
+        if start > prev:
+            insns = disassemble(seg[prev:start], prev, relocs)
+            chunks.extend((a, b) for a, b in
+                          _chunk_bounds(seg, insns, prev, start))
+        prev = max(prev, stop)
+    inits = unit_init_entries(data)
+    return UnitAnalysis(paragraph, size, inits.get(paragraph), spans, chunks)
