@@ -1,0 +1,149 @@
+"""Segment qualification for TP 7.0 EXEs: main, unit, stdlib, filler.
+
+`relocation_segment_ranges` delimits the linked segments; this
+classifies each one so later passes know what to decode: the main
+program segment, user-unit segments, the standard-library segment,
+and zero-dominant padding tails with no relocation sites (which
+carry no code and are never emitted as units). Method per segment:
+paragraph range and size, printable-ASCII share, far-call count
+from a linear sweep, and verbatim code-window matches against the
+bundled TURBO.TPLs with loader-relocated words wildcarded (a
+verbatim match fails because linking rewrites segment words).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from .detect import detect
+from .disasm import disassemble
+from .mz import parse_mz
+from .toolchain import repo_root
+
+_TPL_VERSIONS = ("7.0", "7.01")
+_TPL_NAMES = {"7.0": "tools/tp70/TURBO.TPL", "7.01": "tools/tp701/TURBO.TPL"}
+_WINDOW = 128
+_KEY_MIN = 24
+
+
+@dataclass
+class Segment:
+    paragraph: int            # segment base, in paragraphs
+    size: int                 # segment length, in bytes
+    kind: str                 # "main", "unit", "stdlib", or "filler"
+    ascii_share: int          # percent of bytes in 20h..7Eh
+    far_calls: int            # far transfers in a linear sweep
+    tpl_hit: Optional[str] = None   # TPL version with a verified code window
+
+
+def bundled_tpls() -> Dict[str, bytes]:
+    """Bundled TURBO.TPL images by version, skipping files not installed."""
+    out = {}
+    for version in _TPL_VERSIONS:
+        path = repo_root() / _TPL_NAMES[version]
+        if path.is_file():
+            out[version] = path.read_bytes()
+    return out
+
+
+def _clean_runs(dirty: set, size: int):
+    """Maximal [start, end) runs of `size` bytes avoiding `dirty` offsets."""
+    runs, start = [], None
+    for k in range(size + 1):
+        if k not in dirty:
+            if start is None:
+                start = k
+        elif start is not None:
+            runs.append((start, k))
+            start = None
+    if start is not None:
+        runs.append((start, size))
+    return runs
+
+
+def tpl_matches(seg: bytes, base: int, relocs: set, tpl: bytes,
+                max_windows: int = 24) -> bool:
+    """One verified code window of `seg` in `tpl`, else False.
+
+    `base` is the segment's image offset and `relocs` holds image
+    offsets of loader-relocated words, which are wildcarded on both
+    sides. Only low-ASCII windows count, so per-program string
+    tables cannot match; at most `max_windows` windows are tried.
+    """
+    tried = 0
+    for off in range(0, len(seg) - _WINDOW, 512):
+        if tried >= max_windows:
+            break
+        win = seg[off:off + _WINDOW]
+        if sum(1 for b in win if 0x20 <= b < 0x7F) > _WINDOW // 2:
+            continue
+        tried += 1
+        dirty = {r - (base + off) for r in relocs
+                 if base + off <= r < base + off + _WINDOW}
+        dirty.update({d + 1 for d in list(dirty)})
+        keys = [(a, b) for a, b in _clean_runs(dirty, _WINDOW)
+                if b - a >= _KEY_MIN]
+        if not keys:
+            continue
+        a, b = max(keys, key=lambda t: t[1] - t[0])
+        key = bytes(win[a:b])
+        pos = tpl.find(key)
+        while pos >= 0:
+            cand = tpl[pos - a:pos - a + _WINDOW]
+            if len(cand) == _WINDOW and all(
+                    c == w for k, (c, w) in enumerate(zip(cand, win))
+                    if k not in dirty):
+                return True
+            pos = tpl.find(key, pos + 1)
+    return False
+
+
+def qualify_segments(data: bytes) -> List[Segment]:
+    """Classify every relocation-delimited segment of a TP 7.0 EXE.
+
+    Precedence: the entry segment is main; a segment with no
+    relocation sites and majority-zero bytes is filler; the
+    segment holding the main program's System far-call target is
+    stdlib; a segment with a verified TPL code window is stdlib
+    too (covers unknown-build inputs whose System paragraph is
+    not detected); the rest are user units. Unknown-build library
+    code reads as unit, which decodes rather than skips: the safe
+    direction until the build is identified.
+    """
+    from .reconstruct import analyse
+
+    art = detect(data)
+    if art.kind != "exe" or art.version != "7.0":
+        raise ValueError("segment qualification needs a TP 7.0 EXE")
+    mz = parse_mz(data)
+    _, _, system_seg, _, _ = analyse(data)
+    relocs = {seg * 16 + off for seg, off in mz.relocs}
+    tpls = bundled_tpls()
+    out = []
+    for start, end in mz.relocation_segment_ranges():
+        base, size = start * 16, (end - start) * 16
+        seg = mz.image[base:base + size]
+        inside = [r for r in relocs if base <= r < base + size]
+        zeros = sum(1 for b in seg if b == 0)
+        ascii_share = sum(1 for b in seg if 0x20 <= b < 0x7F)
+        ascii_share = ascii_share * 100 // max(len(seg), 1)
+        far_calls = sum(1 for i in disassemble(seg, 0, set())
+                        if i.far_call is not None)
+        hit = None
+        kind = "unit"
+        if start == mz.cs:
+            kind = "main"
+        elif not inside and zeros * 2 >= len(seg):
+            kind = "filler"
+        elif system_seg is not None and start <= system_seg < end:
+            kind = "stdlib"
+            hit = next((v for v, tpl in tpls.items()
+                        if tpl_matches(seg, base, relocs, tpl)), None)
+        else:
+            hit = next((v for v, tpl in tpls.items()
+                        if tpl_matches(seg, base, relocs, tpl)), None)
+            if hit is not None:
+                kind = "stdlib"
+        out.append(Segment(start, size, kind, ascii_share, far_calls, hit))
+    return out

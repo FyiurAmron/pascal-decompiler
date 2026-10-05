@@ -619,6 +619,33 @@ def test_word_const_assign_bombki_sites():
     assert sum(1 for _, v in body if v >= 0x8000) == 6
 
 
+def test_qualify_segments_bombki():
+    """BOMBKI segments: main, four user units, stdlib, filler.
+
+    Only the System segment verifies against the bundled TURBO.TPLs
+    (reloc-masked code windows); the 96-byte zero-dominant tail with
+    no relocation sites is filler, never a unit.
+    """
+    from tpdecomp.segments import qualify_segments
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    segs = qualify_segments(data)
+    assert [(s.paragraph, s.kind) for s in segs] == [
+        (0x0, "main"), (0xF5D, "unit"), (0x129D, "unit"),
+        (0x1BC4, "unit"), (0x1C0F, "unit"), (0x1C71, "stdlib"),
+        (0x1D49, "filler")]
+    assert [s.size for s in segs] == [
+        62928, 13312, 37488, 1200, 1568, 3456, 96]
+    stdlib = [s for s in segs if s.kind == "stdlib"]
+    assert len(stdlib) == 1 and stdlib[0].tpl_hit == "7.0"
+    assert all(s.tpl_hit is None for s in segs if s.kind == "unit")
+
+
+def test_qualify_segments_rejects_non_70():
+    from tpdecomp.segments import qualify_segments
+    with pytest.raises(ValueError):
+        qualify_segments(fx("tp55", "EMPTY.EXE"))
+
+
 def test_tpc_rejected_spellings_become_data():
     """Capstone spellings TPC rejects: Error 5 for xlatb/int1, Error 155 over 7Fh."""
     from tpdecomp.disasm import basm
