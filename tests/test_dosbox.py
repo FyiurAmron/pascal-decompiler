@@ -225,6 +225,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         rebuilt.word(site) for site in rebuilt.reloc_linear()
         if main_segment * 16 <= site < main_segment * 16 + bombki_end)
     assert rebuilt_targets == expected
+    assert all(segment == start_para
+               for start_para, segment in linked_segments.items())
     ranges = original.relocation_segment_ranges()[1:]
     for index, (start_para, end_para) in enumerate(ranges):
         if kinds.get(start_para) == "filler":

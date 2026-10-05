@@ -1795,8 +1795,11 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
     out.append(f"program {_pascal_ident(name)};")
     if code_units:
+        # TPC links units in reverse uses order (probe V1: reversed
+        # uses link at the original paragraphs), so list them in
+        # descending paragraph order to reproduce the original layout.
         out.append("uses " + ", ".join(
-            code_units[segment][0] for segment in sorted(code_units)) + ";")
+            code_units[segment][0] for segment in sorted(code_units, reverse=True)) + ";")
     if pre_groups or len(body_groups) > 1:
         # One statement part cannot hold the whole code (TPC rejects it with
         # Error 124), so each piece becomes a called procedure: procedures are

@@ -119,10 +119,17 @@ it, either from a far call (opcode 9Ah three bytes
 before the site) or from any relocated word beyond
 the main segment. Verified for BOMBKI: the whole
 project compiles under TPC 7.0 in DOSBox-X, all six
-unit segments (57120 image bytes) reproduce their
+segments across five units (57120 image bytes) reproduce their
 original bytes exactly at the paragraphs the linker
 chooses, and the rebuilt main segment carries one
 relocation per resolved far call (3222 = 3222).
+Padding tails merge into the preceding object (their TPDR name
+kept as an extra OMF public, so existing fixups link unchanged)
+and no unit is emitted for them; standard-library segments are
+annotated as never decoded. TPC links units in reverse uses
+order, so the main uses clause lists units in descending
+paragraph order and the linked units land at the original
+paragraphs (BOMBKI union_diff 57 runs, down from 124).
 The standalone single-file listing is unchanged:
 without `--project-dir` the far calls stay as db
 data exactly as before.

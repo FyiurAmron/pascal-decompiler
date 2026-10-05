@@ -1306,3 +1306,15 @@
   defined, implemented, and anchored, so TODO item 1 drops and
   the queue renumbers to six items. End-to-end validation waits
   on the pilot unit decode.
+
+- Unit link order from the uses clause, Plan C (2026-10-05):
+  TPC links units in reverse uses order. Status-quo ascending
+  uses linked TPD1BC4 first (MAP f5d,fa8,12e8,1c0f,1c71); the
+  single-variable probe V1 (main uses reversed, everything else
+  identical) links 0F5D,129D,1BC4,1C0F,1C71 at the original
+  paragraphs exactly. `reconstruct` therefore emits the main
+  uses clause in descending paragraph order; the MAP gate now
+  asserts linked paragraphs equal original paragraphs.
+  Union_diff falls from 124 to 57 runs (32 P1-family
+  re-encodings + 25 body runs; the 67 permuted-unit segment
+  words are gone).
