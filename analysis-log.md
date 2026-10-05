@@ -1381,3 +1381,31 @@
   Append share one body via dx=0xD7B1/B2/B3. Catalog records
   the Reset entry fingerprint too; behavior notes upgraded
   from shape-fit to probe-proven.
+
+- Decompilation performance, profile and proposals (2026-10-05):
+  smoke baselines `time de.py tests/BOMBKI.EXE` 13.0s,
+  OTCHLAN 5.1s. cProfile (21.4s under profiler) attributes:
+  `_convert_crossed` 10.7s over 8564 calls (the per-mark full
+  rescans in `_split_statements`: ~110 stmt/call marks times
+  thousands of lines times refs, with 5.3M dict.get and 8M
+  min/max calls); Capstone one-insn-at-a-time `disasm` 2.4s
+  over 272K calls; `_pascal_string_runs` range checks 2.3s
+  (per-start genexpr over code offsets, 6.9M iterations);
+  `disassemble` wrapper overhead 2.8s; `sweep_until` 1.7s.
+  Live `-v` output confirms it: analyse 0.2s, groups 12.6s.
+  Proposals, biggest first: P1 index label edges once per
+  split instead of rescanning per mark (about 10s);
+  P2 prefix-sum blocked array for the string range checks
+  (about 2s); P3 batch Capstone calls per buffer; P4 reuse
+  the analyse pass and probe-split item lists inside
+  `_asm_groups` instead of rebuilding both; P5 fold
+  `sweep_until` into the batched sweep. None implemented yet.
+
+- Sub-phase progress (2026-10-05): the 12.7s silence sat in the
+  probe `_split_statements` retry loop (one pass holds all 8564
+  mark rescans), so progress threads into `_asm_groups` stages
+  and splitter passes/marks, throttled to one line per second
+  (fast calls stay silent). Live `-v` now narrates the long
+  pole: passes 27 to 77 with mark positions, pieces cut, body
+  split, groups, var, emit. Deterministic unit test fakes the
+  clock; the phase-order test ignores indented sub-lines.
