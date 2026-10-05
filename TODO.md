@@ -15,6 +15,8 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 3. Implement automatic library-unit identification (System via
    StackCheck shape and offset, other RTL units via TPL fingerprint
    match) so library segments are skipped and only user units decode.
+   The matcher exists as `qualify_segments` (tpdecomp/segments.py);
+   wiring it into the decode pipeline is pending.
 
 4. Extend Pascal short-string recognition beyond pre-entry tables (pre-entry records
    already carry the three-kind confidence split: code-referenced, plain, possible).
