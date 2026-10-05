@@ -1430,3 +1430,44 @@
   O(N) walks, defensive copies 0.1s (kept: poisoning safety).
   P4 probe-rebuild reuse declined (saves under 0.5s for real
   restructuring risk). Floor stands near 2.5s; thread closed.
+
+- String recognition beyond the pre-entry tables (TODO item 1,
+  2026-10-05). Measurements first, before any code:
+  - The main segment is complete already. Every located span's
+    linear sweep consumes the span whole (instruction bytes ==
+    span bytes, measured equal), so no record can hide inside one;
+    all 1897 pre-entry relocations and 1384 body ones fall outside
+    every candidate record; and re-running the detector with span
+    blocking replaced by body-instruction blocking yields the same
+    record set. Nothing is missed, and the current union blocking
+    (spans + relocs + body starts) is the strongest of the three.
+  - Unit segments were unread: the four BOMBKI user units hold 691
+    records and the seven OTCHLAN ones 599. `unit_strings` applies
+    the pre-entry detector there with the same evidence rules
+    (spans own their bytes, in-segment relocations own theirs) and
+    the same three-kind confidence split, with code-reference
+    evidence taken from the located spans' direct operands.
+  - Relocation evidence is safe for unit data: filtering on the
+    segment that *holds* the word (not on its value, which is the
+    segment it points at) blocks nothing extra - all in-segment
+    relocation sites already sit inside located spans. Filtering by
+    word value instead destroys 40 real records, since a string pool
+    can hold bytes that spell a paragraph number.
+  - Residual, by design: BOMBKI unit 1C0Fh (OTCHLAN's 1B4Ch, the
+    same unit) is one frameless routine, so the prologue locator
+    claims 59 of 1568 bytes and 27 records read as `possible` where
+    the bytes are code. Blocking with chunk-region disassembly was
+    measured and rejected: unit pools live in the chunk regions, so
+    it removes all 741 real records. Reachability from entries needs
+    full entry discovery, which is the unit decoder (TODO item 5),
+    so the residual waits for it and is recorded there.
+  - Tallies now pinned by tests: BOMBKI 12/30/1/19 runs and
+    215/433/15/28 records (210, 430, 14 code-referenced), OTCHLAN
+    15/172/163/198/1/27/48 - including 1CDDh's `a`..`z` one-byte
+    keyboard table, which single-byte records classify as `possible`
+    exactly as in the main segment.
+  - Far-call resolution re-measured while checking that claim:
+    1896 of 1897 pre-entry and 1379 of 1384 body relocation sites
+    decode as lcall (3275 lcall lines in the listing), so 6 sites
+    stay as db data, not the 60 the older entry counted. All six
+    sit inside located spans where the linear sweep drifts.
