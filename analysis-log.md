@@ -1206,3 +1206,19 @@
   head bytes, sweep stats; the linear-sweep code/frame
   fractions do not discriminate on dense x86 and were
   replaced by ASCII share plus far-call counts).
+
+- Segment qualification, general tool (2026-10-05):
+  `tpdecomp/segments.py: qualify_segments` classifies every
+  relocation-delimited segment of any TP 7.0 EXE as main, unit,
+  stdlib, or filler: entry segment is main; no relocation sites
+  plus majority-zero bytes is filler; the segment holding the
+  main program's System far-call target is system; a segment
+  with a reloc-masked code window verified against the bundled
+  TURBO.TPLs is system too; the rest are user units. Unknown-build
+  library code reads as unit (decodes rather than skips: the safe
+  direction). BOMBKI qualifies as main, four units, stdlib
+  (tpl_hit 7.0), filler - the same verdict as the manual
+  inventory. Anchored in tests/test_static.py (segment kinds,
+  sizes, tpl_hit, plus the non-7.0 ValueError path). This is the
+  matcher TODO item 3 needs; wiring it into the decode pipeline
+  (skipping library segments, decoding user units) is pending.
