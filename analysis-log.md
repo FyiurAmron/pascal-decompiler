@@ -1166,3 +1166,23 @@
   target EXE's own System segment and reproduce them by compiling
   the whole rebuilt program; a small probe program cannot
   calibrate them, so tools/tp701 is not needed for this.
+
+- Word-constant-assignment family, item 4 first shape (2026-10-05):
+  probe build/tmp/wordasg_probe.py compiled three programs under TPC
+  7.0. Plain Pascal `GW := 10` emits frame `55 89 e5 31 c0 9a ..`
+  plus statement `c7 06 5000 0a00` plus `5d c3`; the assembler
+  spelling `mov word ptr [GW], 10` emits the identical statement
+  bytes `c7 06 5000 0a00` (frameless, so no span is located for
+  it); `GW := 1; GW := 500;` emits two C7 06 in a row. The frame
+  matches BOMBKI's span heads, so the shape catalogues as
+  `Gxxxx := N;`. Catalog lives in `word_const_assign`
+  (tpdecomp/disasm.py): raw C7 06 bytes decide, relocated words
+  never qualify, value stays unsigned with signedness left to
+  the var model. BOMBKI holds 98 pre-entry sites over 24 targets
+  (values 1..500, all positive) and 89 body sites over 13
+  targets, 6 of them high-bit (negative under Integer typing);
+  anchored in tests/test_static.py. Emission stays deferred: a
+  converted piece would need mixed Pascal/asm in one plain
+  procedure (pieces also carry db far-calls no Pascal form can
+  express), plus Pascal statement costs for the Error124 metric.
+  Negative-value codegen (`GI := -10`) is unprobed.

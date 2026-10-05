@@ -7,7 +7,7 @@ from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build, shift_helper_form, stackcheck_offset
 from tpdecomp.cli import main
-from tpdecomp.disasm import Insn, db_note, disassemble
+from tpdecomp.disasm import Insn, db_note, disassemble, word_const_assign
 from tpdecomp.reconstruct import (_Line, _asm_groups, _chunk_bounds,
                                   _convert_cross_chunk, _direct_references,
                                   _group_metric, _pascal_string_runs,
@@ -564,6 +564,59 @@ def test_far_names_db_note_names_system_transfer():
         "far transfer to System.ParamCount, emitted as data"
     assert db_note(ins, {}, 0x1C71, None) == "segment reloc, emitted as data"
     assert db_note(ins, {}, 0x1C71, {}) == "segment reloc, emitted as data"
+
+
+def test_word_const_assign_shape():
+    """C7 06 recognizer: synthetic shapes plus BOMBKI-anchored sites.
+
+    Probe build/tmp/wordasg_probe.py proves plain Pascal `GW := N`
+    emits the same C7 06 bytes as the assembler spelling, so the
+    shape catalogues as `Gxxxx := N;`. Emission stays deferred:
+    pieces carry db far-calls no Pascal procedure can express.
+    """
+    hit = Insn(0x1748, bytes.fromhex("c7068e010a00"), "mov",
+               "word ptr [0x18e], 0xa")
+    assert word_const_assign(hit) == (0x18E, 10)
+    assert word_const_assign(Insn(0, bytes.fromhex("c7065000f401"),
+                                  "mov", "word ptr [0x50], 0x1f4")) == (0x50, 500)
+    reg = Insn(0, bytes.fromhex("c7000a00"), "mov",
+               "word ptr [bx+si], 0xa")
+    assert word_const_assign(reg) is None
+    fixed = Insn(0, bytes.fromhex("c7068e010a00"), "mov",
+                 "word ptr [0x18e], 0xa", reloc=True)
+    assert word_const_assign(fixed) is None
+    other = Insn(0, b"\x89\x06\x50\x00", "mov", "word ptr [0x50], ax")
+    assert word_const_assign(other) is None
+    short = Insn(0, b"\xC7\x06\x50", "mov", "word ptr [0x50]")
+    assert word_const_assign(short) is None
+
+
+def test_word_const_assign_bombki_sites():
+    """BOMBKI holds 98 pre-entry and 89 body sites; values mostly 1..500.
+
+    Six body sites carry values with the high bit set (negative
+    once the Integer-typed target renders them signed); the
+    recognizer reports the raw unsigned word and leaves
+    signedness to the var model.
+    """
+    from tpdecomp.reconstruct import _pre_entry_segments
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    _, split, _, _, relocs = analyse(data)
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, set(relocs))
+    pre = [word_const_assign(i) for insns in pre_insns.values() for i in insns]
+    pre = [s for s in pre if s is not None]
+    assert len(pre) == 98
+    assert len({a for a, _ in pre}) == 24
+    assert (0x18E, 10) in pre
+    assert (0x62, 10) in pre
+    assert min(v for _, v in pre) == 1
+    assert max(v for _, v in pre) == 500
+    body = [s for i in split.body
+            if (s := word_const_assign(i)) is not None]
+    assert len(body) == 89
+    assert len({a for a, _ in body}) == 13
+    assert (0x1D6, 11) in body
+    assert sum(1 for _, v in body if v >= 0x8000) == 6
 
 
 def test_tpc_rejected_spellings_become_data():
