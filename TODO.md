@@ -94,8 +94,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    2026-10-05: word constant assignment (`mov word ptr [imm],imm`
    as `Gxxxx := N;`, probe wordasg_probe plus `word_const_assign`
    with anchored tests; BOMBKI 98 pre-entry + 89 body sites).
-   Emission needs mixed Pascal/asm procedures and Pascal metric
-   costs, so it stays deferred.
+   Body sites emit since 2026-10-05 (89 `G :=` statements via
+   the `stmt` line flag; a 2-byte pad holds ds:0052h while file
+   I/O stays hidden). Pre-entry emission needs per-piece
+   plain-procedure conversion; the writeln family removes
+   the pad.
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the
