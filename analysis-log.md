@@ -1290,3 +1290,19 @@
   toolchain). Test side: the MAP gate skips filler ranges via
   `qualify_segments` (host-mapped counts), plus an emulator-free
   bundle-shape test.
+
+- Anonymous unit-procedure naming, Plan A (2026-10-05): units keep
+  bundle names (TPD{para}), procedures are P{offset} (entries tile,
+  so unique per unit; inits need no name - they become the unit
+  init section). Far references resolve to TPD{para}.P{off} only
+  at known entries; stdlib helpers (1949 BOMBKI calls) and
+  mid-range code (33) keep the linkable TPDR form. BOMBKI: 95
+  named entries, 21 entry calls resolve (all 0F5D into 129D).
+  Pure functions plus anchored tests in tpdecomp/segments.py;
+  no emitter changes.
+
+- Naming queue item closed (2026-10-05): the anonymous-procedure
+  scheme (`unit_name`, `proc_name`, `proc_map`, `far_proc_ref`)
+  defined, implemented, and anchored, so TODO item 1 drops and
+  the queue renumbers to six items. End-to-end validation waits
+  on the pilot unit decode.

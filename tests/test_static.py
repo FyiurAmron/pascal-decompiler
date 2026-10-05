@@ -640,6 +640,35 @@ def test_qualify_segments_bombki():
     assert all(s.tpl_hit is None for s in segs if s.kind == "unit")
 
 
+def test_unit_proc_naming_scheme():
+    """Anonymous names are deterministic, valid, collision-free.
+
+    Units keep bundle names, procedures are P{offset} (entries tile,
+    so offsets are unique per unit), and far references resolve to
+    qualified names only at known entries - stdlib helpers and
+    mid-range code keep the linkable TPDR form byte-identical to
+    basm's. BOMBKI: 95 named entries, 21 entry calls resolve.
+    """
+    from tpdecomp.segments import (analyse_unit, far_proc_ref, proc_map,
+                                   proc_name, qualify_segments, unit_name)
+    assert unit_name(0xF5D) == "TPD0F5D"
+    assert proc_name(0x22B) == "P022B"
+    assert unit_name(0x1C71).isidentifier() and proc_name(0).isidentifier()
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    kinds = {s.paragraph: s.kind for s in qualify_segments(data)}
+    maps = {}
+    for para in (0xF5D, 0x129D, 0x1BC4, 0x1C0F):
+        maps[para] = proc_map(analyse_unit(data, para))
+    assert [len(m) for m in maps.values()] == [25, 64, 3, 3]
+    qualified = {f"{unit_name(p)}.{n}" for p, m in maps.items() for n in m.values()}
+    assert len(qualified) == 95
+    assert maps[0x1C0F][0xD] == "P000D"
+    assert far_proc_ref(0x129D, 0x3114, kinds, maps) == "TPD129D.P3114"
+    assert far_proc_ref(0x1C71, 0x701, kinds, maps) == "TPDR1C71 + 0701h"
+    assert far_proc_ref(0x1C0F, 0x1CC, kinds, maps) == "TPDR1C0F + 01CCh"
+    assert far_proc_ref(0x1234, 0, kinds, maps) == "TPDR1234"
+
+
 def test_analyse_unit_tiles_bombki_units():
     """Per-unit entry: traced init, located spans, chunked remainder.
 

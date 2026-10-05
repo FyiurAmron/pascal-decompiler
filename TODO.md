@@ -5,16 +5,13 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 ## Remaining work
 
-1. Define the anonymous-procedure naming and cross-unit far-call
-   target scheme for units decoded without their TPU symbol tables.
-
-2. Implement automatic library-unit identification (System via
+1. Implement automatic library-unit identification (System via
    StackCheck shape and offset, other RTL units via TPL fingerprint
    match) so library segments are skipped and only user units decode.
    The matcher exists as `qualify_segments` (tpdecomp/segments.py);
    wiring it into the decode pipeline is pending.
 
-3. Extend Pascal short-string recognition beyond pre-entry tables (pre-entry records
+2. Extend Pascal short-string recognition beyond pre-entry tables (pre-entry records
    already carry the three-kind confidence split: code-referenced, plain, possible).
    Keep ambiguous bytes hexadecimal rather than guessing at code or other data.
    The detector also has false positives in code regions (analysis-log.md, 2026-10-02):
@@ -22,7 +19,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    records, so the pre-entry has less real string data and more code than the
    segment map shows; boundary detection must align with instruction boundaries.
 
-4. Improve the BOMBKI round trip as far as stock TPC 7.0 allows.
+3. Improve the BOMBKI round trip as far as stock TPC 7.0 allows.
    Achieved: the intended byte stream is exact; the pre-entry
    is emitted as RET-aligned chunk procedures with no frame
    glue, so all 1843 resolved pre-entry relocation sites land
@@ -70,7 +67,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    segments the rebuilt image carries past the original's
    1D4F image end.
 
-5. Improve the OTCHLAN round trip as far as stock TPC 7.0 allows.
+4. Improve the OTCHLAN round trip as far as stock TPC 7.0 allows.
    Same achieved state and blockers; per-part displacement +3/-2/-7
    (negative where TPC's benign re-encodings save more than the glue
    adds). OTCHLAN links an unknown TP build (StackCheck at 0530,
@@ -80,7 +77,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    StackCheck at 0530. Additionally the 65280 image bytes
    beyond the code segment are not reconstructed.
 
-6. Convert statement patterns to native Pascal with
+5. Convert statement patterns to native Pascal with
    probe-verified codegen, one pattern family at a time,
    starting with item 4's P2 statements: comparisons,
    word/longint/string assignments, writeln arities,
@@ -105,7 +102,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    Emission needs mixed Pascal/asm procedures and Pascal metric
    costs, so it stays deferred.
 
-7. Resolve calls: System and runtime far calls to native
+6. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the
    helper-shape catalog where anonymous; near
    inter-procedure calls to Pascal calls once signatures
@@ -115,7 +112,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    into other units stay linkable TPDR symbols until those
    units are recursively decompiled (future).
 
-   Order: 6 next (the procedure blocks are done, so each
+   Order: 5 next (the procedure blocks are done, so each
    family is byte-verified per procedure region), then near-call
    signatures once emitted (BOMBKI needs none - all 21
    near calls pass nothing). BOMBKI first; OTCHLAN stays
