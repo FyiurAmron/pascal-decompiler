@@ -46,15 +46,18 @@ def _disassemble_cached(code: bytes, base: int,
                         relocs: frozenset) -> Tuple[Insn, ...]:
     md = Cs(CS_ARCH_X86, CS_MODE_16)
     md.detail = True
+    # One pass per buffer: invalid bytes come back as id-0 data
+    # records and decoding continues, exactly like the old
+    # per-position retry (one db byte, then retry at pos + 1).
+    md.skipdata = True
     out: List[Insn] = []
-    pos = 0
-    while pos < len(code):
-        got = list(md.disasm(code[pos:], base + pos, count=1))
-        if not got: # undecodable byte: keep it as data so output stays total
-            out.append(Insn(base + pos, code[pos:pos + 1], "db", f"{code[pos]:02X}h"))
-            pos += 1
+    for i in md.disasm(code, base):
+        if i.id == 0:
+            for k in range(i.size):
+                byte = code[i.address - base + k]
+                out.append(Insn(i.address + k, bytes((byte,)),
+                                "db", f"{byte:02X}h"))
             continue
-        i = got[0]
         raw = bytes(i.bytes)
         ins = Insn(i.address, raw, i.mnemonic, i.op_str)
         ins.reloc = any((i.address + k) in relocs for k in range(len(raw) - 1))
@@ -68,7 +71,6 @@ def _disassemble_cached(code: bytes, base: int,
             # wraps within the segment (e.g. 0FFFFEEB0h is really 0EEB0h).
             ins.branch_target = i.operands[0].imm & 0xFFFF
         out.append(ins)
-        pos += len(raw)
     return tuple(out)
 
 
