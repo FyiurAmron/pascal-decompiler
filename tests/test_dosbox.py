@@ -163,12 +163,13 @@ def test_units_round_trip(tp):
 
 
 def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
-    """The union: Pascal main segment plus OMF-bundled linked segments.
+    """The union: Pascal main segment plus source/OMF linked units.
 
-    Every relocation-delimited segment beyond the main one is preserved
-    byte-for-byte (after rewriting relocated segment words to the
-    paragraphs the linker chose), and the pre-entry relocation sites
-    of the reconstructed main segment match the original's.
+    Every relocation-delimited segment beyond the main one is preserved,
+    allowing only the measured native-WriteLn substitutions in source
+    unit 1BC4h. Opaque segments are byte-identical after relocation words
+    are rewritten to the linker-selected paragraphs. The pre-entry
+    relocation sites of the main segment match the original's.
     BOMBKI links the 7.01 toolchain (see detect_build).
     """
     _require_toolchain("7.01")
@@ -181,7 +182,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                if filename.endswith(".OBJ")}
     output = dosbox.compile_all("7.01", sources, objects=objects)
     rebuilt = parse_mz(output["BOMBKI.EXE"])
-    map_segments = parse_map(output["BOMBKI.MAP"].decode("latin1")).segments
+    link_map = parse_map(output["BOMBKI.MAP"].decode("latin1"))
+    map_segments = link_map.segments
     main_segment = next(segment for segment, name in map_segments.items()
                         if name.lower() == "bombki")
     # Every far call the linear disassembly resolves (pre-entry and
@@ -206,13 +208,19 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                    if main_segment * 16 <= site
                    < main_segment * 16 + original.ip}
     assert rebuilt_pre == resolved_pre
+    # The observed 1BC4h far entry is exposed by its discovered unit
+    # procedure name; BASM uses that public directly instead of a base
+    # symbol plus a numeric offset.
+    assert "call P022B" in sources["BOMBKI"]
+    assert rebuilt.image[0x16F9:0x16FE] == original.image[0x16F9:0x16FE]
     # Piece 0Bh now regenerates its six WriteLn(Text, literal) shapes.
     # TPC uses its own Text.WriteStr helper (0670h rather than the
     # original's 0701h) and its own System segment; the other two helper
     # offsets and all 28-byte call-site positions remain exact.
     converted_sites = (0x51E3, 0x5220, 0x525D,
                        0x529A, 0x52DE, 0x5322)
-    assert len(re.findall(r"^[ \t]*WriteLn\(G07A2,", sources["BOMBKI"], re.M)) \
+    assert len(re.findall(r"^[ \t]*WriteLn\(TPD1BC4\.Globals\.G07A2,",
+                          sources["BOMBKI"], re.M)) \
         == len(converted_sites)
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
@@ -239,6 +247,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         linked_segments[start_para] = next(
             segment for segment, name in map_segments.items()
             if name == f"TPD{start_para:04X}")
+    assert link_map.publics[(linked_segments[0x1BC4], 0x022B)] == "P022B"
     hosts = {}
     for start_para, _ in original.relocation_segment_ranges()[1:]:
         if kinds.get(start_para) == "filler":
@@ -279,6 +288,23 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                     expected[relative_site:relative_site + 2] = \
                         linked_segments[target].to_bytes(2, "little")
                     assert linked_segment * 16 + relative_site in rebuilt.reloc_linear()
+        if start_para == 0x1BC4:
+            # The source-emitted title-screen procedure regenerates its
+            # 15 hoisted records and all call sites. TPC's WriteStr helper
+            # is 0670h instead of the input's 0701h; native WriteLn calls
+            # target TPC's System segment instead of the opaque input unit.
+            unit_writes = (0x0240, 0x025C, 0x0278, 0x0294, 0x02B0,
+                           0x02CC, 0x02E8, 0x0304, 0x0320, 0x033C,
+                           0x0358, 0x0374, 0x0390, 0x03AC, 0x047C)
+            for address in unit_writes:
+                for relative, helper in ((13, 0x0670), (18, 0x05DD),
+                                         (23, 0x0291)):
+                    expected[address + relative + 1:address + relative + 3] = \
+                        helper.to_bytes(2, "little")
+                    expected[address + relative + 3:address + relative + 5] = \
+                        system_para.to_bytes(2, "little")
+                    assert linked_segment * 16 + address + relative + 3 \
+                        in rebuilt.reloc_linear()
         start = linked_segment * 16
         assert rebuilt.image[start:start + len(expected)] == expected, unit
 

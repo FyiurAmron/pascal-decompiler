@@ -118,30 +118,33 @@ can be regenerated under the same evidence rules.
 multi-file TP 7.0 project: the main program as the
 single-file Pascal reconstruction, plus one unit per
 relocation-delimited segment beyond the main code
-segment. Each unit's raw segment bytes are stored in
-a BINOBJ-compatible OMF object (tpdecomp/omf.py)
-linked through `{$L}` and an `external` procedure
-declaration, with the segment's internal
-cross-references emitted as OMF FIXUPP records
-naming the other units' symbols; the unit's own
-`uses` clause lists the units it references, and
-the files are emitted in dependency order. In the
-main program, every relocated far call the linear
-disassembly resolves is bound to the target
-segment's unit symbol (`call TPDRxxxx + XXh`), so
-TPC's linker emits the relocation the original image
-carries instead of the call becoming db data. The
-segment layout itself comes from the MZ relocation
+segment. Opaque units store their raw segment bytes in
+BINOBJ-compatible OMF objects (tpdecomp/omf.py), linked
+through `{$L}` and external procedure declarations;
+cross-references use OMF FIXUPP records naming the other
+units' symbols. The BOMBKI 1BC4h pilot is source-emitted
+instead: it regenerates the literal prefix and its one
+far procedure. Each unit's `uses` clause lists the units
+it references, and files are emitted in dependency order.
+In the main program, a far call to a discovered source entry
+uses its Pascal unit procedure name (for example,
+`call P022B`); other calls to verified entries use an
+entry public, and unknown offsets retain the segment
+base form (`call TPDRxxxx + XXh`). TPC's linker emits
+the original relocation instead of the call becoming
+db data. The segment layout itself comes from the MZ relocation
 table: the relocated segment values delimit the
 load-image ranges (mz.relocation_segment_ranges),
 and a segment is bundled when a relocation targets
 it, either from a far call (opcode 9Ah three bytes
 before the site) or from any relocated word beyond
 the main segment. Verified for BOMBKI: the whole
-project compiles under TPC 7.0 in DOSBox-X, all six
-segments across five units (57120 image bytes) reproduce their
-original bytes exactly at the paragraphs the linker
-chooses, and the rebuilt main segment carries one
+project compiles under TPC 7.0 in DOSBox-X; all six
+segment ranges across five unit modules (57120 image
+bytes) retain their original paragraph positions. Opaque
+unit bytes reproduce exactly, while the source-emitted
+1BC4h segment differs only by the verified WriteLn helper/
+System-target substitutions. The rebuilt main segment carries one
 relocation per resolved far call (3222 = 3222).
 Padding tails merge into the preceding object (their TPDR name
 kept as an extra OMF public, so existing fixups link unchanged)
@@ -307,6 +310,15 @@ stdlib, filler; unit inits System:0 and 1C0Fh:0Dh; unit tiles
 Anonymous unit procedures take bundle unit names (TPD{para}) with
 P{offset} procedure names (entries tile, so unique per unit;
 inits need no name - they become the unit init section). Far
-references resolve to qualified TPD{para}.P{off} calls only at
-known entries; stdlib helpers and mid-range code keep the
-linkable TPDR form (`far_proc_ref`, anchored tests).
+calls targeting verified far-procedure starts receive P{offset}
+external declarations and OMF publics, and BASM calls that public
+directly; unknown or frameless offsets retain the linkable TPDR
+form. The first source-emitted unit pilot is BOMBKI 1BC4h:
+P022B regenerates all 15 prefixed title strings and its frame,
+epilogue, word store, and remaining BASM bytes. Its 1200-byte code
+segment matches the input except for the probe-confirmed native
+WriteStr target (0670h instead of 0701h) and relocation to TPC's
+System segment. The bundle gate checks the full unit bytes and
+relocation positions. The three other BOMBKI user-unit segments and
+all detected standard-library code remain OMF-backed; standard-library
+segments are still never decoded.

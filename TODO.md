@@ -17,9 +17,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    segments with the same detector, evidence and confidence
    (evidence and measurements in analysis-log.md). Remaining:
    the frameless-unit residual (BOMBKI 1C0Fh, OTCHLAN 1B4Ch) needs
-   entry discovery, so it lands with the unit decoder under item 5;
-   emitting unit records as Pascal literals waits for the same
-   emitter.
+   entry discovery, so it lands with the unit decoder under item 5.
+   A conservative unit emitter landed 2026-10-06 for BOMBKI 1BC4h:
+   its 15 title records regenerate as native WriteLn literals;
+   other unit records still need their code entries and a verified
+   source emitter.
 
 2. Improve the BOMBKI round trip as far as stock TPC 7.0 allows.
    Achieved: the intended byte stream is exact; the pre-entry
@@ -32,10 +34,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    data-segment offset, so procedure-level constants can
    interleave with the globals; the multi-file project
    bundle (2026-10-03, filler merge and original-paragraph link
-   order 2026-10-05) preserves the 57120 image bytes beyond
-   the main code segment byte-for-byte as OMF-backed units
-   across five units (the padding tail merges into the
-   preceding object keeping its TPDR name), with every
+   order 2026-10-05) preserves the 57120 linked-segment image
+   bytes across five unit modules: opaque units are byte-exact,
+   while source-emitted 1BC4h differs only at verified WriteLn
+   helper/System relocation words (the padding tail merges into
+   the preceding object keeping its TPDR name), with every
    resolved far call a real relocation (3275
    rebuilt = 3275 resolved; re-measured 2026-10-05, the
    3222/3282 in the log counted the pre-entry's decoded
@@ -123,8 +126,8 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    TPC's System segment; the bundle gate pins those exact
    call-site substitutions. Next: extend the writeln family to
    mixed literal runs (including P2), host the 98 pre-entry
-   word-const statements, then continue to the 1BC4h pilot unit
-   decode.
+   word-const statements, then broaden the unit emitter beyond
+   its 1BC4h pilot.
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the
@@ -133,14 +136,18 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    are emitted (recovered: BOMBKI passes no arguments at
    any of its 21 near calls, OTCHLAN's argument lists are
    recovered but its round trip stays blocked); far calls
-   into other units stay linkable TPDR symbols until those
-   units are recursively decompiled (future).
+   into verified framed unit entries now use P{offset} publics;
+   BOMBKI's 1BC4h P022B is source-emitted and replaces its OMF
+   object. Other user-unit code remains linkable TPDR/OMF until the
+   conservative emitter covers it; standard-library code remains
+   skipped.
 
    Order: 4 next (the procedure blocks are done, so each
    family is byte-verified per procedure region), then near-call
    signatures once emitted (BOMBKI needs none - all 21
-   near calls pass nothing). BOMBKI first; OTCHLAN stays
-   blocked on its toolchain and var model.
+   near calls pass nothing). Recursive unit work has a first
+   byte-verified pilot; expand it after the next statement family.
+   BOMBKI first; OTCHLAN stays blocked on its toolchain and var model.
 
 ## Future goals
 

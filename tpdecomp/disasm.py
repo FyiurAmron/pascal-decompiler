@@ -359,22 +359,26 @@ def db_note(ins: Insn, labels: Dict[int, str],
 
 def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int],
          code_units: Optional[Dict[int, Tuple[str, str]]] = None,
-         far_names: Optional[Dict[int, str]] = None) -> str:
+         far_names: Optional[Dict[int, str]] = None,
+         unit_entries: Optional[Dict[int, Dict[int, str]]] = None) -> str:
     """Render one instruction as a BASM line (label rewriting, hex style, reloc notes).
 
     `far_names` maps System segment offsets to routine names; a bundled
     linkable call to a named offset carries the name as a comment.
+    `unit_entries` maps verified unit-procedure offsets to their public names.
     """
     if ins.far_call is not None:
         seg, off = ins.far_call
         if code_units and seg in code_units:
             # The target segment is bundled as its own unit: bind the
-            # transfer to the unit's exported symbol so the linker emits
-            # the relocation the original image carries.
+            # transfer to a verified far-entry public when one is known,
+            # otherwise use the unit's segment-base public plus its offset.
             _, symbol = code_units[seg]
-            suffix = f" + {off:04X}h" if off else ""
+            entry = (unit_entries or {}).get(seg, {}).get(off)
+            target = entry or symbol
+            suffix = f" + {off:04X}h" if off and entry is None else ""
             mnemonic = ins.mnemonic.replace("lcall", "call").replace("ljmp", "jmp")
-            text = f"{mnemonic} {symbol}{suffix}"
+            text = f"{mnemonic} {target}{suffix}"
             if seg == system_seg and far_names and off in far_names:
                 text += f"  {{ System.{far_names[off]} }}"
             return text

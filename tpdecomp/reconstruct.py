@@ -724,7 +724,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      literals: Optional[Dict[int, bytes]] = None,
                      text_names: Optional[Dict[int, str]] = None,
                      hoisted: Optional[Set[int]] = None,
-                     plain: Optional[Set[int]] = None
+                     plain: Optional[Set[int]] = None,
+                     unit_entries: Optional[Dict[int, Dict[int, str]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -849,7 +850,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # it stays an instruction instead of becoming data.
                 lines.append(_Line(
                     indent + basm(i, labels, system_seg, code_units,
-                                  far_names),
+                                  far_names, unit_entries),
                     nbytes=len(i.raw), insn=i, span=(i.addr, i.end)))
                 continue
             note = db_note(i, labels, system_seg, far_names)
@@ -870,12 +871,14 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 120,
                        code_offsets: Optional[Set[int]] = None,
                        labels: Optional[Dict[int, str]] = None,
                        referenced: Optional[Set[int]] = None,
-                       code_units: Optional[Dict[int, Tuple[str, str]]] = None
+                       code_units: Optional[Dict[int, Tuple[str, str]]] = None,
+                       unit_entries: Optional[Dict[int, Dict[int, str]]] = None
                        ) -> List[str]:
     """Format pre-entry bytes as compilable BASM within max_line (see _pre_entry_items)."""
     return [line.text for line in _pre_entry_items(data, indent, max_line,
-                                                   code_offsets, labels,
-                                                   referenced, code_units)]
+                                                    code_offsets, labels,
+                                                    referenced, code_units,
+                                                    unit_entries=unit_entries)]
 
 
 # Cut a statement part once its metric reaches this, leaving
@@ -1271,6 +1274,7 @@ def _asm_groups(data: bytes,
                 far_names: Optional[Dict[int, str]] = None,
                 var_names: Optional[Dict[int, Tuple[str, str]]] = None,
                 progress: Optional[Callable[[str], None]] = None,
+                unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
                ) -> Tuple[List[List[_Line]], List[List[_Line]]]:
     """(pre-entry chunk groups, body groups) for an asm-dialect program.
 
@@ -1322,6 +1326,7 @@ def _asm_groups(data: bytes,
     text_names: Dict[int, str] = {}
     plain_spans: Set[int] = set()
     hoisted: Set[int] = set()
+    pre_items: List[_Line] = []
     if split.pre_entry and system_seg is not None:
         from .mz import parse_mz
         image = parse_mz(data)
@@ -1336,16 +1341,17 @@ def _asm_groups(data: bytes,
             plain_spans, hoisted = _plain_spans(
                 split.pre_entry, pre_entry_relocs, writeln_sites,
                 literals, text_names)
-    pre_items: List[_Line] = []
     if split.pre_entry:
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
             labels=labels, referenced=referenced,
             code_units=code_units, system_seg=system_seg,
             far_names=far_names, writeln=writeln_sites, literals=literals,
-            text_names=text_names, hoisted=hoisted, plain=plain_spans)
+            text_names=text_names, hoisted=hoisted, plain=plain_spans,
+            unit_entries=unit_entries)
     body_items = _body_items(split, labels, system_seg, code_units,
-                             far_names, var_names=var_names)
+                             far_names, var_names=var_names,
+                             unit_entries=unit_entries)
     if progress is not None:
         progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
     groups = _split_statements(pre_items + body_items, progress)
@@ -1360,7 +1366,7 @@ def _asm_groups(data: bytes,
         code_units=code_units, system_seg=system_seg,
         far_names=far_names, writeln=writeln_sites, literals=literals,
         text_names=text_names, hoisted=hoisted,
-        plain=plain_spans) if split.pre_entry else []
+        plain=plain_spans, unit_entries=unit_entries) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     _mark_plain(split.pre_entry, pre_groups, plain_spans)
@@ -1369,7 +1375,8 @@ def _asm_groups(data: bytes,
     # (see _piece_entries).
     entries, starts = _piece_entries(pre_groups)
     body_fresh = _body_items(split, labels, system_seg, code_units,
-                             far_names, entries, starts, var_names)
+                             far_names, entries, starts, var_names,
+                             unit_entries)
     _convert_cross_chunk(pre_groups + [body_fresh])
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
@@ -1419,6 +1426,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 entries: Optional[Dict[int, int]] = None,
                 starts: Optional[Dict[int, int]] = None,
                 var_names: Optional[Dict[int, Tuple[str, str]]] = None,
+                unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, instructions, and statements.
 
@@ -1480,7 +1488,8 @@ def _body_items(split: Split, labels: Dict[int, str],
             # assembles as a linkable inter-segment call, so it
             # stays an instruction instead of becoming data.
             items.append(_Line("    " + basm(i, labels, system_seg,
-                                             code_units, far_names),
+                                             code_units, far_names,
+                                             unit_entries),
                                nbytes=len(i.raw), insn=i))
             continue
         if note is not None:
@@ -2095,7 +2104,8 @@ def _var_items(data: bytes, split: Split,
                        strings, integers)
 
 
-def _var_name_map(items) -> Dict[int, Tuple[str, str]]:
+def _var_name_map(items, global_unit: Optional[str] = None
+                  ) -> Dict[int, Tuple[str, str]]:
     """Data offset -> (Pascal name, kind) for word and Text variables.
 
     Names match `_emit_var_section` exactly (G + zero-padded hex).
@@ -2105,7 +2115,8 @@ def _var_name_map(items) -> Dict[int, Tuple[str, str]]:
     _body_items), and the Text entries exist for `WriteLn`
     statements (see _plain_spans).
     """
-    return {off: (f"G{off:04X}", kind)
+    prefix = f"{global_unit}.Globals." if global_unit else ""
+    return {off: (f"{prefix}G{off:04X}", kind)
             for kind, off, size in items
             if (kind in ("word", "integer") and size == 2)
             or kind == "text"}
@@ -2134,6 +2145,8 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
                 far_names: Optional["SystemSymbols"] = None,
                 progress: Optional[Callable[[str], None]] = None,
+                unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
+                global_unit: Optional[str] = None,
                ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -2165,17 +2178,19 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     if prof.dialect == "asm":
         var_items = _var_items(data, split, pre_relocs)
         if var_items:
-            var_section = _emit_var_section(var_items)
-            var_names = _var_name_map(var_items)
+            if global_unit is None:
+                var_section = _emit_var_section(var_items)
+            var_names = _var_name_map(var_items, global_unit)
         offsets = far_names.offsets if far_names else None
         pre_groups, body_groups = _asm_groups(data, code_units, offsets,
-                                              var_names, progress)
+                                              var_names, progress,
+                                              unit_entries)
         if progress is not None:
             stmts = sum(1 for group in pre_groups + body_groups
                         for line in group if line.stmt)
             progress(f"groups: {len(pre_groups)} pre-entry, "
                      f"{len(body_groups)} body, {stmts} statements")
-        if var_items and var_items[0][1] == 0x52 \
+        if global_unit is None and var_items and var_items[0][1] == 0x52 \
                 and not _visible_file_io(pre_groups, body_groups):
             var_items = [("pad", 0x50, 2)] + var_items
             var_section = _emit_var_section(var_items)

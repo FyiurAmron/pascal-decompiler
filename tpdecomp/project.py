@@ -1,13 +1,14 @@
-"""Multi-file TP 7.0 reconstruction for relocation-delimited executable segments."""
+"""Multi-file TP 7.0 reconstruction for linked executable segments."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, Dict, Optional, Union
+from typing import TYPE_CHECKING, Callable, Dict, Optional, Set, Union
 
 from .detect import detect
 from .mz import parse_mz
 from .omf import make_binary_object
-from .reconstruct import _pascal_ident, reconstruct
-from .segments import qualify_segments
+from .reconstruct import _pascal_ident, _var_items, analyse, reconstruct
+from .segments import analyse_unit, proc_name, qualify_segments
+from .unit_reconstruct import UnitSource, reconstruct_linked_unit
 
 if TYPE_CHECKING:
     from .tpu import SystemSymbols
@@ -17,16 +18,18 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
                       ) -> Dict[str, Union[str, bytes]]:
-    """Return a compilable multi-file TP 7.0 project with raw linked code segments.
+    """Return a compilable multi-file TP 7.0 project with linked code segments.
 
-    The main program is reconstructed as Pascal (see reconstruct()); every
-    other relocation-delimited segment is stored in a BINOBJ-compatible OMF
-    object so the compiler cannot add procedure returns or reinterpret
-    embedded strings as instructions. References between extracted segments
-    are emitted as OMF fixups and unit dependencies. Padding tails
+    The main program is reconstructed as Pascal (see reconstruct()); opaque
+    relocation-delimited segments are stored in BINOBJ-compatible OMF objects
+    so the compiler cannot add procedure returns or reinterpret embedded
+    strings as instructions. A narrowly verified unit procedure may instead
+    be source-emitted. References between extracted segments are emitted as
+    OMF fixups and unit dependencies. Padding tails
     (see segments.qualify_segments) merge into the preceding object and
     keep their name as an extra public; standard-library segments are
-    annotated as never decoded.
+    annotated as never decoded. A selected, probe-verified procedure may
+    instead be reconstructed as Pascal and BASM.
     """
     artifact = detect(data)
     if artifact.kind != "exe":
@@ -81,6 +84,38 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         del segment_bounds[start_para]
         del extra_publics[start_para]
 
+    # Give an observed far call a Pascal unit symbol only when it targets
+    # the start of a prologue-anchored far procedure. Unknown offsets and
+    # frameless chunks keep using the segment-base TPDR symbol.
+    incoming: Dict[int, Set[int]] = {}
+    for segment, offset in mz.relocs:
+        site = segment * 16 + offset
+        if site < 3 or site + 2 > len(mz.image) \
+                or mz.image[site - 3] != 0x9A:
+            continue
+        target_segment = mz.word(site)
+        if target_segment not in code_units:
+            continue
+        target_offset = int.from_bytes(mz.image[site - 2:site], "little")
+        incoming.setdefault(target_segment, set()).add(target_offset)
+
+    unit_entries: Dict[int, Dict[int, str]] = {}
+    for paragraph in code_units:
+        if kinds.get(paragraph) != "unit" or not incoming.get(paragraph):
+            continue
+        analysis = analyse_unit(data, paragraph)
+        segment_start = paragraph * 16
+        segment = mz.image[segment_start:segment_start + analysis.size]
+        far_starts = {start for start, end in analysis.spans
+                      if segment[start:start + 3] == b"\x55\x89\xE5"
+                      and segment[end - 2:end] == b"\x5D\xCB"}
+        entries = {offset: proc_name(offset)
+                   for offset in sorted(incoming[paragraph] & far_starts)}
+        if entries:
+            unit_entries[paragraph] = entries
+            extra_publics[paragraph].update(
+                {name: offset for offset, name in entries.items()})
+
     symbols = {para: code_units[para][1] for para in code_units}
     symbols.update({para: f"TPDR{para:04X}" for para in host_of})
     dependencies = {segment: set() for segment in code_units}
@@ -99,6 +134,47 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if dep != source_segment and dep in code_units:
                 dependencies[source_segment].add(dep)
 
+    # Source-decode only a unit whose complete literal prefix and one far
+    # procedure pass the conservative emitter. It may share the program's
+    # synthetic data layout only when no other raw unit needs its base symbol.
+    _, main_split, _, _, main_relocs = analyse(data)
+    global_items = _var_items(data, main_split, main_relocs)
+    decoded_units: Dict[int, UnitSource] = {}
+    if global_items:
+        candidates = []
+        for paragraph, entries in unit_entries.items():
+            if set(extra_publics[paragraph]) != set(entries.values()):
+                continue
+            foreign_targets = []
+            main_targets = []
+            for holder, offset in mz.relocs:
+                site = holder * 16 + offset
+                if site + 2 > len(mz.image) or mz.word(site) != paragraph:
+                    continue
+                target_offset = int.from_bytes(mz.image[site - 2:site], "little")
+                if holder != paragraph:
+                    if holder == mz.cs:
+                        main_targets.append((site, target_offset))
+                    else:
+                        foreign_targets.append((site, target_offset))
+            if foreign_targets or not main_targets:
+                continue
+            if any(site < 3 or mz.image[site - 3] != 0x9A
+                   or target not in entries for site, target in main_targets):
+                continue
+            deps = [code_units[target][0]
+                    for target in sorted(dependencies[paragraph])]
+            emission = reconstruct_linked_unit(
+                data, paragraph, code_units[paragraph][0], deps,
+                code_units, unit_entries, global_items)
+            if emission is not None:
+                candidates.append((paragraph, emission))
+        if len(candidates) == 1:
+            paragraph, emission = candidates[0]
+            decoded_units[paragraph] = emission
+            for entry_name in unit_entries[paragraph].values():
+                extra_publics[paragraph].pop(entry_name, None)
+
     # TPC resolves OMF external names while compiling a unit, so dependencies
     # must appear earlier in the bundle's source order.
     remaining = set(code_units)
@@ -115,9 +191,19 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     objects = {}
     for start_para in compile_order:
         unit_name, symbol = code_units[start_para]
+        if start_para in decoded_units:
+            unit_sources[unit_name + ".PAS"] = decoded_units[start_para].source
+            continue
         object_name = unit_name + ".OBJ"
         start, end = segment_bounds[start_para]
         extras = sorted(extra_publics[start_para])
+        entry_names = set(unit_entries.get(start_para, {}).values())
+        declarations = "".join(
+            f"procedure {extra}; far;\n" if extra in entry_names
+            else f"procedure {extra};\n"
+            for extra in extras)
+        external_declarations = "".join(
+            f"procedure {extra}; external;\n" for extra in extras)
         unit_sources[unit_name + ".PAS"] = (
             f"unit {unit_name};\n"
             + ("{ standard library segment: binary object kept "
@@ -125,14 +211,14 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                if kinds.get(start_para) == "stdlib" else "")
             + "interface\n"
             f"procedure {symbol};\n"
-            + "".join(f"procedure {extra};\n" for extra in extras)
+            + declarations
             + f"{{$L {object_name}}}\n"
             "implementation\n"
             + ("uses " + ", ".join(code_units[target][0]
                                      for target in sorted(dependencies[start_para])) + ";\n"
                if dependencies[start_para] else "")
             + f"procedure {symbol}; external;\n"
-            + "".join(f"procedure {extra}; external;\n" for extra in extras)
+            + external_declarations
             + "end.\n"
         )
         objects[object_name] = make_binary_object(
@@ -141,7 +227,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             extra_publics=extra_publics[start_para] or None)
 
     main_source = reconstruct(data, name, code_units=code_units,
-                              far_names=far_names, progress=progress)
+                              far_names=far_names, progress=progress,
+                              unit_entries=unit_entries,
+                              global_unit=(code_units[next(iter(decoded_units))][0]
+                                           if decoded_units else None))
     files: Dict[str, Union[str, bytes]] = {
         **unit_sources,
         _pascal_ident(name).upper() + ".PAS": main_source,
