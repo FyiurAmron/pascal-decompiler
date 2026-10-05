@@ -1597,11 +1597,30 @@
   is 0670h instead of 0701h, and the helper segment words target TPC's
   System segment instead of the original 1C71h segment. The two other
   helper offsets remain 05DDh and 0291h. Tests also pin the P022B public,
-  direct main-program call, and relocation sites. Other far calls to
-  verified framed entries use their P{offset} publics; opaque unit
-  bytes continue to match exactly.
+  direct main-program call, and relocation sites. Opaque unit bytes
+  continue to match exactly.
 
 - End-of-task verification: `PYTHONPATH=. pytest -v` passes with
   167 passed and 2 skipped. Verbose CLI smokes completed in 3.0s for
   BOMBKI and 3.7s for OTCHLAN; `git diff --check` and LF/trailing-space
   checks pass.
+
+## 2026-10-06 - names for observed frameless unit entries
+
+- BOMBKI's 1C0Fh segment has nine unique incoming far-call offsets
+  across 39 sites. P000D is the only target at a located framed-span
+  start; eight more targets (01CCh, 0263h, 027Dh, 02A8h, 02D4h,
+  0301h, 0308h, 031Ah) lie in its frameless 003Bh..061Fh chunk.
+  Direct opcode-9Ah call references prove these offsets are executed
+  entry targets even though no frame is identified.
+
+- Exported these observed offsets as P{offset} OMF publics and far
+  declarations, and use their names at BASM call sites. This changes
+  no code bytes and does not claim the frameless routines have been
+  source-decoded. Static coverage checks all eight declarations and
+  direct main calls; the BOMBKI bundle gate checks their MAP offsets
+  and all segment bytes/relocations after link.
+
+- Follow-up verification: `PYTHONPATH=. pytest -v` passes with
+  167 passed and 2 skipped; the BOMBKI bundle gate passes. Final
+  verbose CLI smokes took 3.0s for BOMBKI and 3.7s for OTCHLAN.

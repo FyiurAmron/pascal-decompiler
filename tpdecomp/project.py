@@ -7,7 +7,7 @@ from .detect import detect
 from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import _pascal_ident, _var_items, analyse, reconstruct
-from .segments import analyse_unit, proc_name, qualify_segments
+from .segments import proc_name, qualify_segments
 from .unit_reconstruct import UnitSource, reconstruct_linked_unit
 
 if TYPE_CHECKING:
@@ -84,9 +84,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         del segment_bounds[start_para]
         del extra_publics[start_para]
 
-    # Give an observed far call a Pascal unit symbol only when it targets
-    # the start of a prologue-anchored far procedure. Unknown offsets and
-    # frameless chunks keep using the segment-base TPDR symbol.
+    # Give each observed far-call entry a public Pascal unit name. A far
+    # call is direct evidence that the offset is an entry, including the
+    # frameless routines in 1C0Fh; the source emitter separately requires
+    # a prologue-anchored frame before defining a native Pascal procedure.
     incoming: Dict[int, Set[int]] = {}
     for segment, offset in mz.relocs:
         site = segment * 16 + offset
@@ -103,14 +104,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     for paragraph in code_units:
         if kinds.get(paragraph) != "unit" or not incoming.get(paragraph):
             continue
-        analysis = analyse_unit(data, paragraph)
-        segment_start = paragraph * 16
-        segment = mz.image[segment_start:segment_start + analysis.size]
-        far_starts = {start for start, end in analysis.spans
-                      if segment[start:start + 3] == b"\x55\x89\xE5"
-                      and segment[end - 2:end] == b"\x5D\xCB"}
+        segment_start, segment_end = segment_bounds[paragraph]
+        segment_size = segment_end - segment_start
         entries = {offset: proc_name(offset)
-                   for offset in sorted(incoming[paragraph] & far_starts)}
+                   for offset in sorted(incoming[paragraph])
+                   if 0 <= offset < segment_size}
         if entries:
             unit_entries[paragraph] = entries
             extra_publics[paragraph].update(

@@ -365,7 +365,7 @@ def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int],
 
     `far_names` maps System segment offsets to routine names; a bundled
     linkable call to a named offset carries the name as a comment.
-    `unit_entries` maps verified unit-procedure offsets to their public names.
+    `unit_entries` maps observed far-call entry offsets to public names.
     """
     if ins.far_call is not None:
         seg, off = ins.far_call
