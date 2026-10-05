@@ -24,9 +24,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    (2026-10-03) places every global at its original
    data-segment offset, so procedure-level constants can
    interleave with the globals; the multi-file project
-   bundle (2026-10-03) preserves the 57120 image bytes beyond
-   the main code segment byte-for-byte as OMF-backed units,
-   with every resolved far call a real relocation (3222
+   bundle (2026-10-03, filler merge and original-paragraph link
+   order 2026-10-05) preserves the 57120 image bytes beyond
+   the main code segment byte-for-byte as OMF-backed units
+   across five units (the padding tail merges into the
+   preceding object keeping its TPDR name), with every
+   resolved far call a real relocation (3222
    rebuilt = 3222 resolved); and the Integer inference
    (2026-10-03) types 72 of the 95 word globals signed
    (signed-jump compares, cwd promotion), which the P2
@@ -51,10 +54,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    bytes off the original's (the dropped 33-byte startup glue
    versus the chunk calls and TPC startup; the pre-entry sites
    sit at the original offsets under the RET-aligned chunks),
-   the unit link order (TPC places
-   units in reverse-dependency order; the original's order
-   follows its lost uses clause, recoverable from the
-   startup's unit-init call sequence), the 60 far calls whose
+   the 60 far calls whose
    opcodes the linear disassembly cannot resolve (misclassified
    string records, misaligned code gaps), the dropped extended
    unit-startup far calls (their targets live in the separate
