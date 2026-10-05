@@ -255,3 +255,22 @@ pre-entry up to the known P1 re-encodings (first diff at
 3751), the rebuilt asm body is exactly the original's
 17618 bytes, all bundled segments sit at their baseline
 paragraphs, and both relists compile under TPC 7.0.
+
+## Per-unit entry handling (TP 7.0)
+
+`tpdecomp/segments.py` qualifies every relocation-delimited
+segment of a TP 7.0 EXE as main, unit, stdlib, or filler
+(`qualify_segments`: entry segment is main; no relocation
+sites plus majority-zero bytes is filler; the segment holding
+the main program's System far-call target, or a reloc-masked
+code window verified against the bundled TURBO.TPLs, is
+stdlib; the rest are user units) and traces each unit's init
+offset from the startup prologue's far calls
+(`unit_init_entries`, first low-offset call per segment;
+init-less units stay absent). `analyse_unit` ties the entry
+spec together: traced init, framed procedures from the
+main-segment span locator, and RET-aligned `_chunk_bounds`
+ranges over every non-span gap, so spans plus chunks tile the
+whole segment. Verified for BOMBKI: main, four user units,
+stdlib, filler; unit inits System:0 and 1C0Fh:0Dh; unit tiles
+12+13, 33+31, 1+2, 2+1 spans+chunks.
