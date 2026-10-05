@@ -7,7 +7,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 1. Specify per-unit analysis entry handling (unit init sections
    instead of DOS entry glue) so span, frame, and far-call recovery
-   transfer from the main segment to unit segments.
+   transfer from the main segment to unit segments. Init tracing
+   exists as `unit_init_entries` (tpdecomp/segments.py); frameless
+   chunk fallback and the written spec stay pending.
 
 2. Define the anonymous-procedure naming and cross-unit far-call
    target scheme for units decoded without their TPU symbol tables.

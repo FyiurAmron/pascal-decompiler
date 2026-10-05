@@ -646,6 +646,27 @@ def test_qualify_segments_rejects_non_70():
         qualify_segments(fx("tp55", "EMPTY.EXE"))
 
 
+def test_unit_init_entries_bombki():
+    """Init entries trace from the startup prologue in dependency order.
+
+    System:0 then 1C0Fh:0Dh; the other user units are init-less and
+    stay absent. 1C0Fh:0Dh is that segment's second located span,
+    so the traced body decodes with the existing span machinery.
+    """
+    from tpdecomp.reconstruct import _procedure_spans
+    from tpdecomp.segments import unit_init_entries
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    inits = unit_init_entries(data)
+    assert inits == {0x1C71: 0, 0x1C0F: 0xD}
+    for para in (0xF5D, 0x129D, 0x1BC4):
+        assert para not in inits
+    from tpdecomp.mz import parse_mz
+    seg = parse_mz(data).image[0x1C0F * 16:0x1C71 * 16]
+    assert (0xD, 0x3B) in _procedure_spans(seg)
+    with pytest.raises(ValueError):
+        unit_init_entries(fx("tp55", "EMPTY.EXE"))
+
+
 def test_tpc_rejected_spellings_become_data():
     """Capstone spellings TPC rejects: Error 5 for xlatb/int1, Error 155 over 7Fh."""
     from tpdecomp.disasm import basm
