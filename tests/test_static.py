@@ -152,10 +152,12 @@ def test_pre_entry_code_jump_uses_label_for_in_range_target():
     assert "    @L0006:" in lines
 
 
-def test_procedure_span_keeps_fragments_code_across_interrupting_string():
-    # A record detector string sits inside the procedure; the code fragments
-    # before and after it have no prologue/epilogue of their own but lie
-    # inside the located span, so both are still labeled code.
+def test_procedure_span_suppresses_inner_string_record():
+    # A length-prefixed record inside a located span is a false
+    # positive (e.g. a cmp immediate read as a length prefix): the
+    # prologue-anchored span owns its bytes, so the listing keeps
+    # one code region. The raw detector, without exclusions, still
+    # finds the record - the preference lives in the listing.
     data = (b"\x55\x89\xE5"            # push bp; mov bp,sp
             + b"\xB8\x01\x00\x50\x58"   # code
             + b"\x0CINTERRUPTED!"       # length-prefixed record inside the procedure
@@ -164,9 +166,8 @@ def test_procedure_span_keeps_fragments_code_across_interrupting_string():
     runs = _pascal_string_runs(data)
     assert runs and runs[0][1][0] == (8, b"INTERRUPTED!")
     lines = _pre_entry_listing(data)
-    assert lines[0] == "{ code at 0000h..0008h }"
-    assert "{ Pascal short string at 0008h }" in lines
-    assert "{ code at 0015h..001Eh }" in lines
+    assert lines[0] == "{ code at 0000h..001Eh }"
+    assert not [line for line in lines if "short string" in line]
 
 
 def test_prologue_without_epilogue_is_not_code():
@@ -504,7 +505,7 @@ def test_large_executable_chunk_procedures_fit_metric(name):
 
 
 @pytest.mark.parametrize("name, markers, begin", [
-    ("BOMBKI.EXE", 19, [1, 3, 10, 11, 18, 19]),
+    ("BOMBKI.EXE", 20, [1, 3, 10, 18, 19]),
     ("OTCHLAN.EXE", 3, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 16,
                         17, 18]),
 ])
@@ -592,12 +593,13 @@ def test_word_const_assign_shape():
 
 
 def test_word_const_assign_bombki_sites():
-    """BOMBKI holds 98 pre-entry and 89 body sites; values mostly 1..500.
+    """BOMBKI holds 101 pre-entry and 89 body sites.
 
-    Six body sites carry values with the high bit set (negative
-    once the Integer-typed target renders them signed); the
-    recognizer reports the raw unsigned word and leaves
-    signedness to the var model.
+    Two pre-entry sites carry high-bit values (negative under
+    Integer typing); the recognizer reports the raw unsigned
+    word and leaves signedness to the var model. Span-owned
+    bytes decode as code since the 2026-10-05 listing fix, which
+    recovered three sites from bogus in-span records.
     """
     from tpdecomp.reconstruct import _pre_entry_segments
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -605,12 +607,14 @@ def test_word_const_assign_bombki_sites():
     _, _, pre_insns = _pre_entry_segments(split.pre_entry, set(relocs))
     pre = [word_const_assign(i) for insns in pre_insns.values() for i in insns]
     pre = [s for s in pre if s is not None]
-    assert len(pre) == 98
-    assert len({a for a, _ in pre}) == 24
+    assert len(pre) == 101
+    assert len({a for a, _ in pre}) == 26
     assert (0x18E, 10) in pre
     assert (0x62, 10) in pre
+    assert (0x62, 12) in pre
+    assert (0x17E, 65526) in pre
     assert min(v for _, v in pre) == 1
-    assert max(v for _, v in pre) == 500
+    assert max(v for _, v in pre) == 65526
     body = [s for i in split.body
             if (s := word_const_assign(i)) is not None]
     assert len(body) == 89
