@@ -227,3 +227,45 @@ def analyse_unit(data: bytes, paragraph: int) -> UnitAnalysis:
         prev = max(prev, stop)
     inits = unit_init_entries(data)
     return UnitAnalysis(paragraph, size, inits.get(paragraph), spans, chunks)
+
+
+def unit_name(paragraph: int) -> str:
+    """Decoded unit name: TPD{paragraph:04X}, the bundle unit scheme."""
+    return f"TPD{paragraph:04X}"
+
+
+def proc_name(entry: int) -> str:
+    """Anonymous procedure name by entry offset: P{entry:04X}.
+
+    Span and chunk entries tile the segment without overlap, so
+    entry offsets (and these names) are unique per unit. A unit's
+    init body needs no name: it becomes the unit's init section.
+    """
+    return f"P{entry:04X}"
+
+
+def proc_map(unit: UnitAnalysis) -> Dict[int, str]:
+    """Entry offset -> procedure name for one unit's spans and chunks."""
+    return {start: proc_name(start)
+            for start, _ in unit.spans + unit.chunks}
+
+
+def far_proc_ref(target_para: int, target_off: int,
+                 kinds: Dict[int, str],
+                 maps: Dict[int, Dict[int, str]]) -> str:
+    """Pascal reference text for a cross-unit far-call target.
+
+    A known entry of a decoded unit becomes the qualified
+    TPD{para}.P{off} call; anything else keeps the linkable
+    TPDR{para} + {off}h form byte-identical to basm's (stdlib
+    helpers and mid-range code never take Pascal names). Unit
+    to main-segment calls are not observed and fall back to the
+    linkable form like unknown targets.
+    """
+    if kinds.get(target_para) != "stdlib":
+        name = maps.get(target_para, {}).get(target_off)
+        if name is not None:
+            return f"{unit_name(target_para)}.{name}"
+    if target_off:
+        return f"TPDR{target_para:04X} + {target_off:04X}h"
+    return f"TPDR{target_para:04X}"
