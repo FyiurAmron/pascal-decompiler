@@ -1222,3 +1222,39 @@
   sizes, tpl_hit, plus the non-7.0 ValueError path). This is the
   matcher TODO item 3 needs; wiring it into the decode pipeline
   (skipping library segments, decoding user units) is pending.
+
+- Unit span/frame recovery, TODO item 1 slice (2026-10-05):
+  read-only run of the main-segment machinery over BOMBKI's four
+  user units (script build/tmp/unit_spans.py): 0F5Dh 12 spans at
+  60% cover, 129Dh 33 spans at 66%, 1BC4h 1 span at 53%, 1C0Fh 2
+  spans at 3%; all 48 recovered frames are empty (0 params, 0
+  locals), matching the main segment's 19/19. All ~2000 far calls
+  in unit segments target other segments (unit-internal calls
+  are near). Two consequences for entry handling: units do not
+  open with a frame prologue (except 1C0Fh), so init-section
+  identification stays open; and 1C0Fh's tail (~1400 bytes from
+  3Bh) is dense near-call code with no prologues at all
+  (frameless routines: 2 prologue patterns in the whole
+  segment, both located), which the prologue-to-epilogue
+  locator misses by design - per-unit entry needs the
+  RET-aligned chunk fallback beside span location.
+
+- Unit init tracing (2026-10-05): the startup prologue names each
+  unit's init entry by far call, in dependency order: System:0,
+  then 1C0Fh:0Dh (StackCheck:2CDh and System:0C79h in between are
+  runtime startup, not inits). A whole-image scan finds no other
+  far call under offset 40h into any user unit, so the 0F5Dh,
+  129Dh, and 1BC4h units are init-less (no init section, no call -
+  normal for procedure-only units). 1C0Fh:0Dh is the second
+  located span of that segment, so an init body decodes with the
+  existing span machinery once traced; init-less units need none.
+
+- Automatic unit init tracing (2026-10-05): `unit_init_entries`
+  (tpdecomp/segments.py) reads the startup prologue's far calls
+  and maps unit paragraph to init offset for entries under 40h
+  (first call wins per segment); BOMBKI traces System:0 then
+  1C0Fh:0Dh with the other units absent as init-less. Anchored
+  in tests/test_static.py including the traced span identity
+  (1C0Fh:0Dh opens that segment's second span) and the non-7.0
+  ValueError path. The entry-tracing half of the per-unit entry
+  work; the chunk fallback lands with analyse_unit below.
