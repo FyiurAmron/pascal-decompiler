@@ -1409,3 +1409,12 @@
   pole: passes 27 to 77 with mark positions, pieces cut, body
   split, groups, var, emit. Deterministic unit test fakes the
   clock; the phase-order test ignores indented sub-lines.
+
+- Splitter index (TODO item 6 P1, 2026-10-05): `_first_crossed`
+  replaces the per-mark full rescans with one indexed pass over
+  label edges (each edge contributes to its earliest crossed
+  mark via bisection; the smallest marked set wins, converted
+  in reverse index order exactly as before). BOMBKI smoke
+  15s to 5s with byte-identical PAS output; differential test
+  pins `_first_crossed` against per-mark `_convert_crossed`
+  (kept for the single-cut path).
