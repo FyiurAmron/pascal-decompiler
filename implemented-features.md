@@ -274,3 +274,10 @@ ranges over every non-span gap, so spans plus chunks tile the
 whole segment. Verified for BOMBKI: main, four user units,
 stdlib, filler; unit inits System:0 and 1C0Fh:0Dh; unit tiles
 12+13, 33+31, 1+2, 2+1 spans+chunks.
+
+Anonymous unit procedures take bundle unit names (TPD{para}) with
+P{offset} procedure names (entries tile, so unique per unit;
+inits need no name - they become the unit init section). Far
+references resolve to qualified TPD{para}.P{off} calls only at
+known entries; stdlib helpers and mid-range code keep the
+linkable TPDR form (`far_proc_ref`, anchored tests).
