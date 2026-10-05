@@ -5,7 +5,22 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 ## Remaining work
 
-1. Extend Pascal short-string recognition beyond pre-entry tables (pre-entry records
+1. Inventory every bundled unit segment of BOMBKI (size, code-vs-data
+   shape, fingerprint hits against the bundled TURBO.TPL) and record
+   which segments are standard-library and which are user units.
+
+2. Specify per-unit analysis entry handling (unit init sections
+   instead of DOS entry glue) so span, frame, and far-call recovery
+   transfer from the main segment to unit segments.
+
+3. Define the anonymous-procedure naming and cross-unit far-call
+   target scheme for units decoded without their TPU symbol tables.
+
+4. Implement automatic library-unit identification (System via
+   StackCheck shape and offset, other RTL units via TPL fingerprint
+   match) so library segments are skipped and only user units decode.
+
+5. Extend Pascal short-string recognition beyond pre-entry tables (pre-entry records
    already carry the three-kind confidence split: code-referenced, plain, possible).
    Keep ambiguous bytes hexadecimal rather than guessing at code or other data.
    The detector also has false positives in code regions (analysis-log.md, 2026-10-02):
@@ -13,7 +28,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    records, so the pre-entry has less real string data and more code than the
    segment map shows; boundary detection must align with instruction boundaries.
 
-2. Improve the BOMBKI round trip as far as stock TPC 7.0 allows.
+6. Improve the BOMBKI round trip as far as stock TPC 7.0 allows.
    Achieved: the intended byte stream is exact; the pre-entry
    is emitted as RET-aligned chunk procedures with no frame
    glue, so all 1843 resolved pre-entry relocation sites land
@@ -61,7 +76,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    segments the rebuilt image carries past the original's
    1D4F image end.
 
-3. Improve the OTCHLAN round trip as far as stock TPC 7.0 allows.
+7. Improve the OTCHLAN round trip as far as stock TPC 7.0 allows.
    Same achieved state and blockers; per-part displacement +3/-2/-7
    (negative where TPC's benign re-encodings save more than the glue
    adds). OTCHLAN links an unknown TP build (StackCheck at 0530,
@@ -71,9 +86,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    StackCheck at 0530. Additionally the 65280 image bytes
    beyond the code segment are not reconstructed.
 
-4. Convert statement patterns to native Pascal with
+8. Convert statement patterns to native Pascal with
    probe-verified codegen, one pattern family at a time,
-   starting with item 2's P2 statements: comparisons,
+   starting with item 6's P2 statements: comparisons,
    word/longint/string assignments, writeln arities,
    Read/ReadLn, string operations, Random, loops, case,
    boolean logic. Each pattern needs a TPC probe proving
@@ -96,7 +111,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    Emission needs mixed Pascal/asm procedures and Pascal metric
    costs, so it stays deferred.
 
-5. Resolve calls: System and runtime far calls to native
+9. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the
    helper-shape catalog where anonymous; near
    inter-procedure calls to Pascal calls once signatures
@@ -106,10 +121,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    into other units stay linkable TPDR symbols until those
    units are recursively decompiled (future).
 
-   Order: 4 next (the procedure blocks are done, so each
-   family is byte-verified per procedure region), then 5b
-   once signatures are emitted (BOMBKI needs none - all 21
-   near calls pass nothing), 5c last. BOMBKI first; OTCHLAN stays
+   Order: 8 next (the procedure blocks are done, so each
+   family is byte-verified per procedure region), then near-call
+   signatures once emitted (BOMBKI needs none - all 21
+   near calls pass nothing). BOMBKI first; OTCHLAN stays
    blocked on its toolchain and var model.
 
 ## Future goals
