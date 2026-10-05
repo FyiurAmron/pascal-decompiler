@@ -230,6 +230,28 @@ def _form_db_reason(ins: Insn) -> Optional[str]:
     return None
 
 
+def word_const_assign(ins: Insn) -> Optional[Tuple[int, int]]:
+    """(data offset, value) for `mov word ptr [imm16], imm16`, else None.
+
+    Item 4 statement catalog: a plain Pascal `G := N` compiles to
+    exactly this C7 06 form (probe build/tmp/wordasg_probe.py: the
+    Pascal and assembler spellings are byte-identical at the
+    statement level, and the frame matches BOMBKI's span heads).
+    Raw bytes decide, not the rendered text. A relocated word
+    (a loader-fixed segment value, not a plain assignment) never
+    qualifies, so `ins.reloc` must be clear. The value is the raw
+    unsigned word; whether it renders signed follows the target
+    variable's type (Integer renders 0FFF6h as -10).
+    """
+    if ins.reloc or ins.mnemonic != "mov" or ins.raw[:2] != b"\xC7\x06":
+        return None
+    if len(ins.raw) != 6:
+        return None
+    addr = int.from_bytes(ins.raw[2:4], "little")
+    value = int.from_bytes(ins.raw[4:6], "little")
+    return (addr, value)
+
+
 def db_note(ins: Insn, labels: Dict[int, str],
             system_seg: Optional[int] = None,
             far_names: Optional[Dict[int, str]] = None) -> Optional[str]:
