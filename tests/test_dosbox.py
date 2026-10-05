@@ -15,6 +15,7 @@ from tpdecomp.detect import detect_build
 from tpdecomp.mapfile import parse_map
 from tpdecomp.mz import parse_mz
 from tpdecomp.project import reconstruct_bundle
+from tpdecomp.segments import qualify_segments
 from tpdecomp.reconstruct import (
     _pre_entry_listing, _pre_entry_segments, analyse, body_bytes,
     normalized_body, render_data_inline,
@@ -197,16 +198,26 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # segment, and the fresh System segment carries exactly the
     # three calls TPC generates itself (startup init and
     # StackCheck, epilogue Halt).
-    linked_segments = {
-        start_para: next(segment for segment, name in map_segments.items()
-                         if name == f"TPD{start_para:04X}")
-        for start_para, _ in original.relocation_segment_ranges()[1:]
-    }
+    linked_segments = {}
+    kinds = {segment.paragraph: segment.kind
+             for segment in qualify_segments(original_data)}
+    for start_para, _ in original.relocation_segment_ranges()[1:]:
+        if kinds.get(start_para) == "filler":
+            continue
+        linked_segments[start_para] = next(
+            segment for segment, name in map_segments.items()
+            if name == f"TPD{start_para:04X}")
+    hosts = {}
+    for start_para, _ in original.relocation_segment_ranges()[1:]:
+        if kinds.get(start_para) == "filler":
+            hosts[start_para] = max(para for para in linked_segments
+                                    if para < start_para)
     expected = Counter()
     for reloc_segment, reloc_offset in original.relocs:
         site = reloc_segment * 16 + reloc_offset
         if site in resolved:
-            expected[linked_segments[original.word(site)]] += 1
+            target = original.word(site)
+            expected[linked_segments[hosts.get(target, target)]] += 1
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     expected[system_para] += 3
@@ -214,7 +225,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         rebuilt.word(site) for site in rebuilt.reloc_linear()
         if main_segment * 16 <= site < main_segment * 16 + bombki_end)
     assert rebuilt_targets == expected
-    for start_para, end_para in original.relocation_segment_ranges()[1:]:
+    ranges = original.relocation_segment_ranges()[1:]
+    for index, (start_para, end_para) in enumerate(ranges):
+        if kinds.get(start_para) == "filler":
+            continue
+        while index + 1 < len(ranges) and kinds.get(ranges[index + 1][0]) == "filler":
+            end_para = ranges[index + 1][1]
+            index += 1
         unit = f"TPD{start_para:04X}"
         linked_segment = linked_segments[start_para]
         segment_start = start_para * 16
@@ -222,7 +239,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         for reloc_segment, reloc_offset in original.relocs:
             site = reloc_segment * 16 + reloc_offset
             if segment_start <= site and site + 2 <= end_para * 16:
-                target = original.word(site)
+                target = hosts.get(original.word(site), original.word(site))
                 if target in linked_segments:
                     relative_site = site - segment_start
                     expected[relative_site:relative_site + 2] = \
