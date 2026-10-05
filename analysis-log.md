@@ -1356,3 +1356,16 @@
   G01D6 stores hit 0x1D6, zero 0x1D4. Union_diff stays 127 runs
   byte-identical to the pre-statement layout; only the
   informational MAP DATA/STACK echo moves.
+
+- Runtime-helper shape catalog (2026-10-05): tpdecomp/helpers.py
+  identifies 7 System routines by 16 body bytes (offsets move
+  per program, bodies do not): str_eq/09D7 (pops 8, flags),
+  str_insert/0900 (pops 10, bounded copy fitting Insert),
+  file_assign/02E6 (pops 8, file-record setup), file_open/0369
+  (pops 4, framed, mode-selected Reset/Rewrite entries),
+  text_write_str/0701 (pops 6, framed), text_writeln/05DD
+  (pops 4, framed), io_check/0291 (pops 0, InOutRes). BOMBKI
+  resolves all 7 at the known offsets with no accidental
+  matches; 5 verify byte-identically in tp70 fixtures (the
+  string pair has no fixture coverage). Names are working
+  labels; probes promote each to its Pascal construct.
