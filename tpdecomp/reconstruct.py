@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
-from .disasm import Insn, basm, db_note, disassemble, sweep_until
+from .disasm import Insn, basm, db_note, disassemble, sweep_until, word_const_assign
 from .mz import main_segment, parse_mz
 
 if TYPE_CHECKING:
@@ -407,6 +407,10 @@ class _Line:
                                             # procedure call outside the
                                             # surrounding asm block (see
                                             # _piece_entries)
+    stmt: bool = False                      # emit `text` as a Pascal
+                                            # statement outside the
+                                            # surrounding asm block (see
+                                            # _asm_block)
 
 
 # Opcodes whose backward label reference TPC charges 2 metric units
@@ -741,13 +745,13 @@ def _split_statements(items: List[_Line]) -> List[List[_Line]]:
         for idx, line in enumerate(items):
             for target in line.defs:
                 def_index[target] = idx
-        # A `call_to` line closes the asm block at emission (see
+        # A `call_to` or `stmt` line closes the asm block at emission (see
         # _asm_block), so it is a hard statement cut: label edges
         # crossing it become data first, exactly as for a metric cut
         # (Error 82: labels are local to one statement part).
         crossed = False
         for mark, line in enumerate(items):
-            if line.call_to is not None and _convert_crossed(
+            if (line.call_to is not None or line.stmt) and _convert_crossed(
                     items, mark - 1, def_index):
                 crossed = True
                 break
@@ -960,18 +964,19 @@ def _convert_cross_chunk(pieces: List[List[_Line]]) -> None:
 
 
 def _asm_block(lines: List[_Line], indent: str = "  ") -> List[str]:
-    """Emit `lines` as asm, breaking the block around Pascal calls.
+    """Emit `lines` as asm, breaking the block around Pascal statements.
 
-    A `call_to` line is a Pascal procedure call to another piece: it
-    closes the current asm statement and a new one opens after it,
-    because the target lives in a different statement (a label
-    reference across statements is Error 82, and a Pascal call needs
-    none). Empty input emits no block.
+    A `call_to` line is a Pascal procedure call to another piece, a
+    `stmt` line any other Pascal statement: each closes the current
+    asm statement and a new one opens after it, because the target
+    lives in a different statement (a label reference across
+    statements is Error 82, and a Pascal statement needs none).
+    Empty input emits no block.
     """
     out: List[str] = []
     open_block = False
     for line in lines:
-        if line.call_to is not None:
+        if line.call_to is not None or line.stmt:
             if open_block:
                 out.append(f"{indent}end;")
                 open_block = False
@@ -1020,6 +1025,7 @@ def render_inline(insns: List[Insn], indent: str = "    ") -> List[str]:
 def _asm_groups(data: bytes,
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
                 far_names: Optional[Dict[int, str]] = None,
+                var_names: Optional[Dict[int, Tuple[str, str]]] = None,
                ) -> Tuple[List[List[_Line]], List[List[_Line]]]:
     """(pre-entry chunk groups, body groups) for an asm-dialect program.
 
@@ -1028,7 +1034,9 @@ def _asm_groups(data: bytes,
     else the pre-entry becomes one group per located span, with the
     const run before each span in its group (see _span_pieces), and
     the body is split on its own. `far_names` maps System segment
-    offsets to routine names for comments.
+    offsets to routine names for comments. `var_names` maps data
+    offsets to (Pascal name, kind) for statement conversion; without
+    it the body keeps the assembler spelling of every store.
     """
     art = detect(data)
     if art.kind != "exe" or art.version not in PROFILES \
@@ -1067,7 +1075,7 @@ def _asm_groups(data: bytes,
             code_units=code_units, system_seg=system_seg,
             far_names=far_names)
     body_items = _body_items(split, labels, system_seg, code_units,
-                             far_names)
+                             far_names, var_names=var_names)
     groups = _split_statements(pre_items + body_items)
     if len(groups) <= 1:
         return [], groups
@@ -1086,7 +1094,7 @@ def _asm_groups(data: bytes,
     # (see _piece_entries).
     entries, starts = _piece_entries(pre_groups)
     body_fresh = _body_items(split, labels, system_seg, code_units,
-                             far_names, entries, starts)
+                             far_names, entries, starts, var_names)
     _convert_cross_chunk(pre_groups + [body_fresh])
     body_groups = [g for g in _split_statements(body_fresh) if g]
     pre_final = []
@@ -1132,8 +1140,17 @@ def _body_items(split: Split, labels: Dict[int, str],
                 far_names: Optional[Dict[int, str]] = None,
                 entries: Optional[Dict[int, int]] = None,
                 starts: Optional[Dict[int, int]] = None,
+                var_names: Optional[Dict[int, Tuple[str, str]]] = None,
                 ) -> List[_Line]:
-    """Main-block lines: labels, data fallbacks, and instructions.
+    """Main-block lines: labels, data fallbacks, instructions, and statements.
+
+    A word constant store to a known global (see word_const_assign)
+    becomes a Pascal `Gxxxx := N;` line instead of its `mov` bytes:
+    the probe proves the codegen identical, signedness follows the
+    variable kind (Integer renders high-bit values negative), and
+    the line meters like the instruction it replaces, so splits
+    do not move (Pascal-statement Error124 calibration by probe
+    is still pending). Without `var_names` nothing converts.
 
     A near call whose target is a span piece (see _piece_entries)
     becomes a real call instead of `db` bytes: the plain
@@ -1164,6 +1181,16 @@ def _body_items(split: Split, labels: Dict[int, str],
                         f"+ {hexs}h end;")
             items.append(_Line(text, nbytes=len(i.raw), call_to=target))
             continue
+        if var_names is not None:
+            hit = word_const_assign(i)
+            if hit is not None and hit[0] in var_names:
+                name, kind = var_names[hit[0]]
+                value = hit[1]
+                if kind == "integer" and value >= 0x8000:
+                    value -= 0x10000
+                items.append(_Line(f"  {name} := {value};",
+                                    nbytes=len(i.raw), stmt=True))
+                continue
         note = db_note(i, labels, system_seg, far_names)
         if i.far_call is not None and code_units \
                 and i.far_call[0] in code_units:
@@ -1707,6 +1734,10 @@ def _emit_var_section(
         elif kind == "word":
             lines.append("  G%04X: Word; { ds:%04Xh }"
                          % (off, off))
+        elif kind == "pad":
+            lines.append("  P%04X: Word; { pads TPC's data base to"
+                         " ds:0052h when no file I/O is visible }"
+                         % (off,))
         elif kind == "integer":
             lines.append("  G%04X: Integer; { ds:%04Xh }"
                          % (off, off))
@@ -1726,13 +1757,10 @@ def _emit_var_section(
     return "\n".join(lines) + "\n"
 
 
-def _synthetic_var_section(
-        data: bytes, split: Split,
-        pre_relocs: Set[int]) -> Optional[str]:
-    """The global var section that places the program's
-    data at its original offsets, or None when the image
-    does not fit the model (e.g. var parameters push
-    pointers to small records or arrays)."""
+def _var_items(data: bytes, split: Split,
+               pre_relocs: Set[int]):
+    """Ordered (kind, offset, size) declarations, or None when the
+    image does not fit the variable model (see _var_layout)."""
     code = _verified_code(split, pre_relocs)
     if not code:
         return None
@@ -1746,12 +1774,49 @@ def _synthetic_var_section(
     longints = _longint_pairs(code)
     strings = _classify_256(code, sites)
     integers = _integer_refs(code)
-    items = _var_layout(base, data_size, word_refs,
-                        byte_refs, push_offs, longints,
-                        strings, integers)
-    if not items:
-        return None
-    return _emit_var_section(items)
+    return _var_layout(base, data_size, word_refs,
+                       byte_refs, push_offs, longints,
+                       strings, integers)
+
+
+def _var_name_map(items) -> Dict[int, Tuple[str, str]]:
+    """Data offset -> (Pascal name, kind) for 2-byte word variables.
+
+    Names match `_emit_var_section` exactly (G + zero-padded hex);
+    only word/integer kinds qualify, so a C7 06 store never
+    renders against a string, longint half, or byte array.
+    """
+    return {off: (f"G{off:04X}", kind)
+            for kind, off, size in items
+            if kind in ("word", "integer") and size == 2}
+
+
+def _visible_file_io(pre_groups: List[List[_Line]],
+                      body_groups: List[List[_Line]]) -> bool:
+    """Do the emitted Pascal statements perform file I/O?
+
+    TPC starts program data at ds:0052h only then; with file I/O
+    hidden in asm/db it uses ds:0050h, and every named variable
+    resolves 2 bytes low (numeric addresses are unaffected, which
+    is why the all-asm output never noticed). No converter emits
+    file calls yet, so this is False until the writeln family
+    lands - then the pad below goes away with it.
+    """
+    file_call = re.compile(r"\b(read|readln|write|writeln|assign|"
+                           r"reset|rewrite|append|close|erase|rename)\s*\(",
+                           re.IGNORECASE)
+    return any(file_call.search(line.text)
+               for group in pre_groups + body_groups
+               for line in group if line.stmt)
+    """Data offset -> (Pascal name, kind) for 2-byte word variables.
+
+    Names match `_emit_var_section` exactly (G + zero-padded hex);
+    only word/integer kinds qualify, so a C7 06 store never
+    renders against a string, longint half, or byte array.
+    """
+    return {off: (f"G{off:04X}", kind)
+            for kind, off, size in items
+            if kind in ("word", "integer") and size == 2}
 
 
 def reconstruct(data: bytes, name: str = "PROG.EXE",
@@ -1777,13 +1842,20 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     # The statement split (Error 124) is known before anything is written out.
     pre_groups: List[List[_Line]] = []
     body_groups: List[List[_Line]] = []
-    if prof.dialect == "asm":
-        offsets = far_names.offsets if far_names else None
-        pre_groups, body_groups = _asm_groups(data, code_units, offsets)
     var_section: Optional[str] = None
+    var_names: Optional[Dict[int, Tuple[str, str]]] = None
     if prof.dialect == "asm":
-        var_section = _synthetic_var_section(
-            data, split, pre_relocs)
+        var_items = _var_items(data, split, pre_relocs)
+        if var_items:
+            var_section = _emit_var_section(var_items)
+            var_names = _var_name_map(var_items)
+        offsets = far_names.offsets if far_names else None
+        pre_groups, body_groups = _asm_groups(data, code_units, offsets,
+                                              var_names)
+        if var_items and var_items[0][1] == 0x52 \
+                and not _visible_file_io(pre_groups, body_groups):
+            var_items = [("pad", 0x50, 2)] + var_items
+            var_section = _emit_var_section(var_items)
 
     out: List[str] = [f"{{ tpdecomp: reconstructed from {os.path.basename(name)} (Turbo Pascal {art.version}) }}"]
     if far_names and far_names.source and far_names.sha256:

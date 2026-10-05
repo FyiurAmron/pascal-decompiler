@@ -567,6 +567,74 @@ def test_far_names_db_note_names_system_transfer():
     assert db_note(ins, {}, 0x1C71, {}) == "segment reloc, emitted as data"
 
 
+def test_stmt_lines_break_asm_blocks():
+    """A `stmt` line emits as Pascal outside the asm statement.
+
+    Synthetic group: asm instruction, converted assignment, asm
+    instruction. The block closes before the statement and reopens
+    after; the splitter treats the statement as a hard cut like
+    `call_to`, and it meters like the instruction it replaces.
+    """
+    from tpdecomp.reconstruct import _asm_block, _group_metric, _split_statements
+    mov = _Line("    mov word ptr [50h], 0Ah", nbytes=6,
+                insn=Insn(0, bytes.fromhex("c70650000a00"), "mov",
+                          "word ptr [0x50], 0xa"))
+    stmt = _Line("  G0050 := 10;", nbytes=6, stmt=True)
+    out = _asm_block([mov, stmt, mov], "  ")
+    assert out == ["  asm", "    mov word ptr [50h], 0Ah", "  end;",
+                   "  G0050 := 10;", "  asm", "    mov word ptr [50h], 0Ah",
+                   "  end;"]
+    assert _group_metric([mov, stmt, mov]) == _group_metric([mov, mov, mov])
+    assert _split_statements([mov, stmt, mov]) == [[mov, stmt, mov]]
+    head = _Line("  @L0010:", defs=(16,))
+    jump = _Line("    je @L0010", nbytes=2, refs=(16,),
+                 insn=Insn(20, b"\x74\x00", "je", "0x10", branch_target=16))
+    groups = _split_statements([head, stmt, jump])
+    assert len(groups) == 1
+    assert groups[0][:2] == [head, stmt]
+    assert not [line.refs for line in groups[0] if line.refs]
+
+
+def test_body_word_stores_become_pascal_statements():
+    """BOMBKI body: 89 stores convert, names and signs exact.
+
+    Every body C7 06 site with a word-typed global becomes
+    `Gxxxx := N;` (Integer targets render high-bit values
+    negative); without var names nothing converts.
+    """
+    import re
+    from tpdecomp.reconstruct import _body_items
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, _, _, _ = analyse(data)
+    plain = _body_items(split, {}, None, None, None, None, None)
+    assert not [line for line in plain if line.stmt]
+    text = reconstruct(data, "BOMBKI.EXE")
+    found = re.findall(r"^  (G[0-9A-F]+) := (.+);$", text, re.M)
+    assert len(found) == 89
+    assert ("G01D6", "11") in found
+    assert ("G017E", "-10") in found
+    assert ("G0066", "500") in found
+
+
+def test_data_base_pad_covers_hidden_file_io():
+    """Pad first: TPC uses ds:0050h with file I/O hidden in asm.
+
+    The var model claims ds:0052h (true for the original, whose
+    file I/O is visible Pascal); the rebuild hides it all, so a
+    2-byte pad variable opens the section and named references
+    land on their claimed offsets. No pad without a section
+    (OTCHLAN) or with visible file calls.
+    """
+    from tpdecomp.reconstruct import _Line, _visible_file_io
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    text = reconstruct(data, "BOMBKI.EXE")
+    assert "  P0050: Word; { pads TPC's data base to" in text
+    assert "P0050" not in reconstruct(
+        (Path(__file__).parent / "OTCHLAN.EXE").read_bytes(), "OTCHLAN.EXE")
+    assert not _visible_file_io([], [[_Line("  G01D6 := 11;", stmt=True)]])
+    assert _visible_file_io([], [[_Line("  Writeln(T, S);", stmt=True)]])
+
+
 def test_word_const_assign_shape():
     """C7 06 recognizer: synthetic shapes plus BOMBKI-anchored sites.
 

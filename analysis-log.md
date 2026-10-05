@@ -1337,3 +1337,22 @@
   -3 body shift (the dropped piece-11 begin call shrinks the
   begin block; preserved-byte islands re-fragment). Pre-entry
   relocation exactness and the bundle gate still hold.
+
+- Data-base pad for named references, Plan A (2026-10-05): the
+  first Pascal name-reference exposed that TPC lays program data
+  at ds:0050h when file I/O hides in asm/db but at ds:0052h with
+  visible file statements (the original has them, the rebuild
+  hides them all). Numeric addresses are absolute so the all-asm
+  output never noticed; every converted `Gxxxx := N` resolved 2
+  low (raw census: 57 numeric 0x1D6 plus 1 name-resolved 0x1D4
+  in an N=1 build). Bisection trail: minimal probes identical
+  in both spellings; exactly one converted statement flips the
+  base; splits and db-jumps alone innocent (n1_nomov correct);
+  a linear-sweep FBASE reading was phantom decodes, discarded.
+  Fix: `reconstruct` prepends a 2-byte pad variable whenever
+  the model base is 0x52 with no visible file I/O
+  (`_visible_file_io` scans emitted statements; the pad goes
+  away with the writeln family). Probe-verified: 58 of 58
+  G01D6 stores hit 0x1D6, zero 0x1D4. Union_diff stays 127 runs
+  byte-identical to the pre-statement layout; only the
+  informational MAP DATA/STACK echo moves.
