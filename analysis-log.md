@@ -1318,3 +1318,22 @@
   Union_diff falls from 124 to 57 runs (32 P1-family
   re-encodings + 25 body runs; the 67 permuted-unit segment
   words are gone).
+
+- Span-owned bytes listing fix, Plan A (2026-10-05):
+  `_pre_entry_segments` unions located-span bytes into the
+  string detector's exclusion set (prologue-anchored spans are
+  strong evidence, length prefixes weak), dropping the
+  cmp-immediate false positives read as records inside code
+  (59 of 76 BOMBKI runs overlapped spans, including the 076Bh
+  case from 2026-10-02). Recovered as real code: three word
+  constant assignments (one the 076Bh cmp-tail itself), the
+  piece-11 span-start call (now converted, dropping its begin
+  call), and fully-code span interiors. Suite anchors updated
+  with reasons (span-suppression test rewritten to the new
+  contract, markers 19 to 20, pre-entry sites 98 to 101).
+  Union_diff moves 57 to 127 runs: +4 pre-entry P1-family
+  re-encodings in the newly decoded region (same 8BD0/2BC2
+  family item 2 already lists) and +66 body fragments from a
+  -3 body shift (the dropped piece-11 begin call shrinks the
+  begin block; preserved-byte islands re-fragment). Pre-entry
+  relocation exactness and the bundle gate still hold.
