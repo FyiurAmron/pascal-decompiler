@@ -845,6 +845,7 @@ def test_helper_shapes_bombki_system():
     assert found[0x900].pops == 10 and not found[0x900].framed
     assert found[0x2E6].pops == 8 and not found[0x2E6].framed
     assert found[0x369].pops == 4 and found[0x369].framed
+    assert found[0x364].name == "file_open"
     assert found[0x701].pops == 6 and found[0x701].framed
     assert found[0x5DD].pops == 4 and found[0x5DD].framed
     assert found[0x291].pops == 0 and not found[0x291].framed
