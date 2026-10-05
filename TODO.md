@@ -110,17 +110,6 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    near calls pass nothing). BOMBKI first; OTCHLAN stays
    blocked on its toolchain and var model.
 
-6. Cut decompilation time (BOMBKI smoke 15s after the
-   progress work; cProfile and per-proposal estimates in
-   analysis-log.md, 2026-10-05). P1 landed 2026-10-05 (indexed
-   first-crossed-mark search, smoke 15s to 5s, byte-identical
-   output). Remaining, biggest first: prefix-sum blocked array
-   for string range checks (about 2s), batch Capstone calls per
-   buffer, reuse the analyse pass and probe-split item lists,
-   fold `sweep_until` into the batched sweep. Gate every step
-   against the byte gate; algorithmic changes only, no
-   heuristic changes.
-
 ## Future goals
 
 1. Multi-pass refinement loop (pngcrush-style): keep the
