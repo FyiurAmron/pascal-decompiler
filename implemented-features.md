@@ -117,6 +117,13 @@ globals: the limit helper is fingerprinted, not offset-pinned,
 and the bundle gate counts each moved helper fixup. Scaled
 results and `+ 2` (two incs) stay bytes.
 
+`ReadLn(Text, s)` converts in the main block (30 sites) and in
+plain pre-entry procedures (15 sites): file and string setups
+plus the 0FFh maxlen, the fingerprinted string arm and
+terminator, and the IOResult check, each rebuilding with TPC's
+helper targets (discovered per link for the Read pair). Plain
+`Read`, short strings, and other arms stay bytes.
+
 The TPC-generated call sites match the original except for probe-verified
 helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
 instead of 0900h) and relocation to TPC's System segment instead of the

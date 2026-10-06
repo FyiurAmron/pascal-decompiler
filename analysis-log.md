@@ -1930,6 +1930,19 @@
   so the fingerprint ports cross-toolchain. BOMBKI pre-entry
   holds 9 more sites outside plain pieces (not wired); its 170
   129Dh unit sites wait on the broader unit emitter.
+- ReadLn(Text, s) converts (30 body + 15 pre-entry plain sites):
+  the string arm (06C6h) carries a per-link conversion pointer and
+  the terminator (059Dh) per-link call displacements, so the catalog
+  gains masked fingerprints (mask bytes never compared; entry frame
+  opcode stays compared). Probes RD/RD1 prove file + string +
+  0FFh maxlen + arm + terminator + IOResult; `ReadLn(s)` without a
+  file compiles identically (TPC passes Input explicitly), so
+  emission always names the file. Every game site reads Input
+  (06A2h) into G0564h. The gate asserts each pre-entry site
+  byte-exact with TPC's discovered (not pinned) helper targets and
+  counts 3 moved fixups per site, body and pre-entry. Open: the 1
+  pre-entry plain `Read` (closer tail), 5 non-plain pre-entry
+  sites, 17 unit sites, short-string maxlens, the char arm.
 
 - Verification: `PYTHONPATH=.:tests pytest -v` passes with 188 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and

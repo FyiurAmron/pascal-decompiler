@@ -62,6 +62,24 @@ _SHAPES_INNER = [
      "Random(limit): 32-bit seed multiply, word result, one word arg"),
 ]
 
+# (16-byte entry window, 16-byte mask, name, pops, framed, note) for
+# helpers with link-dependent words inside the entry window itself:
+# mask bytes are "00" (never compared), the rest "ff". The Read
+# pair carries a per-link conversion-subroutine pointer in
+# `mov ax, imm16` plus near-call displacements (probes RD/RD1 in
+# build/tmp/read_probe.py: same skeleton, different words).
+_SHAPES_MASKED = [
+    # Game bytes 06C6h: 55 8B EC C4 5E 0C B8 E9 06 8B 4E 06 8B 7E 08 8B;
+    # the probe link has 58 06 in place of E9 06.
+    ("558becc45e0cb8e9068b4e068b7e088b",
+     "ffffffffffffff0000ffffffffffffff", "text_read_str", 6, True,
+     "Read(f, s) string arm: file pointer, string pointer, maxlen"),
+    # Game bytes 059Dh: 55 8B EC C4 5E 06 B8 BB 05 33 D2 E8 EE FE 75 0A.
+    ("558becc45e06b8bb0533d2e8eefe750a",
+     "ffffffffffffff0000ffffff0000ffff", "text_readln", 4, True,
+     "ReadLn terminator: file pointer only, skips to end of line"),
+]
+
 
 def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
     """Shape at `offset` of a System code image, or None.
@@ -82,6 +100,14 @@ def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
         for fingerprint, name, pops, framed, note in _SHAPES_INNER:
             if core == fingerprint:
                 return HelperShape(name, pops, framed, note)
+    window_bytes = code[offset:offset + 16]
+    for fingerprint, mask, name, pops, framed, note in _SHAPES_MASKED:
+        mask_bytes = bytes.fromhex(mask)
+        masked = bytes(b & m for b, m in zip(window_bytes, mask_bytes))
+        wanted = bytes(b & m for b, m in
+                       zip(bytes.fromhex(fingerprint), mask_bytes))
+        if masked == wanted:
+            return HelperShape(name, pops, framed, note)
     return None
 
 
