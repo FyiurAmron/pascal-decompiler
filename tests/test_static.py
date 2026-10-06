@@ -1036,11 +1036,11 @@ def test_plain_span16_converts_ifs():
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
-    assert text.count("WriteLn(G07A2,") == 144
+    assert len(re.findall(r"^  WriteLn\(", text, re.M)) == 144
     assert len(re.findall(r"^  if G0564 = '", text, re.M)) == 106
     assert len(re.findall(r"^  if G0564 <> '", text, re.M)) == 6
     assert text.count(
-        "  Write(G07A2, G019C, '%.', G01D4, '>');") == 15
+        "  Write(G019C, '%.', G01D4, '>');") == 15
     assert "string at 5FBDh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
 
@@ -1053,10 +1053,11 @@ def test_plain_span05_converts_writeln_and_assign():
     records leave the db listing (span04's run still needs a third
     family, so its 2B75h record stays).
     """
+    import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
-    assert text.count("WriteLn(G07A2,") == 144
+    assert len(re.findall(r"^  WriteLn\(", text, re.M)) == 144
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
@@ -1079,10 +1080,10 @@ def test_data_base_pad_covers_hidden_file_io():
     text = reconstruct(data, "BOMBKI.EXE")
     assert "P0050" not in text              # pad gone: file I/O is visible
     assert "  G0052: Integer; { ds:0052h }" in text
-    assert "WriteLn(G07A2," in text          # the visible file calls
+    assert "WriteLn('" in text                # the visible file calls
     assert text.index("G07A2: Text;") < text.index(
         "procedure TPD_CODE_PREFIX_0B;")
-    assert text.count("WriteLn(G07A2, '###################!!!CHECKPOINT!!!"
+    assert text.count("WriteLn('###################!!!CHECKPOINT!!!"
                       "#########################');") == 6
     piece_start = text.index("procedure TPD_CODE_PREFIX_0B;")
     piece_end = text.index("procedure TPD_CODE_PREFIX_0C;", piece_start)
@@ -1091,7 +1092,7 @@ def test_data_base_pad_covers_hidden_file_io():
     assert "assembler;" not in piece
     assert "code-referenced Pascal short string at 5186h" not in text
     assert max(len(line) for line in text.splitlines()
-               if "WriteLn(G07A2," in line) <= 120
+               if line.startswith("  WriteLn(")) <= 120
     assert "P0050" not in reconstruct(
         (Path(__file__).parent / "OTCHLAN.EXE").read_bytes(), "OTCHLAN.EXE")
     assert not _visible_file_io([], [[_Line("  G01D6 := 11;", stmt=True)]])
@@ -1325,7 +1326,7 @@ def test_body_readln_statements_emit():
                        "BOMBKI.EXE")
     found = [line for line in text.splitlines() if "ReadLn(" in line]
     assert len(found) == 45
-    assert "  ReadLn(G06A2, G0564);" in found
+    assert "  ReadLn(G0564);" in found
 
 
 def test_qualify_segments_bombki():
@@ -1742,6 +1743,52 @@ def test_bundle_annotates_stock_unit_match():
     assert "stock init match" not in bundle["TPD1C71.PAS"]
 
 
+def test_startup_inits_are_in_uses_closure():
+    """Both startup-called inits resolve to used units, correctly ordered.
+
+    BOMBKI's startup calls exactly two unit inits: System 1C71h:0000h
+    (startup trampoline; stock System TPUs carry no init section, so
+    the registry rightly matches nothing) then Crt 1C0Fh:000Dh
+    (stock Crt init). Both targets are in the main uses closure, and
+    the Crt stub itself uses the System stub, so a future
+    initialization section would run them in startup order.
+    """
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.segments import unit_init_entries
+    from tpdecomp.stockunits import identify_stock_unit, stock_unit_inits
+    if not stock_unit_inits():
+        pytest.skip("no toolchains with stock TPUs installed")
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, _, _, _ = analyse(data)
+    mz = parse_mz(data)
+    inits = unit_init_entries(data)
+    calls = [(i.addr, i.far_call) for i in split.prologue
+             if i.far_call is not None
+             and i.far_call[1] == inits.get(i.far_call[0])]
+    assert calls == [(mz.ip, (0x1C71, 0)), (mz.ip + 5, (0x1C0F, 0x0D))]
+    assert identify_stock_unit(data, 0x1C71) == []
+    assert {hit.unit for hit in identify_stock_unit(data, 0x1C0F)} == {"Crt"}
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    main_uses = next(line for line in bundle["BOMBKI.PAS"].splitlines()
+                     if line.startswith("uses "))
+    assert "TPD1C71" in main_uses and "TPD1C0F" in main_uses
+    assert "TPD1C71" in next(line for line in bundle["TPD1C0F.PAS"].splitlines()
+                             if line.startswith("uses "))
+
+
+def test_file_argument_implicit_standard_pair():
+    """06A2h/07A2h emit without a file argument; other files stay explicit."""
+    from tpdecomp.reconstruct import _file_argument
+    assert _file_argument("G06A2", 0x06A2) == ""
+    assert _file_argument("G07A2", 0x07A2) == ""
+    assert _file_argument("TPD1BC4.Globals.G07A2", 0x07A2) == ""
+    assert _file_argument("G007E", 0x007E) == "G007E, "
+    assert _file_argument("T", 0x1234) == "T, "
+
+
 def test_stock_code_identifies_dos_date_block():
     """OTCHLAN 1B44h is stock Dos date/time code, placed whole at zero."""
     from tpdecomp.mz import parse_mz
@@ -1842,14 +1889,14 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     decoded_interface = bundle["TPD1BC4.PAS"]
     assert "procedure P022B; far;\n" in decoded_interface
     assert "var Globals: TGlobalData;\n" in decoded_interface
-    assert "WriteLn(Globals.G07A2," in decoded_interface
-    assert decoded_interface.count("WriteLn(Globals.G07A2,") == 15
+    assert "WriteLn(Globals." not in decoded_interface
+    assert decoded_interface.count("WriteLn('") == 15
     assert "Globals.G0664 := 50;" in decoded_interface
     assert "db $E9, $24, $FF" in decoded_interface
     assert "{$L TPD1BC4.OBJ}" not in decoded_interface
     assert "TPD1BC4.OBJ" not in bundle
     assert "\nvar\n" not in main
-    assert "TPD1BC4.Globals.G07A2" in main
+    assert "TPD1BC4.Globals.G0564" in main
     assert "call P022B" in main
     assert "TPDR1BC4 + 022Bh" not in main
     frameless_unit = bundle["TPD1C0F.PAS"]

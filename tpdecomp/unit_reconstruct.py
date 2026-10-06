@@ -14,6 +14,7 @@ from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import Insn, basm, db_note, disassemble, word_const_assign, writeln_call
 from .helpers import shape_offsets
 from .mz import parse_mz
+from .reconstruct import _file_argument
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
 
@@ -187,7 +188,7 @@ def reconstruct_linked_unit(
         literal = record_text.get(literal_offset)
         if variable is None or variable[1] != "text" or literal is None:
             return None
-        source_line = (f"  WriteLn(Globals.{variable[0]}, "
+        source_line = (f"  WriteLn({_file_argument('Globals.' + variable[0], file_offset)}"
                        f"{_pas_string_literal(literal)});")
         if len(source_line) > 120:
             return None

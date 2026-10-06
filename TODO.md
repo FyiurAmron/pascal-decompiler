@@ -97,7 +97,13 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    `uses` implies inits run; ours link dead code. Restoring them
    costs bytes against the exact-paragraph gate, and the game
    System init may fight TPC's DGROUP management - maintainer
-   decision recorded in analysis-log.md.
+   decision recorded in analysis-log.md. Resolved 2026-10-06 for
+   file I/O without touching inits: converted statements name
+   06A2h/07A2h implicitly, so TPC binds its own always-open
+   Input/Output (offsets discovered per link from the rebuilt
+   System init); the rebuilt title renders and the game loop runs
+   instead of dying with 105. Dead inits now cost only the custom
+   console driver.
 
 3. Improve the OTCHLAN round trip as far as stock TPC 7.0 allows.
    Same achieved state and blockers; per-part displacement +3/-2/-7

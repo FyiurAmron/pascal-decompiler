@@ -124,6 +124,13 @@ terminator, and the IOResult check, each rebuilding with TPC's
 helper targets (discovered per link for the Read pair). Plain
 `Read`, short strings, and other arms stay bytes.
 
+File statements naming 06A2h/07A2h (the standard Input/Output
+pair, opened only by the dead Crt init) emit without a file
+argument, so TPC binds its own always-open files; disk file
+007Eh stays explicit. The substitution is one word per site,
+discovered per link, and the rebuilt title renders at runtime
+instead of aborting with 105.
+
 The TPC-generated call sites match the original except for probe-verified
 helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
 instead of 0900h) and relocation to TPC's System segment instead of the
