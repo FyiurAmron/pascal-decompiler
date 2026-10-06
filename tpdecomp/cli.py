@@ -8,8 +8,17 @@ from pathlib import Path
 
 from .detect import detect
 from .project import reconstruct_bundle
-from .reconstruct import reconstruct
+from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
+
+
+def _report_ratio(filename: str, contents: str) -> None:
+    """One per-unit decompiled/asm line metric on stderr (stdout stays PAS)."""
+    pascal, asm = code_ratio(contents)
+    total = pascal + asm
+    share = 100.0 * asm / total if total else 0.0
+    print(f"  {filename}: {pascal} pascal, {asm} asm ({share:.1f}% asm)",
+          file=sys.stderr)
 
 
 def main(argv=None) -> int:
@@ -55,6 +64,9 @@ def main(argv=None) -> int:
                 else:
                     path.write_text(contents, newline="\n")
             done(f"{name}: {len(files)} bundle files in {directory} in {time.monotonic() - start:.1f}s")
+            for filename in sorted(files):
+                if filename.endswith(".PAS"):
+                    _report_ratio(filename, files[filename])
             return 0
         text = reconstruct(data, a.input, far_names=symbols, progress=log)
     except (NotImplementedError, ValueError) as e:
@@ -66,9 +78,11 @@ def main(argv=None) -> int:
         with open(a.output, "w", encoding="latin1", newline="\n") as stream:
             stream.write(text)
         done(f"{name}: {len(text.splitlines())} PAS lines in {a.output} in {time.monotonic() - start:.1f}s")
+        _report_ratio(a.output, text)
     else:
         sys.stdout.buffer.write(text.encode("latin1"))
         done(f"{name}: {len(text.splitlines())} PAS lines on stdout in {time.monotonic() - start:.1f}s")
+        _report_ratio("<stdout>", text)
     return 0
 
 

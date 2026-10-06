@@ -438,6 +438,65 @@ def test_cli_short_flags_match_long_ones(tmp_path, capsys):
     assert main(["-s", "-d", str(p)]) == 0
 
 
+def test_code_ratio_counts_blocks():
+    """Asm spans run from the `asm` line through its closing `end;`.
+
+    Inline `asm ... end;` counts once. Comments never count,
+    anywhere: comment-only lines inside and outside `asm` blocks
+    are ignored, and trailing comments change nothing. Comment
+    stripping is string-aware, so `'{'` stays code. The example is
+    a complete unit TPC 7.01 accepts (verified via dosbox
+    compile in this session); everything else with content counts
+    as decompiled.
+    """
+    from tpdecomp.reconstruct import code_ratio
+    text = "\n".join([
+        "unit U;",
+        "interface",
+        "const C = 1;",
+        "implementation",
+        "var G: Integer;",
+        "procedure P; far;",
+        "begin",
+        "  G := 1; { trailing }",
+        "  G := Ord('{'); (* trailing *)",
+        "  asm",
+        "    mov ax, bx { trailing }",
+        "    { note }",
+        "    (* note *)",
+        "  end;",
+        "  asm mov cx, dx end;",
+        "end;",
+        "end.",
+    ])
+    assert code_ratio(text) == (11, 4)
+    commented = ("{ header }\n" + text.replace(
+        "  asm\n", "  { extra }\n  (* extra *)\n  asm\n") + "\n{ footer }")
+    assert code_ratio(commented) == (11, 4)
+    retagged = text.replace("{ trailing }", "{ changed comment }")
+    assert code_ratio(retagged) == (11, 4)
+
+
+def test_bundle_code_ratio_pins():
+    """Per-unit decompiled/asm counts for the BOMBKI bundle.
+
+    The main program is almost entirely BASM blocks; the
+    source-emitted title unit is mostly Pascal; stubs carry no
+    code at all. These pins move with conversion progress (asm
+    must only ever shrink for the same input).
+    """
+    from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.reconstruct import code_ratio
+    bundle = reconstruct_bundle(
+        (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (760, 14709)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (31, 0)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (67, 0)
+    assert code_ratio(bundle["TPD1BC4.PAS"]) == (167, 10)
+    assert code_ratio(bundle["TPD1C0F.PAS"]) == (25, 0)
+    assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
+
+
 def test_detect_build_matches_sample_exes():
     bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     assert stackcheck_offset(bombki) == 0x2CD

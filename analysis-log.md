@@ -1930,6 +1930,20 @@
   so the fingerprint ports cross-toolchain. BOMBKI pre-entry
   holds 9 more sites outside plain pieces (not wired); its 170
   129Dh unit sites wait on the broader unit emitter.
+- Decompilation metric (`code_ratio`, emitted per PAS on every
+  successful run): each line is stripped of `{ }`/`(* *)` comments
+  string-aware first, so comments never count anywhere; asm spans
+  run `asm`..`end;` inclusive, inline forms count once, every
+  other remaining line counts as Pascal. `db` needs no rule: it
+  only occurs inside `asm` blocks. BOMBKI bundle pins: main
+  760/14709, title unit 167/10, stubs asm-free. Building it caught
+  two real counting bugs: the close pattern lacked its `^\s*`
+  anchor, so `.match()` never matched indented `end;` and nearly
+  the whole file counted as asm; and comment lines inside `asm`
+  blocks counted as asm until the strip-first rewrite (867 such
+  lines in the main program). The counting example in tests is a
+  complete unit TPC accepts - no freestanding `db`, which is not
+  valid Pascal outside `asm`.
 - Cross-run jumps in source-emitted units: the pilot's TICK-loop
   tail (`call KeyPressed; or al,al; jne exit; jmp back`) kept its
   backward E9 as `db` for want of a label - the target sits on a
