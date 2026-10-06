@@ -1870,17 +1870,30 @@
   build/tmp/initfile_probe.py): stock TPC emits unit-init file setup
   as `Assign(F, name)` plus Reset/Rewrite far calls with a filename
   pointer and 9A calls, with StackCheck unless `{$S-}`. BOMBKI 1C0Fh's
-  init (000Dh) matches only the skeleton (frame, no check, far
-  epilogue = stock `{$S-}` shape); its file setup is custom - no
-  filenames, `push cs` plus near calls into a `retf`-returning prefill
-  (033Ch), a convention stock TPC never emits. A future 1C0Fh emitter
-  therefore regenerates the skeleton plus the Reset/Rewrite calls as
-  Pascal and keeps the prefill/driver bodies numeric; linkage stays
-  correct through the fingerprinted helpers, which is what makes the
-  rebuilt EXE open the right files.
+  init (000Dh) matches only that skeleton - so far, so custom. But the
+  stock TPLs settle it: 1C0Fh is stock Crt code, 1130/1130 non-reloc
+  bytes identical in both 7.0 and 7.01 (the earlier hand-rolled claim
+  was wrong - stock Crt's own init uses the same `push cs` plus
+  near-call convention twice, and its 033Ch is AssignCrt itself).
+  The sole code difference is AssignCrt's installed driver word (0367h
+  vs stock 032Ch). A future 1C0Fh emitter therefore regenerates the
+  skeleton plus the Reset/Rewrite calls as Pascal and keeps the
+  prefill/driver bodies numeric; linkage stays correct through the
+  fingerprinted helpers, which is what makes the rebuilt EXE open the
+  right files.
 
-- Verification: `PYTHONPATH=.:tests pytest -v` passes with 182 passed
+- Stock init matchers (`tpdecomp/stockunits.py`): literal init bodies
+  for every stock TPU that has one (Crt/Printer 7.0/7.01/5.5/BPL,
+  WinCrt/WinPrn; System/Overlay/Dos and the rest have none), matched
+  with loader-relocated words wildcarded on both sides. Inits always
+  link whole, so they identify what an EXE uses: BOMBKI 1C0Fh and
+  OTCHLAN 1B4C both match Crt (7.0, 7.01, BPL 1.6); game units and
+  init-less segments match nothing. OMF-backed unit stubs carry the
+  match as a comment. Open next: naming observed far-call entries
+  with real Crt procedure names from the TPU entry table.
+
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 185 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
-  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.1s
-  and OTCHLAN 3.8s (`de.py -v`). `git diff --check` and
+  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
+  and OTCHLAN 3.9s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.

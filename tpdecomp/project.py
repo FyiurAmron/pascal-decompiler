@@ -8,6 +8,7 @@ from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import _pascal_ident, _var_items, analyse, reconstruct
 from .segments import proc_name, qualify_segments
+from .stockunits import identify_stock_unit
 from .unit_reconstruct import UnitSource, reconstruct_linked_unit
 
 if TYPE_CHECKING:
@@ -202,11 +203,19 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             for extra in extras)
         external_declarations = "".join(
             f"procedure {extra}; external;\n" for extra in extras)
+        stock_note = ""
+        if kinds.get(start_para) == "unit":
+            hits = identify_stock_unit(data, start_para)
+            if hits:
+                units = ", ".join(sorted({hit.unit for hit in hits}))
+                builds = ", ".join(sorted({hit.build for hit in hits}))
+                stock_note = f"{{ stock init match: {units} ({builds}) }}\n"
         unit_sources[unit_name + ".PAS"] = (
             f"unit {unit_name};\n"
             + ("{ standard library segment: binary object kept "
                "for linking, never decoded }\n"
                if kinds.get(start_para) == "stdlib" else "")
+            + stock_note
             + "interface\n"
             f"procedure {symbol};\n"
             + declarations
