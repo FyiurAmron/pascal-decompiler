@@ -631,6 +631,175 @@ def readln_call(insns: List[Insn], index: int,
     return file_off, str_off, maxlen, length
 
 
+def write_stmt(insns: List[Insn], index: int,
+               helpers: Dict[int, HelperShape]
+               ) -> Optional[Tuple[int, Tuple[Tuple, ...], bool, int]]:
+    """(file offset, groups, is-writeln, byte length) for Write/WriteLn.
+
+    Item 4 statement catalog, compositional over argument lists of
+    any length (the game links a 12-argument monster). Grammar:
+
+        FileSetup Group+ Tail
+        FileSetup := mov di, F ; push ds ; push di
+        StrGroup  := mov di, L ; push cs|ds ; push di ; xor ax, ax ;
+                     push ax ; call WriteStr
+        LongGroup := <value> ; cdq ; push dx ; push ax ; xor ax, ax ;
+                     push ax ; call WriteLong, where <value> is one
+                     `mov ax, [w]` (variable) or straight-line
+                     arithmetic with no calls, branches, relocations,
+                     or file-setup opcodes (computed)
+        CharGroup := mov al, c ; push ax ; xor ax, ax ; push ax ;
+                     call WriteChar
+        Tail      := call WriteClose ; call IOResult            (Write)
+                   | call WriteLnTerm ; call IOResult           (WriteLn)
+
+    A length-1 literal is a Char (`mov al, imm8`), never a string
+    (probe W0). A bare `WriteLn;` (no groups) is not evidenced and
+    does not match. Groups return as ("str", seg, off) with seg in
+    {"cs", "ds"}, ("long", off), ("long*", expr-raws), ("char",
+    byte). Helpers match by fingerprint, not offset; the three far
+    calls carry relocated segment words but every setup
+    instruction must be reloc-free. Every probe covers its group
+    kind (W5 long/char, W678 bare-long, true string pair, string
+    variable); multi-group combinations reuse the same codegen
+    additively. Computed longs have no rendering yet, so they
+    identify but do not convert.
+    """
+    if index + 3 > len(insns):
+        return None
+    setup = insns[index:index + 3]
+    if any(ins.mnemonic != want or ins.reloc
+           or not ins.raw.startswith(opcode) or len(ins.raw) != size
+           for ins, (want, opcode, size) in zip(
+               setup, (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+                       ("push", b"\x57", 1)))):
+        return None
+    file_off = int.from_bytes(setup[0].raw[1:3], "little")
+    groups: List[Tuple] = []
+    used = [setup[0], setup[1], setup[2]]
+    pos = index + 3
+    total = len(insns)
+    while pos < total:
+        # String group: literal (cs) or string variable (ds).
+        if pos + 6 <= total:
+            window = insns[pos:pos + 6]
+            if window[1].raw in (b"\x0e", b"\x1e") and all(
+                    ins.mnemonic == want and not ins.reloc
+                    and ins.raw.startswith(opcode) and len(ins.raw) == size
+                    for ins, (want, opcode, size) in zip(
+                        (window[0], window[2], window[3], window[4]),
+                        (("mov", b"\xbf", 3),
+                         ("push", b"\x57", 1),
+                         ("xor", b"\x31\xc0", 2),
+                         ("push", b"\x50", 1)))) \
+                    and window[1].mnemonic == "push" \
+                    and not window[1].reloc and len(window[1].raw) == 1:
+                call = insns[pos + 5]
+                found = helpers.get(call.far_call[1]) \
+                    if call.far_call is not None else None
+                if call.mnemonic == "lcall" and found is not None \
+                        and found.name == "text_write_str":
+                    seg = "cs" if window[1].raw == b"\x0e" else "ds"
+                    groups.append(("str", seg, int.from_bytes(
+                        window[0].raw[1:3], "little")))
+                    used.extend(window[:5])
+                    used.append(call)
+                    pos += 6
+                    continue
+        # Char group: always an immediate in game code.
+        if pos + 5 <= total:
+            window = insns[pos:pos + 5]
+            if all(ins.mnemonic == want and not ins.reloc
+                   and ins.raw.startswith(opcode) and len(ins.raw) == size
+                   for ins, (want, opcode, size) in zip(
+                       window, (("mov", b"\xb0", 2),
+                                ("push", b"\x50", 1),
+                                ("xor", b"\x31\xc0", 2),
+                                ("push", b"\x50", 1)))):
+                call = insns[pos + 4]
+                found = helpers.get(call.far_call[1]) \
+                    if call.far_call is not None else None
+                if call.mnemonic == "lcall" and found is not None \
+                        and found.name == "text_write_char":
+                    groups.append(("char", window[0].raw[1]))
+                    used.extend(window[:4])
+                    used.append(call)
+                    pos += 5
+                    continue
+        # Long group: simple variable first, computed scan after.
+        if pos + 7 <= total:
+            window = insns[pos:pos + 7]
+            if all(ins.mnemonic == want and not ins.reloc
+                   and ins.raw.startswith(opcode) and len(ins.raw) == size
+                   for ins, (want, opcode, size) in zip(
+                       window, (("mov", b"\xa1", 3),
+                                ("cdq", b"\x99", 1),
+                                ("push", b"\x52", 1),
+                                ("push", b"\x50", 1),
+                                ("xor", b"\x31\xc0", 2),
+                                ("push", b"\x50", 1)))):
+                call = insns[pos + 6]
+                found = helpers.get(call.far_call[1]) \
+                    if call.far_call is not None else None
+                if call.mnemonic == "lcall" and found is not None \
+                        and found.name == "text_write_long":
+                    groups.append(("long", int.from_bytes(
+                        window[0].raw[1:3], "little")))
+                    used.extend(window[:6])
+                    used.append(call)
+                    pos += 7
+                    continue
+        matched = False
+        for stop in range(pos, min(pos + 10, total - 5)):
+            ins = insns[stop]
+            if ins.reloc or ins.far_call is not None \
+                    or ins.branch_target is not None \
+                    or (ins.raw[:1] == b"\xbf" and len(ins.raw) == 3):
+                break
+            tail = insns[stop:stop + 6]
+            if all(part.mnemonic == want and not part.reloc
+                   and part.raw.startswith(opcode) and len(part.raw) == size
+                   for part, (want, opcode, size) in zip(
+                       tail, (("cdq", b"\x99", 1),
+                              ("push", b"\x52", 1),
+                              ("push", b"\x50", 1),
+                              ("xor", b"\x31\xc0", 2),
+                              ("push", b"\x50", 1)))):
+                call = insns[stop + 5]
+                found = helpers.get(call.far_call[1]) \
+                    if call.far_call is not None else None
+                if call.mnemonic == "lcall" and found is not None \
+                        and found.name == "text_write_long":
+                    groups.append(("long*", tuple(
+                        part.raw.hex() for part in insns[pos:stop])))
+                    used.extend(insns[pos:stop])
+                    used.extend(tail[:5])
+                    used.append(call)
+                    pos = stop + 6
+                    matched = True
+                    break
+        if matched:
+            continue
+        break
+    if not groups:
+        return None
+    tail = insns[pos:pos + 2]
+    if len(tail) == 2 and all(ins.mnemonic == "lcall"
+                              and ins.far_call is not None for ins in tail):
+        names = [helpers.get(ins.far_call[1]) for ins in tail]
+        if all(found is not None for found in names):
+            kinds = [found.name for found in names]
+            if kinds == ["text_write_close", "io_check"]:
+                used.extend(tail)
+                return (file_off, tuple(groups), False,
+                        sum(len(ins.raw) for ins in used))
+            if kinds == ["text_writeln", "io_check"]:
+                used.extend(tail)
+                return (file_off, tuple(groups), True,
+                        sum(len(ins.raw) for ins in used))
+    return None
+
+
 def db_note(ins: Insn, labels: Dict[int, str],
             system_seg: Optional[int] = None,
             far_names: Optional[Dict[int, str]] = None) -> Optional[str]:

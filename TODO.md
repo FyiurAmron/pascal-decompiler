@@ -204,7 +204,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
        (WriteLn/eq/word/Random/ReadLn/str-assign/mixed); still needed
        are per-procedure all-shapes-covered analysis, multi-procedure
        emission with per-procedure literal runs, and near-call
-       signatures. Account for TPC's appended
+       signatures. The compositional `write_stmt` recognizer and
+       `unit_run_coverage` proof landed the same day (46/46 spans
+       order-exact, zero foreign records, zero computed longs in
+       spans), so the remaining work is emission machinery, not
+       shape discovery. Account for TPC's appended
       far RET byte even after an explicit RETF N, and for shared code
       between entry offsets. Keep uncertain bytes numeric.
    c. Compile each candidate bundle and compare every segment byte,

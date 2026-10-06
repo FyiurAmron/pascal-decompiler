@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 from .detect import detect
-from .disasm import Insn, disassemble
+from .disasm import Insn, disassemble, str_const_assign, str_eq_cmp, write_stmt
+from .helpers import shape_offsets
 from .mz import parse_mz
 from .toolchain import repo_root
 _TPL_VERSIONS = ("7.0", "7.01")
@@ -682,6 +683,100 @@ def unit_strings(data: bytes, paragraph: int,
                                   _string_kind(offset, text, referenced),
                                   run, code_overlap, ambiguous_overlap))
     return out
+
+
+@dataclass(frozen=True)
+class UnitSpanCoverage:
+    """Literal-run evidence for one unit procedure span.
+
+    `records` are the string-record offsets preceding the span in
+    order; `first_uses` pairs each with the family of its first
+    recognized use ("write", "strassign", "eq") in first-use order.
+    `uncovered` holds run records no recognized shape names;
+    `foreign` holds run records also named outside this span (fatal
+    to per-procedure literal hoisting, which emits one copy per
+    procedure). This is layout evidence for the unit emitter, not
+    a conversion: unrenderable uses (computed longs live only in
+    body and pre-entry code, never in unit spans) are a separate
+    inventory.
+    """
+    span: Tuple[int, int]
+    records: Tuple[int, ...]
+    first_uses: Tuple[Tuple[int, str], ...]
+    uncovered: Tuple[int, ...]
+    foreign: Tuple[int, ...]
+
+
+def unit_run_coverage(data: bytes, paragraph: int) -> Tuple[UnitSpanCoverage, ...]:
+    """First-use literal coverage per procedure span of one unit.
+
+    Sweeps each located span with the literal-carrying recognizers
+    (compositional Write plus string assignment and string compare)
+    and matches the first-use order against the records preceding
+    the span. Helpers come from the linked System segment by
+    fingerprint, so per-link offsets do not matter. Spans whose
+    records all match in order with no foreign uses are emittable
+    as [run, proc] repetitions; anything else keeps the OMF
+    representation.
+    """
+    from .reconstruct import analyse
+    analysis = analyse_unit(data, paragraph)
+    mz = parse_mz(data)
+    base = paragraph * 16
+    segment = bytes(mz.image[base:base + analysis.size])
+    relocs = {offset for holder, offset in mz.relocs if holder == paragraph}
+    _, _, system_seg, _, _ = analyse(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16]) \
+        if system_seg is not None and system_seg in bounds else {}
+    records = unit_strings(data, paragraph)
+    users: Dict[int, List[int]] = {}
+    span_sites: Dict[int, List[Tuple[int, str]]] = {}
+    for index, (start, end) in enumerate(analysis.spans):
+        body = disassemble(segment[start:end], start,
+                           {offset for offset in relocs
+                            if start <= offset < end})
+        order: List[Tuple[int, str]] = []
+        seen: Set[int] = set()
+        for pos in range(len(body)):
+            hit = write_stmt(body, pos, helpers)
+            if hit is not None:
+                for group in hit[1]:
+                    if group[0] == "str" and group[1] == "cs" \
+                            and group[2] not in seen:
+                        seen.add(group[2])
+                        order.append((group[2], "write"))
+                        users.setdefault(group[2], []).append(index)
+                continue
+            for recognizer, family, slot in (
+                    (str_const_assign, "strassign", 1),
+                    (str_eq_cmp, "str_eq", 1)):
+                try:
+                    found = recognizer(body, pos, helpers)
+                except Exception:
+                    found = None
+                if found is not None and found[slot] not in seen:
+                    seen.add(found[slot])
+                    order.append((found[slot], family))
+                    users.setdefault(found[slot], []).append(index)
+                    break
+        span_sites[index] = order
+    out = []
+    previous = 0
+    for index, (start, end) in enumerate(analysis.spans):
+        run = tuple(record.offset for record in records
+                    if previous <= record.offset < start)
+        first = tuple(span_sites[index])
+        uncovered = tuple(offset for offset in run
+                          if offset not in {offset for offset, _ in first})
+        foreign = tuple(offset for offset in run
+                        if any(user != index
+                               for user in users.get(offset, [])))
+        out.append(UnitSpanCoverage((start, end), run, first,
+                                    uncovered, foreign))
+        previous = end
+    return tuple(out)
 
 
 def far_proc_ref(target_para: int, target_off: int,
