@@ -1960,6 +1960,40 @@
   and OTCHLAN 3.9s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.
 
+## 2026-10-06 - implicit standard files: WriteLn works at runtime
+
+- Converted file statements now omit the file argument when it is
+  06A2h (Input) or 07A2h (Output); anything else stays explicit.
+  Evidence chain: only disk file 007Eh is ever opened in code
+  (Assign+Reset+Rewrite run, so it works either way); the pair is
+  opened solely by the dead Crt init, exactly as stock opens the
+  standard pair; all 45 game reads use 06A2h, all 159 game writes
+  use 07A2h, zero crossing. A probe (RD4) proves `ReadLn(s)`
+  compiles byte-identically to the explicit form apart from the
+  file word, so the change is one substitution per site - same
+  class as the helper-offset moves - with zero new bytes and no
+  paragraph drift. The uses closure already covers both
+  startup-called inits in startup order (pinned by test), so the
+  only thing the dead inits still cost is the custom console
+  driver; Crt routines fall back to BIOS behavior and the heap is
+  untouched by game code (no heap helpers anywhere in it).
+- TPC's Input/Output offsets move per link (they follow unit and
+  program data: 0152h/0252h in a minimal link, 08A2h/09A2h in the
+  bundle link), so the gate discovers them from the rebuilt
+  System init's Assign+Reset/Rewrite immediates
+  (`_tpc_standard_files`, Reset-first order) instead of pinning
+  them. Per-site byte asserts substitute the file word alongside
+  the helper words.
+- Runtime proof, replacing the 105 abort above: a minimal program
+  through the same toolchain prints, reads piped stdin, and exits
+  cleanly (`hello-title`, `num=42`, `got:abc` - pinned by
+  `test_implicit_file_io_runs_clean`). The rebuilt BOMBKI prints
+  its full title screen to stdout and enters its input loop
+  (original: same title to video RAM, then keyboard wait;
+  unobservable headless either way). Harness lesson: DOSBox-X
+  `< nul` swallows the rest of the shell line, so game runs must
+  redirect stdout only; host stdin stays detached.
+
 ## 2026-10-06 - rebuilt EXE never runs unit inits: files stay closed
 
 - The original BOMBKI startup (cs:B0CFh) makes two unit-init far

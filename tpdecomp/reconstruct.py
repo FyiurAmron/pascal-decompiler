@@ -160,6 +160,32 @@ def _pas_string_literal(text: bytes) -> str:
     return "".join(parts)
 
 
+# Data-segment offsets of the standard Input/Output files. The Crt
+# init opens 06A2h for input and 07A2h for output exactly as stock
+# Crt opens the standard pair; game code reads only from the first
+# (45 sites) and writes only to the second (159 sites), while the
+# one disk file (007Eh) is opened explicitly in code. Nothing else
+# in any segment names a file variable.
+STANDARD_INPUT = 0x06A2
+STANDARD_OUTPUT = 0x07A2
+
+
+def _file_argument(name: str, offset: int) -> str:
+    """Source text for a file operand, with trailing comma and space.
+
+    The standard pair emits in the implicit form (`WriteLn('x')`,
+    `ReadLn(s)`): TPC binds those to its own always-open Input and
+    Output, while the explicit form would name a file nothing ever
+    opens in the rebuild (the game inits that opened them are dead
+    bytes). A probe proves the forms compile identically apart from
+    the file word (build/tmp/read_probe.py RD4). Any other known
+    Text file keeps its explicit argument.
+    """
+    if offset in (STANDARD_INPUT, STANDARD_OUTPUT):
+        return ""
+    return name + ", "
+
+
 def _plain_spans(data: bytes, relocs: Set[int],
                  sites: Dict[int, Tuple[int, int, int]],
                  literals: Dict[int, bytes],
@@ -259,7 +285,7 @@ def _plain_spans(data: bytes, relocs: Set[int],
                 if literal not in literals or file_off not in text_names:
                     usable = False
                     break
-                statement = (f"  WriteLn({text_names[file_off]}, "
+                statement = (f"  WriteLn({_file_argument(text_names[file_off], file_off)}"
                              f"{_pas_string_literal(literals[literal])});")
             elif addr in assign_sites:
                 var_off, literal, _ = assign_sites[addr]
@@ -276,7 +302,7 @@ def _plain_spans(data: bytes, relocs: Set[int],
                         or long2_off not in int_names):
                     usable = False
                     break
-                statement = (f"  Write({text_names[file_off]}, "
+                statement = (f"  Write({_file_argument(text_names[file_off], file_off)}"
                              f"{int_names[long1_off]}, "
                              f"{_pas_string_literal(literals[literal])}, "
                              f"{int_names[long2_off]}, "
@@ -1051,7 +1077,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             if site is not None and site[0] in text_names \
                     and site[1] in literals:
                 file_off, literal, length = site
-                lines.append(_Line(f"  WriteLn({text_names[file_off]}, "
+                lines.append(_Line(f"  WriteLn({_file_argument(text_names[file_off], file_off)}"
                                    f"{_pas_string_literal(literals[literal])});",
                                    nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
@@ -1073,7 +1099,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     and msite[3] in int_names:
                 file_off, long1_off, literal, long2_off, char_byte, \
                     length = msite
-                lines.append(_Line(f"  Write({text_names[file_off]}, "
+                lines.append(_Line(f"  Write({_file_argument(text_names[file_off], file_off)}"
                                    f"{int_names[long1_off]}, "
                                    f"{_pas_string_literal(literals[literal])}, "
                                    f"{int_names[long2_off]}, "
@@ -1118,7 +1144,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             if rsite is not None and rsite[0] in text_names \
                     and rsite[1] in string_names and rsite[2] == 0xFF:
                 file_off, str_off, _, length = rsite
-                lines.append(_Line(f"  ReadLn({text_names[file_off]}, "
+                lines.append(_Line(f"  ReadLn({_file_argument(text_names[file_off], file_off)}"
                                    f"{string_names[str_off]});",
                                    nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
@@ -1784,7 +1810,7 @@ def _body_items(split: Split, labels: Dict[int, str],
     # consumed instruction past the first carries a label (a branch
     # into the middle would lose its target). Overlapping matches
     # keep the first; anything else stays bytes.
-    readln_sites: Dict[int, Tuple[str, str, int]] = {}
+    readln_sites: Dict[int, Tuple[int, str, str, int]] = {}
     consumed: Set[int] = set()
     random_sites: Dict[int, Tuple[str, str, int, int]] = {}
     if helpers is not None and var_names is not None:
@@ -1842,7 +1868,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 m += 1
             if cost != length or any(addr in labels for addr in taken[1:]):
                 continue
-            readln_sites[first] = (text_names[file_off],
+            readln_sites[first] = (file_off, text_names[file_off],
                                    string_names[str_off], length)
             consumed.update(taken)
     for i in split.body:
@@ -1860,8 +1886,9 @@ def _body_items(split: Split, labels: Dict[int, str],
         if i.addr in readln_sites:
             if i.addr in labels:
                 items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
-            file_name, str_name, length = readln_sites[i.addr]
-            items.append(_Line(f"  ReadLn({file_name}, {str_name});",
+            file_off, file_name, str_name, length = readln_sites[i.addr]
+            items.append(_Line(f"  ReadLn({_file_argument(file_name, file_off)}"
+                               f"{str_name});",
                                nbytes=length, stmt=True))
             continue
         if i.addr in labels:

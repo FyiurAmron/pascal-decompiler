@@ -266,10 +266,98 @@ def test_dos_unit_bundle_annotates_code_match():
         new.image[linked * 16:linked * 16 + 128]
 
 
+def _run_exe(exe: bytes, name: str, stdin_text: bytes, timeout: int = 90):
+    """Run an EXE under DOSBox-X with piped stdin, capturing stdout.
+
+    Returns the captured output bytes; raises TimeoutExpired when the
+    program does not exit in time (it may be waiting for input the
+    script never sends). Headless stdin of the harness itself stays
+    detached so only the scripted input reaches the guest.
+    """
+    import subprocess
+    import tempfile
+    from pathlib import Path as _Path
+    from dosbox import dosbox_cmd as _dosbox_cmd
+    cmd = _dosbox_cmd()
+    assert cmd is not None, "DOSBox-X is not available"
+    import os as _os
+    with tempfile.TemporaryDirectory() as td:
+        work = _Path(td)
+        (work / name).write_bytes(exe)
+        (work / "in.txt").write_bytes(stdin_text)
+        (work / "run.conf").write_text(
+            "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n"
+            f"mount c {work}\nc:\n{name} < in.txt > out.txt\nexit\n")
+        env = dict(_os.environ, SDL_VIDEODRIVER="dummy")
+        subprocess.run(cmd + ["-conf", str(work / "run.conf"), "-nogui",
+                              "-silent", "-exit"],
+                       env=env, timeout=timeout, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        out = work / "OUT.TXT"
+        assert out.exists(), "no captured stdout"
+        return out.read_bytes()
+
+
+def test_implicit_file_io_runs_clean():
+    """Implicit Write/ReadLn runs: TPC's files are always open.
+
+    The game init that opened G06A2h/G07A2h is dead bytes in the
+    rebuild, so converted statements name the standard files
+    implicitly. This pins the behavior end to end: no Runtime
+    error 103/105, stdin flows through, stdout matches exactly.
+    """
+    _require_toolchain("7.01")
+    output = dosbox.compile_all("7.01", {"IOTEST": (
+        "program IOTEST;\nvar S: string;\nbegin\n"
+        "  WriteLn('hello-title');\n"
+        "  WriteLn('num=', 42);\n"
+        "  ReadLn(S);\n"
+        "  WriteLn('got:', S);\nend.\n")})
+    assert "IOTEST.EXE" in output, output.get("IOTEST.LOG", b"").decode("latin1")
+    out = _run_exe(output["IOTEST.EXE"], "IOTEST.EXE", b"abc\r\n")
+    assert out == b"hello-title\r\nnum=42\r\ngot:abc\r\n"
+
+
+def _tpc_standard_files(code: bytes, relocs) -> tuple:
+    """(Input, Output) data offsets from a linked System init.
+
+    TPC opens its standard files in the System init (Assign + Reset
+    for Input, Assign + Rewrite for Output, in that order); each
+    file variable rides along as `mov r16, imm` ahead of a
+    `push ds`. The offsets move per link (they follow unit and
+    program data), so the bundle gate discovers them instead of
+    pinning them.
+    """
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.helpers import shape_offsets as _shapes
+    bodies = {off for off, shape in _shapes(code).items()
+              if shape.name == "file_open"}
+    found = []
+    insns = list(disassemble(code[:0x200], 0,
+                             {o for o in relocs if o < 0x200}))
+    for n, ins in enumerate(insns):
+        if ins.mnemonic != "call" or ins.branch_target not in bodies:
+            continue
+        # Nearest setup wins: each open call's file variable is the
+        # closest `mov` + `push ds` above it (the name literal in
+        # between pushes cs instead).
+        for m in range(n - 1, max(0, n - 16) - 1, -1):
+            window = insns[m:m + 3]
+            if len(window) == 3 and window[0].mnemonic == "mov" \
+                    and len(window[0].raw) == 3 \
+                    and window[0].raw[0] in (
+                        0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF) \
+                    and not window[0].reloc \
+                    and window[1].raw == b"\x1e" \
+                    and window[2].raw in (b"\x50", b"\x57"):
+                found.append(int.from_bytes(window[0].raw[1:3], "little"))
+                break
+    assert len(found) == 2, found
+    return found[0], found[1]
+
+
 def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     """The union: Pascal main segment plus source/OMF linked units.
-
-    Every relocation-delimited segment beyond the main one is preserved,
     allowing only the measured native-WriteLn substitutions in source
     unit 1BC4h. Opaque segments are byte-identical after relocation words
     are rewritten to the linker-selected paragraphs. The pre-entry
@@ -348,11 +436,11 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         cond_sites)
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
-    assert len(re.findall(r"^[ \t]*WriteLn\(TPD1BC4\.Globals\.G07A2,",
+    assert len(re.findall(r"^[ \t]*WriteLn\(",
                           sources["BOMBKI"], re.M)) == 144
     assert "  TPD1BC4.Globals.G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
     assert sources["BOMBKI"].count(
-        "  Write(TPD1BC4.Globals.G07A2, TPD1BC4.Globals.G019C, '%.',"
+        "  Write(TPD1BC4.Globals.G019C, '%.',"
         " TPD1BC4.Globals.G01D4, '>');") == 15
     assert len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 = '",
                           sources["BOMBKI"], re.M)) == 106
@@ -380,10 +468,23 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         if shape.name in ("text_read_str", "text_readln", "io_check"):
             new_helpers.setdefault(shape.name, offset)
     assert set(new_helpers) == {"text_read_str", "text_readln", "io_check"}
+    # Converted statements name the standard files implicitly, so TPC
+    # binds its own Input/Output (discovered above, link-dependent)
+    # where the original pushed 06A2h/07A2h. Every converted site in
+    # this bundle uses the pair; anything else would keep bytes the
+    # gate cannot predict, so the loops below assert membership.
+    tpc_input, tpc_output = _tpc_standard_files(
+        rebuilt.image[system_para * 16:rebuilt_bounds[system_para] * 16],
+        {o - system_para * 16 for o in rebuilt.reloc_linear()
+         if system_para * 16 <= o < rebuilt_bounds[system_para] * 16})
+    file_map = {0x06A2: tpc_input, 0x07A2: tpc_output}
     for address in sorted(read_sites):
         if not in_plain_span(address):
             continue
+        assert read_sites[address][0] in file_map
         expected_read = bytearray(split.pre_entry[address:address + 29])
+        expected_read[1:3] = file_map[read_sites[address][0]].to_bytes(
+            2, "little")
         for rel, helper in (
                 (14, new_helpers["text_read_str"]),
                 (19, new_helpers["text_readln"]),
@@ -393,10 +494,12 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         rebuilt_read = rebuilt.image[
             main_segment * 16 + address:main_segment * 16 + address + 29]
         assert rebuilt_read == expected_read, f"readln site {address:04X}h"
-    for address, (_, _, _) in sorted(write_sites.items()):
+    for address, (file_off, _, _) in sorted(write_sites.items()):
         if not in_plain_span(address):
             continue
+        assert file_off in file_map
         expected_site = bytearray(split.pre_entry[address:address + 28])
+        expected_site[1:3] = file_map[file_off].to_bytes(2, "little")
         for rel, helper in ((13, 0x0701), (18, 0x05DD), (23, 0x0291)):
             expected_site[rel + 1:rel + 3] = helper.to_bytes(2, "little")
             expected_site[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
@@ -417,7 +520,10 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     for address in sorted(mixed_sites):
         if not in_plain_span(address):
             continue
+        file_off = mixed_sites[address][0]
+        assert file_off in file_map
         expected_mixed = bytearray(split.pre_entry[address:address + 67])
+        expected_mixed[1:3] = file_map[file_off].to_bytes(2, "little")
         for rel, helper in mixed_subs:
             expected_mixed[rel + 1:rel + 3] = helper.to_bytes(2, "little")
             expected_mixed[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
@@ -557,6 +663,12 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                            0x02CC, 0x02E8, 0x0304, 0x0320, 0x033C,
                            0x0358, 0x0374, 0x0390, 0x03AC, 0x047C)
             for address in unit_writes:
+                # Implicit Output: TPC binds its own file where the
+                # original pushed 07A2h (all 15 pilot sites do).
+                assert expected[address + 1:address + 3] == \
+                    (0x07A2).to_bytes(2, "little")
+                expected[address + 1:address + 3] = \
+                    file_map[0x07A2].to_bytes(2, "little")
                 for relative, helper in ((13, 0x0701), (18, 0x05DD),
                                          (23, 0x0291)):
                     expected[address + relative + 1:address + relative + 3] = \
