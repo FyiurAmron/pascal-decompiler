@@ -1930,6 +1930,16 @@
   so the fingerprint ports cross-toolchain. BOMBKI pre-entry
   holds 9 more sites outside plain pieces (not wired); its 170
   129Dh unit sites wait on the broader unit emitter.
+- Unit-emitter aiming survey (BOMBKI 0F5Dh/129Dh reached code):
+  shape-start counts are dominated by already-landed families
+  (0F5D: 124 WriteLn, 93 eq, 48 word, 15 mixed, 15 ReadLn,
+  4 Random; 129D: 245 WriteLn, 214 word, 163 eq, 77 Random,
+  10 str-assign, 1 mixed, 2 ReadLn). Counts overlap (one
+  instruction can start several shapes), so per-procedure
+  all-shapes-covered analysis is still needed, plus the
+  machinery itself: multi-procedure emission with per-procedure
+  literal runs, near-call signatures, and the whole-segment
+  byte gate. The families are no longer the gap.
 - ReadLn(Text, s) converts (30 body + 15 pre-entry plain sites):
   the string arm (06C6h) carries a per-link conversion pointer and
   the terminator (059Dh) per-link call displacements, so the catalog
