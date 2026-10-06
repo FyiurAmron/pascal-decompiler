@@ -1739,6 +1739,14 @@
   offset) and must not mark a candidate as code-referenced. 1C0Fh keeps
   19 runs, 28 records, and zero code-referenced candidates.
 
+- Ordered-layout check for BOMBKI 1C0Fh: 774 reached code bytes against
+  794 unknown bytes; 16 of 28 candidates overlap reached code and none
+  of the other 12 is named by reached-code operands (far-call operands
+  excluded), so no unknown candidate has literal-data evidence yet. With
+  the 89 shared bytes, the 0503h/050Ah tail jumps to 0614h, and TPC's
+  appended far-RET byte per procedure, no whole-segment source layout
+  passes yet and the unit stays OMF-backed.
+
 - Verification: `PYTHONPATH=.:tests pytest -v` passes with 174 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
   both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 4.2s
