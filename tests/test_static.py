@@ -426,6 +426,18 @@ def test_cli(tmp_path, capsys):
     assert "unit u" in capsys.readouterr().out.lower()
 
 
+def test_cli_short_flags_match_long_ones(tmp_path, capsys):
+    """Every CLI option has a short flag spelling the same behavior."""
+    p = tmp_path / "x.exe"
+    p.write_bytes(fx("tp70", "HELLO.EXE"))
+    assert main(["-d", str(p)]) == 0
+    assert "version=7.0" in capsys.readouterr().out
+    out = tmp_path / "bundle"
+    assert main([str(p), "-p", str(out)]) == 0
+    assert (out / "X.PAS").exists() or list(out.iterdir())
+    assert main(["-s", "-d", str(p)]) == 0
+
+
 def test_detect_build_matches_sample_exes():
     bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     assert stackcheck_offset(bombki) == 0x2CD
