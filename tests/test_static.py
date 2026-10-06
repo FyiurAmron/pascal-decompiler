@@ -1865,6 +1865,45 @@ def test_stock_entries_promote_to_real_names():
     assert "\n    call ClrScr" in bundle["BOMBKI.PAS"]
 
 
+def test_bundle_progress_callback_reports_kinds():
+    """The CLI progress path reports unit kinds without failing.
+
+    `reconstruct_bundle` with a progress callback used to crash
+    iterating segment bounds (only the callback-less path ran in
+    tests, so `de.py --project-dir` failed). The callback changes
+    nothing about the emitted files.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    seen = []
+    first = reconstruct_bundle(data, "BOMBKI.EXE")
+    second = reconstruct_bundle(data, "BOMBKI.EXE", progress=seen.append)
+    assert second == first
+    assert any(line.startswith("bundle: ") for line in seen)
+    assert "unit" in next(line for line in seen
+                           if line.startswith("bundle: "))
+
+
+def test_cli_project_dir_writes_bundle(tmp_path):
+    """`de.py --project-dir` writes the same bundle the API returns."""
+    from tpdecomp.cli import main
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    out = tmp_path / "bundle"
+    assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
+                 "--project-dir", out.as_posix()]) == 0
+    on_disk = {path.name: (path.read_bytes() if path.suffix == ".OBJ"
+                           else path.read_text())
+               for path in sorted(out.iterdir())}
+    assert set(on_disk) == set(bundle)
+    for filename, contents in bundle.items():
+        if isinstance(contents, bytes):
+            assert on_disk[filename] == contents
+        else:
+            assert on_disk[filename] == contents.replace("\r\n", "\n")
+
+
 def test_bundle_merges_filler_and_annotates_stdlib():
     """Filler emits no unit: it merges into the preceding blob.
 

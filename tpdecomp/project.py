@@ -287,7 +287,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         **objects,
     }
     if progress is not None:
-        kind_names = sorted({kinds.get(para, "?") for para, _ in segment_bounds})
+        kind_names = sorted({kinds.get(para, "?") for para in segment_bounds})
         progress(f"bundle: {len(code_units)} units "
                  f"({', '.join(kind_names)}), {len(files)} files")
     return files
