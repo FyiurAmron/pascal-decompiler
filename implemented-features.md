@@ -344,7 +344,12 @@ groups code from each observed or near-call entry and records returns,
 calls, tail transfers, and shared bytes. Both residuals share 89 bytes
 between candidate entries 0482h and 0489h; their 0503h and 050Ah
 entries tail-jump to 0614h. These are layout constraints, not proof
-of distinct Pascal procedures. A TPC 7.0/7.01 probe also confirms a
+of distinct Pascal procedures. `unit_layout` tiles each unit segment
+into ordered code/unknown regions carrying owning entries, shared
+flags, relocation sites, and intersecting candidates; BOMBKI 1C0Fh has
+14 regions (seven code, seven unknown), with four candidates straddling
+a boundary and one relocation site in unknown bytes. A TPC 7.0/7.01
+probe also confirms a
 far `assembler;` procedure always gets an appended `RETF` byte, even
 after an explicit `RETF N`; separate procedure emission must account
 for that extra byte before it can replace an OMF-backed segment.

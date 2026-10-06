@@ -163,11 +163,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
    Unit-source plan (OMF remains the fallback until a whole-segment
    byte gate passes):
-   a. The 1C0Fh reachability, entry-rooted regions, and reached-code
-      data-reference check are landed (none of the 12 unvisited
-      candidates is named by reached code). Next, build the ordered
-      segment layout. Preserve shared code and keep other
-      unvisited bytes numeric/unknown.
+   a. The 1C0Fh ordered segment layout is landed (14 regions tiling
+      the segment with entries, fixups, and candidates per region;
+      four candidates straddle a code/unknown boundary). Next,
+      generalize the emitter over that layout. Preserve shared code
+      and keep other unvisited bytes numeric/unknown.
    b. Generalize the emitter to multiple spans/chunks and interleaved
       data, preserving procedure frames, literal order, relocations,
       and the original linked paragraph. Account for TPC's appended

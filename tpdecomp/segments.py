@@ -484,6 +484,91 @@ def unit_routines(reachability: UnitReachability) -> UnitRoutineAnalysis:
         reachability.code_offsets - owned)
 
 
+@dataclass(frozen=True)
+class UnitRegion:
+    """One ordered interval of a linked-unit segment layout."""
+    start: int
+    end: int
+    kind: str  # "code", "unknown", or "ambiguous"
+    entries: Tuple[int, ...]      # routine entries owning bytes here
+    shared: bool                  # any byte owned by multiple entries
+    relocs: Tuple[int, ...]       # relocation word offsets in the interval
+    candidates: Tuple[int, ...]   # string-candidate offsets intersecting it
+
+
+@dataclass(frozen=True)
+class UnitLayout:
+    """Complete ordered region tiling of one linked-unit segment."""
+    paragraph: int
+    size: int
+    regions: Tuple[UnitRegion, ...]
+
+
+def unit_layout(data: bytes, paragraph: int,
+                reachability: Optional[UnitReachability] = None,
+                routines: Optional[UnitRoutineAnalysis] = None,
+                candidates: Optional[List[UnitString]] = None
+               ) -> UnitLayout:
+    """Tile a unit segment into ordered code/unknown regions.
+
+    Code bytes are the reachability-owned set, unknown the unvisited
+    remainder (ambiguous decodes get their own kind when present).
+    Entries name the routines owning bytes in each code region; shared
+    flags multi-owned bytes. Relocation sites and intersecting string
+    candidates are listed per region so a future emitter can preserve
+    fixups and never emit code-overlapping candidates as data. This is
+    layout evidence, not a source emitter: unknown stays numeric.
+    """
+    if reachability is None:
+        reachability = unit_reachability(data, paragraph)
+    if reachability.paragraph != paragraph:
+        raise ValueError("unit reachability does not match the requested segment")
+    if routines is None:
+        routines = unit_routines(reachability)
+    if candidates is None:
+        candidates = unit_strings(data, paragraph, reachability)
+    mz = parse_mz(data)
+    relocs = sorted(offset for holder, offset in mz.relocs
+                    if holder == paragraph and 0 <= offset < reachability.size)
+    owners: Dict[int, List[int]] = {}
+    for routine in routines.routines:
+        for offset in routine.code_offsets:
+            owners.setdefault(offset, []).append(routine.entry)
+    regions = []
+    cursor = 0
+    while cursor < reachability.size:
+        if cursor in reachability.ambiguous_offsets:
+            kind = "ambiguous"
+        elif cursor in reachability.code_offsets:
+            kind = "code"
+        else:
+            kind = "unknown"
+        stop = cursor + 1
+        while stop < reachability.size:
+            if stop in reachability.ambiguous_offsets:
+                next_kind = "ambiguous"
+            elif stop in reachability.code_offsets:
+                next_kind = "code"
+            else:
+                next_kind = "unknown"
+            if next_kind != kind:
+                break
+            stop += 1
+        entries = sorted({entry for offset in range(cursor, stop)
+                          for entry in owners.get(offset, ())})
+        shared = any(offset in routines.shared_offsets
+                     for offset in range(cursor, stop))
+        region_relocs = tuple(offset for offset in relocs
+                              if cursor <= offset < stop)
+        region_cands = tuple(record.offset for record in candidates
+                             if record.offset < stop
+                             and record.offset + len(record.text) + 1 > cursor)
+        regions.append(UnitRegion(cursor, stop, kind, tuple(entries), shared,
+                                  region_relocs, region_cands))
+        cursor = stop
+    return UnitLayout(paragraph, reachability.size, tuple(regions))
+
+
 def unit_name(paragraph: int) -> str:
     """Decoded unit name: TPD{paragraph:04X}, the bundle unit scheme."""
     return f"TPD{paragraph:04X}"
