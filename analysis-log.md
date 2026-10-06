@@ -1757,8 +1757,17 @@
   same way with zero entries in unknown runs; 1CDDh (no roots) stays a
   single unknown region.
 
-- Verification: `PYTHONPATH=.:tests pytest -v` passes with 175 passed
+- 0F5Dh/129Dh repeat the 1BC4h pilot shape per procedure: all 12 plus 33
+  spans are framed far with empty frames, and every inter-span gap is
+  byte-covered by records (129Dh has three zero-length gaps of back to
+  back procedures). But per-procedure literal uses mostly fall outside
+  WriteLn plus word stores (0F5Dh proc00: 25 gap references, 7 WriteLn
+  covered; 129Dh proc31: 16 references, none WriteLn), so unit emission
+  beyond the pilot waits on the item-4 statement families. 1C0Fh stays
+  hardest (frameless near/far mix, shared tail, unreferenced unknowns).
+
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 176 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
-  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 2.4s
-  and OTCHLAN 3.0s (`de.py -v`). `git diff --check` and
+  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 2.6s
+  and OTCHLAN 3.2s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.
