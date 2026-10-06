@@ -1533,15 +1533,16 @@ def test_unit_init_entries_bombki():
 
 
 def test_unit_init_file_setup_matches_stock_skeleton():
-    """1C0Fh init: stock {$S-} skeleton around custom file setup.
+    """1C0Fh init: stock Crt init shape around its file setup.
 
     The init body at 000Dh opens with the plain frame and closes with
     the far epilogue but carries no StackCheck pair, matching stock
     {$S-} unit-init output (probes INTA/INTS2); its file opens use the
     fingerprinted System helpers (Reset of 06A2h, Rewrite of 07A2h).
-    The 033Ch prefill it near-calls returns far popping one pointer,
-    a hand-rolled convention stock TPC never emits (probes always use
-    9A far calls with filename pointers).
+    The 033Ch prefill it near-calls returns far popping one pointer;
+    stock Crt's own init uses the identical near-call convention
+    (its AssignCrt), so the shape is Borland's, not hand-rolled -
+    only the installed driver word differs (0367h vs 032Ch).
     """
     from tpdecomp.disasm import disassemble
     from tpdecomp.helpers import shape_offsets
@@ -1568,6 +1569,52 @@ def test_unit_init_file_setup_matches_stock_skeleton():
     assert insns[0x2C].mnemonic == "call"
     assert insns[0x2C].branch_target == 0x33C
     assert seg[0x364:0x364 + 3] == b"\xca\x04\x00"
+
+
+def test_stock_init_registry_covers_bundled_toolchains():
+    """Init matchers exist for every stock TPU that has an init section."""
+    from tpdecomp.stockunits import stock_unit_inits
+    registry = stock_unit_inits()
+    if not registry:
+        pytest.skip("no toolchains with stock TPUs installed")
+    names = {(entry.unit.lower(), entry.build) for entry in registry}
+    assert ("crt", "7.0") in names and ("crt", "7.01") in names
+    assert ("printer", "7.0") in names
+    assert len([e for e in registry
+                if e.unit == "Crt" and e.build == "7.01"][0].code) == 46
+    # Units without init sections never register, whatever the build.
+    assert not {unit for unit, _ in names} & {
+        "system", "overlay", "dos", "strings", "math", "windos",
+        "winapi", "wintypes", "winprocs", "win31"}
+
+
+def test_stock_init_identifies_crt_units():
+    """Linked Crt inits match; game units and init-less segments do not."""
+    from tpdecomp.stockunits import identify_stock_unit, stock_unit_inits
+    if not stock_unit_inits():
+        pytest.skip("no toolchains with stock TPUs installed")
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    hits = identify_stock_unit(data, 0x1C0F)
+    assert {hit.unit for hit in hits} == {"Crt"}
+    assert {"7.0", "7.01"} <= {hit.build for hit in hits}
+    assert identify_stock_unit(data, 0x0F5D) == []
+    assert identify_stock_unit(data, 0x1BC4) == []
+    other = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    assert {hit.unit for hit in identify_stock_unit(other, 0x1B4C)} == {"Crt"}
+    assert identify_stock_unit(other, 0x1CDD) == []
+
+
+def test_bundle_annotates_stock_unit_match():
+    """The Crt-backed stub names its stock match; game stubs do not."""
+    from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.stockunits import stock_unit_inits
+    if not stock_unit_inits():
+        pytest.skip("no toolchains with stock TPUs installed")
+    bundle = reconstruct_bundle(
+        (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
+    assert "{ stock init match: Crt (" in bundle["TPD1C0F.PAS"]
+    assert "stock init match" not in bundle["TPD0F5D.PAS"]
+    assert "stock init match" not in bundle["TPD1C71.PAS"]
 
 
 def test_bundle_merges_filler_and_annotates_stdlib():

@@ -360,3 +360,17 @@ probe also confirms a
 far `assembler;` procedure always gets an appended `RETF` byte, even
 after an explicit `RETF N`; separate procedure emission must account
 for that extra byte before it can replace an OMF-backed segment.
+
+## Stock unit init matching
+
+`tpdecomp/stockunits.py` keeps literal init bodies for every bundled
+stock TPU that has one (Crt/Printer across 7.0, 7.01, 5.5, and BPL;
+WinCrt/WinPrn; System, Overlay, Dos and the rest have none) and matches
+a linked unit's init bytes with loader-relocated words wildcarded on
+both sides. Unit inits always link whole, so a match names what the
+EXE uses: BOMBKI 1C0Fh and OTCHLAN 1B4C are stock Crt code (1130/1130
+non-relocated bytes identical; only AssignCrt's installed driver word
+differs), while game units match nothing. OMF-backed unit stubs carry
+the match as a comment. Observed far-call entries still keep
+P{offset} names; promoting them to real Crt procedure names from the
+TPU entry table is open.

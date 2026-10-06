@@ -150,7 +150,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    BOMBKI's 1BC4h P022B is source-emitted and replaces its OMF
    object. Other user-unit code bodies remain OMF-backed, with
    observed far-call entries exposed by P{offset} publics;
-   standard-library code remains skipped.
+   standard-library code remains skipped. For stock-matched units
+   (1C0Fh and 1B4Ch are Crt) those publics can become real Crt
+   procedure names from the TPU entry table (open).
 
    Order: 4 next (the procedure blocks are done, so each
    family is byte-verified per procedure region), then near-call
@@ -164,8 +166,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    a. The 1C0Fh ordered segment layout is landed (14 regions tiling
       the segment with entries, fixups, and candidates per region;
       four candidates straddle a code/unknown boundary). Its init
-      block is identified (stock `{$S-}` skeleton, custom file setup
-      with Reset 06A2h / Rewrite 07A2h through fingerprinted helpers).
+      block is identified as stock Crt (literal init match; only
+      AssignCrt's driver word differs) with Reset 06A2h / Rewrite 07A2h
+      through fingerprinted helpers.
       Next, generalize the emitter over that layout: Pascal skeleton
       plus Reset/Rewrite calls with numeric prefill/driver bodies.
       Preserve shared code and keep other unvisited bytes
