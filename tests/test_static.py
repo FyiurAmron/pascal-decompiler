@@ -1019,6 +1019,24 @@ def test_pascal_string_literal_escapes_shortstring_bytes():
     assert _pas_string_literal(b"A\x01B\x80\xff") == "'A'#1'B'#128#255"
 
 
+def test_mixed_write_sites_wait_for_if_structuring():
+    """Mixed sites feed order but convert nothing yet.
+
+    The 67-byte Write sites name real records (twelve 5FBDh in span16
+    plus four earlier), yet no span's run is covered by the landed
+    statement kinds alone: span16 still needs its comparisons
+    structured, so its records stay db data and no mixed Write
+    statement is emitted. This pins the integration boundary the
+    if-structuring work must cross.
+    """
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    text = reconstruct(data, "BOMBKI.EXE")
+    assert "Write(G07A2, G019C, " not in text
+    assert "{ code-referenced Pascal short string at 5FBDh }" in text
+    assert text.count("WriteLn(G07A2,") == 13
+    assert text.count("  G0564 := 'PAMIETAJ';") == 1
+
+
 def test_plain_span05_converts_writeln_and_assign():
     """Span05 36F4h: seven WriteLn plus one string assignment go native.
 

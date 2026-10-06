@@ -136,7 +136,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    removes the data-base pad. TPC's WriteStr helper target differs
    from BOMBKI's (0670h vs 0701h), and the six calls relocate to
    TPC's System segment; the bundle gate pins those exact
-   call-site substitutions. Next: if-structuring for the P2 comparisons in span16 (polarity, body codegen, and BASM-body composition landed: 27 store, 14 WriteLn, 14 goto, 12 far-call, 1 complex bodies; flat, all targets inside), integrating the landed Write-arity recognizer for its 5FBDh statement, then the 98 pre-entry word-const statements and the broader unit emitter. Landed 2026-10-06: span05 36F4h converts (seven WriteLn plus one string assignment, bundle gate passes with the 06B6h substitution pinned).
+   call-site substitutions. Next: if-structuring for the P2 comparisons in span16 (polarity, body codegen, and BASM-body composition landed: 27 store, 14 WriteLn, 14 goto, 12 far-call, 1 complex bodies; flat, all targets inside). The Write-arity shape is recognized, ordered, and emittable (16 sites); only the comparisons block span16 now. After it: the 98 pre-entry word-const statements and the broader unit emitter. Landed 2026-10-06: span05 36F4h converts (seven WriteLn plus one string assignment, bundle gate passes with the 06B6h substitution pinned).
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the
