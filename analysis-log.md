@@ -1785,8 +1785,19 @@
   pinned tests (2 BOMBKI sites, both into the G0564 string variable);
   `_plain_spans` integration and the span05 bundle gate are still open.
 
-- Verification: `PYTHONPATH=.:tests pytest -v` passes with 177 passed
+- Span05 36F4h converts: `_plain_spans` now unifies WriteLn and
+  string-assignment sites in address order with unified first-use order
+  (string variables thread through the widened `_var_name_map`, which is
+  safe because every other consumer checks the kind), and
+  `_pre_entry_items` emits `G0564 := 'PAMIETAJ';` covering 19 bytes.
+  The rebuilt bundle is byte-exact at all eight span05 sites with the
+  0670h and 06B6h helper substitutions pinned, and the relocation
+  counter balances (one old-System fixup moves to the new System).
+  Static pins: one assign statement, thirteen WriteLn, span04's 2B75h
+  record still data.
+
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 178 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
   both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 2.8s
-  and OTCHLAN 3.5s (`de.py -v`). `git diff --check` and
+  and OTCHLAN 4.1s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.
