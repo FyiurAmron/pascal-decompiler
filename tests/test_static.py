@@ -8,7 +8,7 @@ from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build, shift_helper_form, stackcheck_offset
 from tpdecomp.cli import main
 from tpdecomp.disasm import (Insn, db_note, disassemble, str_const_assign,
-                             word_const_assign, writeln_call)
+                             str_eq_cmp, word_const_assign, writeln_call)
 from tpdecomp.helpers import HelperShape, shape_offsets
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import (_Line, _asm_groups, _chunk_bounds,
@@ -844,6 +844,74 @@ def test_str_const_assign_shape_recognised():
     assert all(lit in records for _, _, lit, _ in sites)
     text = reconstruct(data, "BOMBKI.EXE")
     assert "  G0564: string; { ds:0564h }" in text
+
+
+def test_str_eq_cmp_shape_recognised():
+    """String equality compares: 160 in BOMBKI, setup plus jcc each.
+
+    The shape is the (variable, literal) argument sequence, one far
+    call identified by helper fingerprint (equality), and the
+    immediately following je/jne consuming the flags - no other
+    instruction may intervene. Span16's command dispatch is 68 such
+    sites naming 12 of the 13 records its WriteLn shapes leave
+    uncovered (the thirteenth, 5FBDh, goes through a Write-arity
+    shape with width words instead).
+    """
+    shape = [Insn(0, bytes.fromhex("bf6405"), "mov", "di, 0x564"),
+             Insn(3, b"\x1e", "push", "ds"),
+             Insn(4, b"\x57", "push", "di"),
+             Insn(5, bytes.fromhex("bfc05f"), "mov", "di, 0x5fc0"),
+             Insn(8, b"\x0e", "push", "cs"),
+             Insn(9, b"\x57", "push", "di"),
+             Insn(10, b"\x9a" + (0x9D7).to_bytes(2, "little") + b"\x71\x1c",
+                  "lcall", "0x1c71, 0x9d7", reloc=True,
+                  far_call=(0x1C71, 0x9D7)),
+             Insn(15, b"\x75\x05", "jne", "0x1c", branch_target=0x1C)]
+    helpers = {0x9D7: HelperShape("str_eq", 0, False, "")}
+    assert str_eq_cmp(shape, 0, helpers) == (0x0564, 0x5FC0, 0x1C, 17)
+    # No helper, and a wrong helper: not a compare.
+    assert str_eq_cmp(shape, 0, {}) is None
+    wrong = {0x9D7: HelperShape("text_writeln", 0, False, "")}
+    assert str_eq_cmp(shape, 0, wrong) is None
+    # Truncated run, a shifted window, and a relocated setup word.
+    assert str_eq_cmp(shape[:-1], 0, helpers) is None
+    assert str_eq_cmp(shape, 1, helpers) is None
+    moved = list(shape)
+    moved[0] = Insn(0, bytes.fromhex("bf6405"), "mov", "di, 0x564",
+                    reloc=True)
+    assert str_eq_cmp(moved, 0, helpers) is None
+    # A non-jcc follower is not the shape (flags need their jump).
+    nojump = list(shape)
+    nojump[-1] = Insn(15, b"\x90", "nop", "")
+    assert str_eq_cmp(nojump, 0, helpers) is None
+    # BOMBKI-anchored: 160 sites, all followed by their jump; span16
+    # holds 68 naming 12 of the 13 records its WriteLn shapes leave
+    # uncovered (5FBD '%.' goes through the Write-arity shape with
+    # width words via helper 0789h instead).
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    real_helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    segments, gaps, code_insns = _pre_entry_segments(split.pre_entry,
+                                                    pre_relocs)
+    sites = []
+    for start, insns in sorted(code_insns.items()):
+        if gaps[start][1] != "code":
+            continue
+        for n in range(len(insns)):
+            got = str_eq_cmp(insns, n, real_helpers)
+            if got is not None:
+                sites.append((insns[n].addr,) + got)
+    assert len(sites) == 160
+    assert sum(1 for _, _, _, target, _ in sites
+               if target is not None) == 160
+    span16 = [site for site in sites if 0x68BC <= site[0] < 0x7D6B]
+    assert len(span16) == 68
+    assert {var for _, var, _, _, _ in span16} == {0x0564}
+    uncovered = {0x5FC0, 0x5FC5, 0x600D, 0x6015, 0x601C,
+                 0x6023, 0x602C, 0x6033, 0x6390, 0x6438, 0x653B, 0x664E}
+    assert uncovered <= {lit for _, _, lit, _, _ in span16}
 
 
 def test_pascal_string_literal_escapes_shortstring_bytes():

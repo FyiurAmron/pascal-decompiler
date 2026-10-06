@@ -1772,8 +1772,13 @@
   sites), and no site names a literal outside its own run. Span05's
   missing 36EBh record is last in run order and last in use order
   (string-op call at 381Fh via System 0900h), so that one family
-  converts the span with order already matching. Family order:
-  string-op next, then the twelve remaining P2 shapes.
+  converts the span with order already matching. Span16's thirteen
+  otherwise-uncovered records split into two families: twelve go through
+  string-equality compares against G0564 (setup plus str_eq 09D7h plus
+  je/jne, 68 sites in span16, 160 pre-entry-wide, all against 0564h),
+  and 5FBDh `%.' goes through a Write-arity shape carrying width words
+  via helper 0789h. The `str_eq_cmp` recognizer is landed with pinned
+  tests; polarity probes and if-structuring are the next step after it.
 
 - String-assignment probes (ASGSTR/MIXU, build/tmp/strassign_probe.py):
   `S := 'literal'` is a 19-byte (literal, variable, maxlen) setup plus
@@ -1796,8 +1801,8 @@
   Static pins: one assign statement, thirteen WriteLn, span04's 2B75h
   record still data.
 
-- Verification: `PYTHONPATH=.:tests pytest -v` passes with 178 passed
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 179 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
-  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 2.8s
-  and OTCHLAN 4.1s (`de.py -v`). `git diff --check` and
+  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
+  and OTCHLAN 3.8s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.
