@@ -1799,6 +1799,18 @@
   reproduces span16's run order exactly, so order already matches there
   too.
 
+- Write-arity discovery: span16's 5FBDh belongs to one uniform 67-byte
+  `Write(Text, Long, String, Long, Char)` statement (12 identical sites:
+  file 07A2h, Integer longs 019Ch/01D4h promoted with `cdq`, literal,
+  `'>'`, arms 0789h/0701h/0789h/067Bh plus closer 05FEh and io_check).
+  Probes W0-W3 prove omitted widths emit the same default zero word and
+  length-1 literals are Chars; probe W5 is the byte proof, and its
+  program links the three new arm bodies byte-identically in stock 7.01
+  output. The `write_mixed_call` recognizer is landed with pinned tests
+  (16 sites, three more helpers catalogued). IFM proves `if` conditions
+  compose with BASM bodies byte-transparently, so structuring can keep
+  unconverted body bytes numeric.
+
 - If-body codegen probes (IFB/IFG, build/tmp/ifbody_probe.py): TPU
   blocks prove bodies concatenate transparently after the compare jump
   (WriteLn alone JNE +1Ch, store alone JNE +06, both JNE +22h; goto is
@@ -1819,8 +1831,8 @@
   Static pins: one assign statement, thirteen WriteLn, span04's 2B75h
   record still data.
 
-- Verification: `PYTHONPATH=.:tests pytest -v` passes with 179 passed
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 180 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
   both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
-  and OTCHLAN 3.8s (`de.py -v`). `git diff --check` and
+  and OTCHLAN 3.7s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.

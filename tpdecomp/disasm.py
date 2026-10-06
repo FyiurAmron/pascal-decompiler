@@ -416,6 +416,86 @@ def str_eq_cmp(insns: List[Insn], index: int,
     return variable, literal, jump.branch_target, length
 
 
+def write_mixed_call(insns: List[Insn], index: int,
+                     helpers: Dict[int, HelperShape]
+                     ) -> Optional[Tuple[int, int, int, int, int, int]]:
+    """(file, long1, literal, long2, char, length) for one Write arity, else None.
+
+    Item 4 statement catalog. `insns` is one gap's decoded instructions
+    in address order and `index` a position in it; the shape is the
+    67-byte sequence a `Write(Text, Long, String, Long, Char)` call with
+    default widths compiles to (probe W5 in build/tmp/width_probe.py):
+
+        mov di, file ; push ds ; push di
+        mov ax, [l1] ; cdq ; push dx ; push ax ; xor ax, ax ; push ax
+        call far Write-Long arm
+        mov di, lit  ; push cs ; push di ; xor ax, ax ; push ax
+        call far Write-Str arm
+        mov ax, [l2] ; cdq ; push dx ; push ax ; xor ax, ax ; push ax
+        call far Write-Long arm
+        mov al, c    ; push ax ; xor ax, ax ; push ax
+        call far Write-Char arm
+        call far Write closer ; call far IOResult
+
+    Every helper is matched by fingerprint (see helpers.py), not by
+    offset, since System offsets move per program. The long values are
+    Integer variables promoted with `cdq` (a Word operand would take
+    `xor dx, dx`); the widths are all default zero, which TPC emits the
+    same as an omitted width. The `mov` immediates are returned raw:
+    `file` a data-segment Text variable, `l1`/`l2` data-segment Integer
+    variables, `lit` a code-segment offset that must name a hoisted
+    literal in the same procedure's run.
+    """
+    # Each entry is (mnemonic, opcode prefix, exact encoded length).
+    # The file setup comes once; each long value is an Integer variable
+    # promoted with `cdq` (6 instructions).
+    file_setup = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+                  ("push", b"\x57", 1))
+    long_setup = (("mov", b"\xa1", 3),
+                  ("cdq", b"\x99", 1), ("push", b"\x52", 1),
+                  ("push", b"\x50", 1), ("xor", b"\x31\xc0", 2),
+                  ("push", b"\x50", 1))
+    lit_setup = (("mov", b"\xbf", 3), ("push", b"\x0e", 1),
+                 ("push", b"\x57", 1), ("xor", b"\x31\xc0", 2),
+                 ("push", b"\x50", 1))
+    char_setup = (("mov", b"\xb0", 2), ("push", b"\x50", 1),
+                  ("xor", b"\x31\xc0", 2), ("push", b"\x50", 1))
+    names = ("text_write_long", "text_write_str", "text_write_long",
+             "text_write_char", "text_write_close", "io_check")
+    need = 3 + 6 + 1 + 5 + 1 + 6 + 1 + 4 + 1 + 1 + 1
+    if index + need > len(insns):
+        return None
+    window = insns[index:index + need]
+    parts = [window[0:3], window[3:9], window[10:15], window[16:22],
+             window[23:27]]
+    wants = (file_setup, long_setup, lit_setup, long_setup, char_setup)
+    for part, want in zip(parts, wants):
+        for ins, (mnemonic, opcode, size) in zip(part, want):
+            # The far calls below carry relocated segment words (the
+            # loader rewrites them), but the argument setups are plain
+            # code, so a relocated instruction here means the bytes are
+            # not this shape.
+            if ins.mnemonic != mnemonic or ins.reloc \
+                    or not ins.raw.startswith(opcode) \
+                    or len(ins.raw) != size:
+                return None
+    calls = [window[9], window[15], window[22], window[27], window[28],
+             window[29]]
+    for call, name in zip(calls, names):
+        if call.far_call is None or call.mnemonic != "lcall":
+            return None
+        found = helpers.get(call.far_call[1])
+        if found is None or found.name != name:
+            return None
+    file_off = int.from_bytes(window[0].raw[1:3], "little")
+    long1_off = int.from_bytes(window[3].raw[1:3], "little")
+    lit_off = int.from_bytes(window[10].raw[1:3], "little")
+    long2_off = int.from_bytes(window[16].raw[1:3], "little")
+    char_byte = window[23].raw[1]
+    length = sum(len(ins.raw) for ins in window)
+    return file_off, long1_off, lit_off, long2_off, char_byte, length
+
+
 def db_note(ins: Insn, labels: Dict[int, str],
             system_seg: Optional[int] = None,
             far_names: Optional[Dict[int, str]] = None) -> Optional[str]:
