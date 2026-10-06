@@ -43,6 +43,18 @@ with its timing instead of dots.
 Round-trip tests: TPU -> PAS -> TPU' gives identical names, entry table, code bytes,
 relocation records and typed-constant bytes; EXE -> PAS -> EXE' gives identical main-block code.
 
+## Decompilation metric
+Every successful run reports, per emitted PAS unit, `(pascal lines, asm lines)`:
+comments never count, anywhere - each line is stripped of `{ }` and `(* *)`
+(string-aware, so `'{'` stays code) and a line left blank is ignored. Asm
+lines run from an `asm` opener through its closing `end;` (inline
+`asm ... end;` counts once); every other remaining line counts as
+decompiled. `db` needs no rule of its own: it only occurs inside `asm`
+blocks, so it counts as asm there like any other instruction. The goal is
+asm == 0 with byte-accuracy held; data recognition is tracked separately
+by string record counts, so data tables never pollute the code-conversion
+number.
+
 ## Not done
 * Parameter names/types, result types, locals (argument *count* is detected and flagged),
   real types for variables/constants (shown as `array of byte`), record/object/type sections.

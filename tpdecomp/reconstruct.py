@@ -2627,6 +2627,103 @@ def _visible_file_io(pre_groups: List[List[_Line]],
                for line in group if line.stmt)
 
 
+_ASM_OPEN = re.compile(r"^\s*asm\b", re.IGNORECASE)
+_ASM_CLOSE = re.compile(r"^\s*end;\s*$", re.IGNORECASE)
+_ASM_END_TAIL = re.compile(r"\bend;\s*$", re.IGNORECASE)
+
+
+def _code_part(line: str, in_comment: Optional[str]) -> Tuple[str, Optional[str]]:
+    """Code outside `{ }`/`(* *)` comments on one line.
+
+    Returns (code, new_in_comment): `code` keeps everything that is
+    not a comment, including string contents (so a brace inside
+    `'{'` never opens a comment); `in_comment` carries a
+    multi-line `{` or `(*` into the next line, or None outside one.
+    A `''` inside a string is one escaped quote, not a boundary.
+    """
+    code: List[str] = []
+    in_string = False
+    i = 0
+    while i < len(line):
+        if in_comment == "{":
+            end = line.find("}", i)
+            if end < 0:
+                return "".join(code), "{"
+            in_comment = None
+            i = end + 1
+            continue
+        if in_comment == "(*":
+            end = line.find("*)", i)
+            if end < 0:
+                return "".join(code), "(*"
+            in_comment = None
+            i = end + 2
+            continue
+        char = line[i]
+        if in_string:
+            code.append(char)
+            if char == "'":
+                if i + 1 < len(line) and line[i + 1] == "'":
+                    code.append("'")
+                    i += 2
+                    continue
+                in_string = False
+            i += 1
+            continue
+        if char == "'":
+            in_string = True
+            code.append(char)
+            i += 1
+            continue
+        if char == "{":
+            in_comment = "{"
+            i += 1
+            continue
+        if char == "(" and i + 1 < len(line) and line[i + 1] == "*":
+            in_comment = "(*"
+            i += 2
+            continue
+        code.append(char)
+        i += 1
+    return "".join(code), in_comment
+
+
+def code_ratio(text: str) -> Tuple[int, int]:
+    """(pascal_lines, asm_lines) in reconstructed output.
+
+    Comments never count, anywhere: adding, removing, or changing
+    them changes nothing. Each line is stripped of `{ }` and
+    `(* *)` comments (string-aware, so `'{'` stays code) before
+    anything else; a line left blank is ignored. Asm lines run
+    from a line opening an `asm` block (a lone `asm` or an inline
+    `asm ... end;`, which counts once) through the line closing
+    it with `end;`. Every other remaining line - one valid Pascal
+    statement each - counts as decompiled. `db` needs no rule of
+    its own: it only ever occurs inside `asm` blocks, so it counts
+    as asm there like any other instruction. The project goal is
+    asm == 0 with byte-accuracy held (see the bundle gate); the
+    per-unit numbers are emitted on every successful run.
+    """
+    pascal = asm = 0
+    in_asm = False
+    in_comment: Optional[str] = None
+    for line in text.splitlines():
+        code, in_comment = _code_part(line, in_comment)
+        if not code.strip():
+            continue
+        if not in_asm and _ASM_OPEN.match(code):
+            asm += 1
+            in_asm = _ASM_END_TAIL.search(code) is None
+            continue
+        if in_asm:
+            asm += 1
+            if _ASM_CLOSE.match(code):
+                in_asm = False
+            continue
+        pascal += 1
+    return pascal, asm
+
+
 def reconstruct(data: bytes, name: str = "PROG.EXE",
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
                 far_names: Optional["SystemSymbols"] = None,

@@ -150,6 +150,10 @@ Jumps out of a BASM run onto native statement lines assemble
 against declared Pascal labels (`jmp L03C8`); shortenable jumps
 stay data and mid-run targets keep the old form.
 
+Every successful run reports per emitted PAS unit how many lines
+are decompiled Pascal versus raw asm (`code_ratio`); the goal is
+zero asm lines with byte-accuracy held.
+
 The TPC-generated call sites match the original except for probe-verified
 helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
 instead of 0900h) and relocation to TPC's System segment instead of the
