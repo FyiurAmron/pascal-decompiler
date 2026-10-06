@@ -67,11 +67,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    to native Pascal with procedure-level constants, then
    re-measure the data base and the fillers (the base and
    fillers are unaffected by the Integer inference: Integer
-   is 2 bytes and word-aligned exactly like Word). A first
-   safe slice landed 2026-10-06: six WriteLn(Text, literal)
-   calls in pre-entry piece 0Bh now regenerate their one-record
-   run; the other calls remain data until their whole literal
-   runs can be regenerated in order. The
+   is 2 bytes and word-aligned exactly like Word). Ten pre-entry
+   pieces convert as of 2026-10-06 (144 WriteLn, 112 ifs, 15 mixed
+   Writes, one string assignment); each converts only with its whole
+   literal run regenerated in order. The
    SystemSymbols dictionary names interface offsets for
    recognizing those statement shapes (runtime helpers stay
    numeric). 27 P1 sites (`mov dx,ax`/`add ax,dx` as
@@ -114,9 +113,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    interactions), and a converted signature's
    frame/StackCheck bytes must be byte-compared against
    the original. Runtime-helper entry shapes live in
-   `tpdecomp/helpers.py` (7 helpers fingerprinted
+   `tpdecomp/helpers.py` (10 helpers fingerprinted; the original 7
    2026-10-05, promoted to Insert/Assign/Reset/Rewrite/Append/
-   Write/WriteLn/if-= by probe). First family catalogued
+   Write/WriteLn/if-= by probe, plus the 3 Write arms verified
+   against stock 7.01 output). First family catalogued
    2026-10-05: word constant assignment (`mov word ptr [imm],imm`
    as `Gxxxx := N;`, probe wordasg_probe plus `word_const_assign`
    with anchored tests; BOMBKI 98 pre-entry + 89 body sites).
