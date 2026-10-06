@@ -1463,7 +1463,7 @@
     full entry discovery, which is the unit decoder (TODO item 5),
     so the residual waits for it and is recorded there.
   - Tallies now pinned by tests: BOMBKI 12/30/1/19 runs and
-    215/433/15/28 records (210, 430, 14 code-referenced), OTCHLAN
+    214/432/15/28 records (213, 431, 14 code-referenced), OTCHLAN
     15/172/163/198/1/27/48 - including 1CDDh's `a`..`z` one-byte
     keyboard table, which single-byte records classify as `possible`
     exactly as in the main segment.
@@ -1640,7 +1640,7 @@
 - Remaining BOMBKI source-emission inventory: 1C0Fh is 1568 bytes
   with two located spans, a 1509-byte frameless chunk, and 28
   catalogued string records; 0F5Dh is 13312 bytes with 12 spans and
-  215 records; 129Dh is 37488 bytes with 33 spans and 433 records.
+  214 records; 129Dh is 37488 bytes with 33 spans and 432 records.
   In 1C0Fh, eight observed far-call offsets in the frameless chunk are
   now named, but those public aliases do not distinguish its near-call
   routines from the string candidates. Prior analysis found 27
@@ -1654,3 +1654,93 @@
   after it. An OMF object is replaced only after TPC compilation proves
   the complete unit bytes, public offsets, relocations, and paragraph;
   otherwise the OMF representation remains authoritative.
+
+## 2026-10-06 - unit reachability and size-based gap types
+
+- Added `unit_reachability` for a linked unit. It starts at located
+  procedure spans, a traced unit initializer, and offsets proven by
+  relocated far calls into that unit. Direct near calls enqueue their
+  targets and preserve the caller continuation; conditional branches
+  enqueue both paths; direct jumps follow their target. Returns stop a
+  path. Indirect transfers and undecodable bytes are recorded rather
+  than guessed. Every segment byte is exposed as uniquely reached code,
+  conflicting decode, or unknown; unknown is not treated as data.
+
+- BOMBKI 1C0Fh has ten roots (0000h, 000Dh, 01CCh, 0263h, 027Dh,
+  02A8h, 02D4h, 0301h, 0308h, 031Ah). They reach 326 instructions and
+  774 uniquely owned bytes in seven disjoint runs; the final run ends
+  with RET at 061Eh. No overlapping decodes or unresolved paths were
+  observed. Sixteen of its 28 catalogued possible short-string records
+  overlap reached code and are marked as code candidates, not string data.
+  The other 12
+  candidates are in unknown intervals, as are all other unvisited
+  bytes. This pass narrows code/data candidates but does not establish
+  all frameless routine boundaries.
+
+- Added `unit_routines` to trace each known root and reachable near-call
+  target as a candidate routine region, stopping calls at their return
+  continuation and returns at their exit. It covers all uniquely reached
+  code in both residuals, but records 89 shared bytes at 0489h..04E1h
+  between the 0482h and 0489h entries. The 0503h and 050Ah entry bodies
+  also tail-jump to 0614h. These are shared/tail-transfer facts the
+  source layout must preserve, not evidence that the regions are
+  independent Pascal procedures.
+
+- A TPC 7.0/7.01 unit probe confirms that a far `assembler;` procedure
+  always receives a compiler-appended `RETF` byte. The body `AA BB`
+  becomes `AA BB CB`; an explicit `CC CA 02 00` (`RETF 2`) becomes
+  `CC CA 02 00 CB`. Separate source procedures therefore add a byte
+  after callee-popped exits unless the emitter accounts for it. This
+  measured layout cost, plus the 89-byte shared entry region, is why
+  OMF remains authoritative until a whole-segment source layout passes.
+
+- Running the same pass across BOMBKI's other user units found no
+  candidate record overlapping reached code: 0F5Dh has 12 roots,
+  3203 instructions, 8073 code bytes, and 214 candidates; 129Dh has
+  33 roots, 9073 instructions, 24967 code bytes, and 432 candidates;
+  1BC4h has one root, 238 instructions, 640 code bytes, and 15
+  candidates. Unvisited bytes in these segments are still unknown, not
+  automatically promoted to data. OTCHLAN 1B4Ch has seven roots,
+  296 instructions, and 698 code bytes; 14 of its 27 candidates
+  overlap code, leaving 13 unvisited candidates unknown. This improves
+  its boundary evidence but does not remove the separate toolchain and
+  variable-model blockers for a byte-exact bundle.
+
+- Per-entry grouping covers every uniquely reached byte in all measured
+  BOMBKI and OTCHLAN user units. The only shared regions are the same
+  89 bytes in BOMBKI 1C0Fh and OTCHLAN 1B4Ch; the other unit maps have
+  no shared or unowned reachable bytes. This gives a stable candidate
+  entry/code map for 0F5Dh and 129Dh, but unvisited bytes remain unknown
+  and entry maps alone do not prove which runs are literal data.
+
+- Added an explicit storage heuristic for unreferenced global gaps in
+  the main var section and the shared unit `TGlobalData` record. It
+  chooses the most common already-inferred scalar type of the same
+  size; ties use a conventional TP 7.0 type (2 bytes prefer Integer),
+  and unmatched sizes remain byte arrays. Ordinary global variables
+  are word-aligned by TPC, so odd-start multi-byte gaps also remain
+  byte arrays; packed unit-record fields have no such alignment.
+  BOMBKI has 72 inferred Integer and 23 Word globals, so its 2-byte
+  gaps use Integer. These
+  fields remain unreferenced and preserve the original storage size;
+  the type is not claimed to be the original declaration. TP 7.0 and
+  7.01 compile probes accept the 1/2/4/6/8/10-byte scalar spellings.
+  A 31-byte packed-record probe reports a 32-byte TPU variable block,
+  with one final word-alignment byte; BOMBKI's 2128-byte shared record
+  is already even, so that unit-layout padding does not change its size.
+
+- Unit string chains now prefer code-referenced starts when overlapping
+  candidates compete: BOMBKI 0F5Dh recovers its 27CFh/2814h/2855h
+  WriteLn literals and 129Dh its 2E50h literal, replacing spurious
+  inner-payload chains (0F5Dh 215->214 records, 210->213 code-referenced;
+  129Dh 433->432, 430->431). Far-call instructions are excluded from the
+  unit reference set: their System-helper offsets can numerically coincide
+  with a unit offset (1C0Fh 0369h is both System file_open and a unit
+  offset) and must not mark a candidate as code-referenced. 1C0Fh keeps
+  19 runs, 28 records, and zero code-referenced candidates.
+
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 174 passed
+  and 2 skipped, including the BOMBKI bundle byte/relocation gate and
+  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 4.2s
+  and OTCHLAN 4.7s (`de.py -v`). `git diff --check` and
+  file newline/whitespace checks pass.

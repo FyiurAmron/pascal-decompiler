@@ -827,6 +827,55 @@ def test_data_base_pad_covers_hidden_file_io():
     assert _visible_file_io([], [[_Line("  Writeln(T, S);", stmt=True)]])
 
 
+def test_unreferenced_gap_fillers_use_common_scalar_types():
+    """Common-size gaps use frequent scalar spellings, not inferred semantics."""
+    from tpdecomp.data_layout import gap_filler_type
+    from tpdecomp.reconstruct import _emit_var_section
+    from tpdecomp.unit_reconstruct import _global_record
+
+    assert {size: gap_filler_type(size) for size in
+            (1, 2, 3, 4, 6, 8, 10, 12)} == {
+                1: "Byte", 2: "Integer", 3: None, 4: "LongInt",
+                6: "Real", 8: "Double", 10: "Extended", 12: None}
+
+    section = _emit_var_section([
+        ("filler", 0x52, 1), ("filler", 0x54, 2),
+        ("filler", 0x56, 4), ("filler", 0x5A, 3),
+    ])
+    assert "F0052: Byte;" in section
+    assert "F0054: Integer;" in section
+    assert "F0056: LongInt;" in section
+    assert "F005A: array[0..2] of Byte;" in section
+    assert ("F names mark unreferenced gaps; their types are layout-only\n"
+            "    placeholders, not recovered declarations.") in section
+
+    unaligned = _emit_var_section([("filler", 0x52, 1),
+                                   ("filler", 0x53, 2)])
+    assert "F0053: array[0..1] of Byte;" in unaligned
+
+    packed, names, size = _global_record([
+        ("filler", 0x52, 1), ("filler", 0x53, 2),
+        ("filler", 0x55, 4), ("filler", 0x59, 3),
+    ], base=0x52)
+    assert packed == ["  F0052: Byte;", "  F0053: Integer;",
+                      "  F0055: LongInt;",
+                      "  F0059: array[0..2] of Byte;"]
+    assert names == {}
+    assert size == 10
+
+    implicit, _, _ = _global_record([
+        ("integer", 0x52, 2), ("integer", 0x54, 2),
+        ("word", 0x56, 2), ("filler", 0x58, 2),
+    ], base=0x52)
+    assert implicit == ["  G0052: Integer;", "  G0054: Integer;",
+                        "  G0056: Word;", "  F0058: Integer;"]
+
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    text = reconstruct(data, "BOMBKI.EXE")
+    assert "F0064: Integer; { unreferenced gap at ds:0064h }" in text
+    assert "F0072: Integer; { unreferenced gap at ds:0072h }" in text
+
+
 def test_word_const_assign_shape():
     """C7 06 recognizer: synthetic shapes plus BOMBKI-anchored sites.
 
@@ -969,12 +1018,11 @@ def test_qualify_segments_rejects_non_70():
 def test_unit_strings_catalogue_unit_literal_pools():
     """Unit literal pools: same detector and confidence split as pre-entry.
 
-    BOMBKI's three literal-pool units hold 663 records, 654 of
+    BOMBKI's three literal-pool units hold 661 records, 658 of
     them named by located unit code outright; 1BC4h's pool is the
-    title-screen ASCII art. The 28 records at 1C0Fh are that
-    unit's residual: one frameless routine, no prologue for the
-    span locator, so its bytes read as records until the unit
-    decoder reaches it. OTCHLAN carries the same unit at 1B4Ch plus
+    title-screen ASCII art. The 28 candidates at 1C0Fh are that
+    unit's frameless residual: 16 overlap reachable code and 12
+    remain unknown. OTCHLAN carries the same unit at 1B4Ch plus
     its 1CDDh keyboard table (`a`..`z` as one-byte records, weak
     evidence by design).
     """
@@ -988,7 +1036,7 @@ def test_unit_strings_catalogue_unit_literal_pools():
         got[seg.paragraph] = (len({r.run for r in recs}), len(recs),
                               sum(1 for r in recs
                                   if r.kind == "code-referenced Pascal short string"))
-    assert got == {0xF5D: (12, 215, 210), 0x129D: (30, 433, 430),
+    assert got == {0xF5D: (12, 214, 213), 0x129D: (30, 432, 431),
                    0x1BC4: (1, 15, 14), 0x1C0F: (19, 28, 0)}
 
     other = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
@@ -1007,12 +1055,82 @@ def test_unit_strings_catalogue_unit_literal_pools():
         unit_strings(fx("tp55", "EMPTY.EXE"), 0)
 
 
-def test_unit_strings_never_cover_code_or_relocations():
-    """Records sit in no located span and in no relocated word.
+def test_unit_reachability_marks_frameless_code_candidates():
+    """Trace 1C0Fh entries and flag candidate strings consumed as code.
 
-    Both images, every unit segment: the catalogue's records are data
-    by construction, so a record overlapping a prologue-anchored span
-    or a relocation site would mean the evidence is being misapplied.
+    The init and eight other direct far-call targets, plus the two
+    frame-located starts, reach 326 instructions. Sixteen of the 28
+    possible string candidates overlap those reachable instruction
+    bytes; the other candidates and all unvisited bytes stay unknown.
+    No entry decodes through a second instruction boundary.
+    """
+    from tpdecomp.segments import unit_reachability, unit_routines, unit_strings
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    result = unit_reachability(data, 0x1C0F)
+    assert result.roots == (0x0000, 0x000D, 0x01CC, 0x0263, 0x027D,
+                            0x02A8, 0x02D4, 0x0301, 0x0308, 0x031A)
+    assert len(result.instructions) == 326
+    assert len(result.code_offsets) == 774
+    assert not result.ambiguous_offsets
+    assert len(result.unknown_offsets) == 794
+    assert (result.code_offsets | result.ambiguous_offsets
+            | result.unknown_offsets) == frozenset(range(result.size))
+    assert not result.unresolved
+    records = unit_strings(data, 0x1C0F, reachability=result)
+    assert len(records) == 28
+    overlaps = [record.offset for record in records if record.code_overlap]
+    assert overlaps == [0x0097, 0x0119, 0x0132, 0x016B, 0x016F, 0x01D4,
+                        0x0250, 0x029C, 0x02E3, 0x0322, 0x032D, 0x0353,
+                        0x0493, 0x049B, 0x04BF, 0x04E9]
+    assert not any(record.ambiguous_overlap for record in records)
+    assert len([record for record in records if not record.code_overlap]) == 12
+    assert all(record.offset in result.unknown_offsets
+               for record in records if not record.code_overlap)
+    routine_map = unit_routines(result)
+    routines = {routine.entry: routine for routine in routine_map.routines}
+    assert len(routines) == 22
+    assert not routine_map.unowned_code_offsets
+    assert routine_map.shared_offsets == frozenset(range(0x0489, 0x04E2))
+    assert (routines[0x0482].code_offsets & routines[0x0489].code_offsets
+            == routine_map.shared_offsets)
+    assert routines[0x0503].exits == ((0x0507, "tail jump", 0x0614),)
+    assert routines[0x050A].exits == ((0x050E, "tail jump", 0x0614),)
+    with pytest.raises(ValueError):
+        unit_strings(data, 0x0F5D, reachability=result)
+
+
+def test_unit_reachability_marks_otchlan_frameless_code_candidates():
+    """The matching OTCHLAN residual also separates code from candidates."""
+    from tpdecomp.segments import unit_reachability, unit_routines, unit_strings
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    result = unit_reachability(data, 0x1B4C)
+    assert result.roots == (0x0000, 0x000D, 0x01CC, 0x0263, 0x02A8,
+                            0x0308, 0x031A)
+    assert len(result.instructions) == 296
+    assert len(result.code_offsets) == 698
+    assert len(result.unknown_offsets) == 870
+    assert not result.ambiguous_offsets
+    assert not result.unresolved
+    records = unit_strings(data, 0x1B4C, reachability=result)
+    assert len(records) == 27
+    assert [record.offset for record in records if record.code_overlap] == [
+        0x0097, 0x0119, 0x016B, 0x016F, 0x01D4, 0x0250, 0x029C,
+        0x0322, 0x032D, 0x0353, 0x0493, 0x049B, 0x04BF, 0x04E9,
+    ]
+    assert len([record for record in records if not record.code_overlap]) == 13
+    routine_map = unit_routines(result)
+    assert len(routine_map.routines) == 19
+    assert not routine_map.unowned_code_offsets
+    assert routine_map.shared_offsets == frozenset(range(0x0489, 0x04E2))
+
+
+def test_unit_string_candidates_avoid_spans_and_relocations():
+    """Candidates avoid located spans and relocation words, not all code.
+
+    Both images, every unit segment: a candidate overlapping a located
+    span or relocation site means the detector's structural evidence is
+    being misapplied. Frameless code can still resemble a string and is
+    checked separately by unit reachability.
     """
     from tpdecomp.mz import parse_mz
     from tpdecomp.reconstruct import _procedure_spans

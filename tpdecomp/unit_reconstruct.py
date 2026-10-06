@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import Insn, basm, db_note, disassemble, word_const_assign, writeln_call
 from .helpers import shape_offsets
 from .mz import parse_mz
@@ -31,6 +32,7 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52
     """Packed-record spelling of the main program's observed data layout."""
     fields: List[str] = []
     names: Dict[int, Tuple[str, str]] = {}
+    common_types = gap_filler_types(items)
     cursor = base
     for kind, offset, size in items:
         if kind == "pad" and offset == 0x50 and base == 0x52:
@@ -40,8 +42,11 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52
         if offset < cursor or size <= 0:
             return None
         if offset > cursor:
-            fields.append(
-                f"  F{cursor:04X}: array[0..{offset - cursor - 1}] of Byte;")
+            size = offset - cursor
+            type_name = common_types.get(size) or gap_filler_type(size)
+            if type_name is None:
+                type_name = f"array[0..{size - 1}] of Byte"
+            fields.append(f"  F{cursor:04X}: {type_name};")
         if kind in ("word", "integer", "longint", "string", "text"):
             name = f"G{offset:04X}"
             type_name = {
@@ -51,7 +56,10 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52
             names[offset] = (name, kind)
         else:
             name = f"B{offset:04X}" if kind != "filler" else f"F{offset:04X}"
-            type_name = f"array[0..{size - 1}] of Byte"
+            type_name = (common_types.get(size) or gap_filler_type(size)) \
+                if kind == "filler" else None
+            if type_name is None:
+                type_name = f"array[0..{size - 1}] of Byte"
         fields.append(f"  {name}: {type_name};")
         cursor = offset + size
     if cursor == base or not fields:
