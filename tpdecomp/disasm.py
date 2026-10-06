@@ -889,6 +889,27 @@ def write_stmt(insns: List[Insn], index: int,
     return None
 
 
+def shortenable_jump(ins: Insn) -> bool:
+    """Whether TPC would shorten this near jump, changing its bytes.
+
+    TPC shortens an E9/0F8x jump whose label fits in a byte, so the
+    rebuilt bytes would not match the original's. Uniform layout
+    shifts preserve jump distances, so only jumps near the byte
+    boundary matter; the margin covers local non-uniformity from
+    untrimmed chunk ends and wrapper frames (see _chunk_bounds).
+    """
+    if ins.branch_target is None:
+        return False
+    raw = ins.raw
+    if not (raw[:1] == b"\xE9" or (len(raw) >= 2 and raw[0] == 0x0F
+                                   and 0x80 <= raw[1] <= 0x8F)):
+        return False
+    disp = (ins.branch_target - ins.end) & 0xFFFF
+    if disp >= 0x8000:
+        disp -= 0x10000
+    return abs(disp) <= 127 + 16
+
+
 def db_note(ins: Insn, labels: Dict[int, str],
             system_seg: Optional[int] = None,
             far_names: Optional[Dict[int, str]] = None) -> Optional[str]:
@@ -907,21 +928,8 @@ def db_note(ins: Insn, labels: Dict[int, str],
         return "segment reloc, emitted as data"
     if ins.far_call is not None:
         return "far transfer, emitted as data"
-    raw = ins.raw
-    if ins.branch_target is not None and (
-            raw[:1] == b"\xE9"
-            or (len(raw) >= 2 and raw[0] == 0x0F and 0x80 <= raw[1] <= 0x8F)):
-        # TPC shortens a near jump whose label fits in a byte, so
-        # the rebuilt bytes would not match the original's. Uniform
-        # layout shifts preserve jump distances, so only jumps near
-        # the byte boundary need data; the margin covers local
-        # non-uniformity from untrimmed chunk ends and wrapper
-        # frames (see _chunk_bounds).
-        disp = (ins.branch_target - ins.end) & 0xFFFF
-        if disp >= 0x8000:
-            disp -= 0x10000
-        if abs(disp) <= 127 + 16:
-            return "TPC shortens near jumps, emitted as data"
+    if shortenable_jump(ins):
+        return "TPC shortens near jumps, emitted as data"
     reason = _form_db_reason(ins)
     if reason is not None:
         return reason

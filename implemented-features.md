@@ -146,6 +146,10 @@ callee segment is preserved whole so no substitution applies.
 Stub interfaces spell the four single-word signatures out,
 since bare entries make TPC reject arguments.
 
+Jumps out of a BASM run onto native statement lines assemble
+against declared Pascal labels (`jmp L03C8`); shortenable jumps
+stay data and mid-run targets keep the old form.
+
 The TPC-generated call sites match the original except for probe-verified
 helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
 instead of 0900h) and relocation to TPC's System segment instead of the
