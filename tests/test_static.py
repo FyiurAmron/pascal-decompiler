@@ -1173,6 +1173,42 @@ def test_unit_layout_tiles_frameless_segment_in_order():
                     reachability=unit_reachability(data, 0x0F5D))
 
 
+def test_unit_literal_runs_precede_framed_procedures():
+    """0F5D/129D match the 1BC4h pilot shape repeated per procedure.
+
+    Every span is a framed far procedure and every inter-span gap is
+    byte-covered by string records (129Dh has three zero-length gaps
+    where procedures sit back to back). 1C0Fh differs: one of its two
+    spans is not framed far. The pilot vocabulary (WriteLn plus word
+    stores) covers only some literal uses per procedure, so broader
+    emission still waits on the item-4 statement families.
+    """
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.segments import analyse_unit, unit_strings
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    mz = parse_mz(data)
+    for paragraph, nspans in ((0x0F5D, 12), (0x129D, 33), (0x1BC4, 1)):
+        analysis = analyse_unit(data, paragraph)
+        assert len(analysis.spans) == nspans
+        segment = mz.image[paragraph * 16:paragraph * 16 + analysis.size]
+        assert all(segment[start:start + 3] == b"\x55\x89\xe5"
+                   and segment[end - 2:end] == b"\x5D\xCB"
+                   for start, end in analysis.spans)
+        runs = {}
+        for record in unit_strings(data, paragraph):
+            runs.setdefault(record.run, []).append(record)
+        for index, (start, _) in enumerate(analysis.spans):
+            low = 0 if index == 0 else analysis.spans[index - 1][1]
+            covered = sum(len(record.text) + 1
+                          for record in runs.get(low, []))
+            assert covered == start - low
+    analysis = analyse_unit(data, 0x1C0F)
+    segment = mz.image[0x1C0F * 16:0x1C0F * 16 + analysis.size]
+    assert sum(1 for start, end in analysis.spans
+               if segment[start:start + 3] == b"\x55\x89\xe5"
+               and segment[end - 2:end] == b"\x5D\xCB") == 1
+
+
 def test_unit_string_candidates_avoid_spans_and_relocations():
     """Candidates avoid located spans and relocation words, not all code.
 

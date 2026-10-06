@@ -348,7 +348,10 @@ of distinct Pascal procedures. `unit_layout` tiles each unit segment
 into ordered code/unknown regions carrying owning entries, shared
 flags, relocation sites, and intersecting candidates; BOMBKI 1C0Fh has
 14 regions (seven code, seven unknown), with four candidates straddling
-a boundary and one relocation site in unknown bytes. A TPC 7.0/7.01
+a boundary and one relocation site in unknown bytes. BOMBKI 0F5Dh/129Dh
+repeat the pilot (literal run, framed far procedure) per span with fully
+covered gaps, but most literal uses need statement families beyond
+WriteLn plus word stores. A TPC 7.0/7.01
 probe also confirms a
 far `assembler;` procedure always gets an appended `RETF` byte, even
 after an explicit `RETF N`; separate procedure emission must account
