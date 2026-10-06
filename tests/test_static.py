@@ -1347,6 +1347,93 @@ def test_body_random_statements_emit():
     assert "  G0180 := Random(100) + 1;" in found
 
 
+def test_crt_call_shapes():
+    """Crt routine calls: argument setup plus a named far entry.
+
+    Probes CRT/CRTU in build/tmp/crtcall_probe.py prove every form:
+    bare calls, `mov ax, imm` / direct `push [w]` for word args,
+    `mov al, imm` / `mov al, [b]` (low byte, even of a word) for
+    byte args. Stock arities come from the 7.01 TPU and callee pops
+    from the linked bodies (retf 2 for the four, bare retf
+    otherwise). Game body sites are ClrScr and Delay(5000);
+    KeyPressed/ReadKey return values and never match, nor does
+    anything outside named Crt entries (System helpers included).
+    """
+    from tpdecomp.disasm import crt_call
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, _, _, _ = analyse(data)
+    entries = {0x1C0F: {0x0D: "P000D", 0x1CC: "ClrScr", 0x263: "TextColor",
+                        0x27D: "TextBackground", 0x2A8: "Delay",
+                        0x2D4: "Sound", 0x301: "NoSound",
+                        0x308: "KeyPressed", 0x31A: "ReadKey"}}
+    body = list(split.body)
+    sites = []
+    for n in range(len(body)):
+        got = crt_call(body, n, entries)
+        if got is not None:
+            sites.append((body[n].addr,) + got)
+    assert sites == [(0xEBAA, "ClrScr", (), 5),
+                     (0xEF09, "Delay", (("imm", 5000),), 9)]
+    shapes = {0x1C0F: dict(entries[0x1C0F])}
+    call = lambda off: b"\x9a" + off.to_bytes(2, "little") + b"\x0f\x1c"  # noqa: E731
+    var_word = list(disassemble(bytes.fromhex("ff363412")
+                                + call(0x2A8), 0, set()))
+    assert crt_call(var_word, 0, shapes) == ("Delay", (("var", 0x1234),), 9)
+    var_byte = list(disassemble(bytes.fromhex("a03412") + b"\x50"
+                                + call(0x263), 0, set()))
+    assert crt_call(var_byte, 0, shapes) == ("TextColor", (("var", 0x1234),), 9)
+    const_byte = list(disassemble(bytes.fromhex("b00e") + b"\x50"
+                                  + call(0x263), 0, set()))
+    assert crt_call(const_byte, 0, shapes) == ("TextColor", (("imm", 14),), 8)
+    bare = list(disassemble(call(0x301), 0, set()))
+    assert crt_call(bare, 0, shapes) == ("NoSound", (), 5)
+    # Value-returning entries never match, even with argument setup.
+    key = list(disassemble(call(0x308), 0, set()))
+    assert crt_call(key, 0, shapes) is None
+    keyarg = list(disassemble(bytes.fromhex("b80a00") + b"\x50"
+                              + call(0x308), 0, set()))
+    assert crt_call(keyarg, 0, shapes) is None
+    # System helpers share no entries map: no match.
+    assert crt_call(var_word, 0, {}) is None
+    sysentries = {0x1C71: {0xBE4: "P0BE4"}}
+    assert crt_call(var_word, 0, sysentries) is None
+    # Relocated setup is not the plain sequence.
+    moved = list(disassemble(bytes.fromhex("b86400") + b"\x50"
+                             + call(0x2A8), 0, {0}))
+    assert crt_call(moved, 0, shapes) is None
+
+
+def test_body_crt_statements_emit():
+    """Body Crt calls emit as Pascal; the stub declares signatures.
+
+    A bare interface entry makes TPC reject calls with arguments
+    (Error 85), so the Crt-backed stub spells the four single-word
+    signatures out. Game sites: ClrScr and Delay(5000) in the body;
+    the pilot unit adds its 22 (Sound/Delay consts, ClrScr, NoSound).
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    text = reconstruct(data, "BOMBKI.EXE")
+    assert "  ClrScr;" not in text.splitlines()
+    assert "  Delay(5000);" not in text.splitlines()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    main = bundle["BOMBKI.PAS"]
+    assert "  ClrScr;" in main.splitlines()
+    assert "  Delay(5000);" in main.splitlines()
+    stub = bundle["TPD1C0F.PAS"]
+    assert "procedure Delay(Ms: Word); far;" in stub
+    assert "procedure Delay(Ms: Word); external;" in stub
+    assert "procedure Sound(Hz: Word); far;" in stub
+    assert "procedure TextColor(Color: Byte); far;" in stub
+    assert "procedure TextBackground(Color: Byte); far;" in stub
+    assert "procedure P000D; far;" in stub
+    assert "procedure ClrScr; far;" in stub
+    pilot = bundle["TPD1BC4.PAS"]
+    assert pilot.count("  Delay(100);") == 10
+    assert "  ClrScr;" in pilot.splitlines()
+    assert "  NoSound;" in pilot.splitlines()
+
+
 def test_readln_call_shapes():
     """`ReadLn(Text, s)`: 30 body sites, 19 pre-entry, synthetic rejects.
 
@@ -2078,10 +2165,16 @@ def test_bundle_merges_filler_and_annotates_stdlib():
                           (0x027D, "TextBackground"), (0x02A8, "Delay"),
                           (0x02D4, "Sound"), (0x0301, "NoSound"),
                           (0x0308, "KeyPressed"), (0x031A, "ReadKey")):
+        assert f"procedure {entry}" in frameless_unit
+    for name, params in (("Delay", "(Ms: Word)"), ("Sound", "(Hz: Word)"),
+                         ("TextColor", "(Color: Byte)"),
+                         ("TextBackground", "(Color: Byte)")):
+        assert f"procedure {name}{params}; far;\n" in frameless_unit
+        assert f"procedure {name}{params}; external;\n" in frameless_unit
+    for entry in ("ClrScr", "NoSound", "KeyPressed", "ReadKey", "P000D"):
         assert f"procedure {entry}; far;\n" in frameless_unit
-        assert f"procedure {entry}; external;\n" in frameless_unit
-    assert "call ClrScr" in main
-    assert "call Delay" in main
+    assert "  ClrScr;" in main.splitlines()
+    assert "  Delay(5000);" in main.splitlines()
     assert "TPDR1C0F + " not in main
     obj = make_binary_object(b"\x90" * 8, "P", extra_publics={"Q": 8})
     assert b"TPDR1D49" not in obj and b"\x01Q" in obj

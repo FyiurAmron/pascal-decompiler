@@ -173,7 +173,15 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    TextColor, TextBackground, Delay, Sound, NoSound, KeyPressed,
    ReadKey; the init entry 000Dh keeps no proc name) and Dos
    block 1 promotes GetTime (0036h, proven by a uses-Dos bundle
-   that links the renamed public). OTCHLAN 1B4Ch keeps P-numbers:
+   that links the renamed public). Calls with matching
+   mov/push shapes into ClrScr, NoSound, Delay, Sound,
+   TextColor, and TextBackground emit as native Pascal
+   (`Delay(5000);`, 2 body sites plus 22 in the source-emitted
+   1BC4h; stock signatures spelled out in the stub interface
+   since bare entries make TPC reject arguments with Error 85;
+   callee pops verified retf 2 / bare retf). KeyPressed/ReadKey
+   return values and still need boolean/result contexts.
+   OTCHLAN 1B4Ch keeps P-numbers:
    its video-detect region carries a game patch, so no block
    matches whole and entry rebasing stays unproven there (open).
 
