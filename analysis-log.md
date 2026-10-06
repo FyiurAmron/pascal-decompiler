@@ -1854,6 +1854,18 @@
   `G := N;` treatment the body uses, with Integer sign rendering, needing
   no order or hoisting interaction. The bundle gate passes unchanged.
 
+- File identification for BOMBKI's Text variables: the 1C0Fh unit
+  initializer (000Dh) opens both console files through a custom Text
+  driver - `Reset(G06A2)` at 0021h (input) and `Rewrite(G07A2)` at
+  0034h (output), after 033Ch pre-fills the file records (fmClosed
+  D7B0h, 128-byte records) with driver entry 0367h. That driver
+  installs per-mode InOut functions (01CC-style bodies at
+  039Fh/044Ch/047Dh) handling backspace/enter/escape and control keys:
+  keyboard input and screen output with Polish glyphs, which is why
+  all 230 WriteLn shapes target 07A2h while 49 ReadLn shapes read
+  06A2h into the 0564h command buffer. Separately, G007Eh is assigned
+  `'pliki.tpu'` twice (02E6h) with Rewrite/Reset - the save/data file.
+
 - Verification: `PYTHONPATH=.:tests pytest -v` passes with 181 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
   both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
