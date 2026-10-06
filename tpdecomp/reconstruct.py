@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, basm, db_note, disassemble, str_const_assign,
-                     str_eq_cmp, sweep_until, word_const_assign,
-                     writeln_call, write_mixed_call)
+from .disasm import (Insn, basm, db_note, disassemble, random_call,
+                     str_const_assign, str_eq_cmp, sweep_until,
+                     word_const_assign, writeln_call, write_mixed_call)
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 
@@ -1581,6 +1581,7 @@ def _asm_groups(data: bytes,
     assign_sites: Dict[int, Tuple[int, int, int]] = {}
     mixed_sites: Dict[int, Tuple[int, int, int, int, int, int]] = {}
     cond_sites: Dict[int, Tuple[int, int, int, int, str]] = {}
+    helpers: Dict[int, HelperShape] = {}
     literals: Dict[int, bytes] = {}
     text_names: Dict[int, str] = {}
     string_names: Dict[int, str] = {}
@@ -1631,7 +1632,7 @@ def _asm_groups(data: bytes,
             word_names=word_names)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
-                             unit_entries=unit_entries)
+                             unit_entries=unit_entries, helpers=helpers)
     if progress is not None:
         progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
     groups = _split_statements(pre_items + body_items, progress)
@@ -1663,7 +1664,7 @@ def _asm_groups(data: bytes,
     # (see _piece_entries).
     body_fresh = _body_items(split, labels, system_seg, code_units,
                              far_names, entries, starts, var_names,
-                             unit_entries)
+                             unit_entries, helpers=helpers)
     _convert_cross_chunk(pre_groups + [body_fresh])
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
@@ -1718,6 +1719,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 starts: Optional[Dict[int, int]] = None,
                 var_names: Optional[Dict[int, Tuple[str, str]]] = None,
                 unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
+                helpers: Optional[Dict[int, HelperShape]] = None,
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, instructions, and statements.
 
@@ -1739,7 +1741,55 @@ def _body_items(split: Split, labels: Dict[int, str],
     `begin` block only has to call the pieces nothing else reaches.
     """
     items: List[_Line] = []
+    # Random(limit) sites (see random_call): straight-line shapes
+    # only. A site converts when its result - and, for the variable
+    # limit, its limit - names a known word/integer global, and no
+    # consumed instruction past the first carries a label (a branch
+    # into the middle would lose its target). Overlapping matches
+    # keep the first; anything else stays bytes.
+    random_sites: Dict[int, Tuple[str, str, int, int]] = {}
+    consumed: Set[int] = set()
+    if helpers is not None and var_names is not None:
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            got = random_call(split.body, n, helpers)
+            if got is None:
+                continue
+            var_off, limit, is_var, inc, length = got
+            entry = var_names.get(var_off)
+            if entry is None or entry[1] not in ("word", "integer"):
+                continue
+            if is_var:
+                lentry = var_names.get(limit)
+                if lentry is None or lentry[1] not in ("word", "integer"):
+                    continue
+                limit_text = lentry[0]
+            else:
+                limit_text = str(limit)
+            taken = [first]
+            cost = len(split.body[n].raw)
+            m = n + 1
+            while cost < length and m < len(split.body):
+                taken.append(split.body[m].addr)
+                cost += len(split.body[m].raw)
+                m += 1
+            if cost != length or any(addr in labels for addr in taken[1:]):
+                continue
+            random_sites[first] = (entry[0], limit_text, inc, length)
+            consumed.update(taken)
     for i in split.body:
+        if i.addr in consumed and i.addr not in random_sites:
+            continue
+        if i.addr in random_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            name, limit_text, inc, length = random_sites[i.addr]
+            plus = " + 1" if inc else ""
+            items.append(_Line(f"  {name} := Random({limit_text}){plus};",
+                               nbytes=length, stmt=True))
+            continue
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
         if i.mnemonic == "db":

@@ -23,6 +23,7 @@ from tpdecomp.reconstruct import (
     _writemix_sites, _writeln_sites, analyse, body_bytes,
     normalized_body, render_data_inline,
 )
+from tpdecomp.disasm import random_call
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
 pytestmark = pytest.mark.dosbox
@@ -449,6 +450,25 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     converted += sum(1 for address in assign_sites if in_plain_span(address))
     converted += 6 * sum(1 for address in mixed_sites if in_plain_span(address))
     converted += sum(1 for address in cond_sites if in_plain_span(address))
+    # Body Random(limit) statements (see random_call): each moves its
+    # single helper fixup to TPC's System segment. Only sites whose
+    # result - and, for the variable limit, whose limit - names a
+    # known word/integer global convert, mirroring _body_items.
+    random_converted = 0
+    for n in range(len(split.body)):
+        got = random_call(split.body, n, helpers)
+        if got is None:
+            continue
+        var_off, limit, is_var, _, _ = got
+        if var_names.get(var_off, ("", ""))[1] not in ("word", "integer"):
+            continue
+        if is_var and var_names.get(limit, ("", ""))[1] \
+                not in ("word", "integer"):
+            continue
+        random_converted += 1
+    assert random_converted == 20
+    assert sources["BOMBKI"].count(":= Random(") == 20
+    converted += random_converted
     expected[linked_segments[original_system_seg]] -= converted
     expected[system_para] += 3 + converted
     rebuilt_targets = Counter(

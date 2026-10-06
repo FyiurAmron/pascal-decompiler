@@ -113,7 +113,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    interactions), and a converted signature's
    frame/StackCheck bytes must be byte-compared against
    the original. Runtime-helper entry shapes live in
-   `tpdecomp/helpers.py` (10 helpers fingerprinted; the original 7
+   `tpdecomp/helpers.py` (11 helpers fingerprinted; the original 7
    2026-10-05, promoted to Insert/Assign/Reset/Rewrite/Append/
    Write/WriteLn/if-= by probe, plus the 3 Write arms verified
    against stock 7.01 output). First family catalogued
@@ -137,7 +137,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    removes the data-base pad. TPC's WriteStr helper target differs
    from BOMBKI's (0670h vs 0701h), and the six calls relocate to
    TPC's System segment; the bundle gate pins those exact
-   call-site substitutions. Next: the broader unit emitter, then the remaining families (longint assignments, Read/ReadLn, string operations, Random, loops, case, boolean). Landed 2026-10-06: pre-entry word stores convert in plain pieces (43 sites alongside the existing 89 body sites; bundle gate passes).
+   call-site substitutions. Next: the broader unit emitter, then the remaining families (longint assignments, Read/ReadLn, string operations, loops, case, boolean). Landed 2026-10-06: pre-entry word stores convert in plain pieces (43 sites alongside the existing 89 body sites; bundle gate passes). Landed 2026-10-06: body `W := Random(N)[+1]` (20 sites; fingerprinted helper, probe-verified const/var-limit and +1 shapes; scaled and `+ 2` forms excluded; gate counts the moved fixups).
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the

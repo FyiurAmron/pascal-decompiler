@@ -499,6 +499,81 @@ def write_mixed_call(insns: List[Insn], index: int,
     return file_off, long1_off, lit_off, long2_off, char_byte, length
 
 
+def random_call(insns: List[Insn], index: int,
+                helpers: Dict[int, HelperShape]
+                ) -> Optional[Tuple[int, int, bool, int, int]]:
+    """(var offset, limit, limit-is-var, inc, byte length) for Random, else None.
+
+    Item 4 statement catalog. `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is what
+    `W := Random(N)` compiles to (probes RND1/RNDF in
+    build/tmp/random_probe.py):
+
+        mov ax, N    ; push ax            (constant limit)
+        - or -
+        push word ptr [V]                 (variable limit)
+        call far Random-limit helper
+        [inc ax]                          (`+ 1` only, probe R3)
+        mov word ptr [W], ax
+
+    The helper is matched by fingerprint (see helpers.py), not by
+    offset, since System offsets move per program. The far call
+    carries a relocated segment word (the loader rewrites it), but
+    the argument setup and result store are plain code, so a
+    relocated instruction there means the bytes are not this shape.
+    `+ 2` compiles to two `inc` (probe R4) and is deliberately not
+    matched; long-scaled results (`xor dx, dx` etc.) belong to the
+    future longint-expression family.
+    """
+    if index + 3 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc:
+        return None
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+            and len(first.raw) == 3:
+        limit = int.from_bytes(first.raw[1:3], "little")
+        is_var = False
+        rest = insns[index + 1:]
+    elif first.mnemonic == "push" and first.raw[:2] == b"\xff\x36" \
+            and len(first.raw) == 4:
+        limit = int.from_bytes(first.raw[2:4], "little")
+        is_var = True
+        rest = insns[index + 1:]
+    else:
+        return None
+    # Argument push for the constant form; the variable form pushes
+    # the limit itself above.
+    push = None
+    if not is_var:
+        if not rest or rest[0].mnemonic != "push" or rest[0].reloc \
+                or rest[0].raw != b"\x50":
+            return None
+        push = rest[0]
+        rest = rest[1:]
+    if not rest or rest[0].far_call is None \
+            or rest[0].mnemonic != "lcall":
+        return None
+    found = helpers.get(rest[0].far_call[1])
+    if found is None or found.name != "random_limit":
+        return None
+    used = [insns[index], rest[0]] if is_var else [insns[index], push, rest[0]]
+    rest = rest[1:]
+    inc = 0
+    if rest and rest[0].mnemonic == "inc" and not rest[0].reloc \
+            and rest[0].raw == b"\x40":
+        inc = 1
+        used.append(rest[0])
+        rest = rest[1:]
+    if not rest or rest[0].mnemonic != "mov" or rest[0].reloc \
+            or rest[0].raw[:1] != b"\xa3" or len(rest[0].raw) != 3:
+        return None
+    var_off = int.from_bytes(rest[0].raw[1:3], "little")
+    used.append(rest[0])
+    length = sum(len(ins.raw) for ins in used)
+    return var_off, limit, is_var, inc, length
+
+
 def db_note(ins: Insn, labels: Dict[int, str],
             system_seg: Optional[int] = None,
             far_names: Optional[Dict[int, str]] = None) -> Optional[str]:
