@@ -111,6 +111,12 @@ calls to span entries miss. Piece 0Bh makes file I/O visible to TPC, so the
 synthetic data section needs no 2-byte base pad, and its declarations
 precede procedures that refer to them.
 
+Body `W := Random(N)` statements (20 BOMBKI sites, plus two
+`+ 1` forms) convert the same way against known word/Integer
+globals: the limit helper is fingerprinted, not offset-pinned,
+and the bundle gate counts each moved helper fixup. Scaled
+results and `+ 2` (two incs) stay bytes.
+
 The TPC-generated call sites match the original except for probe-verified
 helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
 instead of 0900h) and relocation to TPC's System segment instead of the

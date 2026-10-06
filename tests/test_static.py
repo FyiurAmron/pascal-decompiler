@@ -1203,6 +1203,65 @@ def test_word_const_assign_bombki_sites():
     assert sum(1 for _, v in body if v >= 0x8000) == 6
 
 
+def test_random_call_shapes():
+    """`W := Random(N)[+1]`: 20 BOMBKI body sites plus synthetic forms.
+
+    Probes RND1/RNDF in build/tmp/random_probe.py prove the codegen:
+    `mov ax, N; push ax` (constant) or `push [V]` (variable) for the
+    limit, one far call to the fingerprinted helper, an optional
+    single `inc ax` for `+ 1`, and `mov [W], ax`. `+ 2` compiles to
+    two incs (probe R4) and long-scaled results start with
+    `xor dx, dx`; neither converts.
+    """
+    from tpdecomp.disasm import random_call
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, _ = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    sites = []
+    for n in range(len(split.body)):
+        got = random_call(split.body, n, helpers)
+        if got is not None:
+            sites.append((split.body[n].addr,) + got)
+    assert len(sites) == 20
+    assert sum(1 for site in sites if site[4]) == 2   # `+ 1`
+    assert {site[5] for site in sites} == {12, 13}
+    assert (0xB19A, 0x19E, 5, False, 0, 12) in sites
+    assert (0xC8A1, 0x19E, 3, False, 1, 13) in sites
+    assert (0xF2CC, 0x180, 0x64, False, 1, 13) in sites
+    assert all(site[3] is False for site in sites)  # no var limits here
+    shapes = {0xBE4: HelperShape("random_limit", 2, False, "")}
+    call = bytes.fromhex("9a e4 0b 71 1c")
+    var = list(disassemble(bytes.fromhex("ff 36 34 12") + call
+                           + bytes.fromhex("a3 78 56"), 0, set()))
+    assert random_call(var, 0, shapes) == (0x5678, 0x1234, True, 0, 12)
+    incinc = list(disassemble(bytes.fromhex("b8 14 00 50") + call
+                              + bytes.fromhex("40 40 a3 78 56"), 0, set()))
+    assert random_call(incinc, 0, shapes) is None
+    scaled = list(disassemble(bytes.fromhex("b8 14 00 50") + call
+                              + bytes.fromhex("31 d2 8b c8"), 0, set()))
+    assert random_call(scaled, 0, shapes) is None
+    plain = list(disassemble(bytes.fromhex("b8 14 00 50") + call
+                             + bytes.fromhex("a3 78 56"), 0, set()))
+    assert random_call(plain, 0, shapes) == (0x5678, 20, False, 0, 12)
+    assert random_call(plain, 0, {}) is None
+    moved = list(disassemble(bytes.fromhex("b8 14 00 50") + call
+                             + bytes.fromhex("a3 78 56"), 0, {0}))
+    assert random_call(moved, 0, shapes) is None
+
+
+def test_body_random_statements_emit():
+    """Body Random sites emit as Pascal with qualified/global names."""
+    text = reconstruct((Path(__file__).parent / "BOMBKI.EXE").read_bytes(),
+                       "BOMBKI.EXE")
+    found = [line for line in text.splitlines() if ":= Random(" in line]
+    assert len(found) == 20
+    assert "  G019E := Random(5);" in found
+    assert "  G019E := Random(3) + 1;" in found
+    assert "  G0180 := Random(100) + 1;" in found
+
+
 def test_qualify_segments_bombki():
     """BOMBKI segments: main, four user units, stdlib, filler.
 
@@ -1746,14 +1805,15 @@ def test_bundle_merges_filler_and_annotates_stdlib():
 
 
 def test_helper_shapes_bombki_system():
-    """Entry-shape catalog: 10 runtime helpers by body fingerprint.
+    """Entry-shape catalog: 11 runtime helpers by body fingerprint.
 
     Offsets move per program (block linking) but bodies do not;
     5 of the original 7 verify byte-identically in small tp70 fixtures
     (the string pair has no fixture coverage - no string ops there),
     and the 3 Write arms verify byte-identically against stock 7.01
-    output (probe W5P). Names are working labels; probes promote each
-    to the Pascal construct it serves.
+    output (probe W5P). Random's core verifies byte-identically
+    against stock 7.01 output (probe RND1). Names are working labels;
+    probes promote each to the Pascal construct it serves.
     """
     from tpdecomp.helpers import helper_shape, shape_offsets
     from tpdecomp.mz import parse_mz
@@ -1763,7 +1823,8 @@ def test_helper_shapes_bombki_system():
     assert {s.name for s in found.values()} == {
         "str_eq", "str_insert", "file_assign", "file_open",
         "text_write_str", "text_writeln", "io_check",
-        "text_write_long", "text_write_char", "text_write_close"}
+        "text_write_long", "text_write_char", "text_write_close",
+        "random_limit"}
     assert found[0x9D7].pops == 8 and not found[0x9D7].framed
     assert found[0x900].pops == 10 and not found[0x900].framed
     assert found[0x2E6].pops == 8 and not found[0x2E6].framed
@@ -1775,6 +1836,8 @@ def test_helper_shapes_bombki_system():
     assert found[0x789].pops == 6 and found[0x789].framed
     assert found[0x67B].pops == 4 and found[0x67B].framed
     assert found[0x5FE].pops == 4 and found[0x5FE].framed
+    assert found[0xBE4].name == "random_limit"
+    assert found[0xBE4].pops == 2 and not found[0xBE4].framed
     assert helper_shape(b"\x00" * 64, 0) is None
     assert helper_shape(b"\x90", 0) is None
 

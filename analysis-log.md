@@ -1913,6 +1913,24 @@
   masked it as WINDOW.PAS); loop variables now avoid the parameter
   name.
 
+- Random(limit) is the next item-4 family (20 BOMBKI body sites):
+  the helper at 1C71h:0BE4h is a 29-byte seed-multiply body
+  (`call; mul/mul/add/adc; mov ax, dx; retf 2`), byte-identical in
+  stock 7.01 output outside the seed-fetch displacement, so the
+  catalog fingerprints the stable 16-byte core past the entry call
+  (entry must be a near call, guarding mid-body matches).
+  Probes RND1/RNDF prove `mov ax, N; push ax` (const),
+  `push [V]` (variable), an optional single `inc ax` for `+ 1`,
+  and `mov [W], ax`; `+ 2` compiles to two incs (probe R4,
+  repudiated) and long-scaled results (`xor dx, dx`, 2 sites)
+  belong to the future longint-expression family. The 20 sites
+  emit as `G := Random(N)[ + 1];` in body and bundle (qualified
+  names); the gate counts the 20 moved fixups and still passes.
+  OTCHLAN's helper sits at 10C9h with byte-identical bodies,
+  so the fingerprint ports cross-toolchain. BOMBKI pre-entry
+  holds 9 more sites outside plain pieces (not wired); its 170
+  129Dh unit sites wait on the broader unit emitter.
+
 - Verification: `PYTHONPATH=.:tests pytest -v` passes with 188 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
   both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s

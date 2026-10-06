@@ -52,6 +52,16 @@ _SHAPES: List[tuple] = [
      "Write(f, ...) closer: pops the file pointer (probe W5)"),
 ]
 
+# (16-byte core at entry + 3, name, pops, framed, note) for helpers
+# whose entry instruction carries a link-dependent word: Random's
+# seed-fetch near call sits at entry, so only the 16 bytes after it
+# are stable across links (probe build/tmp/random_probe.py: same
+# relative displacement in both links, but only the core is pinned).
+_SHAPES_INNER = [
+    ("8bdc8bca36f767048bc18bca36f76704", "random_limit", 2, False,
+     "Random(limit): 32-bit seed multiply, word result, one word arg"),
+]
+
 
 def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
     """Shape at `offset` of a System code image, or None.
@@ -64,6 +74,14 @@ def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
     for fingerprint, name, pops, framed, note in _SHAPES:
         if window == fingerprint:
             return HelperShape(name, pops, framed, note)
+    # Inner-core helpers: entry must be a near call (the unstable
+    # word), followed by the stable core. The guard keeps a mid-body
+    # occurrence of the core from claiming an entry.
+    if code[offset:offset + 1] == b"\xe8":
+        core = code[offset + 3:offset + 19].hex()
+        for fingerprint, name, pops, framed, note in _SHAPES_INNER:
+            if core == fingerprint:
+                return HelperShape(name, pops, framed, note)
     return None
 
 
