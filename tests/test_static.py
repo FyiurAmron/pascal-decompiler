@@ -1124,6 +1124,55 @@ def test_unit_reachability_marks_otchlan_frameless_code_candidates():
     assert routine_map.shared_offsets == frozenset(range(0x0489, 0x04E2))
 
 
+def test_unit_layout_tiles_frameless_segment_in_order():
+    """1C0Fh layout: 14 ordered regions with entries, fixups, candidates.
+
+    Seven code runs interleave seven unknown runs across the 1568-byte
+    segment. Code regions carry their owning routine entries; only the
+    0482h run holds shared bytes. The first code run holds three
+    relocation sites and the 013Bh site sits in unknown bytes decoding
+    as `mov ax, imm16`, so a source emitter must preserve that fixup.
+    Four candidates straddle a code/unknown boundary and can never be
+    emitted as string data.
+    """
+    from tpdecomp.segments import unit_layout
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    layout = unit_layout(data, 0x1C0F)
+    assert layout.size == 0x0620
+    assert [(region.start, region.end, region.kind) for region in layout.regions] == [
+        (0x0000, 0x0138, "code"), (0x0138, 0x014E, "unknown"),
+        (0x014E, 0x0177, "code"), (0x0177, 0x01CC, "unknown"),
+        (0x01CC, 0x01E6, "code"), (0x01E6, 0x0263, "unknown"),
+        (0x0263, 0x0295, "code"), (0x0295, 0x02A8, "unknown"),
+        (0x02A8, 0x0367, "code"), (0x0367, 0x0482, "unknown"),
+        (0x0482, 0x0511, "code"), (0x0511, 0x0614, "unknown"),
+        (0x0614, 0x061F, "code"), (0x061F, 0x0620, "unknown"),
+    ]
+    by_start = {region.start: region for region in layout.regions}
+    assert by_start[0x0000].entries == (0x0000, 0x000D, 0x003B, 0x00A3, 0x00F0)
+    assert by_start[0x014E].entries == (0x014E,)
+    assert by_start[0x02A8].entries == (0x02A8, 0x02C6, 0x02D4, 0x0301,
+                                        0x0308, 0x031A, 0x033C)
+    assert by_start[0x0482].entries == (0x0482, 0x0489, 0x04E2, 0x0503, 0x050A)
+    assert by_start[0x0614].entries == (0x0614,)
+    assert all(not region.entries for region in layout.regions
+               if region.kind == "unknown")
+    assert [region.start for region in layout.regions if region.shared] == [0x0482]
+    assert by_start[0x0000].relocs == (0x0009, 0x0024, 0x0037)
+    assert by_start[0x0138].relocs == (0x013B,)
+    assert all(not region.relocs for region in layout.regions
+               if region.start not in (0x0000, 0x0138))
+    assert by_start[0x0000].candidates == (0x0097, 0x0119, 0x0132)
+    assert by_start[0x0138].candidates == (0x0132,)
+    assert by_start[0x0263].candidates == (0x0250,)
+    assert by_start[0x02A8].candidates == (0x029C, 0x02E3, 0x0322, 0x032D, 0x0353)
+    assert by_start[0x0367].candidates == (0x0384, 0x0389, 0x03CA, 0x03CF, 0x0437)
+    from tpdecomp.segments import unit_reachability
+    with pytest.raises(ValueError):
+        unit_layout(data, 0x1C0F,
+                    reachability=unit_reachability(data, 0x0F5D))
+
+
 def test_unit_string_candidates_avoid_spans_and_relocations():
     """Candidates avoid located spans and relocation words, not all code.
 

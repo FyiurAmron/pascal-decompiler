@@ -1747,8 +1747,18 @@
   appended far-RET byte per procedure, no whole-segment source layout
   passes yet and the unit stays OMF-backed.
 
-- Verification: `PYTHONPATH=.:tests pytest -v` passes with 174 passed
+- `unit_layout` tiles every BOMBKI/OTCHLAN user unit with no gaps: 1C0Fh
+  yields 14 regions (seven code runs holding all 22 routine entries,
+  seven unknown runs holding no entries). Code region 0000h carries
+  relocations 0009h/0024h/0037h; unknown region 0138h carries 013Bh
+  (`mov ax, 1D49h`, a filler-segment reference needing its fixup).
+  Candidates 0132h/016Fh/0250h/029Ch each straddle a code/unknown
+  boundary and can never emit as string data. All other units tile the
+  same way with zero entries in unknown runs; 1CDDh (no roots) stays a
+  single unknown region.
+
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 175 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
-  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 4.2s
-  and OTCHLAN 4.7s (`de.py -v`). `git diff --check` and
+  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 2.4s
+  and OTCHLAN 3.0s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.
