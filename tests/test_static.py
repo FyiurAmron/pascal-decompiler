@@ -8,7 +8,8 @@ from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build, shift_helper_form, stackcheck_offset
 from tpdecomp.cli import main
 from tpdecomp.disasm import (Insn, db_note, disassemble, str_const_assign,
-                             str_eq_cmp, word_const_assign, writeln_call)
+                             str_eq_cmp, word_const_assign, writeln_call,
+                             write_mixed_call)
 from tpdecomp.helpers import HelperShape, shape_offsets
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import (_Line, _asm_groups, _chunk_bounds,
@@ -914,6 +915,103 @@ def test_str_eq_cmp_shape_recognised():
     assert uncovered <= {lit for _, _, lit, _, _ in span16}
 
 
+def test_write_mixed_call_shape_recognised():
+    """One Write arity: (Long, String, Long, Char), 16 sites, 67 bytes.
+
+    The shape is the file setup, two Integer-promoted longs, one
+    code-segment literal, and one char immediate feeding the Write-Long,
+    Write-Str, Write-Char arms plus the Write closer and IOResult, each
+    gated by helper fingerprint. Probe W5 proves the skeleton; all 16
+    BOMBKI sites share identical variables (file 07A2h, longs 019Ch
+    and 01D4h) and the '>' char, differing only in the literal - twelve
+    naming span16's 5FBDh plus one each in four earlier runs.
+    """
+    shape = [Insn(0, bytes.fromhex("bfa207"), "mov", "di, 0x7a2"),
+             Insn(3, b"\x1e", "push", "ds"),
+             Insn(4, b"\x57", "push", "di"),
+             Insn(5, bytes.fromhex("a19c01"), "mov", "ax, [0x19c]"),
+             Insn(8, b"\x99", "cdq", ""),
+             Insn(9, b"\x52", "push", "dx"),
+             Insn(10, b"\x50", "push", "ax"),
+             Insn(11, b"\x31\xc0", "xor", "ax, ax"),
+             Insn(13, b"\x50", "push", "ax"),
+             Insn(14, b"\x9a" + (0x789).to_bytes(2, "little") + b"\x71\x1c",
+                  "lcall", "0x1c71, 0x789", reloc=True,
+                  far_call=(0x1C71, 0x789)),
+             Insn(19, bytes.fromhex("bfbd5f"), "mov", "di, 0x5fbd"),
+             Insn(22, b"\x0e", "push", "cs"),
+             Insn(23, b"\x57", "push", "di"),
+             Insn(24, b"\x31\xc0", "xor", "ax, ax"),
+             Insn(26, b"\x50", "push", "ax"),
+             Insn(27, b"\x9a" + (0x701).to_bytes(2, "little") + b"\x71\x1c",
+                  "lcall", "0x1c71, 0x701", reloc=True,
+                  far_call=(0x1C71, 0x701)),
+             Insn(32, bytes.fromhex("a1d401"), "mov", "ax, [0x1d4]"),
+             Insn(35, b"\x99", "cdq", ""),
+             Insn(36, b"\x52", "push", "dx"),
+             Insn(37, b"\x50", "push", "ax"),
+             Insn(38, b"\x31\xc0", "xor", "ax, ax"),
+             Insn(40, b"\x50", "push", "ax"),
+             Insn(41, b"\x9a" + (0x789).to_bytes(2, "little") + b"\x71\x1c",
+                  "lcall", "0x1c71, 0x789", reloc=True,
+                  far_call=(0x1C71, 0x789)),
+             Insn(46, bytes.fromhex("b03e"), "mov", "al, 0x3e"),
+             Insn(48, b"\x50", "push", "ax"),
+             Insn(49, b"\x31\xc0", "xor", "ax, ax"),
+             Insn(51, b"\x50", "push", "ax"),
+             Insn(52, b"\x9a" + (0x67B).to_bytes(2, "little") + b"\x71\x1c",
+                  "lcall", "0x1c71, 0x67b", reloc=True,
+                  far_call=(0x1C71, 0x67B)),
+             Insn(57, b"\x9a" + (0x5FE).to_bytes(2, "little") + b"\x71\x1c",
+                  "lcall", "0x1c71, 0x5fe", reloc=True,
+                  far_call=(0x1C71, 0x5FE)),
+             Insn(62, b"\x9a" + (0x291).to_bytes(2, "little") + b"\x71\x1c",
+                  "lcall", "0x1c71, 0x291", reloc=True,
+                  far_call=(0x1C71, 0x291))]
+    helpers = {0x789: HelperShape("text_write_long", 0, True, ""),
+               0x701: HelperShape("text_write_str", 0, True, ""),
+               0x67B: HelperShape("text_write_char", 0, True, ""),
+               0x5FE: HelperShape("text_write_close", 0, True, ""),
+               0x291: HelperShape("io_check", 0, False, "")}
+    assert write_mixed_call(shape, 0, helpers) == \
+        (0x07A2, 0x019C, 0x5FBD, 0x01D4, 0x3E, 67)
+    # No helpers, and a wrong arm: not the shape.
+    assert write_mixed_call(shape, 0, {}) is None
+    wrong = dict(helpers)
+    wrong[0x67B] = HelperShape("text_writeln", 0, True, "")
+    assert write_mixed_call(shape, 0, wrong) is None
+    # Truncated run, a shifted window, a relocated setup word.
+    assert write_mixed_call(shape[:-1], 0, helpers) is None
+    assert write_mixed_call(shape, 1, helpers) is None
+    moved = list(shape)
+    moved[3] = Insn(5, bytes.fromhex("a19c01"), "mov", "ax, [0x19c]",
+                    reloc=True)
+    assert write_mixed_call(moved, 0, helpers) is None
+    # BOMBKI-anchored: 16 identical-argument sites at 67 bytes.
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    real_helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    segments, gaps, code_insns = _pre_entry_segments(split.pre_entry,
+                                                    pre_relocs)
+    records = {s for kind, s, _, _ in segments if kind == "string"}
+    sites = []
+    for start, insns in sorted(code_insns.items()):
+        if gaps[start][1] != "code":
+            continue
+        for n in range(len(insns)):
+            got = write_mixed_call(insns, n, real_helpers)
+            if got is not None:
+                sites.append((insns[n].addr,) + got)
+    assert len(sites) == 16
+    assert {(s[1], s[2], s[4], s[5], s[6]) for s in sites} == \
+        {(0x07A2, 0x019C, 0x01D4, 0x3E, 67)}
+    assert {s[3] for s in sites} == \
+        {0x53DB, 0x56D6, 0x58C8, 0x5B34, 0x5FBD}
+    assert all(lit in records for _, _, _, lit, _, _, _ in sites)
+
+
 def test_pascal_string_literal_escapes_shortstring_bytes():
     """Native Pascal literals keep quotes and arbitrary bytes exact."""
     from tpdecomp.reconstruct import _pas_string_literal
@@ -1460,13 +1558,14 @@ def test_bundle_merges_filler_and_annotates_stdlib():
 
 
 def test_helper_shapes_bombki_system():
-    """Entry-shape catalog: 7 runtime helpers by body fingerprint.
+    """Entry-shape catalog: 10 runtime helpers by body fingerprint.
 
     Offsets move per program (block linking) but bodies do not;
-    5 of 7 verify byte-identically in small tp70 fixtures (the
-    string pair has no fixture coverage - no string ops there).
-    Names are working labels; probes promote each to its Pascal
-    construct.
+    5 of the original 7 verify byte-identically in small tp70 fixtures
+    (the string pair has no fixture coverage - no string ops there),
+    and the 3 Write arms verify byte-identically against stock 7.01
+    output (probe W5P). Names are working labels; probes promote each
+    to the Pascal construct it serves.
     """
     from tpdecomp.helpers import helper_shape, shape_offsets
     from tpdecomp.mz import parse_mz
@@ -1475,7 +1574,8 @@ def test_helper_shapes_bombki_system():
     found = shape_offsets(system)
     assert {s.name for s in found.values()} == {
         "str_eq", "str_insert", "file_assign", "file_open",
-        "text_write_str", "text_writeln", "io_check"}
+        "text_write_str", "text_writeln", "io_check",
+        "text_write_long", "text_write_char", "text_write_close"}
     assert found[0x9D7].pops == 8 and not found[0x9D7].framed
     assert found[0x900].pops == 10 and not found[0x900].framed
     assert found[0x2E6].pops == 8 and not found[0x2E6].framed
@@ -1484,6 +1584,9 @@ def test_helper_shapes_bombki_system():
     assert found[0x701].pops == 6 and found[0x701].framed
     assert found[0x5DD].pops == 4 and found[0x5DD].framed
     assert found[0x291].pops == 0 and not found[0x291].framed
+    assert found[0x789].pops == 6 and found[0x789].framed
+    assert found[0x67B].pops == 4 and found[0x67B].framed
+    assert found[0x5FE].pops == 4 and found[0x5FE].framed
     assert helper_shape(b"\x00" * 64, 0) is None
     assert helper_shape(b"\x90", 0) is None
 

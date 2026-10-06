@@ -4,8 +4,9 @@ System offsets carry no symbol entries and move with the program
 (TPC links only the System blocks a program references), so these
 routines are identified by 16 body bytes instead: helper bodies
 are byte-identical across programs of one build (verified for 5
-of 7 against tests/fixtures/tp70/*.EXE; the string pair has no
-fixture coverage). Names are working labels with observed
+of the original 7 against tests/fixtures/tp70/*.EXE; the string
+pair has no fixture coverage, and the 3 Write arms verify against
+stock 7.01 output). Names are working labels with observed
 behavior, not toolchain symbols; probes promote each to the
 Pascal construct it serves. `pops` is the callee-popped RET
 count, `framed` whether the body opens with push bp / mov bp,sp.
@@ -43,6 +44,12 @@ _SHAPES: List[tuple] = [
      "WriteLn terminator (probe CC3)"),
     ("833e3c00007501cba13c00e970fe8bf4", "io_check", 0, False,
      "InOutRes check after I/O (all file probes)"),
+    ("558bec83ec208b46088b560a8d7e0016", "text_write_long", 6, True,
+     "Write(f, long) arm: dx:ax value plus a width word (probe W5)"),
+    ("558becc45e0a8b56064a7e03e86dfe83", "text_write_char", 4, True,
+     "Write(f, char) arm: ax value plus a width word (probe W5)"),
+    ("558becc45e0626837f1a00740a833e3c", "text_write_close", 4, True,
+     "Write(f, ...) closer: pops the file pointer (probe W5)"),
 ]
 
 
