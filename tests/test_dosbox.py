@@ -220,6 +220,43 @@ def test_units_round_trip(tp):
         assert reconstruct(out[key], key) == reconstruct(again[key], key)     # fixed point
 
 
+def test_dos_unit_bundle_annotates_code_match():
+    """A `uses Dos` program links the date/time block with its note.
+
+    The Dos unit segment carries no init, so only the code matcher
+    fires; the stub stays an opaque OMF object whose bytes rebuild
+    exactly, and the comment names the match.
+    """
+    _require_toolchain("7.01")
+    output = dosbox.compile_all("7.01", {"DU": (
+        "program DU;\nuses Dos;\nvar H, M, S, C: Word;\n"
+        "begin\n  GetTime(H, M, S, C);\nend.\n")})
+    assert "DU.EXE" in output, output.get("DU.LOG", b"").decode("latin1")
+    original_data = output["DU.EXE"]
+    bundle = reconstruct_bundle(original_data, "DU.EXE")
+    stubs = [name for name in bundle if name.startswith("TPD")
+             and name.endswith(".PAS")]
+    dos_stubs = [name for name in stubs
+                 if "{ stock code match: Dos (" in bundle[name]]
+    assert len(dos_stubs) == 1
+    unit = dos_stubs[0]
+    sources = {filename[:-4]: contents for filename, contents in bundle.items()
+               if filename.endswith(".PAS")}
+    objects = {filename: contents for filename, contents in bundle.items()
+               if filename.endswith(".OBJ")}
+    rebuilt = dosbox.compile_all("7.01", sources, objects=objects)
+    assert "DU.EXE" in rebuilt, rebuilt.get("DU.LOG", b"").decode("latin1")
+    original = parse_mz(original_data)
+    new = parse_mz(rebuilt["DU.EXE"])
+    (para,) = [seg.paragraph for seg in qualify_segments(original_data)
+               if seg.kind == "unit"]
+    link_map = parse_map(rebuilt["DU.MAP"].decode("latin1"))
+    linked = next(segment for segment, name in link_map.segments.items()
+                  if name == unit[:-4])
+    assert original.image[para * 16:para * 16 + 128] == \
+        new.image[linked * 16:linked * 16 + 128]
+
+
 def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     """The union: Pascal main segment plus source/OMF linked units.
 

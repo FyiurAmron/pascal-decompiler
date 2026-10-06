@@ -1892,6 +1892,17 @@
   match as a comment. Open next: naming observed far-call entries
   with real Crt procedure names from the TPU entry table.
 
+- The other well-known unit is Dos: OTCHLAN 1B44h is stock Dos block
+  1 (GetDate/SetDate/GetTime/SetTime) linked whole at offset zero with
+  zero padding to 128 bytes - per-block (not per-procedure) linking,
+  byte-identical in 7.0/7.01/5.5 but not BPL. OTCHLAN calls GetTime
+  (0036h) twice from main and once from 0D57h. Dos has no init section,
+  so only code matching (not init matching) can find it; the matcher
+  covers every stock code block with the same literal discipline.
+  OTCHLAN 1B4Ch stays init-identified as Crt while its video-detect
+  region carries a 35-byte game patch - the two levels disagree
+  correctly (identity vs pristine body).
+
 - Verification: `PYTHONPATH=.:tests pytest -v` passes with 185 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
   both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s

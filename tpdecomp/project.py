@@ -8,7 +8,7 @@ from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import _pascal_ident, _var_items, analyse, reconstruct
 from .segments import proc_name, qualify_segments
-from .stockunits import identify_stock_unit
+from .stockunits import identify_stock_unit, match_stock_code
 from .unit_reconstruct import UnitSource, reconstruct_linked_unit
 
 if TYPE_CHECKING:
@@ -210,6 +210,20 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 units = ", ".join(sorted({hit.unit for hit in hits}))
                 builds = ", ".join(sorted({hit.build for hit in hits}))
                 stock_note = f"{{ stock init match: {units} ({builds}) }}\n"
+            else:
+                code_hits = match_stock_code(
+                    mz.image[start:end],
+                    {offset for holder, offset in mz.relocs
+                     if holder == start_para})
+                if code_hits:
+                    by_unit: Dict[str, Set[str]] = {}
+                    for hit in code_hits:
+                        by_unit.setdefault(hit.unit.lower(),
+                                           (hit.unit, set()))[1].add(hit.build)
+                    stock_note = ("{ stock code match: " + ", ".join(
+                        f"{name} ({', '.join(sorted(builds))})"
+                        for name, builds in sorted(
+                            by_unit.values())) + " }\n")
         unit_sources[unit_name + ".PAS"] = (
             f"unit {unit_name};\n"
             + ("{ standard library segment: binary object kept "
