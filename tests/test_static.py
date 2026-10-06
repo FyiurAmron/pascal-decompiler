@@ -869,7 +869,10 @@ def test_str_eq_cmp_shape_recognised():
                   far_call=(0x1C71, 0x9D7)),
              Insn(15, b"\x75\x05", "jne", "0x1c", branch_target=0x1C)]
     helpers = {0x9D7: HelperShape("str_eq", 0, False, "")}
-    assert str_eq_cmp(shape, 0, helpers) == (0x0564, 0x5FC0, 0x1C, 17)
+    assert str_eq_cmp(shape, 0, helpers) == (0x0564, 0x5FC0, 0x1C, 17, "=")
+    jeshaped = list(shape)
+    jeshaped[-1] = Insn(15, b"\x74\x05", "je", "0x1c", branch_target=0x1C)
+    assert str_eq_cmp(jeshaped, 0, helpers) == (0x0564, 0x5FC0, 0x1C, 17, "<>")
     # No helper, and a wrong helper: not a compare.
     assert str_eq_cmp(shape, 0, {}) is None
     wrong = {0x9D7: HelperShape("text_writeln", 0, False, "")}
@@ -905,14 +908,14 @@ def test_str_eq_cmp_shape_recognised():
             if got is not None:
                 sites.append((insns[n].addr,) + got)
     assert len(sites) == 160
-    assert sum(1 for _, _, _, target, _ in sites
+    assert sum(1 for _, _, _, target, _, _ in sites
                if target is not None) == 160
     span16 = [site for site in sites if 0x68BC <= site[0] < 0x7D6B]
     assert len(span16) == 68
-    assert {var for _, var, _, _, _ in span16} == {0x0564}
+    assert {var for _, var, _, _, _, _ in span16} == {0x0564}
     uncovered = {0x5FC0, 0x5FC5, 0x600D, 0x6015, 0x601C,
                  0x6023, 0x602C, 0x6033, 0x6390, 0x6438, 0x653B, 0x664E}
-    assert uncovered <= {lit for _, _, lit, _, _ in span16}
+    assert uncovered <= {lit for _, _, lit, _, _, _ in span16}
 
 
 def test_write_mixed_call_shape_recognised():
@@ -1019,22 +1022,25 @@ def test_pascal_string_literal_escapes_shortstring_bytes():
     assert _pas_string_literal(b"A\x01B\x80\xff") == "'A'#1'B'#128#255"
 
 
-def test_mixed_write_sites_wait_for_if_structuring():
-    """Mixed sites feed order but convert nothing yet.
+def test_plain_span16_converts_ifs():
+    """Span16 68BCh: conditions plus bodies go native together.
 
-    The 67-byte Write sites name real records (twelve 5FBDh in span16
-    plus four earlier), yet no span's run is covered by the landed
-    statement kinds alone: span16 still needs its comparisons
-    structured, so its records stay db data and no mixed Write
-    statement is emitted. This pins the integration boundary the
-    if-structuring work must cross.
+    Ten spans are plain now; span16 contributes 51 WriteLn, 12 mixed
+    Write, and 68 conditions (106 `=` to 6 `<>` overall). Its 64-record
+    run leaves the db listing, including the twelve 5FBDh uses of the
+    mixed Write shape. Span04's run still needs a third family, so its
+    2B75h record stays.
     """
+    import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
-    assert "Write(G07A2, G019C, " not in text
-    assert "{ code-referenced Pascal short string at 5FBDh }" in text
-    assert text.count("WriteLn(G07A2,") == 13
-    assert text.count("  G0564 := 'PAMIETAJ';") == 1
+    assert text.count("WriteLn(G07A2,") == 144
+    assert len(re.findall(r"^  if G0564 = '", text, re.M)) == 106
+    assert len(re.findall(r"^  if G0564 <> '", text, re.M)) == 6
+    assert text.count(
+        "  Write(G07A2, G019C, '%.', G01D4, '>');") == 15
+    assert "string at 5FBDh" not in text
+    assert "{ code-referenced Pascal short string at 2B75h }" in text
 
 
 def test_plain_span05_converts_writeln_and_assign():
@@ -1048,7 +1054,7 @@ def test_plain_span05_converts_writeln_and_assign():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
-    assert text.count("WriteLn(G07A2,") == 13
+    assert text.count("WriteLn(G07A2,") == 144
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text

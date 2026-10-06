@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, basm, db_note, disassemble, str_const_assign,
-                     sweep_until, word_const_assign, writeln_call,
-                     write_mixed_call)
+                     str_eq_cmp, sweep_until, word_const_assign,
+                     writeln_call, write_mixed_call)
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 
@@ -166,7 +166,8 @@ def _plain_spans(data: bytes, relocs: Set[int],
                  assign_sites: Optional[Dict[int, Tuple[int, int, int]]] = None,
                  string_names: Optional[Dict[int, str]] = None,
                  mixed_sites: Optional[Dict[int, Tuple[int, int, int, int, int, int]]] = None,
-                 int_names: Optional[Dict[int, str]] = None
+                 int_names: Optional[Dict[int, str]] = None,
+                 conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None
                  ) -> Tuple[Set[int], Set[int]]:
     """Which pre-entry spans can be emitted as plain procedures.
 
@@ -176,17 +177,22 @@ def _plain_spans(data: bytes, relocs: Set[int],
     data). A piece converts only when all of that holds:
 
     - every string record in the run before the span is the literal of
-      a `WriteLn`, string-assignment, or mixed-arity Write call inside
-      it. TPC drops an unused constant, so a record no statement names
-      would vanish and shift every later relocation site;
+      a `WriteLn`, string-assignment, mixed-arity Write, or string
+      compare call inside it. TPC drops an unused constant, so a record
+      no statement names would vanish and shift every later relocation
+      site;
     - the literals appear in the span in the same first-use order as
       the run. TPC emits literals in order of first use across
       statement kinds (probes WL1, MIXU), so a different order
       relocates the whole run;
     - each call's variable is a known Text (for WriteLn and the
-      mixed Write), string (for assignment), or Integer (for the mixed
-      Write's long arguments) variable, so it can be named rather than
-      spelled numerically;
+      mixed Write), string (for assignment and compare conditions), or
+      Integer (for the mixed Write's long arguments) variable, so it
+      can be named rather than spelled numerically;
+    - every compare's jump target stays inside its own span at an
+      instruction start past the compare, and no other compare starts
+      inside its body. Crossing or nesting conditions cannot share one
+      procedure's byte ranges, so such spans stay assembler;
     - the span carries its own `55 8B E5` frame and `5D C3` epilogue.
       A plain `{$S-}` procedure regenerates exactly those five bytes
       (probe PFRAME), so dropping the originals lands them back.
@@ -206,6 +212,8 @@ def _plain_spans(data: bytes, relocs: Set[int],
         mixed_sites = {}
     if int_names is None:
         int_names = {}
+    if conds is None:
+        conds = {}
     plain: Set[int] = set()
     hoisted: Set[int] = set()
     previous = 0
@@ -217,6 +225,11 @@ def _plain_spans(data: bytes, relocs: Set[int],
                    if start <= addr < end]
         inside += [addr for addr in sorted(mixed_sites)
                    if start <= addr < end]
+        inside += [addr for addr in sorted(conds)
+                   if start <= addr < end]
+        # Instruction starts of this span, for the compare safety rules.
+        span_starts = {i.addr for i in disassemble(data[start:end], start,
+                                                  relocs)}
         if not run or not inside:
             continue
         if data[start:start + 3] != bytes.fromhex("5589e5") \
@@ -233,8 +246,10 @@ def _plain_spans(data: bytes, relocs: Set[int],
                 length = sites[addr][2]
             elif addr in assign_sites:
                 length = assign_sites[addr][2]
-            else:
+            elif addr in mixed_sites:
                 length = mixed_sites[addr][5]
+            else:
+                length = conds[addr][3]
             if addr < accepted_end:
                 continue
             accepted_end = addr + length
@@ -252,7 +267,7 @@ def _plain_spans(data: bytes, relocs: Set[int],
                     break
                 statement = (f"  {string_names[var_off]} := "
                              f"{_pas_string_literal(literals[literal])};")
-            else:
+            elif addr in mixed_sites:
                 (file_off, long1_off, literal, long2_off, char_byte,
                  _) = mixed_sites[addr]
                 if (literal not in literals or file_off not in text_names
@@ -265,6 +280,20 @@ def _plain_spans(data: bytes, relocs: Set[int],
                              f"{_pas_string_literal(literals[literal])}, "
                              f"{int_names[long2_off]}, "
                              f"{_pas_string_literal(bytes([char_byte]))});")
+            else:
+                var_off, literal, target, _, cond = conds[addr]
+                if literal not in literals or var_off not in string_names:
+                    usable = False
+                    break
+                statement = (f"  if {string_names[var_off]} {cond} "
+                             f"{_pas_string_literal(literals[literal])} then")
+                if target <= addr + length or target not in span_starts:
+                    usable = False
+                    break
+                if any(other != addr and addr + length <= other < target
+                       for other in conds if start <= other < end):
+                    usable = False
+                    break
             if len(statement) > 120:
                 # A long source line is not folded across lines: doing
                 # so would need a separately probe-verified shape.
@@ -355,6 +384,32 @@ def _writemix_sites(data: bytes, relocs: Set[int],
                 continue
             sites[group[n].addr] = got
             literals.setdefault(got[2], text.get(got[2], b""))
+    return sites, {off: value for off, value in literals.items() if value}
+
+
+def _cond_sites(data: bytes, relocs: Set[int],
+                helpers: Dict[int, HelperShape]
+                ) -> Tuple[Dict[int, Tuple[int, int, int, int, str]],
+                           Dict[int, bytes]]:
+    """String-compare condition sites of a pre-entry, and records they name.
+
+    Returns (sites, literals): `sites` maps a site's first address to
+    its (variable offset, literal offset, jump target, byte length,
+    condition) per disasm.str_eq_cmp; `literals` holds the record text
+    of every literal offset that names an actual string record, exactly
+    as for the other site maps so all four merge.
+    """
+    segments, _, insns = _pre_entry_segments(data, relocs)
+    text = {s: bytes(t) for kind, s, _, t in segments if kind == "string"}
+    sites: Dict[int, Tuple[int, int, int, int, str]] = {}
+    literals: Dict[int, bytes] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = str_eq_cmp(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+            literals.setdefault(got[1], text.get(got[1], b""))
     return sites, {off: value for off, value in literals.items() if value}
 
 
@@ -847,7 +902,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      assign: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      string_names: Optional[Dict[int, str]] = None,
                      mixed: Optional[Dict[int, Tuple[int, int, int, int, int, int]]] = None,
-                     int_names: Optional[Dict[int, str]] = None
+                     int_names: Optional[Dict[int, str]] = None,
+                     conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -877,7 +933,11 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     covering its 19 bytes under the same hoisting rules. `mixed` maps
     a mixed-arity Write site per disasm.write_mixed_call and
     `int_names` names the Integer variables; such a site becomes a
-    five-argument `Write(...);` statement covering its 67 bytes. That
+    five-argument `Write(...);` statement covering its 67 bytes.
+    `conds` maps a string-compare site's address to its (variable
+    offset, literal offset, jump target, byte length, condition) per
+    disasm.str_eq_cmp; such a site becomes an `if` statement whose body
+    runs to the jump target, keeping unconverted bytes numeric. That
     is what lets the procedure be emitted as a plain
     procedure (see _plain_spans): TPC hoists the literal into the code
     segment right before that procedure and re-emits the same three
@@ -951,14 +1011,16 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
         if region_kind != "code":
             run_db(start, end, byte_items)
             continue
-        index = 0
-        while index < len(code_insns[start]):
-            i = code_insns[start][index]
+        insns = code_insns[start]
+        in_plain = bool(plain) and start in plain
+        def emit_one(idx):
+            """Emit insns[idx]; returns the next index. Appends to lines."""
+            i = insns[idx]
             put_label(i.addr)
             # A statement can only live in a plain procedure, and only a
             # plain procedure's records are hoisted; every other piece
             # keeps the shape as data (see _plain_spans).
-            site = writeln.get(i.addr) if plain and start in plain else None
+            site = writeln.get(i.addr) if in_plain else None
             if site is not None and site[0] in text_names \
                     and site[1] in literals:
                 file_off, literal, length = site
@@ -967,9 +1029,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
                 # The 11 instructions of the shape are consumed here.
-                index += 11
-                continue
-            asite = assign.get(i.addr) if plain and start in plain else None
+                return idx + 11
+            asite = assign.get(i.addr) if in_plain else None
             if asite is not None and asite[0] in string_names \
                     and asite[1] in literals:
                 var_off, literal, length = asite
@@ -978,9 +1039,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
                 # The 9 instructions of the shape are consumed here.
-                index += 9
-                continue
-            msite = mixed.get(i.addr) if plain and start in plain else None
+                return idx + 9
+            msite = mixed.get(i.addr) if in_plain else None
             if msite is not None and msite[0] in text_names \
                     and msite[2] in literals and msite[1] in int_names \
                     and msite[3] in int_names:
@@ -994,12 +1054,27 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
                 # The 30 instructions of the shape are consumed here.
-                index += 30
-                continue
-            index += 1
+                return idx + 30
+            csite = conds.get(i.addr) if in_plain else None
+            if csite is not None and csite[0] in string_names \
+                    and csite[1] in literals:
+                var_off, literal, target, length, cond = csite
+                lines.append(_Line(f"  if {string_names[var_off]} {cond} "
+                                   f"{_pas_string_literal(literals[literal])} then",
+                                   nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                lines.append(_Line("  begin", stmt=True))
+                # The 8 instructions of the shape are consumed here;
+                # the body runs to the jump target (see _plain_spans
+                # for the safety rules keeping it inside this span).
+                sub = idx + 8
+                while sub < len(insns) and insns[sub].addr < target:
+                    sub = emit_one(sub)
+                lines.append(_Line("  end;", stmt=True))
+                return sub
             if i.mnemonic == "db":
                 run_db(i.addr, i.end, byte_items)
-                continue
+                return idx + 1
             if i.far_call is not None and code_units \
                     and i.far_call[0] in code_units:
                 # A relocated far transfer into a bundled segment
@@ -1009,18 +1084,22 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     indent + basm(i, labels, system_seg, code_units,
                                   far_names, unit_entries),
                     nbytes=len(i.raw), insn=i, span=(i.addr, i.end)))
-                continue
+                return idx + 1
             note = db_note(i, labels, system_seg, far_names)
             if note is not None:
                 put_note(_comment_line(indent, i.text, note, max_line))
                 run_db(i.addr, i.end, byte_items)
-                continue
+                return idx + 1
             refs = ((i.branch_target,) if i.branch_target is not None
                     and i.branch_target in labels else ())
             lines.append(_Line(indent + basm(i, labels, system_seg, None,
                                               far_names),
                                nbytes=len(i.raw),
                                refs=refs, insn=i, span=(i.addr, i.end)))
+            return idx + 1
+        index = 0
+        while index < len(insns):
+            index = emit_one(index)
     return lines
 
 
@@ -1482,6 +1561,7 @@ def _asm_groups(data: bytes,
     writeln_sites: Dict[int, Tuple[int, int, int]] = {}
     assign_sites: Dict[int, Tuple[int, int, int]] = {}
     mixed_sites: Dict[int, Tuple[int, int, int, int, int, int]] = {}
+    cond_sites: Dict[int, Tuple[int, int, int, int, str]] = {}
     literals: Dict[int, bytes] = {}
     text_names: Dict[int, str] = {}
     string_names: Dict[int, str] = {}
@@ -1502,7 +1582,10 @@ def _asm_groups(data: bytes,
                 split.pre_entry, pre_entry_relocs, helpers)
             mixed_sites, mixed_literals = _writemix_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
-            literals = {**literals, **assign_literals, **mixed_literals}
+            cond_sites, cond_literals = _cond_sites(
+                split.pre_entry, pre_entry_relocs, helpers)
+            literals = {**literals, **assign_literals, **mixed_literals,
+                        **cond_literals}
             text_names = {off: name for off, (name, kind) in (var_names or {}).items()
                           if kind == "text"}
             string_names = {off: name for off, (name, kind) in (var_names or {}).items()
@@ -1512,7 +1595,7 @@ def _asm_groups(data: bytes,
             plain_spans, hoisted = _plain_spans(
                 split.pre_entry, pre_entry_relocs, writeln_sites,
                 literals, text_names, assign_sites, string_names,
-                mixed_sites, int_names)
+                mixed_sites, int_names, cond_sites)
     if split.pre_entry:
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
@@ -1522,7 +1605,7 @@ def _asm_groups(data: bytes,
             text_names=text_names, hoisted=hoisted, plain=plain_spans,
             unit_entries=unit_entries, assign=assign_sites,
             string_names=string_names, mixed=mixed_sites,
-            int_names=int_names)
+            int_names=int_names, conds=cond_sites)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries)
@@ -1542,14 +1625,19 @@ def _asm_groups(data: bytes,
         text_names=text_names, hoisted=hoisted,
         plain=plain_spans, unit_entries=unit_entries,
         assign=assign_sites, string_names=string_names,
-        mixed=mixed_sites, int_names=int_names) if split.pre_entry else []
+        mixed=mixed_sites, int_names=int_names,
+        conds=cond_sites) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
+    # Entries map before _mark_plain drops plain frames: the frame lines
+    # still present name each span start, while after the drop the first
+    # spanned line sits past it and body calls to span entries would
+    # miss, gain `begin` calls, and move every later segment.
+    entries, starts = _piece_entries(pre_groups)
     _mark_plain(split.pre_entry, pre_groups, plain_spans)
     # The body is built after the pieces so its calls to a piece's
     # entry can become real calls with the piece's const-run offset
     # (see _piece_entries).
-    entries, starts = _piece_entries(pre_groups)
     body_fresh = _body_items(split, labels, system_seg, code_units,
                              far_names, entries, starts, var_names,
                              unit_entries)
@@ -1576,8 +1664,11 @@ def _piece_entries(groups: List[List[_Line]]) -> Tuple[Dict[int, int],
     rebuild's call names the procedure entry plus that offset. Both
     address forms map to one piece, so a body call is convertible in
     the original and reconverts identically in the rebuild (fixed
-    point). A piece with no instruction line (a trailing const run)
-    maps only its start.
+    point). Converted statement lines carry their shape's start, so a
+    span whose head instructions became statements still maps its
+    entry; without that the body calls would miss and the piece would
+    gain a `begin` call, moving every later segment. A piece with no
+    instruction line (a trailing const run) maps only its start.
     """
     entries: Dict[int, int] = {}
     starts: Dict[int, int] = {}
@@ -1589,7 +1680,8 @@ def _piece_entries(groups: List[List[_Line]]) -> Tuple[Dict[int, int],
         entries[start] = index
         starts[index] = start
         first_insn = [line.span[0] for line in group
-                      if line.insn is not None and line.span is not None]
+                      if line.span is not None
+                      and (line.insn is not None or line.stmt)]
         if first_insn:
             entries[min(first_insn)] = index
     return entries, starts
