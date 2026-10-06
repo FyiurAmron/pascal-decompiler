@@ -316,6 +316,55 @@ def writeln_call(insns: List[Insn], index: int,
     return text_var, literal, length
 
 
+def str_const_assign(insns: List[Insn], index: int,
+                     helpers: Dict[int, HelperShape]
+                     ) -> Optional[Tuple[int, int, int]]:
+    """(var offset, literal offset, byte length) for `S := 'literal'`, else None.
+
+    Item 4 statement catalog. `insns` is one gap's decoded instructions
+    in address order and `index` a position in it; the shape is the
+    19-byte argument sequence a string constant assignment compiles to
+    (probes ASGSTR/MIXU in build/tmp/strassign_probe.py):
+
+        mov di, lit  ; push cs ; push di
+        mov di, var  ; push ds ; push di
+        mov ax, maxlen ; push ax
+        call far bounded string copy
+
+    The copy helper is matched by fingerprint (see helpers.py), not by
+    offset, since System offsets move per program. The `maxlen` word is
+    the destination's declared size (0xFF for `string`); the two `mov
+    di` immediates are returned raw: `lit` a code-segment offset that
+    must name a hoisted literal in the same procedure's run, `var` a
+    data-segment string variable. Unlike `writeln_call` there is no
+    trailing check call.
+    """
+    # Each entry is (mnemonic, opcode prefix, exact encoded length).
+    want = (("mov", b"\xbf", 3), ("push", b"\x0e", 1), ("push", b"\x57", 1),
+            ("mov", b"\xbf", 3), ("push", b"\x1e", 1), ("push", b"\x57", 1),
+            ("mov", b"\xb8", 3), ("push", b"\x50", 1))
+    if index + len(want) + 1 > len(insns):
+        return None
+    window = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(window, want):
+        # The far call below carries a relocated segment word (the
+        # loader rewrites it), but the argument setup is plain code, so
+        # a relocated instruction here means the bytes are not this shape.
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    call = insns[index + len(want)]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_insert":
+        return None
+    literal = int.from_bytes(window[0].raw[1:3], "little")
+    variable = int.from_bytes(window[3].raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in window) + len(call.raw)
+    return variable, literal, length
+
+
 def db_note(ins: Insn, labels: Dict[int, str],
             system_seg: Optional[int] = None,
             far_names: Optional[Dict[int, str]] = None) -> Optional[str]:
