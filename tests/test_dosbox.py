@@ -60,6 +60,61 @@ def test_pascal_writeln_literal_character_codes_compile(tp):
         output["LITESC.EXE"]).image
 
 
+@pytest.mark.parametrize("version", ["7.0", "7.01"])
+def test_common_unreferenced_gap_scalar_types_compile(version):
+    """The conventional scalar spellings selected for size-only gaps are TP-valid."""
+    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+        pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
+    from tpdecomp.reconstruct import _emit_var_section
+    from tpdecomp.unit_reconstruct import _global_record
+    items = [
+        ("filler", 0x52, 1), ("filler", 0x53, 2),
+        ("filler", 0x55, 4), ("filler", 0x59, 6),
+        ("filler", 0x5F, 8), ("filler", 0x67, 10),
+    ]
+    declarations = _emit_var_section(items)
+    program = "program GapVars;\n" + declarations + "begin\nend.\n"
+    fields, _, size = _global_record(items, base=0x52)
+    unit = ("unit GapTypes;\ninterface\n"
+            "type TGap = packed record\n" + "\n".join(fields)
+            + "\nend;\nvar G: TGap;\nimplementation\nend.\n")
+    output = dosbox.compile_all(version, {"GAPVARS": program,
+                                          "GAPTYPES": unit})
+    assert "GAPVARS.EXE" in output, output.get("GAPVARS.LOG", b"").decode("latin1")
+    assert "GAPTYPES.TPU" in output, output.get("GAPTYPES.LOG", b"").decode("latin1")
+    # The unit's variable block rounds its final odd byte count to a word.
+    padded_size = (size + 1) & ~1
+    assert parse_tpu(output["GAPTYPES.TPU"]).var_size == padded_size == 32
+
+
+@pytest.mark.parametrize("version", ["7.0", "7.01"])
+def test_far_assembler_routines_append_plain_far_return(version):
+    """TPC appends RETF even when BASM code already ends with RETF N."""
+    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+        pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
+    source = """unit RETTEST;
+interface
+procedure PLAIN; far;
+procedure POPARGS; far;
+implementation
+procedure PLAIN; assembler;
+asm
+  db $AA, $BB
+end;
+procedure POPARGS; assembler;
+asm
+  db $CC
+  retf 2
+end;
+end.
+"""
+    output = dosbox.compile_all(version, {"RETTEST": source})
+    assert "RETTEST.TPU" in output, output.get("RETTEST.LOG", b"").decode("latin1")
+    unit = parse_tpu(output["RETTEST.TPU"])
+    assert [block.code for block in unit.blocks] == [
+        bytes.fromhex("aabbcb"), bytes.fromhex("ccca0200cb")]
+
+
 @pytest.mark.parametrize("name", list(PROGRAMS))
 def test_exe_version_detected(tp, name):
     assert detect(get(tp, f"{name}.EXE")).version == tp[0]

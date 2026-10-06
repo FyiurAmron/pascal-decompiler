@@ -17,9 +17,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    segments with the same detector, evidence and confidence
    (evidence and measurements in analysis-log.md). Remaining: the
    frameless-unit residual (BOMBKI 1C0Fh, OTCHLAN 1B4Ch) needs
-   recursive near-call/reachability analysis to separate code from
-   candidate strings. Observed far-call targets are now named, but
-   that does not recover all internal routine boundaries.
+   remaining literal/data-boundary analysis. Reachability and
+   entry-rooted routine regions landed 2026-10-06 for both residuals:
+   BOMBKI 1C0Fh reaches 774 code bytes; OTCHLAN 1B4Ch reaches 698.
+   Sixteen of 28 and 14 of 27 candidates, respectively, overlap code.
+   The others remain unknown, not proven data. Some entry regions share
+   code, so they are not yet a non-overlapping source layout.
    A conservative unit emitter landed 2026-10-06 for BOMBKI 1BC4h:
    its 15 title records regenerate as native WriteLn literals;
    other unit records still need their code entries and a verified
@@ -34,7 +37,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    exact bytes as db data; the synthetic global var section
    (2026-10-03) places every global at its original
    data-segment offset, so procedure-level constants can
-   interleave with the globals; the multi-file project
+   interleave with globals. Unreferenced gaps use the most
+   common inferred scalar type of matching size (BOMBKI's
+   two-byte gaps become Integer), or a conventional scalar when
+   none is inferred; unknown sizes and odd-offset multi-byte gaps
+   stay byte arrays to avoid TPC alignment. The filler type is only
+   a storage heuristic. These
+   fields do not add references or change the data layout. The
+   multi-file project
    bundle (2026-10-03, filler merge and original-paragraph link
    order 2026-10-05) preserves the 57120 linked-segment image
    bytes across five unit modules: opaque units are byte-exact,
@@ -153,18 +163,22 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
    Unit-source plan (OMF remains the fallback until a whole-segment
    byte gate passes):
-   a. For 1C0Fh, trace near-call/jump reachability from the unit init
-      and observed far-call entries; establish frameless routine and
-      literal-pool boundaries without promoting ambiguous bytes.
+   a. The 1C0Fh reachability and entry-rooted region passes are landed.
+      Next, use their near-call targets, returns, and data references
+      to evaluate the 12 unvisited string candidates and build an
+      ordered segment layout. Preserve shared code and keep other
+      unvisited bytes numeric/unknown.
    b. Generalize the emitter to multiple spans/chunks and interleaved
       data, preserving procedure frames, literal order, relocations,
-      and the original linked paragraph. Keep uncertain bytes numeric.
+      and the original linked paragraph. Account for TPC's appended
+      far RET byte even after an explicit RETF N, and for shared code
+      between entry offsets. Keep uncertain bytes numeric.
    c. Compile each candidate bundle and compare every segment byte,
       relocation site/target, public entry, and paragraph. Replace an
       OMF object only when its complete segment passes; otherwise retain
       the exact OMF representation.
-   d. Apply the same evidence and gate to 0F5Dh (12 spans, 215 string
-      records) and 129Dh (33 spans, 433 records). Their larger size is
+   d. Apply the same evidence and gate to 0F5Dh (12 spans, 214 string
+      records) and 129Dh (33 spans, 432 records). Their larger size is
       why they follow the 1C0Fh analysis target.
 
 ## Future goals

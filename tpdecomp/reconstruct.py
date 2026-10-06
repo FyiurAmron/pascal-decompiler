@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
+from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, basm, db_note, disassemble, sweep_until,
                      word_const_assign, writeln_call)
 from .helpers import HelperShape, shape_offsets
@@ -248,7 +249,9 @@ def _writeln_sites(data: bytes, relocs: Set[int],
     return sites, {off: value for off, value in literals.items() if value}
 
 
-def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
+def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None,
+                        preferred_starts: Optional[Set[int]] = None
+                       ) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
     """Find likely tables of adjacent Pascal short strings in an opaque data range.
 
     A string table needs at least two length-prefixed, non-NUL strings and 20
@@ -258,6 +261,8 @@ def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None) ->
     """
     if code_offsets is None:
         code_offsets = set()
+    if preferred_starts is None:
+        preferred_starts = set()
     size = len(data)
     # Blocked bytes as a prefix-sum array: each candidate record
     # tests one subtraction instead of scanning its whole range
@@ -283,15 +288,18 @@ def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None) ->
 
     chain_count = [0] * size
     chain_end = [0] * size
+    preferred_count = [0] * size
     for start in range(size - 1, -1, -1):
         end = next_record[start]
         if end < 0:
             continue
         chain_count[start] = 1
         chain_end[start] = end
+        preferred_count[start] = int(start in preferred_starts)
         if end < size and next_record[end] >= 0:
             chain_count[start] += chain_count[end]
             chain_end[start] = chain_end[end]
+            preferred_count[start] += preferred_count[end]
 
     candidates = []
     for start, count in enumerate(chain_count):
@@ -307,7 +315,8 @@ def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None) ->
 
     # Prefer the strongest complete chains, and ignore candidate starts which
     # fall inside a selected Pascal string's payload.
-    candidates.sort(key=lambda item: (-item[2], -(item[1] - item[0]), item[0]))
+    candidates.sort(key=lambda item: (-preferred_count[item[0]], -item[2],
+                                      -(item[1] - item[0]), item[0]))
     selected = []
     for candidate in candidates:
         start, end, count = candidate
@@ -1723,7 +1732,8 @@ def _span_pieces(data: bytes, relocs: Set[int],
 #   or a load feeding cwd) are Integer variables; the remaining
 #   word references are Word variables. Dense byte
 #   references form byte arrays, and gaps between variables are
-#   unreferenced bytes that become byte-array fillers.
+#   unreferenced storage. Common sizes prefer the most frequent
+#   inferred scalar of the same size; other sizes stay byte arrays.
 #
 # The derivation bails out without a section whenever the image does
 # not fit the model - most importantly when the program pushes
@@ -2039,23 +2049,27 @@ def _var_layout(base: int, data_size: int,
 
 def _emit_var_section(
         items: List[Tuple[str, int, int]]) -> str:
+    common_types = gap_filler_types(items)
     lines = [
         "var",
-        "  { synthetic global list: reproduces the original"
-        " data-segment layout. Names encode the original"
-        " ds: offset.",
-        "    F entries are unreferenced gaps. TPC 7.0"
-        " starts program data at ds:0052h when the program"
-        " reads or writes file",
-        "    data and at ds:0050h otherwise, so the offsets"
-        " hold as soon as the first read or write lands. }",
+        "  { Synthetic globals reproduce the original data-segment layout;",
+        "    names encode original ds offsets. TPC 7.0 starts",
+        "    data at ds:0052h with file I/O and ds:0050h otherwise.",
+        "    F names mark unreferenced gaps; their types are layout-only",
+        "    placeholders, not recovered declarations. }",
     ]
     for kind, off, size in items:
         if kind == "filler":
-            lines.append("  F%04X: array[0..%d] of Byte;"
-                         " { unreferenced gap filler bytes"
-                         " at ds:%04Xh }"
-                         % (off, size - 1, off))
+            type_name = common_types.get(size) or gap_filler_type(size)
+            # TPC word-aligns ordinary global variables. An odd-start
+            # multi-byte filler must stay byte-addressed to keep later
+            # declarations at their measured offsets.
+            if size > 1 and off % 2:
+                type_name = None
+            if type_name is None:
+                type_name = f"array[0..{size - 1}] of Byte"
+            lines.append(f"  F{off:04X}: {type_name};"
+                         f" {{ unreferenced gap at ds:{off:04X}h }}")
         elif kind == "word":
             lines.append("  G%04X: Word; { ds:%04Xh }"
                          % (off, off))

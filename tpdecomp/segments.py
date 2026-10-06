@@ -12,12 +12,13 @@ verbatim match fails because linking rewrites segment words).
 """
 from __future__ import annotations
 
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 from .detect import detect
-from .disasm import disassemble
+from .disasm import Insn, disassemble
 from .mz import parse_mz
 from .toolchain import repo_root
 _TPL_VERSIONS = ("7.0", "7.01")
@@ -229,6 +230,260 @@ def analyse_unit(data: bytes, paragraph: int) -> UnitAnalysis:
     return UnitAnalysis(paragraph, size, inits.get(paragraph), spans, chunks)
 
 
+@dataclass(frozen=True)
+class UnitReachability:
+    """Direct-control-flow evidence for code bytes in one linked unit.
+
+    `code_offsets` contains bytes reached through a unique instruction
+    decode. `ambiguous_offsets` are bytes decoded differently from
+    overlapping roots and are deliberately excluded from that set.
+    Bytes not reached are unknown, not proven data. `unresolved` records
+    paths stopped at undecodable bytes, indirect jumps, or external far
+    jumps. Indirect calls are also recorded without stopping fallthrough;
+    an entry is (source offset, reason, target offset if known).
+    """
+    paragraph: int
+    size: int
+    roots: Tuple[int, ...]
+    instructions: Tuple[Insn, ...]
+    code_offsets: FrozenSet[int]
+    ambiguous_offsets: FrozenSet[int]
+    unknown_offsets: FrozenSet[int]
+    unresolved: Tuple[Tuple[int, str, Optional[int]], ...]
+
+
+def unit_reachability(data: bytes, paragraph: int) -> UnitReachability:
+    """Trace direct control flow from known entries without guessing data.
+
+    Roots are prologue-located procedure starts, the traced unit init, and
+    offsets named by relocated far calls into this segment. Near calls add
+    their target and continue at the return address; conditional branches
+    add both paths; direct jumps only add their target. Indirect jumps and
+    undecodable bytes stop that path. Indirect calls preserve their return
+    path but record the unknown callee. External far calls return to the
+    fallthrough; external far jumps stop it.
+
+    This is an evidence pass, not a full x86 emulator: unvisited bytes remain
+    unknown and are never inferred to be string data by this function.
+    """
+    analysis = analyse_unit(data, paragraph)
+    mz = parse_mz(data)
+    base = paragraph * 16
+    segment = mz.image[base:base + analysis.size]
+    relocs: Set[int] = {offset for holder, offset in mz.relocs
+                        if holder == paragraph}
+
+    roots = {start for start, _ in analysis.spans}
+    if analysis.init is not None:
+        roots.add(analysis.init)
+    invalid_roots = {target for target in roots
+                     if not 0 <= target < analysis.size}
+    roots.difference_update(invalid_roots)
+    for holder, offset in mz.relocs:
+        site = holder * 16 + offset
+        if site < 3 or site + 2 > len(mz.image) \
+                or mz.image[site - 3] != 0x9A \
+                or mz.word(site) != paragraph:
+            continue
+        target = int.from_bytes(mz.image[site - 2:site], "little")
+        if 0 <= target < analysis.size:
+            roots.add(target)
+        else:
+            invalid_roots.add(target)
+
+    pending = deque(sorted(roots))
+    scheduled = set(roots)
+    decoded: Dict[int, Insn] = {}
+    owners = defaultdict(set)
+    unresolved: Set[Tuple[int, str, Optional[int]]] = {
+        (target, "entry outside unit", target) for target in invalid_roots
+    }
+
+    def schedule(source: int, target: int, reason: str) -> None:
+        if 0 <= target < analysis.size:
+            if target not in scheduled:
+                scheduled.add(target)
+                pending.append(target)
+        else:
+            unresolved.add((source, reason, target))
+
+    while pending:
+        cursor = pending.popleft()
+        while 0 <= cursor < analysis.size and cursor not in decoded:
+            # Fifteen bytes is the maximum x86 instruction length.
+            insns = disassemble(segment[cursor:cursor + 15], cursor, relocs)
+            if not insns or insns[0].addr != cursor or insns[0].mnemonic == "db":
+                unresolved.add((cursor, "undecodable byte", None))
+                break
+            ins = insns[0]
+            decoded[cursor] = ins
+            for offset in range(ins.addr, ins.end):
+                owners[offset].add(ins.addr)
+
+            if ins.far_call is not None:
+                target_segment, target_offset = ins.far_call
+                is_far_jump = ins.raw[:1] == b"\xEA"
+                if target_segment == paragraph:
+                    schedule(ins.addr, target_offset, "far target outside unit")
+                elif is_far_jump:
+                    unresolved.add((ins.addr, "external far jump", None))
+                if is_far_jump:
+                    break
+            elif ins.branch_target is not None:
+                if ins.mnemonic == "jmp":
+                    schedule(ins.addr, ins.branch_target, "jump target outside unit")
+                    break
+                if ins.mnemonic == "call":
+                    schedule(ins.addr, ins.branch_target, "call target outside unit")
+                else:
+                    schedule(ins.addr, ins.branch_target,
+                             "branch target outside unit")
+            elif ins.mnemonic in ("jmp", "ljmp"):
+                unresolved.add((ins.addr, "indirect jump", None))
+                break
+            elif ins.mnemonic in ("call", "lcall"):
+                unresolved.add((ins.addr, "indirect call", None))
+
+            if ins.mnemonic in ("ret", "retn", "retf", "lret", "iret",
+                                "iretd", "hlt"):
+                break
+            cursor = ins.end
+
+    ambiguous = frozenset(offset for offset, starts in owners.items()
+                          if len(starts) > 1)
+    code_offsets = frozenset(offset for offset, starts in owners.items()
+                             if len(starts) == 1)
+    unknown_offsets = frozenset(set(range(analysis.size))
+                                - code_offsets - ambiguous)
+    return UnitReachability(
+        paragraph, analysis.size, tuple(sorted(roots)),
+        tuple(decoded[offset] for offset in sorted(decoded)), code_offsets,
+        ambiguous, unknown_offsets,
+        tuple(sorted(unresolved, key=lambda edge: (edge[0], edge[1],
+                                                   -1 if edge[2] is None else edge[2]))))
+
+
+@dataclass(frozen=True)
+class UnitRoutine:
+    """Direct-flow region reached from one candidate routine entry."""
+    entry: int
+    code_offsets: FrozenSet[int]
+    calls: Tuple[Tuple[int, int], ...]  # (call site, near target)
+    exits: Tuple[Tuple[int, str, Optional[int]], ...]
+    unresolved: Tuple[Tuple[int, str, Optional[int]], ...]
+
+
+@dataclass(frozen=True)
+class UnitRoutineAnalysis:
+    """Candidate routine regions; shared offsets can have multiple owners."""
+    routines: Tuple[UnitRoutine, ...]
+    shared_offsets: FrozenSet[int]
+    unowned_code_offsets: FrozenSet[int]
+
+
+def unit_routines(reachability: UnitReachability) -> UnitRoutineAnalysis:
+    """Partition reached code by known and direct near-call entry candidates.
+
+    Near calls contribute an entry but only their return continuation is
+    traversed in the caller. Conditional branches explore both paths. A
+    direct jump to another known entry is recorded as a tail transfer;
+    otherwise it remains in the current region. Multiple entries may own
+    the same instructions when the original code shares a tail. This is
+    routine-boundary evidence, not proof of Pascal procedure declarations.
+    """
+    instructions = {ins.addr: ins for ins in reachability.instructions}
+    entries = set(reachability.roots)
+    entries.update(ins.branch_target for ins in reachability.instructions
+                   if ins.mnemonic == "call" and ins.branch_target is not None
+                   and 0 <= ins.branch_target < reachability.size)
+    entries.update(ins.far_call[1] for ins in reachability.instructions
+                   if ins.far_call is not None
+                   and ins.far_call[0] == reachability.paragraph
+                   and 0 <= ins.far_call[1] < reachability.size)
+
+    routines = []
+    owners = defaultdict(set)
+    for entry in sorted(entries):
+        pending = [entry]
+        seen = set()
+        calls = set()
+        exits = set()
+        unresolved = set()
+        while pending:
+            cursor = pending.pop()
+            while 0 <= cursor < reachability.size and cursor not in seen:
+                ins = instructions.get(cursor)
+                if ins is None:
+                    unresolved.add((cursor, "instruction not reached", None))
+                    break
+                seen.add(cursor)
+                for offset in range(ins.addr, ins.end):
+                    owners[offset].add(entry)
+
+                if ins.far_call is not None:
+                    target_segment, target_offset = ins.far_call
+                    is_far_jump = ins.raw[:1] == b"\xEA"
+                    if is_far_jump:
+                        if target_segment != reachability.paragraph:
+                            exits.add((ins.addr, "external far jump", None))
+                        elif target_offset in entries and target_offset != entry:
+                            exits.add((ins.addr, "tail jump", target_offset))
+                        else:
+                            pending.append(target_offset)
+                        break
+                    cursor = ins.end
+                    continue
+
+                if ins.branch_target is not None:
+                    if ins.mnemonic == "call":
+                        calls.add((ins.addr, ins.branch_target))
+                        cursor = ins.end
+                        continue
+                    if ins.mnemonic == "jmp":
+                        target = ins.branch_target
+                        if target in entries and target != entry:
+                            exits.add((ins.addr, "tail jump", target))
+                        elif 0 <= target < reachability.size:
+                            pending.append(target)
+                        else:
+                            unresolved.add((ins.addr, "jump target outside unit",
+                                            target))
+                        break
+                    if 0 <= ins.branch_target < reachability.size:
+                        pending.append(ins.branch_target)
+                    else:
+                        unresolved.add((ins.addr, "branch target outside unit",
+                                        ins.branch_target))
+                elif ins.mnemonic in ("jmp", "ljmp"):
+                    exits.add((ins.addr, "indirect jump", None))
+                    unresolved.add((ins.addr, "indirect jump", None))
+                    break
+                elif ins.mnemonic in ("call", "lcall"):
+                    unresolved.add((ins.addr, "indirect call", None))
+
+                if ins.mnemonic in ("ret", "retn", "retf", "lret", "iret",
+                                    "iretd", "hlt"):
+                    exits.add((ins.addr, ins.mnemonic, None))
+                    break
+                cursor = ins.end
+
+        routines.append(UnitRoutine(
+            entry, frozenset(offset for offset, starts in owners.items()
+                             if entry in starts),
+            tuple(sorted(calls)),
+            tuple(sorted(exits, key=lambda edge: (edge[0], edge[1],
+                                                   -1 if edge[2] is None else edge[2]))),
+            tuple(sorted(unresolved, key=lambda edge: (edge[0], edge[1],
+                                                       -1 if edge[2] is None else edge[2])))))
+
+    shared = frozenset(offset for offset, starts in owners.items()
+                       if len(starts) > 1)
+    owned = frozenset(owners)
+    return UnitRoutineAnalysis(
+        tuple(routines), shared,
+        reachability.code_offsets - owned)
+
+
 def unit_name(paragraph: int) -> str:
     """Decoded unit name: TPD{paragraph:04X}, the bundle unit scheme."""
     return f"TPD{paragraph:04X}"
@@ -264,9 +519,13 @@ class UnitString:
     text: bytes      # payload, without the length byte
     kind: str        # confidence comment, e.g. "Pascal short string"
     run: int         # start offset of the record's run
+    code_overlap: bool = False      # uniquely reachable code owns candidate bytes
+    ambiguous_overlap: bool = False # overlapping instruction decodes own bytes
 
 
-def unit_strings(data: bytes, paragraph: int) -> List[UnitString]:
+def unit_strings(data: bytes, paragraph: int,
+                 reachability: Optional[UnitReachability] = None
+                ) -> List[UnitString]:
     """Short-string records of one unit segment, in offset order.
 
     The main segment's pre-entry detector with the same evidence
@@ -282,11 +541,18 @@ def unit_strings(data: bytes, paragraph: int) -> List[UnitString]:
     - records the located spans name through a direct operand are
       code-referenced.
 
-    Residual (analysis-log, 2026-10-05): a frameless unit routine
-    (BOMBKI unit 1C0Fh) has no prologue for the span locator, so its
-    bytes read as `possible` records until the unit decoder locates
-    that code by reachability. Standard-library and filler segments
-    are the caller's to skip (unfiltered code reads as tables there).
+    Pass `unit_reachability` as `reachability` to mark candidate records
+    that overlap uniquely reached code or conflicting instruction decodes.
+    Candidates without those flags are still not proven data if their bytes
+    were never reached.
+
+    Residual (analysis-log, 2026-10-06): a frameless unit routine
+    (BOMBKI unit 1C0Fh) has no prologue for the span locator, so some
+    code bytes read as `possible` record candidates. Reachability from
+    known entries identifies a subset; unvisited bytes remain unknown,
+    not proven string data.
+    Standard-library and filler segments are the caller's to skip
+    (unfiltered code reads as tables there).
     """
     from .reconstruct import (_direct_references, _pascal_string_runs,
                               _procedure_spans, _string_kind)
@@ -300,6 +566,10 @@ def unit_strings(data: bytes, paragraph: int) -> List[UnitString]:
         raise ValueError(f"paragraph {paragraph:#x} starts no segment")
     end = next(e for s, e in bounds if s == paragraph)
     seg = mz.image[paragraph * 16:end * 16]
+    if reachability is not None \
+            and (reachability.paragraph != paragraph
+                 or reachability.size != len(seg)):
+        raise ValueError("unit reachability does not match the requested segment")
     spans = _procedure_spans(seg)
     relocs = {off for seg_no, off in mz.relocs
               if seg_no == paragraph and off + 2 <= len(seg)}
@@ -308,13 +578,24 @@ def unit_strings(data: bytes, paragraph: int) -> List[UnitString]:
         blocked.update(range(max(0, off - 1), off + 2))
     span_insns = [ins for start, stop in spans
                   for ins in disassemble(seg[start:stop], start, relocs)]
-    referenced = _direct_references(span_insns)
+    # Far calls name entries in other segments (System helpers or unit
+    # entries), not string literals in this segment: their offset operands
+    # can numerically coincide with a unit offset (BOMBKI 1C0Fh 0369h is
+    # both a System helper and a unit offset) and must not count as a
+    # direct string reference.
+    referenced = _direct_references(
+        [ins for ins in span_insns if ins.far_call is None])
     out = []
-    for run, records in _pascal_string_runs(seg, blocked):
+    for run, records in _pascal_string_runs(seg, blocked, referenced):
         for offset, text in records:
+            record_offsets = range(offset, offset + len(text) + 1)
+            code_overlap = reachability is not None and any(
+                byte in reachability.code_offsets for byte in record_offsets)
+            ambiguous_overlap = reachability is not None and any(
+                byte in reachability.ambiguous_offsets for byte in record_offsets)
             out.append(UnitString(offset, text,
                                   _string_kind(offset, text, referenced),
-                                  run))
+                                  run, code_overlap, ambiguous_overlap))
     return out
 
 

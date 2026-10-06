@@ -80,8 +80,11 @@
   apart) are 32-bit longint halves; word references used signed are Integer variables
   (a `cmp word ptr [X], imm` feeding jl/jle/jg/jge, or a `mov r16, word ptr [X]` feeding
   cwd - a Word operand takes ja/jae/jb/jbe and `xor dx,dx`); dense byte references form
-  byte arrays bridging single unreferenced bytes; gaps between variables become byte-array
-  fillers. The derivation bails
+  byte arrays bridging single unreferenced bytes; gaps between variables become fillers. A gap
+  prefers the most common inferred scalar type of the same size, with a conventional TP 7.0 scalar
+  as fallback for common sizes; unknown sizes and odd-offset multi-byte gaps remain byte arrays
+  because TPC word-aligns ordinary globals. This is a storage-only heuristic, not a recovered
+  declaration. The packed unit-global record needs no per-field alignment. The derivation bails
   out without a section when the image does not fit the model (a reference outside the data
   segment, a reference strictly inside a 256-byte variable or a longint other than its high
   half, an odd word reference, or overlapping variables) - OTCHLAN is rejected because its
@@ -324,3 +327,24 @@ System segment. The bundle gate checks the full unit bytes and
 relocation positions. The three other BOMBKI user-unit segments and
 all detected standard-library code remain OMF-backed; standard-library
 segments are still never decoded.
+
+`unit_reachability` traces direct control flow in a linked unit from
+located procedure starts, the unit initializer, and offsets named by
+relocated far calls. It follows near calls and conditional branches,
+stops paths at returns and indirect jumps, and records indirect calls
+without losing their fallthrough. It exposes uniquely decoded,
+overlapping, and unknown byte sets separately. For BOMBKI 1C0Fh, ten
+roots reach 326 instructions and 774 uniquely owned bytes; 16 of 28
+catalogued short-string candidates overlap reachable code. The other
+12 candidates remain unknown, not assumed to be data. This evidence
+does not yet identify every frameless routine boundary. OTCHLAN 1B4Ch
+similarly reaches 698 bytes from seven roots; 14 of its 27 candidates
+overlap code, while the remaining 13 stay unknown. `unit_routines`
+groups code from each observed or near-call entry and records returns,
+calls, tail transfers, and shared bytes. Both residuals share 89 bytes
+between candidate entries 0482h and 0489h; their 0503h and 050Ah
+entries tail-jump to 0614h. These are layout constraints, not proof
+of distinct Pascal procedures. A TPC 7.0/7.01 probe also confirms a
+far `assembler;` procedure always gets an appended `RETF` byte, even
+after an explicit `RETF N`; separate procedure emission must account
+for that extra byte before it can replace an OMF-backed segment.
