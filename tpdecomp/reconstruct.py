@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, basm, db_note, disassemble, sweep_until,
-                     word_const_assign, writeln_call)
+from .disasm import (Insn, basm, db_note, disassemble, str_const_assign,
+                     sweep_until, word_const_assign, writeln_call)
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 
@@ -161,7 +161,9 @@ def _pas_string_literal(text: bytes) -> str:
 def _plain_spans(data: bytes, relocs: Set[int],
                  sites: Dict[int, Tuple[int, int, int]],
                  literals: Dict[int, bytes],
-                 text_names: Dict[int, str]
+                 text_names: Dict[int, str],
+                 assign_sites: Optional[Dict[int, Tuple[int, int, int]]] = None,
+                 string_names: Optional[Dict[int, str]] = None
                  ) -> Tuple[Set[int], Set[int]]:
     """Which pre-entry spans can be emitted as plain procedures.
 
@@ -171,23 +173,31 @@ def _plain_spans(data: bytes, relocs: Set[int],
     data). A piece converts only when all of that holds:
 
     - every string record in the run before the span is the literal of
-      a `WriteLn` call inside it. TPC drops an unused constant, so a
-      record no statement names would vanish and shift every later
-      relocation site;
-    - the literals appear in the span in the same order as the run.
-      TPC emits literals in order of first use (probe TWO/ONE), so a
-      different order relocates the whole run;
-    - each call's file variable is a known Text variable, so it can be
-      named rather than spelled numerically;
+      a `WriteLn` or string-assignment call inside it. TPC drops an
+      unused constant, so a record no statement names would vanish and
+      shift every later relocation site;
+    - the literals appear in the span in the same first-use order as
+      the run. TPC emits literals in order of first use across
+      statement kinds (probes WL1, MIXU), so a different order
+      relocates the whole run;
+    - each call's variable is a known Text (for WriteLn) or string
+      (for assignment) variable, so it can be named rather than
+      spelled numerically;
     - the span carries its own `55 8B E5` frame and `5D C3` epilogue.
       A plain `{$S-}` procedure regenerates exactly those five bytes
       (probe PFRAME), so dropping the originals lands them back.
 
-    A span that fails any test stays an `assembler;` procedure with its
-    records as db data, exactly as before.
+    Overlapping call shapes resolve in address order, the same way the
+    emitter consumes them, so the order checked here is the order
+    emitted. A span that fails any test stays an `assembler;`
+    procedure with its records as db data, exactly as before.
     """
     segments, _, _ = _pre_entry_segments(data, relocs)
     records = sorted(s for kind, s, _, _ in segments if kind == "string")
+    if assign_sites is None:
+        assign_sites = {}
+    if string_names is None:
+        string_names = {}
     plain: Set[int] = set()
     hoisted: Set[int] = set()
     previous = 0
@@ -195,22 +205,41 @@ def _plain_spans(data: bytes, relocs: Set[int],
         run = [s for s in records if previous <= s < start]
         previous = end
         inside = [addr for addr in sorted(sites) if start <= addr < end]
+        inside += [addr for addr in sorted(assign_sites)
+                   if start <= addr < end]
         if not run or not inside:
             continue
         if data[start:start + 3] != bytes.fromhex("5589e5") \
                 or data[end - 2:end] != bytes.fromhex("5dc3"):
             continue
+        # Candidate statements in address order; a shape starting
+        # inside an accepted shape's bytes is skipped, matching the
+        # emitter's consumption below.
         order: List[int] = []
         usable = True
-        for addr in inside:
-            file_off, literal, _ = sites[addr]
-            if literal not in literals or file_off not in text_names:
-                usable = False
-                break
-            pas_literal = _pas_string_literal(literals[literal])
-            if len(f"  WriteLn({text_names[file_off]}, {pas_literal});") > 120:
-                # A long source line is not folded across lines: doing so
-                # would need a separately probe-verified expression shape.
+        accepted_end = start
+        for addr in sorted(set(inside)):
+            length = sites[addr][2] if addr in sites else assign_sites[addr][2]
+            if addr < accepted_end:
+                continue
+            accepted_end = addr + length
+            if addr in sites:
+                file_off, literal, _ = sites[addr]
+                if literal not in literals or file_off not in text_names:
+                    usable = False
+                    break
+                statement = (f"  WriteLn({text_names[file_off]}, "
+                             f"{_pas_string_literal(literals[literal])});")
+            else:
+                var_off, literal, _ = assign_sites[addr]
+                if literal not in literals or var_off not in string_names:
+                    usable = False
+                    break
+                statement = (f"  {string_names[var_off]} := "
+                             f"{_pas_string_literal(literals[literal])};")
+            if len(statement) > 120:
+                # A long source line is not folded across lines: doing
+                # so would need a separately probe-verified shape.
                 usable = False
                 break
             if literal not in order:
@@ -242,6 +271,32 @@ def _writeln_sites(data: bytes, relocs: Set[int],
     for _, group in sorted(insns.items()):
         for n in range(len(group)):
             got = writeln_call(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+            literals.setdefault(got[1], text.get(got[1], b""))
+    return sites, {off: value for off, value in literals.items() if value}
+
+
+def _strassign_sites(data: bytes, relocs: Set[int],
+                     helpers: Dict[int, HelperShape]
+                     ) -> Tuple[Dict[int, Tuple[int, int, int]],
+                                Dict[int, bytes]]:
+    """String-assignment sites of a pre-entry, and the records they hoist.
+
+    Returns (sites, literals): `sites` maps a site's first address to
+    its (variable offset, literal offset, byte length) per
+    disasm.str_const_assign; `literals` holds the record text of every
+    literal offset that names an actual string record, exactly as for
+    `_writeln_sites` so the two maps merge.
+    """
+    segments, _, insns = _pre_entry_segments(data, relocs)
+    text = {s: bytes(t) for kind, s, _, t in segments if kind == "string"}
+    sites: Dict[int, Tuple[int, int, int]] = {}
+    literals: Dict[int, bytes] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = str_const_assign(group, n, helpers)
             if got is None:
                 continue
             sites[group[n].addr] = got
@@ -734,7 +789,9 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      text_names: Optional[Dict[int, str]] = None,
                      hoisted: Optional[Set[int]] = None,
                      plain: Optional[Set[int]] = None,
-                     unit_entries: Optional[Dict[int, Dict[int, str]]] = None
+                     unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
+                     assign: Optional[Dict[int, Tuple[int, int, int]]] = None,
+                     string_names: Optional[Dict[int, str]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -757,7 +814,11 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     such a piece a call site whose literal has a known record and whose
     file variable is a known Text becomes a `WriteLn(F, 'x');` statement
     covering the whole 28-byte shape, and its record is dropped from the
-    db listing. That is what lets the procedure be emitted as a plain
+    db listing. `assign` maps a string-assignment site's address to its
+    (variable offset, literal offset, byte length) per
+    disasm.str_const_assign and `string_names` names the data-segment
+    string variables; such a site becomes a `G := 'x';` statement
+    covering its 19 bytes under the same hoisting rules. That is what lets the procedure be emitted as a plain
     procedure (see _plain_spans): TPC hoists the literal into the code
     segment right before that procedure and re-emits the same three
     helper calls. A call site outside a plain piece stays as data, since
@@ -847,6 +908,17 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 # The 11 instructions of the shape are consumed here.
                 index += 11
+                continue
+            asite = assign.get(i.addr) if plain and start in plain else None
+            if asite is not None and asite[0] in string_names \
+                    and asite[1] in literals:
+                var_off, literal, length = asite
+                lines.append(_Line(f"  {string_names[var_off]} := "
+                                   f"{_pas_string_literal(literals[literal])};",
+                                   nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                # The 9 instructions of the shape are consumed here.
+                index += 9
                 continue
             index += 1
             if i.mnemonic == "db":
@@ -1327,12 +1399,15 @@ def _asm_groups(data: bytes,
     # with such a reference is code-referenced (see _string_kind).
     referenced = _direct_references(split.body)
     # Pieces the compiler regenerates whole: their string records are
-    # hoisted literals of native WriteLn statements, so they become
-    # plain procedures (see _plain_spans). Empty when no call site is
-    # recognised or the variable model has no Text variable.
+    # hoisted literals of native WriteLn and string-assignment
+    # statements, so they become plain procedures (see _plain_spans).
+    # Empty when no call site is recognised or the variable model has
+    # no Text or string variable.
     writeln_sites: Dict[int, Tuple[int, int, int]] = {}
+    assign_sites: Dict[int, Tuple[int, int, int]] = {}
     literals: Dict[int, bytes] = {}
     text_names: Dict[int, str] = {}
+    string_names: Dict[int, str] = {}
     plain_spans: Set[int] = set()
     hoisted: Set[int] = set()
     pre_items: List[_Line] = []
@@ -1345,11 +1420,16 @@ def _asm_groups(data: bytes,
                 image.image[system_seg * 16:bounds[system_seg] * 16])
             writeln_sites, literals = _writeln_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
+            assign_sites, assign_literals = _strassign_sites(
+                split.pre_entry, pre_entry_relocs, helpers)
+            literals = {**literals, **assign_literals}
             text_names = {off: name for off, (name, kind) in (var_names or {}).items()
                           if kind == "text"}
+            string_names = {off: name for off, (name, kind) in (var_names or {}).items()
+                            if kind == "string"}
             plain_spans, hoisted = _plain_spans(
                 split.pre_entry, pre_entry_relocs, writeln_sites,
-                literals, text_names)
+                literals, text_names, assign_sites, string_names)
     if split.pre_entry:
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
@@ -1357,7 +1437,8 @@ def _asm_groups(data: bytes,
             code_units=code_units, system_seg=system_seg,
             far_names=far_names, writeln=writeln_sites, literals=literals,
             text_names=text_names, hoisted=hoisted, plain=plain_spans,
-            unit_entries=unit_entries)
+            unit_entries=unit_entries, assign=assign_sites,
+            string_names=string_names)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries)
@@ -1375,7 +1456,8 @@ def _asm_groups(data: bytes,
         code_units=code_units, system_seg=system_seg,
         far_names=far_names, writeln=writeln_sites, literals=literals,
         text_names=text_names, hoisted=hoisted,
-        plain=plain_spans, unit_entries=unit_entries) if split.pre_entry else []
+        plain=plain_spans, unit_entries=unit_entries,
+        assign=assign_sites, string_names=string_names) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     _mark_plain(split.pre_entry, pre_groups, plain_spans)
@@ -2120,20 +2202,20 @@ def _var_items(data: bytes, split: Split,
 
 def _var_name_map(items, global_unit: Optional[str] = None
                   ) -> Dict[int, Tuple[str, str]]:
-    """Data offset -> (Pascal name, kind) for word and Text variables.
+    """Data offset -> (Pascal name, kind) for word, Text, and string variables.
 
     Names match `_emit_var_section` exactly (G + zero-padded hex).
-    Only word/integer/text kinds qualify, so a C7 06 store never
-    renders against a string, longint half, or byte array; the
-    word-const converter additionally checks the kind (see
-    _body_items), and the Text entries exist for `WriteLn`
-    statements (see _plain_spans).
+    Only word/integer/text/string kinds qualify, so a C7 06 store never
+    renders against a longint half or byte array; every converter
+    additionally checks the kind (see _body_items), and the Text and
+    string entries exist for `WriteLn` and string-assignment statements
+    (see _plain_spans).
     """
     prefix = f"{global_unit}.Globals." if global_unit else ""
     return {off: (f"{prefix}G{off:04X}", kind)
             for kind, off, size in items
             if (kind in ("word", "integer") and size == 2)
-            or kind == "text"}
+            or kind in ("text", "string")}
 
 
 def _visible_file_io(pre_groups: List[List[_Line]],

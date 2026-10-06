@@ -703,10 +703,13 @@ def test_body_word_stores_become_pascal_statements():
     assert not [line for line in plain if line.stmt]
     text = reconstruct(data, "BOMBKI.EXE")
     found = re.findall(r"^  (G[0-9A-F]+) := (.+);$", text, re.M)
-    assert len(found) == 89
-    assert ("G01D6", "11") in found
-    assert ("G017E", "-10") in found
-    assert ("G0066", "500") in found
+    words = [(name, value) for name, value in found
+             if re.fullmatch(r"-?\d+", value)]
+    assert len(words) == 89
+    assert ("G01D6", "11") in words
+    assert ("G017E", "-10") in words
+    assert ("G0066", "500") in words
+    assert ("G0564", "'PAMIETAJ'") in found
 
 
 def test_writeln_call_shape_recognised():
@@ -848,6 +851,23 @@ def test_pascal_string_literal_escapes_shortstring_bytes():
     from tpdecomp.reconstruct import _pas_string_literal
     assert _pas_string_literal(b"plain 'text'") == "'plain ''text'''"
     assert _pas_string_literal(b"A\x01B\x80\xff") == "'A'#1'B'#128#255"
+
+
+def test_plain_span05_converts_writeln_and_assign():
+    """Span05 36F4h: seven WriteLn plus one string assignment go native.
+
+    The run's eight records regenerate in first-use order across both
+    statement kinds, so the piece becomes a plain procedure and its
+    records leave the db listing (span04's run still needs a third
+    family, so its 2B75h record stays).
+    """
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    text = reconstruct(data, "BOMBKI.EXE")
+    assert text.count("  G0564 := 'PAMIETAJ';") == 1
+    assert text.count("WriteLn(G07A2,") == 13
+    assert "string at 36EBh" not in text
+    assert "string at 356Fh" not in text
+    assert "{ code-referenced Pascal short string at 2B75h }" in text
 
 
 def test_data_base_pad_covers_hidden_file_io():

@@ -268,15 +268,23 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # symbol plus a numeric offset.
     assert "call P022B" in sources["BOMBKI"]
     assert rebuilt.image[0x16F9:0x16FE] == original.image[0x16F9:0x16FE]
-    # Piece 0Bh now regenerates its six WriteLn(Text, literal) shapes.
-    # TPC uses its own Text.WriteStr helper (0670h rather than the
-    # original's 0701h) and its own System segment; the other two helper
-    # offsets and all 28-byte call-site positions remain exact.
+    # Pieces 0Bh and 05h regenerate their WriteLn(Text, literal) shapes
+    # (six plus seven). TPC uses its own Text.WriteStr helper (0670h
+    # rather than the original's 0701h) and its own System segment; the
+    # other two helper offsets and all 28-byte call-site positions
+    # remain exact.
     converted_sites = (0x51E3, 0x5220, 0x525D,
-                       0x529A, 0x52DE, 0x5322)
+                       0x529A, 0x52DE, 0x5322,
+                       0x36FE, 0x371A, 0x3736, 0x3752,
+                       0x376E, 0x378A, 0x37A6)
+    converted_assign_sites = (0x381F,)
     assert len(re.findall(r"^[ \t]*WriteLn\(TPD1BC4\.Globals\.G07A2,",
                           sources["BOMBKI"], re.M)) \
         == len(converted_sites)
+    # Span05 also regenerates its string-assignment shape. TPC uses its
+    # own bounded-copy helper (06B6h rather than the original's 0900h);
+    # the 19-byte call-site position remains exact.
+    assert "  TPD1BC4.Globals.G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     for address in converted_sites:
@@ -287,11 +295,18 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         rebuilt_site = rebuilt.image[
             main_segment * 16 + address:main_segment * 16 + address + 28]
         assert rebuilt_site == expected_site, f"WriteLn site {address:04X}h"
+    expected_assign = bytearray(split.pre_entry[0x381F:0x381F + 19])
+    expected_assign[15:17] = (0x06B6).to_bytes(2, "little")
+    expected_assign[17:19] = system_para.to_bytes(2, "little")
+    rebuilt_assign = rebuilt.image[
+        main_segment * 16 + 0x381F:main_segment * 16 + 0x381F + 19]
+    assert rebuilt_assign == expected_assign, "assign site 381Fh"
     # Per-target check over the whole main segment (the body
     # sites shift with the dropped startup glue, so only counts
     # travel): every resolved far call links against its unit's
-    # segment. The six native WriteLn statements replace their
-    # original System targets with TPC's three calls per statement;
+    # segment. The thirteen native WriteLn statements replace their
+    # original System targets with TPC's three calls per statement, and
+    # the native string assignment replaces its single call per statement;
     # the System segment also carries its three startup/Halt calls.
     linked_segments = {}
     kinds = {segment.paragraph: segment.kind
@@ -318,7 +333,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         if site in resolved:
             target = original.word(site)
             expected[linked_segments[hosts.get(target, target)]] += 1
-    native_calls = 3 * len(converted_sites)
+    native_calls = 3 * len(converted_sites) + len(converted_assign_sites)
     expected[linked_segments[original_system_seg]] -= native_calls
     expected[system_para] += 3 + native_calls
     rebuilt_targets = Counter(
