@@ -184,9 +184,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    b. Generalize the emitter to multiple spans/chunks and interleaved
       data, preserving procedure frames, literal order, relocations,
       and the original linked paragraph. 0F5Dh/129Dh fit the pilot
-       (run, proc) repetition structurally, but most procedures use
-       literals outside the WriteLn plus word-store vocabulary, so this
-       waits on the item-4 statement families. Account for TPC's appended
+       (run, proc) repetition structurally, and a 2026-10-06 survey
+       finds landed shapes dominating their reached code by count
+       (WriteLn/eq/word/Random/ReadLn/str-assign/mixed); still needed
+       are per-procedure all-shapes-covered analysis, multi-procedure
+       emission with per-procedure literal runs, and near-call
+       signatures. Account for TPC's appended
       far RET byte even after an explicit RETF N, and for shared code
       between entry offsets. Keep uncertain bytes numeric.
    c. Compile each candidate bundle and compare every segment byte,
