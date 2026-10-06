@@ -1766,6 +1766,15 @@
   beyond the pilot waits on the item-4 statement families. 1C0Fh stays
   hardest (frameless near/far mix, shared tail, unreferenced unknowns).
 
+- Item-4 survey of all 19 pre-entry spans (643 records, 230 WriteLn
+  sites): every non-plain span's run exceeds its WriteLn first-use set
+  (span05 36F4h nearest at 7 of 8, span16/P2 at 51 of 64, span17 has no
+  sites), and no site names a literal outside its own run. Span05's
+  missing 36EBh record is last in run order and last in use order
+  (string-op call at 381Fh via System 0900h), so that one family
+  converts the span with order already matching. Family order:
+  string-op next, then the twelve remaining P2 shapes.
+
 - Verification: `PYTHONPATH=.:tests pytest -v` passes with 176 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
   both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 2.6s
