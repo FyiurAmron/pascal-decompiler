@@ -1,1 +1,1 @@
-python3 ../de.py "$@" -o "../build/$1.PAS"
+python3 ../de.py "$@" -p "../build/BOMBKI"
