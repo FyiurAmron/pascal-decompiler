@@ -88,7 +88,16 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    unit-startup far calls (their targets live in the separate
    segments), and the compiler's own System/DATA/STACK
    segments the rebuilt image carries past the original's
-   1D4F image end.
+   1D4F image end. Behavior gap 2026-10-06, proven at runtime:
+   the dropped startup calls are the unit inits (System
+   1C71h:0000h, Crt 1C0Fh:000Dh - the latter opens G06A2h/G07A2h),
+   and no emitted unit has an `initialization` section, so the
+   rebuilt EXE never opens the files and dies with Runtime error
+   105 on its first WriteLn (original waits at ReadKey instead).
+   `uses` implies inits run; ours link dead code. Restoring them
+   costs bytes against the exact-paragraph gate, and the game
+   System init may fight TPC's DGROUP management - maintainer
+   decision recorded in analysis-log.md.
 
 3. Improve the OTCHLAN round trip as far as stock TPC 7.0 allows.
    Same achieved state and blockers; per-part displacement +3/-2/-7
