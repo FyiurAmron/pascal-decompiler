@@ -1790,6 +1790,16 @@
   pinned tests (2 BOMBKI sites, both into the G0564 string variable);
   `_plain_spans` integration and the span05 bundle gate are still open.
 
+- Equality polarity probes (EQB, build/tmp/eqpolar_probe.py): TPU blocks
+  prove `if S = 'lit'` compiles to compare plus JNE over the body and
+  `if S <> 'lit'` to JE over the body. BOMBKI is 139 jne (=) to 21 je
+  (<>), and all 68 span16 compare sites jump inside span16, so the
+  future if-structuring never leaves the piece. Unified first-use order
+  across WriteLn, compare, and (once recognized) width-arity sites
+  reproduces span16's run order exactly, so order already matches there
+  too. Open after polarity: if bodies with branch targets, then the
+  Write-arity recognizer for 5FBDh.
+
 - Span05 36F4h converts: `_plain_spans` now unifies WriteLn and
   string-assignment sites in address order with unified first-use order
   (string variables thread through the widened `_var_name_map`, which is
