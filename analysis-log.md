@@ -1797,8 +1797,16 @@
   future if-structuring never leaves the piece. Unified first-use order
   across WriteLn, compare, and (once recognized) width-arity sites
   reproduces span16's run order exactly, so order already matches there
-  too. Open after polarity: if bodies with branch targets, then the
-  Write-arity recognizer for 5FBDh.
+  too.
+
+- If-body codegen probes (IFB/IFG, build/tmp/ifbody_probe.py): TPU
+  blocks prove bodies concatenate transparently after the compare jump
+  (WriteLn alone JNE +1Ch, store alone JNE +06, both JNE +22h; goto is
+  JNE over a short JMP; if-else is JNE over then-body plus over-else
+  JMP). Span16 body census: 27 store-only, 14 WriteLn, 14 goto-only,
+  12 far-call, 1 complex body with a word compare; the dispatch is flat
+  with no nesting. Open: structuring (bodies with branch targets as
+  Pascal if/goto), then the Write-arity recognizer for 5FBDh.
 
 - Span05 36F4h converts: `_plain_spans` now unifies WriteLn and
   string-assignment sites in address order with unified first-use order
