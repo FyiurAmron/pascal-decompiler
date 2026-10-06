@@ -15,9 +15,12 @@ from tpdecomp.detect import detect_build
 from tpdecomp.mapfile import parse_map
 from tpdecomp.mz import parse_mz
 from tpdecomp.project import reconstruct_bundle
+from tpdecomp.helpers import shape_offsets
 from tpdecomp.segments import qualify_segments
 from tpdecomp.reconstruct import (
-    _pre_entry_listing, _pre_entry_segments, analyse, body_bytes,
+    _cond_sites, _plain_spans, _pre_entry_listing, _pre_entry_segments,
+    _procedure_spans, _strassign_sites, _var_items, _var_name_map,
+    _writemix_sites, _writeln_sites, analyse, body_bytes,
     normalized_body, render_data_inline,
 )
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
@@ -268,39 +271,97 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # symbol plus a numeric offset.
     assert "call P022B" in sources["BOMBKI"]
     assert rebuilt.image[0x16F9:0x16FE] == original.image[0x16F9:0x16FE]
-    # Pieces 0Bh and 05h regenerate their WriteLn(Text, literal) shapes
-    # (six plus seven). TPC uses its own Text.WriteStr helper (0670h
-    # rather than the original's 0701h) and its own System segment; the
-    # other two helper offsets and all 28-byte call-site positions
-    # remain exact.
-    converted_sites = (0x51E3, 0x5220, 0x525D,
-                       0x529A, 0x52DE, 0x5322,
-                       0x36FE, 0x371A, 0x3736, 0x3752,
-                       0x376E, 0x378A, 0x37A6)
-    converted_assign_sites = (0x381F,)
+    # Ten pre-entry pieces regenerate natively: 144 WriteLn(Text,
+    # literal) shapes, one string assignment, fifteen mixed-arity
+    # Writes, and 112 string-compare conditions. TPC uses its own System
+    # helpers (WriteStr 0701h matching the original's in this link;
+    # bounded copy 07D7h vs 0900h; equality 08AEh vs 09D7h; the long,
+    # char, and closer arms matching) and its own System segment; all
+    # call-site positions remain exact.
+    bounds = dict(original.relocation_segment_ranges())
+    helpers = shape_offsets(
+        original.image[original_system_seg * 16:bounds[original_system_seg] * 16])
+    write_sites, w_literals = _writeln_sites(
+        split.pre_entry, pre_relocs, helpers)
+    assign_sites, a_literals = _strassign_sites(
+        split.pre_entry, pre_relocs, helpers)
+    mixed_sites, m_literals = _writemix_sites(
+        split.pre_entry, pre_relocs, helpers)
+    cond_sites, c_literals = _cond_sites(
+        split.pre_entry, pre_relocs, helpers)
+    var_names = _var_name_map(
+        _var_items(original_data, split, pre_relocs), None)
+    text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
+    plain, _ = _plain_spans(
+        split.pre_entry, pre_relocs, write_sites,
+        {**w_literals, **a_literals, **m_literals, **c_literals},
+        text_names, assign_sites,
+        {o: n for o, (n, k) in var_names.items() if k == "string"},
+        mixed_sites,
+        {o: n for o, (n, k) in var_names.items() if k == "integer"},
+        cond_sites)
+    assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
+                     0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(TPD1BC4\.Globals\.G07A2,",
-                          sources["BOMBKI"], re.M)) \
-        == len(converted_sites)
-    # Span05 also regenerates its string-assignment shape. TPC uses its
-    # own bounded-copy helper (06B6h rather than the original's 0900h);
-    # the 19-byte call-site position remains exact.
+                          sources["BOMBKI"], re.M)) == 144
     assert "  TPD1BC4.Globals.G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
+    assert sources["BOMBKI"].count(
+        "  Write(TPD1BC4.Globals.G07A2, TPD1BC4.Globals.G019C, '%.',"
+        " TPD1BC4.Globals.G01D4, '>');") == 15
+    assert len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 = '",
+                          sources["BOMBKI"], re.M)) == 106
+    assert len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 <> '",
+                          sources["BOMBKI"], re.M)) == 6
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
-    for address in converted_sites:
+    spans = _procedure_spans(split.pre_entry)
+    def in_plain_span(addr):
+        return any(start in plain and start <= addr < end
+                   for start, end in spans)
+    # Every converted site rebuilds byte-exactly at its original
+    # position with TPC's helper targets: WriteLn and mixed arms keep
+    # their offsets here, the bounded copy and equality helpers move.
+    for address, (_, _, _) in sorted(write_sites.items()):
+        if not in_plain_span(address):
+            continue
         expected_site = bytearray(split.pre_entry[address:address + 28])
-        for rel, helper in ((13, 0x0670), (18, 0x05DD), (23, 0x0291)):
+        for rel, helper in ((13, 0x0701), (18, 0x05DD), (23, 0x0291)):
             expected_site[rel + 1:rel + 3] = helper.to_bytes(2, "little")
             expected_site[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
         rebuilt_site = rebuilt.image[
             main_segment * 16 + address:main_segment * 16 + address + 28]
         assert rebuilt_site == expected_site, f"WriteLn site {address:04X}h"
-    expected_assign = bytearray(split.pre_entry[0x381F:0x381F + 19])
-    expected_assign[15:17] = (0x06B6).to_bytes(2, "little")
-    expected_assign[17:19] = system_para.to_bytes(2, "little")
-    rebuilt_assign = rebuilt.image[
-        main_segment * 16 + 0x381F:main_segment * 16 + 0x381F + 19]
-    assert rebuilt_assign == expected_assign, "assign site 381Fh"
+    for address, (_, _, _) in sorted(assign_sites.items()):
+        if not in_plain_span(address):
+            continue
+        expected_assign = bytearray(split.pre_entry[address:address + 19])
+        expected_assign[15:17] = (0x07D7).to_bytes(2, "little")
+        expected_assign[17:19] = system_para.to_bytes(2, "little")
+        rebuilt_assign = rebuilt.image[
+            main_segment * 16 + address:main_segment * 16 + address + 19]
+        assert rebuilt_assign == expected_assign, f"assign site {address:04X}h"
+    mixed_subs = ((14, 0x0789), (27, 0x0701), (41, 0x0789),
+                  (52, 0x067B), (57, 0x05FE), (62, 0x0291))
+    for address in sorted(mixed_sites):
+        if not in_plain_span(address):
+            continue
+        expected_mixed = bytearray(split.pre_entry[address:address + 67])
+        for rel, helper in mixed_subs:
+            expected_mixed[rel + 1:rel + 3] = helper.to_bytes(2, "little")
+            expected_mixed[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
+        rebuilt_mixed = rebuilt.image[
+            main_segment * 16 + address:main_segment * 16 + address + 67]
+        assert rebuilt_mixed == expected_mixed, f"mixed site {address:04X}h"
+    for address in sorted(cond_sites):
+        if not in_plain_span(address):
+            continue
+        _, _, _, length, _ = cond_sites[address]
+        expected_cond = bytearray(split.pre_entry[address:address + length])
+        expected_cond[11:13] = (0x08AE).to_bytes(2, "little")
+        expected_cond[13:15] = system_para.to_bytes(2, "little")
+        rebuilt_cond = rebuilt.image[
+            main_segment * 16 + address:main_segment * 16 + address + length]
+        assert rebuilt_cond == expected_cond, f"cond site {address:04X}h"
     # Per-target check over the whole main segment (the body
     # sites shift with the dropped startup glue, so only counts
     # travel): every resolved far call links against its unit's
@@ -333,9 +394,15 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         if site in resolved:
             target = original.word(site)
             expected[linked_segments[hosts.get(target, target)]] += 1
-    native_calls = 3 * len(converted_sites) + len(converted_assign_sites)
-    expected[linked_segments[original_system_seg]] -= native_calls
-    expected[system_para] += 3 + native_calls
+    # Each converted site moves its helper fixups from the original
+    # System segment to TPC's: three per WriteLn, one per assignment,
+    # six per mixed Write, one per compare.
+    converted = 3 * sum(1 for address in write_sites if in_plain_span(address))
+    converted += sum(1 for address in assign_sites if in_plain_span(address))
+    converted += 6 * sum(1 for address in mixed_sites if in_plain_span(address))
+    converted += sum(1 for address in cond_sites if in_plain_span(address))
+    expected[linked_segments[original_system_seg]] -= converted
+    expected[system_para] += 3 + converted
     rebuilt_targets = Counter(
         rebuilt.word(site) for site in rebuilt.reloc_linear()
         if main_segment * 16 <= site < main_segment * 16 + bombki_end)
@@ -365,13 +432,14 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         if start_para == 0x1BC4:
             # The source-emitted title-screen procedure regenerates its
             # 15 hoisted records and all call sites. TPC's WriteStr helper
-            # is 0670h instead of the input's 0701h; native WriteLn calls
-            # target TPC's System segment instead of the opaque input unit.
+            # is 0701h in this link, matching the input's; native WriteLn
+            # calls target TPC's System segment instead of the opaque
+            # input unit.
             unit_writes = (0x0240, 0x025C, 0x0278, 0x0294, 0x02B0,
                            0x02CC, 0x02E8, 0x0304, 0x0320, 0x033C,
                            0x0358, 0x0374, 0x0390, 0x03AC, 0x047C)
             for address in unit_writes:
-                for relative, helper in ((13, 0x0670), (18, 0x05DD),
+                for relative, helper in ((13, 0x0701), (18, 0x05DD),
                                          (23, 0x0291)):
                     expected[address + relative + 1:address + relative + 3] = \
                         helper.to_bytes(2, "little")

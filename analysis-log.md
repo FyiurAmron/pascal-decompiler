@@ -1780,6 +1780,18 @@
   via helper 0789h. The `str_eq_cmp` recognizer is landed with pinned
   tests; polarity probes and if-structuring are the next step after it.
 
+- If-structuring for span16: conditions become `if` lines with uniform
+  begin/end (probe-proven transparent for empty, pure-asm, and mixed
+  bodies), bodies emitting through the same per-instruction path with
+  recursion for nesting; spans with empty/backward/crossing compare
+  bodies stay assembler. Fix found by bisection: `_piece_entries` must
+  map before `_mark_plain` drops plain frames, and statement lines
+  count for first-instruction mapping - otherwise body calls miss their
+  pieces, gain `begin` calls, and shift every later segment. Ten spans
+  go plain (144 WriteLn, one assign, 15 mixed Writes, 112 ifs at 106
+  `=` to 6 `<>`); the bundle gate pins every converted site
+  byte-exact with this link's helper offsets.
+
 - String-assignment probes (ASGSTR/MIXU, build/tmp/strassign_probe.py):
   `S := 'literal'` is a 19-byte (literal, variable, maxlen) setup plus
   the bounded-copy far call, byte-identical in skeleton to BOMBKI 381Fh
@@ -1840,6 +1852,6 @@
 
 - Verification: `PYTHONPATH=.:tests pytest -v` passes with 181 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
-  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
-  and OTCHLAN 4.1s (`de.py -v`). `git diff --check` and
+  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.2s
+  and OTCHLAN 3.9s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.

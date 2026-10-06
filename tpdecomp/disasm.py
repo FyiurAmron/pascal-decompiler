@@ -367,8 +367,8 @@ def str_const_assign(insns: List[Insn], index: int,
 
 def str_eq_cmp(insns: List[Insn], index: int,
                helpers: Dict[int, HelperShape]
-               ) -> Optional[Tuple[int, int, int, int]]:
-    """(var offset, literal offset, jump target, byte length) for a string compare.
+               ) -> Optional[Tuple[int, int, int, int, str]]:
+    """(var, literal, jump target, byte length, condition) for a string compare.
 
     Item 4 statement catalog. `insns` is one gap's decoded instructions
     in address order and `index` a position in it; the shape is a string
@@ -385,8 +385,8 @@ def str_eq_cmp(insns: List[Insn], index: int,
     by offset, since System offsets move per program. The trailing
     conditional jump must directly follow: x86 flags admit no
     intervening instruction, so its target is part of the shape. Which
-    polarity (`=` vs `<>`) each jump encodes needs a codegen probe and
-    is not decided here.
+    polarity (`=` vs `<>`) each jump encodes is probe-proven (EQB):
+    `jne` means `=`, `je` means `<>`.
     """
     # Each entry is (mnemonic, opcode prefix, exact encoded length).
     want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1), ("push", b"\x57", 1),
@@ -413,7 +413,10 @@ def str_eq_cmp(insns: List[Insn], index: int,
     variable = int.from_bytes(window[0].raw[1:3], "little")
     literal = int.from_bytes(window[3].raw[1:3], "little")
     length = sum(len(ins.raw) for ins in window) + len(call.raw) + len(jump.raw)
-    return variable, literal, jump.branch_target, length
+    # Polarity is probe-proven (EQB in build/tmp/eqpolar_probe.py):
+    # `if S = 'lit'` compiles to JNE over the body, `<>` to JE.
+    cond = "=" if jump.mnemonic == "jne" else "<>"
+    return variable, literal, jump.branch_target, length, cond
 
 
 def write_mixed_call(insns: List[Insn], index: int,
