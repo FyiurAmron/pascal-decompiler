@@ -694,7 +694,8 @@ def test_body_word_stores_become_pascal_statements():
 
     Every body C7 06 site with a word-typed global becomes
     `Gxxxx := N;` (Integer targets render high-bit values
-    negative); without var names nothing converts.
+    negative); without var names nothing converts. Pre-entry
+    stores in plain pieces convert the same way (43 more).
     """
     import re
     from tpdecomp.reconstruct import _body_items
@@ -706,11 +707,12 @@ def test_body_word_stores_become_pascal_statements():
     found = re.findall(r"^  (G[0-9A-F]+) := (.+);$", text, re.M)
     words = [(name, value) for name, value in found
              if re.fullmatch(r"-?\d+", value)]
-    assert len(words) == 89
+    assert len(words) == 132
     assert ("G01D6", "11") in words
     assert ("G017E", "-10") in words
     assert ("G0066", "500") in words
     assert ("G0564", "'PAMIETAJ'") in found
+    assert sum(1 for name, _ in words if name == "G01D6") == 90
 
 
 def test_writeln_call_shape_recognised():

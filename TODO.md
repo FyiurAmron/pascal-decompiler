@@ -122,7 +122,8 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    with anchored tests; BOMBKI 98 pre-entry + 89 body sites).
    Body sites emit since 2026-10-05 (89 `G :=` statements via
    the `stmt` line flag; a 2-byte pad holds ds:0052h while file
-   I/O stays hidden). The metric terms landed 2026-10-05
+   I/O stays hidden); pre-entry sites in plain pieces emit since
+   2026-10-06 (43 more). The metric terms landed 2026-10-05
    (`_STMT_EXTRA` 8.0, `_BLOCK_EXTRA` 6.5 per asm block; probes
    and measurements in analysis-log.md), and the same probes show
    the pre-entry kind switch cannot precede the writeln family: a
@@ -136,7 +137,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    removes the data-base pad. TPC's WriteStr helper target differs
    from BOMBKI's (0670h vs 0701h), and the six calls relocate to
    TPC's System segment; the bundle gate pins those exact
-   call-site substitutions. Next: the 98 pre-entry word-const statements, then the broader unit emitter. Landed 2026-10-06: span16 converts whole (ten plain spans; 144 WriteLn, 112 ifs with uniform begin/end, 15 mixed Writes; bundle gate passes). Load-bearing therein: piece entries must map before plain frames drop, or body calls miss and later segments move.
+   call-site substitutions. Next: the broader unit emitter, then the remaining families (longint assignments, Read/ReadLn, string operations, Random, loops, case, boolean). Landed 2026-10-06: pre-entry word stores convert in plain pieces (43 sites alongside the existing 89 body sites; bundle gate passes).
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the

@@ -1850,8 +1850,12 @@
   Static pins: one assign statement, thirteen WriteLn, span04's 2B75h
   record still data.
 
+- Pre-entry word stores convert in plain pieces (43 sites): the same
+  `G := N;` treatment the body uses, with Integer sign rendering, needing
+  no order or hoisting interaction. The bundle gate passes unchanged.
+
 - Verification: `PYTHONPATH=.:tests pytest -v` passes with 181 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
-  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.2s
+  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
   and OTCHLAN 3.9s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.
