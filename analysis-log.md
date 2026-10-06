@@ -1866,8 +1866,21 @@
   06A2h into the 0564h command buffer. Separately, G007Eh is assigned
   `'pliki.tpu'` twice (02E6h) with Rewrite/Reset - the save/data file.
 
-- Verification: `PYTHONPATH=.:tests pytest -v` passes with 181 passed
+- Init-block identification (probes INTA/INTS/INTB/INTS2,
+  build/tmp/initfile_probe.py): stock TPC emits unit-init file setup
+  as `Assign(F, name)` plus Reset/Rewrite far calls with a filename
+  pointer and 9A calls, with StackCheck unless `{$S-}`. BOMBKI 1C0Fh's
+  init (000Dh) matches only the skeleton (frame, no check, far
+  epilogue = stock `{$S-}` shape); its file setup is custom - no
+  filenames, `push cs` plus near calls into a `retf`-returning prefill
+  (033Ch), a convention stock TPC never emits. A future 1C0Fh emitter
+  therefore regenerates the skeleton plus the Reset/Rewrite calls as
+  Pascal and keeps the prefill/driver bodies numeric; linkage stays
+  correct through the fingerprinted helpers, which is what makes the
+  rebuilt EXE open the right files.
+
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 182 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
-  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
-  and OTCHLAN 3.9s (`de.py -v`). `git diff --check` and
+  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.1s
+  and OTCHLAN 3.8s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.
