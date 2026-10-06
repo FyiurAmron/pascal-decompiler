@@ -65,21 +65,26 @@ Temporary build and analysis files belong under the project-local
 
 ## Branch workflow
 
-- Always work on a branch; never commit directly to `main`.
+- **Work happens on `dev`.** `dev` is never deleted; it is the sole
+  integration branch. `main` is a protected mirror that fast-forwards
+  to `dev` only on explicit human confirmation.
+- Squashes and amends on `dev` are allowed (unpushed: always; pushed:
+  with `--force-with-lease` when the human says so).
+- Squashes and amends on `main` **only if the human explicitly says so**.
 - Commit coherent subject-sized work as it progresses, including incomplete
   TODO items. Keep these commits local until a significant milestone is done
-  (for example, completing and thus removing one TODO item), then push the branch.
+  (for example, completing and thus removing one TODO item), then push to `dev`.
 - Amend a local, unpushed commit if a previous commit was faulty. Do
   not amend merely to accumulate more changes on the same subject; commit
   those changes separately. This standing instruction pre-approves the
-  specified amendments; never amend a pushed commit.
+  specified amendments; never amend a pushed commit on `main`.
 - Before pushing a completed milestone, review the local commits and squash
   very closely related commits so the final history has a reasonable number
   of commits, ideally one per subject. Use the affected-file sets and commit
   messages as a practical guide. These milestone squashes are pre-approved for
-  local, unpushed commits on this branch.
-- Reviews happen on GitHub: push the branch and open the PR; `main` advances
-  only through reviewed merges, never by direct push.
+  local, unpushed commits on `dev`.
+- Reviews happen on GitHub: push `dev` and open the PR against `dev`; `main`
+  advances only through reviewed merges (fast-forward from `dev`), never by direct push.
 
 ## Committing
 
