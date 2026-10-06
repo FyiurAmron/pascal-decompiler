@@ -1775,8 +1775,18 @@
   converts the span with order already matching. Family order:
   string-op next, then the twelve remaining P2 shapes.
 
-- Verification: `PYTHONPATH=.:tests pytest -v` passes with 176 passed
+- String-assignment probes (ASGSTR/MIXU, build/tmp/strassign_probe.py):
+  `S := 'literal'` is a 19-byte (literal, variable, maxlen) setup plus
+  the bounded-copy far call, byte-identical in skeleton to BOMBKI 381Fh
+  (the 0xFF word is the destination maxlen, not the index). The MIXU TPU
+  block proves literals hoist in first-use order across WriteLn and
+  assignment kinds, with the assign literal last - matching span05's run
+  ending in 36EBh. The `str_const_assign` recognizer is landed with
+  pinned tests (2 BOMBKI sites, both into the G0564 string variable);
+  `_plain_spans` integration and the span05 bundle gate are still open.
+
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 177 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
-  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 2.6s
-  and OTCHLAN 3.2s (`de.py -v`). `git diff --check` and
+  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 2.8s
+  and OTCHLAN 3.5s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.

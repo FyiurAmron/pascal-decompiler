@@ -136,7 +136,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    removes the data-base pad. TPC's WriteStr helper target differs
    from BOMBKI's (0670h vs 0701h), and the six calls relocate to
    TPC's System segment; the bundle gate pins those exact
-   call-site substitutions. Next: land the string-op family first (span05 36F4h converts with it: 7 of 8 run records WriteLn-covered in run order, the 36EBh blocker used once at 381Fh via System 0900h), then the twelve remaining P2 shapes in span16 (51 of 64 WriteLn-covered), the 98 pre-entry word-const statements, and the broader unit emitter.
+   call-site substitutions. Next: integrate the landed `str_const_assign` recognizer into `_plain_spans` with unified first-use order (span05 36F4h then converts: 7 of 8 run records WriteLn-covered in run order, the 36EBh blocker used once at 381Fh via System 0900h), then the twelve remaining P2 shapes in span16 (51 of 64 WriteLn-covered), the 98 pre-entry word-const statements, and the broader unit emitter.
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the

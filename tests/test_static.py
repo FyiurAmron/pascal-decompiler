@@ -7,8 +7,8 @@ from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build, shift_helper_form, stackcheck_offset
 from tpdecomp.cli import main
-from tpdecomp.disasm import (Insn, db_note, disassemble, word_const_assign,
-                             writeln_call)
+from tpdecomp.disasm import (Insn, db_note, disassemble, str_const_assign,
+                             word_const_assign, writeln_call)
 from tpdecomp.helpers import HelperShape, shape_offsets
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import (_Line, _asm_groups, _chunk_bounds,
@@ -782,6 +782,65 @@ def test_writeln_call_rejects_near_shape():
     moved = list(window)
     moved[0] = Insn(0, bytes.fromhex("bfa207"), "mov", "di, 0x7a2", reloc=True)
     assert writeln_call(moved, 0, helpers) is None
+
+
+def test_str_const_assign_shape_recognised():
+    """`S := 'literal'` sites: 2 in BOMBKI, 19 bytes each.
+
+    The shape is the (literal, variable, maxlen) argument sequence plus
+    one far call identified by helper fingerprint (bounded string
+    copy), so the offset moving per program does not matter. Probe
+    ASGSTR proves the skeleton; probe MIXU proves the assign literal
+    hoists in first-use order with WriteLn literals. Both BOMBKI sites
+    target the known string variable at ds:0564h.
+    """
+    shape = [Insn(0, bytes.fromhex("bfeb36"), "mov", "di, 0x36eb"),
+             Insn(3, b"\x0e", "push", "cs"),
+             Insn(4, b"\x57", "push", "di"),
+             Insn(5, bytes.fromhex("bf6405"), "mov", "di, 0x564"),
+             Insn(8, b"\x1e", "push", "ds"),
+             Insn(9, b"\x57", "push", "di"),
+             Insn(10, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+             Insn(13, b"\x50", "push", "ax"),
+             Insn(14, b"\x9a" + (0x900).to_bytes(2, "little") + b"\x71\x1c",
+                  "lcall", "0x1c71, 0x900", reloc=True,
+                  far_call=(0x1C71, 0x900))]
+    helpers = {0x900: HelperShape("str_insert", 0, False, "")}
+    assert str_const_assign(shape, 0, helpers) == (0x0564, 0x36EB, 19)
+    # No helper at all, and a wrong helper: not a call site.
+    assert str_const_assign(shape, 0, {}) is None
+    wrong = {0x900: HelperShape("text_writeln", 0, False, "")}
+    assert str_const_assign(shape, 0, wrong) is None
+    # Truncated run, and a shifted window.
+    assert str_const_assign(shape[:-1], 0, helpers) is None
+    assert str_const_assign(shape, 1, helpers) is None
+    # A relocated argument instruction is not the plain sequence.
+    moved = list(shape)
+    moved[3] = Insn(5, bytes.fromhex("bf6405"), "mov", "di, 0x564",
+                    reloc=True)
+    assert str_const_assign(moved, 0, helpers) is None
+    # BOMBKI-anchored: both sites name string records into G0564.
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    real_helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    segments, gaps, code_insns = _pre_entry_segments(split.pre_entry,
+                                                    pre_relocs)
+    records = {s for kind, s, _, _ in segments if kind == "string"}
+    sites = []
+    for start, insns in sorted(code_insns.items()):
+        if gaps[start][1] != "code":
+            continue
+        for n in range(len(insns)):
+            got = str_const_assign(insns, n, real_helpers)
+            if got is not None:
+                sites.append((insns[n].addr,) + got)
+    assert sites == [(0x2BAB, 0x0564, 0x2B75, 19),
+                     (0x381F, 0x0564, 0x36EB, 19)]
+    assert all(lit in records for _, _, lit, _ in sites)
+    text = reconstruct(data, "BOMBKI.EXE")
+    assert "  G0564: string; { ds:0564h }" in text
 
 
 def test_pascal_string_literal_escapes_shortstring_bytes():
