@@ -163,9 +163,13 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    byte gate passes):
    a. The 1C0Fh ordered segment layout is landed (14 regions tiling
       the segment with entries, fixups, and candidates per region;
-      four candidates straddle a code/unknown boundary). Next,
-      generalize the emitter over that layout. Preserve shared code
-      and keep other unvisited bytes numeric/unknown.
+      four candidates straddle a code/unknown boundary). Its init
+      block is identified (stock `{$S-}` skeleton, custom file setup
+      with Reset 06A2h / Rewrite 07A2h through fingerprinted helpers).
+      Next, generalize the emitter over that layout: Pascal skeleton
+      plus Reset/Rewrite calls with numeric prefill/driver bodies.
+      Preserve shared code and keep other unvisited bytes
+      numeric/unknown.
    b. Generalize the emitter to multiple spans/chunks and interleaved
       data, preserving procedure frames, literal order, relocations,
       and the original linked paragraph. 0F5Dh/129Dh fit the pilot

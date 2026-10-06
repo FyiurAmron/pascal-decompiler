@@ -1532,6 +1532,44 @@ def test_unit_init_entries_bombki():
         unit_init_entries(fx("tp55", "EMPTY.EXE"))
 
 
+def test_unit_init_file_setup_matches_stock_skeleton():
+    """1C0Fh init: stock {$S-} skeleton around custom file setup.
+
+    The init body at 000Dh opens with the plain frame and closes with
+    the far epilogue but carries no StackCheck pair, matching stock
+    {$S-} unit-init output (probes INTA/INTS2); its file opens use the
+    fingerprinted System helpers (Reset of 06A2h, Rewrite of 07A2h).
+    The 033Ch prefill it near-calls returns far popping one pointer,
+    a hand-rolled convention stock TPC never emits (probes always use
+    9A far calls with filename pointers).
+    """
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    mz = parse_mz(data)
+    seg = mz.image[0x1C0F * 16:0x1C0F * 16 + 0x370]
+    assert seg[0xD:0xD + 3] == b"\x55\x89\xe5"
+    assert seg[0x39:0x39 + 2] == b"\x5d\xcb"
+    relocs = {off for holder, off in mz.relocs if holder == 0x1C0F}
+    insns = {i.addr: i for i in disassemble(seg, 0, relocs)}
+    # No StackCheck pair behind the frame: hand or {$S-} shape, never
+    # stock {$S+} output.
+    assert insns[0x10].mnemonic == "call"
+    assert insns[0x10].branch_target == 0x3B
+    end = dict(mz.relocation_segment_ranges())[0x1C71]
+    helpers = shape_offsets(mz.image[0x1C71 * 16:end * 16])
+    assert helpers[0x364].name == "file_open"
+    assert helpers[0x369].name == "file_open"
+    assert insns[0x21].far_call == (0x1C71, 0x364)
+    assert insns[0x34].far_call == (0x1C71, 0x369)
+    assert insns[0x19].mnemonic == "call"
+    assert insns[0x19].branch_target == 0x33C
+    assert insns[0x2C].mnemonic == "call"
+    assert insns[0x2C].branch_target == 0x33C
+    assert seg[0x364:0x364 + 3] == b"\xca\x04\x00"
+
+
 def test_bundle_merges_filler_and_annotates_stdlib():
     """Filler emits no unit: it merges into the preceding blob.
 
