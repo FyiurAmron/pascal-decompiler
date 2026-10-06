@@ -1959,3 +1959,42 @@
   both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
   and OTCHLAN 3.9s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.
+
+## 2026-10-06 - rebuilt EXE never runs unit inits: files stay closed
+
+- The original BOMBKI startup (cs:B0CFh) makes two unit-init far
+  calls before the main frame: `lcall 1C71h:0000h` (System init)
+  then `lcall 1C0Fh:000Dh` (Crt init). The Crt init installs the
+  custom console driver and opens the file pair: Reset(G06A2h)
+  for input, Rewrite(G07A2h) for output. Reconstruction drops
+  both calls as startup glue, and no emitted unit PAS carries an
+  `initialization` section, so TPC's startup has nothing to call:
+  the rebuilt startup is just TPC's own System init
+  (`lcall 1D4Fh:0000h`), frame, StackCheck, and body. The game
+  init bodies survive as dead bytes inside the OMF blobs.
+- This is the ignored implication of the `uses` directive: `uses X`
+  means X's initialization runs before use. Our bundles link the
+  code but never run it.
+- Runtime proof (harness: build/tmp/run_probe.py, DOSBox-X,
+  `< nul > out.txt`, 25 s timeout): the original runs past all
+  file I/O and waits at ReadKey (timeout, empty stdout - Crt
+  writes go to video RAM, not stdout); the rebuild aborts
+  immediately with `Runtime error 105 at 1BC4:025C.` - file not
+  open for output, on a source-emitted title WriteLn through
+  never-opened G07A2h. The Pascal path itself works (it got
+  there); only the unopened file kills it.
+- MAP check of a red herring: TPD1BC4.Globals lands at 1E15h:0052h,
+  so Pascal-side fields coincide with the absolute ds offsets
+  OMF code uses (field G07A2h at ds:07A2h both ways). No
+  split-brain; the single defect is the missing inits. OTCHLAN
+  has the same shape (1BAEh + 1B4Ch inits dropped).
+- Fix tension, for maintainer decision: restoring the calls
+  (stub `initialization` sections or explicit main-start calls)
+  adds bytes that move every later paragraph - incompatible
+  with the current exact-paragraph gate. Also the game System
+  init writes heap/stack state at game ds offsets that TPC's
+  own System manages differently in the rebuild, so even the
+  minimal fix (Crt init only) needs behavior verification, not
+  just bytes. Options: (a) gate-allowlisted init deltas,
+  (b) a separate runnable variant beside the byte-exact bundle,
+  (c) document the gap. No product code changed for this entry.
