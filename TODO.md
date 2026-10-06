@@ -151,8 +151,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    object. Other user-unit code bodies remain OMF-backed, with
    observed far-call entries exposed by P{offset} publics;
    standard-library code remains skipped. For stock-matched units
-   (1C0Fh and 1B4Ch are Crt) those publics can become real Crt
-   procedure names from the TPU entry table (open).
+   (1C0Fh and 1B4Ch are Crt, 1B44h is Dos date/time) those publics can
+   become real procedure names from the TPU entry tables (open;
+   OTCHLAN already calls GetTime at 1B44h:0036h).
 
    Order: 4 next (the procedure blocks are done, so each
    family is byte-verified per procedure region), then near-call

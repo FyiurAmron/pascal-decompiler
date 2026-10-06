@@ -183,3 +183,130 @@ def identify_stock_unit(data: bytes, paragraph: int,
     relocs = {offset - init for holder, offset in mz.relocs
               if holder == paragraph and offset >= init}
     return match_stock_init(segment[init:], relocs)
+
+
+@dataclass(frozen=True)
+class StockCode:
+    """One stock unit's code block, with provenance and entry map."""
+    unit: str                 # TPU-declared name, e.g. "Dos"
+    build: str                # "7.0", "7.01", "5.5", "BPL 1.6", ...
+    source: str               # repo-relative provider file
+    sha256: str               # provider file bytes at extraction
+    block: int                # code block index inside the TPU
+    code: bytes               # block bytes as stored in the TPU
+    masked: FrozenSet[int]    # byte positions to ignore when matching
+    procs: Tuple[Tuple[str, int], ...]  # (name, block offset) entries inside
+
+
+@dataclass(frozen=True)
+class StockCodeHit:
+    """One placed stock code block inside a linked segment."""
+    unit: str
+    build: str
+    procs: Tuple[str, ...]    # entry names of the matched block
+    offset: int               # segment offset the block starts at
+
+
+@lru_cache(maxsize=1)
+def stock_unit_code() -> Tuple[StockCode, ...]:
+    """Every code block of all stock TPUs in the installed toolchains."""
+    found: List[StockCode] = []
+    seen: Set[Tuple[str, str, int, bytes]] = set()
+    for root, build in _toolchain_roots():
+        for filename in ("TURBO.TPL", "TPP.TPL", "TPW.TPL", "MATH.TPU"):
+            path = root / filename
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            try:
+                repo_relative = str(path.relative_to(repo_root()))
+            except ValueError:
+                repo_relative = str(path)
+            digest = hashlib.sha256(data).hexdigest()
+            for _, unit in _iter_tpus(data):
+                entries: Dict[int, List[Tuple[str, int]]] = {}
+                for proc in unit.procs:
+                    for entry in unit.entries:
+                        if entry.index == proc.entry and entry.block is not None:
+                            entries.setdefault(entry.block, []).append(
+                                (proc.name, entry.offset))
+                for block in unit.blocks:
+                    code = bytes(block.code)
+                    if not code:
+                        continue
+                    key = (unit.name, build, block.index, code)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    found.append(StockCode(
+                        unit=unit.name,
+                        build=build,
+                        source=repo_relative,
+                        sha256=digest,
+                        block=block.index,
+                        code=code,
+                        masked=_mask_positions(
+                            code, [(r.offset, r.rtype) for r in block.relocs]),
+                        procs=tuple(sorted(entries.get(block.index, ()))),
+                    ))
+    return tuple(found)
+
+
+def match_stock_code(code: bytes, relocs: Set[int],
+                     registry: Optional[Tuple[StockCode, ...]] = None,
+                     key_min: int = 24
+                     ) -> List[StockCodeHit]:
+    """Stock code blocks placed verbatim inside linked bytes.
+
+    `code` is a linked segment (or a slice of one); `relocs` its
+    relocation offsets in the same coordinates. A stock block matches
+    at the first placement where its full length compares equal outside
+    masked positions on either side (registry masks plus the linked
+    segment's own relocated words, rebased to the placement). Blocks
+    without a long enough clean run never match, so tiny bodies cannot
+    coincide by chance. Empty registry matches nothing.
+    """
+    if registry is None:
+        registry = stock_unit_code()
+    hits = []
+    for entry in registry:
+        size = len(entry.code)
+        if size <= key_min or len(code) < size:
+            continue
+        # Longest unmasked run as the search key.
+        runs = []
+        start = None
+        for pos in range(size + 1):
+            if pos < size and pos not in entry.masked:
+                if start is None:
+                    start = pos
+            elif start is not None:
+                runs.append((start, pos))
+                start = None
+        runs = [(a, b) for a, b in runs if b - a >= key_min]
+        if not runs:
+            continue
+        key_at, key_end = max(runs, key=lambda run: run[1] - run[0])
+        key = entry.code[key_at:key_end]
+        masked_here = {r for r in entry.masked}
+        masked_here.update(range(key_at, key_end))
+        at = code.find(key)
+        while at >= 0:
+            base = at - key_at
+            if base >= 0 and base + size <= len(code):
+                masked = set(masked_here)
+                for offset in relocs:
+                    if base <= offset <= base + size - 2:
+                        masked.add(offset - base)
+                        masked.add(offset - base + 1)
+                if all(entry.code[pos] == code[base + pos]
+                       for pos in range(size) if pos not in masked):
+                    hits.append(StockCodeHit(
+                        unit=entry.unit, build=entry.build,
+                        procs=tuple(name for name, _ in entry.procs),
+                        offset=base))
+                    break
+            at = code.find(key, at + 1)
+        # One placement per block is enough: linkers lay blocks whole.
+    return hits

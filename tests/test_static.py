@@ -1617,6 +1617,40 @@ def test_bundle_annotates_stock_unit_match():
     assert "stock init match" not in bundle["TPD1C71.PAS"]
 
 
+def test_stock_code_identifies_dos_date_block():
+    """OTCHLAN 1B44h is stock Dos date/time code, placed whole at zero."""
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.stockunits import match_stock_code, stock_unit_code
+    if not stock_unit_code():
+        pytest.skip("no toolchains with stock TPUs installed")
+    from tpdecomp.segments import qualify_segments
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    seg = next(s for s in qualify_segments(data) if s.paragraph == 0x1B44)
+    code = bytes(mz.image[seg.paragraph * 16:seg.paragraph * 16 + seg.size])
+    hits = match_stock_code(
+        code, {o for h, o in mz.relocs if h == seg.paragraph})
+    by_unit = {(h.unit, h.build) for h in hits}
+    assert ("Dos", "7.0") in by_unit and ("Dos", "7.01") in by_unit
+    assert ("DOS", "5.5") in by_unit
+    placed = [h for h in hits if h.unit == "Dos" and h.build == "7.01"]
+    assert len(placed) == 1 and placed[0].offset == 0
+    assert placed[0].procs == ("GetDate", "GetTime", "SetDate", "SetTime")
+    # The patched Crt body next door is correctly NOT a code match,
+    # while its init still identifies the unit.
+    seg2 = next(s for s in qualify_segments(data) if s.paragraph == 0x1B4C)
+    code2 = bytes(mz.image[seg2.paragraph * 16:seg2.paragraph * 16 + seg2.size])
+    assert not [h for h in match_stock_code(
+        code2, {o for h, o in mz.relocs if h == seg2.paragraph})
+        if h.unit == "Crt" and h.build in ("7.0", "7.01")]
+    bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bseg = next(s for s in qualify_segments(bombki) if s.paragraph == 0x1C0F)
+    bcode = bytes(parse_mz(bombki).image[
+        bseg.paragraph * 16:bseg.paragraph * 16 + bseg.size])
+    assert any(h.unit == "Crt" and h.offset == 0x3B for h in match_stock_code(
+        bcode, {o for h, o in parse_mz(bombki).relocs if h == bseg.paragraph}))
+
+
 def test_bundle_merges_filler_and_annotates_stdlib():
     """Filler emits no unit: it merges into the preceding blob.
 

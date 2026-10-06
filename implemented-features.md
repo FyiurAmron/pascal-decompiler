@@ -374,3 +374,12 @@ differs), while game units match nothing. OMF-backed unit stubs carry
 the match as a comment. Observed far-call entries still keep
 P{offset} names; promoting them to real Crt procedure names from the
 TPU entry table is open.
+
+Stock code blocks (`StockCode`/`match_stock_code`) cover every code
+block of all stock TPUs with the same literal discipline, so init-less
+units are still found: OTCHLAN 1B44h is stock Dos block 1
+(GetDate/SetDate/GetTime/SetTime) placed whole at offset zero, and the
+bundle stub carries it as a `{ stock code match: ... }` comment. A
+patched body correctly matches nothing (OTCHLAN 1B4Ch stays
+init-identified as Crt while its video-detect region carries the game
+patch).
