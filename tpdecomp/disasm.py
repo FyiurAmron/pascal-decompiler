@@ -365,6 +365,57 @@ def str_const_assign(insns: List[Insn], index: int,
     return variable, literal, length
 
 
+def str_eq_cmp(insns: List[Insn], index: int,
+               helpers: Dict[int, HelperShape]
+               ) -> Optional[Tuple[int, int, int, int]]:
+    """(var offset, literal offset, jump target, byte length) for a string compare.
+
+    Item 4 statement catalog. `insns` is one gap's decoded instructions
+    in address order and `index` a position in it; the shape is a string
+    variable and a code-segment literal compared through the equality
+    helper with the flags consumed immediately (BOMBKI span16's command
+    dispatch, e.g. `if G0564 = 'MODE'`):
+
+        mov di, var  ; push ds ; push di
+        mov di, lit  ; push cs ; push di
+        call far string equality
+        je/jne target
+
+    The equality helper is matched by fingerprint (see helpers.py), not
+    by offset, since System offsets move per program. The trailing
+    conditional jump must directly follow: x86 flags admit no
+    intervening instruction, so its target is part of the shape. Which
+    polarity (`=` vs `<>`) each jump encodes needs a codegen probe and
+    is not decided here.
+    """
+    # Each entry is (mnemonic, opcode prefix, exact encoded length).
+    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1), ("push", b"\x57", 1),
+            ("mov", b"\xbf", 3), ("push", b"\x0e", 1), ("push", b"\x57", 1))
+    if index + len(want) + 2 > len(insns):
+        return None
+    window = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(window, want):
+        # The far call below carries a relocated segment word (the
+        # loader rewrites it), but the argument setup is plain code, so
+        # a relocated instruction here means the bytes are not this shape.
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    call = insns[index + len(want)]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_eq":
+        return None
+    jump = insns[index + len(want) + 1]
+    if jump.branch_target is None or jump.mnemonic not in ("je", "jne"):
+        return None
+    variable = int.from_bytes(window[0].raw[1:3], "little")
+    literal = int.from_bytes(window[3].raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in window) + len(call.raw) + len(jump.raw)
+    return variable, literal, jump.branch_target, length
+
+
 def db_note(ins: Insn, labels: Dict[int, str],
             system_seg: Optional[int] = None,
             far_names: Optional[Dict[int, str]] = None) -> Optional[str]:
