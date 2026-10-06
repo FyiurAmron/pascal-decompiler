@@ -668,6 +668,32 @@ def test_far_names_db_note_names_system_transfer():
     assert db_note(ins, {}, 0x1C71, {}) == "segment reloc, emitted as data"
 
 
+def test_shortenable_jump_margin():
+    """Only near jumps TPC would shorten stay data.
+
+    E9/0F8x with |disp| <= 143 (byte range plus layout margin) must
+    keep bytes TPC would re-encode; anything farther assembles
+    as-is. Short jumps and non-jumps never qualify, whatever
+    their target.
+    """
+    from tpdecomp.disasm import Insn, shortenable_jump
+    far = Insn(0x4A1, bytes.fromhex("e924ff"), "jmp", "0x3c8",
+               branch_target=0x3C8)
+    assert shortenable_jump(far) is False
+    near = Insn(0x100, bytes.fromhex("e97f00"), "jmp", "0x182",
+                branch_target=0x182)
+    assert shortenable_jump(near) is True
+    cond = Insn(0x100, bytes.fromhex("0f841000"), "je", "0x114",
+                branch_target=0x114)
+    assert shortenable_jump(cond) is True
+    short = Insn(0x100, bytes.fromhex("7502"), "jne", "0x104",
+                 branch_target=0x104)
+    assert shortenable_jump(short) is False
+    plain = Insn(0x100, bytes.fromhex("9a0000711c"), "lcall",
+                 "0x1c71, 0", far_call=(0x1C71, 0))
+    assert shortenable_jump(plain) is False
+
+
 def test_stmt_lines_break_asm_blocks():
     """A `stmt` line emits as Pascal outside the asm statement.
 
@@ -2153,7 +2179,12 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "WriteLn(Globals." not in decoded_interface
     assert decoded_interface.count("WriteLn('") == 15
     assert "Globals.G0664 := 50;" in decoded_interface
-    assert "db $E9, $24, $FF" in decoded_interface
+    assert "db $E9, $24, $FF" not in decoded_interface
+    assert "label L03C8, L04A4;" in decoded_interface
+    assert "  L03C8:\n  Sound(100);" in decoded_interface
+    assert "  L04A4:\n  NoSound;" in decoded_interface
+    assert "    jmp L03C8" in decoded_interface
+    assert "    jne L04A4" in decoded_interface
     assert "{$L TPD1BC4.OBJ}" not in decoded_interface
     assert "TPD1BC4.OBJ" not in bundle
     assert "\nvar\n" not in main

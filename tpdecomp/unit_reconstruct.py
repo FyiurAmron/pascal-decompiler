@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import Insn, basm, crt_call, db_note, disassemble, word_const_assign, writeln_call
+from .disasm import Insn, basm, crt_call, db_note, disassemble, shortenable_jump, word_const_assign, writeln_call
 from .helpers import shape_offsets
 from .mz import parse_mz
 from .reconstruct import _file_argument
@@ -73,31 +73,42 @@ def _raw_db(ins: Insn) -> str:
 
 
 def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
-               unit_entries: Dict[int, Dict[int, str]], system_seg: Optional[int]
+               unit_entries: Dict[int, Dict[int, str]], system_seg: Optional[int],
+               pascal_labels: Optional[Dict[int, str]] = None
                ) -> List[str]:
-    """One BASM statement; crossing branches stay raw to keep labels local."""
+    """One BASM statement; crossing branches stay raw to keep labels local.
+
+    `pascal_labels` names jump targets that live outside this run on
+    native Pascal statement lines (see reconstruct_linked_unit): jumps
+    render against them, while label emission stays local-only so no
+    dangling or duplicate label is ever produced.
+    """
     if not insns:
         return []
+    pascal_labels = pascal_labels or {}
     starts = {ins.addr for ins in insns}
     end = insns[-1].end
     branch_targets = {ins.branch_target for ins in insns
                       if ins.branch_target is not None}
     local_targets = {target for target in branch_targets
-                     if target in starts or target == end}
+                     if (target in starts or target == end)
+                     and target not in pascal_labels}
     labels = {target: f"@L{target:04X}" for target in local_targets}
+    rendered = dict(labels)
+    rendered.update(pascal_labels)
     lines = ["  asm"]
     for ins in insns:
         if ins.addr in labels:
             lines.append(f"    {labels[ins.addr]}:")
         if ins.mnemonic == "db" or (ins.branch_target is not None
-                                     and ins.branch_target not in local_targets):
+                                     and ins.branch_target not in rendered):
             lines.append(f"    {_raw_db(ins)}")
             continue
-        note = db_note(ins, labels, system_seg)
+        note = db_note(ins, rendered, system_seg)
         if note is not None and ins.far_call is None:
             lines.append(f"    {_raw_db(ins)}")
             continue
-        lines.append("    " + basm(ins, labels, system_seg, code_units,
+        lines.append("    " + basm(ins, rendered, system_seg, code_units,
                                     unit_entries=unit_entries))
     if end in labels:
         lines.append(f"    {labels[end]}:")
@@ -274,6 +285,20 @@ def reconstruct_linked_unit(
                 return None
 
     # Turn the span into native statements and contiguous BASM statements.
+    # A jump whose target is a native statement start in another run
+    # assembles against a Pascal label there (see build/tmp/label_probe.py:
+    # BASM accepts `jmp Lxxxx` to a declared label with exact bytes, as
+    # long as TPC would not shorten it - shortenable jumps stay data).
+    # Targets inside other BASM runs keep the current db form.
+    converted_starts = set(writes) | set(assignments) | set(calls)
+    pascal_labels = {}
+    for ins in instructions:
+        target = ins.branch_target
+        if target is None or ins.mnemonic in ("call", "lcall") \
+                or target not in converted_starts \
+                or target in pascal_labels or shortenable_jump(ins):
+            continue
+        pascal_labels[target] = f"L{target:04X}"
     source_lines: List[str] = []
     index = 0
     asm_run: List[Insn] = []
@@ -282,13 +307,16 @@ def reconstruct_linked_unit(
         if ins.addr in writes:
             if asm_run:
                 source_lines.extend(_asm_block(asm_run, code_units,
-                                               own_entries, system_seg))
+                                               own_entries, system_seg,
+                                               pascal_labels))
                 asm_run = []
             stop, _, byte_length, statement = writes[ins.addr]
             if any(other.branch_target is not None
                    and ins.addr < other.branch_target < stop
                    for other in instructions):
                 return None
+            if ins.addr in pascal_labels:
+                source_lines.append(f"  {pascal_labels[ins.addr]}:")
             source_lines.append(statement)
             while index < len(instructions) and instructions[index].addr < stop:
                 index += 1
@@ -296,26 +324,32 @@ def reconstruct_linked_unit(
         if ins.addr in assignments:
             if asm_run:
                 source_lines.extend(_asm_block(asm_run, code_units,
-                                               own_entries, system_seg))
+                                               own_entries, system_seg,
+                                               pascal_labels))
                 asm_run = []
             stop, statement = assignments[ins.addr]
             if any(other.branch_target is not None
                    and ins.addr < other.branch_target < stop
                    for other in instructions):
                 return None
+            if ins.addr in pascal_labels:
+                source_lines.append(f"  {pascal_labels[ins.addr]}:")
             source_lines.append(statement)
             index += 1
             continue
         if ins.addr in calls:
             if asm_run:
                 source_lines.extend(_asm_block(asm_run, code_units,
-                                               own_entries, system_seg))
+                                               own_entries, system_seg,
+                                               pascal_labels))
                 asm_run = []
             stop, statement = calls[ins.addr]
             if any(other.branch_target is not None
                    and ins.addr < other.branch_target < stop
                    for other in instructions):
                 return None
+            if ins.addr in pascal_labels:
+                source_lines.append(f"  {pascal_labels[ins.addr]}:")
             source_lines.append(statement)
             while index < len(instructions) and instructions[index].addr < stop:
                 index += 1
@@ -324,7 +358,8 @@ def reconstruct_linked_unit(
         index += 1
     if asm_run:
         source_lines.extend(_asm_block(asm_run, code_units,
-                                       own_entries, system_seg))
+                                       own_entries, system_seg,
+                                       pascal_labels))
 
     source = (
         f"unit {unit_name};\n"
@@ -338,7 +373,9 @@ def reconstruct_linked_unit(
         + ("uses " + ", ".join(dependencies) + ";\n" if dependencies else "")
         + "{$S-}\n"
         f"procedure {procedure};\n"
-        "begin\n"
+        + ("label " + ", ".join(pascal_labels[addr] for addr in sorted(pascal_labels))
+           + ";\n" if pascal_labels else "")
+        + "begin\n"
         + "\n".join(source_lines) + "\n"
         "end;\n"
         "{$S+}\n"

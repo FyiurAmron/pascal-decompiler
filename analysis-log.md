@@ -1930,6 +1930,18 @@
   so the fingerprint ports cross-toolchain. BOMBKI pre-entry
   holds 9 more sites outside plain pieces (not wired); its 170
   129Dh unit sites wait on the broader unit emitter.
+- Cross-run jumps in source-emitted units: the pilot's TICK-loop
+  tail (`call KeyPressed; or al,al; jne exit; jmp back`) kept its
+  backward E9 as `db` for want of a label - the target sits on a
+  converted statement in another run. BASM now accepts
+  `jmp Lxxxx` to a declared Pascal label with exact bytes (probe
+  build/tmp/label_probe.py), so targets on native statement
+  starts get `label` declarations plus prefixed lines, while
+  shortenable jumps stay data (TPC would re-encode them) and
+  mid-run targets keep the old db form. The shared margin rule
+  lives in `disasm.shortenable_jump`. The 1BC4h loop shape is a
+  `repeat..until KeyPressed` awaiting the loops family; only its
+  jump mechanics changed.
 - Crt routine calls (`crt_call`): argument setup plus a named far
   entry resolves to native Pascal, since signatures are
   stock-known (TPU arities, callee pops retf 2 / bare retf) and
