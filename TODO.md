@@ -151,9 +151,15 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    object. Other user-unit code bodies remain OMF-backed, with
    observed far-call entries exposed by P{offset} publics;
    standard-library code remains skipped. For stock-matched units
-   (1C0Fh and 1B4Ch are Crt, 1B44h is Dos date/time) those publics can
-   become real procedure names from the TPU entry tables (open;
-   OTCHLAN already calls GetTime at 1B44h:0036h).
+   those publics now carry real procedure names from the TPU entry
+   tables where a code block matches whole: BOMBKI 1C0Fh block 2
+   (placed at 003Bh) promotes its 8 observed entries (ClrScr,
+   TextColor, TextBackground, Delay, Sound, NoSound, KeyPressed,
+   ReadKey; the init entry 000Dh keeps no proc name) and Dos
+   block 1 promotes GetTime (0036h, proven by a uses-Dos bundle
+   that links the renamed public). OTCHLAN 1B4Ch keeps P-numbers:
+   its video-detect region carries a game patch, so no block
+   matches whole and entry rebasing stays unproven there (open).
 
    Order: 4 next (the procedure blocks are done, so each
    family is byte-verified per procedure region), then near-call

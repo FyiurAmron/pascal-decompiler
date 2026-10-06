@@ -1902,8 +1902,18 @@
   OTCHLAN 1B4Ch stays init-identified as Crt while its video-detect
   region carries a 35-byte game patch - the two levels disagree
   correctly (identity vs pristine body).
+- Entry promotion (`stock_entry_names`): each code hit rebases its
+  block's TPU entries to linked offsets, and an observed entry takes
+  the real name only when 7.0 and 7.01 agree on it (their Crt tables
+  are identical) and no second unit claims it. BOMBKI 1C0Fh promotes
+  8 entries; the rebuilt map carries ClrScr etc. at the original
+  offsets and the byte/relocation gate still passes. A promotion
+  loop variable shadowing the bundle `name` parameter briefly
+  renamed main outputs (BOMBKI's Crt `Window` proc sorted last and
+  masked it as WINDOW.PAS); loop variables now avoid the parameter
+  name.
 
-- Verification: `PYTHONPATH=.:tests pytest -v` passes with 185 passed
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 188 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
   both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
   and OTCHLAN 3.9s (`de.py -v`). `git diff --check` and

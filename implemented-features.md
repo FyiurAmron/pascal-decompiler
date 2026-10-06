@@ -382,4 +382,7 @@ units are still found: OTCHLAN 1B44h is stock Dos block 1
 bundle stub carries it as a `{ stock code match: ... }` comment. A
 patched body correctly matches nothing (OTCHLAN 1B4Ch stays
 init-identified as Crt while its video-detect region carries the game
-patch).
+patch). Observed entries inside matched blocks now promote to real
+TPU procedure names where 7.0/7.01 agree (BOMBKI 1C0Fh: ClrScr,
+Delay, KeyPressed, NoSound, ReadKey, Sound, TextBackground,
+TextColor; Dos GetTime); the patched 1B4Ch keeps P-numbers.

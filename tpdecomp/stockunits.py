@@ -205,6 +205,8 @@ class StockCodeHit:
     build: str
     procs: Tuple[str, ...]    # entry names of the matched block
     offset: int               # segment offset the block starts at
+    block: int = -1           # code block index inside the TPU
+    entries: Tuple[Tuple[str, int], ...] = ()  # (name, block offset) entries
 
 
 @lru_cache(maxsize=1)
@@ -305,8 +307,33 @@ def match_stock_code(code: bytes, relocs: Set[int],
                     hits.append(StockCodeHit(
                         unit=entry.unit, build=entry.build,
                         procs=tuple(name for name, _ in entry.procs),
-                        offset=base))
+                        offset=base, block=entry.block,
+                        entries=entry.procs))
                     break
             at = code.find(key, at + 1)
         # One placement per block is enough: linkers lay blocks whole.
     return hits
+
+
+def stock_entry_names(hits: List[StockCodeHit],
+                      builds: Tuple[str, ...] = ("7.01", "7.0")
+                      ) -> Dict[int, str]:
+    """Linked-offset to procedure name for entries inside matched blocks.
+
+    Each hit places one stock block; its TPU entries rebase to linked
+    offsets (`hit.offset + block offset`). A linked offset is named only
+    when every considered build agrees on one name there - 7.0 and 7.01
+    Crt tables are identical, so this fires, while any patched or
+    toolchain-foreign layout keeps its anonymous P-number. Offsets with
+    no TPU procedure (init bodies, unclaimed block starts) never map.
+    """
+    claimed: Dict[int, Dict[str, str]] = {}
+    for hit in hits:
+        if hit.build not in builds:
+            continue
+        for name, block_offset in hit.entries:
+            claimed.setdefault(hit.offset + block_offset,
+                               {})[hit.build] = name
+    return {offset: next(iter(names.values()))
+            for offset, names in claimed.items()
+            if len(set(names.values())) == 1}
