@@ -1,17 +1,18 @@
 """Multi-file TP 7.0 reconstruction for linked executable segments."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, Dict, Optional, Set, Union
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Union
 
 from .detect import detect
 from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import _pascal_ident, _var_items, analyse, reconstruct
 from .segments import proc_name, qualify_segments
-from .stockunits import identify_stock_unit, match_stock_code
+from .stockunits import identify_stock_unit, match_stock_code, stock_entry_names
 from .unit_reconstruct import UnitSource, reconstruct_linked_unit
 
 if TYPE_CHECKING:
+    from .stockunits import StockCodeHit
     from .tpu import SystemSymbols
 
 
@@ -115,6 +116,37 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             extra_publics[paragraph].update(
                 {name: offset for offset, name in entries.items()})
 
+    # Name observed entries inside stock-matched blocks with their real
+    # procedure names. A code hit places a whole stock block, so its TPU
+    # entries rebase to linked offsets (BOMBKI 1C0Fh block 2 at 003Bh:
+    # ClrScr at 01CCh, Delay at 02A8h, ...; OTCHLAN 1B44h block 1 at
+    # zero: GetTime at 0036h). Patched bodies match nothing and keep
+    # P-numbers; a name claimed by two units stays anonymous as well.
+    code_hits: Dict[int, List["StockCodeHit"]] = {}
+    proposed: Dict[int, Dict[int, str]] = {}
+    for paragraph in code_units:
+        if kinds.get(paragraph) != "unit":
+            continue
+        start, end = segment_bounds[paragraph]
+        hits = match_stock_code(
+            mz.image[start:end],
+            {offset for holder, offset in mz.relocs
+             if holder == paragraph})
+        code_hits[paragraph] = hits
+        if hits and paragraph in unit_entries:
+            proposed[paragraph] = stock_entry_names(hits)
+    claimed: Dict[str, int] = {}
+    for paragraph, names in proposed.items():
+        for offset, proc in names.items():
+            if offset in unit_entries[paragraph]:
+                claimed[proc] = claimed.get(proc, 0) + 1
+    for paragraph, names in proposed.items():
+        for offset, proc in names.items():
+            if offset in unit_entries[paragraph] and claimed[proc] == 1:
+                del extra_publics[paragraph][unit_entries[paragraph][offset]]
+                unit_entries[paragraph][offset] = proc
+                extra_publics[paragraph][proc] = offset
+
     symbols = {para: code_units[para][1] for para in code_units}
     symbols.update({para: f"TPDR{para:04X}" for para in host_of})
     dependencies = {segment: set() for segment in code_units}
@@ -211,18 +243,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 builds = ", ".join(sorted({hit.build for hit in hits}))
                 stock_note = f"{{ stock init match: {units} ({builds}) }}\n"
             else:
-                code_hits = match_stock_code(
-                    mz.image[start:end],
-                    {offset for holder, offset in mz.relocs
-                     if holder == start_para})
-                if code_hits:
+                hits_here = code_hits.get(start_para, [])
+                if hits_here:
                     by_unit: Dict[str, Set[str]] = {}
-                    for hit in code_hits:
+                    for hit in hits_here:
                         by_unit.setdefault(hit.unit.lower(),
                                            (hit.unit, set()))[1].add(hit.build)
                     stock_note = ("{ stock code match: " + ", ".join(
-                        f"{name} ({', '.join(sorted(builds))})"
-                        for name, builds in sorted(
+                        f"{unit} ({', '.join(sorted(unit_builds))})"
+                        for unit, unit_builds in sorted(
                             by_unit.values())) + " }\n")
         unit_sources[unit_name + ".PAS"] = (
             f"unit {unit_name};\n"

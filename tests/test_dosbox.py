@@ -225,7 +225,9 @@ def test_dos_unit_bundle_annotates_code_match():
 
     The Dos unit segment carries no init, so only the code matcher
     fires; the stub stays an opaque OMF object whose bytes rebuild
-    exactly, and the comment names the match.
+    exactly, and the comment names the match. The observed GetTime
+    entry uses its real name in the stub and in the main program,
+    which the rebuild links.
     """
     _require_toolchain("7.01")
     output = dosbox.compile_all("7.01", {"DU": (
@@ -240,6 +242,12 @@ def test_dos_unit_bundle_annotates_code_match():
                  if "{ stock code match: Dos (" in bundle[name]]
     assert len(dos_stubs) == 1
     unit = dos_stubs[0]
+    assert "procedure GetTime; far;" in bundle[unit]
+    assert "procedure P0036" not in bundle[unit]
+    mains = [name for name in bundle if name.endswith(".PAS")
+             and not name.startswith("TPD")]
+    assert len(mains) == 1
+    assert "GetTime" in bundle[mains[0]]
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
     objects = {filename: contents for filename, contents in bundle.items()
@@ -416,10 +424,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             segment for segment, name in map_segments.items()
             if name == f"TPD{start_para:04X}")
     assert link_map.publics[(linked_segments[0x1BC4], 0x022B)] == "P022B"
-    for offset in (0x01CC, 0x0263, 0x027D, 0x02A8, 0x02D4,
-                   0x0301, 0x0308, 0x031A):
+    # The Crt entries link under their promoted stock names.
+    for offset, entry in ((0x01CC, "ClrScr"), (0x0263, "TextColor"),
+                           (0x027D, "TextBackground"), (0x02A8, "Delay"),
+                           (0x02D4, "Sound"), (0x0301, "NoSound"),
+                           (0x0308, "KeyPressed"), (0x031A, "ReadKey")):
         assert link_map.publics[(linked_segments[0x1C0F], offset)] \
-            == f"P{offset:04X}"
+            == entry
     hosts = {}
     for start_para, _ in original.relocation_segment_ranges()[1:]:
         if kinds.get(start_para) == "filler":

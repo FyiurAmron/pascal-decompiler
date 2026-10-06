@@ -1651,6 +1651,48 @@ def test_stock_code_identifies_dos_date_block():
         bcode, {o for h, o in parse_mz(bombki).relocs if h == bseg.paragraph}))
 
 
+def test_stock_entries_promote_to_real_names():
+    """Observed entries inside stock-matched blocks use TPU proc names."""
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.stockunits import (
+        StockCodeHit, match_stock_code, stock_entry_names, stock_unit_code)
+    if not stock_unit_code():
+        pytest.skip("no toolchains with stock TPUs installed")
+    from tpdecomp.segments import qualify_segments
+    bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bseg = next(s for s in qualify_segments(bombki) if s.paragraph == 0x1C0F)
+    bcode = bytes(parse_mz(bombki).image[
+        bseg.paragraph * 16:bseg.paragraph * 16 + bseg.size])
+    names = stock_entry_names(match_stock_code(
+        bcode, {o for h, o in parse_mz(bombki).relocs if h == bseg.paragraph}))
+    # Every TPU entry in the matched block rebases (base 003Bh); only the
+    # observed ones rename bundle publics, and the init body (000Dh) maps
+    # to no procedure.
+    assert names == {0x177: "TextMode", 0x18C: "Window", 0x1CC: "ClrScr",
+                     0x1E6: "ClrEol", 0x1FA: "InsLine", 0x1FF: "DelLine",
+                     0x21F: "GotoXY", 0x24B: "WhereX", 0x257: "WhereY",
+                     0x263: "TextColor", 0x27D: "TextBackground",
+                     0x295: "LowVideo", 0x29B: "HighVideo",
+                     0x2A1: "NormVideo", 0x2A8: "Delay", 0x2D4: "Sound",
+                     0x301: "NoSound", 0x308: "KeyPressed",
+                     0x31A: "ReadKey", 0x33C: "AssignCrt"}
+    assert 0x0D not in names
+    # Builds that disagree on a name keep the anonymous P-number.
+    clash = [StockCodeHit(unit="Crt", build="7.01", procs=("Delay",),
+                          offset=0x3B, block=2, entries=(("Delay", 0x26D),)),
+             StockCodeHit(unit="Crt", build="7.0", procs=("Sound",),
+                          offset=0x3B, block=2, entries=(("Sound", 0x26D),))]
+    assert stock_entry_names(clash) == {}
+    assert stock_entry_names([]) == {}
+    from tpdecomp.project import reconstruct_bundle
+    bundle = reconstruct_bundle(bombki, "BOMBKI.EXE")
+    stub = bundle["TPD1C0F.PAS"]
+    assert "procedure ClrScr; far;" in stub
+    assert "procedure P01CC" not in stub
+    assert "procedure P000D; far;" in stub  # init keeps no proc name
+    assert "\n    call ClrScr" in bundle["BOMBKI.PAS"]
+
+
 def test_bundle_merges_filler_and_annotates_stdlib():
     """Filler emits no unit: it merges into the preceding blob.
 
@@ -1686,13 +1728,14 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "call P022B" in main
     assert "TPDR1BC4 + 022Bh" not in main
     frameless_unit = bundle["TPD1C0F.PAS"]
-    for offset in (0x01CC, 0x0263, 0x027D, 0x02A8, 0x02D4,
-                   0x0301, 0x0308, 0x031A):
-        entry = f"P{offset:04X}"
+    for offset, entry in ((0x01CC, "ClrScr"), (0x0263, "TextColor"),
+                          (0x027D, "TextBackground"), (0x02A8, "Delay"),
+                          (0x02D4, "Sound"), (0x0301, "NoSound"),
+                          (0x0308, "KeyPressed"), (0x031A, "ReadKey")):
         assert f"procedure {entry}; far;\n" in frameless_unit
         assert f"procedure {entry}; external;\n" in frameless_unit
-    assert "call P01CC" in main
-    assert "call P02A8" in main
+    assert "call ClrScr" in main
+    assert "call Delay" in main
     assert "TPDR1C0F + " not in main
     obj = make_binary_object(b"\x90" * 8, "P", extra_publics={"Q": 8})
     assert b"TPDR1D49" not in obj and b"\x01Q" in obj
