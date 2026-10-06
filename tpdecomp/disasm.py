@@ -499,6 +499,95 @@ def write_mixed_call(insns: List[Insn], index: int,
     return file_off, long1_off, lit_off, long2_off, char_byte, length
 
 
+# Crt routines with trivially emittable calls: no arguments, one
+# word, or one byte (stock arities verified against the 7.01 TPU:
+# Delay/Sound/TextColor/TextBackground take one, the rest none).
+# KeyPressed/ReadKey return values and need expression or branch
+# contexts, so they never match here.
+_CRT_ARMLESS = frozenset({"ClrScr", "NoSound"})
+_CRT_WORD_ARG = frozenset({"Delay", "Sound"})
+_CRT_BYTE_ARG = frozenset({"TextColor", "TextBackground"})
+
+
+def crt_call(insns: List[Insn], index: int,
+             entries: Dict[int, Dict[int, str]]
+             ) -> Optional[Tuple[str, Tuple[Tuple[str, int], ...], int]]:
+    """(name, args, byte length) for a Crt routine call, else None.
+
+    Item 5 follow-up: argument setup plus a far call into a named
+    Crt entry resolves to a native Pascal call statement, since the
+    callee's signature is stock-known and the segment is preserved
+    whole (no helper moves, so converted calls rebuild byte-exactly
+    with no gate substitution). `entries` maps segment paragraphs
+    to observed far-call entry names (see project.unit_entries);
+    segments without entries - including System helpers - never
+    match. Shapes (probe build/tmp/crtcall_probe.py):
+
+        call Name                                     (armless)
+        mov ax, N    ; push ax ; call Name            (word const)
+        push word ptr [W] ; call Name                 (word var;
+            TPC pushes the variable directly, no mov first)
+        mov al, c    ; push ax ; call Name            (byte const)
+        mov al, [b]  ; push ax ; call Name            (byte var,
+            low byte even of a word variable)
+
+    The far call carries a relocated segment word, but the setup
+    must be reloc-free. Args return as ("imm", value) or ("var",
+    offset); rendering against the variable model is the caller's
+    job - all stock parameters here are unsigned, so no signed
+    adjustment ever applies.
+    """
+    if index >= len(insns):
+        return None
+    first = insns[index]
+
+    def entry_name(ins: Insn) -> Optional[str]:
+        if ins.mnemonic != "lcall" or ins.far_call is None:
+            return None
+        return (entries.get(ins.far_call[0]) or {}).get(ins.far_call[1])
+
+    if first.mnemonic == "lcall":
+        name = entry_name(first)
+        if name in _CRT_ARMLESS:
+            return name, (), len(first.raw)
+        return None
+    if first.reloc:
+        return None
+    # (setup insns, arg) for the four argument forms; the variable
+    # word form has no push of its own.
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+            and len(first.raw) == 3:
+        setup, arg, kinds = [first], ("imm", int.from_bytes(
+            first.raw[1:3], "little")), _CRT_WORD_ARG
+    elif first.mnemonic == "push" and first.raw[:2] == b"\xff\x36" \
+            and len(first.raw) == 4:
+        setup, arg, kinds = [first], ("var", int.from_bytes(
+            first.raw[2:4], "little")), _CRT_WORD_ARG
+    elif first.mnemonic == "mov" and first.raw[:1] == b"\xb0" \
+            and len(first.raw) == 2:
+        setup, arg, kinds = [first], ("imm", first.raw[1]), _CRT_BYTE_ARG
+    elif first.mnemonic == "mov" and first.raw[:1] == b"\xa0" \
+            and len(first.raw) == 3:
+        setup, arg, kinds = [first], ("var", int.from_bytes(
+            first.raw[1:3], "little")), _CRT_BYTE_ARG
+    else:
+        return None
+    rest = insns[index + 1:]
+    if setup[0].raw[:2] != b"\xff\x36":
+        if not rest or rest[0].mnemonic != "push" or rest[0].reloc \
+                or rest[0].raw != b"\x50":
+            return None
+        setup = setup + [rest[0]]
+        rest = rest[1:]
+    if not rest:
+        return None
+    name = entry_name(rest[0])
+    if name not in kinds:
+        return None
+    used = setup + [rest[0]]
+    return name, (arg,), sum(len(ins.raw) for ins in used)
+
+
 def random_call(insns: List[Insn], index: int,
                 helpers: Dict[int, HelperShape]
                 ) -> Optional[Tuple[int, int, bool, int, int]]:

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import Insn, basm, db_note, disassemble, word_const_assign, writeln_call
+from .disasm import Insn, basm, crt_call, db_note, disassemble, word_const_assign, writeln_call
 from .helpers import shape_offsets
 from .mz import parse_mz
 from .reconstruct import _file_argument
@@ -226,6 +226,39 @@ def reconstruct_linked_unit(
             value -= 0x10000
         assignments[ins.addr] = (ins.end, f"  Globals.{variable[0]} := {value};")
 
+    # Crt routine calls (Delay/Sound/TextColor/TextBackground plus the
+    # armless ClrScr/NoSound) become native call statements: the
+    # callee lives in the preserved Crt segment, so converted calls
+    # rebuild byte-exactly with no substitution. KeyPressed/ReadKey
+    # return values and never match.
+    calls: Dict[int, Tuple[int, str]] = {}
+    for index in range(len(instructions)):
+        if index in consumed:
+            continue
+        hit = crt_call(instructions, index, unit_entries)
+        if hit is None:
+            continue
+        name, args, _ = hit
+        if not args:
+            text = f"  {name};"
+        elif args[0][0] == "imm":
+            text = f"  {name}({args[0][1]});"
+        else:
+            variable = variables.get(args[0][1])
+            if variable is None or variable[1] not in ("word", "integer"):
+                continue
+            text = f"  {name}(Globals.{variable[0]});"
+        first = instructions[index]
+        stop = first.addr + hit[2]
+        last = index
+        while last + 1 < len(instructions) \
+                and instructions[last + 1].addr < stop:
+            last += 1
+        if any(pos in consumed for pos in range(index, last + 1)):
+            continue
+        consumed.update(range(index, last + 1))
+        calls[first.addr] = (stop, text)
+
     # A far relocation must remain an assembler instruction to preserve its
     # segment fixup. Reject any target the current bundle cannot name safely.
     own_entries = unit_entries
@@ -272,6 +305,20 @@ def reconstruct_linked_unit(
                 return None
             source_lines.append(statement)
             index += 1
+            continue
+        if ins.addr in calls:
+            if asm_run:
+                source_lines.extend(_asm_block(asm_run, code_units,
+                                               own_entries, system_seg))
+                asm_run = []
+            stop, statement = calls[ins.addr]
+            if any(other.branch_target is not None
+                   and ins.addr < other.branch_target < stop
+                   for other in instructions):
+                return None
+            source_lines.append(statement)
+            while index < len(instructions) and instructions[index].addr < stop:
+                index += 1
             continue
         asm_run.append(ins)
         index += 1

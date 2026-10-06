@@ -8,7 +8,7 @@ from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import _pascal_ident, _var_items, analyse, reconstruct
 from .segments import proc_name, qualify_segments
-from .stockunits import identify_stock_unit, match_stock_code, stock_entry_names
+from .stockunits import identify_stock_unit, match_stock_code, stock_entry_names, stock_signature
 from .unit_reconstruct import UnitSource, reconstruct_linked_unit
 
 if TYPE_CHECKING:
@@ -230,11 +230,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         extras = sorted(extra_publics[start_para])
         entry_names = set(unit_entries.get(start_para, {}).values())
         declarations = "".join(
-            f"procedure {extra}; far;\n" if extra in entry_names
+            f"procedure {extra}{stock_signature(extra)}; far;\n"
+            if extra in entry_names
             else f"procedure {extra};\n"
             for extra in extras)
         external_declarations = "".join(
-            f"procedure {extra}; external;\n" for extra in extras)
+            f"procedure {extra}{stock_signature(extra)}; external;\n"
+            for extra in extras)
         stock_note = ""
         if kinds.get(start_para) == "unit":
             hits = identify_stock_unit(data, start_para)

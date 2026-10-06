@@ -139,6 +139,13 @@ subsets. Unit literal runs are proven first-used in order with
 no cross-span sharing, so per-procedure emission needs no
 expression rendering.
 
+Calls into named Crt entries with matching argument setup
+(`mov`/`push` plus far call) emit as native Pascal
+(`Delay(5000);`, `TextBackground(G019E);`, `ClrScr;`); the
+callee segment is preserved whole so no substitution applies.
+Stub interfaces spell the four single-word signatures out,
+since bare entries make TPC reject arguments.
+
 The TPC-generated call sites match the original except for probe-verified
 helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
 instead of 0900h) and relocation to TPC's System segment instead of the

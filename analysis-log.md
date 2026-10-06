@@ -1930,6 +1930,19 @@
   so the fingerprint ports cross-toolchain. BOMBKI pre-entry
   holds 9 more sites outside plain pieces (not wired); its 170
   129Dh unit sites wait on the broader unit emitter.
+- Crt routine calls (`crt_call`): argument setup plus a named far
+  entry resolves to native Pascal, since signatures are
+  stock-known (TPU arities, callee pops retf 2 / bare retf) and
+  the Crt segment is preserved whole (converted calls rebuild
+  byte-exactly, no gate substitution, reloc counts unchanged).
+  Probes CRT/CRTU prove bare calls, `mov ax,imm`/`push [w]`
+  word args, and `mov al,imm`/`mov al,[b]` byte args (low byte,
+  even of a word variable; Integer vars accepted like Word).
+  Game sites: ClrScr/NoSound bare, Delay/Sound/TextColor consts,
+  2 in the body and 22 in source-emitted 1BC4h; the four
+  single-word signatures are spelled in the stub interface
+  (bare entries make TPC reject arguments with Error 85).
+  KeyPressed/ReadKey return values and never match.
 - General Write recognizer (`write_stmt`, compositional over
   argument lists of any length): file setup, value groups
   (string literal/variable, long variable/computed, char
