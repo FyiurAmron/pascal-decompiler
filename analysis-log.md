@@ -1788,7 +1788,14 @@
   assignment kinds, with the assign literal last - matching span05's run
   ending in 36EBh. The `str_const_assign` recognizer is landed with
   pinned tests (2 BOMBKI sites, both into the G0564 string variable);
-  `_plain_spans` integration and the span05 bundle gate are still open.
+  span05 integration and its bundle gate have since landed (see below).
+
+- Write-arity integration: `_writemix_sites` plus Integer variable
+  names feed the unified order and a five-argument `Write(...);`
+  emission branch (67 bytes, 30 instructions consumed). All 16 sites
+  share file 07A2h, Integer longs 019Ch/01D4h, and `'>'`; nothing newly
+  converts yet (span16 waits on its comparisons), so output is
+  byte-identical and the boundary is pinned by test.
 
 - Equality polarity probes (EQB, build/tmp/eqpolar_probe.py): TPU blocks
   prove `if S = 'lit'` compiles to compare plus JNE over the body and
@@ -1831,8 +1838,8 @@
   Static pins: one assign statement, thirteen WriteLn, span04's 2B75h
   record still data.
 
-- Verification: `PYTHONPATH=.:tests pytest -v` passes with 180 passed
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 181 passed
   and 2 skipped, including the BOMBKI bundle byte/relocation gate and
   both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
-  and OTCHLAN 3.7s (`de.py -v`). `git diff --check` and
+  and OTCHLAN 4.1s (`de.py -v`). `git diff --check` and
   file newline/whitespace checks pass.
