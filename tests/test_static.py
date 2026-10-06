@@ -1262,6 +1262,72 @@ def test_body_random_statements_emit():
     assert "  G0180 := Random(100) + 1;" in found
 
 
+def test_readln_call_shapes():
+    """`ReadLn(Text, s)`: 30 body sites, 19 pre-entry, synthetic rejects.
+
+    Probes RD/RD1 in build/tmp/read_probe.py prove the 29-byte shape:
+    file setup, string setup, `mov ax, 0FFh` maxlen, the string arm,
+    the terminator, and IOResult. Every BOMBKI site reads the Input
+    file into the same string with full maxlen. Plain `Read(f, s)`
+    ends with the Write closer instead and does not match.
+    """
+    from tpdecomp.disasm import readln_call
+    from tpdecomp.reconstruct import _pre_entry_segments, _readln_sites
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    body = list(split.body)
+    sites = []
+    for n in range(len(body)):
+        got = readln_call(body, n, helpers)
+        if got is not None:
+            sites.append((body[n].addr,) + got)
+    assert len(sites) == 30
+    assert {site[4] for site in sites} == {29}
+    assert {site[1] for site in sites} == {0x6A2}
+    assert {site[2] for site in sites} == {0x564}
+    assert {site[3] for site in sites} == {0xFF}
+    assert sites[0] == (sites[0][0], 0x6A2, 0x564, 0xFF, 29)
+    pre = _readln_sites(split.pre_entry, set(pre_relocs), helpers)
+    assert len(pre) == 19
+    assert all(length == 29 for _, _, _, length in pre.values())
+    shapes = {0x6C6: HelperShape("text_read_str", 6, True, ""),
+              0x59D: HelperShape("text_readln", 4, True, ""),
+              0x291: HelperShape("io_check", 0, False, "")}
+    setup = bytes.fromhex("bf a2 06 1e 57 bf 64 05 1e 57 b8 ff 00 50")
+    read = list(disassemble(
+        setup + bytes.fromhex("9a c6 06 71 1c 9a 9d 05 71 1c"
+                              " 9a 91 02 71 1c"), 0, set()))
+    assert readln_call(read, 0, shapes) == (0x6A2, 0x564, 0xFF, 29)
+    # Plain Read ends with the closer, not the terminator.
+    plain = list(disassemble(
+        setup + bytes.fromhex("9a c6 06 71 1c 9a fe 05 71 1c"
+                              " 9a 91 02 71 1c"), 0, set()))
+    assert readln_call(plain, 0, shapes) is None
+    # A relocated setup word is not this shape; a short maxlen still
+    # matches (the 0xFF gate lives at emission, by declared size).
+    moved = list(disassemble(
+        setup + bytes.fromhex("9a c6 06 71 1c 9a 9d 05 71 1c"
+                              " 9a 91 02 71 1c"), 0, {0}))
+    assert readln_call(moved, 0, shapes) is None
+    short = list(disassemble(
+        bytes.fromhex("bf a2 06 1e 57 bf 64 05 1e 57 b8 0a 00 50")
+        + bytes.fromhex("9a c6 06 71 1c 9a 9d 05 71 1c"
+                        " 9a 91 02 71 1c"), 0, set()))
+    assert readln_call(short, 0, shapes) == (0x6A2, 0x564, 0x0A, 29)
+
+
+def test_body_readln_statements_emit():
+    """Body and plain-piece ReadLn sites emit as Pascal."""
+    text = reconstruct((Path(__file__).parent / "BOMBKI.EXE").read_bytes(),
+                       "BOMBKI.EXE")
+    found = [line for line in text.splitlines() if "ReadLn(" in line]
+    assert len(found) == 45
+    assert "  ReadLn(G06A2, G0564);" in found
+
+
 def test_qualify_segments_bombki():
     """BOMBKI segments: main, four user units, stdlib, filler.
 
@@ -1805,15 +1871,17 @@ def test_bundle_merges_filler_and_annotates_stdlib():
 
 
 def test_helper_shapes_bombki_system():
-    """Entry-shape catalog: 11 runtime helpers by body fingerprint.
+    """Entry-shape catalog: 13 runtime helpers by body fingerprint.
 
     Offsets move per program (block linking) but bodies do not;
     5 of the original 7 verify byte-identically in small tp70 fixtures
     (the string pair has no fixture coverage - no string ops there),
     and the 3 Write arms verify byte-identically against stock 7.01
     output (probe W5P). Random's core verifies byte-identically
-    against stock 7.01 output (probe RND1). Names are working labels;
-    probes promote each to the Pascal construct it serves.
+    against stock 7.01 output (probe RND1); the Read pair verifies
+    against a stock 7.01 Read/ReadLn link (probes RD/RD1) with
+    per-link words masked. Names are working labels; probes promote
+    each to the Pascal construct it serves.
     """
     from tpdecomp.helpers import helper_shape, shape_offsets
     from tpdecomp.mz import parse_mz
@@ -1824,7 +1892,7 @@ def test_helper_shapes_bombki_system():
         "str_eq", "str_insert", "file_assign", "file_open",
         "text_write_str", "text_writeln", "io_check",
         "text_write_long", "text_write_char", "text_write_close",
-        "random_limit"}
+        "random_limit", "text_read_str", "text_readln"}
     assert found[0x9D7].pops == 8 and not found[0x9D7].framed
     assert found[0x900].pops == 10 and not found[0x900].framed
     assert found[0x2E6].pops == 8 and not found[0x2E6].framed
@@ -1838,6 +1906,10 @@ def test_helper_shapes_bombki_system():
     assert found[0x5FE].pops == 4 and found[0x5FE].framed
     assert found[0xBE4].name == "random_limit"
     assert found[0xBE4].pops == 2 and not found[0xBE4].framed
+    assert found[0x6C6].name == "text_read_str"
+    assert found[0x6C6].pops == 6 and found[0x6C6].framed
+    assert found[0x59D].name == "text_readln"
+    assert found[0x59D].pops == 4 and found[0x59D].framed
     assert helper_shape(b"\x00" * 64, 0) is None
     assert helper_shape(b"\x90", 0) is None
 

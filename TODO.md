@@ -113,10 +113,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    interactions), and a converted signature's
    frame/StackCheck bytes must be byte-compared against
    the original. Runtime-helper entry shapes live in
-   `tpdecomp/helpers.py` (11 helpers fingerprinted; the original 7
+   `tpdecomp/helpers.py` (13 helpers fingerprinted; the original 7
    2026-10-05, promoted to Insert/Assign/Reset/Rewrite/Append/
    Write/WriteLn/if-= by probe, plus the 3 Write arms verified
-   against stock 7.01 output). First family catalogued
+   against stock 7.01 output, plus Random and the Read pair).
+   First family catalogued
    2026-10-05: word constant assignment (`mov word ptr [imm],imm`
    as `Gxxxx := N;`, probe wordasg_probe plus `word_const_assign`
    with anchored tests; BOMBKI 98 pre-entry + 89 body sites).
@@ -137,7 +138,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    removes the data-base pad. TPC's WriteStr helper target differs
    from BOMBKI's (0670h vs 0701h), and the six calls relocate to
    TPC's System segment; the bundle gate pins those exact
-   call-site substitutions. Next: the broader unit emitter, then the remaining families (longint assignments, Read/ReadLn, string operations, loops, case, boolean). Landed 2026-10-06: pre-entry word stores convert in plain pieces (43 sites alongside the existing 89 body sites; bundle gate passes). Landed 2026-10-06: body `W := Random(N)[+1]` (20 sites; fingerprinted helper, probe-verified const/var-limit and +1 shapes; scaled and `+ 2` forms excluded; gate counts the moved fixups).
+   call-site substitutions. Next: the broader unit emitter, then the remaining families (longint assignments, Read/ReadLn, string operations, loops, case, boolean). Landed 2026-10-06: pre-entry word stores convert in plain pieces (43 sites alongside the existing 89 body sites; bundle gate passes). Landed 2026-10-06: body `W := Random(N)[+1]` (20 sites; fingerprinted helper, probe-verified const/var-limit and +1 shapes; scaled and `+ 2` forms excluded; gate counts the moved fixups). Landed 2026-10-06: `ReadLn(Text, s)` (30 body + 15 pre-entry plain sites; masked fingerprints for the link-dependent core words, probe-verified shape with explicit Input file; plain `Read`, short strings, and the char arm stay open).
 
 5. Resolve calls: System and runtime far calls to native
    identifiers via SystemSymbols where named, via the

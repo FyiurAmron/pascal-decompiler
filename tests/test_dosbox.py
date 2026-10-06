@@ -19,11 +19,11 @@ from tpdecomp.helpers import shape_offsets
 from tpdecomp.segments import qualify_segments
 from tpdecomp.reconstruct import (
     _cond_sites, _plain_spans, _pre_entry_listing, _pre_entry_segments,
-    _procedure_spans, _strassign_sites, _var_items, _var_name_map,
-    _writemix_sites, _writeln_sites, analyse, body_bytes,
+    _procedure_spans, _readln_sites, _strassign_sites, _var_items,
+    _var_name_map, _writemix_sites, _writeln_sites, analyse, body_bytes,
     normalized_body, render_data_inline,
 )
-from tpdecomp.disasm import random_call
+from tpdecomp.disasm import random_call, readln_call
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
 pytestmark = pytest.mark.dosbox
@@ -367,6 +367,32 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # Every converted site rebuilds byte-exactly at its original
     # position with TPC's helper targets: WriteLn and mixed arms keep
     # their offsets here, the bounded copy and equality helpers move.
+    # TPC's Read pair offsets are discovered, not pinned: the string
+    # arm and terminator move per link, IOResult does not.
+    read_sites = _readln_sites(split.pre_entry, pre_relocs, helpers)
+    assert len(read_sites) == 19
+    rebuilt_bounds = dict(
+        parse_mz(output["BOMBKI.EXE"]).relocation_segment_ranges())
+    new_shapes = shape_offsets(
+        rebuilt.image[system_para * 16:rebuilt_bounds[system_para] * 16])
+    new_helpers = {}
+    for offset, shape in new_shapes.items():
+        if shape.name in ("text_read_str", "text_readln", "io_check"):
+            new_helpers.setdefault(shape.name, offset)
+    assert set(new_helpers) == {"text_read_str", "text_readln", "io_check"}
+    for address in sorted(read_sites):
+        if not in_plain_span(address):
+            continue
+        expected_read = bytearray(split.pre_entry[address:address + 29])
+        for rel, helper in (
+                (14, new_helpers["text_read_str"]),
+                (19, new_helpers["text_readln"]),
+                (24, new_helpers["io_check"])):
+            expected_read[rel + 1:rel + 3] = helper.to_bytes(2, "little")
+            expected_read[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
+        rebuilt_read = rebuilt.image[
+            main_segment * 16 + address:main_segment * 16 + address + 29]
+        assert rebuilt_read == expected_read, f"readln site {address:04X}h"
     for address, (_, _, _) in sorted(write_sites.items()):
         if not in_plain_span(address):
             continue
@@ -469,6 +495,30 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     assert random_converted == 20
     assert sources["BOMBKI"].count(":= Random(") == 20
     converted += random_converted
+    # Body ReadLn(Text, string) statements (see readln_call): each
+    # moves three helper fixups (string arm, terminator, IOResult)
+    # to TPC's System segment, mirroring _body_items.
+    readln_text = {o for o, (n, k) in var_names.items() if k == "text"}
+    readln_string = {o for o, (n, k) in var_names.items()
+                     if k == "string"}
+    readln_converted = 0
+    for n in range(len(split.body)):
+        got = readln_call(split.body, n, helpers)
+        if got is None:
+            continue
+        file_off, str_off, maxlen, _ = got
+        if maxlen != 0xFF or file_off not in readln_text \
+                or str_off not in readln_string:
+            continue
+        readln_converted += 1
+    assert readln_converted == 30
+    assert sources["BOMBKI"].count("ReadLn(") == 45
+    converted += 3 * readln_converted
+    # Converted pre-entry ReadLn sites move three fixups each, exactly
+    # like the body ones; the per-site loop above already verified
+    # their bytes with TPC's helper targets.
+    converted += 3 * sum(1 for address in read_sites
+                         if in_plain_span(address))
     expected[linked_segments[original_system_seg]] -= converted
     expected[system_para] += 3 + converted
     rebuilt_targets = Counter(

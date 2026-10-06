@@ -15,8 +15,9 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, basm, db_note, disassemble, random_call,
-                     str_const_assign, str_eq_cmp, sweep_until,
-                     word_const_assign, writeln_call, write_mixed_call)
+                     readln_call, str_const_assign, str_eq_cmp,
+                     sweep_until, word_const_assign, writeln_call,
+                     write_mixed_call)
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 
@@ -411,6 +412,27 @@ def _cond_sites(data: bytes, relocs: Set[int],
             sites[group[n].addr] = got
             literals.setdefault(got[1], text.get(got[1], b""))
     return sites, {off: value for off, value in literals.items() if value}
+
+
+def _readln_sites(data: bytes, relocs: Set[int],
+                  helpers: Dict[int, HelperShape]
+                  ) -> Dict[int, Tuple[int, int, int, int]]:
+    """ReadLn call sites of a pre-entry.
+
+    Returns `sites` mapping a site's first address to its (file
+    offset, string offset, maxlen, byte length) per
+    disasm.readln_call. Unlike the WriteLn family no literal is
+    involved, so there is nothing to hoist or merge.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple[int, int, int, int]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = readln_call(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+    return sites
 
 
 def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None,
@@ -904,7 +926,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      mixed: Optional[Dict[int, Tuple[int, int, int, int, int, int]]] = None,
                      int_names: Optional[Dict[int, str]] = None,
                      conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None,
-                     word_names: Optional[Dict[int, str]] = None
+                     word_names: Optional[Dict[int, str]] = None,
+                     readln: Optional[Dict[int, Tuple[int, int, int, int]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -1091,6 +1114,16 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     sub = emit_one(sub)
                 lines.append(_Line("  end;", stmt=True))
                 return sub
+            rsite = readln.get(i.addr) if (in_plain and readln) else None
+            if rsite is not None and rsite[0] in text_names \
+                    and rsite[1] in string_names and rsite[2] == 0xFF:
+                file_off, str_off, _, length = rsite
+                lines.append(_Line(f"  ReadLn({text_names[file_off]}, "
+                                   f"{string_names[str_off]});",
+                                   nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                # The 11 instructions of the shape are consumed here.
+                return idx + 11
             if i.mnemonic == "db":
                 run_db(i.addr, i.end, byte_items)
                 return idx + 1
@@ -1581,6 +1614,7 @@ def _asm_groups(data: bytes,
     assign_sites: Dict[int, Tuple[int, int, int]] = {}
     mixed_sites: Dict[int, Tuple[int, int, int, int, int, int]] = {}
     cond_sites: Dict[int, Tuple[int, int, int, int, str]] = {}
+    readln_sites: Dict[int, Tuple[int, int, int, int]] = {}
     helpers: Dict[int, HelperShape] = {}
     literals: Dict[int, bytes] = {}
     text_names: Dict[int, str] = {}
@@ -1603,6 +1637,8 @@ def _asm_groups(data: bytes,
             mixed_sites, mixed_literals = _writemix_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
             cond_sites, cond_literals = _cond_sites(
+                split.pre_entry, pre_entry_relocs, helpers)
+            readln_sites = _readln_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
             literals = {**literals, **assign_literals, **mixed_literals,
                         **cond_literals}
@@ -1629,7 +1665,7 @@ def _asm_groups(data: bytes,
             unit_entries=unit_entries, assign=assign_sites,
             string_names=string_names, mixed=mixed_sites,
             int_names=int_names, conds=cond_sites,
-            word_names=word_names)
+            word_names=word_names, readln=readln_sites)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers)
@@ -1650,7 +1686,8 @@ def _asm_groups(data: bytes,
         plain=plain_spans, unit_entries=unit_entries,
         assign=assign_sites, string_names=string_names,
         mixed=mixed_sites, int_names=int_names,
-        conds=cond_sites, word_names=word_names) if split.pre_entry else []
+        conds=cond_sites, word_names=word_names,
+        readln=readln_sites) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     # Entries map before _mark_plain drops plain frames: the frame lines
@@ -1747,8 +1784,9 @@ def _body_items(split: Split, labels: Dict[int, str],
     # consumed instruction past the first carries a label (a branch
     # into the middle would lose its target). Overlapping matches
     # keep the first; anything else stays bytes.
-    random_sites: Dict[int, Tuple[str, str, int, int]] = {}
+    readln_sites: Dict[int, Tuple[str, str, int]] = {}
     consumed: Set[int] = set()
+    random_sites: Dict[int, Tuple[str, str, int, int]] = {}
     if helpers is not None and var_names is not None:
         for n in range(len(split.body)):
             first = split.body[n].addr
@@ -1779,8 +1817,37 @@ def _body_items(split: Split, labels: Dict[int, str],
                 continue
             random_sites[first] = (entry[0], limit_text, inc, length)
             consumed.update(taken)
+    if helpers is not None and var_names is not None:
+        text_names = {off: name for off, (name, kind)
+                      in var_names.items() if kind == "text"}
+        string_names = {off: name for off, (name, kind)
+                        in var_names.items() if kind == "string"}
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            got = readln_call(split.body, n, helpers)
+            if got is None:
+                continue
+            file_off, str_off, maxlen, length = got
+            if maxlen != 0xFF or file_off not in text_names \
+                    or str_off not in string_names:
+                continue
+            taken = [first]
+            cost = len(split.body[n].raw)
+            m = n + 1
+            while cost < length and m < len(split.body):
+                taken.append(split.body[m].addr)
+                cost += len(split.body[m].raw)
+                m += 1
+            if cost != length or any(addr in labels for addr in taken[1:]):
+                continue
+            readln_sites[first] = (text_names[file_off],
+                                   string_names[str_off], length)
+            consumed.update(taken)
     for i in split.body:
-        if i.addr in consumed and i.addr not in random_sites:
+        if i.addr in consumed and i.addr not in random_sites \
+                and i.addr not in readln_sites:
             continue
         if i.addr in random_sites:
             if i.addr in labels:
@@ -1788,6 +1855,13 @@ def _body_items(split: Split, labels: Dict[int, str],
             name, limit_text, inc, length = random_sites[i.addr]
             plus = " + 1" if inc else ""
             items.append(_Line(f"  {name} := Random({limit_text}){plus};",
+                               nbytes=length, stmt=True))
+            continue
+        if i.addr in readln_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            file_name, str_name, length = readln_sites[i.addr]
+            items.append(_Line(f"  ReadLn({file_name}, {str_name});",
                                nbytes=length, stmt=True))
             continue
         if i.addr in labels:
