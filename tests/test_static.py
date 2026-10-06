@@ -802,6 +802,78 @@ def test_writeln_call_rejects_near_shape():
     assert writeln_call(moved, 0, helpers) is None
 
 
+def test_write_stmt_general_shapes():
+    """Compositional Write/WriteLn over argument lists of any length.
+
+    The game links arities from one bare long to a twelve-argument
+    monster; per-arity recognizers cannot cover them. `write_stmt`
+    parses file setup, value groups (string literal/variable, long
+    variable/computed, char immediate), and the closer-or-terminator
+    tail in one forward pass. Probes W5 (long/char arms), W678
+    (bare long, true string pair, string variable), and W0
+    (length-1 literal is a char) prove each group kind; the
+    combinations reuse the same codegen additively.
+    """
+    from tpdecomp.disasm import write_stmt, writeln_call, write_mixed_call
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, _ = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    body = list(split.body)
+    sites = []
+    for n in range(len(body)):
+        got = write_stmt(body, n, helpers)
+        if got is not None:
+            sites.append((body[n].addr,) + got)
+    # Old recognizers are exact subsets: same addresses, same lengths.
+    old_singles = {body[n].addr
+                   for n in range(len(body))
+                   if writeln_call(body, n, helpers) is not None}
+    new_singles = {addr for addr, _, groups, ln, length in sites
+                   if tuple(g[0] for g in groups) == ("str",) and ln}
+    assert new_singles == old_singles
+    assert len(new_singles) == 230
+    assert {length for addr, _, _, _, length in sites
+            if addr in new_singles} == {28}
+    old_mixed = {body[n].addr
+                 for n in range(len(body))
+                 if write_mixed_call(body, n, helpers) is not None}
+    new_mixed = {addr for addr, _, groups, ln, length in sites
+                 if tuple(g[0] for g in groups) == ("long", "str", "long", "char")
+                 and not ln}
+    assert new_mixed == old_mixed
+    assert len(new_mixed) == 29
+    # Rejected: file setup with no value group before the terminator.
+    noargs = list(disassemble(bytes.fromhex("bfa2071e57")
+                              + bytes.fromhex("9add05711c9a9102711c"), 0, set()))
+    assert write_stmt(noargs, 0, helpers) is None
+    # Rejected: a relocated setup word is not the plain sequence.
+    moved = list(disassemble(bytes.fromhex("bfa2071e57bf00000e5731c050")
+                             + bytes.fromhex("9a0107711c9add05711c9a9102711c"),
+                             0, {0}))
+    assert write_stmt(moved, 0, helpers) is None
+    # Rejected: closer where the Ln tail belongs and vice versa.
+    shapes = {0x701: HelperShape("text_write_str", 6, True, ""),
+              0x5DD: HelperShape("text_writeln", 4, True, ""),
+              0x5FE: HelperShape("text_write_close", 4, True, ""),
+              0x291: HelperShape("io_check", 0, False, "")}
+    call = lambda off: b"\x9a" + off.to_bytes(2, "little") + b"\x71\x1c"  # noqa: E731
+    base = bytes.fromhex("bfa2071e57bf00000e5731c050")
+    # A single string with the closer tail is a valid Write (non-Ln).
+    assert write_stmt(list(disassemble(base + call(0x701) + call(0x5FE)
+                                       + call(0x291), 0, set())),
+                      0, shapes) == (0x7A2, (("str", "cs", 0),), False, 28)
+    assert write_stmt(list(disassemble(base + call(0x701) + call(0x5DD)
+                                       + call(0x291), 0, set())),
+                      0, shapes) == (0x7A2, (("str", "cs", 0),), True, 28)
+    # Truncated tails (missing IOResult) match nothing.
+    assert write_stmt(list(disassemble(base + call(0x701) + call(0x5DD),
+                                       0, set())), 0, shapes) is None
+    assert write_stmt(list(disassemble(base + call(0x701) + call(0x5FE),
+                                       0, set())), 0, shapes) is None
+
+
 def test_str_const_assign_shape_recognised():
     """`S := 'literal'` sites: 2 in BOMBKI, 19 bytes each.
 
@@ -1616,6 +1688,57 @@ def test_unit_literal_runs_precede_framed_procedures():
     assert sum(1 for start, end in analysis.spans
                if segment[start:start + 3] == b"\x55\x89\xe5"
                and segment[end - 2:end] == b"\x5D\xCB") == 1
+
+
+def test_unit_run_coverage_first_use_order():
+    """Every unit run record is first-used in order, inside its span.
+
+    0F5Dh (12 spans, 214 records), 129Dh (33 spans, 432 records),
+    and 1BC4h (1 span, 15 records): the compositional Write plus
+    string-assign and string-compare shapes name every run record
+    exactly once, in run order, with no uncovered records and none
+    shared across spans - the literal premise of per-procedure
+    [run, proc] emission. Span 1233h's 0x1186h record, missed by
+    the per-arity recognizers, is first-used by a (String, Long)
+    Write. No unit span contains a computed-long group, so unit
+    emission needs no expression rendering.
+    """
+    from tpdecomp.disasm import disassemble, write_stmt
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.segments import analyse_unit, unit_run_coverage
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[0x1C71]
+    helpers = shape_offsets(mz.image[0x1C71 * 16:end * 16])
+    for paragraph, nspans, nrecords in ((0x0F5D, 12, 214), (0x129D, 33, 432),
+                                        (0x1BC4, 1, 15)):
+        coverage = unit_run_coverage(data, paragraph)
+        assert len(coverage) == nspans
+        assert sum(len(span.records) for span in coverage) == nrecords
+        for span in coverage:
+            assert span.uncovered == ()
+            assert span.foreign == ()
+            assert [offset for offset, _ in span.first_uses] == list(span.records)
+        analysis = analyse_unit(data, paragraph)
+        base = paragraph * 16
+        segment = bytes(mz.image[base:base + analysis.size])
+        relocs = {offset for holder, offset in mz.relocs
+                  if holder == paragraph}
+        computed = 0
+        for start, stop in analysis.spans:
+            body = disassemble(segment[start:stop], start,
+                               {offset for offset in relocs
+                                if start <= offset < stop})
+            for pos in range(len(body)):
+                hit = write_stmt(body, pos, helpers)
+                if hit is not None and any(
+                        group[0] == "long*" for group in hit[1]):
+                    computed += 1
+        assert computed == 0
+    by_span = {span.span[0]: span
+               for span in unit_run_coverage(data, 0x0F5D)}
+    assert (0x1186, "write") in by_span[0x1233].first_uses
 
 
 def test_unit_string_candidates_avoid_spans_and_relocations():

@@ -131,6 +131,14 @@ argument, so TPC binds its own always-open files; disk file
 discovered per link, and the rebuilt title renders at runtime
 instead of aborting with 105.
 
+General `Write`/`WriteLn` statements parse compositionally
+(file setup, any number of string/long/char groups, closer or
+terminator plus check), covering arities from one bare long to
+twelve mixed arguments; the old per-arity shapes are exact
+subsets. Unit literal runs are proven first-used in order with
+no cross-span sharing, so per-procedure emission needs no
+expression rendering.
+
 The TPC-generated call sites match the original except for probe-verified
 helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
 instead of 0900h) and relocation to TPC's System segment instead of the

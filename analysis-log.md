@@ -1930,6 +1930,23 @@
   so the fingerprint ports cross-toolchain. BOMBKI pre-entry
   holds 9 more sites outside plain pieces (not wired); its 170
   129Dh unit sites wait on the broader unit emitter.
+- General Write recognizer (`write_stmt`, compositional over
+  argument lists of any length): file setup, value groups
+  (string literal/variable, long variable/computed, char
+  immediate), closer-or-terminator tail. Game-wide arities run
+  from 844 bare `(S,)` and 66 bare `(L,)` through `(S,L)`,
+  `(L,S)`, `(S,S)`, `(S,L,C)`, `(L,S,L,C)` to a 12-argument
+  monster; every width is default-zero and every char value is
+  an immediate (`>`, `%`, `/`). Probes W678 prove bare-long,
+  true string pair, and string-variable forms. The old
+  per-arity recognizers are exact subsets (same addresses and
+  lengths); matches never overlap. `unit_run_coverage` proves
+  the emitter's literal premise for all three emittable units:
+  0F5D 12/12 spans, 129D 33/33, 1BC4 1/1 order-exact with zero
+  uncovered and zero cross-span records (span 1233h's 0x1186h
+  included via `(S,L)`). No unit span contains a computed-long
+  group (those live only in body/pre-entry code), so unit
+  emission needs no expression rendering.
 - Unit-emitter aiming survey (BOMBKI 0F5Dh/129Dh reached code):
   shape-start counts are dominated by already-landed families
   (0F5D: 124 WriteLn, 93 eq, 48 word, 15 mixed, 15 ReadLn,
