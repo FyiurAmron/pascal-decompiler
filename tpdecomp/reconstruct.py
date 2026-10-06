@@ -903,7 +903,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      string_names: Optional[Dict[int, str]] = None,
                      mixed: Optional[Dict[int, Tuple[int, int, int, int, int, int]]] = None,
                      int_names: Optional[Dict[int, str]] = None,
-                     conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None
+                     conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None,
+                     word_names: Optional[Dict[int, str]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -937,7 +938,10 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     `conds` maps a string-compare site's address to its (variable
     offset, literal offset, jump target, byte length, condition) per
     disasm.str_eq_cmp; such a site becomes an `if` statement whose body
-    runs to the jump target, keeping unconverted bytes numeric. That
+    runs to the jump target, keeping unconverted bytes numeric.
+    `word_names` maps a data offset to its (Pascal name, kind) for word
+    and Integer variables; a constant store there becomes a `G := N;`
+    statement exactly as in _body_items. That
     is what lets the procedure be emitted as a plain
     procedure (see _plain_spans): TPC hoists the literal into the code
     segment right before that procedure and re-emits the same three
@@ -1055,6 +1059,21 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 # The 30 instructions of the shape are consumed here.
                 return idx + 30
+            whit = word_const_assign(i) if in_plain else None
+            # `_var_name_map` also carries Text, string, and Integer
+            # entries for other statements; a word store never targets
+            # those, and rendering against one would be wrong, so the
+            # kind is checked here exactly as in _body_items.
+            if whit is not None and whit[0] in (word_names or {}) \
+                    and word_names[whit[0]][1] in ("word", "integer"):
+                name, kind = word_names[whit[0]]
+                value = whit[1]
+                if kind == "integer" and value >= 0x8000:
+                    value -= 0x10000
+                lines.append(_Line(f"  {name} := {value};",
+                                   nbytes=len(i.raw), stmt=True,
+                                   span=(i.addr, i.end)))
+                return idx + 1
             csite = conds.get(i.addr) if in_plain else None
             if csite is not None and csite[0] in string_names \
                     and csite[1] in literals:
@@ -1592,6 +1611,9 @@ def _asm_groups(data: bytes,
                             if kind == "string"}
             int_names = {off: name for off, (name, kind) in (var_names or {}).items()
                          if kind == "integer"}
+            word_names = {off: (name, kind)
+                          for off, (name, kind) in (var_names or {}).items()
+                          if kind in ("word", "integer")}
             plain_spans, hoisted = _plain_spans(
                 split.pre_entry, pre_entry_relocs, writeln_sites,
                 literals, text_names, assign_sites, string_names,
@@ -1605,7 +1627,8 @@ def _asm_groups(data: bytes,
             text_names=text_names, hoisted=hoisted, plain=plain_spans,
             unit_entries=unit_entries, assign=assign_sites,
             string_names=string_names, mixed=mixed_sites,
-            int_names=int_names, conds=cond_sites)
+            int_names=int_names, conds=cond_sites,
+            word_names=word_names)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries)
@@ -1626,7 +1649,7 @@ def _asm_groups(data: bytes,
         plain=plain_spans, unit_entries=unit_entries,
         assign=assign_sites, string_names=string_names,
         mixed=mixed_sites, int_names=int_names,
-        conds=cond_sites) if split.pre_entry else []
+        conds=cond_sites, word_names=word_names) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     # Entries map before _mark_plain drops plain frames: the frame lines

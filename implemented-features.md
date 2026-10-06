@@ -104,7 +104,7 @@ same first-use order TPC hoists them across kinds; each variable must be a
 known `Text`, string, or Integer, and the original frame and epilogue must
 match TPC's plain procedure bytes under `{$S-}`. The original frame/epilogue
 are then omitted, the compiler regenerates them, and the duplicate `db`
-records are removed. Ten BOMBKI pieces meet these conditions, including
+records are removed. Word constant stores to known word/Integer globals convert alongside, exactly as in the main block. Ten BOMBKI pieces meet these conditions, including
 span16 with 68 `if` conditions over `begin`/`end` bodies (uniform wrapping
 is byte-transparent). Piece entries map before plain frames drop, or body
 calls to span entries miss. Piece 0Bh makes file I/O visible to TPC, so the
