@@ -14,10 +14,11 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, _label_decl, basm, crt_call, db_note,
-                     disassemble, random_call, readln_call,
-                     shortenable_jump, str_const_assign, str_eq_cmp,
-                     sweep_until, word_const_assign, writeln_call,
+from .disasm import (Insn, _label_decl, basm, close_call, crt_call,
+                     db_note, disassemble, random_call, read_int_call,
+                     readln_call, shortenable_jump, str_const_assign,
+                     str_eq_cmp, sweep_until, word_const_assign,
+                     writeln_call,
                      write_mixed_call)
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
@@ -2031,10 +2032,73 @@ def _body_items(split: Split, labels: Dict[int, str],
                 continue
             crt_sites[first] = (name, arg_text, length)
             consumed.update(taken)
+    readint_sites: Dict[int, Tuple[int, str, str, bool, int]] = {}
+    close_sites: Dict[int, Tuple[int, str, int]] = {}
+    if helpers is not None and var_names is not None:
+        text_names = {off: name for off, (name, kind)
+                      in var_names.items() if kind == "text"}
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            got = read_int_call(split.body, n, helpers)
+            if got is None:
+                continue
+            file_off, dest, terminator, length = got
+            if file_off not in text_names:
+                continue
+            if dest[0] == "word":
+                entry = var_names.get(dest[1])
+                if entry is None or entry[1] not in ("word", "integer"):
+                    continue
+            elif dest[0] == "long":
+                entry = var_names.get(dest[1])
+                if entry is None or entry[1] != "longint":
+                    continue
+            else:
+                continue
+            taken = [first]
+            cost = len(split.body[n].raw)
+            m = n + 1
+            while cost < length and m < len(split.body):
+                taken.append(split.body[m].addr)
+                cost += len(split.body[m].raw)
+                m += 1
+            if cost != length or any(addr in labels for addr in taken[1:]):
+                continue
+            readint_sites[first] = (file_off, text_names[file_off],
+                                    entry[0], terminator, length)
+            consumed.update(taken)
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            got = close_call(split.body, n, helpers)
+            if got is None:
+                continue
+            file_off, length = got
+            # Close always names its file; the standard pair stays
+            # implicit-only and is never closed in game code.
+            if file_off not in text_names \
+                    or file_off in (STANDARD_INPUT, STANDARD_OUTPUT):
+                continue
+            taken = [first]
+            cost = len(split.body[n].raw)
+            m = n + 1
+            while cost < length and m < len(split.body):
+                taken.append(split.body[m].addr)
+                cost += len(split.body[m].raw)
+                m += 1
+            if cost != length or any(addr in labels for addr in taken[1:]):
+                continue
+            close_sites[first] = (file_off, text_names[file_off], length)
+            consumed.update(taken)
     for i in split.body:
         if i.addr in consumed and i.addr not in random_sites \
                 and i.addr not in readln_sites \
-                and i.addr not in crt_sites:
+                and i.addr not in crt_sites \
+                and i.addr not in readint_sites \
+                and i.addr not in close_sites:
             continue
         if i.addr in random_sites:
             if i.addr in labels:
@@ -2058,6 +2122,23 @@ def _body_items(split: Split, labels: Dict[int, str],
             name, arg_text, length = crt_sites[i.addr]
             items.append(_Line(f"  {name}({arg_text});" if arg_text
                                else f"  {name};",
+                               nbytes=length, stmt=True))
+            continue
+        if i.addr in readint_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            file_off, file_name, dest_name, terminator, length = \
+                readint_sites[i.addr]
+            name = "ReadLn" if terminator else "Read"
+            items.append(_Line(f"  {name}({_file_argument(file_name, file_off)}"
+                               f"{dest_name});",
+                               nbytes=length, stmt=True))
+            continue
+        if i.addr in close_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            _, file_name, length = close_sites[i.addr]
+            items.append(_Line(f"  Close({file_name});",
                                nbytes=length, stmt=True))
             continue
         if i.addr in labels:

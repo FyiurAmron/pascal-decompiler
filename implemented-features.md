@@ -124,6 +124,15 @@ terminator, and the IOResult check, each rebuilding with TPC's
 helper targets (discovered per link for the Read pair). Plain
 `Read`, short strings, and other arms stay bytes.
 
+Numeric `Read/ReadLn(f, x)` converts in the main block (3 sites)
+and in 129D (2 sites), all terminator-form word reads: file
+setup, the fingerprinted integer arm, the word store, the
+terminator, and the IOResult check. TPC 7.01 lowers integer reads
+through its own per-link arm in the same 23-byte shape, so the
+gate substitutes the arm by fingerprint name; the arm's
+System-data pointer moves per link and stays masked. Byte and
+LongInt stores, pre-entry reads, and `Close` stay bytes.
+
 File statements naming 06A2h/07A2h (the standard Input/Output
 pair, opened only by the dead Crt init) emit without a file
 argument, so TPC binds its own always-open files; disk file

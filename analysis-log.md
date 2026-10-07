@@ -2181,3 +2181,21 @@
   helper move. Byte-store reads (9 sites, all in assembler-only
   pre-entry) stay BASM: no byte kind is modeled, and units/body
   only ever store words.
+- Unknown-helper step 2 landed 2026-10-07: numeric Read/ReadLn
+  converts in body (3 sites) and 129D (2 sites), all
+  terminator-form word reads from implicit Input. TPC 7.01 lowers
+  `ReadLn(Input, i)` through its own per-link integer arm in the
+  same 23-byte shape (probe RDINT in build/tmp/rdint_probe.py:
+  file setup, arm, store, terminator, IOResult), so the gate
+  substitutes the arm by fingerprint name exactly like every other
+  helper move. The arm's `mov ax, imm` System-data pointer moves
+  per link (game 0764h, minimal link 066Ch, maximal link 0764h),
+  so text_read_int moved from exact to masked fingerprints (bytes
+  10-11 masked, opcode kept); the mask also fires in OTCHLAN's
+  System, whose body has zero matching sites. Close converts
+  nowhere yet (both game sites sit in assembler-only pre-entry),
+  but its recognizer is wired in body and units symmetrically.
+  Pre-entry reads (80) stay BASM: span 7D80 needs Assign
+  conversion plus plain-span extension, and its LongInt/byte
+  dests are unmodeled. Runtime proof: INTTEST reads 41 as Integer
+  and prints 42. Metric: BOMBKI (1007, 14588), 129D (1416, 4646).

@@ -15,10 +15,11 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, _label_decl, basm, crt_call, db_note,
-                      disassemble, near_call_pair, or_chain, random_call,
-                      readln_call, shortenable_jump, str_const_assign,
-                      str_eq_cmp, word_const_assign, word_copy, write_stmt)
+from .disasm import (Insn, _label_decl, basm, close_call, crt_call,
+                      db_note, disassemble, near_call_pair, or_chain,
+                      random_call, read_int_call, readln_call,
+                      shortenable_jump, str_const_assign, str_eq_cmp,
+                      word_const_assign, word_copy, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
 from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _file_argument
@@ -410,6 +411,50 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 return None
             statement = (f"  ReadLn({_file_argument(ctx.prefix + variable[0], file_off)}"
                          f"{ctx.prefix}{target[0]});")
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+            pos = stop
+            continue
+        hit = read_int_call(instructions, pos, ctx.helpers)
+        if hit is not None:
+            file_off, dest, terminator, byte_length = hit
+            stop = take(pos, byte_length)
+            variable = ctx.variables.get(file_off)
+            if stop is None or variable is None \
+                    or variable[1] != "text":
+                return None
+            if dest[0] == "word":
+                entry = ctx.variables.get(dest[1])
+                if entry is None or entry[1] not in ("word", "integer"):
+                    return None
+            elif dest[0] == "long":
+                entry = ctx.variables.get(dest[1])
+                if entry is None or entry[1] != "longint":
+                    return None
+            else:
+                # Byte stores have no modeled kind; like the main
+                # program, units leave them as BASM.
+                return None
+            name = "ReadLn" if terminator else "Read"
+            statement = (f"  {name}("
+                         f"{_file_argument(ctx.prefix + variable[0], file_off)}"
+                         f"{ctx.prefix}{entry[0]});")
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+            pos = stop
+            continue
+        hit = close_call(instructions, pos, ctx.helpers)
+        if hit is not None:
+            file_off, byte_length = hit
+            stop = take(pos, byte_length)
+            variable = ctx.variables.get(file_off)
+            if stop is None or variable is None \
+                    or variable[1] != "text" \
+                    or file_off in (STANDARD_INPUT, STANDARD_OUTPUT):
+                return None
+            # Close always names its file; the standard pair stays
+            # implicit-only and is never closed in game code.
+            statement = f"  Close({ctx.prefix}{variable[0]});"
             consumed.update(range(pos, stop))
             found.flats[first.addr] = (instructions[stop - 1].end, [statement])
             pos = stop

@@ -492,9 +492,9 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1002, 14604)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1007, 14588)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (675, 539)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (1414, 4664)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (1416, 4646)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (170, 10)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -1856,8 +1856,11 @@ def test_body_readln_statements_emit():
     text = reconstruct((Path(__file__).parent / "BOMBKI.EXE").read_bytes(),
                        "BOMBKI.EXE")
     found = [line for line in text.splitlines() if "ReadLn(" in line]
-    assert len(found) == 45
+    assert len(found) == 48
     assert "  ReadLn(G0564);" in found
+    assert "  ReadLn(G01D0);" in found
+    assert "  ReadLn(G01CC);" in found
+    assert "  ReadLn(G01CA);" in found
 
 
 def test_qualify_segments_bombki():
@@ -2499,7 +2502,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 1414 pascal, 4664 asm (76.7% asm)\n" in report
+    assert "TPD129D.PAS: 1416 pascal, 4646 asm (76.6% asm)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (0.0% asm) " \
         "[binary object, stdlib Crt equivalent]" in report
     assert "TPD0F5D.PAS: 675 pascal, 539 asm (44.4% asm)\n" in report
@@ -2535,7 +2538,8 @@ def test_bundle_decodes_second_unit():
     assert "TPD129D.OBJ" not in bundle
     assert unit.count("  if (") == 3
     assert len(re.findall(r"^  P[0-9A-F]{4};$", unit, re.M)) == 68
-    assert unit.count("ReadLn(") == 2
+    assert unit.count("ReadLn(") == 4
+    assert unit.count("ReadLn(TPD1BC4.Globals.G019E);") == 2
     assert unit.count("Random(") == 77
     host = bundle["TPD1BC4.PAS"]
     for field in ("G01B4: Integer;", "G01BA: Word;", "G01BC: Word;",
@@ -2704,9 +2708,12 @@ def test_helper_shapes_bombki_system():
     output (probe W5P). Random's core verifies byte-identically
     against stock 7.01 output (probe RND1); the Read pair verifies
     against a stock 7.01 Read/ReadLn link (probes RD/RD1) with
-    per-link words masked. The Read-integer, Close, and LongInt
-    cores verify byte-identically against a stock 7.01 maximal link
-    (probe MAXREF in build/tmp/maxref_probe.py). Names are working
+    per-link words masked. The Read-integer arm verifies against a
+    stock 7.01 maximal link (probe MAXREF in
+    build/tmp/maxref_probe.py) and a minimal integer-Read link
+    (probe RDINT in build/tmp/rdint_probe.py) with its System-data
+    pointer masked; the Close and LongInt cores verify
+    byte-identically against the maximal link. Names are working
     labels; probes promote each to the Pascal construct it serves.
     """
     from tpdecomp.helpers import helper_shape, shape_offsets
@@ -2739,6 +2746,17 @@ def test_helper_shapes_bombki_system():
     assert found[0x59D].pops == 4 and found[0x59D].framed
     assert found[0x72D].name == "text_read_int"
     assert found[0x72D].pops == 0 and found[0x72D].framed
+    # The masked System-data pointer moves per link (RDINT's minimal
+    # link carries 6C 06 where the game has 64 07); the entry opcode
+    # stays compared, so a changed pointer still matches while a
+    # changed opcode does not.
+    assert helper_shape(bytes(system[:0x72D])
+                        + bytes.fromhex("558bec83ec20c45e06b86c06b920008d")
+                        + bytes(system[0x72D + 16:]), 0x72D).name == \
+        "text_read_int"
+    assert helper_shape(bytes(system[:0x72D])
+                        + bytes.fromhex("558bec83ec20c45e06bb6407b920008d")
+                        + bytes(system[0x72D + 16:]), 0x72D) is None
     assert found[0x3BE].name == "file_close"
     assert found[0x3BE].pops == 4 and found[0x3BE].framed
     assert found[0x7BD].name == "long_mul"

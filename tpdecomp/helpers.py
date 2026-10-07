@@ -6,9 +6,11 @@ routines are identified by 16 body bytes instead: helper bodies
 are byte-identical across programs of one build (verified for 5
 of the original 7 against tests/fixtures/tp70/*.EXE; the string
 pair has no fixture coverage, and the 3 Write arms verify against
-stock 7.01 output; the Read-integer, Close, and LongInt cores
-verify byte-identically against a stock 7.01 maximal link in
-build/tmp/maxref_probe.py). Names are working labels with observed
+stock 7.01 output; the Read pair and the Read-integer arm verify
+against stock 7.01 links in build/tmp/maxref_probe.py and
+build/tmp/rdint_probe.py with per-link words masked, and the
+Close and LongInt cores verify byte-identically against the
+maximal link). Names are working labels with observed
 behavior, not toolchain symbols; probes promote each to the
 Pascal construct it serves. `pops` is the callee-popped RET
 count, `framed` whether the body opens with push bp / mov bp,sp.
@@ -52,9 +54,6 @@ _SHAPES: List[tuple] = [
      "Write(f, char) arm: ax value plus a width word (probe W5)"),
     ("558becc45e0626837f1a00740a833e3c", "text_write_close", 4, True,
      "Write(f, ...) closer: pops the file pointer (probe W5)"),
-    ("558bec83ec20c45e06b86407b920008d", "text_read_int", 0, True,
-     "Read(f, x: Integer) arm: file pointer only, word result in ax"
-     " (probe RD701; game byte stores take al the same way)"),
     ("b001558becc47e0626817d02b1d77418", "file_close", 4, True,
      "Close(f): validates the text magic, DOS-closes, marks closed"
      " (probe RD701)"),
@@ -91,6 +90,14 @@ _SHAPES_MASKED = [
     ("558becc45e06b8bb0533d2e8eefe750a",
      "ffffffffffffff0000ffffff0000ffff", "text_readln", 4, True,
      "ReadLn terminator: file pointer only, skips to end of line"),
+    # Game bytes 072Dh: 55 8B EC 83 EC 20 C4 5E 06 B8 64 07 B9 20 00 8D;
+    # the minimal link has 6C 06 in place of 64 07 (probe RDINT in
+    # build/tmp/rdint_probe.py: same arm, same 23-byte call shape,
+    # per-link System-data pointer).
+    ("558bec83ec20c45e06b86407b920008d",
+     "ffffffffffffffffffff0000ffffffff", "text_read_int", 0, True,
+     "Read(f, x: Integer) arm: file pointer only, word result in ax"
+     " (probe RD701; game byte stores take al the same way)"),
 ]
 
 

@@ -23,7 +23,9 @@ from tpdecomp.reconstruct import (
     _var_name_map, _writemix_sites, _writeln_sites, analyse, body_bytes,
     normalized_body, render_data_inline,
 )
-from tpdecomp.disasm import disassemble, random_call, readln_call, str_const_assign, str_eq_cmp, write_stmt
+from tpdecomp.disasm import (close_call, disassemble, random_call,
+                           read_int_call, readln_call, str_const_assign,
+                           str_eq_cmp, write_stmt)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
 pytestmark = pytest.mark.dosbox
@@ -315,6 +317,24 @@ def test_implicit_file_io_runs_clean():
     assert "IOTEST.EXE" in output, output.get("IOTEST.LOG", b"").decode("latin1")
     out = _run_exe(output["IOTEST.EXE"], "IOTEST.EXE", b"abc\r\n")
     assert out == b"hello-title\r\nnum=42\r\ngot:abc\r\n"
+
+
+def test_implicit_integer_read_runs_clean():
+    """Implicit ReadLn(Integer) runs: the integer-arm lowering reads.
+
+    Converted `ReadLn(G01Dx)` statements name Input implicitly and
+    TPC lowers them through its per-link integer arm (probe RDINT
+    in build/tmp/rdint_probe.py); this pins the behavior end to
+    end alongside the byte gate: stdin parses as a number.
+    """
+    _require_toolchain("7.01")
+    output = dosbox.compile_all("7.01", {"INTTEST": (
+        "program INTTEST;\nvar I: Integer;\nbegin\n"
+        "  ReadLn(I);\n"
+        "  WriteLn(I + 1);\nend.\n")})
+    assert "INTTEST.EXE" in output, output.get("INTTEST.LOG", b"").decode("latin1")
+    out = _run_exe(output["INTTEST.EXE"], "INTTEST.EXE", b"41\r\n")
+    assert out == b"42\r\n"
 
 
 def _tpc_standard_files(code: bytes, relocs) -> tuple:
@@ -641,8 +661,34 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             continue
         readln_converted += 1
     assert readln_converted == 30
-    assert sources["BOMBKI"].count("ReadLn(") == 45
-    converted += 3 * readln_converted
+    assert sources["BOMBKI"].count("ReadLn(TPD1BC4.Globals.G0564);") == 45
+    # Body ReadLn(Input, integer) statements (see read_int_call):
+    # the same file setup, integer arm, word store, terminator, and
+    # IOResult as the string form, so three fixups each - but the
+    # arm is the game's own 072Dh where TPC links its per-link
+    # integer arm (probe RDINT in build/tmp/rdint_probe.py: same
+    # 23-byte shape, per-link System-data pointer), substituted by
+    # fingerprint name exactly like every other helper move. The
+    # destination must name a known word/integer global, mirroring
+    # _body_items (the game's LongInt and byte reads live in
+    # assembler-only pre-entry, never in the body).
+    readint_converted = 0
+    for n in range(len(split.body)):
+        got = read_int_call(split.body, n, helpers)
+        if got is None:
+            continue
+        file_off, dest, terminator, _ = got
+        if file_off not in readln_text or not terminator:
+            continue
+        if dest[0] != "word" or var_names.get(dest[1], ("", ""))[1] \
+                not in ("word", "integer"):
+            continue
+        readint_converted += 1
+    assert readint_converted == 3
+    assert sources["BOMBKI"].count("ReadLn(") == 48
+    for dest in ("G01CA", "G01CC", "G01D0"):
+        assert f"ReadLn(TPD1BC4.Globals.{dest});" in sources["BOMBKI"]
+    converted += 3 * readln_converted + 3 * readint_converted
     # Converted pre-entry ReadLn sites move three fixups each, exactly
     # like the body ones; the per-site loop above already verified
     # their bytes with TPC's helper targets.
@@ -774,11 +820,12 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                             for recognizer, tag in (
                                     (str_const_assign, "strassign"),
                                     (random_call, "random"),
-                                    (readln_call, "readln")):
+                                    (readln_call, "readln"),
+                                    (read_int_call, "readint")):
                                 found = recognizer(body, index, helpers)
                                 if found is None:
                                     continue
-                                if tag == "readln":
+                                if tag in ("readln", "readint"):
                                     old_file = int.from_bytes(
                                         expected[body[index].addr + 1:
                                                  body[index].addr + 3],
@@ -863,11 +910,12 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                             for recognizer, tag in (
                                     (str_const_assign, "strassign"),
                                     (random_call, "random"),
-                                    (readln_call, "readln")):
+                                    (readln_call, "readln"),
+                                    (read_int_call, "readint")):
                                 found = recognizer(body, index, helpers)
                                 if found is None:
                                     continue
-                                if tag == "readln":
+                                if tag in ("readln", "readint"):
                                     old_file = int.from_bytes(
                                         expected[body[index].addr + 1:
                                                  body[index].addr + 3],
@@ -900,7 +948,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                     assert total == byte_length
             assert converted_counts == {"write": 274, "cond": 164,
                                         "readln": 2, "random": 77,
-                                        "strassign": 10}, converted_counts
+                                        "strassign": 10, "readint": 2}, \
+                converted_counts
         start = linked_segment * 16
         assert rebuilt.image[start:start + len(expected)] == expected, unit
 
