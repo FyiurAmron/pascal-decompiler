@@ -639,6 +639,94 @@ def word_copy(insns: List[Insn], index: int
     return dst, src, len(first.raw) + len(second.raw)
 
 
+def repeat_bool_end(insns: List[Insn], index: int
+                    ) -> Optional[Tuple[int, int, int, int]]:
+    """(call segment, call offset, loop top, byte length) for boolean loops.
+
+    Item 4 statement catalog. The shape is a boolean-valued far
+    call tested inline with a backward conditional jump (probe
+    REP1 in build/tmp/rep1_probe.py: `repeat ... until
+    KeyPressed` is exactly `call`, `or al, al`, `je`-back):
+
+        lcall seg:off ; or al, al ; je top
+
+    The call carries a relocated segment word, so the caller
+    resolves the entry name (KeyPressed here - the only observed
+    and probed boolean loop) instead of the offset. `test al,
+    al` and forward or taken-unequal forms stay bytes: the game
+    shows one site, all `or` plus `je`-back.
+    """
+    if index + 3 > len(insns):
+        return None
+    call, test, jump = insns[index:index + 3]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    if test.reloc or test.raw != b"\x08\xc0":
+        return None
+    if jump.reloc or jump.mnemonic != "je" or len(jump.raw) != 2:
+        return None
+    # Backward only: the decoded target wraps unsigned, so read
+    # the displacement signed straight off the raw byte.
+    disp = jump.raw[1] - 0x100 if jump.raw[1] >= 0x80 else jump.raw[1]
+    if disp >= 0:
+        return None
+    seg, off = call.far_call
+    length = len(call.raw) + len(test.raw) + len(jump.raw)
+    return seg, off, jump.addr + 2 + disp, length
+
+
+def repeat_cond_end(insns: List[Insn], index: int
+                    ) -> Optional[Tuple[str, int, int, int, str, int, int, int]]:
+    """(form, a, b, width, jcc, top, exit, byte length) for repeat ends.
+
+    Item 4 statement catalog. The shape is the exit test of a
+    `repeat body until cond` loop with a far body (probe REP1:
+    near bodies test inline with a backward jump, far bodies
+    skip forward past the back-jump - which is always short,
+    since it only clears the 3-byte transfer):
+
+        cmp [D], C ; jcc exit ; jmp top      (exit past the transfer)
+
+    Only mem-imm equality exits occur in the game (29 `jne`,
+    one `je`); relational and reg-mem exits stay bytes. The
+    until relation is the jump's own taken-meaning (`jne` exits
+    on not-equal, so `until A <> B` - no inversion, unlike the
+    `if` reading whose body runs on the untaken path). Constant
+    rendering follows the destination kind exactly as in
+    num_cond, which shares the width rules.
+    """
+    if index + 3 > len(insns):
+        return None
+    cmp, skip, back = insns[index:index + 3]
+    if cmp.reloc or cmp.mnemonic != "cmp" \
+            or cmp.raw[:2] not in (b"\x83\x3e", b"\x81\x3e"):
+        return None
+    if (len(cmp.raw), cmp.raw[:2]) not in ((5, b"\x83\x3e"),
+                                           (6, b"\x81\x3e")):
+        return None
+    if skip.reloc or skip.mnemonic not in ("je", "jne") \
+            or len(skip.raw) != 2 or skip.branch_target is None:
+        return None
+    if back.reloc or back.mnemonic != "jmp" or back.raw[:1] != b"\xe9" \
+            or len(back.raw) != 3 or back.branch_target is None:
+        return None
+    # Backward only; the decoded target wraps unsigned, so read
+    # the displacement signed straight off the raw bytes.
+    back_disp = int.from_bytes(back.raw[1:3], "little", signed=True)
+    if back_disp >= 0:
+        return None
+    top = back.addr + 3 + back_disp
+    if skip.branch_target != back.end:
+        return None
+    width = 1 if cmp.raw[:2] == b"\x83\x3e" else 2
+    dest = int.from_bytes(cmp.raw[2:4], "little")
+    value = cmp.raw[4] if width == 1 \
+        else int.from_bytes(cmp.raw[4:6], "little")
+    length = len(cmp.raw) + len(skip.raw) + len(back.raw)
+    return "mem", dest, value, width, skip.mnemonic, top, \
+        skip.branch_target, length
+
+
 # Skip jump for `if A rel B then`, by mnemonic: the source relation
 # plus, for ordering relations, the operand signedness the jump
 # tests ("u" unsigned, "s" signed; equality is kind-free). Probes

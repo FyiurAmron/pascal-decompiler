@@ -17,9 +17,10 @@ from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, JCC_SKIP, _label_decl, basm, close_call,
                      crt_call, db_note, disassemble, long_arith_assign,
                      num_cond, random_call, read_int_call, readln_call,
-                     shortenable_jump, str_const_assign, str_eq_cmp,
-                     sweep_until, word_arith_assign, word_const_assign,
-                     word_zero_assign, writeln_call,
+                     repeat_bool_end, repeat_cond_end, shortenable_jump,
+                     str_const_assign, str_eq_cmp, sweep_until,
+                     word_arith_assign, word_const_assign, word_zero_assign,
+                     writeln_call,
                      write_mixed_call)
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
@@ -2347,6 +2348,129 @@ def _body_items(split: Split, labels: Dict[int, str],
             n = addr_index[first]
             consumed.update(split.body[k].addr for k in
                             range(n, fall_idx))
+    # Repeat loops (see repeat_bool_end/repeat_cond_end): a body run
+    # from a loop top to an exit test that jumps back. R2 tests a
+    # numeric condition past the back-jump (`cmp; jcc exit; jmp
+    # top`, exit taken-meaning kept: `jne` exits on not-equal, so
+    # `until A <> B`); R1 tests a boolean call inline (`call
+    # KeyPressed; or al, al; je`-back, so `until KeyPressed`).
+    # Tops take no bytes (pure markers, coexisting with any site
+    # there, `repeat` emitting first); end shapes consume their
+    # instructions. A loop covering most of the body stays BASM:
+    # its range would pin the split and fail Error 124. Bodies
+    # obey the if rules (no jumps out but to the body's own end,
+    # labels joined only from within, consumed origins ignored
+    # as invisible); strictly interleaved blocks keep the later
+    # starter. The `repeat` line carries the end position as a
+    # ref (with a def on the `until` line) so the splitter never
+    # cuts the pairing apart.
+    repeat_tops: Dict[int, int] = {}
+    repeat_ends: Dict[int, Tuple[str, int]] = {}
+    if var_names is not None:
+        body_span = (split.body[-1].end - split.body[0].addr) \
+            if split.body else 0
+        accepted_rep: List[Tuple[int, int, int]] = []
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            cond = None
+            top = until = -1
+            endlen = 0
+            end = repeat_cond_end(split.body, n)
+            if end is not None:
+                _, a, b, width, jcc, top, exit, endlen = end
+                if exit != body_end and exit not in addr_set:
+                    continue
+                if top not in addr_set:
+                    continue
+                if exit - top > body_span // 4:
+                    continue
+                entry = var_names.get(a)
+                if entry is None or entry[1] not in ("word",
+                                                     "integer"):
+                    continue
+                if width == 1 and b >= 0x80 \
+                        and entry[1] != "integer":
+                    continue
+                if entry[1] == "integer":
+                    value = b - (0x100 if width == 1 and b >= 0x80
+                                 else 0x10000 if b >= 0x8000 else 0)
+                else:
+                    value = b
+                rel = "=" if jcc == "je" else "<>"
+                cond = f"{entry[0]} {rel} {value}"
+                until = first
+            else:
+                end = repeat_bool_end(split.body, n)
+                if end is None:
+                    continue
+                seg, off, top, endlen = end
+                if top not in addr_set:
+                    continue
+                if unit_entries is None:
+                    continue
+                if (unit_entries.get(seg) or {}).get(off) \
+                        != "KeyPressed":
+                    continue
+                exit = top
+                until = split.body[n + 2].addr
+                cond = "KeyPressed"
+            top_idx = addr_index[top]
+            san_hi = addr_index[exit] if exit != body_end else \
+                len(split.body)
+            if san_hi < n + 3:
+                # The sanity range always covers the end shape;
+                # R1 has no forward exit, so it ends there.
+                san_hi = n + 3
+            hib = exit if exit != top else until
+            ok = True
+            for m in range(top_idx, san_hi):
+                ins = split.body[m]
+                if ins.branch_target is not None \
+                        and ins.mnemonic != "call" \
+                        and not top <= ins.branch_target <= hib \
+                        and ins.branch_target != body_end:
+                    ok = False
+                    break
+                if ins.addr in labels:
+                    for origin in jumpers.get(ins.addr, []):
+                        if origin in consumed:
+                            continue
+                        if not top <= origin <= hib:
+                            ok = False
+                            break
+                    if not ok:
+                        break
+            if not ok:
+                continue
+            taken = [split.body[k].addr for k in range(n, n + 3)]
+            cost = sum(len(split.body[k].raw) for k in range(n, n + 3))
+            if cost != endlen \
+                    or any(addr in labels for addr in taken[1:]):
+                continue
+            if any(addr in consumed for addr in taken):
+                continue
+            clash = False
+            for f2, (c2, t2, _) in if_sites.items():
+                if top < f2 < until < t2 or f2 < top < t2 < until:
+                    clash = True
+                    break
+            if not clash:
+                for t2, u2, x2 in accepted_rep:
+                    if top < t2 < until < u2 or t2 < top < u2 < until:
+                        clash = True
+                        break
+            if clash:
+                continue
+            if top in repeat_tops:
+                continue
+            accepted_rep.append((top, until, exit))
+            repeat_tops[top] = until
+            length = sum(len(split.body[k].raw)
+                         for k in range(n, n + 3))
+            repeat_ends[until] = (cond, length)
+            consumed.update(taken)
     open_ifs: List[int] = []
     for i in split.body:
         while open_ifs and open_ifs[-1] == i.addr:
@@ -2358,8 +2482,14 @@ def _body_items(split: Split, labels: Dict[int, str],
                 and i.addr not in readint_sites \
                 and i.addr not in close_sites \
                 and i.addr not in arith_sites \
-                and i.addr not in if_sites:
+                and i.addr not in if_sites \
+                and i.addr not in repeat_ends:
             continue
+        if i.addr in repeat_tops:
+            # A pure marker: the label (if any) and any site also
+            # starting here emit below, in order.
+            items.append(_Line("  repeat", nbytes=0, stmt=True,
+                               refs=(repeat_tops[i.addr],)))
         if i.addr in random_sites:
             if i.addr in labels:
                 items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
@@ -2407,6 +2537,13 @@ def _body_items(split: Split, labels: Dict[int, str],
             dest_name, rhs, length = arith_sites[i.addr]
             items.append(_Line(f"  {dest_name} := {rhs};",
                                nbytes=length, stmt=True))
+            continue
+        if i.addr in repeat_ends:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            cond_text, endlen = repeat_ends[i.addr]
+            items.append(_Line(f"  until {cond_text};",
+                               nbytes=endlen, stmt=True, defs=(i.addr,)))
             continue
         if i.addr in if_sites:
             if i.addr in labels:

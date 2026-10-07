@@ -417,6 +417,45 @@ def test_numeric_ifs_run_clean():
                    b"neg\r\nsgt\r\nvv\r\n61\r\n")
 
 
+def test_repeat_loops_run_clean():
+    """Repeat loops run: equality, inequality, relational, nested.
+
+    The converted `repeat body until cond` statements rebuild
+    byte-exactly (bundle gate); this pins the behavior end to
+    end alongside it, over every numeric exit shape the
+    emitters accept. The KeyPressed exit has no runtime proof:
+    headless stdin cannot signal the BIOS keyboard it tests,
+    so an unattended run would hang instead of exiting.
+    """
+    _require_toolchain("7.01")
+    big = ["  repeat"]
+    for k in range(29):
+        big.append("    W := W + 1;")
+    big.append("  until W = 40;")
+    output = dosbox.compile_all("7.01", {"REPRUN": (
+        "program REPRUN;\nvar W: Word;\nvar I: Integer;\nbegin\n"
+        "  W := 0;\n"
+        "  repeat\n"
+        "    W := W + 1;\n"
+        "  until W = 10;\n"
+        "  WriteLn(W);\n"
+        "  repeat\n"
+        "    W := W + 1;\n"
+        "  until W <> 12;\n"
+        "  WriteLn(W);\n"
+        "  I := 0;\n"
+        "  repeat\n"
+        "    I := I + 1;\n"
+        "    if I = 3 then WriteLn('three');\n"
+        "  until I = 5;\n"
+        "  WriteLn(I);\n"
+        + "\n".join(big) + "\n"
+        "  WriteLn(W);\nend.\n")})
+    assert "REPRUN.EXE" in output, output.get("REPRUN.LOG", b"").decode("latin1")
+    out = _run_exe(output["REPRUN.EXE"], "REPRUN.EXE", b"")
+    assert out == b"10\r\n11\r\nthree\r\n5\r\n40\r\n"
+
+
 def _tpc_standard_files(code: bytes, relocs) -> tuple:
     """(Input, Output) data offsets from a linked System init.
 

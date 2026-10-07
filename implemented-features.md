@@ -162,6 +162,18 @@ structure fragments open blocks without adding bytes, and
 cap-riding parts then fail TPC's close-time check. Runtime
 proof: CONDRUN checks every relation plus a far then.
 
+Repeat loops convert in the main block (29 numeric exits plus
+the KeyPressed boolean): `repeat body until cond` with the
+exit test past the back-jump (probes REP1/GOUT2). Near bodies
+test inline with a backward jump; far bodies skip forward past
+the back-jump, which stays short. Exit relations keep the
+jump's taken-meaning (`jne` exits on not-equal); the main loop
+stays BASM (its range would pin the split), as do loops
+reaching past their outer. Program-exit gotos stay legal
+inside per GOUT2. Runtime proof: REPRUN checks every numeric
+exit shape (the KeyPressed exit has no headless proof: stdin
+cannot signal the BIOS keyboard).
+
 File statements naming 06A2h/07A2h (the standard Input/Output
 pair, opened only by the dead Crt init) emit without a file
 argument, so TPC binds its own always-open files; disk file

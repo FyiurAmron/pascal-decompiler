@@ -2261,3 +2261,28 @@ and (25, 0) throughout and are omitted.
 | 2026-10-07 | numeric Read/ReadLn | (1007, 14588) | (675, 539) | (1416, 4646) | (170, 10) | 0 |
 | 2026-10-07 | word/LongInt operators | (1086, 14415) | (704, 433) | (1676, 3966) | (170, 10) | 0 |
 | 2026-10-08 | numeric then-only ifs | (1368, 14389) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+| 2026-10-08 | repeat loops | (1376, 14347) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+- Expression step 3 landed 2026-10-08: repeat loops in the body
+  (29 numeric exits plus the KeyPressed boolean; probes REP1 in
+  build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
+  Near bodies test the exit inline with a backward jump; far
+  bodies skip forward past the back-jump (always short - it only
+  clears the transfer), so the shape is uniform with size. Exit
+  relations keep the jump's taken-meaning with no inversion
+  (`jne` exits on not-equal); only mem-imm equality exits occur
+  (byte compares, computed operands, and relational exits stay
+  bytes with no game sites). Program-exit gotos to the body's
+  own end stay legal loop content (GOUT2 compiles an inline
+  `asm` jump out of a repeat block; the `if` rules stay strict
+  there, unprobed at if-level). Bodies obey the if rules with
+  consumed origins ignored as invisible (dispatch chains and
+  sequential loops join at loop tops); strictly interleaved
+  blocks keep the later starter; a loop covering over a quarter
+  of the body stays BASM (the whole-body loop would pin the
+  split - same Error 124 as the if turn). KeyPressed resolves
+  through unit entries (bundle-only, like Crt calls) with no
+  headless runtime proof (stdin cannot signal BIOS keyboard).
+  Metric: BOMBKI (1376, 14347). Still BASM: the main loop,
+  loops escaping their outers, call/shift/mul/div expressions,
+  pre-entry control flow (span unlocks via Assign),
+  Assign/Reset/Rewrite/Close, while/for (none in game), case.

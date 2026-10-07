@@ -492,7 +492,7 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1368, 14389)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1376, 14347)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (704, 433)
     assert code_ratio(bundle["TPD129D.PAS"]) == (1676, 3966)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (170, 10)
@@ -1742,6 +1742,52 @@ def test_num_cond_shapes():
     assert found[("reg", False, 0, "jne")] == 5
 
 
+def test_repeat_end_shapes():
+    """Repeat loops: boolean-call and exit-plus-back-jump ends.
+
+    Probe REP1 in build/tmp/rep1_probe.py maps both lowerings:
+    near bodies test inline with a backward jump, far bodies
+    skip forward past the back-jump (always short - it only
+    clears the 3-byte transfer). R1 is a boolean call tested
+    inline (`call KeyPressed; or al, al; je`-back, so `until
+    KeyPressed`); R2 exits keep the jump's taken-meaning (`jne`
+    exits on not-equal, so `until A <> B`). Only mem-imm
+    equality exits occur (29 `jne`, one `je`); the main loop
+    stays BASM - its range would pin the split.
+    """
+    from tpdecomp.disasm import disassemble, repeat_bool_end, \
+        repeat_cond_end
+
+    def at(hexbytes):
+        return disassemble(bytes.fromhex(hexbytes), 0, set())
+
+    call = at("9a 08 03 1e 00 08 c0 74 f0")
+    assert repeat_bool_end(call, 0) == (0x1E, 0x308, -7, 9)
+    assert repeat_bool_end(call, 1) is None
+    end = at("83 3e 52 00 0a 75 03 e9 00 fe")
+    assert repeat_cond_end(end, 0) == \
+        ("mem", 0x52, 0x0A, 1, "jne", -0x1F6, 0x0A, 10)
+    assert repeat_cond_end(end, 1) is None
+    # Game anchors: E304's exit plus back-jump, EF02's KeyPressed.
+    from tpdecomp.reconstruct import analyse
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    _, split, _, _, _ = analyse(data)
+    body = list(split.body)
+    idx = {ins.addr: n for n, ins in enumerate(body)}
+    assert repeat_cond_end(body, idx[0xE421]) == \
+        ("mem", 0x1D6, 0x18, 1, "jne", 0xE304, 0xE42B, 10)
+    assert repeat_bool_end(body, idx[0xEF5B]) == \
+        (0x1C0F, 0x308, 0xEF02, 9)
+    from collections import Counter
+    found = Counter()
+    for n in range(len(body)):
+        if repeat_cond_end(body, n) is not None:
+            found["cond"] += 1
+        elif repeat_bool_end(body, n) is not None:
+            found["bool"] += 1
+    assert found == {"cond": 30, "bool": 1}
+
+
 def test_close_call_shapes():
     """`Close(f)`: file setup, close core, I/O check, no store.
 
@@ -2807,6 +2853,31 @@ def test_body_numeric_ifs_emit():
     assert "  if TPD1BC4.Globals.G0688 <> 0 then" in main
 
 
+def test_body_repeat_loops_emit():
+    """Body repeat loops emit as Pascal with until closers.
+
+    Twenty-nine numeric exits plus the KeyPressed boolean
+    convert (exit taken-meaning kept, no inversion); bodies mix
+    converted statements and assembly sequentially, program-exit
+    gotos included (probe GOUT2). The whole-body loop stays
+    BASM - its range would pin the split - as does any loop
+    reaching past its outer.
+    """
+    import re
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    main = bundle["BOMBKI.PAS"]
+    assert sum(1 for line in main.splitlines()
+               if line.strip() == "repeat") == 30
+    untils = [line.strip() for line in main.splitlines()
+              if line.strip().startswith("until ")]
+    assert len(untils) == 30
+    assert "until TPD1BC4.Globals.G01D6 <> 24;" in untils
+    assert "until KeyPressed;" in untils
+    assert not [line for line in untils if "193" in line]
+
+
 def test_cross_block_jumps_use_pascal_labels():
     """Block-crossing jumps render against Pascal labels, not db.
 
@@ -2822,7 +2893,7 @@ def test_cross_block_jumps_use_pascal_labels():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main = bundle["BOMBKI.PAS"]
-    assert main.count("label in another asm statement") == 79
+    assert main.count("label in another asm statement") == 103
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  LB0F0:\n  TPD_CODE_PREFIX_0B;" in main
