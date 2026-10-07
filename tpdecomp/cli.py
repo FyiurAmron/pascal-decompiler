@@ -27,14 +27,14 @@ def _report_ratio(filename: str, contents: str,
     """
     pascal, asm = code_ratio(contents)
     total = pascal + asm
-    share = 100.0 * asm / total if total else 0.0
+    share = 100.0 * pascal / total if total else 0.0
     marker = ""
     if has_object:
         marker = " [binary object]"
         match = _STDLIB_EQUIV.search(contents)
         if match:
             marker = f" [binary object, stdlib {match.group(1)} equivalent]"
-    print(f"  {filename}: {pascal} pascal, {asm} asm ({share:.1f}% asm){marker}",
+    print(f"  {filename}: {pascal} pascal, {asm} asm ({share:.1f}% pas){marker}",
           file=sys.stderr)
 
 

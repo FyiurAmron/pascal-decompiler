@@ -2727,11 +2727,11 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 1676 pascal, 3966 asm (70.3% asm)\n" in report
-    assert "_TPD1C0F.PAS: 25 pascal, 0 asm (0.0% asm) " \
+    assert "TPD129D.PAS: 1676 pascal, 3966 asm (29.7% pas)\n" in report
+    assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
-    assert "TPD0F5D.PAS: 704 pascal, 433 asm (38.1% asm)\n" in report
-    assert "TPD1BC4.PAS: 170 pascal, 10 asm (5.6% asm)\n" in report
+    assert "TPD0F5D.PAS: 704 pascal, 433 asm (61.9% pas)\n" in report
+    assert "TPD1BC4.PAS: 170 pascal, 10 asm (94.4% pas)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
 
