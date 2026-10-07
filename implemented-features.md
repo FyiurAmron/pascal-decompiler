@@ -161,6 +161,11 @@ stores/copies); it names the title unit's data record qualified and
 passes the whole-segment byte gate with only file/helper
 substitutions.
 
+Jumps crossing `asm...end` boundaries render against procedure-scoped
+Pascal labels (`jne L6AE6`) instead of db data, wherever a label can
+be placed (same procedure, non-call, not shortened by TPC); calls,
+cross-procedure targets, and mid-run targets stay db.
+
 The TPC-generated call sites match the original except for probe-verified
 helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
 instead of 0900h) and relocation to TPC's System segment instead of the

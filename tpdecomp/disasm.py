@@ -945,6 +945,23 @@ def shortenable_jump(ins: Insn) -> bool:
     return abs(disp) <= 127 + 16
 
 
+def _label_decl(labels: Dict[int, str]) -> List[str]:
+    """A `label` declaration wrapped under TPC's 127-char line limit.
+
+    Shared by the unit emitter and the main program: every converted
+    cross-block jump needs its target declared procedure-wide.
+    """
+    names = [labels[addr] for addr in sorted(labels)]
+    lines = ["label"]
+    for pos, name in enumerate(names):
+        piece = name + (";" if pos == len(names) - 1 else ",")
+        if len(lines[-1]) + 1 + len(piece) > 100:
+            lines.append("  " + piece)
+        else:
+            lines[-1] += " " + piece
+    return lines
+
+
 def db_note(ins: Insn, labels: Dict[int, str],
             system_seg: Optional[int] = None,
             far_names: Optional[Dict[int, str]] = None) -> Optional[str]:

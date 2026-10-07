@@ -489,7 +489,7 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (760, 14709)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1002, 14604)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (675, 539)
     assert code_ratio(bundle["TPD129D.PAS"]) == (67, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (167, 10)
@@ -1257,7 +1257,10 @@ def test_data_base_pad_covers_hidden_file_io():
     piece_start = text.index("procedure TPD_CODE_PREFIX_0B;")
     piece_end = text.index("procedure TPD_CODE_PREFIX_0C;", piece_start)
     piece = text[piece_start:piece_end]
-    assert piece.startswith("procedure TPD_CODE_PREFIX_0B;\nbegin\n")
+    head = piece.splitlines()[:3]
+    assert head[0] == "procedure TPD_CODE_PREFIX_0B;"
+    assert head[1] == "label L520A, L5247, L5284, L52C1, L5305;"
+    assert head[2] == "begin"
     assert "assembler;" not in piece
     assert "code-referenced Pascal short string at 5186h" not in text
     assert max(len(line) for line in text.splitlines()
@@ -2267,6 +2270,62 @@ def test_bundle_decodes_multispan_unit():
     assert unit.count("ReadLn(") == 15
     assert unit.count("Random(") == 4
     assert len(re.findall(r"^  if ", unit, re.M)) == 93
+
+
+def test_cross_block_jumps_use_pascal_labels():
+    """Block-crossing jumps render against Pascal labels, not db.
+
+    An asm-local `@L` reference cannot cross an `asm...end` boundary
+    (Error 82), so the splitter used to db every crosser; a
+    procedure-scoped Pascal label carries jumps across freely
+    (probes V1/V2/V3/LP2 in build/tmp/label_*_probe.py). Survivors
+    stay db only where labels cannot go: calls, jumps TPC would
+    shorten, and cross-procedure targets.
+    """
+    import re
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    main = bundle["BOMBKI.PAS"]
+    assert main.count("label in another asm statement") == 63
+    assert "    jne L6AE6" in main.splitlines()
+    assert "  L37DC:" in main.splitlines()
+    assert "  LB0F0:\n  TPD_CODE_PREFIX_0B;" in main
+    assert "    @L37DC:" not in main
+    assert main.count(
+        "{ call 0x4f53 -- label in another asm statement, "
+        "emitted as data }") == 8
+    assert "{ jmp 0x5650 -- label in another asm statement, " in main
+    assert len(re.findall(r"^label ", main, re.M)) == 11
+
+
+def test_split_statements_convert_cross_mark_jump():
+    """A jump over a converted statement renders against a Pascal label.
+
+    The asm-local `@L` reference cannot cross the statement's block
+    boundary (Error 82); instead of db data the jump keeps its bytes
+    as `je L0020` with the label defined before the statement. An
+    unlocatable target (here: no span, no instruction) keeps the db.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import _Line, _split_statements
+    jmp = _Line("    je @L0020", nbytes=2, refs=(0x20,),
+                insn=Insn(0x1C, b"\x74\x02", "je", "0x20",
+                          branch_target=0x20))
+    stmt = _Line("  G := 1;", nbytes=6, stmt=True, span=(0x20, 0x26))
+    head = _Line("    @L0020:", defs=(0x20,))
+    tail = _Line("    mov ax, bx", nbytes=2,
+                 insn=Insn(0x26, bytes.fromhex("89d8"), "mov", "ax, bx"))
+    groups = _split_statements([jmp, stmt, head, tail])
+    assert len(groups) == 1
+    texts = [line.text for line in groups[0]]
+    assert texts[0] == "    je L0020"
+    assert texts[1] == "  L0020:"
+    assert texts[2] == "  G := 1;"
+    assert all("label in another asm statement" not in line.text
+               for line in groups[0])
+    assert "@L0020" not in "\n".join(texts)
+    assert groups[0][1].plabel and groups[0][1].defs == (0x20,)
 
 
 def test_bundle_merges_filler_and_annotates_stdlib():

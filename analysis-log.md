@@ -2105,3 +2105,23 @@
   past 127 chars need wrapping (Error 11). Guests reference the
   host record qualified (TPD1BC4.Globals); 1BC4h keeps hosting so
   main is unchanged. 0F5D metric: 675 pascal / 539 asm.
+- Cross-block jumps via Pascal labels landed 2026-10-07 (main
+  fallback count 359 to 63 with the byte gate green). An asm-local
+  `@L` reference cannot cross an `asm...end` boundary (Error 82),
+  so the splitter db'd every crosser; a procedure-scoped Pascal
+  label carries jumps across freely. Probes: short/near jumps
+  across blocks are byte-exact (V1/V2/V3/LP2 in
+  build/tmp/label_*_probe.py), labels may prefix `asm` blocks,
+  declaration-part labels cost nothing against statement limits
+  (DEC), and unused labels are legal (DANGL). Two probe traps:
+  `Far` is a BASM keyword (use L-prefixed names), and label
+  declaration lines need wrapping (Error 11, shared `_label_decl`
+  now in disasm.py). Two implementation traps, both caught by the
+  gate: the condition-body run must flush inside its own
+  begin/end (0F5D work), and converted edges must skip the
+  marks phase or they shadow later marks forever (an unconverted,
+  unsplit edge is an Error 82). Survivors stay db where labels
+  cannot go: calls (8), jumps TPC would shorten, cross-procedure
+  targets, and mid-run targets. `assembler;` procedures never gain
+  labels (no marks there by construction). Metric: main at
+  1002 pascal / 14604 asm.

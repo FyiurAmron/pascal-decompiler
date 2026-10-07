@@ -15,9 +15,10 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, basm, crt_call, db_note, disassemble,
-                      random_call, readln_call, shortenable_jump, str_const_assign,
-                      str_eq_cmp, word_const_assign, word_copy, write_stmt)
+from .disasm import (Insn, _label_decl, basm, crt_call, db_note,
+                      disassemble, random_call, readln_call, shortenable_jump,
+                      str_const_assign, str_eq_cmp, word_const_assign,
+                      word_copy, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
 from .reconstruct import _file_argument
@@ -473,19 +474,6 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
         return None
     flush()
     return source_lines, pascal_labels
-
-
-def _label_decl(labels: Dict[int, str]) -> List[str]:
-    """A `label` declaration wrapped under TPC's 127-char line limit."""
-    names = [labels[addr] for addr in sorted(labels)]
-    lines = ["label"]
-    for pos, name in enumerate(names):
-        piece = name + (";" if pos == len(names) - 1 else ",")
-        if len(lines[-1]) + 1 + len(piece) > 100:
-            lines.append("  " + piece)
-        else:
-            lines[-1] += (" " if lines[-1] != "label" else " ") + piece
-    return lines
 
 
 def _previous_span_end(start: int,

@@ -14,10 +14,11 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, basm, crt_call, db_note, disassemble,
-                     random_call, readln_call, str_const_assign,
-                     str_eq_cmp, sweep_until, word_const_assign,
-                     writeln_call, write_mixed_call)
+from .disasm import (Insn, _label_decl, basm, crt_call, db_note,
+                     disassemble, random_call, readln_call,
+                     shortenable_jump, str_const_assign, str_eq_cmp,
+                     sweep_until, word_const_assign, writeln_call,
+                     write_mixed_call)
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 
@@ -768,6 +769,12 @@ class _Line:
                                             # procedure, so TPC
                                             # regenerates its frame and
                                             # epilogue (see _plain_spans)
+    plabel: bool = False                    # a Pascal label definition
+                                            # (`  Lxxxx:`): breaks asm
+                                            # blocks like a statement so
+                                            # a cross-block jump can
+                                            # target it (see
+                                            # _try_pascal_label)
 
 
 # Opcodes whose backward label reference TPC charges 2 metric units
@@ -1243,11 +1250,99 @@ def _group_metric(group: List[_Line]) -> float:
         for target in line.defs:
             def_index[target] = idx
     cost = sum(_line_cost(line, def_index, idx) for idx, line in enumerate(group))
-    # Each Pascal statement or piece call closes the open `asm` block and
-    # opens another (see _asm_block), and every block costs _BLOCK_EXTRA.
+    # Each Pascal statement, piece call, or Pascal label closes the
+    # open `asm` block and opens another (see _asm_block), and every
+    # block costs _BLOCK_EXTRA. A label before its statement adds no
+    # block on its own, so this overcounts those slightly; the slack
+    # in _BLOCK_EXTRA (6.5 over 6.06 measured) absorbs it.
     breaks = sum(1 for line in group
-                 if line.stmt or line.call_to is not None)
+                 if line.stmt or line.call_to is not None or line.plabel)
     return cost + _BLOCK_EXTRA * (1 + breaks) if group else 0.0
+
+
+def _pascal_label_name(target: int) -> str:
+    """Procedure-scoped label for a block-crossing jump target."""
+    return f"L{target:04X}"
+
+
+def _try_pascal_label(items: List[_Line], idx: int,
+                      converted: Set[int]) -> bool:
+    """Rewrite a block-crossing jump onto a Pascal label; False keeps db.
+
+    A BASM jump may target a procedure-scoped Pascal label across
+    `asm...end` statements (probes V1/V2/V3 and LP2 in
+    build/tmp/label_*_probe.py: short forms stay short, near forms
+    stay near with the exact displacement), while an asm-local `@L`
+    reference across statements is Error 82. Converts only jumps
+    (calls cannot target labels) TPC would not re-encode, whose
+    target line sits in the same items list: the label prefixes
+    that line, every live `@L` reference to the target takes the
+    Pascal name, and the orphaned asm-local definition is dropped.
+    The target line gains the address in its defs so the splitter
+    keeps label and target together.
+    """
+    line = items[idx]
+    ins = line.insn
+    if ins is None or ins.branch_target is None:
+        return False
+    if ins.mnemonic in ("call", "lcall"):
+        return False
+    if shortenable_jump(ins):
+        return False
+    target = ins.branch_target
+    token = f"@L{target:04X}"
+    name = _pascal_label_name(target)
+    if target in converted:
+        # The label exists: render against it. (Marks-phase edges
+        # are skipped once converted, so this path only re-renders.)
+        if token in line.text:
+            line.text = line.text.replace(token, name)
+        return True
+    if token not in line.text:
+        return False
+    # Every live user must be a rewritable jump: calls cannot
+    # target labels, and a jump TPC would shorten cannot share
+    # the definition.
+    for other in items:
+        if other.insn is None or target not in (other.refs or ()):
+            continue
+        if other.insn.mnemonic in ("call", "lcall") \
+                or shortenable_jump(other.insn) \
+                or token not in other.text:
+            return False
+    # Locate the target's line: a consumed statement carries its
+    # start in span, other instructions keep their address.
+    found = False
+    for other in items:
+        if other.insn is not None and other.insn.addr == target:
+            found = True
+            break
+        if (other.call_to is not None or other.stmt) \
+                and other.span is not None \
+                and other.span[0] == target:
+            found = True
+            break
+    if not found:
+        return False
+    for other in items:
+        if other.insn is not None and target in (other.refs or ()):
+            other.text = other.text.replace(token, name)
+    # The asm-local definition is now unreferenced: drop it so no
+    # dangling `@L` remains.
+    items[:] = [other for other in items
+                if not (other.insn is None and not other.stmt
+                        and other.call_to is None and not other.is_comment
+                        and not other.plabel and other.defs == (target,))]
+    tpos = next(pos for pos, other in enumerate(items)
+                if (other.insn is not None and other.insn.addr == target)
+                or ((other.call_to is not None or other.stmt)
+                    and other.span is not None
+                    and other.span[0] == target))
+    items[tpos:tpos] = [_Line(f"  {name}:", defs=(target,),
+                              refs=(target,), plabel=True)]
+    items[tpos + 1].defs = items[tpos + 1].defs + (target,)
+    converted.add(target)
+    return True
 
 
 def _split_statements(items: List[_Line],
@@ -1258,17 +1353,26 @@ def _split_statements(items: List[_Line],
     A cut may not separate a label definition from one of its references
     (TPC rejects cross-statement label references with Error 82); where a
     cut would, the crossing instruction lines are re-emitted as `db` data
-    with their exact bytes, which removes the reference. `progress`
-    hears about slow passes (one line per second at most).
+    with their exact bytes, which removes the reference - unless the
+    crosser is a jump a Pascal label carries across statements (see
+    _try_pascal_label). Conversion fires only at `call_to`/`stmt`
+    marks, so `assembler;` bodies (which hold no Pascal statements)
+    keep the db form; only `begin...end` procedures gain labels.
+    `progress` hears about slow passes (one line per second at most).
     """
     tick = [time.monotonic()]
     passes = [0]
+    converted: Set[int] = set()
 
     def note(detail: str = "") -> None:
         now = time.monotonic()
         if progress is not None and now - tick[0] >= 1.0:
             tick[0] = now
             progress(f"  split: {len(items)} lines, pass {passes[0]}{detail}")
+
+    def emit_db(idx: int) -> None:
+        items[idx:idx + 1] = _data_fallback(
+            items[idx].insn, span=items[idx].span)
 
     while True:
         passes[0] += 1
@@ -1280,14 +1384,15 @@ def _split_statements(items: List[_Line],
         # A `call_to` or `stmt` line closes the asm block at emission (see
         # _asm_block), so it is a hard statement cut: label edges
         # crossing it become data first, exactly as for a metric cut
-        # (Error 82: labels are local to one statement part).
+        # (Error 82: labels are local to one statement part) - unless a
+        # Pascal label carries the jump across (see _try_pascal_label).
         marks = [mark for mark, line in enumerate(items)
                  if line.call_to is not None or line.stmt]
-        _, crossed = _first_crossed(items, marks, def_index)
+        _, crossed = _first_crossed(items, marks, def_index, converted)
         if crossed:
             for idx in sorted(crossed, reverse=True):
-                ins = items[idx].insn
-                items[idx:idx + 1] = _data_fallback(ins, span=items[idx].span)
+                if not _try_pascal_label(items, idx, converted):
+                    emit_db(idx)
             continue
         # forbid[c]..: number of label edges spanning the cut after line c
         forbid = [0] * (len(items) + 1)
@@ -1332,7 +1437,9 @@ def _split_statements(items: List[_Line],
 
 
 def _first_crossed(items: List[_Line], marks: List[int],
-                   def_index: Dict[int, int]) -> Tuple[Optional[int], Set[int]]:
+                   def_index: Dict[int, int],
+                   converted: Optional[Set[int]] = None
+                   ) -> Tuple[Optional[int], Set[int]]:
     """First mark crossed by a label edge, and the crossing lines.
 
     One indexed pass over the label edges replaces a full rescan
@@ -1340,13 +1447,17 @@ def _first_crossed(items: List[_Line], marks: List[int],
     crosses exactly the marks m with min(idx, other) < m <=
     max(idx, other), so each edge contributes to its earliest
     such mark and the smallest marked set wins. Identical
-    results, one scan.
+    results, one scan. Edges a Pascal label already carries
+    (`converted` targets) are resolved - their rendering is final -
+    so they never shadow later marks.
     """
     by_mark: Dict[int, Set[int]] = {}
     for idx, line in enumerate(items):
         if line.insn is None or not line.refs:
             continue
         for target in line.refs:
+            if converted is not None and target in converted:
+                continue
             other = def_index.get(target)
             if other is None:
                 continue
@@ -1524,20 +1635,39 @@ def _convert_cross_chunk(pieces: List[List[_Line]]) -> None:
                 at += 1
 
 
+def _procedure_labels(groups: List[List[_Line]]) -> Dict[int, str]:
+    """Pascal-label targets defined across emitted groups, in order.
+
+    Each converted cross-block jump (see _try_pascal_label) needs its
+    target declared procedure-wide; collect them from the groups that
+    form one procedure body.
+    """
+    found: Dict[int, str] = {}
+    for group in groups:
+        for line in group:
+            if line.plabel:
+                for target in line.defs:
+                    found.setdefault(target, f"L{target:04X}")
+    return found
+
+
 def _asm_block(lines: List[_Line], indent: str = "  ") -> List[str]:
     """Emit `lines` as asm, breaking the block around Pascal statements.
 
     A `call_to` line is a Pascal procedure call to another piece, a
-    `stmt` line any other Pascal statement: each closes the current
-    asm statement and a new one opens after it, because the target
-    lives in a different statement (a label reference across
-    statements is Error 82, and a Pascal statement needs none).
-    Empty input emits no block.
+    `stmt` line any other Pascal statement, and a `plabel` line a
+    Pascal label definition: each closes the current asm statement
+    and a new one opens after it, because the target lives in a
+    different statement (a label reference across statements is
+    Error 82, and a Pascal statement needs none). A Pascal label
+    itself, however, is procedure-scoped, so a BASM jump may target
+    one across statements (see _try_pascal_label). Empty input
+    emits no block.
     """
     out: List[str] = []
     open_block = False
     for line in lines:
-        if line.call_to is not None or line.stmt:
+        if line.call_to is not None or line.stmt or line.plabel:
             if open_block:
                 out.append(f"{indent}end;")
                 open_block = False
@@ -1946,7 +2076,8 @@ def _body_items(split: Split, labels: Dict[int, str],
                 hexs = "0" + hexs if hexs[0] in "ABCDEF" else hexs
                 text = (f"  asm call TPD_CODE_PREFIX_{target:02X} "
                         f"+ {hexs}h end;")
-            items.append(_Line(text, nbytes=len(i.raw), call_to=target))
+            items.append(_Line(text, nbytes=len(i.raw), call_to=target,
+                                 span=(i.addr, i.end)))
             continue
         if var_names is not None:
             hit = word_const_assign(i)
@@ -2839,6 +2970,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         for index, group in enumerate(pre_groups):
             out.append(f"procedure TPD_CODE_PREFIX_{index:02X};")
             if group and group[0].plain:
+                decl = _procedure_labels([group])
+                if decl:
+                    out.extend(_label_decl(decl))
                 out.append("begin")
                 out.extend(_asm_block(group, "  "))
                 out.append("end;")
@@ -2850,12 +2984,23 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         for index, group in enumerate(body_groups
                                       if len(body_groups) > 1 else []):
             out.append(f"procedure _C{index};")
+            decl = _procedure_labels([group])
+            if decl:
+                out.extend(_label_decl(decl))
             out.append("begin")
             out.extend(_asm_block(group, "  "))
             out.append("end;")
         out.append("{$S+}")
     elif var_section is not None:
         out.extend(var_section.splitlines())
+    # The main block inlines the single body group whenever there is
+    # one (beside the piece calls, or alone); its Pascal labels need
+    # declaring here. Multiple body groups become _C procedures with
+    # their own declarations above.
+    if len(body_groups) == 1:
+        decl = _procedure_labels([body_groups[0]])
+        if decl:
+            out.extend(_label_decl(decl))
     out.append("begin")
     if pre_groups or len(body_groups) > 1:
         # A piece the body already calls (see _body_items) needs no
