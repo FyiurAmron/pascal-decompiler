@@ -2245,3 +2245,19 @@
   byte compares, computed-operand compares, call-involved and
   shift/mul/div expressions, pre-entry control flow (span
   unlocks), Assign/Reset/Rewrite/Close, loops, case.
+
+## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
+
+Each conversion landing extends this table; the test suite pins
+the current row in `test_bundle_code_ratio_pins`, so history
+here never needs re-measuring. Blanks predate that unit's
+emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at (8, 0)
+and (25, 0) throughout and are omitted.
+
+| date | landing | BOMBKI | 0F5D | 129D | 1BC4 | _C |
+|------|---------|--------|------|------|------|----|
+| 2026-10-06 | 0F5D multi-span units | (1002, 14604) | (675, 539) | - | - | 0 |
+| 2026-10-07 | 129D multi-span units | (1002, 14604) | (675, 539) | (1414, 4664) | (170, 10) | 0 |
+| 2026-10-07 | numeric Read/ReadLn | (1007, 14588) | (675, 539) | (1416, 4646) | (170, 10) | 0 |
+| 2026-10-07 | word/LongInt operators | (1086, 14415) | (704, 433) | (1676, 3966) | (170, 10) | 0 |
+| 2026-10-08 | numeric then-only ifs | (1368, 14389) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
