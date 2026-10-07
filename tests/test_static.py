@@ -492,7 +492,7 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1086, 14415)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1368, 14389)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (704, 433)
     assert code_ratio(bundle["TPD129D.PAS"]) == (1676, 3966)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (170, 10)
@@ -1669,6 +1669,79 @@ def test_word_arith_shapes():
     assert counts["units"] == [22, 66, 199]
 
 
+def test_num_cond_shapes():
+    """Numeric then-only ifs: cmp plus skip jump, join past the header.
+
+    Probes COND1/COND2 in build/tmp/cond1_probe.py and
+    cond2_probe.py map every lowering: `if W = C` compares in
+    memory and skips with jne, `if W1 = W2` loads then compares
+    with `3b 06`, relationals skip unsigned (ja/jae/jb/jbe) for
+    Word and signed (jg/jge/jl/jle) for Integer, and a far
+    then-block lowers as je-over-jmp (never a near conditional).
+    Immediates 226/255 take the `81` form while -128..127 take
+    `83`, so a high-bit imm8 only spells a negative Integer.
+    Raw recognizer totals, kind-agnostic: 165 mem-imm, 10
+    reg-var; 3 byte-cmps and 3 computed-operand compares stay
+    unmatched.
+    """
+    from tpdecomp.disasm import JCC_SKIP, disassemble, num_cond
+
+    def at(hexbytes):
+        return disassemble(bytes.fromhex(hexbytes), 0, set())
+
+    assert JCC_SKIP["jne"] == ("=", None)
+    assert JCC_SKIP["je"] == ("<>", None)
+    assert JCC_SKIP["jbe"] == (">", "u")
+    assert JCC_SKIP["jb"] == (">=", "u")
+    assert JCC_SKIP["jae"] == ("<", "u")
+    assert JCC_SKIP["ja"] == ("<=", "u")
+    assert JCC_SKIP["jle"] == (">", "s")
+    assert JCC_SKIP["jl"] == (">=", "s")
+    assert JCC_SKIP["jge"] == ("<", "s")
+    assert JCC_SKIP["jg"] == ("<=", "s")
+    assert JCC_SKIP["jo"] is None
+    mem = at("83 3e 52 00 0e 75 1a")
+    assert num_cond(mem, 0) == \
+        ("mem", 0x52, 0x0E, True, 1, "jne", 0x21, 7)
+    assert num_cond(mem, 1) is None
+    wide = at("81 3e 52 00 e2 00 75 1a")
+    assert num_cond(wide, 0) == \
+        ("mem", 0x52, 0xE2, True, 2, "jne", 0x22, 8)
+    reg = at("a1 52 00 3b 06 54 00 75 1a")
+    assert num_cond(reg, 0) == \
+        ("reg", 0x52, 0x54, False, 0, "jne", 0x23, 9)
+    assert num_cond(reg, 1) is None
+    over = at("83 3e 52 00 0e 74 03 e9 f0 00")
+    assert num_cond(over, 0) == \
+        ("mem", 0x52, 0x0E, True, 1, "je-over", 0xFA, 10)
+    assert num_cond(over, 1) is None
+    assert num_cond(at("80 3e 52 00 0e 74 1a"), 0) is None
+    assert num_cond(at("83 3e 52 00 0e 0f 85 1a 00"), 0) is None
+    # Game anchors: B280 equality, D0D9 signed relational.
+    from tpdecomp.reconstruct import analyse
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    _, split, _, _, _ = analyse(data)
+    body = list(split.body)
+    idx = {ins.addr: n for n, ins in enumerate(body)}
+    assert num_cond(body, idx[0xB280]) == \
+        ("mem", 0x5A, 0x0E, True, 1, "jne", 0xB2A3, 7)
+    assert num_cond(body, idx[0xD0D9]) == \
+        ("mem", 0x19C, 0x00, True, 1, "jle", 0xD102, 7)
+    assert num_cond(body, idx[0xB25A]) == \
+        ("mem", 0x1D6, 0x0E, True, 1, "je-over", 0xB521, 10)
+    from collections import Counter
+    found = Counter()
+    for n in range(len(body)):
+        got = num_cond(body, n)
+        if got is not None:
+            form, _, _, is_imm, width, jcc, _, _ = got
+            found[(form, is_imm, width, jcc)] += 1
+    assert sum(found.values()) == 175
+    assert found[("mem", True, 1, "jne")] == 81
+    assert found[("mem", True, 1, "je-over")] == 34
+    assert found[("reg", False, 0, "jne")] == 5
+
+
 def test_close_call_shapes():
     """`Close(f)`: file setup, close core, I/O check, no store.
 
@@ -2707,6 +2780,33 @@ def test_bundle_decodes_multispan_unit():
                           unit, re.M)) == 1
 
 
+def test_body_numeric_ifs_emit():
+    """Body numeric ifs emit as Pascal with statement bodies.
+
+    Ninety const-operand and nine var-var conditions convert
+    (equality kind-free, relationals gated on jump/model
+    signedness agreement, mixed word/integer pairs left as
+    bytes); bodies mix converted statements and assembly under
+    one begin/end, joins carry the splitter past the block, and
+    the far je-over-jmp headers read as plain equality.
+    """
+    import re
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    main = bundle["BOMBKI.PAS"]
+    const = re.findall(r"^  if TPD1BC4\.Globals\.G[0-9A-F]{4} [<>=]+ "
+                       r"-?\d+ then$", main, re.M)
+    var = re.findall(r"^  if TPD1BC4\.Globals\.G[0-9A-F]{4} [<>=]+ "
+                     r"TPD1BC4\.Globals\.G[0-9A-F]{4} then$", main, re.M)
+    assert len(const) == 90
+    assert len(var) == 9
+    assert "  if TPD1BC4.Globals.G005A = 14 then" in main
+    assert "  if TPD1BC4.Globals.G019C > 0 then" in main
+    assert "  if TPD1BC4.Globals.G019E < 7 then" in main
+    assert "  if TPD1BC4.Globals.G0688 <> 0 then" in main
+
+
 def test_cross_block_jumps_use_pascal_labels():
     """Block-crossing jumps render against Pascal labels, not db.
 
@@ -2722,7 +2822,7 @@ def test_cross_block_jumps_use_pascal_labels():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main = bundle["BOMBKI.PAS"]
-    assert main.count("label in another asm statement") == 68
+    assert main.count("label in another asm statement") == 79
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  LB0F0:\n  TPD_CODE_PREFIX_0B;" in main
@@ -2731,7 +2831,7 @@ def test_cross_block_jumps_use_pascal_labels():
         "{ call 0x4f53 -- label in another asm statement, "
         "emitted as data }") == 8
     assert "{ jmp 0x5650 -- label in another asm statement, " in main
-    assert len(re.findall(r"^label ", main, re.M)) == 11
+    assert len(re.findall(r"^label ", main, re.M)) == 12
 
 
 def test_split_statements_convert_cross_mark_jump():

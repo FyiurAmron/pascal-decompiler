@@ -146,6 +146,22 @@ the two 44A6 mixed shapes stay bytes. LongInt destinations
 needed their names in `_var_name_map`. Runtime proof: ARTRUN
 checks every operator's value end to end.
 
+Then-only numeric `if` conditions convert in the main block (90
+const-operand, 9 var-var): `cmp` plus skip jump with the body
+running to the join, rendered `if A rel B then` with
+`begin`/`end` (probes COND1/COND2 map every row: equality is
+kind-free, relationals skip unsigned for Word and signed for
+Integer, far thens lower as je-over-jmp). Bodies mix assembly
+and Pascal sequentially, so nesting needs no special case;
+mixed word/integer pairs and byte compares stay bytes, as do
+headers reaching past their outer. The join rides the `if`
+line as a ref so the splitter never cuts its block, and body
+splits charge each break line its `asm` block boundary
+(`_BLOCK_EXTRA`, previously ignored there): converted `if`
+structure fragments open blocks without adding bytes, and
+cap-riding parts then fail TPC's close-time check. Runtime
+proof: CONDRUN checks every relation plus a far then.
+
 File statements naming 06A2h/07A2h (the standard Input/Output
 pair, opened only by the dead Crt init) emit without a file
 argument, so TPC binds its own always-open files; disk file

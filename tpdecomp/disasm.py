@@ -639,6 +639,97 @@ def word_copy(insns: List[Insn], index: int
     return dst, src, len(first.raw) + len(second.raw)
 
 
+# Skip jump for `if A rel B then`, by mnemonic: the source relation
+# plus, for ordering relations, the operand signedness the jump
+# tests ("u" unsigned, "s" signed; equality is kind-free). Probes
+# COND1/COND2 in build/tmp/cond1_probe.py and cond2_probe.py map
+# every row: `if W > C` skips with jbe, `if I > C` with jle, and
+# a far then-block lowers as je-over-jmp (never a near conditional).
+# Overflow/sign/parity jumps have no game sites and stay bytes.
+JCC_SKIP = {
+    "jo": None, "jno": None, "jb": (">=", "u"), "jae": ("<", "u"),
+    "je": ("<>", None), "jne": ("=", None),
+    "jbe": (">", "u"), "ja": ("<=", "u"),
+    "js": None, "jns": None, "jp": None, "jnp": None,
+    "jl": (">=", "s"), "jge": ("<", "s"),
+    "jle": (">", "s"), "jg": ("<=", "s"),
+}
+
+
+def num_cond(insns: List[Insn], index: int
+             ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
+    """(form, a, b, is_imm, width, jcc, target, byte length) for ifs.
+
+    Item 4 statement catalog. `form` is "mem" (`cmp [D], C`),
+    "reg" (`mov ax, [A]` plus `cmp ax, [B]`), or "over"
+    (`cmp [D], C` plus je-over-jmp for a far then-block). For
+    "mem"/"over", `a` is the variable offset and `b` the raw
+    constant (`width` 1 for imm8, 2 for imm16); for "reg", `a`
+    and `b` are the two variable offsets. `jcc` is the skip
+    jump's mnemonic and `target` the join address. Shapes follow
+    probes COND1/COND2: `if W1 = W2` loads then compares with
+    `3b 06`, `if A = C` compares in memory directly (never
+    `cmp ax, imm`), and immediates 226/255 take the `81` form
+    while -128..127 take `83` - so a high-bit imm8 can only
+    spell a negative Integer constant. Whether a constant
+    renders signed, and whether a jump's signedness fits the
+    operand kinds, is the caller's call (see _body_items); byte
+    compares (`80 3e`, no modeled byte kind) never qualify, nor
+    do relocated words or non-short skip jumps.
+    """
+    if index + 2 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc:
+        return None
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xa1" \
+            and len(first.raw) == 3 and index + 3 <= len(insns):
+        second = insns[index + 1]
+        if second.reloc or second.mnemonic != "cmp" \
+                or second.raw[:2] != b"\x3b\x06" or len(second.raw) != 4:
+            return None
+        third = insns[index + 2]
+        entry = JCC_SKIP.get(third.mnemonic or "")
+        if third.reloc or entry is None or len(third.raw) != 2 \
+                or third.branch_target is None:
+            return None
+        a = int.from_bytes(first.raw[1:3], "little")
+        b = int.from_bytes(second.raw[2:4], "little")
+        length = len(first.raw) + len(second.raw) + len(third.raw)
+        return "reg", a, b, False, 0, third.mnemonic, \
+            third.branch_target, length
+    if first.mnemonic != "cmp" or first.raw[:2] not in (b"\x83\x3e",
+                                                       b"\x81\x3e"):
+        return None
+    if (len(first.raw), first.raw[:2]) not in ((5, b"\x83\x3e"),
+                                               (6, b"\x81\x3e")):
+        return None
+    width = 1 if first.raw[:2] == b"\x83\x3e" else 2
+    dest = int.from_bytes(first.raw[2:4], "little")
+    value = first.raw[4] if width == 1 \
+        else int.from_bytes(first.raw[4:6], "little")
+    second = insns[index + 1]
+    if second.reloc:
+        return None
+    if second.mnemonic == "je" and second.raw[:1] == b"\x74" \
+            and len(second.raw) == 2 and index + 3 <= len(insns):
+        third = insns[index + 2]
+        if third.mnemonic == "jmp" and third.raw[:1] == b"\xe9" \
+                and len(third.raw) == 3 and not third.reloc \
+                and third.branch_target is not None \
+                and second.branch_target == third.end:
+            length = len(first.raw) + len(second.raw) + len(third.raw)
+            return "mem", dest, value, True, width, "je-over", \
+                third.branch_target, length
+    entry = JCC_SKIP.get(second.mnemonic or "")
+    if entry is None or len(second.raw) != 2 \
+            or second.branch_target is None:
+        return None
+    length = len(first.raw) + len(second.raw)
+    return "mem", dest, value, True, width, second.mnemonic, \
+        second.branch_target, length
+
+
 def word_zero_assign(insns: List[Insn], index: int
                      ) -> Optional[Tuple[int, int]]:
     """(dst offset, byte length) for `W := 0`, else None.

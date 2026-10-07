@@ -14,12 +14,12 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, _label_decl, basm, close_call, crt_call,
-                     db_note, disassemble, long_arith_assign, random_call,
-                     read_int_call, readln_call, shortenable_jump,
-                     str_const_assign, str_eq_cmp, sweep_until,
-                     word_arith_assign, word_const_assign, word_zero_assign,
-                     writeln_call,
+from .disasm import (Insn, JCC_SKIP, _label_decl, basm, close_call,
+                     crt_call, db_note, disassemble, long_arith_assign,
+                     num_cond, random_call, read_int_call, readln_call,
+                     shortenable_jump, str_const_assign, str_eq_cmp,
+                     sweep_until, word_arith_assign, word_const_assign,
+                     word_zero_assign, writeln_call,
                      write_mixed_call)
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
@@ -1348,7 +1348,8 @@ def _try_pascal_label(items: List[_Line], idx: int,
 
 
 def _split_statements(items: List[_Line],
-                      progress: Optional[Callable[[str], None]] = None
+                      progress: Optional[Callable[[str], None]] = None,
+                      block_extra: float = 0.0
                       ) -> List[List[_Line]]:
     """Cut `items` into statement parts, each within TPC's Error 124 limit.
 
@@ -1360,6 +1361,14 @@ def _split_statements(items: List[_Line],
     _try_pascal_label). Conversion fires only at `call_to`/`stmt`
     marks, so `assembler;` bodies (which hold no Pascal statements)
     keep the db form; only `begin...end` procedures gain labels.
+    `block_extra` charges each break line (statement, piece call, or
+    Pascal label) for the `asm` block boundary it opens (see
+    _group_metric): the main body passes _BLOCK_EXTRA, whose
+    fragmentation the line-cost terms alone miss - converted `if`
+    structure fragments open blocks without adding bytes, and
+    cap-riding parts then fail TPC's close-time check (probes
+    IF124/IF124B vs the BOMBKI body). Piece paths keep 0.0; their
+    bounds come from spans and chunks instead.
     `progress` hears about slow passes (one line per second at most).
     """
     tick = [time.monotonic()]
@@ -1406,6 +1415,17 @@ def _split_statements(items: List[_Line],
                 lo, hi = min(idx, other), max(idx, other)
                 forbid[lo] += 1
                 forbid[hi] -= 1
+        # Ranges no cut may enter: converted `if` bodies, whose
+        # begin/end pairing a mid-block cut would unbalance. Only
+        # non-instruction lines carry refs (see num_cond), so plain
+        # jumps keep the db/Pascal-label resolution below.
+        ranges = []
+        for idx, line in enumerate(items):
+            if line.insn is None and line.refs:
+                ends = [def_index[target] for target in line.refs
+                        if target in def_index]
+                if ends and max(ends) > idx:
+                    ranges.append((idx, max(ends)))
         groups: List[List[_Line]] = []
         start = 0
         acc = 0.0
@@ -1413,6 +1433,8 @@ def _split_statements(items: List[_Line],
         blocked_at = None
         for idx, line in enumerate(items):
             cost = _line_cost(line, def_index, idx)
+            if line.stmt or line.call_to is not None or line.plabel:
+                cost += block_extra
             # Cut before a line that would push the part over the
             # target, so no part's metric exceeds it - not even the
             # last part, and not by the overshoot of a large `db`
@@ -1420,13 +1442,36 @@ def _split_statements(items: List[_Line],
             # `pending` is the number of label edges spanning the cut
             # after line idx-1, which is where this cut would go.
             if acc + cost > _STMT_TARGET:
-                if pending:
-                    blocked_at = idx - 1
+                cutpos = idx
+                while True:
+                    moved = False
+                    for rs, re in ranges:
+                        if rs < cutpos <= re and rs > start:
+                            cutpos = rs
+                            moved = True
+                            break
+                    if not moved:
+                        break
+                # Edges spanning the earlier cut.
+                span = 0
+                for k in range(cutpos):
+                    span += forbid[k]
+                if span:
+                    blocked_at = cutpos - 1
                     break
-                groups.append(items[start:idx])
-                start = idx
+                groups.append(items[start:cutpos])
+                start = cutpos
+                # Re-accumulate the lines the cut jumped over; the
+                # tail below adds the current line itself.
                 acc = 0.0
                 pending = 0
+                for k in range(cutpos, idx):
+                    other = items[k]
+                    acc += _line_cost(other, def_index, k)
+                    if other.stmt or other.call_to is not None \
+                            or other.plabel:
+                        acc += block_extra
+                    pending += forbid[k]
             acc += cost
             pending += forbid[idx]
         if blocked_at is None:
@@ -1829,7 +1874,8 @@ def _asm_groups(data: bytes,
                              unit_entries=unit_entries, helpers=helpers)
     if progress is not None:
         progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
-    groups = _split_statements(pre_items + body_items, progress)
+    groups = _split_statements(pre_items + body_items, progress,
+                               _BLOCK_EXTRA)
     if len(groups) <= 1:
         return [], groups
     # Multi-part output: rebuild fresh (the probe split above may
@@ -1864,7 +1910,8 @@ def _asm_groups(data: bytes,
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
                  f"{len(body_fresh)} body lines")
-    body_groups = [g for g in _split_statements(body_fresh, progress) if g]
+    body_groups = [g for g in _split_statements(body_fresh, progress,
+                                                 _BLOCK_EXTRA) if g]
     pre_final = []
     for group in pre_groups:
         pre_final.extend(g for g in _split_statements(group, progress) if g)
@@ -2166,13 +2213,152 @@ def _body_items(split: Split, labels: Dict[int, str],
                 continue
             arith_sites[first] = rendered
             consumed.update(taken)
+    # Then-only numeric ifs (see num_cond): headers with a join past
+    # the header, rendered `if A rel B then` with the body running
+    # to the join. Jumps never leave a body (no else, break, or
+    # goto out), labels inside are joined only from within, and a
+    # nested header reaching past its outer stays BASM while the
+    # inner still converts - sequential composition needs nothing
+    # more, since bodies mix assembly and Pascal statements freely.
+    # The `if` line carries the join as a ref so the splitter never
+    # cuts its begin/end apart (see _split_statements).
+    if_sites: Dict[int, Tuple[str, int, int]] = {}
+    if var_names is not None:
+        addr_index = {ins.addr: n for n, ins in enumerate(split.body)}
+        addr_set = set(addr_index)
+        body_end = split.body[-1].end if split.body else 0
+        jumpers: Dict[int, List[int]] = {}
+        for ins in split.body:
+            if ins.branch_target is not None and ins.mnemonic != "call":
+                jumpers.setdefault(ins.branch_target, []).append(ins.addr)
+        candidates: Dict[int, Tuple[str, int, int, int, int]] = {}
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            got = num_cond(split.body, n)
+            if got is None:
+                continue
+            form, a, b, is_imm, width, jcc, target, length = got
+            if jcc == "je-over":
+                rel, signed = "=", None
+            else:
+                entry = JCC_SKIP.get(jcc, None)
+                if entry is None:
+                    continue
+                rel, signed = entry
+            if target != body_end and target not in addr_set:
+                continue
+            nhdr = 2 if form == "mem" else 3
+            if n + nhdr > len(split.body):
+                continue
+            if target != body_end and addr_index[target] <= n + nhdr - 1:
+                # No fallthrough join for an empty body.
+                continue
+            cond = None
+            if is_imm:
+                entry = var_names.get(a)
+                if entry is None or entry[1] not in ("word", "integer"):
+                    continue
+                if signed == "s" and entry[1] != "integer":
+                    continue
+                if signed == "u" and entry[1] != "word":
+                    continue
+                if width == 1 and b >= 0x80 and entry[1] != "integer":
+                    # A high-bit imm8 only spells a negative
+                    # Integer constant (probe COND2: 226 takes the
+                    # `81` form, -30 the `83` form).
+                    continue
+                if entry[1] == "integer":
+                    value = b - (0x100 if width == 1 and b >= 0x80
+                                 else 0x10000 if b >= 0x8000 else 0)
+                else:
+                    value = b
+                cond = f"{entry[0]} {rel} {value}"
+            else:
+                entry = var_names.get(a)
+                bentry = var_names.get(b)
+                if entry is None or bentry is None \
+                        or entry[1] not in ("word", "integer") \
+                        or bentry[1] not in ("word", "integer"):
+                    continue
+                if signed is not None:
+                    if entry[1] != bentry[1]:
+                        continue
+                    if signed == "s" and entry[1] != "integer":
+                        continue
+                    if signed == "u" and entry[1] != "word":
+                        continue
+                cond = f"{entry[0]} {rel} {bentry[0]}"
+            if cond is None:
+                continue
+            if target == body_end:
+                fall_idx, stop_idx = n + nhdr, len(split.body)
+            else:
+                fall_idx, stop_idx = n + nhdr, addr_index[target]
+            # There is no fallthrough join for an empty body.
+            if stop_idx <= fall_idx:
+                continue
+            fall_addr = split.body[fall_idx].addr
+            ok = True
+            for m in range(fall_idx, stop_idx):
+                ins = split.body[m]
+                if ins.branch_target is not None \
+                        and ins.mnemonic != "call" \
+                        and not fall_addr <= ins.branch_target <= target:
+                    ok = False
+                    break
+                if ins.addr in labels:
+                    for origin in jumpers.get(ins.addr, []):
+                        if origin < first or (
+                                target != body_end and origin >= target):
+                            ok = False
+                            break
+                    if not ok:
+                        break
+            if not ok:
+                continue
+            taken = [split.body[k].addr for k in range(n, n + nhdr)]
+            cost = sum(len(split.body[k].raw) for k in range(n, n + nhdr))
+            if cost != length or any(addr in labels for addr in taken[1:]):
+                continue
+            candidates[first] = (cond, target, length, fall_idx, stop_idx)
+        # An if reaching past its outer would cross begin/end
+        # blocks, so the outer stays BASM; the inner still stands
+        # alone. Only accepted headers are consumed.
+        accepted = dict(candidates)
+        while True:
+            drop = None
+            for first, (_, target, _, fall_idx, stop_idx) in \
+                    accepted.items():
+                for m in range(fall_idx, stop_idx):
+                    inner = split.body[m].addr
+                    if inner in accepted and inner != first \
+                            and accepted[inner][1] > target:
+                        drop = first
+                        break
+                if drop is not None:
+                    break
+            if drop is None:
+                break
+            del accepted[drop]
+        for first, (cond, target, length, fall_idx, _) in accepted.items():
+            if_sites[first] = (cond, target, length)
+            n = addr_index[first]
+            consumed.update(split.body[k].addr for k in
+                            range(n, fall_idx))
+    open_ifs: List[int] = []
     for i in split.body:
+        while open_ifs and open_ifs[-1] == i.addr:
+            items.append(_Line("  end;", stmt=True))
+            open_ifs.pop()
         if i.addr in consumed and i.addr not in random_sites \
                 and i.addr not in readln_sites \
                 and i.addr not in crt_sites \
                 and i.addr not in readint_sites \
                 and i.addr not in close_sites \
-                and i.addr not in arith_sites:
+                and i.addr not in arith_sites \
+                and i.addr not in if_sites:
             continue
         if i.addr in random_sites:
             if i.addr in labels:
@@ -2221,6 +2407,15 @@ def _body_items(split: Split, labels: Dict[int, str],
             dest_name, rhs, length = arith_sites[i.addr]
             items.append(_Line(f"  {dest_name} := {rhs};",
                                nbytes=length, stmt=True))
+            continue
+        if i.addr in if_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            cond_text, target, header_len = if_sites[i.addr]
+            items.append(_Line(f"  if {cond_text} then",
+                               nbytes=header_len, stmt=True, refs=(target,)))
+            items.append(_Line("  begin", stmt=True))
+            open_ifs.append(target)
             continue
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
@@ -2275,6 +2470,11 @@ def _body_items(split: Split, labels: Dict[int, str],
         items.append(_Line("    " + basm(i, labels, system_seg, None,
                                          far_names),
                            nbytes=len(i.raw), refs=refs, insn=i))
+    while open_ifs:
+        # A join at the very end of the body has no instruction
+        # to close against; drain what the loop never reached.
+        items.append(_Line("  end;", stmt=True))
+        open_ifs.pop()
     body_end = split.body[-1].end if split.body else None
     if body_end is not None and body_end in labels:
         items.append(_Line(f"  {labels[body_end]}:", defs=(body_end,)))
@@ -3174,11 +3374,10 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     out.append("begin")
     if pre_groups or len(body_groups) > 1:
         # A piece the body already calls (see _body_items) needs no
-        # call here, so the main block stays
-        # inside the original's size envelope: the paragraph that
-        # follows the main segment must not move, or every bundled
-        # segment's relocated paragraph words would differ from the
-        # original's (see analysis-log.md 2026-10-04).
+        # call here. Body _C splits grow the main segment past the
+        # original's size envelope, so following paragraphs move;
+        # the bundle gate maps them by unit name instead of identity
+        # (see analysis-log.md 2026-10-04 and 2026-10-08).
         called = {line.call_to for group in body_groups
                   for line in group if line.call_to is not None}
         # TPC drops a procedure that nothing calls (probe KEEP), so

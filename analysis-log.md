@@ -2221,3 +2221,27 @@
   Still BASM: call-involved Random residues, shift/mul/div and
   min/max-clamp expressions, pre-entry arith (span unlocks),
   Assign/Reset/Rewrite/Close, boolean contexts, loops, case.
+- Expression step 2 landed 2026-10-08: then-only numeric `if`
+  conditions in the body (90 const-operand + 9 var-var sites;
+  probes COND1 in build/tmp/cond1_probe.py, COND2, IF124,
+  IF124B, IF124J). Headers: mem-imm (`83/81 3e`), reg-mem
+  (`mov ax` + `3b 06`), and je-over-jmp far equality; polarity
+  table has equality kind-free with relationals unsigned for
+  Word and signed for Integer; var-var relationals need
+  same-kind pairs (ARTOP3 widening rule); high-bit imm8 only
+  spells negative Integer (COND2: 226 takes `81`, -30 `83`).
+  Bodies emit sequentially (statements, nested ifs, assembly
+  mixed under one begin/end); jumps never leave, inside labels
+  join only from within, crossing outers stay BASM. Two
+  splitter fixes came free with the family: body splits now
+  charge each break line `_BLOCK_EXTRA` (converted `if`
+  structure fragments open `asm` blocks without adding bytes,
+  and cap-riding parts failed TPC's close-time check), and cuts
+  back up past `if` bodies instead of unbalancing them (the
+  join rides the `if` line as a ref). The body _C splits grow
+  the main segment, so the 0x16F9 spot pin and the paragraph
+  identity pin went layout-relative (order + remapped word).
+  Metric: BOMBKI (1368, 14389), 2 _C procedures. Still BASM:
+  byte compares, computed-operand compares, call-involved and
+  shift/mul/div expressions, pre-entry control flow (span
+  unlocks), Assign/Reset/Rewrite/Close, loops, case.

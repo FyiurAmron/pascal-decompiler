@@ -375,6 +375,48 @@ def test_arithmetic_statements_run_clean():
                    b"5000\r\n4900\r\n4920\r\n")
 
 
+def test_numeric_ifs_run_clean():
+    """Numeric ifs run: equality, relational, var-var, far then.
+
+    The converted `if A rel B then` statements rebuild
+    byte-exactly (bundle gate); this pins the behavior end to
+    end alongside it, over every condition shape the emitters
+    accept - including the je-over-jmp far lowering and the
+    signed/unsigned jump selection.
+    """
+    _require_toolchain("7.01")
+    body = []
+    for k in range(60):
+        body.append(f"  if W = {k} then")
+        body.append("  begin")
+        body.append(f"    W := {k + 1};")
+        body.append("  end;")
+    big = ["  if W = 60 then", "  begin"]
+    for k in range(40):
+        big.append("    W := 61;")
+    big.append("  end;")
+    output = dosbox.compile_all("7.01", {"CONDRUN": (
+        "program CONDRUN;\nvar W: Word;\nvar I: Integer;\nbegin\n"
+        "  W := 14;\n"
+        "  if W = 14 then WriteLn('eq');\n"
+        "  if W <> 15 then WriteLn('ne');\n"
+        "  if W > 10 then WriteLn('gt');\n"
+        "  if W >= 14 then WriteLn('ge');\n"
+        "  if W < 20 then WriteLn('lt');\n"
+        "  if W <= 14 then WriteLn('le');\n"
+        "  I := -5;\n"
+        "  if I < 0 then WriteLn('neg');\n"
+        "  if I > -10 then WriteLn('sgt');\n"
+        "  if W = W then WriteLn('vv');\n"
+        + "\n".join(body) + "\n"
+        + "\n".join(big) + "\n"
+        "  WriteLn(W);\nend.\n")})
+    assert "CONDRUN.EXE" in output, output.get("CONDRUN.LOG", b"").decode("latin1")
+    out = _run_exe(output["CONDRUN.EXE"], "CONDRUN.EXE", b"")
+    assert out == (b"eq\r\nne\r\ngt\r\nge\r\nlt\r\nle\r\n"
+                   b"neg\r\nsgt\r\nvv\r\n61\r\n")
+
+
 def _tpc_standard_files(code: bytes, relocs) -> tuple:
     """(Input, Output) data offsets from a linked System init.
 
@@ -460,7 +502,14 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # procedure name; BASM uses that public directly instead of a base
     # symbol plus a numeric offset.
     assert "call P022B" in sources["BOMBKI"]
-    assert rebuilt.image[0x16F9:0x16FE] == original.image[0x16F9:0x16FE]
+    # The call itself stays at its pre-entry offset; only its segment
+    # word follows the link (body _C splits grow the main segment,
+    # so the unit paragraphs move and the gate maps them by name).
+    unit_1bc4 = next(segment for segment, name in map_segments.items()
+                     if name == "TPD1BC4")
+    expected_call = bytearray(original.image[0x16F9:0x16FE])
+    expected_call[3:5] = unit_1bc4.to_bytes(2, "little")
+    assert rebuilt.image[0x16F9:0x16FE] == expected_call
     # Ten pre-entry pieces regenerate natively: 144 WriteLn(Text,
     # literal) shapes, one string assignment, fifteen mixed-arity
     # Writes, and 112 string-compare conditions. TPC uses its own System
@@ -742,8 +791,11 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         rebuilt.word(site) for site in rebuilt.reloc_linear()
         if main_segment * 16 <= site < main_segment * 16 + bombki_end)
     assert rebuilt_targets == expected
-    assert all(segment == start_para
-               for start_para, segment in linked_segments.items())
+    # Body _C splits grow the main segment, so linked paragraphs move
+    # with it; link order (not identity) is what must hold, and every
+    # byte check below already maps through linked_segments.
+    ordered = [linked_segments[para] for para in sorted(linked_segments)]
+    assert ordered == sorted(ordered)
     ranges = original.relocation_segment_ranges()[1:]
     crt_entries = {0x01CC: "ClrScr", 0x0263: "TextColor",
                    0x027D: "TextBackground", 0x02A8: "Delay",
