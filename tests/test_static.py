@@ -8,8 +8,8 @@ from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build, shift_helper_form, stackcheck_offset
 from tpdecomp.cli import main
 from tpdecomp.disasm import (Insn, db_note, disassemble, str_const_assign,
-                             str_eq_cmp, word_const_assign, writeln_call,
-                             write_mixed_call)
+                             str_eq_cmp, word_const_assign, word_copy,
+                             writeln_call, write_mixed_call)
 from tpdecomp.helpers import HelperShape, shape_offsets
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import (_Line, _asm_groups, _chunk_bounds,
@@ -1340,6 +1340,32 @@ def test_word_const_assign_shape():
     assert word_const_assign(other) is None
     short = Insn(0, b"\xC7\x06\x50", "mov", "word ptr [0x50]")
     assert word_const_assign(short) is None
+
+
+def test_word_copy_shape():
+    """A1/A3 pair recognizer: synthetic shapes plus BOMBKI-anchored sites.
+
+    Probe WC in build/tmp/wordcopy_goto_probe.py proves plain Pascal
+    `W := W` emits exactly `mov ax, [src]` plus `mov [dst], ax`
+    for Word and Integer pairs alike, so the pair catalogues as
+    `Gdst := Gsrc;`. Relocated words and longer shapes opening
+    with A1 (Write-Long groups) never match here.
+    """
+    pair = [Insn(0x3121, bytes.fromhex("a38001"), "mov",
+                 "word ptr [0x180], ax"),
+            Insn(0x3124, bytes.fromhex("a3d601"), "mov",
+                 "word ptr [0x1d6], ax")]
+    src = Insn(0x311E, bytes.fromhex("a1d601"), "mov",
+               "ax, word ptr [0x1d6]")
+    assert word_copy([src] + pair, 0) == (0x180, 0x1D6, 6)
+    assert word_copy(pair, 0) is None
+    assert word_copy([src], 0) is None
+    fixed = Insn(0x311E, bytes.fromhex("a1d601"), "mov",
+                 "ax, word ptr [0x1d6]", reloc=True)
+    assert word_copy([fixed] + pair, 0) is None
+    store = Insn(0, bytes.fromhex("c70680010000"), "mov",
+                 "word ptr [0x180], 0")
+    assert word_copy([src, store], 0) is None
 
 
 def test_word_const_assign_bombki_sites():

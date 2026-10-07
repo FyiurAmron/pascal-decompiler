@@ -588,6 +588,41 @@ def crt_call(insns: List[Insn], index: int,
     return name, (arg,), sum(len(ins.raw) for ins in used)
 
 
+def word_copy(insns: List[Insn], index: int
+              ) -> Optional[Tuple[int, int, int]]:
+    """(dst offset, src offset, byte length) for `W := W`, else None.
+
+    Item 4 statement catalog. The shape is the instruction pair a
+    word-sized variable-to-variable store compiles to (probe WC in
+    build/tmp/wordcopy_goto_probe.py: Word and Integer pairs alike
+    are exactly `mov ax, [src]` plus `mov [dst], ax`):
+
+        mov ax, [src] ; mov [dst], ax
+
+    Both words are absolute data addresses, so a relocated word
+    (a loader-fixed segment value) never qualifies. There is no
+    sign handling at this width - the value copies raw - so any
+    word/integer pair is the caller's to accept. Longer shapes
+    starting with `mov ax, [w]` (Write-Long groups, computed
+    expressions) are the caller's to match first; this pair never
+    spans one.
+    """
+    if index + 2 > len(insns):
+        return None
+    first, second = insns[index], insns[index + 1]
+    if first.reloc or second.reloc:
+        return None
+    if first.mnemonic != "mov" or first.raw[:1] != b"\xa1" \
+            or len(first.raw) != 3:
+        return None
+    if second.mnemonic != "mov" or second.raw[:1] != b"\xa3" \
+            or len(second.raw) != 3:
+        return None
+    src = int.from_bytes(first.raw[1:3], "little")
+    dst = int.from_bytes(second.raw[1:3], "little")
+    return dst, src, len(first.raw) + len(second.raw)
+
+
 def random_call(insns: List[Insn], index: int,
                 helpers: Dict[int, HelperShape]
                 ) -> Optional[Tuple[int, int, bool, int, int]]:
