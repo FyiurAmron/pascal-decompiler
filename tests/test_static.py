@@ -7,9 +7,9 @@ from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build, shift_helper_form, stackcheck_offset
 from tpdecomp.cli import main
-from tpdecomp.disasm import (Insn, db_note, disassemble, str_const_assign,
-                             str_eq_cmp, word_const_assign, word_copy,
-                             writeln_call, write_mixed_call)
+from tpdecomp.disasm import (Insn, db_note, disassemble, or_chain,
+                             str_const_assign, str_eq_cmp, word_const_assign,
+                             word_copy, writeln_call, write_mixed_call)
 from tpdecomp.helpers import HelperShape, shape_offsets
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import (_Line, _asm_groups, _chunk_bounds,
@@ -136,8 +136,11 @@ def test_pre_entry_listing_accepts_short_pascal_strings_in_a_table():
 
 
 def test_pre_entry_region_with_located_procedure_is_labeled_code():
-    # push bp; mov bp,sp ... mov sp,bp; pop bp; ret
-    data = b"\x55\x89\xE5" + b"\xB8\x01\x00\x50\x58" * 8 + b"\x8B\xE5\x5D\xC3"
+    # push bp; mov bp,sp ... mov sp,bp; pop bp; ret. The epilogue
+    # uses TPC's own `89 EC` encoding (probe FR: `mov sp, bp`
+    # assembles as 89 EC, so the 8B direction needs db instead -
+    # see test_noncanonical_direction_stays_data).
+    data = b"\x55\x89\xE5" + b"\xB8\x01\x00\x50\x58" * 8 + b"\x89\xEC\x5D\xC3"
     assert _pascal_string_runs(data) == []
     lines = _pre_entry_listing(data)
     assert lines[0] == f"{{ code at 0000h..{len(data):04X}h }}"
@@ -491,8 +494,8 @@ def test_bundle_code_ratio_pins():
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1002, 14604)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (675, 539)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (67, 0)
-    assert code_ratio(bundle["TPD1BC4.PAS"]) == (167, 10)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (1414, 4664)
+    assert code_ratio(bundle["TPD1BC4.PAS"]) == (170, 10)
     assert code_ratio(bundle["TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
 
@@ -1369,6 +1372,155 @@ def test_word_copy_shape():
     store = Insn(0, bytes.fromhex("c70680010000"), "mov",
                  "word ptr [0x180], 0")
     assert word_copy([src, store], 0) is None
+
+
+def test_or_chain_shape():
+    """`or` of string equalities: je-run plus terminal jne, one header.
+
+    Probe ORN in build/tmp/bool_probe.py proves TPC threads an `or`
+    of equalities as je-to-then per disjunct with the last disjunct
+    jumping to the join on inequality. BOMBKI 129Dh carries three
+    such chains (8, 8, 5 disjuncts); 0F5Dh and 1BC4h carry none, so
+    the plain-condition path there is untouched.
+    """
+    from tpdecomp.disasm import or_chain
+    helpers = {0x9D7: HelperShape("str_eq", 0, False, "")}
+
+    def disjunct(addr, lit, jump, target):
+        return [Insn(addr, bytes.fromhex("bf6405"), "mov", "di, 0x564"),
+                Insn(addr + 3, b"\x1e", "push", "ds"),
+                Insn(addr + 4, b"\x57", "push", "di"),
+                Insn(addr + 5, bytes.fromhex("bf%02x00" % lit), "mov",
+                     "di, 0x%x" % lit),
+                Insn(addr + 8, b"\x0e", "push", "cs"),
+                Insn(addr + 9, b"\x57", "push", "di"),
+                Insn(addr + 10, b"\x9a" + (0x9D7).to_bytes(2, "little")
+                     + b"\x71\x1c", "lcall", "0x1c71, 0x9d7", reloc=True,
+                     far_call=(0x1C71, 0x9D7)),
+                Insn(addr + 15, jump, "je" if jump[:1] == b"\x74" else "jne",
+                     hex(target), branch_target=target)]
+
+    first = disjunct(0, 0x10, b"\x74\x09", 0x22)
+    second = disjunct(17, 0x30, b"\x75\x06", 0x30)
+    body = first + second
+    assert or_chain(body, 0, helpers) == ([(0x564, 0x10), (0x564, 0x30)],
+                                          0x22, 0x30, 34)
+    assert or_chain(body, 8, helpers) is None
+    assert or_chain(first, 0, helpers) is None
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.helpers import shape_offsets
+    mz = parse_mz(data)
+    _, _, system_seg, _, _ = analyse(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    shapes = shape_offsets(mz.image[system_seg * 16:bounds[system_seg] * 16])
+    heads = {}
+    for para in (0x0F5D, 0x1BC4, 0x129D):
+        analysis = analyse_unit(data, para)
+        base = para * 16
+        segment = bytes(mz.image[base:base + analysis.size])
+        relocs = {o for h, o in mz.relocs if h == para}
+        matches = []
+        for start, end in analysis.spans:
+            body = disassemble(segment[start + 3:end - 2], start + 3,
+                               {o for o in relocs if start + 3 <= o < end - 2})
+            for pos in range(len(body)):
+                hit = or_chain(body, pos, shapes)
+                if hit is not None:
+                    matches.append((body[pos].addr, len(hit[0]),
+                                    body[pos].addr + hit[3]))
+        # A chain head is a match no longer match contains.
+        heads[para] = sorted(
+            (addr, n) for addr, n, stop in matches
+            if not any(other != addr and other <= addr < ostop
+                       for other, _, ostop in matches))
+    assert heads[0x0F5D] == [] and heads[0x1BC4] == []
+    assert heads[0x129D] == [(0x20AD, 8), (0x25C6, 8), (0x2935, 5)]
+
+
+def test_unit_var_evidence_129d():
+    """Unit-evidenced word/integer kinds for 129D's six refined offsets.
+
+    The emitter's own kind rules run over the spans: `cdq` longs
+    evidence Integer, stores and Random evidence Word (Integer wins
+    on merge). Five offsets hit filler gaps (01B4/0214 retype,
+    01BA/01BC/01C0 carve out of the 8-byte gap); everything else
+    agrees with the main-segment model, and hosts/guests evidence
+    nothing conflicting.
+    """
+    from tpdecomp.unit_reconstruct import refine_global_items, unit_var_evidence
+    from tpdecomp.reconstruct import _var_items, analyse
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    _, main_split, _, _, main_relocs = analyse(data)
+    model = {off: kind for kind, off, _ in
+             _var_items(data, main_split, main_relocs)}
+    merged = {}
+    for para in (0x1BC4, 0x0F5D, 0x129D):
+        for off, kind in (unit_var_evidence(data, para) or {}).items():
+            if kind == "integer" or off not in merged:
+                merged[off] = kind
+    assert merged[0x01B4] == "integer" and model[0x01B4] == "filler"
+    assert merged[0x01BA] == "word" and model[0x01BA] == "filler"
+    assert merged[0x01BC] == "word" and 0x01BC not in model
+    assert merged[0x01C0] == "integer" and 0x01C0 not in model
+    assert merged[0x0214] == "word" and model[0x0214] == "filler"
+    for off, kind in merged.items():
+        if off in model and model[off] not in ("filler", "word", "integer"):
+            raise AssertionError((hex(off), kind, model[off]))
+        if model.get(off) == "word":
+            assert kind == "word", hex(off)
+    refined = refine_global_items(_var_items(data, main_split, main_relocs),
+                                  merged)
+    assert refined is not None
+    got = {off: kind for kind, off, _ in refined}
+    assert got[0x01B4] == "integer" and got[0x01BA] == "word"
+    assert got[0x01BC] == "word" and got[0x01C0] == "integer"
+    assert got[0x01BE] == "filler" and got[0x0214] == "word"
+    assert refine_global_items([("filler", 0x100, 2)], {0x101: "word"}) is None
+    assert refine_global_items([("word", 0x100, 2)], {0x100: "integer"}) is None
+    assert refine_global_items([("string", 0x100, 9)], {0x100: "word"}) is None
+
+
+def test_noncanonical_direction_stays_data():
+    """Reg-reg moves TPC would re-encode keep exact bytes as db.
+
+    Probes DU/DU8 in build/tmp/dualmov_probe.py: TPC always emits
+    the direction-bit-clear form, so a set bit with two registers
+    never assembles back. Canonical forms and memory operands are
+    unaffected.
+    """
+    from tpdecomp.disasm import Insn, db_note
+    dual = Insn(0, bytes.fromhex("8bc8"), "mov", "cx, ax")
+    assert db_note(dual, {}) == "non-canonical direction, emitted as data"
+    assert db_note(Insn(0, bytes.fromhex("2bc1"), "sub", "ax, cx"), {}) == \
+        "non-canonical direction, emitted as data"
+    assert db_note(Insn(0, bytes.fromhex("89c1"), "mov", "cx, ax"), {}) is None
+    assert db_note(Insn(0, bytes.fromhex("31c0"), "xor", "ax, ax"), {}) is None
+    mem = Insn(0, bytes.fromhex("8b060001"), "mov", "ax, word ptr [0x100]")
+    assert db_note(mem, {}) is None
+
+
+def test_near_call_pair_shape():
+    """push-cs-plus-call recognizer: synthetic shapes, BOMBKI-anchored.
+
+    Probe FC in build/tmp/farcall_probe.py proves calling a
+    same-unit far procedure compiles to `push cs` plus a near call
+    (TPC's manual far call), so the pair catalogues as `Pxxxx;`.
+    Bare near calls and mid-span targets never match.
+    """
+    from tpdecomp.disasm import near_call_pair
+    pair = [Insn(0x62, b"\x0e", "push", "cs"),
+            Insn(0x63, bytes.fromhex("e84044"), "call", "0x44a6",
+                 branch_target=0x44A6)]
+    assert near_call_pair(pair, 0, {0x44A6}) == (0x44A6, 4)
+    assert near_call_pair(pair, 1, {0x44A6}) is None
+    assert near_call_pair(pair, 0, {0x1234}) is None
+    assert near_call_pair(pair[:1], 0, {0x44A6}) is None
+    mov = Insn(0x62, bytes.fromhex("b81e00"), "mov", "ax, 0x1e")
+    assert near_call_pair([mov] + pair[1:], 0, {0x44A6}) is None
 
 
 def test_word_const_assign_bombki_sites():
@@ -2252,14 +2404,48 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 67 pascal, 0 asm (0.0% asm) [binary object]" \
-        in report
+    assert "TPD129D.PAS: 1414 pascal, 4664 asm (76.7% asm)\n" in report
     assert "TPD1C0F.PAS: 25 pascal, 0 asm (0.0% asm) [binary object]" \
         in report
     assert "TPD0F5D.PAS: 675 pascal, 539 asm (44.4% asm)\n" in report
-    assert "TPD1BC4.PAS: 167 pascal, 10 asm (5.6% asm)\n" in report
+    assert "TPD1BC4.PAS: 170 pascal, 10 asm (5.6% asm)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
+
+
+def test_bundle_decodes_second_unit():
+    """129Dh emits as 33 source procedures sharing the host record.
+
+    Thirty observed entries stay interface publics; three private
+    spans keep `far` on their implementation definition (probe PV).
+    Near calls between spans rebuild as manual far calls, string
+    dispatch chains as `or` conditions, and six filler gaps refine
+    to word/integer fields. Site counts mirror the byte gate.
+    """
+    import re
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    unit = bundle["TPD129D.PAS"]
+    interface, implementation = unit.split("implementation", 1)
+    for entry in ("0046", "00FA", "44A6", "7160", "9137", "9263"):
+        assert f"procedure P{entry}; far;" in interface
+    for entry in ("2F38", "3B12", "3F4C"):
+        assert f"procedure P{entry}; far;" not in interface
+        assert f"\nprocedure P{entry}; far;\n" in implementation
+    assert "TGlobalData" not in unit
+    assert "TPD1BC4.Globals." in unit
+    assert "uses TPD1C0F, TPD1C71, TPD1BC4;" in unit
+    assert "{$L TPD129D.OBJ}" not in unit
+    assert "TPD129D.OBJ" not in bundle
+    assert unit.count("  if (") == 3
+    assert len(re.findall(r"^  P[0-9A-F]{4};$", unit, re.M)) == 68
+    assert unit.count("ReadLn(") == 2
+    assert unit.count("Random(") == 77
+    host = bundle["TPD1BC4.PAS"]
+    for field in ("G01B4: Integer;", "G01BA: Word;", "G01BC: Word;",
+                  "G01C0: Integer;", "G0214: Word;"):
+        assert field in host
 
 
 def test_bundle_decodes_multispan_unit():

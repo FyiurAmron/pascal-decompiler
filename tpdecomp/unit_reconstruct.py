@@ -16,13 +16,16 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, crt_call, db_note,
-                      disassemble, random_call, readln_call, shortenable_jump,
-                      str_const_assign, str_eq_cmp, word_const_assign,
-                      word_copy, write_stmt)
+                      disassemble, near_call_pair, or_chain, random_call,
+                      readln_call, shortenable_jump, str_const_assign,
+                      str_eq_cmp, word_const_assign, word_copy, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import _file_argument
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _file_argument
 from .segments import UnitAnalysis, analyse_unit, unit_strings
+
+
+
 
 
 @dataclass(frozen=True)
@@ -131,6 +134,7 @@ class _SpanCtx:
     record_text: Dict[int, bytes]    # this span's run records only
     run_order: Tuple[int, ...]        # this span's run record offsets in order
     run_ranges: Tuple[Tuple[int, int], ...]  # every inter-span run of the unit
+    spans: Tuple[int, ...]  # located span starts: manual-far-call targets
     entries: Dict[int, Dict[int, str]]
     own_entries: Dict[int, Dict[int, str]]
     code_units: Dict[int, Tuple[str, str]]
@@ -143,8 +147,9 @@ class _SpanCtx:
 @dataclass
 class _SpanShapes:
     """Converted statements of one span body, keyed by start address."""
-    flats: Dict[int, Tuple[int, str]] = field(default_factory=dict)
+    flats: Dict[int, Tuple[int, List[str]]] = field(default_factory=dict)
     conds: Dict[int, Tuple[int, str, int]] = field(default_factory=dict)
+    ors: Dict[int, Tuple[int, int, List[str]]] = field(default_factory=dict)
     order: List[int] = field(default_factory=list)
 
 
@@ -162,8 +167,44 @@ def _walk_stop(instructions: Sequence[Insn], pos: int,
     return pos if total == byte_length else None
 
 
+# Source lines in emitted units may run to TPC's own 127-column
+# limit (probe LL in build/tmp/linelen_probe.py: 127 compiles,
+# 128 is Error 11). Data `db` lines keep the codebase's 120.
+_STATEMENT_CAP = 127
+
+
+def _fold_call(opener: str, items: List[str], closer: str = ");",
+               trail: str = ",", limit: int = 100) -> List[str]:
+    """One call-like statement as source lines, folding past the cap.
+
+    A single line stands while it fits the statement cap (existing
+    output is byte- and text-stable); longer lists fold after the
+    trailing separator with indented continuations. Folding is
+    byte-transparent (probes FLD in build/tmp/fold_probe.py and the
+    OR arm of build/tmp/bool_probe.py), and every emitted line stays
+    under the cap, so over-long single items still fail the caller.
+    """
+    single = opener + (trail + " ").join(items) + closer
+    if len(single) <= _STATEMENT_CAP:
+        return [single]
+    lines: List[str] = []
+    current = opener
+    for pos, item in enumerate(items):
+        tail = closer if pos == len(items) - 1 else trail
+        piece = item + tail
+        if current == opener:
+            current += piece
+        elif len(current) + 1 + len(piece) > limit:
+            lines.append(current)
+            current = "    " + piece
+        else:
+            current += " " + piece
+    lines.append(current)
+    return lines
+
+
 def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
-                  is_writeln: bool) -> Optional[str]:
+                  is_writeln: bool) -> Optional[List[str]]:
     """Pascal text for a compositional Write/WriteLn statement."""
     from .reconstruct import _pas_string_literal
 
@@ -199,8 +240,15 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
         else:
             return None
     name = "WriteLn" if is_writeln else "Write"
-    return (f"  {name}({_file_argument(ctx.prefix + variable[0], file_off)}"
-            f"{', '.join(args)});")
+    # The file rides as a leading item exactly when _file_argument
+    # would name it.
+    items = list(args)
+    if file_off not in (STANDARD_INPUT, STANDARD_OUTPUT):
+        items.insert(0, ctx.prefix + variable[0])
+    folded = _fold_call(f"  {name}(", items)
+    if any(len(line) > _STATEMENT_CAP for line in folded):
+        return None
+    return folded
 
 
 def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
@@ -243,7 +291,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             stop = take(pos, byte_length)
             statement = _render_write(ctx, file_off, groups, is_writeln) \
                 if stop is not None else None
-            if statement is None or len(statement) > 120:
+            if statement is None:
                 return None
             for group in groups:
                 if group[0] == "str" and group[1] == "cs" \
@@ -251,6 +299,36 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                     return None
             consumed.update(range(pos, stop))
             found.flats[first.addr] = (instructions[stop - 1].end, statement)
+            pos = stop
+            continue
+        try:
+            chain = or_chain(instructions, pos, ctx.helpers)
+        except Exception:
+            chain = None
+        if chain is not None:
+            disjuncts, head, target, byte_length = chain
+            stop = take(pos, byte_length)
+            if stop is None:
+                return None
+            parts: List[str] = []
+            for var_off, literal in disjuncts:
+                variable = ctx.variables.get(var_off)
+                if variable is None or variable[1] != "string" \
+                        or not note_literal(literal):
+                    return None
+                parts.append(f"({ctx.prefix}{variable[0]} = "
+                             f"{_pas_string_literal(ctx.record_text[literal])})")
+            header = _fold_call("  if ", parts, " then", " or")
+            if any(len(line) > _STATEMENT_CAP for line in header):
+                return None
+            header_stop = instructions[stop - 1].end
+            # The join runs forward to an instruction start (or the
+            # epilogue for a trailing chain); anything else stays
+            # unconverted.
+            if target != ctx.body_end and target not in by_addr:
+                return None
+            consumed.update(range(pos, stop))
+            found.ors[first.addr] = (head, target, header)
             pos = stop
             continue
         try:
@@ -273,7 +351,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 return None
             statement = (f"  if {ctx.prefix}{variable[0]} {text} "
                          f"{_pas_string_literal(ctx.record_text[literal])} then")
-            if len(statement) > 120:
+            if len(statement) > _STATEMENT_CAP:
                 return None
             consumed.update(range(pos, stop))
             found.conds[first.addr] = (target, statement, header_stop)
@@ -293,10 +371,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 return None
             statement = (f"  {ctx.prefix}{variable[0]} := "
                          f"{_pas_string_literal(ctx.record_text[literal])};")
-            if len(statement) > 120:
+            if len(statement) > _STATEMENT_CAP:
                 return None
             consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, statement)
+            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
             pos = stop
             continue
         hit = random_call(instructions, pos, ctx.helpers)
@@ -317,7 +395,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             plus = " + 1" if inc else ""
             statement = f"  {ctx.prefix}{entry[0]} := Random({limit_text}){plus};"
             consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, statement)
+            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
             pos = stop
             continue
         hit = readln_call(instructions, pos, ctx.helpers)
@@ -333,7 +411,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             statement = (f"  ReadLn({_file_argument(ctx.prefix + variable[0], file_off)}"
                          f"{ctx.prefix}{target[0]});")
             consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, statement)
+            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
             pos = stop
             continue
         hit = crt_call(instructions, pos, ctx.entries)
@@ -352,7 +430,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                     return None
                 text = f"  {name}({ctx.prefix}{variable[0]});"
             consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, text)
+            found.flats[first.addr] = (instructions[stop - 1].end, [text])
             pos = stop
             continue
         hit = word_const_assign(first)
@@ -364,7 +442,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             if variable[1] == "integer" and value >= 0x8000:
                 value -= 0x10000
             found.flats[first.addr] = (
-                first.end, f"  {ctx.prefix}{variable[0]} := {value};")
+                first.end, [f"  {ctx.prefix}{variable[0]} := {value};"])
             consumed.add(pos)
             pos += 1
             continue
@@ -379,9 +457,25 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 return None
             found.flats[first.addr] = (
                 instructions[pos + 1].end,
-                f"  {ctx.prefix}{dst_var[0]} := {ctx.prefix}{src_var[0]};")
+                [f"  {ctx.prefix}{dst_var[0]} := {ctx.prefix}{src_var[0]};"])
             consumed.update((pos, pos + 1))
             pos += 2
+            continue
+        hit = near_call_pair(instructions, pos, set(ctx.spans))
+        if hit is not None:
+            target, byte_length = hit
+            stop = take(pos, byte_length)
+            if stop is None:
+                return None
+            # An observed entry is interface-declared (visible
+            # everywhere); a private span must already be defined.
+            observed = ctx.entries.get(ctx.paragraph, {})
+            if target not in observed and target >= ctx.body_start - 3:
+                return None
+            statement = f"  P{target:04X};"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+            pos = stop
             continue
         pos += 1
     if found.order != list(ctx.run_order):
@@ -402,6 +496,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
     # has no source position to label.
     converted = [(addr, stop) for addr, (stop, _) in found.flats.items()]
     converted += [(addr, stop) for addr, (_, _, stop) in found.conds.items()]
+    converted += [(addr, head) for addr, (head, _, _) in found.ors.items()]
     for ins in instructions:
         target = ins.branch_target
         if target is not None and any(
@@ -413,7 +508,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
 def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                ctx: _SpanCtx) -> Optional[Tuple[List[str], Dict[int, str]]]:
     """Source lines for one converted span body, plus its labels."""
-    converted_starts = set(shapes.flats) | set(shapes.conds)
+    converted_starts = set(shapes.flats) | set(shapes.conds) | set(shapes.ors)
     pascal_labels: Dict[int, str] = {}
     for ins in instructions:
         target = ins.branch_target
@@ -440,13 +535,13 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                 and instructions[pos].addr < hi:
             ins = instructions[pos]
             if ins.addr in shapes.flats:
-                stop, statement = shapes.flats[ins.addr]
+                stop, lines = shapes.flats[ins.addr]
                 if stop > hi:
                     return False
                 flush()
                 if ins.addr in pascal_labels:
                     source_lines.append(f"  {pascal_labels[ins.addr]}:")
-                source_lines.append(statement)
+                source_lines.extend(lines)
                 pos = by_addr.get(stop, len(instructions))
                 continue
             if ins.addr in shapes.conds:
@@ -459,6 +554,20 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                 source_lines.append(statement)
                 source_lines.append("  begin")
                 if not emit_range(header_stop, target):
+                    return False
+                source_lines.append("  end;")
+                pos = by_addr.get(target, len(instructions))
+                continue
+            if ins.addr in shapes.ors:
+                head, target, header = shapes.ors[ins.addr]
+                if target > hi:
+                    return False
+                flush()
+                if ins.addr in pascal_labels:
+                    source_lines.append(f"  {pascal_labels[ins.addr]}:")
+                source_lines.extend(header)
+                source_lines.append("  begin")
+                if not emit_range(head, target):
                     return False
                 source_lines.append("  end;")
                 pos = by_addr.get(target, len(instructions))
@@ -485,6 +594,138 @@ def _previous_span_end(start: int,
             break
         previous = span_end
     return previous
+
+
+def unit_var_evidence(data: bytes, paragraph: int
+                      ) -> Optional[Dict[int, str]]:
+    """Word/integer variable evidence from one unit's spans.
+
+    Walks every located span with the statement recognizers; each
+    referenced data offset reports its strongest evidenced kind
+    (`integer` wins: it satisfies every word shape, while `cdq`
+    promotion needs integer). String/text/file shapes are not
+    evidence (their sizes live in the var model already), and
+    computed longs have no rendering. None when any span fails to
+    decode cleanly - the emitter rejects such units too, so the
+    evidence never outruns it.
+    """
+    from .reconstruct import analyse
+
+    mz = parse_mz(data)
+    analysis = analyse_unit(data, paragraph)
+    art, _, system_seg, _, _ = analyse(data)
+    if art.version != "7.0" or system_seg is None:
+        return None
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return None
+    helpers = shape_offsets(mz.image[system_seg * 16:bounds[system_seg] * 16])
+    relocs: Set[int] = {offset for seg, offset in mz.relocs
+                        if seg == paragraph}
+    base = paragraph * 16
+    segment = mz.image[base:base + analysis.size]
+    evidence: Dict[int, str] = {}
+
+    def note(offset: int, kind: str) -> None:
+        # Integer satisfies every word shape, so it wins outright;
+        # word only fills gaps.
+        if kind == "integer" or offset not in evidence:
+            evidence[offset] = kind
+
+    for start, end in analysis.spans:
+        body_start, body_end = start + 3, end - 2
+        body = disassemble(segment[body_start:body_end], body_start,
+                           {o for o in relocs
+                            if body_start <= o < body_end})
+        if not body or body[0].addr != body_start \
+                or body[-1].end != body_end:
+            return None
+        if any(left.end != right.addr
+               for left, right in zip(body, body[1:])):
+            return None
+        # Crt variable arguments are deliberately not evidence (they
+        # need entry maps): one on an unmodeled offset fails its span
+        # at emission instead, which is the safe direction.
+        pos = 0
+        while pos < len(body):
+            hit = write_stmt(body, pos, helpers)
+            if hit is not None:
+                for group in hit[1]:
+                    if group[0] == "long":
+                        note(group[1], "integer")
+                pos += 1
+                continue
+            hit = random_call(body, pos, helpers)
+            if hit is not None:
+                note(hit[0], "word")
+                if hit[2]:
+                    note(hit[1], "word")
+                pos += 1
+                continue
+            hit = word_const_assign(body[pos])
+            if hit is not None:
+                note(hit[0], "word")
+                pos += 1
+                continue
+            hit = word_copy(body, pos)
+            if hit is not None:
+                note(hit[0], "word")
+                note(hit[1], "word")
+                pos += 1
+                continue
+            pos += 1
+    return evidence
+
+
+def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
+                        evidence: Dict[int, str]
+                        ) -> Optional[List[Tuple[str, int, int]]]:
+    """Refine filler entries with unit-evidenced word/integer kinds.
+
+    Carves exact 2-byte fields out of filler gaps (leftovers stay
+    filler); inferred non-filler kinds are immutable, and anything
+    uncarvable - an unknown kind, a conflict, an odd offset, a gap
+    overrun, an overlap, an offset no item covers - fails the whole
+    refinement (None) so the unit keeps its OMF bytes. Layout is
+    preserved by construction: every replacement tiles its filler's
+    bytes exactly.
+    """
+    for kind in evidence.values():
+        if kind not in ("word", "integer"):
+            return None
+    items = list(global_items)
+    filler_hits: Dict[int, List[Tuple[int, str]]] = {}
+    for offset, kind in evidence.items():
+        pos = next((n for n, (_, off, size) in enumerate(items)
+                    if off <= offset < off + size), None)
+        if pos is None:
+            return None
+        item_kind, _, _ = items[pos]
+        if item_kind == "filler":
+            filler_hits.setdefault(pos, []).append((offset, kind))
+        elif item_kind == "integer":
+            continue
+        elif item_kind == "word" and kind == "word":
+            continue
+        else:
+            return None
+    out: List[Tuple[str, int, int]] = []
+    for pos, (kind, off, size) in enumerate(items):
+        if pos not in filler_hits:
+            out.append((kind, off, size))
+            continue
+        cursor = off
+        for target, name in sorted(filler_hits[pos]):
+            if target < cursor or target + 2 > off + size \
+                    or target % 2:
+                return None
+            if target > cursor:
+                out.append(("filler", cursor, target - cursor))
+            out.append((name, target, 2))
+            cursor = target + 2
+        if cursor < off + size:
+            out.append(("filler", cursor, off + size - cursor))
+    return out
 
 
 def reconstruct_linked_unit(
@@ -583,7 +824,7 @@ def reconstruct_linked_unit(
                     <= record.offset < start)
         ctx = _SpanCtx(helper_map, variables, prefix,
                        {off: record_text[off] for off in run}, run,
-                       run_ranges, unit_entries,
+                       run_ranges, tuple(starts), unit_entries,
                        unit_entries, code_units, system_seg, paragraph,
                        body_start, body_end)
         shapes = _span_shapes(instructions, ctx)
@@ -620,14 +861,23 @@ def reconstruct_linked_unit(
         lines.extend(fields)
         lines.append("end;")
         lines.append("var Globals: TGlobalData;")
-    for procedure in procedures:
-        lines.append(f"procedure {procedure}; far;")
+    for start, procedure in zip(starts, procedures):
+        # Only observed entries are interface publics; private spans
+        # stay implementation-only (probe PV in
+        # build/tmp/farcall_probe.py proves `far` there keeps the far
+        # epilogue and the manual-far call shape).
+        if start in entries:
+            lines.append(f"procedure {procedure}; far;")
     lines.append("implementation")
     if dependencies:
         lines.append("uses " + ", ".join(dependencies) + ";")
     lines.append("{$S-}")
-    for procedure, (source_lines, pascal_labels) in zip(procedures, bodies):
-        lines.append(f"procedure {procedure};")
+    span_procs = list(zip(starts, procedures))
+    for (start, procedure), (source_lines, pascal_labels) in zip(span_procs, bodies):
+        if start in entries:
+            lines.append(f"procedure {procedure};")
+        else:
+            lines.append(f"procedure {procedure}; far;")
         if pascal_labels:
             lines.extend(_label_decl(pascal_labels))
         lines.append("begin")

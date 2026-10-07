@@ -232,6 +232,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
       pairs (same-unit far calls need a codegen probe), its 3
       far-unobserved spans need a retention argument, and six offsets
       need filler re-typing (01B4/01B6/01C0/01BA/01BC/0214).
+      Landed 2026-10-07: all probes green (FC/PV pair shape,
+      ORN threading, FLD folding, 127-column limit, dual-direction
+      rule), the pairs cover all 68 intra-unit calls (private
+      callees all backward-called, so plain Pascal references retain
+      them with `far` on their implementation definitions), OR
+      chains (3) and filler carves (01B4/01BA/01BC/01C0/0214; 01B6
+      needed nothing) land, and the whole-segment gate passes.
+      1C0Fh is the remaining unit.
    c. Compile each candidate bundle and compare every segment byte,
       relocation site/target, public entry, and paragraph. Replace an
       OMF object only when its complete segment passes; otherwise retain

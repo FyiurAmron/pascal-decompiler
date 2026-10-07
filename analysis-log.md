@@ -2125,3 +2125,25 @@
   targets, and mid-run targets. `assembler;` procedures never gain
   labels (no marks there by construction). Metric: main at
   1002 pascal / 14604 asm.
+- 129Dh multi-procedure unit emitter landed 2026-10-07 (33 spans,
+  whole-segment gate green with only file/helper substitutions).
+  New machinery, each probe-backed: same-unit far calls rebuild as
+  `push cs` plus near call (probe FC; all 68 intra-unit calls pair
+  up, so the 3 far-unobserved spans stay referenced with no special
+  retention); string `or` chains thread je-to-then per disjunct
+  with the last jumping to the join (probe ORN; sequential
+  empty-thens would keep `74 00` per probe EMT, so the game shape
+  is definitively OR); statement folding past the line cap (probe
+  FLD); TPC's own 127-column limit replaces the conservative 120
+  for unit statements (probe LL: 127 compiles, 128 is Error 11).
+  Unit-evidenced word/integer kinds refine filler gaps
+  layout-exactly (01B4/0214 retype, 01BA-01C0 carve; conflicting
+  inferred kinds fail the span); the host record carries the
+  refinement so main is untouched. Private spans keep `far` on
+  their implementation definition (probe PV). A shared db_note
+  rule keeps reg-reg moves TPC would re-encode as data (probes
+  DU/DU8: TPC always takes the direction-clear form) - this also
+  covers the known P1 `8BD0/03C2` sites. Project changes: foreign
+  callers no longer veto candidates (0F5D calls 129D), the host
+  edge lands only on success, and host-callers stay OMF (uses
+  cycle). 129D metric: 1414 pascal / 4664 asm.

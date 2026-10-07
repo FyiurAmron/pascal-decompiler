@@ -120,6 +120,15 @@ _SEG_PREFIX = {0x26: "es", 0x2E: "cs", 0x36: "ss", 0x3E: "ds"}
 _NEEDS_G_PLUS = {0x60, 0x61, 0x62, 0x68, 0x69, 0x6A, 0x6B, 0xC0, 0xC1, 0xC8, 0xC9}
 _NEEDS_G_IO = {0x6C, 0x6D, 0x6E, 0x6F}   # INS/OUTS are gated like 186 forms (probe: Error 159)
 _386_ONLY = {0x63, 0x66, 0x67}
+# Register moves and ALU ops with two modrm direction encodings;
+# TPC always emits the direction-bit-clear form (probes DU/DU8 in
+# build/tmp/dualmov_probe.py), so a set bit with two registers
+# (modrm mod == 3) only survives as data.
+_DUAL_DIRECTION = {0x88, 0x8A, 0x89, 0x8B, 0x00, 0x02, 0x01, 0x03,
+                   0x08, 0x0A, 0x09, 0x0B, 0x10, 0x12, 0x11, 0x13,
+                   0x18, 0x1A, 0x19, 0x1B, 0x20, 0x22, 0x21, 0x23,
+                   0x28, 0x2A, 0x29, 0x2B, 0x30, 0x32, 0x31, 0x33,
+                   0x38, 0x3A, 0x39, 0x3B}
 _PTR_SIZES = {"byte", "word", "dword", "fword", "qword", "tbyte", "oword",
               "near", "far", "short"}
 
@@ -224,6 +233,13 @@ def _form_db_reason(ins: Insn) -> Optional[str]:
         return "needs G+ directive, emitted as data"
     if b in _NEEDS_G_PLUS:
         return "80186+ form, emitted as data"
+    if b in _DUAL_DIRECTION and len(raw) > op_idx + 1 \
+            and raw[op_idx + 1] & 0xC0 == 0xC0 and b & 0x02:
+        # Register-register moves and ALU ops have two encodings
+        # (modrm direction bit); TPC always emits the other one
+        # (probes DU/DU8 in build/tmp/dualmov_probe.py), so this
+        # form survives only as data.
+        return "non-canonical direction, emitted as data"
     if ins.branch_target is not None and first in _SEG_PREFIX:
         return "redundant segment prefix, emitted as data"   # prefix lost by label rewriting
     _, bare = _bare_string_mnemonic(m)
@@ -621,6 +637,104 @@ def word_copy(insns: List[Insn], index: int
     src = int.from_bytes(first.raw[1:3], "little")
     dst = int.from_bytes(second.raw[1:3], "little")
     return dst, src, len(first.raw) + len(second.raw)
+
+
+def near_call_pair(insns: List[Insn], index: int,
+                   span_starts: Set[int]
+                   ) -> Optional[Tuple[int, int]]:
+    """(target offset, byte length) for a manual far call, else None.
+
+    Item 5 statement catalog. The shape is what calling a far
+    procedure in the same unit compiles to (probe FC in
+    build/tmp/farcall_probe.py): TPC emits a manual far call
+    instead of a 9A transfer:
+
+        push cs ; call near target
+
+    The target must be a located span start of the same unit; a
+    bare near call or a mid-span target stays assembled. Whether
+    the call carries arguments is the caller's to decide: every
+    game span takes none (a `Pxxxx;` statement regenerates the
+    pair byte-exactly).
+    """
+    if index + 2 > len(insns):
+        return None
+    prefix, call = insns[index], insns[index + 1]
+    if prefix.reloc or call.reloc:
+        return None
+    if prefix.mnemonic != "push" or prefix.raw != b"\x0e":
+        return None
+    if call.mnemonic != "call" or call.raw[:1] != b"\xE8" \
+            or len(call.raw) != 3:
+        return None
+    if call.branch_target is None or call.branch_target not in span_starts:
+        return None
+    return call.branch_target, len(prefix.raw) + len(call.raw)
+
+
+def or_chain(insns: List[Insn], index: int,
+             helpers: Dict[int, HelperShape]
+             ) -> Optional[Tuple[List[Tuple[int, int]], int, int, int]]:
+    """(disjuncts, H, T, byte length) for `if (S=..) or .. then`, else None.
+
+    Item 4 statement catalog. `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is what an
+    `or` of string equalities compiles to under short-circuit
+    evaluation (probes ORN/ORE in build/tmp/bool_probe.py): every
+    disjunct but the last jumps to the then-part on equality, the
+    last jumps to the join on inequality -
+
+        mov di, var ; push ds ; push di
+        mov di, lit ; push cs ; push di
+        call far string equality
+        je H                                      (each but last)
+        ...
+        mov di, var ; push ds ; push di
+        mov di, lit ; push cs ; push di
+        call far string equality
+        jne T                                     (last)
+
+    Each disjunct is the fixed 8-instruction str_eq_cmp shape; the
+    helper is matched by fingerprint, not offset. The disjuncts
+    return as (var offset, literal offset) pairs in order; H must
+    equal the end of the last jump (the game shape - anything else
+    is not this threading), and T must move forward past it. A lone
+    `je` run without the terminal `jne` is not an `or` (it may be
+    sequential empty-then ifs, which TPC keeps as `74 00` per probe
+    EMT and which the plain condition path handles).
+    """
+    disjuncts: List[Tuple[int, int]] = []
+    pos = index
+    total = len(insns)
+    head = None
+    while pos + 8 <= total:
+        try:
+            found = str_eq_cmp(insns, pos, helpers)
+        except Exception:
+            found = None
+        if found is None:
+            break
+        var_off, literal, target, byte_length, cond = found
+        if cond == "<>":
+            if head is None:
+                head = target
+            elif target != head:
+                break
+            disjuncts.append((var_off, literal))
+        else:
+            disjuncts.append((var_off, literal))
+            length = sum(len(part.raw) for part in insns[index:pos]) \
+                + byte_length
+            if not disjuncts[:-1] or head is None:
+                return None
+            end = insns[pos].addr + byte_length
+            if end != head:
+                return None
+            if target <= head:
+                return None
+            return disjuncts, head, target, length
+        pos += 8
+    return None
 
 
 def random_call(insns: List[Insn], index: int,

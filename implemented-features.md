@@ -166,6 +166,14 @@ Pascal labels (`jne L6AE6`) instead of db data, wherever a label can
 be placed (same procedure, non-call, not shortened by TPC); calls,
 cross-procedure targets, and mid-run targets stay db.
 
+The 129Dh game unit source-emits all 33 spans as far procedures in
+segment order (30 observed entries public, 3 private spans keep `far`
+on their implementation definition), each hoisting its literal run:
+near calls rebuild as manual far calls, string dispatch chains as
+`or` conditions, and six filler gaps refine to word/integer fields.
+It passes the whole-segment byte gate with only file/helper
+substitutions.
+
 The TPC-generated call sites match the original except for probe-verified
 helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
 instead of 0900h) and relocation to TPC's System segment instead of the

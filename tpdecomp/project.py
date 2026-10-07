@@ -9,7 +9,8 @@ from .omf import make_binary_object
 from .reconstruct import _pascal_ident, _var_items, analyse, reconstruct
 from .segments import proc_name, qualify_segments
 from .stockunits import identify_stock_unit, match_stock_code, stock_entry_names, stock_signature
-from .unit_reconstruct import UnitSource, reconstruct_linked_unit
+from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
+                                refine_global_items, unit_var_evidence)
 
 if TYPE_CHECKING:
     from .stockunits import StockCodeHit
@@ -178,19 +179,18 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         for paragraph, entries in unit_entries.items():
             if set(extra_publics[paragraph]) != set(entries.values()):
                 continue
-            foreign_targets = []
             main_targets = []
             for holder, offset in mz.relocs:
                 site = holder * 16 + offset
                 if site + 2 > len(mz.image) or mz.word(site) != paragraph:
                     continue
                 target_offset = int.from_bytes(mz.image[site - 2:site], "little")
-                if holder != paragraph:
-                    if holder == mz.cs:
-                        main_targets.append((site, target_offset))
-                    else:
-                        foreign_targets.append((site, target_offset))
-            if foreign_targets or not main_targets:
+                if holder == mz.cs:
+                    main_targets.append((site, target_offset))
+            # Calls from other units are fine (their references
+            # resolve through the bundle's uses edges either way);
+            # at least one main call keeps the entries live.
+            if not main_targets:
                 continue
             if any(site < 3 or mz.image[site - 3] != 0x9A
                    or target not in entries for site, target in main_targets):
@@ -204,22 +204,44 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             ordered.remove(0x1BC4)
             ordered.insert(0, 0x1BC4)
         host_name: Optional[str] = None
+        host_para: Optional[int] = None
+        # Unit-evidenced word/integer kinds refine filler gaps upfront
+        # so every emission (host included) shares one record. Units
+        # the host-to-be would cycle on stay out of the evidence.
+        cycled = set(dependencies.get(0x1BC4, ())) \
+            if 0x1BC4 in ordered else set()
+        merged: Dict[int, str] = {}
         for paragraph in ordered:
+            if paragraph in cycled:
+                continue
+            for offset, kind in (
+                    unit_var_evidence(data, paragraph) or {}).items():
+                if kind == "integer" or offset not in merged:
+                    merged[offset] = kind
+        refined_items = refine_global_items(global_items, merged) \
+            or list(global_items)
+        for paragraph in ordered:
+            # A guest naming the host's record closes a uses cycle
+            # when the host already calls it (1BC4h calls Crt): such
+            # a unit stays OMF-backed.
+            if host_para is not None \
+                    and paragraph in dependencies.get(host_para, ()):
+                continue
             deps = [code_units[target][0]
                     for target in sorted(dependencies[paragraph])]
             if host_name is not None and host_name not in deps:
-                deps.append(host_name)
-                dependencies[paragraph].add(
-                    next(para for para, (name, _) in code_units.items()
-                         if name == host_name))
+                deps = deps + [host_name]
             emission = reconstruct_linked_unit(
                 data, paragraph, code_units[paragraph][0], deps,
-                code_units, unit_entries, global_items,
+                code_units, unit_entries, refined_items,
                 globals_host=host_name)
             if emission is not None:
                 decoded_units[paragraph] = emission
                 if host_name is None:
                     host_name = code_units[paragraph][0]
+                    host_para = paragraph
+                elif host_para is not None:
+                    dependencies[paragraph].add(host_para)
         for paragraph, emission in decoded_units.items():
             for entry_name in unit_entries[paragraph].values():
                 extra_publics[paragraph].pop(entry_name, None)

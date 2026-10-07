@@ -765,6 +765,95 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             assert converted_counts == {"write": 141, "cond": 93,
                                         "readln": 15, "random": 4}, \
                 converted_counts
+        if start_para == 0x129D:
+            # The second source-emitted game unit: 33 spans as far
+            # procedures in segment order (30 observed entries public,
+            # 3 private spans keep `far` on their implementation
+            # definition), each hoisting its literal run. Converted
+            # statements substitute file words and helper calls like
+            # 0F5Dh above; near calls between spans rebuild as the
+            # original `push cs` plus near-call manual far calls
+            # (probe FC), and absolute data words match untouched.
+            assert sum(1 for (segment, _) in link_map.publics
+                       if segment == linked_segments[start_para]) == 30
+            unit_helpers = {}
+            for offset, shape in new_shapes.items():
+                unit_helpers.setdefault(shape.name, offset)
+            unit_spans = analyse_unit(original_data, start_para)
+            unit_base = start_para * 16
+            unit_code = original.image[unit_base:unit_base + unit_spans.size]
+            unit_relocs = {offset for holder, offset in original.relocs
+                           if holder == start_para}
+            converted_counts = {}
+            for span_start, span_end in unit_spans.spans:
+                body_start, body_end = span_start + 3, span_end - 2
+                body = disassemble(
+                    unit_code[body_start:body_end], body_start,
+                    {offset for offset in unit_relocs
+                     if body_start <= offset < body_end})
+                index = 0
+                while index < len(body):
+                    byte_length = 0
+                    stmt = write_stmt(body, index, helpers)
+                    if stmt is not None:
+                        old_file = int.from_bytes(
+                            expected[body[index].addr + 1:
+                                     body[index].addr + 3], "little")
+                        assert old_file in file_map
+                        expected[body[index].addr + 1:
+                                 body[index].addr + 3] = \
+                            file_map[old_file].to_bytes(2, "little")
+                        converted_counts["write"] = \
+                            converted_counts.get("write", 0) + 1
+                        byte_length = stmt[3]
+                    else:
+                        cond = str_eq_cmp(body, index, helpers)
+                        if cond is not None:
+                            converted_counts["cond"] = \
+                                converted_counts.get("cond", 0) + 1
+                            byte_length = cond[3]
+                        else:
+                            for recognizer, tag in (
+                                    (str_const_assign, "strassign"),
+                                    (random_call, "random"),
+                                    (readln_call, "readln")):
+                                found = recognizer(body, index, helpers)
+                                if found is None:
+                                    continue
+                                if tag == "readln":
+                                    old_file = int.from_bytes(
+                                        expected[body[index].addr + 1:
+                                                 body[index].addr + 3],
+                                        "little")
+                                    assert old_file in file_map
+                                    expected[body[index].addr + 1:
+                                             body[index].addr + 3] = \
+                                        file_map[old_file].to_bytes(
+                                            2, "little")
+                                converted_counts[tag] = \
+                                    converted_counts.get(tag, 0) + 1
+                                byte_length = found[-1]
+                                break
+                    if not byte_length:
+                        index += 1
+                        continue
+                    total = 0
+                    while total < byte_length:
+                        ins = body[index]
+                        if ins.far_call is not None:
+                            helper_name = helpers[ins.far_call[1]].name
+                            expected[ins.addr + 1:ins.addr + 3] = \
+                                unit_helpers[helper_name].to_bytes(2, "little")
+                            expected[ins.addr + 3:ins.addr + 5] = \
+                                system_para.to_bytes(2, "little")
+                            assert linked_segment * 16 + ins.addr + 3 \
+                                in rebuilt.reloc_linear()
+                        total += len(ins.raw)
+                        index += 1
+                    assert total == byte_length
+            assert converted_counts == {"write": 274, "cond": 164,
+                                        "readln": 2, "random": 77,
+                                        "strassign": 10}, converted_counts
         start = linked_segment * 16
         assert rebuilt.image[start:start + len(expected)] == expected, unit
 
