@@ -12,12 +12,19 @@ from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
 
 
-def _report_ratio(filename: str, contents: str) -> None:
-    """One per-unit decompiled/asm line metric on stderr (stdout stays PAS)."""
+def _report_ratio(filename: str, contents: str,
+                   has_object: bool = False) -> None:
+    """One per-unit decompiled/asm line metric on stderr (stdout stays PAS).
+
+    A unit backed by a linked binary object says so next to its
+    numbers: its PAS is a thin OMF wrapper, so 0 asm lines there
+    must not read as fully decompiled.
+    """
     pascal, asm = code_ratio(contents)
     total = pascal + asm
     share = 100.0 * asm / total if total else 0.0
-    print(f"  {filename}: {pascal} pascal, {asm} asm ({share:.1f}% asm)",
+    marker = " [binary object]" if has_object else ""
+    print(f"  {filename}: {pascal} pascal, {asm} asm ({share:.1f}% asm){marker}",
           file=sys.stderr)
 
 
@@ -66,7 +73,8 @@ def main(argv=None) -> int:
             done(f"{name}: {len(files)} bundle files in {directory} in {time.monotonic() - start:.1f}s")
             for filename in sorted(files):
                 if filename.endswith(".PAS"):
-                    _report_ratio(filename, files[filename])
+                    _report_ratio(filename, files[filename],
+                                  has_object=filename[:-4] + ".OBJ" in files)
             return 0
         text = reconstruct(data, a.input, far_names=symbols, progress=log)
     except (NotImplementedError, ValueError) as e:

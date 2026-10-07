@@ -2240,6 +2240,28 @@ def test_cli_project_dir_writes_bundle(tmp_path):
             assert on_disk[filename] == contents.replace("\r\n", "\n")
 
 
+def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
+    """The per-unit metric flags OMF-backed stubs as binary objects.
+
+    A stub PAS reports 0 asm lines without containing any decoded
+    code, so the report must say so next to the numbers; decoded
+    units and the main program carry no marker.
+    """
+    from tpdecomp.cli import main
+    out = tmp_path / "bundle"
+    assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
+                 "--project-dir", out.as_posix()]) == 0
+    report = capsys.readouterr().err
+    assert "TPD129D.PAS: 67 pascal, 0 asm (0.0% asm) [binary object]" \
+        in report
+    assert "TPD1C0F.PAS: 25 pascal, 0 asm (0.0% asm) [binary object]" \
+        in report
+    assert "TPD0F5D.PAS: 675 pascal, 539 asm (44.4% asm)\n" in report
+    assert "TPD1BC4.PAS: 167 pascal, 10 asm (5.6% asm)\n" in report
+    assert "[binary object]" not in [
+        line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
+
+
 def test_bundle_decodes_multispan_unit():
     """0F5Dh emits as twelve source procedures sharing the host record.
 
