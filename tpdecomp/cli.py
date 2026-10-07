@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -12,18 +13,27 @@ from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
 
 
+_STDLIB_EQUIV = re.compile(r"documentation only: stdlib (\w+) equivalent")
+
+
 def _report_ratio(filename: str, contents: str,
                    has_object: bool = False) -> None:
     """One per-unit decompiled/asm line metric on stderr (stdout stays PAS).
 
     A unit backed by a linked binary object says so next to its
     numbers: its PAS is a thin OMF wrapper, so 0 asm lines there
-    must not read as fully decompiled.
+    must not read as fully decompiled. A documentation-only stub
+    names the standard library it stands for.
     """
     pascal, asm = code_ratio(contents)
     total = pascal + asm
     share = 100.0 * asm / total if total else 0.0
-    marker = " [binary object]" if has_object else ""
+    marker = ""
+    if has_object:
+        marker = " [binary object]"
+        match = _STDLIB_EQUIV.search(contents)
+        if match:
+            marker = f" [binary object, stdlib {match.group(1)} equivalent]"
     print(f"  {filename}: {pascal} pascal, {asm} asm ({share:.1f}% asm){marker}",
           file=sys.stderr)
 

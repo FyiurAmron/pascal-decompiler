@@ -14,7 +14,7 @@ from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build
 from tpdecomp.mapfile import parse_map
 from tpdecomp.mz import parse_mz
-from tpdecomp.project import reconstruct_bundle
+from tpdecomp.project import link_objects, reconstruct_bundle
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.segments import analyse_unit, qualify_segments
 from tpdecomp.reconstruct import (
@@ -251,8 +251,7 @@ def test_dos_unit_bundle_annotates_code_match():
     assert "GetTime" in bundle[mains[0]]
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
-    objects = {filename: contents for filename, contents in bundle.items()
-               if filename.endswith(".OBJ")}
+    objects = link_objects(bundle)
     rebuilt = dosbox.compile_all("7.01", sources, objects=objects)
     assert "DU.EXE" in rebuilt, rebuilt.get("DU.LOG", b"").decode("latin1")
     original = parse_mz(original_data)
@@ -370,8 +369,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     bundle = reconstruct_bundle(original_data, "BOMBKI.EXE")
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
-    objects = {filename: contents for filename, contents in bundle.items()
-               if filename.endswith(".OBJ")}
+    objects = link_objects(bundle)
     output = dosbox.compile_all("7.01", sources, objects=objects)
     rebuilt = parse_mz(output["BOMBKI.EXE"])
     link_map = parse_map(output["BOMBKI.MAP"].decode("latin1"))
@@ -553,28 +551,53 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     for start_para, _ in original.relocation_segment_ranges()[1:]:
         if kinds.get(start_para) == "filler":
             continue
+        if f"_TPD{start_para:04X}.PAS" in bundle:
+            continue
         linked_segments[start_para] = next(
             segment for segment, name in map_segments.items()
             if name == f"TPD{start_para:04X}")
+    # Demoted standard-library units link as the real thing under
+    # their own names; their offsets come from the link itself.
+    real_segments = {}
+    for filename, contents in bundle.items():
+        if filename.startswith("_TPD") and filename.endswith(".PAS"):
+            match = re.search(r"documentation only: stdlib (\w+) equivalent",
+                              contents)
+            if match:
+                para = int(filename[4:8], 16)
+                real_segments[para] = next(
+                    segment for segment, name in map_segments.items()
+                    if name == match.group(1))
     assert link_map.publics[(linked_segments[0x1BC4], 0x022B)] == "P022B"
-    # The Crt entries link under their promoted stock names.
-    for offset, entry in ((0x01CC, "ClrScr"), (0x0263, "TextColor"),
-                           (0x027D, "TextBackground"), (0x02A8, "Delay"),
-                           (0x02D4, "Sound"), (0x0301, "NoSound"),
-                           (0x0308, "KeyPressed"), (0x031A, "ReadKey")):
-        assert link_map.publics[(linked_segments[0x1C0F], offset)] \
-            == entry
+    # The Crt entries link under their stock names from the real
+    # unit; offsets are link-dependent, names are not.
+    crt_segment = real_segments[0x1C0F]
+    crt_names = ("ClrScr", "TextColor", "TextBackground", "Delay",
+                 "Sound", "NoSound", "KeyPressed", "ReadKey")
+    crt_publics = {off: name for (seg, off), name in link_map.publics.items()
+                   if seg == crt_segment}
+    for entry in crt_names:
+        assert entry in crt_publics.values()
+    crt_offsets = {name: off for off, name in crt_publics.items()
+                   if name in crt_names}
+    assert len(crt_offsets) == len(crt_names)
     hosts = {}
     for start_para, _ in original.relocation_segment_ranges()[1:]:
         if kinds.get(start_para) == "filler":
             hosts[start_para] = max(para for para in linked_segments
                                     if para < start_para)
     expected = Counter()
+
+    def linked_target(target):
+        if target in real_segments:
+            return real_segments[target]
+        return linked_segments[hosts.get(target, target)]
+
     for reloc_segment, reloc_offset in original.relocs:
         site = reloc_segment * 16 + reloc_offset
         if site in resolved:
             target = original.word(site)
-            expected[linked_segments[hosts.get(target, target)]] += 1
+            expected[linked_target(target)] += 1
     # Each converted site moves its helper fixups from the original
     # System segment to TPC's: three per WriteLn, one per assignment,
     # six per mixed Write, one per compare.
@@ -627,6 +650,10 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                          if in_plain_span(address))
     expected[linked_segments[original_system_seg]] -= converted
     expected[system_para] += 3 + converted
+    # Real Crt links with its initialization: TPC's startup calls it
+    # once (the documentation stub had none), one more startup fixup
+    # to its segment.
+    expected[crt_segment] += 1
     rebuilt_targets = Counter(
         rebuilt.word(site) for site in rebuilt.reloc_linear()
         if main_segment * 16 <= site < main_segment * 16 + bombki_end)
@@ -634,8 +661,14 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     assert all(segment == start_para
                for start_para, segment in linked_segments.items())
     ranges = original.relocation_segment_ranges()[1:]
+    crt_entries = {0x01CC: "ClrScr", 0x0263: "TextColor",
+                   0x027D: "TextBackground", 0x02A8: "Delay",
+                   0x02D4: "Sound", 0x0301: "NoSound",
+                   0x0308: "KeyPressed", 0x031A: "ReadKey"}
     for index, (start_para, end_para) in enumerate(ranges):
         if kinds.get(start_para) == "filler":
+            continue
+        if start_para in real_segments:
             continue
         while index + 1 < len(ranges) and kinds.get(ranges[index + 1][0]) == "filler":
             end_para = ranges[index + 1][1]
@@ -648,8 +681,22 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             site = reloc_segment * 16 + reloc_offset
             if segment_start <= site and site + 2 <= end_para * 16:
                 target = hosts.get(original.word(site), original.word(site))
-                if target in linked_segments:
-                    relative_site = site - segment_start
+                relative_site = site - segment_start
+                if target in real_segments:
+                    # Real standard-library calls substitute the
+                    # per-link offsets discovered from the linked
+                    # unit's publics; data words only move segments.
+                    if site >= 3 and original.image[site - 3] == 0x9A:
+                        entry = int.from_bytes(
+                            original.image[site - 2:site], "little")
+                        expected[relative_site - 2:relative_site] = \
+                            crt_offsets[crt_entries[entry]].to_bytes(
+                                2, "little")
+                    expected[relative_site:relative_site + 2] = \
+                        real_segments[target].to_bytes(2, "little")
+                    assert linked_segment * 16 + relative_site \
+                        in rebuilt.reloc_linear()
+                elif target in linked_segments:
                     expected[relative_site:relative_site + 2] = \
                         linked_segments[target].to_bytes(2, "little")
                     assert linked_segment * 16 + relative_site in rebuilt.reloc_linear()
@@ -1040,9 +1087,7 @@ def test_bombki_bundle_system_names_keep_bytes(tp):
         sources = {filename[:-4]: contents
                    for filename, contents in bundle.items()
                    if filename.endswith(".PAS")}
-        objects = {filename: contents
-                   for filename, contents in bundle.items()
-                   if filename.endswith(".OBJ")}
+        objects = link_objects(bundle)
         output = dosbox.compile_all("7.0", sources, objects=objects)
         exes[tag] = output["BOMBKI.EXE"]
     assert exes["named"] == exes["plain"]

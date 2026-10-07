@@ -166,6 +166,14 @@ Pascal labels (`jne L6AE6`) instead of db data, wherever a label can
 be placed (same procedure, non-call, not shortened by TPC); calls,
 cross-procedure targets, and mid-run targets stay db.
 
+Stock Crt links as the real thing: decoded and main code say
+`uses Crt`, and Crt calls resolve to per-link discovered offsets
+pinned by stock name in the gate. The extracted pair survives
+underscore-renamed (`_TPD1C0F`) as documentation only, marked
+stdlib-equivalent in headers and logs, never linked. System
+helpers stay blob-backed (not interface routines) pending the
+helper-conversion endgame.
+
 The 129Dh game unit source-emits all 33 spans as far procedures in
 segment order (30 observed entries public, 3 private spans keep `far`
 on their implementation definition), each hoisting its literal run:

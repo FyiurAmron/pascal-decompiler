@@ -2147,3 +2147,18 @@
   callers no longer veto candidates (0F5D calls 129D), the host
   edge lands only on success, and host-callers stay OMF (uses
   cycle). 129D metric: 1414 pascal / 4664 asm.
+- Real stdlib uses for Crt landed 2026-10-07: decoded and main code
+  name `Crt` directly instead of the extracted `TPD1C0F` stub, whose
+  OBJ+PAS pair survives underscore-renamed (`_TPD1C0F`) as
+  documentation only (header-marked stdlib-equivalent, never
+  linked). A spike proved the decisive property first: real Crt
+  links at its original paragraph (0x1C0F), so the exact-paragraph
+  scheme survives intact. Game code never touches Crt-owned data
+  (zero absolute references from game segments into Crt-owned
+  offsets), and the custom console driver was already dead, so the
+  only behavior delta is real Crt init running again (as in the
+  original). The gate pins Crt calls by stock name with per-link
+  discovered offsets, plus one extra startup fixup for the init
+  call. System internals stay blob-backed: helpers are not
+  interface routines, so the blob goes only with the full helper
+  conversion endgame (StackCheck, ~600 IOResult sites, arms).

@@ -166,7 +166,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    BOMBKI's 1BC4h P022B is source-emitted and replaces its OMF
    object. Other user-unit code bodies remain OMF-backed, with
    observed far-call entries exposed by P{offset} publics;
-   standard-library code remains skipped. For stock-matched units
+   standard-library code remains skipped, except stock Crt links
+   as the real thing (landed 2026-10-07: `uses Crt` in main and
+   decoded units, per-link offsets pinned by stock name, the
+   extracted pair kept underscore-renamed as documentation only).
+   For stock-matched units
    those publics now carry real procedure names from the TPU entry
    tables where a code block matches whole: BOMBKI 1C0Fh block 2
    (placed at 003Bh) promotes its 8 observed entries (ClrScr,

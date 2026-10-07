@@ -17,6 +17,18 @@ if TYPE_CHECKING:
     from .tpu import SystemSymbols
 
 
+def link_objects(files: Dict[str, Union[str, bytes]]) -> Dict[str, bytes]:
+    """Bundle OBJs actually linked: documentation-only units excluded.
+
+    Units renamed with a leading underscore document an extracted
+    segment (currently stock standard-library equivalents) instead
+    of contributing code, so their objects never reach the linker.
+    """
+    return {filename: contents for filename, contents in files.items()
+            if filename.endswith(".OBJ") and not filename.startswith("_")
+            and isinstance(contents, bytes)}
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
@@ -69,6 +81,22 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 
     kinds = {segment.paragraph: segment.kind
              for segment in qualify_segments(data)}
+    # Stock library units with a stable interface ABI link as the
+    # real thing: decoded and main code names them directly (Crt),
+    # while the extracted OBJ+PAS pair survives under an underscore
+    # name as documentation only (never linked). System internals
+    # stay out: helpers are not interface routines.
+    demoted: Dict[int, str] = {}
+    for paragraph in code_units:
+        if kinds.get(paragraph) != "unit":
+            continue
+        units = {hit.unit for hit in identify_stock_unit(data, paragraph)}
+        if len(units) == 1:
+            stock_name = next(iter(units))
+            if stock_name in ("Crt", "Dos"):
+                demoted[paragraph] = stock_name
+                unit_name, symbol = code_units[paragraph]
+                code_units[paragraph] = ("_" + unit_name, symbol)
     extra_publics: Dict[int, Dict[str, int]] = {para: {} for para in code_units}
     host_of: Dict[int, int] = {}
     for start_para in [para for para, _ in ranges
@@ -177,6 +205,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     if global_items:
         candidates = []
         for paragraph, entries in unit_entries.items():
+            if paragraph in demoted:
+                continue
             if set(extra_publics[paragraph]) != set(entries.values()):
                 continue
             main_targets = []
@@ -227,7 +257,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if host_para is not None \
                     and paragraph in dependencies.get(host_para, ()):
                 continue
-            deps = [code_units[target][0]
+            deps = [demoted.get(target, code_units[target][0])
                     for target in sorted(dependencies[paragraph])]
             if host_name is not None and host_name not in deps:
                 deps = deps + [host_name]
@@ -300,6 +330,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             + ("{ standard library segment: binary object kept "
                "for linking, never decoded }\n"
                if kinds.get(start_para) == "stdlib" else "")
+            + (f"{{ documentation only: stdlib {demoted[start_para]} "
+               f"equivalent, never linked }}\n"
+               if start_para in demoted else "")
             + stock_note
             + "interface\n"
             f"procedure {symbol};\n"
@@ -326,7 +359,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     main_source = reconstruct(data, name, code_units=code_units,
                               far_names=far_names, progress=progress,
                               unit_entries=unit_entries,
-                              global_unit=host_name)
+                              global_unit=host_name, demoted=demoted)
     files: Dict[str, Union[str, bytes]] = {
         **unit_sources,
         _pascal_ident(name).upper() + ".PAS": main_source,

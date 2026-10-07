@@ -2861,6 +2861,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 progress: Optional[Callable[[str], None]] = None,
                 unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
                 global_unit: Optional[str] = None,
+                demoted: Optional[Dict[int, str]] = None,
                ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -2871,7 +2872,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     another build may carry other routines at the same offsets.
     `progress`, when given, receives one short line per phase
     (analyse, groups, var, emit); the library stays silent
-    without it.
+    without it. `demoted` maps unit paragraphs to the real
+    standard-library units linked instead of their extracted
+    documentation stubs.
     """
     art = detect(data)
     if art.kind == "tpu":
@@ -2932,8 +2935,11 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # TPC links units in reverse uses order (probe V1: reversed
         # uses link at the original paragraphs), so list them in
         # descending paragraph order to reproduce the original layout.
+        # Demoted standard-library units name the real thing.
+        demoted = demoted or {}
         out.append("uses " + ", ".join(
-            code_units[segment][0] for segment in sorted(code_units, reverse=True)) + ";")
+            demoted.get(segment, code_units[segment][0])
+            for segment in sorted(code_units, reverse=True)) + ";")
     if pre_groups or len(body_groups) > 1:
         # One statement part cannot hold the whole code (TPC rejects it with
         # Error 124), so each piece becomes a called procedure: procedures are

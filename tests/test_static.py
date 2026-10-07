@@ -496,7 +496,7 @@ def test_bundle_code_ratio_pins():
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (675, 539)
     assert code_ratio(bundle["TPD129D.PAS"]) == (1414, 4664)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (170, 10)
-    assert code_ratio(bundle["TPD1C0F.PAS"]) == (25, 0)
+    assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
 
 
@@ -1686,7 +1686,7 @@ def test_body_crt_statements_emit():
     main = bundle["BOMBKI.PAS"]
     assert "  ClrScr;" in main.splitlines()
     assert "  Delay(5000);" in main.splitlines()
-    stub = bundle["TPD1C0F.PAS"]
+    stub = bundle["_TPD1C0F.PAS"]
     assert "procedure Delay(Ms: Word); far;" in stub
     assert "procedure Delay(Ms: Word); external;" in stub
     assert "procedure Sound(Hz: Word); far;" in stub
@@ -2226,7 +2226,7 @@ def test_bundle_annotates_stock_unit_match():
         pytest.skip("no toolchains with stock TPUs installed")
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert "{ stock init match: Crt (" in bundle["TPD1C0F.PAS"]
+    assert "{ stock init match: Crt (" in bundle["_TPD1C0F.PAS"]
     assert "stock init match" not in bundle["TPD0F5D.PAS"]
     assert "stock init match" not in bundle["TPD1C71.PAS"]
 
@@ -2262,8 +2262,9 @@ def test_startup_inits_are_in_uses_closure():
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main_uses = next(line for line in bundle["BOMBKI.PAS"].splitlines()
                      if line.startswith("uses "))
-    assert "TPD1C71" in main_uses and "TPD1C0F" in main_uses
-    assert "TPD1C71" in next(line for line in bundle["TPD1C0F.PAS"].splitlines()
+    assert "TPD1C71" in main_uses and "Crt" in main_uses
+    assert "TPD1C0F" not in main_uses
+    assert "TPD1C71" in next(line for line in bundle["_TPD1C0F.PAS"].splitlines()
                              if line.startswith("uses "))
 
 
@@ -2346,7 +2347,7 @@ def test_stock_entries_promote_to_real_names():
     assert stock_entry_names([]) == {}
     from tpdecomp.project import reconstruct_bundle
     bundle = reconstruct_bundle(bombki, "BOMBKI.EXE")
-    stub = bundle["TPD1C0F.PAS"]
+    stub = bundle["_TPD1C0F.PAS"]
     assert "procedure ClrScr; far;" in stub
     assert "procedure P01CC" not in stub
     assert "procedure P000D; far;" in stub  # init keeps no proc name
@@ -2405,8 +2406,8 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
     assert "TPD129D.PAS: 1414 pascal, 4664 asm (76.7% asm)\n" in report
-    assert "TPD1C0F.PAS: 25 pascal, 0 asm (0.0% asm) [binary object]" \
-        in report
+    assert "_TPD1C0F.PAS: 25 pascal, 0 asm (0.0% asm) " \
+        "[binary object, stdlib Crt equivalent]" in report
     assert "TPD0F5D.PAS: 675 pascal, 539 asm (44.4% asm)\n" in report
     assert "TPD1BC4.PAS: 170 pascal, 10 asm (5.6% asm)\n" in report
     assert "[binary object]" not in [
@@ -2435,7 +2436,7 @@ def test_bundle_decodes_second_unit():
         assert f"\nprocedure P{entry}; far;\n" in implementation
     assert "TGlobalData" not in unit
     assert "TPD1BC4.Globals." in unit
-    assert "uses TPD1C0F, TPD1C71, TPD1BC4;" in unit
+    assert "uses Crt, TPD1C71, TPD1BC4;" in unit
     assert "{$L TPD129D.OBJ}" not in unit
     assert "TPD129D.OBJ" not in bundle
     assert unit.count("  if (") == 3
@@ -2552,7 +2553,7 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "TPD1D49.OBJ" not in bundle
     assert b"TPDR1D49" in bundle["TPD1C71.OBJ"]
     main = bundle["BOMBKI.PAS"]
-    assert "uses TPD1C71, TPD1C0F, TPD1BC4, TPD129D, TPD0F5D;" in main
+    assert "uses TPD1C71, Crt, TPD1BC4, TPD129D, TPD0F5D;" in main
     assert "never decoded" in bundle["TPD1C71.PAS"]
     host_stub = bundle["TPD1C71.PAS"]
     assert "procedure TPDR1D49;\n" in host_stub
@@ -2575,7 +2576,7 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "TPD1BC4.Globals.G0564" in main
     assert "call P022B" in main
     assert "TPDR1BC4 + 022Bh" not in main
-    frameless_unit = bundle["TPD1C0F.PAS"]
+    frameless_unit = bundle["_TPD1C0F.PAS"]
     for offset, entry in ((0x01CC, "ClrScr"), (0x0263, "TextColor"),
                           (0x027D, "TextBackground"), (0x02A8, "Delay"),
                           (0x02D4, "Sound"), (0x0301, "NoSound"),

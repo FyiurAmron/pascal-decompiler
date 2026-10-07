@@ -54,8 +54,8 @@ blocks, so it counts as asm there like any other instruction. The goal is
 asm == 0 with byte-accuracy held; data recognition is tracked separately
 by string record counts, so data tables never pollute the code-conversion
 number. Units backed by a linked binary object carry a `[binary object]`
-marker next to their numbers: their PAS is a thin OMF wrapper, so 0 asm
-lines there must not read as fully decompiled.
+marker next to their numbers; documentation-only stubs name the standard
+library they stand for (`[binary object, stdlib Crt equivalent]`).
 
 ## Not done
 * Parameter names/types, result types, locals (argument *count* is detected and flagged),
