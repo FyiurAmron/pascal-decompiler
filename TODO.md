@@ -219,6 +219,19 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
        shape discovery. Account for TPC's appended
       far RET byte even after an explicit RETF N, and for shared code
       between entry offsets. Keep uncertain bytes numeric.
+      Landed 2026-10-07: 0F5Dh emits all 12 spans as far procedures
+      in segment order (141 general writes incl. 15 bare Write and
+      mixed long/char arities, 93 string-if conditions with recursive
+      bodies, 15 ReadLns, 4 Randoms, word stores/copies; integer
+      if/else chains and loops stay BASM). The 8 `je`-over-`jmp`
+      sites need no goto support: a pure-then reading with the jump
+      as body content is byte-exact. Guests name the title unit's
+      record qualified (1BC4h keeps hosting so main is unchanged).
+      Whole-segment gate passes with only file/helper substitutions.
+      129Dh next: near calls are `push cs` + near-call manual-far
+      pairs (same-unit far calls need a codegen probe), its 3
+      far-unobserved spans need a retention argument, and six offsets
+      need filler re-typing (01B4/01B6/01C0/01BA/01BC/0214).
    c. Compile each candidate bundle and compare every segment byte,
       relocation site/target, public entry, and paragraph. Replace an
       OMF object only when its complete segment passes; otherwise retain

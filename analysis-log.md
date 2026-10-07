@@ -2088,3 +2088,20 @@
   just bytes. Options: (a) gate-allowlisted init deltas,
   (b) a separate runnable variant beside the byte-exact bundle,
   (c) document the gap. No product code changed for this entry.
+- 0F5Dh multi-procedure unit emitter landed 2026-10-07 (whole-segment
+  gate green: 13kB unit byte-exact under file/helper substitutions).
+  Every inter-span run tiles byte-for-byte with string records and
+  every span is far-framed with no params, so the pilot generalizes
+  to (run, proc) repetition with per-procedure first-use-order
+  statements. New conversions: compositional write_stmt (bare Write
+  included), string-if with recursive bodies, Random, ReadLn,
+  word-copy `W := W` (probe WC). Integer if/else chains and loops
+  stay BASM - only literal-naming shapes must convert. The 8
+  `je`-over-`jmp` sites are `if S <> 'lit' then goto` shapes that a
+  pure-then reading reproduces byte-exactly (no goto support needed).
+  Two emitter bugs caught by the gate: a condition body never
+  flushed its trailing asm run (the db jump leaked past `end;`,
+  diverging both bytes and control flow), and `label` declarations
+  past 127 chars need wrapping (Error 11). Guests reference the
+  host record qualified (TPD1BC4.Globals); 1BC4h keeps hosting so
+  main is unchanged. 0F5D metric: 675 pascal / 539 asm.

@@ -154,6 +154,13 @@ Every successful run reports per emitted PAS unit how many lines
 are decompiled Pascal versus raw asm (`code_ratio`); the goal is
 zero asm lines with byte-accuracy held.
 
+The 0F5Dh game unit source-emits all 12 spans as far procedures in
+segment order, each hoisting its literal run through native statements
+(141 general writes, 93 string-ifs, 15 ReadLns, 4 Randoms, word
+stores/copies); it names the title unit's data record qualified and
+passes the whole-segment byte gate with only file/helper
+substitutions.
+
 The TPC-generated call sites match the original except for probe-verified
 helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
 instead of 0900h) and relocation to TPC's System segment instead of the

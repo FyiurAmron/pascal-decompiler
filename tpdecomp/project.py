@@ -165,9 +165,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if dep != source_segment and dep in code_units:
                 dependencies[source_segment].add(dep)
 
-    # Source-decode only a unit whose complete literal prefix and one far
-    # procedure pass the conservative emitter. It may share the program's
-    # synthetic data layout only when no other raw unit needs its base symbol.
+    # Source-decode every unit whose literal runs and far procedures
+    # pass the conservative emitter. The title unit keeps hosting the
+    # program's synthetic data layout when it decodes (main already
+    # names it); otherwise the first decoded unit hosts. Guests
+    # reference the host record qualified and gain a uses edge to it.
     _, main_split, _, _, main_relocs = analyse(data)
     global_items = _var_items(data, main_split, main_relocs)
     decoded_units: Dict[int, UnitSource] = {}
@@ -193,16 +195,32 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if any(site < 3 or mz.image[site - 3] != 0x9A
                    or target not in entries for site, target in main_targets):
                 continue
+            candidates.append(paragraph)
+        # The title unit keeps hosting the shared record when it
+        # decodes (main already names it); otherwise the first
+        # decoded unit in paragraph order hosts.
+        ordered = sorted(candidates)
+        if 0x1BC4 in ordered:
+            ordered.remove(0x1BC4)
+            ordered.insert(0, 0x1BC4)
+        host_name: Optional[str] = None
+        for paragraph in ordered:
             deps = [code_units[target][0]
                     for target in sorted(dependencies[paragraph])]
+            if host_name is not None and host_name not in deps:
+                deps.append(host_name)
+                dependencies[paragraph].add(
+                    next(para for para, (name, _) in code_units.items()
+                         if name == host_name))
             emission = reconstruct_linked_unit(
                 data, paragraph, code_units[paragraph][0], deps,
-                code_units, unit_entries, global_items)
+                code_units, unit_entries, global_items,
+                globals_host=host_name)
             if emission is not None:
-                candidates.append((paragraph, emission))
-        if len(candidates) == 1:
-            paragraph, emission = candidates[0]
-            decoded_units[paragraph] = emission
+                decoded_units[paragraph] = emission
+                if host_name is None:
+                    host_name = code_units[paragraph][0]
+        for paragraph, emission in decoded_units.items():
             for entry_name in unit_entries[paragraph].values():
                 extra_publics[paragraph].pop(entry_name, None)
 
@@ -278,11 +296,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             segment_relocations=segment_relocations[start_para],
             extra_publics=extra_publics[start_para] or None)
 
+    host_name = None
+    if decoded_units:
+        host_para = next((para for para in decoded_units if para == 0x1BC4),
+                         next(iter(decoded_units)))
+        host_name = code_units[host_para][0]
     main_source = reconstruct(data, name, code_units=code_units,
                               far_names=far_names, progress=progress,
                               unit_entries=unit_entries,
-                              global_unit=(code_units[next(iter(decoded_units))][0]
-                                           if decoded_units else None))
+                              global_unit=host_name)
     files: Dict[str, Union[str, bytes]] = {
         **unit_sources,
         _pascal_ident(name).upper() + ".PAS": main_source,

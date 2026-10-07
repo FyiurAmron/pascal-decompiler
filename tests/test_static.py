@@ -490,7 +490,7 @@ def test_bundle_code_ratio_pins():
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
     assert code_ratio(bundle["BOMBKI.PAS"]) == (760, 14709)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (31, 0)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (675, 539)
     assert code_ratio(bundle["TPD129D.PAS"]) == (67, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (167, 10)
     assert code_ratio(bundle["TPD1C0F.PAS"]) == (25, 0)
@@ -2235,6 +2235,38 @@ def test_cli_project_dir_writes_bundle(tmp_path):
             assert on_disk[filename] == contents
         else:
             assert on_disk[filename] == contents.replace("\r\n", "\n")
+
+
+def test_bundle_decodes_multispan_unit():
+    """0F5Dh emits as twelve source procedures sharing the host record.
+
+    Every span becomes one far procedure in segment order, each
+    preceded by its TPC-hoisted literal run; the guest names the
+    title unit's record qualified and gains a uses edge to it, so
+    it declares no record of its own and keeps no OMF object. Site
+    counts mirror the byte gate (141 writes, 93 conditions, 15
+    ReadLns, 4 Randoms).
+    """
+    import re
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    unit = bundle["TPD0F5D.PAS"]
+    for entry in ("0196", "048F", "090F", "0E77", "1233", "15BD",
+                  "1C91", "2068", "232E", "260C", "28FA", "2E44"):
+        assert f"procedure P{entry}; far;" in unit
+        assert f"\nprocedure P{entry};\n" in unit
+    assert "TGlobalData" not in unit
+    assert "var Globals" not in unit
+    assert "TPD1BC4.Globals." in unit
+    assert "uses TPD129D, TPD1C71, TPD1BC4;" in unit
+    assert "{$L TPD0F5D.OBJ}" not in unit
+    assert "TPD0F5D.OBJ" not in bundle
+    assert unit.count("WriteLn(") == 126
+    assert len(re.findall(r"(?<!Ln)Write\(", unit)) == 15
+    assert unit.count("ReadLn(") == 15
+    assert unit.count("Random(") == 4
+    assert len(re.findall(r"^  if ", unit, re.M)) == 93
 
 
 def test_bundle_merges_filler_and_annotates_stdlib():
