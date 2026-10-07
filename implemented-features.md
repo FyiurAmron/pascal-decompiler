@@ -133,6 +133,19 @@ gate substitutes the arm by fingerprint name; the arm's
 System-data pointer moves per link and stays masked. Byte and
 LongInt stores, pre-entry reads, and `Close` stay bytes.
 
+Word and LongInt assignment operators convert in the main block
+(23 zero, 39 const-arithmetic, 5 var-arithmetic, 10 long-form
+sites) and in 0F5D/129D (28 zero, 196 const, 19 var, 22 long):
+`W := 0`, `W := A +/- C` (inc/dec spell `+/-1`/`+/-2`, never
+`Inc`), `W := A +/- B`, `L := 0`, `L := L +/- C`, and
+`L := L + V` with `xor dx,dx` for Word and `cwd` for Integer
+addends (probes ARTOP/ARTOP2). Constants never widen, but a
+mixed word/integer variable pair widens to 32-bit (probes
+ARTOP3/ARTOP4) - so var-var pairs convert only same-kind, and
+the two 44A6 mixed shapes stay bytes. LongInt destinations
+needed their names in `_var_name_map`. Runtime proof: ARTRUN
+checks every operator's value end to end.
+
 File statements naming 06A2h/07A2h (the standard Input/Output
 pair, opened only by the dead Crt init) emit without a file
 argument, so TPC binds its own always-open files; disk file

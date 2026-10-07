@@ -639,6 +639,219 @@ def word_copy(insns: List[Insn], index: int
     return dst, src, len(first.raw) + len(second.raw)
 
 
+def word_zero_assign(insns: List[Insn], index: int
+                     ) -> Optional[Tuple[int, int]]:
+    """(dst offset, byte length) for `W := 0`, else None.
+
+    Item 4 statement catalog. The shape is the instruction pair a
+    zero assignment compiles to (probe ARTOP in
+    build/tmp/artop_probe.py: `W := 0` is exactly `xor ax, ax`
+    plus `mov [dst], ax`, while the constant form `G := N` takes
+    the C7 06 spelling word_const_assign matches):
+
+        xor ax, ax ; mov [dst], ax
+
+    Both words are absolute data addresses, so a relocated word
+    never qualifies. The caller checks the destination kind and
+    claims longer shapes first: a LongInt zero opens with this
+    same pair (see long_arith_assign).
+    """
+    if index + 2 > len(insns):
+        return None
+    first, second = insns[index], insns[index + 1]
+    if first.reloc or second.reloc:
+        return None
+    if first.mnemonic != "xor" or first.raw != b"\x31\xc0":
+        return None
+    if second.mnemonic != "mov" or second.raw[:1] != b"\xa3" \
+            or len(second.raw) != 3:
+        return None
+    return int.from_bytes(second.raw[1:3], "little"), 5
+
+
+def word_arith_assign(insns: List[Insn], index: int
+                      ) -> Optional[Tuple[int, int, str, int, bool, int]]:
+    """(dst, src, op, arg, is_imm, byte length) for `W := A +/- B/C`.
+
+    Item 4 statement catalog. `op` is "+" or "-"; with `is_imm`
+    `arg` is the unsigned constant, else the second variable
+    offset. The shapes are what the probe pair ARTOP/ARTOP2 in
+    build/tmp/artop_probe.py emits per spelling:
+
+        mov ax, [src] ; inc ax [; inc ax] ; mov [dst], ax      (+1/+2)
+        mov ax, [src] ; dec ax [; dec ax] ; mov [dst], ax      (-1/-2)
+        mov ax, [src] ; add ax, imm16 ; mov [dst], ax          (+C)
+        mov ax, [src] ; sub ax, imm16 ; mov [dst], ax          (-C)
+        mov ax, [src] ; add ax, [var] ; mov [dst], ax          (+B)
+        mov ax, [src] ; sub ax, [var] ; mov [dst], ax          (-B)
+
+    `W := A + 1` takes the inc form, so `Inc(W)` - the mem-form
+    `inc word ptr [w]` - never matches, and add/sub immediates 1
+    and 2 never match either (TPC always takes inc/dec there, so
+    such bytes are not this shape). All words are absolute data
+    addresses, so any relocated instruction rejects the shape.
+    Whether a constant renders signed follows the destination
+    kind, exactly as in word_const_assign. Constant operands are
+    kind-free (probes ARTOP4: mixed dest/src with 1/2/200 stay
+    pure), but a variable addend must share the source's kind:
+    probes ARTOP3 show TPC widens a mixed word/integer pair to
+    a 32-bit form, so the caller only accepts same-kind pairs
+    and leaves mixed ones as bytes.
+    """
+    if index + 3 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov" \
+            or first.raw[:1] != b"\xa1" or len(first.raw) != 3:
+        return None
+    middle = insns[index + 1:]
+    if middle[0].mnemonic in ("inc", "dec") \
+            and middle[0].raw in (b"\x40", b"\x48") \
+            and not middle[0].reloc:
+        repeat = 1
+        if len(middle) > 1 and middle[1].raw == middle[0].raw \
+                and middle[1].mnemonic == middle[0].mnemonic \
+                and not middle[1].reloc:
+            repeat = 2
+        op = "+" if middle[0].raw == b"\x40" else "-"
+        arg = repeat
+        is_imm = True
+        used = repeat
+    elif middle[0].mnemonic in ("add", "sub") and not middle[0].reloc \
+            and len(middle[0].raw) == 3 \
+            and middle[0].raw[:1] in (b"\x05", b"\x2d"):
+        op = "+" if middle[0].raw[:1] == b"\x05" else "-"
+        arg = int.from_bytes(middle[0].raw[1:3], "little")
+        if arg in (1, 2):
+            return None
+        is_imm = True
+        used = 1
+    elif middle[0].mnemonic in ("add", "sub") and not middle[0].reloc \
+            and len(middle[0].raw) == 4 \
+            and middle[0].raw[:1] in (b"\x03", b"\x2b"):
+        op = "+" if middle[0].raw[:1] == b"\x03" else "-"
+        # ModR/M form: the offset follows the modrm byte.
+        arg = int.from_bytes(middle[0].raw[2:4], "little")
+        is_imm = False
+        used = 1
+    else:
+        return None
+    if index + 1 + used >= len(insns):
+        return None
+    last = insns[index + 1 + used]
+    if last.reloc or last.mnemonic != "mov" or last.raw[:1] != b"\xa3" \
+            or len(last.raw) != 3:
+        return None
+    src = int.from_bytes(first.raw[1:3], "little")
+    dst = int.from_bytes(last.raw[1:3], "little")
+    length = len(first.raw) + sum(len(ins.raw) for ins in middle[:used]) \
+        + len(last.raw)
+    return dst, src, op, arg, is_imm, length
+
+
+def long_arith_assign(insns: List[Insn], index: int
+                      ) -> Optional[Tuple[int, int, str, Optional[int], bool,
+                                          Optional[str], int]]:
+    """(lo, src, op, arg, is_imm, sext, byte length) for LongInt stores.
+
+    Item 4 statement catalog. `op` is "=", "+", or "-": with "="
+    the shape is a LongInt zero and `arg`/`sext` are None; with a
+    constant `is_imm` holds and `arg` is the unsigned value; with
+    a variable addend `is_imm` is clear, `src` is its offset, and
+    `sext` names the extension the shape used ("word" for
+    `xor dx, dx`, "integer" for `cwd`). The shapes are what the
+    probe pair ARTOP/ARTOP2 in build/tmp/artop_probe.py emits
+    (loads and stores name the same pair throughout, which the
+    game sites all satisfy):
+
+        xor ax, ax ; mov [lo], ax ; mov [lo+2], ax        (L := 0)
+        mov ax, [lo] ; mov dx, [lo+2] ; add ax, imm16 ;
+            adc dx, 0 ; mov [lo], ax ; mov [lo+2], dx     (L := L + C)
+        mov ax, [lo] ; mov dx, [lo+2] ; sub ax, imm16 ;
+            sbb dx, 0 ; mov [lo], ax ; mov [lo+2], dx     (L := L - C)
+        mov ax, [v] ; xor dx, dx | cwd ; add ax, [lo] ;
+            adc dx, [lo+2] ; mov [lo], ax ; mov [lo+2], dx (L := L + V)
+
+    All words are absolute data addresses, so any relocated
+    instruction rejects the shape. The caller checks the longint
+    destination (and the addend kind against `sext`), and claims
+    this before the word shapes sharing its opening pair.
+    """
+    if index + 1 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc:
+        return None
+    if first.mnemonic == "xor" and first.raw == b"\x31\xc0":
+        if index + 3 > len(insns):
+            return None
+        second, third = insns[index + 1], insns[index + 2]
+        if second.reloc or third.reloc:
+            return None
+        if second.mnemonic == "mov" and second.raw[:1] == b"\xa3" \
+                and len(second.raw) == 3 \
+                and third.mnemonic == "mov" and third.raw[:1] == b"\xa3" \
+                and len(third.raw) == 3:
+            lo = int.from_bytes(second.raw[1:3], "little")
+            hi = int.from_bytes(third.raw[1:3], "little")
+            if hi == lo + 2:
+                return lo, lo, "=", None, True, None, 8
+        return None
+    if index + 6 > len(insns):
+        return None
+    window = insns[index:index + 6]
+    if any(ins.reloc for ins in window):
+        return None
+    load0, load1, op_ins, carry, slo, shi = window
+    if load0.mnemonic != "mov" or load0.raw[:1] != b"\xa1" \
+            or len(load0.raw) != 3:
+        return None
+    if load1.mnemonic == "mov" and load1.raw[:1] == b"\x8b" \
+            and len(load1.raw) == 4:
+        # Constant forms: the load pair is the stored pair.
+        lo = int.from_bytes(load0.raw[1:3], "little")
+        lob = lo.to_bytes(2, "little")
+        hib = (lo + 2).to_bytes(2, "little")
+        if load1.raw != b"\x8b\x16" + hib:
+            return None
+        if op_ins.mnemonic == "add" and op_ins.raw[:1] == b"\x05" \
+                and len(op_ins.raw) == 3 and carry.raw == b"\x83\xd2\x00":
+            op, arg = "+", int.from_bytes(op_ins.raw[1:3], "little")
+        elif op_ins.mnemonic == "sub" and op_ins.raw[:1] == b"\x2d" \
+                and len(op_ins.raw) == 3 and carry.raw == b"\x83\xda\x00":
+            op, arg = "-", int.from_bytes(op_ins.raw[1:3], "little")
+        else:
+            return None
+        if slo.mnemonic != "mov" or slo.raw != b"\xa3" + lob:
+            return None
+        if shi.mnemonic != "mov" or shi.raw != b"\x89\x16" + hib:
+            return None
+        return lo, lo, op, arg, True, None, \
+            sum(len(ins.raw) for ins in window)
+    if load1.raw == b"\x31\xd2":
+        sext = "word"
+    elif load1.raw == b"\x99":
+        sext = "integer"
+    else:
+        return None
+    var = int.from_bytes(load0.raw[1:3], "little")
+    if op_ins.mnemonic != "add" or op_ins.raw[:1] != b"\x03" \
+            or len(op_ins.raw) != 4:
+        return None
+    # ModR/M form: the offset follows the modrm byte.
+    lo = int.from_bytes(op_ins.raw[2:4], "little")
+    lob = lo.to_bytes(2, "little")
+    hib = (lo + 2).to_bytes(2, "little")
+    if carry.mnemonic != "adc" or carry.raw != b"\x13\x16" + hib:
+        return None
+    if slo.mnemonic != "mov" or slo.raw != b"\xa3" + lob:
+        return None
+    if shi.mnemonic != "mov" or shi.raw != b"\x89\x16" + hib:
+        return None
+    return lo, var, "+", None, False, sext, \
+        sum(len(ins.raw) for ins in window)
+
+
 def near_call_pair(insns: List[Insn], index: int,
                    span_starts: Set[int]
                    ) -> Optional[Tuple[int, int]]:

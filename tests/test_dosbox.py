@@ -337,6 +337,44 @@ def test_implicit_integer_read_runs_clean():
     assert out == b"42\r\n"
 
 
+def test_arithmetic_statements_run_clean():
+    """Assignment operators run: zero, add/sub const/var, long ops.
+
+    The converted `W := 0`, `W := A +/- C`, `W := A +/- B`, and
+    `L := L +/- C/V` statements rebuild byte-exactly (bundle
+    gate); this pins the behavior end to end alongside it, over
+    the exact operator set the emitters accept - including the
+    inc/dec spellings of `+/-1` and `+/-2`.
+    """
+    _require_toolchain("7.01")
+    output = dosbox.compile_all("7.01", {"ARTRUN": (
+        "program ARTRUN;\nvar W, A, B: Word;\nvar L: LongInt;\nbegin\n"
+        "  W := 0;\n"
+        "  A := 20;\n"
+        "  B := 6;\n"
+        "  W := A + 1;\n"
+        "  WriteLn(W);\n"
+        "  W := A - 2;\n"
+        "  WriteLn(W);\n"
+        "  W := A + 10;\n"
+        "  WriteLn(W);\n"
+        "  W := A - B;\n"
+        "  WriteLn(W);\n"
+        "  W := A + B;\n"
+        "  WriteLn(W);\n"
+        "  L := 0;\n"
+        "  L := L + 5000;\n"
+        "  WriteLn(L);\n"
+        "  L := L - 100;\n"
+        "  WriteLn(L);\n"
+        "  L := L + A;\n"
+        "  WriteLn(L);\nend.\n")})
+    assert "ARTRUN.EXE" in output, output.get("ARTRUN.LOG", b"").decode("latin1")
+    out = _run_exe(output["ARTRUN.EXE"], "ARTRUN.EXE", b"")
+    assert out == (b"21\r\n18\r\n30\r\n14\r\n26\r\n"
+                   b"5000\r\n4900\r\n4920\r\n")
+
+
 def _tpc_standard_files(code: bytes, relocs) -> tuple:
     """(Input, Output) data offsets from a linked System init.
 

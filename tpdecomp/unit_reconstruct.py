@@ -16,10 +16,11 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, close_call, crt_call,
-                      db_note, disassemble, near_call_pair, or_chain,
-                      random_call, read_int_call, readln_call,
-                      shortenable_jump, str_const_assign, str_eq_cmp,
-                      word_const_assign, word_copy, write_stmt)
+                      db_note, disassemble, long_arith_assign,
+                      near_call_pair, or_chain, random_call, read_int_call,
+                      readln_call, shortenable_jump, str_const_assign,
+                      str_eq_cmp, word_arith_assign, word_const_assign,
+                      word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
 from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _file_argument
@@ -476,6 +477,91 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 text = f"  {name}({ctx.prefix}{variable[0]});"
             consumed.update(range(pos, stop))
             found.flats[first.addr] = (instructions[stop - 1].end, [text])
+            pos = stop
+            continue
+        hit = long_arith_assign(instructions, pos)
+        if hit is not None:
+            lo, src, op, arg, is_imm, sext, byte_length = hit
+            stop = take(pos, byte_length)
+            if stop is None:
+                return None
+            entry = ctx.variables.get(lo)
+            if entry is None or entry[1] != "longint":
+                # No literal or entry rides an arithmetic shape, so
+                # an unnameable operand stays BASM exactly as before
+                # instead of failing the span.
+                pos += 1
+                continue
+            if op == "=":
+                rhs = "0"
+            elif is_imm and arg is not None:
+                rhs = f"{ctx.prefix}{entry[0]} {op} {arg}"
+            elif not is_imm:
+                ventry = ctx.variables.get(src)
+                if ventry is None or ventry[1] != (sext or ""):
+                    pos += 1
+                    continue
+                rhs = f"{ctx.prefix}{entry[0]} + {ctx.prefix}{ventry[0]}"
+            else:
+                return None
+            statement = f"  {ctx.prefix}{entry[0]} := {rhs};"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+            pos = stop
+            continue
+        hit = word_zero_assign(instructions, pos)
+        if hit is not None:
+            offset, byte_length = hit
+            stop = take(pos, byte_length)
+            variable = ctx.variables.get(offset)
+            if stop is None:
+                return None
+            if variable is None \
+                    or variable[1] not in ("word", "integer"):
+                # Unnameable operands stay BASM (see long_arith_assign).
+                pos += 1
+                continue
+            statement = f"  {ctx.prefix}{variable[0]} := 0;"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+            pos = stop
+            continue
+        hit = word_arith_assign(instructions, pos)
+        if hit is not None:
+            dst, src, op, arg, is_imm, byte_length = hit
+            stop = take(pos, byte_length)
+            if stop is None:
+                return None
+            entry = ctx.variables.get(dst)
+            sentry = ctx.variables.get(src)
+            if entry is None \
+                    or entry[1] not in ("word", "integer") \
+                    or sentry is None \
+                    or sentry[1] not in ("word", "integer"):
+                # Unnameable operands stay BASM (see long_arith_assign).
+                pos += 1
+                continue
+            if is_imm:
+                value = arg
+                if entry[1] == "integer" and value >= 0x8000:
+                    value -= 0x10000
+                rhs = f"{ctx.prefix}{sentry[0]} {op} {value}"
+            else:
+                aentry = ctx.variables.get(arg)
+                if aentry is None or aentry[1] not in ("word", "integer"):
+                    # Unnameable operands stay BASM (see long_arith_assign).
+                    pos += 1
+                    continue
+                if aentry[1] != sentry[1]:
+                    # Mixed word/integer pairs widen to 32-bit under
+                    # TPC (probe ARTOP3), so only same-kind pairs
+                    # reproduce these bytes; the rest stay BASM.
+                    pos += 1
+                    continue
+                rhs = f"{ctx.prefix}{sentry[0]} {op} {ctx.prefix}{aentry[0]}"
+            statement = f"  {ctx.prefix}{entry[0]} := {rhs};"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
             pos = stop
             continue
         hit = word_const_assign(first)

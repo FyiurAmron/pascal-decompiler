@@ -492,9 +492,9 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1007, 14588)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (675, 539)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (1416, 4646)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1086, 14415)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (704, 433)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (1676, 3966)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (170, 10)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -796,6 +796,9 @@ def test_body_word_stores_become_pascal_statements():
     `Gxxxx := N;` (Integer targets render high-bit values
     negative); without var names nothing converts. Pre-entry
     stores in plain pieces convert the same way (43 more).
+    Zero assignments (`xor ax, ax` plus store) add 23 more
+    numeric-valued lines; wider arithmetic carries variable
+    right-hand sides and is pinned with its own family test.
     """
     import re
     from tpdecomp.reconstruct import _body_items
@@ -807,7 +810,7 @@ def test_body_word_stores_become_pascal_statements():
     found = re.findall(r"^  (G[0-9A-F]+) := (.+);$", text, re.M)
     words = [(name, value) for name, value in found
              if re.fullmatch(r"-?\d+", value)]
-    assert len(words) == 132
+    assert len(words) == 155
     assert ("G01D6", "11") in words
     assert ("G017E", "-10") in words
     assert ("G0066", "500") in words
@@ -1561,6 +1564,109 @@ def test_read_int_call_shapes():
     assert sum(1 for _, _, term, _ in sites if term) == 1
     assert sum(1 for _, d, _, _ in sites if d[0] == "long") == 1
     assert sum(1 for _, d, _, _ in sites if d[0] == "byte") == 9
+
+
+def test_word_arith_shapes():
+    """Word/long assignment operators: inline load-op-store shapes.
+
+    Probes ARTOP/ARTOP2 in build/tmp/artop_probe.py and
+    build/tmp/artop2_probe.py prove each spelling: `W := 0` is
+    xor-plus-store (the C7 06 form stays word_const_assign),
+    `W := A + 1` is inc (never the mem-form `Inc`), `+/-2`
+    double inc/dec, larger consts add/sub immediates, and the
+    long forms carry pair loads/stores with the addend zero- or
+    sign-extended. Probes ARTOP3/ARTOP4 show constants never
+    widen (any dest/src kinds stay pure) while a mixed
+    word/integer variable pair widens to 32-bit - so the
+    emitters gate var-var pairs on same-kind operands and leave
+    mixed ones (like 129D's `G01B2 := G018E - G01B6`) as bytes.
+    Raw recognizer totals, kind-agnostic: body 35/10/22, pre
+    110/28/18, 0F5D 9/8/10, 129D 190/14/56 (arith/long/zero).
+    """
+    from tpdecomp.disasm import (disassemble, long_arith_assign,
+                                 word_arith_assign, word_zero_assign)
+
+    def at(hexbytes):
+        return disassemble(bytes.fromhex(hexbytes), 0, set())
+
+    zero = at("31 c0 a3 5a 00")
+    assert word_zero_assign(zero, 0) == (0x5A, 5)
+    assert word_zero_assign(zero, 1) is None
+    assert word_arith_assign(at("a1 52 00 40 a3 50 00"), 0) == \
+        (0x50, 0x52, "+", 1, True, 7)
+    assert word_arith_assign(at("a1 52 00 48 a3 50 00"), 0) == \
+        (0x50, 0x52, "-", 1, True, 7)
+    double = at("a1 52 00 40 40 a3 50 00")
+    assert word_arith_assign(double, 0) == (0x50, 0x52, "+", 2, True, 8)
+    const = at("a1 52 00 05 0a 00 a3 50 00")
+    assert word_arith_assign(const, 0) == (0x50, 0x52, "+", 10, True, 9)
+    sub = at("a1 52 00 2d 0a 00 a3 50 00")
+    assert word_arith_assign(sub, 0) == (0x50, 0x52, "-", 10, True, 9)
+    # TPC never takes add/sub immediates 1 and 2 (inc/dec there).
+    assert word_arith_assign(at("a1 52 00 05 01 00 a3 50 00"), 0) is None
+    assert word_arith_assign(at("a1 52 00 2d 02 00 a3 50 00"), 0) is None
+    var = at("a1 9c 01 03 06 8c 01 a3 9c 01")
+    assert word_arith_assign(var, 0) == (0x19C, 0x19C, "+", 0x18C, False, 10)
+    lzero = at("31 c0 a3 1a 02 a3 1c 02")
+    assert long_arith_assign(lzero, 0) == (0x21A, 0x21A, "=", None, True,
+                                           None, 8)
+    # A second store past lo+2 is not a long zero (word zero matches).
+    assert long_arith_assign(at("31 c0 a3 1a 02 a3 1e 02"), 0) is None
+    assert word_zero_assign(lzero, 0) == (0x21A, 5)
+    lconst = at("a1 1a 02 8b 16 1c 02 05 88 13 83 d2 00 a3 1a 02 89 16 1c 02")
+    assert long_arith_assign(lconst, 0) == (0x21A, 0x21A, "+", 0x1388, True,
+                                            None, 20)
+    lsub = at("a1 1a 02 8b 16 1c 02 2d 64 00 83 da 00 a3 1a 02 89 16 1c 02")
+    assert long_arith_assign(lsub, 0) == (0x21A, 0x21A, "-", 100, True,
+                                          None, 20)
+    lword = at("a1 52 00 31 d2 03 06 58 00 13 16 5a 00 a3 58 00 89 16 5a 00")
+    assert long_arith_assign(lword, 0) == (0x58, 0x52, "+", None, False,
+                                           "word", 20)
+    lint = at("a1 12 02 99 03 06 1a 02 13 16 1c 02 a3 1a 02 89 16 1c 02")
+    assert long_arith_assign(lint, 0) == (0x21A, 0x212, "+", None, False,
+                                          "integer", 19)
+    # Game anchors: F02D var-add, B437 long-plus-integer, C970 long zero.
+    from tpdecomp.reconstruct import _pre_entry_segments, analyse
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.mz import parse_mz
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, _, _, pre_relocs = analyse(data)
+    body = list(split.body)
+    idx = {ins.addr: n for n, ins in enumerate(body)}
+    assert word_arith_assign(body, idx[0xF02D]) == \
+        (0x19C, 0x19C, "+", 0x18C, False, 10)
+    assert long_arith_assign(body, idx[0xB437]) == \
+        (0x21A, 0x212, "+", None, False, "integer", 19)
+    assert long_arith_assign(body, idx[0xC970]) == \
+        (0x21A, 0x21A, "=", None, True, None, 8)
+    # Raw recognizer totals per region, kind-agnostic, long first.
+    mz = parse_mz(data)
+    groups = [list(split.body)]
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, set(pre_relocs))
+    for _, ins in sorted(pre_insns.items()):
+        groups.append(ins)
+    for para in (0x0F5D, 0x129D, 0x1BC4):
+        unit = analyse_unit(data, para)
+        base = para * 16
+        seg = bytes(mz.image[base:base + unit.size])
+        rel = {o for h, o in mz.relocs if h == para}
+        for s, e in unit.spans:
+            groups.append(disassemble(seg[s:e], s,
+                                      {o for o in rel if s <= o < e}))
+    counts = {"body": [0, 0, 0], "pre": [0, 0, 0], "units": [0, 0, 0]}
+    for n, insns in enumerate(groups):
+        region = "body" if n == 0 else ("pre" if n <= len(pre_insns) else
+                                       "units")
+        for i in range(len(insns)):
+            if long_arith_assign(insns, i) is not None:
+                counts[region][0] += 1
+            elif word_zero_assign(insns, i) is not None:
+                counts[region][1] += 1
+            elif word_arith_assign(insns, i) is not None:
+                counts[region][2] += 1
+    assert counts["body"] == [10, 22, 35]
+    assert counts["pre"] == [28, 18, 110]
+    assert counts["units"] == [22, 66, 199]
 
 
 def test_close_call_shapes():
@@ -2502,10 +2608,10 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 1416 pascal, 4646 asm (76.6% asm)\n" in report
+    assert "TPD129D.PAS: 1676 pascal, 3966 asm (70.3% asm)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (0.0% asm) " \
         "[binary object, stdlib Crt equivalent]" in report
-    assert "TPD0F5D.PAS: 675 pascal, 539 asm (44.4% asm)\n" in report
+    assert "TPD0F5D.PAS: 704 pascal, 433 asm (38.1% asm)\n" in report
     assert "TPD1BC4.PAS: 170 pascal, 10 asm (5.6% asm)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
@@ -2541,6 +2647,19 @@ def test_bundle_decodes_second_unit():
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.Globals.G019E);") == 2
     assert unit.count("Random(") == 77
+    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := 0;$",
+                          unit, re.M)) == 18
+    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := "
+                          r"TPD1BC4\.Globals\.G[0-9A-F]{4} [+-] -?\d+;$",
+                          unit, re.M)) == 180
+    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := "
+                          r"TPD1BC4\.Globals\.G[0-9A-F]{4} [+-] "
+                          r"TPD1BC4\.Globals\.G[0-9A-F]{4};$",
+                          unit, re.M)) == 18
+    # Mixed word/integer pairs widen under TPC (probe ARTOP3): the
+    # 44A6 `G01B2 := G018E - G01B6` shapes stay bytes, never Pascal.
+    assert "G01B2 := TPD1BC4.Globals.G018E" not in unit
+    assert "G01B6 - TPD1BC4.Globals.G018E" not in unit
     host = bundle["TPD1BC4.PAS"]
     for field in ("G01B4: Integer;", "G01BA: Word;", "G01BC: Word;",
                   "G01C0: Integer;", "G0214: Word;"):
@@ -2577,6 +2696,15 @@ def test_bundle_decodes_multispan_unit():
     assert unit.count("ReadLn(") == 15
     assert unit.count("Random(") == 4
     assert len(re.findall(r"^  if ", unit, re.M)) == 93
+    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := 0;$",
+                          unit, re.M)) == 10
+    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := "
+                          r"TPD1BC4\.Globals\.G[0-9A-F]{4} [+-] -?\d+;$",
+                          unit, re.M)) == 16
+    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := "
+                          r"TPD1BC4\.Globals\.G[0-9A-F]{4} [+-] "
+                          r"TPD1BC4\.Globals\.G[0-9A-F]{4};$",
+                          unit, re.M)) == 1
 
 
 def test_cross_block_jumps_use_pascal_labels():
@@ -2594,7 +2722,7 @@ def test_cross_block_jumps_use_pascal_labels():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main = bundle["BOMBKI.PAS"]
-    assert main.count("label in another asm statement") == 63
+    assert main.count("label in another asm statement") == 68
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  LB0F0:\n  TPD_CODE_PREFIX_0B;" in main

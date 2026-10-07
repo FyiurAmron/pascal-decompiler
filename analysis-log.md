@@ -2199,3 +2199,25 @@
   conversion plus plain-span extension, and its LongInt/byte
   dests are unmodeled. Runtime proof: INTTEST reads 41 as Integer
   and prints 42. Metric: BOMBKI (1007, 14588), 129D (1416, 4646).
+- Expression step 1 landed 2026-10-07: word/LongInt assignment
+  operators (`W := 0`, `W := A +/- C/B` incl. inc/dec +/-1/+/-2
+  spellings, `L := 0`, `L := L +/- C`, `L := L + V`; probes ARTOP
+  in build/tmp/artop_probe.py, ARTOP2, ARTOP3, ARTOP4, ARUNIT).
+  Emitted: 67 body + 27 0F5D + 216 129D statements, all inline
+  (zero helper fixups, so the gate needs no relocation change).
+  Unit codegen matches program codegen per ARUNIT (the xor/call
+  after each frame is the shared StackCheck prologue).
+  Two soundness scares, both resolved: (1) a 129D span failed
+  strict emission on two dozen unnameable zero-stores to an
+  unmodeled word array (01E2-0210) - unnameable arith operands
+  now stay BASM instead of failing the span; (2) a mixed-kind
+  `G01B2 := G018E - G01B6` (integer minus word) rebuilt 40 bytes
+  long - probes ARTOP3/4 prove TPC widens mixed word/integer
+  pairs to 32-bit while same-kind pairs and all const forms stay
+  pure 16-bit, so var-var pairs convert only same-kind (the 44A6
+  mixed shapes stay bytes; the word-default model cannot tell an
+  unmarked integer from a word, and bytes decide). Metric:
+  BOMBKI (1086, 14415), 0F5D (704, 433), 129D (1676, 3966).
+  Still BASM: call-involved Random residues, shift/mul/div and
+  min/max-clamp expressions, pre-entry arith (span unlocks),
+  Assign/Reset/Rewrite/Close, boolean contexts, loops, case.

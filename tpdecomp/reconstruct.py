@@ -15,9 +15,10 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, close_call, crt_call,
-                     db_note, disassemble, random_call, read_int_call,
-                     readln_call, shortenable_jump, str_const_assign,
-                     str_eq_cmp, sweep_until, word_const_assign,
+                     db_note, disassemble, long_arith_assign, random_call,
+                     read_int_call, readln_call, shortenable_jump,
+                     str_const_assign, str_eq_cmp, sweep_until,
+                     word_arith_assign, word_const_assign, word_zero_assign,
                      writeln_call,
                      write_mixed_call)
 from .helpers import HelperShape, shape_offsets
@@ -2093,12 +2094,85 @@ def _body_items(split: Split, labels: Dict[int, str],
                 continue
             close_sites[first] = (file_off, text_names[file_off], length)
             consumed.update(taken)
+    arith_sites: Dict[int, Tuple[str, str, int]] = {}
+    if var_names is not None:
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            rendered: Optional[Tuple[str, str, int]] = None
+            got_long = long_arith_assign(split.body, n)
+            if got_long is not None:
+                lo, src, op, arg, is_imm, sext, length = got_long
+                entry = var_names.get(lo)
+                if entry is not None and entry[1] == "longint":
+                    if op == "=":
+                        rendered = (entry[0], "0", length)
+                    elif is_imm and arg is not None:
+                        rendered = (entry[0],
+                                    f"{entry[0]} {op} {arg}", length)
+                    elif not is_imm:
+                        ventry = var_names.get(src)
+                        if ventry is not None \
+                                and ventry[1] == (sext or ""):
+                            rendered = (entry[0],
+                                        f"{entry[0]} + {ventry[0]}", length)
+            if rendered is None:
+                got_zero = word_zero_assign(split.body, n)
+                if got_zero is not None:
+                    dest, length = got_zero
+                    entry = var_names.get(dest)
+                    if entry is not None \
+                            and entry[1] in ("word", "integer"):
+                        rendered = (entry[0], "0", length)
+            if rendered is None:
+                got_arith = word_arith_assign(split.body, n)
+                if got_arith is not None:
+                    dest, src, op, arg, is_imm, length = got_arith
+                    entry = var_names.get(dest)
+                    sentry = var_names.get(src)
+                    if entry is not None \
+                            and entry[1] in ("word", "integer") \
+                            and sentry is not None \
+                            and sentry[1] in ("word", "integer"):
+                        if is_imm:
+                            value = arg
+                            if entry[1] == "integer" and value >= 0x8000:
+                                value -= 0x10000
+                            rendered = (entry[0],
+                                        f"{sentry[0]} {op} {value}", length)
+                        else:
+                            aentry = var_names.get(arg)
+                            # Mixed word/integer pairs widen to 32-bit
+                            # under TPC (probe ARTOP3); only same-kind
+                            # pairs reproduce these bytes.
+                            if aentry is not None and aentry[1] in (
+                                    "word", "integer") \
+                                    and aentry[1] == sentry[1]:
+                                rendered = (entry[0],
+                                            f"{sentry[0]} {op} "
+                                            f"{aentry[0]}", length)
+            if rendered is None:
+                continue
+            _, _, length = rendered
+            taken = [first]
+            cost = len(split.body[n].raw)
+            m = n + 1
+            while cost < length and m < len(split.body):
+                taken.append(split.body[m].addr)
+                cost += len(split.body[m].raw)
+                m += 1
+            if cost != length or any(addr in labels for addr in taken[1:]):
+                continue
+            arith_sites[first] = rendered
+            consumed.update(taken)
     for i in split.body:
         if i.addr in consumed and i.addr not in random_sites \
                 and i.addr not in readln_sites \
                 and i.addr not in crt_sites \
                 and i.addr not in readint_sites \
-                and i.addr not in close_sites:
+                and i.addr not in close_sites \
+                and i.addr not in arith_sites:
             continue
         if i.addr in random_sites:
             if i.addr in labels:
@@ -2139,6 +2213,13 @@ def _body_items(split: Split, labels: Dict[int, str],
                 items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
             _, file_name, length = close_sites[i.addr]
             items.append(_Line(f"  Close({file_name});",
+                               nbytes=length, stmt=True))
+            continue
+        if i.addr in arith_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            dest_name, rhs, length = arith_sites[i.addr]
+            items.append(_Line(f"  {dest_name} := {rhs};",
                                nbytes=length, stmt=True))
             continue
         if i.addr in labels:
@@ -2804,19 +2885,21 @@ def _var_items(data: bytes, split: Split,
 
 def _var_name_map(items, global_unit: Optional[str] = None
                   ) -> Dict[int, Tuple[str, str]]:
-    """Data offset -> (Pascal name, kind) for word, Text, and string variables.
+    """Data offset -> (Pascal name, kind) for scalar variables.
 
     Names match `_emit_var_section` exactly (G + zero-padded hex).
-    Only word/integer/text/string kinds qualify, so a C7 06 store never
-    renders against a longint half or byte array; every converter
-    additionally checks the kind (see _body_items), and the Text and
-    string entries exist for `WriteLn` and string-assignment statements
-    (see _plain_spans).
+    Word/integer/text/string entries serve the existing converters;
+    the longint entry serves LongInt assignment statements. Only
+    these kinds qualify, so a C7 06 store never renders against a
+    byte array; every converter additionally checks the kind
+    (see _body_items), and the Text and string entries exist for
+    `WriteLn` and string-assignment statements (see _plain_spans).
     """
     prefix = f"{global_unit}.Globals." if global_unit else ""
     return {off: (f"{prefix}G{off:04X}", kind)
             for kind, off, size in items
             if (kind in ("word", "integer") and size == 2)
+            or (kind == "longint" and size == 4)
             or kind in ("text", "string")}
 
 
