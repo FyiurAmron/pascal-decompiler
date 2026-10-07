@@ -6,7 +6,9 @@ routines are identified by 16 body bytes instead: helper bodies
 are byte-identical across programs of one build (verified for 5
 of the original 7 against tests/fixtures/tp70/*.EXE; the string
 pair has no fixture coverage, and the 3 Write arms verify against
-stock 7.01 output). Names are working labels with observed
+stock 7.01 output; the Read-integer, Close, and LongInt cores
+verify byte-identically against a stock 7.01 maximal link in
+build/tmp/maxref_probe.py). Names are working labels with observed
 behavior, not toolchain symbols; probes promote each to the
 Pascal construct it serves. `pops` is the callee-popped RET
 count, `framed` whether the body opens with push bp / mov bp,sp.
@@ -50,6 +52,17 @@ _SHAPES: List[tuple] = [
      "Write(f, char) arm: ax value plus a width word (probe W5)"),
     ("558becc45e0626837f1a00740a833e3c", "text_write_close", 4, True,
      "Write(f, ...) closer: pops the file pointer (probe W5)"),
+    ("558bec83ec20c45e06b86407b920008d", "text_read_int", 0, True,
+     "Read(f, x: Integer) arm: file pointer only, word result in ax"
+     " (probe RD701; game byte stores take al the same way)"),
+    ("b001558becc47e0626817d02b1d77418", "file_close", 4, True,
+     "Close(f): validates the text magic, DOS-closes, marks closed"
+     " (probe RD701)"),
+    ("803e4c0002721b66c1e010660facd010", "long_mul", 0, False,
+     "LongInt multiply core: dx:ax times cx:bx (probe RD701;"
+     " Test8086 check plus 386 path shown, 286 loop follows)"),
+    ("803e4c0002722766c1e010660facd010", "long_div", 0, False,
+     "LongInt divide core: dx:ax by cx:bx (probe RD701)"),
 ]
 
 # (16-byte core at entry + 3, name, pops, framed, note) for helpers

@@ -1503,7 +1503,101 @@ def test_noncanonical_direction_stays_data():
     assert db_note(mem, {}) is None
 
 
-def test_near_call_pair_shape():
+def test_read_int_call_shapes():
+    """Numeric `Read`/`ReadLn`: 85 sites, file plus int arm plus store.
+
+    Probe RD701 in build/tmp/rd701_probe.py proves the shape: file
+    setup, the integer arm, a word/byte/LongInt store, the Write
+    closer (Read) or ReadLn terminator, and IOResult. BOMBKI reads
+    integers through its own 072D arm; the stock toolchain reads
+    them through the string arm instead, so converted sites
+    substitute the helper exactly like every other helper move.
+    Game arities: 78 closer-form, 7 terminator-form; destinations
+    are word (76), one LongInt pair, and 9 byte stores (assembler
+    regions only - no byte kind is modeled yet).
+    """
+    from tpdecomp.disasm import read_int_call
+    from tpdecomp.reconstruct import _pre_entry_segments, analyse
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    setup = bytes.fromhex("bf a2 06 1e 57")
+    arm = bytes.fromhex("9a 2d 07 71 1c")
+    closer = bytes.fromhex("9a fe 05 71 1c")
+    term = bytes.fromhex("9a 9d 05 71 1c")
+    io = bytes.fromhex("9a 91 02 71 1c")
+    word = bytes.fromhex("a3 d0 01")
+    byte = bytes.fromhex("a2 5c 02")
+    long = bytes.fromhex("a3 1a 02 89 16 1c 02")
+    calls = {"text_read_int": 0x72D, "text_write_close": 0x5FE,
+             "text_readln": 0x59D, "io_check": 0x291}
+    shapes = {off: HelperShape(name, 0, False, "") for name, off in
+              calls.items()}
+    code = setup + arm + word + closer + io
+    insns = disassemble(code, 0, set())
+    assert read_int_call(insns, 0, shapes) == \
+        (0x6A2, ("word", 0x1D0), False, len(code))
+    code = setup + arm + byte + term + io
+    insns = disassemble(code, 0, set())
+    assert read_int_call(insns, 0, shapes) == \
+        (0x6A2, ("byte", 0x25C), True, len(code))
+    code = setup + arm + long + closer + io
+    insns = disassemble(code, 0, set())
+    assert read_int_call(insns, 0, shapes) == \
+        (0x6A2, ("long", 0x21A), False, len(code))
+    assert read_int_call(insns, 1, shapes) is None
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, set(pre_relocs))
+    sites = []
+    for _, group in sorted(pre_insns.items()):
+        for n in range(len(group)):
+            got = read_int_call(group, n, helpers)
+            if got is not None:
+                sites.append(got)
+    assert len(sites) == 80
+    assert sum(1 for _, _, term, _ in sites if term) == 1
+    assert sum(1 for _, d, _, _ in sites if d[0] == "long") == 1
+    assert sum(1 for _, d, _, _ in sites if d[0] == "byte") == 9
+
+
+def test_close_call_shapes():
+    """`Close(f)`: file setup, close core, I/O check, no store.
+
+    Probe RD701 in build/tmp/rd701_probe.py proves `Close(f)`
+    compiles to exactly this (and Eof/Eoln/SeekEof to their own
+    arms, which the game never calls). Both BOMBKI sites close the
+    disk file.
+    """
+    from tpdecomp.disasm import close_call
+    from tpdecomp.reconstruct import _pre_entry_segments, analyse
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    setup = bytes.fromhex("bf 7e 00 1e 57")
+    call = bytes.fromhex("9a be 03 71 1c")
+    io = bytes.fromhex("9a 91 02 71 1c")
+    code = setup + call + io
+    insns = disassemble(code, 0, set())
+    shapes = {"file_close": 0x3BE, "io_check": 0x291}
+    helpers = {off: HelperShape(name, 0, False, "") for name, off in
+               shapes.items()}
+    assert close_call(insns, 0, helpers) == (0x7E, len(code))
+    assert close_call(insns, 1, helpers) is None
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, set(pre_relocs))
+    sites = []
+    for _, group in sorted(pre_insns.items()):
+        for n in range(len(group)):
+            got = close_call(group, n, helpers)
+            if got is not None:
+                sites.append(got)
+    assert sites == [(0x7E, 15), (0x7E, 15)]
     """push-cs-plus-call recognizer: synthetic shapes, BOMBKI-anchored.
 
     Probe FC in build/tmp/farcall_probe.py proves calling a
@@ -2601,7 +2695,7 @@ def test_bundle_merges_filler_and_annotates_stdlib():
 
 
 def test_helper_shapes_bombki_system():
-    """Entry-shape catalog: 13 runtime helpers by body fingerprint.
+    """Entry-shape catalog: 17 runtime helpers by body fingerprint.
 
     Offsets move per program (block linking) but bodies do not;
     5 of the original 7 verify byte-identically in small tp70 fixtures
@@ -2610,8 +2704,10 @@ def test_helper_shapes_bombki_system():
     output (probe W5P). Random's core verifies byte-identically
     against stock 7.01 output (probe RND1); the Read pair verifies
     against a stock 7.01 Read/ReadLn link (probes RD/RD1) with
-    per-link words masked. Names are working labels; probes promote
-    each to the Pascal construct it serves.
+    per-link words masked. The Read-integer, Close, and LongInt
+    cores verify byte-identically against a stock 7.01 maximal link
+    (probe MAXREF in build/tmp/maxref_probe.py). Names are working
+    labels; probes promote each to the Pascal construct it serves.
     """
     from tpdecomp.helpers import helper_shape, shape_offsets
     from tpdecomp.mz import parse_mz
@@ -2622,7 +2718,8 @@ def test_helper_shapes_bombki_system():
         "str_eq", "str_insert", "file_assign", "file_open",
         "text_write_str", "text_writeln", "io_check",
         "text_write_long", "text_write_char", "text_write_close",
-        "random_limit", "text_read_str", "text_readln"}
+        "random_limit", "text_read_str", "text_readln",
+        "text_read_int", "file_close", "long_mul", "long_div"}
     assert found[0x9D7].pops == 8 and not found[0x9D7].framed
     assert found[0x900].pops == 10 and not found[0x900].framed
     assert found[0x2E6].pops == 8 and not found[0x2E6].framed
@@ -2640,6 +2737,14 @@ def test_helper_shapes_bombki_system():
     assert found[0x6C6].pops == 6 and found[0x6C6].framed
     assert found[0x59D].name == "text_readln"
     assert found[0x59D].pops == 4 and found[0x59D].framed
+    assert found[0x72D].name == "text_read_int"
+    assert found[0x72D].pops == 0 and found[0x72D].framed
+    assert found[0x3BE].name == "file_close"
+    assert found[0x3BE].pops == 4 and found[0x3BE].framed
+    assert found[0x7BD].name == "long_mul"
+    assert found[0x7BD].pops == 0 and not found[0x7BD].framed
+    assert found[0x7FA].name == "long_div"
+    assert found[0x7FA].pops == 0 and not found[0x7FA].framed
     assert helper_shape(b"\x00" * 64, 0) is None
     assert helper_shape(b"\x90", 0) is None
 

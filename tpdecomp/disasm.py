@@ -812,6 +812,145 @@ def random_call(insns: List[Insn], index: int,
     return var_off, limit, is_var, inc, length
 
 
+def read_int_call(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape]
+                    ) -> Optional[Tuple[int, Tuple[str, int], bool, int]]:
+    """(file offset, destination, terminator, byte length) for Read/ReadLn.
+
+    Item 4 statement catalog. `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    argument sequence a numeric `Read`/`ReadLn` call compiles to
+    (probe RD701 in build/tmp/rd701_probe.py: same skeleton as the
+    string form, but the integer arm takes the file alone and the
+    value lands by store width):
+
+        mov di, file ; push ds ; push di
+        call far Read-Int arm
+        mov [W], ax  |  mov [B], al  |  mov [L], ax ; mov [L+2], dx
+        call far Write closer | call far ReadLn terminator
+        call far IOResult
+
+    The helpers are matched by fingerprint (see helpers.py), not by
+    offset, since System offsets move per program. The destination
+    returns as ("word", offset), ("byte", offset), or ("long", low
+    offset); a long pair must be contiguous. The far calls carry
+    relocated segment words (the loader rewrites them), but the
+    argument setup and stores are plain code, so a relocated
+    instruction there means the bytes are not this shape. BOMBKI
+    reads integers through its own 072D arm; the stock toolchain
+    reads them through the string arm instead, so converted sites
+    substitute the helper exactly like every other helper move.
+    """
+    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+            ("push", b"\x57", 1))
+    if index + len(want) + 1 > len(insns):
+        return None
+    setup = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(setup, want):
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    arm = insns[index + len(want)]
+    if arm.far_call is None or arm.mnemonic != "lcall":
+        return None
+    found = helpers.get(arm.far_call[1])
+    if found is None or found.name != "text_read_int":
+        return None
+    rest = insns[index + len(want) + 1:]
+    if not rest:
+        return None
+    first = rest[0]
+    if first.reloc:
+        return None
+    # Longest match first: a LongInt pair opens with a word store.
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xa3" \
+            and len(first.raw) == 3 and len(rest) > 1 \
+            and rest[1].mnemonic == "mov" and not rest[1].reloc \
+            and rest[1].raw[:1] == b"\x89" and len(rest[1].raw) == 4:
+        low = int.from_bytes(first.raw[1:3], "little")
+        high = int.from_bytes(rest[1].raw[2:4], "little")
+        if high != low + 2:
+            return None
+        dest: Tuple[str, int] = ("long", low)
+        used = [setup[0], setup[1], setup[2], arm, first, rest[1]]
+        tail = rest[2:]
+    elif first.mnemonic == "mov" and first.raw[:1] == b"\xa3" \
+            and len(first.raw) == 3:
+        dest = ("word", int.from_bytes(first.raw[1:3], "little"))
+        used = [setup[0], setup[1], setup[2], arm, first]
+        tail = rest[1:]
+    elif first.mnemonic == "mov" and first.raw[:1] == b"\xa2" \
+            and len(first.raw) == 3:
+        dest = ("byte", int.from_bytes(first.raw[1:3], "little"))
+        used = [setup[0], setup[1], setup[2], arm, first]
+        tail = rest[1:]
+    else:
+        return None
+    if len(tail) < 2:
+        return None
+    closer, check = tail[0], tail[1]
+    if closer.far_call is None or closer.mnemonic != "lcall" \
+            or check.far_call is None or check.mnemonic != "lcall":
+        return None
+    middle = helpers.get(closer.far_call[1])
+    last = helpers.get(check.far_call[1])
+    if middle is None or last is None or last.name != "io_check":
+        return None
+    if middle.name == "text_write_close":
+        terminator = False
+    elif middle.name == "text_readln":
+        terminator = True
+    else:
+        return None
+    used.extend((closer, check))
+    file_off = int.from_bytes(setup[0].raw[1:3], "little")
+    return file_off, dest, terminator, sum(len(ins.raw) for ins in used)
+
+
+def close_call(insns: List[Insn], index: int,
+                 helpers: Dict[int, HelperShape]
+                 ) -> Optional[Tuple[int, int]]:
+    """(file offset, byte length) for `Close(f)`, else None.
+
+    Item 4 statement catalog. `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    argument sequence a `Close(Text)` call compiles to (probe RD701
+    in build/tmp/rd701_probe.py: file setup, the close core, and
+    the I/O check, with no store and no terminator):
+
+        mov di, file ; push ds ; push di
+        call far Close core
+        call far IOResult
+
+    The helpers are matched by fingerprint (see helpers.py), not by
+    offset, since System offsets move per program. The far calls
+    carry relocated segment words (the loader rewrites them), but
+    the argument setup is plain code, so a relocated instruction
+    there means the bytes are not this shape.
+    """
+    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+            ("push", b"\x57", 1))
+    names = ("file_close", "io_check")
+    if index + len(want) + len(names) > len(insns):
+        return None
+    window = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(window, want):
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    calls = insns[index + len(want):index + len(want) + len(names)]
+    for ins, name in zip(calls, names):
+        if ins.far_call is None or ins.mnemonic != "lcall":
+            return None
+        found = helpers.get(ins.far_call[1])
+        if found is None or found.name != name:
+            return None
+    file_off = int.from_bytes(window[0].raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in window) \
+        + sum(len(ins.raw) for ins in calls)
+    return file_off, length
+
+
 def readln_call(insns: List[Insn], index: int,
                 helpers: Dict[int, HelperShape]
                 ) -> Optional[Tuple[int, int, int, int]]:

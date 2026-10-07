@@ -2162,3 +2162,22 @@
   call. System internals stay blob-backed: helpers are not
   interface routines, so the blob goes only with the full helper
   conversion endgame (StackCheck, ~600 IOResult sites, arms).
+- Unknown-helper step 1 landed 2026-10-07: 072D/03BE/07BD/07FA all
+  fingerprinted (exact 16B windows, byte-identical game link vs
+  stock 7.01 maximal link in build/tmp/maxref_probe.py) plus
+  `read_int_call` (85 sites: 78 plain Read, 6 ReadLn, 1 LongInt;
+  word/byte/LongInt stores) and `close_call` (2 sites) recognizers.
+  Findings: 03BE is Close (probe RD701: file, call, IOResult, no
+  store; Eof/Eoln/SeekEof are their own arms, unused by the game);
+  07BD/07FA are LongMul/LongDiv cores (dx:ax protocol, probe RD701:
+  `l := i * l` and `l := l div i` shapes); 059D/0900 stragglers
+  belong to integer-ReadLn terminators and long-scaled Random
+  (longint-expression family). The 072D selection mystery stays
+  open: identical file-plus-store skeletons compile through 06C6
+  under our 7.01 but 072D in the game link (same build string,
+  twin present but uncalled in fresh links). Conversion proceeds
+  by substitution (072D-game to 06C6-ours, file/helper words
+  remapped, stores identical) - the same standard as the WriteStr
+  helper move. Byte-store reads (9 sites, all in assembler-only
+  pre-entry) stay BASM: no byte kind is modeled, and units/body
+  only ever store words.
