@@ -492,7 +492,7 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1376, 14347)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1777, 13405)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (704, 433)
     assert code_ratio(bundle["TPD129D.PAS"]) == (1676, 3966)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (170, 10)
@@ -1212,7 +1212,9 @@ def test_plain_span16_converts_ifs():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
     assert len(re.findall(r"^  WriteLn\(", text, re.M)) == 144
-    assert len(re.findall(r"^  if G0564 = '", text, re.M)) == 106
+    # 106 pre-entry plus 158 body (pinned with shape coverage in
+    # test_body_string_ifs_emit); `<>` has no body sites.
+    assert len(re.findall(r"^  if G0564 = '", text, re.M)) == 264
     assert len(re.findall(r"^  if G0564 <> '", text, re.M)) == 6
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 15
@@ -2076,6 +2078,51 @@ def test_readln_call_shapes():
     assert readln_call(short, 0, shapes) == (0x6A2, 0x564, 0x0A, 29)
 
 
+def test_body_string_ifs_emit():
+    """Body string compares emit as Pascal `if S = 'lit' then`.
+
+    All 199 body str_eq sites compare G0564 against code-segment
+    records (60 distinct literals, none hoisted, none empty);
+    158 convert (the rest fail branch/label/crossing rules or
+    belong to or-chains and `if = then goto End` dispatch, which
+    needs goto support). Literals stay as db records while TPC
+    hoists its own copies - each site moves exactly one fixup
+    (the equality call, System to System), pinned in the bundle
+    gate.
+    """
+    import re
+    from tpdecomp.disasm import str_eq_cmp
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import _pre_entry_segments, analyse
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    body = list(split.body)
+    sites = []
+    for n in range(len(body)):
+        got = str_eq_cmp(body, n, helpers)
+        if got is not None:
+            sites.append(got)
+    assert len(sites) == 199
+    assert {var for var, _, _, _, _ in sites} == {0x564}
+    segments, _, _ = _pre_entry_segments(split.pre_entry, set(pre_relocs))
+    records = {s for kind, s, _, _ in segments if kind == "string"}
+    assert all(lit in records for _, lit, _, _, _ in sites)
+    text = reconstruct(data, "BOMBKI.EXE")
+    found = [line.strip() for line in text.splitlines()
+             if re.match(r"^if G0564 (<>|=) '", line.strip())]
+    assert len(found) == 264 + 6
+    assert "if G0564 = 'KUP PACZEK' then" in found
+    assert "if G0564 <> 'LISTA' then" in found
+    # Or-chain disjuncts never convert alone (their terminal jump
+    # leaves any single-statement body): the F11A dispatch keeps
+    # its threading with zero lone `if` lines.
+    assert "if G0564 = 'ODRZUC BIGOS' then" not in text
+
+
 def test_body_readln_statements_emit():
     """Body and plain-piece ReadLn sites emit as Pascal."""
     text = reconstruct((Path(__file__).parent / "BOMBKI.EXE").read_bytes(),
@@ -2893,7 +2940,7 @@ def test_cross_block_jumps_use_pascal_labels():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main = bundle["BOMBKI.PAS"]
-    assert main.count("label in another asm statement") == 103
+    assert main.count("label in another asm statement") == 92
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  LB0F0:\n  TPD_CODE_PREFIX_0B;" in main

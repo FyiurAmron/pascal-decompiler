@@ -162,6 +162,17 @@ structure fragments open blocks without adding bytes, and
 cap-riding parts then fail TPC's close-time check. Runtime
 proof: CONDRUN checks every relation plus a far then.
 
+Body string compares convert as `if S = 'lit' then` (158
+sites, all G0564 against code-segment records): the setup and
+jump carry no fixups, so each moves exactly one (the equality
+call, System to System). Literals stay as db records while TPC
+hoists its own copies; je-over-jmp far lowers test equality
+into the body (probe COND3), while `if = then goto End`
+dispatch (`WYJSCIE` to F5C2) needs goto support and stays
+bytes, as do or-chain disjuncts and relational exits (none in
+game). Runtime proof: STRIF checks equality, inequality,
+nesting, and a far then.
+
 Repeat loops convert in the main block (29 numeric exits plus
 the KeyPressed boolean): `repeat body until cond` with the
 exit test past the back-jump (probes REP1/GOUT2). Near bodies

@@ -456,6 +456,36 @@ def test_repeat_loops_run_clean():
     assert out == b"10\r\n11\r\nthree\r\n5\r\n40\r\n"
 
 
+def test_string_ifs_run_clean():
+    """String compares run: equality, inequality, nested, far then.
+
+    The converted `if S = 'lit' then` statements rebuild
+    byte-exactly (bundle gate); this pins the behavior end to
+    end alongside it. Literals hoist per procedure in the
+    rebuild while the originals stay as data - stdout matching
+    exactly proves the pairing.
+    """
+    _require_toolchain("7.01")
+    big = ["  if S = 'akwa' then", "  begin"]
+    for k in range(40):
+        big.append("    W := W + 1;")
+    big.append("  end;")
+    output = dosbox.compile_all("7.01", {"STRIF": (
+        "program STRIF;\nvar S: string;\nvar W: Word;\nbegin\n"
+        "  S := 'akwa';\n"
+        "  if S = 'akwa' then WriteLn('eq');\n"
+        "  if S <> 'zzz' then WriteLn('ne');\n"
+        "  if S = 'akwa' then\n"
+        "  begin\n"
+        "    if W = 0 then WriteLn('nested');\n"
+        "  end;\n"
+        + "\n".join(big) + "\n"
+        "  WriteLn(W);\nend.\n")})
+    assert "STRIF.EXE" in output, output.get("STRIF.LOG", b"").decode("latin1")
+    out = _run_exe(output["STRIF.EXE"], "STRIF.EXE", b"")
+    assert out == b"eq\r\nne\r\nnested\r\n40\r\n"
+
+
 def _tpc_standard_files(code: bytes, relocs) -> tuple:
     """(Input, Output) data offsets from a linked System init.
 
@@ -587,7 +617,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         "  Write(TPD1BC4.Globals.G019C, '%.',"
         " TPD1BC4.Globals.G01D4, '>');") == 15
     assert len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 = '",
-                          sources["BOMBKI"], re.M)) == 106
+                          sources["BOMBKI"], re.M)) == 264
     assert len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 <> '",
                           sources["BOMBKI"], re.M)) == 6
     system_para = next(segment for segment, name in map_segments.items()
@@ -815,6 +845,21 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     for dest in ("G01CA", "G01CC", "G01D0"):
         assert f"ReadLn(TPD1BC4.Globals.{dest});" in sources["BOMBKI"]
     converted += 3 * readln_converted + 3 * readint_converted
+    # Body string-compare statements (see str_eq_cmp): the setup and
+    # jump carry no fixups, so each moves exactly one - the equality
+    # call, System to System. Pre-entry sites are counted above with
+    # their own per-site byte checks; body sites are counted here by
+    # emitted text (each emission consumes the whole one-call
+    # shape), minus the pre-entry ones tallied from cond_sites.
+    pre_strif = sum(1 for address in cond_sites
+                    if in_plain_span(address))
+    assert pre_strif == 112
+    strif_converted = (
+        sources["BOMBKI"].count("if TPD1BC4.Globals.G0564 = '")
+        + sources["BOMBKI"].count("if TPD1BC4.Globals.G0564 <> '")
+        - pre_strif)
+    assert strif_converted == 158
+    converted += strif_converted
     # Converted pre-entry ReadLn sites move three fixups each, exactly
     # like the body ones; the per-site loop above already verified
     # their bytes with TPC's helper targets.

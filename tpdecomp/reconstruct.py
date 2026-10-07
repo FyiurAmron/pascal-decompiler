@@ -1821,6 +1821,7 @@ def _asm_groups(data: bytes,
     readln_sites: Dict[int, Tuple[int, int, int, int]] = {}
     helpers: Dict[int, HelperShape] = {}
     literals: Dict[int, bytes] = {}
+    record_text: Dict[int, bytes] = {}
     text_names: Dict[int, str] = {}
     string_names: Dict[int, str] = {}
     int_names: Dict[int, str] = {}
@@ -1846,6 +1847,10 @@ def _asm_groups(data: bytes,
                 split.pre_entry, pre_entry_relocs, helpers)
             literals = {**literals, **assign_literals, **mixed_literals,
                         **cond_literals}
+            pre_strings, _, _ = _pre_entry_segments(
+                split.pre_entry, pre_entry_relocs)
+            record_text = {s: bytes(t) for kind, s, _, t in pre_strings
+                           if kind == "string"}
             text_names = {off: name for off, (name, kind) in (var_names or {}).items()
                           if kind == "text"}
             string_names = {off: name for off, (name, kind) in (var_names or {}).items()
@@ -1872,7 +1877,8 @@ def _asm_groups(data: bytes,
             word_names=word_names, readln=readln_sites)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
-                             unit_entries=unit_entries, helpers=helpers)
+                             unit_entries=unit_entries, helpers=helpers,
+                             literals=record_text, hoisted=hoisted)
     if progress is not None:
         progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
     groups = _split_statements(pre_items + body_items, progress,
@@ -1906,7 +1912,8 @@ def _asm_groups(data: bytes,
     # (see _piece_entries).
     body_fresh = _body_items(split, labels, system_seg, code_units,
                              far_names, entries, starts, var_names,
-                             unit_entries, helpers=helpers)
+                             unit_entries, helpers=helpers,
+                             literals=record_text, hoisted=hoisted)
     _convert_cross_chunk(pre_groups + [body_fresh])
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
@@ -1963,6 +1970,8 @@ def _body_items(split: Split, labels: Dict[int, str],
                 var_names: Optional[Dict[int, Tuple[str, str]]] = None,
                 unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
                 helpers: Optional[Dict[int, HelperShape]] = None,
+                literals: Optional[Dict[int, bytes]] = None,
+                hoisted: Optional[Set[int]] = None,
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, instructions, and statements.
 
@@ -2233,12 +2242,97 @@ def _body_items(split: Split, labels: Dict[int, str],
             if ins.branch_target is not None and ins.mnemonic != "call":
                 jumpers.setdefault(ins.branch_target, []).append(ins.addr)
         candidates: Dict[int, Tuple[str, int, int, int, int]] = {}
+
+        def consider(n: int, cond: str, target: int, length: int,
+                     nhdr: int) -> None:
+            """Validate an if-header at `split.body[n]`; record or skip.
+
+            Shared by numeric and string conditions: the join must
+            follow the header at an instruction start, no jump may
+            leave the body, labels inside join only from within,
+            and the header bytes must be untouched. Anything else
+            stays BASM, exactly as before.
+            """
+            first = split.body[n].addr
+            if target != body_end and target not in addr_set:
+                return
+            if target != body_end and addr_index[target] <= n + nhdr - 1:
+                # No fallthrough join for an empty body.
+                return
+            if target == body_end:
+                fall_idx, stop_idx = n + nhdr, len(split.body)
+            else:
+                fall_idx, stop_idx = n + nhdr, addr_index[target]
+            # There is no fallthrough join for an empty body.
+            if stop_idx <= fall_idx:
+                return
+            fall_addr = split.body[fall_idx].addr
+            ok = True
+            for m in range(fall_idx, stop_idx):
+                ins = split.body[m]
+                if ins.branch_target is not None \
+                        and ins.mnemonic != "call" \
+                        and not fall_addr <= ins.branch_target <= target:
+                    ok = False
+                    break
+                if ins.addr in labels:
+                    for origin in jumpers.get(ins.addr, []):
+                        if origin < first or (
+                                target != body_end and origin >= target):
+                            ok = False
+                            break
+                    if not ok:
+                        break
+            if not ok:
+                return
+            taken = [split.body[k].addr for k in range(n, n + nhdr)]
+            cost = sum(len(split.body[k].raw) for k in range(n, n + nhdr))
+            if cost != length or any(addr in labels for addr in taken[1:]):
+                return
+            if any(addr in consumed for addr in taken):
+                return
+            candidates[first] = (cond, target, length, fall_idx, stop_idx)
+
         for n in range(len(split.body)):
             first = split.body[n].addr
             if first in consumed:
                 continue
             got = num_cond(split.body, n)
             if got is None:
+                if helpers is None:
+                    continue
+                sgot = str_eq_cmp(split.body, n, helpers)
+                if sgot is None:
+                    continue
+                svar, slit, starget, slen, scond = sgot
+                sentry = var_names.get(svar)
+                if sentry is None or sentry[1] != "string":
+                    continue
+                text = (literals or {}).get(slit)
+                if not text or slit in (hoisted or set()):
+                    continue
+                sn = 8
+                if scond == "<>":
+                    # je-over-jmp far lowering (taken-meaning kept):
+                    # `je MID; jmp JOIN` tests equality into the
+                    # body, mirroring num_cond's over form (probe
+                    # COND3). jne-over (`if = then goto End`) needs
+                    # goto support and stays bytes.
+                    nxt = split.body[n + 8] \
+                        if n + 8 < len(split.body) else None
+                    if nxt is not None and nxt.mnemonic == "jmp" \
+                            and nxt.raw[:1] == b"\xe9" \
+                            and len(nxt.raw) == 3 and not nxt.reloc \
+                            and nxt.branch_target is not None \
+                            and nxt.branch_target > nxt.addr \
+                            and starget == nxt.end:
+                        starget = nxt.branch_target
+                        slen += len(nxt.raw)
+                        scond = "="
+                        sn = 9
+                consider(n, f"{sentry[0]} {scond} "
+                         f"{_pas_string_literal(text)}",
+                         starget, slen, sn)
                 continue
             form, a, b, is_imm, width, jcc, target, length = got
             if jcc == "je-over":
@@ -2248,13 +2342,8 @@ def _body_items(split: Split, labels: Dict[int, str],
                 if entry is None:
                     continue
                 rel, signed = entry
-            if target != body_end and target not in addr_set:
-                continue
             nhdr = 2 if form == "mem" else 3
             if n + nhdr > len(split.body):
-                continue
-            if target != body_end and addr_index[target] <= n + nhdr - 1:
-                # No fallthrough join for an empty body.
                 continue
             cond = None
             if is_imm:
@@ -2293,37 +2382,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 cond = f"{entry[0]} {rel} {bentry[0]}"
             if cond is None:
                 continue
-            if target == body_end:
-                fall_idx, stop_idx = n + nhdr, len(split.body)
-            else:
-                fall_idx, stop_idx = n + nhdr, addr_index[target]
-            # There is no fallthrough join for an empty body.
-            if stop_idx <= fall_idx:
-                continue
-            fall_addr = split.body[fall_idx].addr
-            ok = True
-            for m in range(fall_idx, stop_idx):
-                ins = split.body[m]
-                if ins.branch_target is not None \
-                        and ins.mnemonic != "call" \
-                        and not fall_addr <= ins.branch_target <= target:
-                    ok = False
-                    break
-                if ins.addr in labels:
-                    for origin in jumpers.get(ins.addr, []):
-                        if origin < first or (
-                                target != body_end and origin >= target):
-                            ok = False
-                            break
-                    if not ok:
-                        break
-            if not ok:
-                continue
-            taken = [split.body[k].addr for k in range(n, n + nhdr)]
-            cost = sum(len(split.body[k].raw) for k in range(n, n + nhdr))
-            if cost != length or any(addr in labels for addr in taken[1:]):
-                continue
-            candidates[first] = (cond, target, length, fall_idx, stop_idx)
+            consider(n, cond, target, length, nhdr)
         # An if reaching past its outer would cross begin/end
         # blocks, so the outer stays BASM; the inner still stands
         # alone. Only accepted headers are consumed.

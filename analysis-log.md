@@ -2262,6 +2262,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-07 | word/LongInt operators | (1086, 14415) | (704, 433) | (1676, 3966) | (170, 10) | 0 |
 | 2026-10-08 | numeric then-only ifs | (1368, 14389) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 | 2026-10-08 | repeat loops | (1376, 14347) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+| 2026-10-08 | body string compares | (1777, 13405) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2286,3 +2287,22 @@ and (25, 0) throughout and are omitted.
   loops escaping their outers, call/shift/mul/div expressions,
   pre-entry control flow (span unlocks via Assign),
   Assign/Reset/Rewrite/Close, while/for (none in game), case.
+- Expression step 4 landed 2026-10-08: body string compares as
+  `if S = 'lit' then` (158 sites; probe COND3 in
+  build/tmp/cond3_probe.py). All 199 body str_eq sites hit G0564
+  against 60 code-segment record literals (none hoisted, none
+  empty, all printable); the setup and jump carry no fixups, so
+  each conversion moves exactly one relocation (the equality
+  call, System to System), counted in the gate by emitted text
+  minus pre-entry cond_sites. je-over-jmp far lowers test
+  equality into the body; the uniform `WYJSCIE`-to-F5C2
+  `jne`-over sites are `if = then goto End` dispatch needing
+  goto support (left as instructions, already readable), and
+  or-chain disjuncts provably never convert alone (their
+  terminal jump always escapes a single-statement body).
+  Literals stay as db records while TPC hoists per-procedure
+  copies - sound and gate-verified, at the cost of duplication.
+  Metric: BOMBKI (1777, 13405). Still BASM: goto dispatch,
+  or-chains, body writes/mixed/string-assigns, pre-entry span
+  unlocks via Assign, Assign/Reset/Rewrite/Close, loops
+  escaping outers, case.
