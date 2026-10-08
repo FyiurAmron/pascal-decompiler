@@ -492,7 +492,7 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1801, 13242)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1802, 13231)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (704, 433)
     assert code_ratio(bundle["TPD129D.PAS"]) == (1676, 3966)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (170, 10)
@@ -1235,6 +1235,7 @@ def test_plain_span05_converts_writeln_and_assign():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
+    assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
     assert len(re.findall(r"^  WriteLn\(", text, re.M)) == 144
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
@@ -2123,6 +2124,37 @@ def test_body_string_ifs_emit():
     # leaves any single-statement body): the F11A dispatch keeps
     # its threading with zero lone `if` lines.
     assert "if G0564 = 'ODRZUC BIGOS' then" not in text
+
+
+def test_body_strassign_emit():
+    """The single body string assignment emits as Pascal.
+
+    One `str_const_assign` site sits in the body (0xECA7,
+    `G0564 := 'ZDOLNOSCI'`, probe WLBODY in
+    build/tmp/wlbody_probe.py); it moves exactly one fixup
+    (the bounded-copy call, System to System), pinned in the
+    bundle gate. Body WriteLn/Write shapes use the same
+    recognizers but stay bytes: their pooled literals overflow
+    the 64KB code segment (see analysis-log.md).
+    """
+    from tpdecomp.disasm import str_const_assign
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import _pre_entry_segments, analyse
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    body = list(split.body)
+    sites = []
+    for n in range(len(body)):
+        got = str_const_assign(body, n, helpers)
+        if got is not None:
+            sites.append((body[n].addr, got))
+    assert sites == [(0xECA7, (0x564, 0xABC0, 0x13))]
+    text = reconstruct(data, "BOMBKI.EXE")
+    assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
 
 
 def test_body_readln_statements_emit():

@@ -864,6 +864,14 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # equality-call fixup as a then-block compare.
     assert strif_converted == 181
     converted += strif_converted
+    # The single body string assignment (see str_const_assign):
+    # the setup carries no fixups, so it moves only its
+    # bounded-copy call to TPC's System segment, mirroring
+    # _body_items. Its literal pools per procedure exactly
+    # like the compares above.
+    assert sources["BOMBKI"].count(
+        "TPD1BC4.Globals.G0564 := 'ZDOLNOSCI';") == 1
+    converted += 1
     # Converted pre-entry ReadLn sites move three fixups each, exactly
     # like the body ones; the per-site loop above already verified
     # their bytes with TPC's helper targets.

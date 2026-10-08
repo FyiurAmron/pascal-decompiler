@@ -2277,6 +2277,14 @@ def _body_items(split: Split, labels: Dict[int, str],
     goto_sites: Dict[int, Tuple[str, int, int]] = {}
     goto_line_idx: Dict[int, int] = {}
     goto_taken: Dict[int, List[Insn]] = {}
+    # Body string assignment (`S := 'lit'`, probe WLBODY in
+    # build/tmp/wlbody_probe.py): the 19-byte bounded-copy shape.
+    # The statement carries no label references, so the splitter
+    # only re-cuts on its metric. (Body WriteLn/Write shapes use
+    # the same recognizers, but their pooled literals overflow
+    # the 64KB code segment - see analysis-log.md; only the
+    # single assignment fits the remaining budget.)
+    strassign_sites: Dict[int, Tuple[str, str, int]] = {}
     if var_names is not None:
         addr_index = {ins.addr: n for n, ins in enumerate(split.body)}
         addr_set = set(addr_index)
@@ -2500,6 +2508,38 @@ def _body_items(split: Split, labels: Dict[int, str],
             goto_taken[first] = [split.body[k]
                                   for k in range(n, n + 9)]
             consumed.update(taken)
+        # Body string assignment commits after the
+        # control-flow headers: a shape overlapping any
+        # consumed address (an if/goto header, a repeat end)
+        # stays bytes, as does one with a label inside (a
+        # jump into the middle would lose its target), an
+        # unnamed variable, or a missing or hoisted literal.
+        string_names = {off: name for off, (name, kind)
+                        in (var_names or {}).items()
+                        if kind == "string"}
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            got = str_const_assign(split.body, n, helpers or {})
+            if got is None or n + 9 > len(split.body):
+                continue
+            var_off, literal, length = got
+            taken = [split.body[k].addr for k in range(n, n + 9)]
+            cost = sum(len(split.body[k].raw) for k in range(n, n + 9))
+            if cost != length \
+                    or any(addr in consumed for addr in taken) \
+                    or any(addr in labels for addr in taken[1:]):
+                continue
+            if var_off not in string_names \
+                    or literal not in (literals or {}) \
+                    or literal in (hoisted or set()):
+                continue
+            strassign_sites[first] = (
+                string_names[var_off],
+                _pas_string_literal(literals[literal]),
+                length)
+            consumed.update(taken)
     # Repeat loops (see repeat_bool_end/repeat_cond_end): a body run
     # from a loop top to an exit test that jumps back. R2 tests a
     # numeric condition past the back-jump (`cmp; jcc exit; jmp
@@ -2636,6 +2676,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 and i.addr not in arith_sites \
                 and i.addr not in if_sites \
                 and i.addr not in goto_sites \
+                and i.addr not in strassign_sites \
                 and i.addr not in repeat_ends:
             continue
         if i.addr in repeat_tops:
@@ -2724,6 +2765,16 @@ def _body_items(split: Split, labels: Dict[int, str],
                                nbytes=header_len, stmt=True,
                                refs=(target,)))
             goto_line_idx[i.addr] = len(items) - 1
+            continue
+        if i.addr in strassign_sites:
+            # `S := 'lit';` (probe WLBODY): the 19-byte
+            # bounded-copy shape.
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:",
+                                   defs=(i.addr,)))
+            var_name, lit_text, length = strassign_sites[i.addr]
+            items.append(_Line(f"  {var_name} := {lit_text};",
+                               nbytes=length, stmt=True))
             continue
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))

@@ -2264,6 +2264,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | repeat loops | (1376, 14347) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 | 2026-10-08 | body string compares | (1777, 13405) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 | 2026-10-08 | goto dispatch | (1801, 13242) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+| 2026-10-08 | body string assignment | (1802, 13231) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2327,5 +2328,39 @@ and (25, 0) throughout and are omitted.
   emitted text (287 `=` / 6 `<>` body+pre-entry ifs, 181
   converted body compares). Metric: BOMBKI (1801, 13242).
   Still BASM: or-chains, body writes/mixed/string-assigns,
+  pre-entry span unlocks via Assign, Assign/Reset/Rewrite/
+  Close, loops escaping outers, case.
+- Expression step 6 landed 2026-10-08: the single body string
+  assignment as `G0564 := 'ZDOLNOSCI';` (0xECA7, probe WLBODY
+  in build/tmp/wlbody_probe.py). Same 19-byte bounded-copy
+  shape, commitment rules, and single-fixup ledger treatment
+  as the pre-entry assign; no label references, so the
+  splitter only re-cuts (the goto suffix refits at 23).
+  Metric: BOMBKI (1802, 13231).
+- Body WriteLn/Write STAY BYTES: the 64KB code segment is
+  full (Error 48). The body holds 230 `WriteLn` + 29 mixed
+  `Write` sites (all file 07A2h, all literals known records;
+  probe WLBODY proves the skeletons), but TPC hoists a pool
+  copy of every converted literal per using procedure (probe
+  POOL in build/tmp/pool_probe.py), and the rebuilt main
+  segment sits at 63504/65536 bytes. The writes demand
+  ~8.3KB of new pools (marginal over the compares, which
+  share one literal: _C0 ~1612, _C1 ~6731) against 2032
+  bytes of headroom, and TPC rejects the bundle. Partial
+  families are no landing: subset states break the goto
+  suffix selection (a 20-site trial fails the split with an
+  irreducible edge). Paths forward are maintainer decisions:
+  drop dead db records and re-pin the pre-entry (breaks item
+  2's original-offset invariant), or model the segment budget
+  for stable capacity-bounded subsets.
+- Body `or` chains STAY BYTES: no TPC formulation matches.
+  The two G0564 chains (8 disjuncts at F11A, 2 at F57F) end
+  in short `jne` to the join, but TPC lowers `or` with a
+  `je`-to-join terminal for a `<>` disjunct on both 7.0 and
+  7.01, with and without `not` (probe ORCHAIN in
+  build/tmp/orchain_probe.py). `case` cannot byte-match the
+  numeric cmp-chains by construction, and the lone body
+  KeyPressed site needs Crt entry names on the body path
+  (item 5). Still BASM: or-chains, body writes/mixed,
   pre-entry span unlocks via Assign, Assign/Reset/Rewrite/
   Close, loops escaping outers, case.

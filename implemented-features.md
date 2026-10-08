@@ -183,6 +183,17 @@ splitter's range-chain pullback); the 6 pre-boundary sites
 revert to instructions with db-fallbacked jmps. Runtime
 proof: GOTOP checks the statement plus the dual-label tail.
 
+The single body string assignment converts as
+`G0564 := 'ZDOLNOSCI';` (0xECA7, probe WLBODY): the 19-byte
+bounded-copy shape with the same commitment rules and the
+same single-fixup ledger treatment as the pre-entry assign.
+Body WriteLn/Write shapes (230 + 29 sites, same recognizers)
+stay bytes: their pooled literals overflow the 64KB code
+segment (analysis-log.md measurements). The two body
+`or` chains stay bytes too: TPC lowers `or` with a
+`je`-to-join terminal on both toolchains (probe ORCHAIN)
+while the game ends both chains in short `jne`.
+
 Repeat loops convert in the main block (29 numeric exits plus
 the KeyPressed boolean): `repeat body until cond` with the
 exit test past the back-jump (probes REP1/GOUT2). Near bodies
