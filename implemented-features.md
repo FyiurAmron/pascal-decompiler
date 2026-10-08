@@ -194,6 +194,15 @@ segment (analysis-log.md measurements). The two body
 `je`-to-join terminal on both toolchains (probe ORCHAIN)
 while the game ends both chains in short `jne`.
 
+Far boolean repeat-until converts in units (`repeat tune
+until KeyPressed` in 1BC4, probe REPEATFAR): a body past the
+short-jump range closes with `jne`-over plus near `jmp`-back,
+which the short repeat, while-break, and bare-goto lowerings
+all miss. The unit emitter gains `repeats` shapes with the
+main-block loop body rules; the whole-segment gate verifies
+byte-exact. ReadKey is unobserved in every segment: nothing
+to convert.
+
 Repeat loops convert in the main block (29 numeric exits plus
 the KeyPressed boolean): `repeat body until cond` with the
 exit test past the back-jump (probes REP1/GOUT2). Near bodies

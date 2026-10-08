@@ -495,7 +495,7 @@ def test_bundle_code_ratio_pins():
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1802, 13231)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (704, 433)
     assert code_ratio(bundle["TPD129D.PAS"]) == (1676, 3966)
-    assert code_ratio(bundle["TPD1BC4.PAS"]) == (170, 10)
+    assert code_ratio(bundle["TPD1BC4.PAS"]) == (172, 4)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
 
@@ -1992,6 +1992,40 @@ def test_crt_call_shapes():
     assert crt_call(moved, 0, shapes) is None
 
 
+def test_repeat_bool_far_end_shape():
+    """Far boolean repeat exit: jne-over plus backward jmp.
+
+    Probe REPEATFAR in build/tmp/repeatfar_probe.py proves a
+    body past the short-jump range closes `repeat..until` with
+    `jne`-over plus near `jmp`-back (the 1BC4 tune loop at
+    0x498) - the short repeat (`je`-back, see repeat_bool_end)
+    and while-break (trampoline) match neither. Only the
+    backward near form converts; a shortenable E9, a non-over
+    jne, or a forward jmp stays bytes, as does anything but
+    the exact test bytes.
+    """
+    from tpdecomp.disasm import disassemble, repeat_bool_far_end
+    from tpdecomp.mz import parse_mz
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    code = bytes(parse_mz(data).image[0x1BC4 * 16:0x1BC4 * 16 + 0x500])
+    insns = disassemble(code, 0, set())
+    pos = next(n for n, i in enumerate(insns) if i.addr == 0x498)
+    assert repeat_bool_far_end(insns, pos) == (0x1C0F, 0x308, 0x3C8, 12)
+    # Not the shape: je instead of jne, jne missing over,
+    # forward jmp, shortenable E9, wrong test bytes.
+    base = [i.raw for i in insns[pos:pos + 4]]
+    assert repeat_bool_far_end(list(disassemble(
+        base[0] + b"\x08\xc0\x74\x02" + base[3], 0, set())), 0) is None
+    assert repeat_bool_far_end(list(disassemble(
+        base[0] + b"\x08\xc0\x75\x05" + base[3], 0, set())), 0) is None
+    assert repeat_bool_far_end(list(disassemble(
+        base[0] + b"\x08\xc0\x75\x03\xe9\x00\x01", 0, set())), 0) is None
+    assert repeat_bool_far_end(list(disassemble(
+        base[0] + b"\x08\xc0\x75\x03\xe9\x24\x00", 0, set())), 0) is None
+    assert repeat_bool_far_end(list(disassemble(
+        base[0] + b"\x09\xc0\x75\x03" + base[3], 0, set())), 0) is None
+
+
 def test_body_crt_statements_emit():
     """Body Crt calls emit as Pascal; the stub declares signatures.
 
@@ -2812,7 +2846,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
     assert "TPD0F5D.PAS: 704 pascal, 433 asm (61.9% pas)\n" in report
-    assert "TPD1BC4.PAS: 170 pascal, 10 asm (94.4% pas)\n" in report
+    assert "TPD1BC4.PAS: 172 pascal, 4 asm (97.7% pas)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
 
@@ -3050,8 +3084,17 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "label L03C8, L04A4;" in decoded_interface
     assert "  L03C8:\n  Sound(100);" in decoded_interface
     assert "  L04A4:\n  NoSound;" in decoded_interface
-    assert "    jmp L03C8" in decoded_interface
-    assert "    jne L04A4" in decoded_interface
+    # The tune loop tests KeyPressed through far-form
+    # repeat-until (`repeat body until KeyPressed`, probe
+    # REPEATFAR): a body past the short-jump range closes
+    # with `jne`-over plus backward-`jmp`, which neither the
+    # short repeat (`je`-back) nor while-break (trampoline)
+    # matches.
+    assert "  repeat\n  L03C8:\n  Sound(100);" in decoded_interface
+    assert "  WriteLn('TICK !!!');\n  until KeyPressed;" \
+        in decoded_interface
+    assert "    jne L04A4" not in decoded_interface
+    assert "    jmp L03C8" not in decoded_interface
     assert "{$L TPD1BC4.OBJ}" not in decoded_interface
     assert "TPD1BC4.OBJ" not in bundle
     assert "\nvar\n" not in main

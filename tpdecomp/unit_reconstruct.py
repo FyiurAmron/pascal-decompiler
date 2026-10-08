@@ -16,9 +16,11 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, close_call, crt_call,
-                      db_note, disassemble, long_arith_assign,
+                      db_note, disassemble,
+                      long_arith_assign,
                       near_call_pair, or_chain, random_call, read_int_call,
-                      readln_call, shortenable_jump, str_const_assign,
+                      readln_call, repeat_bool_far_end, shortenable_jump,
+                      str_const_assign,
                       str_eq_cmp, word_arith_assign, word_const_assign,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
@@ -152,6 +154,7 @@ class _SpanShapes:
     flats: Dict[int, Tuple[int, List[str]]] = field(default_factory=dict)
     conds: Dict[int, Tuple[int, str, int]] = field(default_factory=dict)
     ors: Dict[int, Tuple[int, int, List[str]]] = field(default_factory=dict)
+    repeats: Dict[int, Tuple[int, int, str]] = field(default_factory=dict)
     order: List[int] = field(default_factory=list)
 
 
@@ -266,6 +269,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
     found = _SpanShapes()
     consumed: Set[int] = set()
     by_addr = {ins.addr: pos for pos, ins in enumerate(instructions)}
+    jumpers: Dict[int, List[int]] = {}
+    for ins2 in instructions:
+        if ins2.branch_target is not None and ins2.mnemonic != "call":
+            jumpers.setdefault(ins2.branch_target, []).append(ins2.addr)
 
     def take(pos: int, byte_length: int) -> Optional[int]:
         """End position past byte_length bytes, unconsumed, or None."""
@@ -460,6 +467,53 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             found.flats[first.addr] = (instructions[stop - 1].end, [statement])
             pos = stop
             continue
+        got = repeat_bool_far_end(instructions, pos)
+        if got is not None:
+            seg, off, top, byte_length = got
+            stop = take(pos, byte_length)
+            # A far boolean repeat exit (`repeat body until
+            # KeyPressed`, probe REPEATFAR in
+            # build/tmp/repeatfar_probe.py): the call resolves by
+            # entry name, the top must open an already-scanned
+            # statement, and the body obeys the loop rules (no
+            # jumps out but calls, labels joined only from
+            # within, consumed origins invisible) - anything
+            # else falls through to the plain call below.
+            top_pos = by_addr.get(top)
+            ok = stop is not None \
+                and (ctx.entries.get(seg) or {}).get(off) \
+                == "KeyPressed" \
+                and top_pos is not None and top_pos < pos \
+                and (top in found.flats
+                     or top in found.conds
+                     or top in found.ors)
+            if ok:
+                stop_addr = instructions[stop - 1].end
+                for m in range(top_pos, pos):
+                    ins = instructions[m]
+                    if ins.branch_target is not None \
+                            and ins.mnemonic != "call" \
+                            and not top <= ins.branch_target \
+                            <= stop_addr:
+                        ok = False
+                        break
+                    if ins.addr in jumpers:
+                        for origin in jumpers[ins.addr]:
+                            if origin < top or origin >= stop_addr:
+                                # Consumed origins vanished with
+                                # their statements.
+                                if by_addr.get(origin) not in consumed:
+                                    ok = False
+                                    break
+                        if not ok:
+                            break
+            if ok:
+                statement = "  until KeyPressed;"
+                consumed.update(range(pos, stop))
+                found.repeats[first.addr] = (
+                    top, instructions[stop - 1].end, statement)
+                pos = stop
+                continue
         hit = crt_call(instructions, pos, ctx.entries)
         if hit is not None:
             name, args, byte_length = hit
@@ -628,6 +682,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
     converted = [(addr, stop) for addr, (stop, _) in found.flats.items()]
     converted += [(addr, stop) for addr, (_, _, stop) in found.conds.items()]
     converted += [(addr, head) for addr, (head, _, _) in found.ors.items()]
+    converted += [(top, stop) for _, (top, stop, _)
+                  in found.repeats.items()]
     for ins in instructions:
         target = ins.branch_target
         if target is not None and any(
@@ -651,6 +707,9 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     by_addr = {ins.addr: pos for pos, ins in enumerate(instructions)}
     source_lines: List[str] = []
     asm_run: List[Insn] = []
+    repeat_tops = {top: (test, stop)
+                   for test, (top, stop, _)
+                   in shapes.repeats.items()}
 
     def flush() -> None:
         if asm_run:
@@ -665,6 +724,15 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
         while pos is not None and pos < len(instructions) \
                 and instructions[pos].addr < hi:
             ins = instructions[pos]
+            if ins.addr in repeat_tops:
+                # A pure marker like the body's: the loop opens
+                # here and the `until` closes it at the test;
+                # the address's own shape (if any) emits below.
+                # A range ending mid-loop cannot close it.
+                if repeat_tops[ins.addr][1] > hi:
+                    return False
+                flush()
+                source_lines.append("  repeat")
             if ins.addr in shapes.flats:
                 stop, lines = shapes.flats[ins.addr]
                 if stop > hi:
@@ -702,6 +770,17 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                     return False
                 source_lines.append("  end;")
                 pos = by_addr.get(target, len(instructions))
+                continue
+            if ins.addr in shapes.repeats:
+                top, stop, statement = shapes.repeats[ins.addr]
+                # A range starting mid-loop cannot open it.
+                if top < lo or stop > hi:
+                    return False
+                flush()
+                if ins.addr in pascal_labels:
+                    source_lines.append(f"  {pascal_labels[ins.addr]}:")
+                source_lines.append(statement)
+                pos = by_addr.get(stop, len(instructions))
                 continue
             asm_run.append(ins)
             pos += 1

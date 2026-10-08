@@ -675,6 +675,52 @@ def repeat_bool_end(insns: List[Insn], index: int
     return seg, off, jump.addr + 2 + disp, length
 
 
+def repeat_bool_far_end(insns: List[Insn], index: int
+                        ) -> Optional[Tuple[int, int, int, int]]:
+    """(call segment, call offset, loop top, byte length) for far loops.
+
+    Item 5 follow-up. The shape is the exit test of a `repeat
+    body until cond` loop with a far body and a boolean-valued
+    far call (probe REPEATFAR in build/tmp/repeatfar_probe.py:
+    a body past the short-jump range cannot close with short
+    `je`-back, so the exit jumps forward over a near back-jump
+    - which is always short, since it only clears the
+    transfer):
+
+        lcall seg:off ; or al, al ; jne exit ; jmp top
+
+    (Near bodies test inline with a backward jump instead - see
+    repeat_bool_end.) The call carries a relocated segment
+    word, so the caller resolves the entry name (KeyPressed
+    here - the only observed boolean loop) instead of the
+    offset. A shortenable E9 (which TPC would close short) or
+    any other layout stays bytes.
+    """
+    if index + 4 > len(insns):
+        return None
+    call, test, over, back = insns[index:index + 4]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    if test.reloc or test.raw != b"\x08\xc0":
+        return None
+    if over.reloc or over.mnemonic != "jne" or len(over.raw) != 2 \
+            or over.branch_target is None:
+        return None
+    if back.reloc or back.mnemonic != "jmp" or back.raw[:1] != b"\xe9" \
+            or len(back.raw) != 3 or back.branch_target is None:
+        return None
+    if shortenable_jump(back):
+        return None
+    if back.branch_target >= call.addr:
+        return None
+    if over.branch_target != back.end:
+        return None
+    seg, off = call.far_call
+    length = len(call.raw) + len(test.raw) \
+        + len(over.raw) + len(back.raw)
+    return seg, off, back.branch_target, length
+
+
 def repeat_cond_end(insns: List[Insn], index: int
                     ) -> Optional[Tuple[str, int, int, int, str, int, int, int]]:
     """(form, a, b, width, jcc, top, exit, byte length) for repeat ends.

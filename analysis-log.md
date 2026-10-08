@@ -2265,6 +2265,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | body string compares | (1777, 13405) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 | 2026-10-08 | goto dispatch | (1801, 13242) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 | 2026-10-08 | body string assignment | (1802, 13231) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+| 2026-10-08 | unit far repeat-until | (1802, 13231) | (704, 433) | (1676, 3966) | (172, 4) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2364,3 +2365,20 @@ and (25, 0) throughout and are omitted.
   (item 5). Still BASM: or-chains, body writes/mixed,
   pre-entry span unlocks via Assign, Assign/Reset/Rewrite/
   Close, loops escaping outers, case.
+- Expression step 7 landed 2026-10-08: far-form boolean
+  repeat-until in 1BC4 (`repeat tune until KeyPressed`,
+  probe REPEATFAR in build/tmp/repeatfar_probe.py). A body
+  past the short-jump range cannot close with short
+  `je`-back, so TPC exits forward over a near back-jump
+  (`jne`-over plus `jmp`-back, the latter always short to
+  clear); the short repeat, while-break (trampoline), and
+  bare-goto (`je`-over) lowerings match nothing in the game.
+  The unit emitter gains repeat support (new `repeats`
+  shapes with top/test guards and a `repeat` marker, same
+  body rules as the main-block loops); the 1BC4 whole-segment
+  gate verifies it byte-exact with no gate change. Metric:
+  BOMBKI unchanged (1802, 13231), 1BC4 (172, 4). Still BASM:
+  or-chains, body writes/mixed, pre-entry span unlocks via
+  Assign, Assign/Reset/Rewrite/Close, loops escaping outers,
+  case. ReadKey stays unobserved everywhere: nothing to
+  convert.
