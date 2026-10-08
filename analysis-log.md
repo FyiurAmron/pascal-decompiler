@@ -2269,6 +2269,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | shape-first calls | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
 | 2026-10-08 | signature extractor | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
 | 2026-10-08 | signature disk cache | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
+| 2026-10-08 | unit numeric repeats | (1802, 13231) | (747, 310) | (1678, 3962) | (172, 4) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2425,3 +2426,16 @@ and (25, 0) throughout and are omitted.
   fallback to live extraction); de.py
   --force-extract-signatures re-extracts unconditionally.
   Metric: unchanged everywhere.
+- Numeric repeat-until landed in units 2026-10-08 (11 in 0F5D
+  plus 1 in 129D as `repeat body until G01D6 <> N` / `= 1000`).
+  Same exit shape the main block converts (R2 taken-meaning
+  and signedness via the shared `repeat_cond_text` helper),
+  with unit-side top/body rules in a shared `loop_ok` closure
+  plus strict range-crossing rejection (the main block drops
+  the outer instead - units stay bytes). A span-fail lesson:
+  loop bodies legitimately contain inner jumps, so repeat
+  ranges stay out of the no-branch-inside check `loop_ok`
+  already governs. Five exits stay bytes (outside-joined
+  labels, epilogue jumps). The whole-segment gates verify
+  byte-exact with no gate change. Metric: 0F5D (747, 310),
+  129D (1678, 3962).

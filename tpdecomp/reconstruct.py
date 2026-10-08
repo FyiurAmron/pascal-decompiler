@@ -19,7 +19,8 @@ from .disasm import (Insn, JCC_SKIP, _label_decl, basm, boolean_call,
                      crt_call, db_note, disassemble, long_arith_assign,
                      num_cond, random_call, read_int_call, readln_call,
                      repeat_bool_end, repeat_bool_far_end,
-                     repeat_cond_end, shortenable_jump,
+                     repeat_cond_end, repeat_cond_text,
+                     shortenable_jump,
                      str_const_assign, str_eq_cmp, sweep_until,
                      word_arith_assign, word_const_assign, word_zero_assign,
                      writeln_call,
@@ -2594,20 +2595,10 @@ def _body_items(split: Split, labels: Dict[int, str],
                     continue
                 if exit - top > body_span // 4:
                     continue
-                entry = var_names.get(a)
-                if entry is None or entry[1] not in ("word",
-                                                     "integer"):
+                cond = repeat_cond_text(var_names.get(a), width, b,
+                                        jcc)
+                if cond is None:
                     continue
-                if width == 1 and b >= 0x80 \
-                        and entry[1] != "integer":
-                    continue
-                if entry[1] == "integer":
-                    value = b - (0x100 if width == 1 and b >= 0x80
-                                 else 0x10000 if b >= 0x8000 else 0)
-                else:
-                    value = b
-                rel = "=" if jcc == "je" else "<>"
-                cond = f"{entry[0]} {rel} {value}"
                 until = first
             else:
                 end = repeat_bool_end(split.body, n)

@@ -748,6 +748,30 @@ def repeat_bool_far_end(insns: List[Insn], index: int
     return seg, off, back.branch_target, length
 
 
+def repeat_cond_text(entry: Optional[Tuple[str, str]], width: int,
+                     value: int, jcc: str, prefix: str = ""
+                     ) -> Optional[str]:
+    """`A <> 5` text for a numeric repeat exit, else None.
+
+    Item 4 statement catalog shared by the main-block R2 and
+    unit repeat paths: the variable must name a known
+    word/integer global with R2's signedness rules (a high-bit
+    imm8 spells a negative Integer constant only - probe
+    COND2), and the exit keeps the jump's taken-meaning (`jne`
+    exits on not-equal). `prefix` qualifies the name for guest
+    units (empty in the main block).
+    """
+    if entry is None or entry[1] not in ("word", "integer"):
+        return None
+    if width == 1 and value >= 0x80 and entry[1] != "integer":
+        return None
+    if entry[1] == "integer":
+        value = value - (0x100 if width == 1 and value >= 0x80
+                         else 0x10000 if value >= 0x8000 else 0)
+    rel = "=" if jcc == "je" else "<>"
+    return f"{prefix}{entry[0]} {rel} {value}"
+
+
 def repeat_cond_end(insns: List[Insn], index: int
                     ) -> Optional[Tuple[str, int, int, int, str, int, int, int]]:
     """(form, a, b, width, jcc, top, exit, byte length) for repeat ends.

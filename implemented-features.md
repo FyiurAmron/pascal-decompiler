@@ -200,8 +200,13 @@ short-jump range closes with `jne`-over plus near `jmp`-back,
 which the short repeat, while-break, and bare-goto lowerings
 all miss. The unit emitter gains `repeats` shapes with the
 main-block loop body rules; the whole-segment gate verifies
-byte-exact. ReadKey is unobserved in every segment: nothing
-to convert.
+byte-exact. Numeric repeat-until converts in units the same
+way (11 in 0F5D plus 1 in 129D as `repeat body until G01D6
+<>/= N`, probe REP1): same exit shape, taken-meaning, and
+signedness as the main block via the shared
+`repeat_cond_text` helper, with unit-side top/body rules in a
+shared `loop_ok` closure. ReadKey is unobserved in every
+segment: nothing to convert.
 
 Repeat loops convert in the main block (29 numeric exits plus
 the KeyPressed boolean): `repeat body until cond` with the

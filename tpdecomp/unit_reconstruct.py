@@ -20,7 +20,9 @@ from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
                       db_note, disassemble,
                       long_arith_assign,
                       near_call_pair, or_chain, random_call, read_int_call,
-                      readln_call, repeat_bool_far_end, shortenable_jump,
+                      readln_call, repeat_bool_far_end,
+                      repeat_cond_end, repeat_cond_text,
+                      shortenable_jump,
                       str_const_assign,
                       str_eq_cmp, word_arith_assign, word_const_assign,
                       word_copy, word_zero_assign, write_stmt)
@@ -293,6 +295,47 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             found.order.append(offset)
         return True
 
+    def loop_ok(top: int, test_pos: int, stop_addr: int) -> bool:
+        """Top/body sanity shared by boolean and numeric repeats.
+
+        The top must open an already-scanned statement or fresh
+        code (never the middle of one); the body takes no jumps
+        out but calls (its end included for the exit fallthrough),
+        labels join only from within, and consumed origins (whose
+        statements vanished) stay invisible. Committed ranges
+        that strictly cross the loop fail it too - the emitter
+        cannot balance those blocks.
+        """
+        top_pos = by_addr.get(top)
+        starts = set(found.flats) | set(found.conds) | set(found.ors)
+        if top_pos is None or top_pos >= test_pos \
+                or (top not in starts and top_pos in consumed):
+            return False
+        for m in range(top_pos, test_pos):
+            ins = instructions[m]
+            if ins.branch_target is not None \
+                    and ins.mnemonic != "call" \
+                    and not top <= ins.branch_target <= stop_addr:
+                return False
+            if ins.addr in jumpers:
+                for origin in jumpers[ins.addr]:
+                    if origin < top or origin >= stop_addr:
+                        if by_addr.get(origin) not in consumed:
+                            return False
+        spans = [(addr, stop) for addr, (stop, _)
+                 in found.flats.items()]
+        spans += [(addr, target) for addr, (target, _, _)
+                  in found.conds.items()]
+        spans += [(addr, target) for addr, (_, target, _)
+                  in found.ors.items()]
+        spans += [(top2, stop2) for _, (top2, stop2, _)
+                  in found.repeats.items()]
+        for lo, hi in spans:
+            if top < lo < stop_addr < hi \
+                    or lo < top < hi < stop_addr:
+                return False
+        return True
+
     pos = 0
     while pos < len(instructions):
         if pos in consumed:
@@ -480,40 +523,38 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             # <bool>`, probe REPEATFAR in
             # build/tmp/repeatfar_probe.py): the boolean name
             # resolves from the call address (never matched by
-            # name), the top must open an already-scanned
-            # statement, and the body obeys the loop rules (no
-            # jumps out but calls, labels joined only from
-            # within, consumed origins invisible) - anything
-            # else falls through to the plain call below.
+            # name) - anything else falls through to the plain
+            # call below.
             name = boolean_call(ctx.sigs, seg, off)
-            top_pos = by_addr.get(top)
-            ok = stop is not None and name is not None \
-                and top_pos is not None and top_pos < pos \
-                and (top in found.flats
-                     or top in found.conds
-                     or top in found.ors)
-            if ok:
-                stop_addr = instructions[stop - 1].end
-                for m in range(top_pos, pos):
-                    ins = instructions[m]
-                    if ins.branch_target is not None \
-                            and ins.mnemonic != "call" \
-                            and not top <= ins.branch_target \
-                            <= stop_addr:
-                        ok = False
-                        break
-                    if ins.addr in jumpers:
-                        for origin in jumpers[ins.addr]:
-                            if origin < top or origin >= stop_addr:
-                                # Consumed origins vanished with
-                                # their statements.
-                                if by_addr.get(origin) not in consumed:
-                                    ok = False
-                                    break
-                        if not ok:
-                            break
-            if ok:
+            if stop is not None and name is not None \
+                    and loop_ok(top, pos,
+                                instructions[stop - 1].end):
                 statement = f"  until {name};"
+                consumed.update(range(pos, stop))
+                found.repeats[first.addr] = (
+                    top, instructions[stop - 1].end, statement)
+                pos = stop
+                continue
+        got = repeat_cond_end(instructions, pos)
+        if got is not None:
+            _, a, b, width, jcc, top, exit, endlen = got
+            stop = take(pos, endlen)
+            # A numeric repeat exit (`repeat body until A <> N`,
+            # probe REP1 in build/tmp/rep1_probe.py): the same
+            # exit shape the main block converts (see R2), with
+            # the same taken-meaning and signedness rules (see
+            # repeat_cond_text). A shortenable back-jump would
+            # re-emit short, so only the true far form converts.
+            back = instructions[stop - 1] if stop is not None \
+                else None
+            cond = repeat_cond_text(ctx.variables.get(a), width,
+                                    b, jcc, ctx.prefix)
+            if stop is not None and cond is not None \
+                    and back is not None and not shortenable_jump(back) \
+                    and (exit == ctx.body_end or exit in by_addr) \
+                    and loop_ok(top, pos,
+                                instructions[stop - 1].end):
+                statement = f"  until {cond};"
                 consumed.update(range(pos, stop))
                 found.repeats[first.addr] = (
                     top, instructions[stop - 1].end, statement)
@@ -684,12 +725,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                     and n not in consumed:
                 return None
     # No branch may land inside a converted statement: its middle
-    # has no source position to label.
+    # has no source position to label. Repeat ranges stay out:
+    # their bodies are full code regions whose jumps and labels
+    # loop_ok already vetted strictly at commit time.
     converted = [(addr, stop) for addr, (stop, _) in found.flats.items()]
     converted += [(addr, stop) for addr, (_, _, stop) in found.conds.items()]
     converted += [(addr, head) for addr, (head, _, _) in found.ors.items()]
-    converted += [(top, stop) for _, (top, stop, _)
-                  in found.repeats.items()]
     for ins in instructions:
         target = ins.branch_target
         if target is not None and any(
