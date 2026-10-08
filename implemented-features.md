@@ -272,7 +272,7 @@ The 0F5Dh game unit source-emits all 12 spans as far procedures in
 segment order, each hoisting its literal run through native statements
 (141 general writes, 93 string-ifs, 15 ReadLns, 4 Randoms, 21 bare
 inter-unit calls, word stores/copies); it names the title unit's
-data record qualified and passes the whole-segment byte gate
+plain vars qualified and passes the whole-segment byte gate
 with only file/helper substitutions.
 
 Jumps crossing `asm...end` boundaries render against procedure-scoped
@@ -625,3 +625,17 @@ so a fully checked unit has none and no dead restore
 precedes `end.` TPC's check sits at its own 02CDh (same
 System layout), so only the segment word moves, blob to
 stock System, with a real reloc the gate pins.
+
+## Shared vars without the record
+
+One unit declares the shared data model as ordinary
+interface `var`s; guests and the main program name them
+qualified one level up (`TPD1BC4.G0052`). Interface plain
+vars are visible cross-unit, so sharing never needed the
+`TGlobalData` wrapper, and `packed` never mattered (no
+odd-start multi-byte item exists). Per-file layouts are
+refused - identical models land 10 bytes apart in link
+order, so every module's offsets are link-positional, and
+the measured ref spreads interleave fully - but the single
+holder keeps the concatenated tiling exact, and the bundle
+gate rebuilds byte-identical.

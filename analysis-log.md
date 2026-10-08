@@ -2273,6 +2273,8 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | emitted PAS reindent | (1802, 13231) | (832, 218) | (3207, 2476) | (172, 4) | 2 |
 | 2026-10-08 | unused label drop | (1800, 13231) | (723, 218) | (2922, 2476) | (169, 4) | 2 |
 | 2026-10-08 | unit StackCheck via S+ | (1800, 13231) | (723, 172) | (2922, 2374) | (169, 0) | 2 |
+| 2026-10-08 | interface far drop | (1800, 13231) | (723, 172) | (2922, 2374) | (169, 0) | 2 |
+| 2026-10-08 | host record to plain vars | (1800, 13231) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2536,3 +2538,22 @@ and (25, 0) throughout and are omitted.
   spans keep `far`; externals and callers are untouched. The
   gate rebuilds byte-identical with no gate change. No metric
   effect (declaration lines still count).
+
+- Host record rewritten to plain vars 2026-10-08 (shared
+  single-holder tiling, not shared record: one unit declares
+  the model as ordinary interface `var`s, guests and main
+  name them qualified one level up - `TPD1BC4.G0052`).
+  Interface plain vars are visible cross-unit, so sharing
+  never needed the wrapper; `packed` never mattered either
+  (no odd-start multi-byte item exists - the single size-1
+  filler sits odd with even after it - and probe VARLAYOUT in
+  build/tmp/varlayout_probe.py pins record-vs-plain relative
+  layout). Per-file layouts were refused first (probe
+  concatenation: identical 10-byte models land 10 apart in
+  link order, so each module's offsets are link-positional),
+  then allowed in the single-holder form actually landed -
+  which the measured ref spreads also force (main spans
+  0x54..0x68C, units interleave fully; no disjoint tiling
+  covers every module's refs). Shorter names unwrap 5
+  previously-folded continuation lines. Metric: (2917, 2374),
+  (167, 0); gate green with no gate change.

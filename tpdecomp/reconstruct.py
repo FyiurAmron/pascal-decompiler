@@ -3514,7 +3514,7 @@ def _var_name_map(items, global_unit: Optional[str] = None
     (see _body_items), and the Text and string entries exist for
     `WriteLn` and string-assignment statements (see _plain_spans).
     """
-    prefix = f"{global_unit}.Globals." if global_unit else ""
+    prefix = f"{global_unit}." if global_unit else ""
     return {off: (f"{prefix}G{off:04X}", kind)
             for kind, off, size in items
             if (kind in ("word", "integer") and size == 2)

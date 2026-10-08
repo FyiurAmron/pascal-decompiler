@@ -555,8 +555,8 @@ def test_bundle_code_ratio_pins():
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1800, 13231)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2922, 2374)
-    assert code_ratio(bundle["TPD1BC4.PAS"]) == (169, 0)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2917, 2374)
+    assert code_ratio(bundle["TPD1BC4.PAS"]) == (167, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
 
@@ -3083,17 +3083,17 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 2922 pascal, 2374 asm (55.2% pas)\n" in report
+    assert "TPD129D.PAS: 2917 pascal, 2374 asm (55.1% pas)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
     assert "TPD0F5D.PAS: 723 pascal, 172 asm (80.8% pas)\n" in report
-    assert "TPD1BC4.PAS: 169 pascal, 0 asm (100.0% pas)\n" in report
+    assert "TPD1BC4.PAS: 167 pascal, 0 asm (100.0% pas)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
 
 
 def test_bundle_decodes_second_unit():
-    """129Dh emits as 33 source procedures sharing the host record.
+    """129Dh emits as 33 source procedures naming the host vars.
 
     Thirty observed entries stay interface publics; three private
     spans keep `far` on their implementation definition (probe PV).
@@ -3118,7 +3118,7 @@ def test_bundle_decodes_second_unit():
         assert f"procedure P{entry}; far;" not in interface
         assert f"\nprocedure P{entry}; far;\n" in implementation
     assert "TGlobalData" not in unit
-    assert "TPD1BC4.Globals." in unit
+    assert "TPD1BC4." in unit
     assert "uses Crt, TPD1C71, TPD1BC4;" in unit
     assert "{$L TPD129D.OBJ}" not in unit
     assert "TPD129D.OBJ" not in bundle
@@ -3127,29 +3127,29 @@ def test_bundle_decodes_second_unit():
     # One far-form numeric repeat (`repeat body until G01D6 =
     # 1000`); the other exit's top label joins from outside.
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 1
-    assert "  until TPD1BC4.Globals.G01D6 = 1000;" in unit.splitlines()
+    assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "    jne L49EC" in unit.splitlines()
     assert len(re.findall(r"^\s+if ", unit, re.M)) == 580
     assert unit.count("ReadLn(") == 4
-    assert unit.count("ReadLn(TPD1BC4.Globals.G019E);") == 2
+    assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 77
     # Checked prologues regenerate under the ambient {$S+}
     # (probe STACKCHECK): no hand-emitted pair, no directives.
     assert "TPDR1C71 + 02CDh" not in unit
     assert "{$S-}" not in unit and "{$S+}" not in unit
-    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := 0;$",
+    assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := 0;$",
                           unit, re.M)) == 18
-    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := "
-                          r"TPD1BC4\.Globals\.G[0-9A-F]{4} [+-] -?\d+;$",
+    assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := "
+                          r"TPD1BC4\.G[0-9A-F]{4} [+-] -?\d+;$",
                           unit, re.M)) == 180
-    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := "
-                          r"TPD1BC4\.Globals\.G[0-9A-F]{4} [+-] "
-                          r"TPD1BC4\.Globals\.G[0-9A-F]{4};$",
+    assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := "
+                          r"TPD1BC4\.G[0-9A-F]{4} [+-] "
+                          r"TPD1BC4\.G[0-9A-F]{4};$",
                           unit, re.M)) == 18
     # Mixed word/integer pairs widen under TPC (probe ARTOP3): the
     # 44A6 `G01B2 := G018E - G01B6` shapes stay bytes, never Pascal.
-    assert "G01B2 := TPD1BC4.Globals.G018E" not in unit
-    assert "G01B6 - TPD1BC4.Globals.G018E" not in unit
+    assert "G01B2 := TPD1BC4.G018E" not in unit
+    assert "G01B6 - TPD1BC4.G018E" not in unit
     host = bundle["TPD1BC4.PAS"]
     for field in ("G01B4: Integer;", "G01BA: Word;", "G01BC: Word;",
                   "G01C0: Integer;", "G0214: Word;"):
@@ -3157,12 +3157,12 @@ def test_bundle_decodes_second_unit():
 
 
 def test_bundle_decodes_multispan_unit():
-    """0F5Dh emits as twelve source procedures sharing the host record.
+    """0F5Dh emits as twelve source procedures naming the host vars.
 
     Every span becomes one far procedure in segment order, each
     preceded by its TPC-hoisted literal run; the guest names the
-    title unit's record qualified and gains a uses edge to it, so
-    it declares no record of its own and keeps no OMF object. Site
+    title unit's vars qualified and gains a uses edge to it, so
+    it declares no vars of its own and keeps no OMF object. Site
     counts mirror the byte gate (141 writes, 93 conditions, 15
     ReadLns, 4 Randoms, 12 numeric repeats, 25 numeric ifs).
     """
@@ -3180,7 +3180,7 @@ def test_bundle_decodes_multispan_unit():
     assert "; far;" not in interface
     assert "TGlobalData" not in unit
     assert "var Globals" not in unit
-    assert "TPD1BC4.Globals." in unit
+    assert "TPD1BC4." in unit
     assert "uses TPD129D, TPD1C71, TPD1BC4;" in unit
     assert "{$L TPD0F5D.OBJ}" not in unit
     assert "TPD0F5D.OBJ" not in bundle
@@ -3200,22 +3200,22 @@ def test_bundle_decodes_multispan_unit():
     # tops persist as asm targets).
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 12
     assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 12
-    assert "  until TPD1BC4.Globals.G01D6 <> 5;" in unit.splitlines()
+    assert "  until TPD1BC4.G01D6 <> 5;" in unit.splitlines()
     for top in ("L15ED", "L1707", "L1821"):
         assert f"    jmp {top}" in unit.splitlines()
     assert len(re.findall(r"^\s+if ", unit, re.M)) == 118
-    assert len(re.findall(r"^\s+if TPD1BC4\.Globals\.G0564 = '",
+    assert len(re.findall(r"^\s+if TPD1BC4\.G0564 = '",
                           unit, re.M)) \
-        + len(re.findall(r"^\s+if TPD1BC4\.Globals\.G0564 <> '",
+        + len(re.findall(r"^\s+if TPD1BC4\.G0564 <> '",
                          unit, re.M)) == 93
-    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := 0;$",
+    assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := 0;$",
                           unit, re.M)) == 10
-    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := "
-                          r"TPD1BC4\.Globals\.G[0-9A-F]{4} [+-] -?\d+;$",
+    assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := "
+                          r"TPD1BC4\.G[0-9A-F]{4} [+-] -?\d+;$",
                           unit, re.M)) == 16
-    assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := "
-                          r"TPD1BC4\.Globals\.G[0-9A-F]{4} [+-] "
-                          r"TPD1BC4\.Globals\.G[0-9A-F]{4};$",
+    assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := "
+                          r"TPD1BC4\.G[0-9A-F]{4} [+-] "
+                          r"TPD1BC4\.G[0-9A-F]{4};$",
                           unit, re.M)) == 1
 
 
@@ -3234,16 +3234,16 @@ def test_body_numeric_ifs_emit():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main = bundle["BOMBKI.PAS"]
-    const = re.findall(r"^\s+if TPD1BC4\.Globals\.G[0-9A-F]{4} [<>=]+ "
+    const = re.findall(r"^\s+if TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
                        r"-?\d+ then$", main, re.M)
-    var = re.findall(r"^\s+if TPD1BC4\.Globals\.G[0-9A-F]{4} [<>=]+ "
-                     r"TPD1BC4\.Globals\.G[0-9A-F]{4} then$", main, re.M)
+    var = re.findall(r"^\s+if TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
+                     r"TPD1BC4\.G[0-9A-F]{4} then$", main, re.M)
     assert len(const) == 90
     assert len(var) == 9
-    assert "  if TPD1BC4.Globals.G005A = 14 then" in main
-    assert "  if TPD1BC4.Globals.G019C > 0 then" in main
-    assert "  if TPD1BC4.Globals.G019E < 7 then" in main
-    assert "  if TPD1BC4.Globals.G0688 <> 0 then" in main
+    assert "  if TPD1BC4.G005A = 14 then" in main
+    assert "  if TPD1BC4.G019C > 0 then" in main
+    assert "  if TPD1BC4.G019E < 7 then" in main
+    assert "  if TPD1BC4.G0688 <> 0 then" in main
 
 
 def test_body_repeat_loops_emit():
@@ -3266,7 +3266,7 @@ def test_body_repeat_loops_emit():
     untils = [line.strip() for line in main.splitlines()
               if line.strip().startswith("until ")]
     assert len(untils) == 30
-    assert "until TPD1BC4.Globals.G01D6 <> 24;" in untils
+    assert "until TPD1BC4.G01D6 <> 24;" in untils
     assert "until KeyPressed;" in untils
     assert not [line for line in untils if "193" in line]
 
@@ -3355,10 +3355,11 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "procedure TPDR1D49; external;\n" in host_stub
     decoded_interface = bundle["TPD1BC4.PAS"]
     assert "procedure P022B;\n" in decoded_interface
-    assert "var Globals: TGlobalData;\n" in decoded_interface
+    assert "TGlobalData" not in decoded_interface
+    assert "var\n  G0052: Integer;\n" in decoded_interface
     assert "WriteLn(Globals." not in decoded_interface
     assert decoded_interface.count("WriteLn('") == 15
-    assert "Globals.G0664 := 50;" in decoded_interface
+    assert "G0664 := 50;" in decoded_interface
     assert "db $E9, $24, $FF" not in decoded_interface
     assert not [line for line in decoded_interface.splitlines()
                if line.startswith("label")]
@@ -3384,7 +3385,7 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "{$L TPD1BC4.OBJ}" not in decoded_interface
     assert "TPD1BC4.OBJ" not in bundle
     assert "\nvar\n" not in main
-    assert "TPD1BC4.Globals.G0564" in main
+    assert "TPD1BC4.G0564" in main
     assert "call P022B" in main
     assert "TPDR1BC4 + 022Bh" not in main
     frameless_unit = bundle["_TPD1C0F.PAS"]

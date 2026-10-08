@@ -612,13 +612,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
                           sources["BOMBKI"], re.M)) == 144
-    assert "  TPD1BC4.Globals.G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
+    assert "  TPD1BC4.G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
     assert sources["BOMBKI"].count(
-        "  Write(TPD1BC4.Globals.G019C, '%.',"
-        " TPD1BC4.Globals.G01D4, '>');") == 15
-    assert len(re.findall(r"^[ \t]*if TPD1BC4\.Globals\.G0564 = '",
+        "  Write(TPD1BC4.G019C, '%.',"
+        " TPD1BC4.G01D4, '>');") == 15
+    assert len(re.findall(r"^[ \t]*if TPD1BC4\.G0564 = '",
                           sources["BOMBKI"], re.M)) == 287
-    assert len(re.findall(r"^[ \t]*if TPD1BC4\.Globals\.G0564 <> '",
+    assert len(re.findall(r"^[ \t]*if TPD1BC4\.G0564 <> '",
                           sources["BOMBKI"], re.M)) == 6
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
@@ -844,7 +844,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             continue
         readln_converted += 1
     assert readln_converted == 30
-    assert sources["BOMBKI"].count("ReadLn(TPD1BC4.Globals.G0564);") == 45
+    assert sources["BOMBKI"].count("ReadLn(TPD1BC4.G0564);") == 45
     # Body ReadLn(Input, integer) statements (see read_int_call):
     # the same file setup, integer arm, word store, terminator, and
     # IOResult as the string form, so three fixups each - but the
@@ -870,7 +870,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     assert readint_converted == 3
     assert sources["BOMBKI"].count("ReadLn(") == 48
     for dest in ("G01CA", "G01CC", "G01D0"):
-        assert f"ReadLn(TPD1BC4.Globals.{dest});" in sources["BOMBKI"]
+        assert f"ReadLn(TPD1BC4.{dest});" in sources["BOMBKI"]
     converted += 3 * readln_converted + 3 * readint_converted
     # Body string-compare statements (see str_eq_cmp): the setup and
     # jump carry no fixups, so each moves exactly one - the equality
@@ -882,8 +882,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                     if in_plain_span(address))
     assert pre_strif == 112
     strif_converted = (
-        sources["BOMBKI"].count("if TPD1BC4.Globals.G0564 = '")
-        + sources["BOMBKI"].count("if TPD1BC4.Globals.G0564 <> '")
+        sources["BOMBKI"].count("if TPD1BC4.G0564 = '")
+        + sources["BOMBKI"].count("if TPD1BC4.G0564 <> '")
         - pre_strif)
     # The `=` total includes the goto-dispatch statements
     # (`if ... = 'WYJSCIE' then goto LF5C2;`): each consumes
@@ -897,7 +897,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # _body_items. Its literal pools per procedure exactly
     # like the compares above.
     assert sources["BOMBKI"].count(
-        "TPD1BC4.Globals.G0564 := 'ZDOLNOSCI';") == 1
+        "TPD1BC4.G0564 := 'ZDOLNOSCI';") == 1
     converted += 1
     # Converted pre-entry ReadLn sites move three fixups each, exactly
     # like the body ones; the per-site loop above already verified

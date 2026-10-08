@@ -51,7 +51,15 @@ class UnitSource:
 
 def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52
                    ) -> Optional[Tuple[List[str], Dict[int, Tuple[str, str]], int]]:
-    """Packed-record spelling of the main program's observed data layout."""
+    """Plain-`var' spelling of the main program's observed data layout.
+
+    Fields render as ordinary declarations (`G....: ...;`,
+    gaps as `F....`) in offset order for a unit `var` block.
+    Byte-identical layout to the packed spelling holds while
+    no odd-start multi-byte item exists (TPC word-aligns those;
+    BOMBKI has none - probe VARLAYOUT in
+    build/tmp/varlayout_probe.py pins the equivalence shape,
+    the bundle gate proves the bytes)."""
     fields: List[str] = []
     names: Dict[int, Tuple[str, str]] = {}
     common_types = gap_filler_types(items)
@@ -142,7 +150,7 @@ class _SpanCtx:
     """Everything one span's conversion needs beyond its instructions."""
     helpers: dict
     variables: Dict[int, Tuple[str, str]]
-    prefix: str                      # "Globals." on the host, "THOST.Globals." on guests
+    prefix: str                      # "" on the host, "THOST." on guests
     record_text: Dict[int, bytes]    # this span's run records only
     run_order: Tuple[int, ...]        # this span's run record offsets in order
     run_ranges: Tuple[Tuple[int, int], ...]  # every inter-span run of the unit
@@ -1118,7 +1126,7 @@ def reconstruct_linked_unit(
     if not entries or any(off not in starts for off in entries):
         return None
     host = globals_host or unit_name
-    prefix = "Globals." if host == unit_name else f"{host}.Globals."
+    prefix = "" if host == unit_name else f"{host}."
 
     base = paragraph * 16
     segment = mz.image[base:base + analysis.size]
@@ -1251,10 +1259,11 @@ def reconstruct_linked_unit(
     lines.append(f"unit {unit_name};")
     lines.append("interface")
     if host == unit_name:
-        lines.append("type TGlobalData = packed record")
+        # Plain vars, visible to guests and main through standard
+        # qualification: one holder keeps the shared data-segment
+        # tiling exact (see analysis-log.md 2026-10-08).
+        lines.append("var")
         lines.extend(fields)
-        lines.append("end;")
-        lines.append("var Globals: TGlobalData;")
     for start, procedure in zip(starts, procedures):
         # Only observed entries are interface publics, without a
         # `far` directive (probe FAR in build/tmp/far_probe.py:

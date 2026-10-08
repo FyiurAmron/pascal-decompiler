@@ -209,7 +209,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # pass the conservative emitter. The title unit keeps hosting the
     # program's synthetic data layout when it decodes (main already
     # names it); otherwise the first decoded unit hosts. Guests
-    # reference the host record qualified and gain a uses edge to it.
+    # reference the host vars qualified and gain a uses edge to it.
     _, main_split, _, _, main_relocs = analyse(data)
     global_items = _var_items(data, main_split, main_relocs)
     decoded_units: Dict[int, UnitSource] = {}
@@ -237,7 +237,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                    or target not in entries for site, target in main_targets):
                 continue
             candidates.append(paragraph)
-        # The title unit keeps hosting the shared record when it
+        # The title unit keeps hosting the shared vars when it
         # decodes (main already names it); otherwise the first
         # decoded unit in paragraph order hosts.
         ordered = sorted(candidates)
@@ -262,7 +262,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         refined_items = refine_global_items(global_items, merged) \
             or list(global_items)
         for paragraph in ordered:
-            # A guest naming the host's record closes a uses cycle
+            # A guest naming the host's vars closes a uses cycle
             # when the host already calls it (1BC4h calls Crt): such
             # a unit stays OMF-backed.
             if host_para is not None \
