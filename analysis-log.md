@@ -2505,3 +2505,25 @@ and (25, 0) throughout and are omitted.
   Remainder of the TPDR1C71 ditch: Write/Read helper arms
   (blocked on the segment-budget decision), the SSeg-x80 and
   one-off stragglers (survey first), and main's 18 checks.
+
+- Remaining System-blob reference survey 2026-10-08 (C in the
+  TPDR ditch sequence; 2215 refs: units nearly clean, main
+  holds 2122). Units: 0F5D and 1BC4 reference the blob zero
+  times; 129D keeps 93 `random_limit` (0BE4h) sites with
+  unmodeled destinations (77 Random convert; residue needs
+  dest-kind modeling, same class as TODO's Read-dest item).
+  Unit `str_eq` (257 sites) converts wholesale - no residue.
+  Main 02CDh x18 sits in `assembler;` chunks (explicit bytes,
+  TPC builds no frame there): KEEP. Convertible, scoped:
+  file Assign (02E6h x2), Reset/Rewrite as distinct entries
+  (0364h/0369h), Close (03BEh x2) plus 80 pre-entry reads
+  (072Dh x80 and kin, all pre-entry; body holds only the 3
+  converted int-reads) - exactly TODO item 4's file family
+  (needs Assign conversion with plain-span extension); and
+  long_mul/long_div x1 each (full LongInt expression shapes
+  with word stores - needs a lowering). Public-name renames
+  are a dead end (17 of 19 called offsets have no public
+  entry; 059Dh fingerprints as `text_readln` while another
+  build's table calls it ParamCount - fingerprints rule).
+  Everything else (Write bulk x1926, Read residue, or-chain
+  `str_eq` x66) is the blocked B endgame.
