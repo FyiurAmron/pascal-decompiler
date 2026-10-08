@@ -820,7 +820,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
 
 def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                ctx: _SpanCtx) -> Optional[Tuple[List[str], Dict[int, str]]]:
-    """Source lines for one converted span body, plus its labels."""
+    """Source lines for one converted span body, plus its labels.
+
+    A label names only a target some emitted jump references:
+    the jumps of converted shapes (condition skips, repeat
+    exits) are consumed by their statements, so their targets
+    stay undeclared unless surviving BASM still jumps there.
+    """
     converted_starts = set(shapes.flats) | set(shapes.conds) | set(shapes.ors)
     pascal_labels: Dict[int, str] = {}
     for ins in instructions:
@@ -833,12 +839,18 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     by_addr = {ins.addr: pos for pos, ins in enumerate(instructions)}
     source_lines: List[str] = []
     asm_run: List[Insn] = []
+    used: Set[int] = set()
     repeat_tops = {top: (test, stop)
                    for test, (top, stop, _)
                    in shapes.repeats.items()}
 
     def flush() -> None:
         if asm_run:
+            for ins in asm_run:
+                if ins.branch_target is not None \
+                        and ins.mnemonic not in ("call", "lcall") \
+                        and ins.branch_target in pascal_labels:
+                    used.add(ins.branch_target)
             source_lines.extend(_asm_block(asm_run, ctx.code_units,
                                            ctx.own_entries, ctx.system_seg,
                                            pascal_labels))
@@ -918,7 +930,11 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     if not emit_range(ctx.body_start, ctx.body_end):
         return None
     flush()
-    return source_lines, pascal_labels
+    live = {addr: name for addr, name in pascal_labels.items()
+            if addr in used}
+    dead_defs = {f"  {name}:" for addr, name in pascal_labels.items()
+                 if addr not in used}
+    return [line for line in source_lines if line not in dead_defs], live
 
 
 def _previous_span_end(start: int,

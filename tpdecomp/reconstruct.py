@@ -1705,6 +1705,27 @@ def _procedure_labels(groups: List[List[_Line]]) -> Dict[int, str]:
     return found
 
 
+def _drop_dead_plabels(group: List[_Line]) -> None:
+    """Drop Pascal label definitions no emitted line references, in place.
+
+    Statement conversion consumes the referencing jumps of its
+    shapes (condition skips, repeat exits), and chunking turns
+    cross-procedure jumpers into db data: either orphans the
+    label the splitter placed. Labels are procedure-scoped, so
+    only text in this group can reference one (anything wider
+    is Error 82); comments never reference labels, and an
+    asm-local `@L` use must not keep a Pascal label alive.
+    """
+    names = set()
+    for line in group:
+        if line.plabel or line.is_comment:
+            continue
+        names.update(re.findall(r"(?<!@)\bL[0-9A-F]{4}\b", line.text))
+    group[:] = [line for line in group
+                if not (line.plabel and not any(
+                    f"L{target:04X}" in names for target in line.defs))]
+
+
 def _asm_block(lines: List[_Line], indent: str = "  ") -> List[str]:
     """Emit `lines` as asm, breaking the block around Pascal statements.
 
@@ -3665,6 +3686,11 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         pre_groups, body_groups = _asm_groups(data, code_units, offsets,
                                               var_names, progress,
                                               unit_entries, sigs)
+        # Statement conversion and chunking orphan labels: drop
+        # definitions no emitted line references before anything
+        # reads declarations or emits text below.
+        for _group in pre_groups + body_groups:
+            _drop_dead_plabels(_group)
         if progress is not None:
             stmts = sum(1 for group in pre_groups + body_groups
                         for line in group if line.stmt)

@@ -2270,6 +2270,8 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | signature extractor | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
 | 2026-10-08 | signature disk cache | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
 | 2026-10-08 | unit numeric repeats | (1802, 13231) | (832, 218) | (3207, 2476) | (172, 4) | 2 |
+| 2026-10-08 | emitted PAS reindent | (1802, 13231) | (832, 218) | (3207, 2476) | (172, 4) | 2 |
+| 2026-10-08 | unused label drop | (1800, 13231) | (723, 218) | (2922, 2476) | (169, 4) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2466,3 +2468,20 @@ and (25, 0) throughout and are omitted.
   whole-segment bundle gate rebuilds byte-identical. Count
   pins now match with `^\s+`; the pilot `repeat` body pins
   its new 4-space indent.
+
+- Unused Pascal labels dropped 2026-10-08 (365 lines: 2 main,
+  102 in 0F5D, 261 in 129D, 2 in 1BC4 - whose tune-loop unit
+  is label-free now). Two origins: converted shapes consume
+  their referencing jumps (condition skips, repeat exits),
+  and chunking turns cross-procedure jumpers into db data -
+  either orphans the placed label. Units track labels an
+  emitted BASM jump references (`used` in `_emit_span` flush)
+  and undeclare the rest; the main block prunes `plabel`
+  lines with no textual reference per procedure group
+  (`_drop_dead_plabels` after `_asm_groups` - comments and
+  asm-local `@L` uses never count, cross-group would be
+  Error 82). An early count masked dead labels sharing hex
+  with `@L` locals (129D read 57, true 261). Labels emit no
+  code, so the bundle gate rebuilds byte-identical with no
+  gate change. Metric: (1800, 13231), (723, 218),
+  (2922, 2476), (169, 4).

@@ -595,3 +595,17 @@ nesting scan, so prose like the `var`-section layout note
 leading whitespace, so compiled bytes are untouched (the
 bundle gate rebuilds byte-identical); the metric is
 indent-insensitive and all count pins match with `^\s+`.
+
+## Unused label dropping
+
+No Pascal label is declared unless an emitted jump references
+it. Converted shapes consume their referencing jumps
+(condition skips, repeat exits: the 1BC4 tune loop's top and
+exit labels vanished with its `until`), and chunking turns
+cross-procedure jumpers into db data - either orphans the
+placed label. Guest spans track labels an emitted BASM jump
+references and undeclare the rest (`used` in `_emit_span`);
+the main program prunes `plabel` lines with no textual
+reference per procedure group (`_drop_dead_plabels`), where
+comments and asm-local `@L` uses never count. Labels emit no
+code, so the bundle gate rebuilds byte-identical.

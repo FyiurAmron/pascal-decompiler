@@ -553,10 +553,10 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1802, 13231)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (832, 218)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (3207, 2476)
-    assert code_ratio(bundle["TPD1BC4.PAS"]) == (172, 4)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1800, 13231)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 218)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2922, 2476)
+    assert code_ratio(bundle["TPD1BC4.PAS"]) == (169, 4)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
 
@@ -3083,11 +3083,11 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 3207 pascal, 2476 asm (56.4% pas)\n" in report
+    assert "TPD129D.PAS: 2922 pascal, 2476 asm (54.1% pas)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
-    assert "TPD0F5D.PAS: 832 pascal, 218 asm (79.2% pas)\n" in report
-    assert "TPD1BC4.PAS: 172 pascal, 4 asm (97.7% pas)\n" in report
+    assert "TPD0F5D.PAS: 723 pascal, 218 asm (76.8% pas)\n" in report
+    assert "TPD1BC4.PAS: 169 pascal, 4 asm (97.7% pas)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
 
@@ -3279,7 +3279,8 @@ def test_cross_block_jumps_use_pascal_labels():
     assert main.count("label in another asm statement") == 69
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
-    assert "  LB0F0:\n  TPD_CODE_PREFIX_0B;" in main
+    assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()
+    assert "  LB0F0:" not in main.splitlines()
     assert "    @L37DC:" not in main
     assert main.count(
         "{ call 0x4f53 -- label in another asm statement, "
@@ -3345,16 +3346,18 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert decoded_interface.count("WriteLn('") == 15
     assert "Globals.G0664 := 50;" in decoded_interface
     assert "db $E9, $24, $FF" not in decoded_interface
-    assert "label L03C8, L04A4;" in decoded_interface
-    assert "    L03C8:\n    Sound(100);" in decoded_interface
-    assert "  L04A4:\n  NoSound;" in decoded_interface
+    assert not [line for line in decoded_interface.splitlines()
+               if line.startswith("label")]
+    assert "    Sound(100);" in decoded_interface.splitlines()
+    assert "  NoSound;" in decoded_interface.splitlines()
     # The tune loop tests KeyPressed through far-form
     # repeat-until (`repeat body until KeyPressed`, probe
     # REPEATFAR): a body past the short-jump range closes
     # with `jne`-over plus backward-`jmp`, which neither the
     # short repeat (`je`-back) nor while-break (trampoline)
-    # matches.
-    assert "  repeat\n    L03C8:\n    Sound(100);" in decoded_interface
+    # matches. Its top and exit labels are unreferenced now
+    # the exit is an `until`, so neither is declared.
+    assert "  repeat\n    Sound(100);" in decoded_interface
     assert "    WriteLn('TICK !!!');\n  until KeyPressed;" \
         in decoded_interface
     assert "    jne L04A4" not in decoded_interface
