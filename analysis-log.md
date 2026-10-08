@@ -2275,6 +2275,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | unit StackCheck via S+ | (1800, 13231) | (723, 172) | (2922, 2374) | (169, 0) | 2 |
 | 2026-10-08 | interface far drop | (1800, 13231) | (723, 172) | (2922, 2374) | (169, 0) | 2 |
 | 2026-10-08 | host record to plain vars | (1800, 13231) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
+| 2026-10-08 | pre-entry plain checks via S+ | (1800, 13211) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2557,3 +2558,16 @@ and (25, 0) throughout and are omitted.
   covers every module's refs). Shorter names unwrap 5
   previously-folded continuation lines. Metric: (2917, 2374),
   (167, 0); gate green with no gate change.
+
+- Pre-entry plain-span StackCheck prologues regenerate via
+  ambient {$S+} 2026-10-08 (10 sites; probe NEARCHECK in
+  build/tmp/nearcheck_probe.py proves the near form emits
+  the same far-call `55 89 E5 31 C0 9A` prologue). Frame
+  placement is S-invariant (S only appends the check), so
+  dropping the opening pair wherever it leads the code is
+  safe; directives are transitions across chunk and plain
+  procedures with the main block restoring at the end. The 8
+  assembler-chunk checks stay explicit (no TPC frame there).
+  TPC's check sits at its own 02CDh, so only the segment
+  word moves with a real reloc, pinned per span like units.
+  Metric: BOMBKI.PAS (1800, 13211).

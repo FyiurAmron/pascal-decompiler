@@ -3666,7 +3666,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         return reconstruct_unit(data, name)
     if far_names is not None and (art.version != "7.0" or not far_names):
         far_names = None
-    art, split, _, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = analyse(data)
     prof = PROFILES[art.version]
     if progress is not None:
         progress(f"analyse: {len(split.pre_entry)} pre-entry bytes, "
@@ -3746,8 +3746,12 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # the code that follows. A Pascal `const` would need a string-value
         # use to be emitted at all, which would cost code bytes (probe,
         # analysis-log.md 2026-10-04). Stack checking stays off for the
-        # wrappers; the main block turns it back on (its own startup keeps
-        # the check, matching the original's entry sequence).
+        # wrappers, except plain procedures whose prologue pair
+        # regenerates under the ambient `{$S+}` (probe NEARCHECK in
+        # build/tmp/nearcheck_probe.py): directives are transitions
+        # only, since the default needs no emitting; the main block
+        # turns it back on (its own startup keeps the check, matching
+        # the original's entry sequence).
         #
         # A piece whose records are hoisted literals of native WriteLn
         # statements is emitted as a plain procedure instead (see
@@ -3761,8 +3765,37 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # native statement's global names invisible to TPC.
         if var_section is not None:
             out.extend(var_section.splitlines())
-        out.append("{$S-}")
+        # Checked plain prologues regenerate under the ambient
+        # `{$S+}` (see above): drop the pair where every checked
+        # plain piece agrees on the helper, else keep the old shape.
+        checked: Dict[int, bool] = {}
+        check_offs = set()
         for index, group in enumerate(pre_groups):
+            if not (group and group[0].plain):
+                continue
+            code = [pos for pos, line in enumerate(group)
+                    if line.insn is not None]
+            if len(code) < 2:
+                continue
+            first, second = (group[code[0]], group[code[1]])
+            if first.insn is not None and first.insn.raw == b"\x31\xC0" \
+                    and second.insn is not None \
+                    and len(second.insn.raw) == 5 \
+                    and second.insn.far_call is not None \
+                    and second.insn.far_call[0] == system_seg:
+                check_offs.add(second.insn.far_call[1])
+                checked[index] = code[1]
+        check = next(iter(check_offs)) if len(check_offs) == 1 else None
+        for index, pos in checked.items():
+            if check is not None:
+                del pre_groups[index][pos - 1:pos + 1]
+        # Stack checking is on by default: emit transitions only.
+        state = True
+        for index, group in enumerate(pre_groups):
+            needs = check is not None and index in checked
+            if needs != state:
+                out.append("{$S+}" if needs else "{$S-}")
+                state = needs
             out.append(f"procedure TPD_CODE_PREFIX_{index:02X};")
             if group and group[0].plain:
                 decl = _procedure_labels([group])
@@ -3778,6 +3811,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             out.extend(_asm_block(group, ""))
         for index, group in enumerate(body_groups
                                       if len(body_groups) > 1 else []):
+            if state:
+                out.append("{$S-}")
+                state = False
             out.append(f"procedure _C{index};")
             decl = _procedure_labels([group])
             if decl:
@@ -3785,7 +3821,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             out.append("begin")
             out.extend(_asm_block(group, "  "))
             out.append("end;")
-        out.append("{$S+}")
+        if not state:
+            out.append("{$S+}")
+            state = True
     elif var_section is not None:
         out.extend(var_section.splitlines())
     # The main block inlines the single body group whenever there is

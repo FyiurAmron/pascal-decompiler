@@ -639,3 +639,15 @@ order, so every module's offsets are link-positional, and
 the measured ref spreads interleave fully - but the single
 holder keeps the concatenated tiling exact, and the bundle
 gate rebuilds byte-identical.
+
+## Pre-entry plain checks via ambient {$S+}
+
+Checked pre-entry plain procedures drop their opening pair
+and compile under the ambient `{$S+}` (probe NEARCHECK in
+build/tmp/nearcheck_probe.py proves the near form emits the
+same far-call prologue as units). Frame placement is
+S-invariant, so the pair drops wherever it leads the code;
+directives transition across chunk and plain procedures
+with the main block restoring at the end. Assembler-chunk
+checks stay explicit. TPC's check sits at its own 02CDh,
+so only the segment word moves with a real reloc.

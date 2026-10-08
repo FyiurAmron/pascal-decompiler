@@ -649,6 +649,31 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         dropped_checks[unit_para] = pairs
     assert {para: len(spans) for para, spans in dropped_checks.items()} == \
         {0x0F5D: 12, 0x129D: 33, 0x1BC4: 1}
+    # Plain-span StackCheck prologues (main compiles checked plain
+    # procedures under the ambient {$S+}, probe NEARCHECK in
+    # build/tmp/nearcheck_probe.py): unanimous helper like units;
+    # TPC regenerates frame, xor and its own 02CDh (same System
+    # layout in this link), so only the segment word moves, blob
+    # to stock System. The eight assembler-chunk checks stay
+    # explicit (no TPC frame there).
+    plain_dropped = []
+    plain_offs = set()
+    for span_start in sorted(plain):
+        pair = bytes(split.pre_entry[span_start:span_start + 10])
+        if pair[:3] == b"\x55\x89\xE5" and pair[3:5] == b"\x31\xC0" \
+                and pair[5] == 0x9A and int.from_bytes(
+                    pair[8:10], "little") == original_system_seg:
+            plain_offs.add(int.from_bytes(pair[6:8], "little"))
+            plain_dropped.append(span_start)
+    assert plain_offs == {0x02CD}
+    assert len(plain_dropped) == 10
+    assert sources["BOMBKI"].count("TPDR1C71 + 02CDh") == 8
+    for span_start in plain_dropped:
+        assert bytes(rebuilt.image[main_segment * 16 + span_start:
+                                   main_segment * 16 + span_start + 10]) == \
+            b"\x55\x89\xE5\x31\xC0\x9A\xCD\x02" + \
+            system_para.to_bytes(2, "little")
+        assert main_segment * 16 + span_start + 8 in rebuilt.reloc_linear()
     spans = _procedure_spans(split.pre_entry)
     def in_plain_span(addr):
         return any(start in plain and start <= addr < end
@@ -904,6 +929,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # their bytes with TPC's helper targets.
     converted += 3 * sum(1 for address in read_sites
                          if in_plain_span(address))
+    # Dropped plain-span StackCheck prologues move one fixup each.
+    converted += len(plain_dropped)
     expected[linked_segments[original_system_seg]] -= converted
     expected[system_para] += 3 + converted
     # Real Crt links with its initialization: TPC's startup calls it
