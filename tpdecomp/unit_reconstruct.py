@@ -17,9 +17,10 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
                       crt_call,
-                      db_note, disassemble,
+                      db_note, disassemble, if_cond_text,
                       long_arith_assign,
-                      near_call_pair, or_chain, random_call, read_int_call,
+                      near_call_pair, num_cond, or_chain, random_call,
+                      read_int_call,
                       readln_call, repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_text,
                       shortenable_jump,
@@ -414,6 +415,83 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             found.conds[first.addr] = (target, statement, header_stop)
             pos = stop
             continue
+        try:
+            numif = num_cond(instructions, pos)
+        except Exception:
+            numif = None
+        if numif is not None:
+            form, a, b, is_imm, width, jcc, target, length = numif
+            stop = take(pos, length)
+            cond = if_cond_text(numif, ctx.variables, ctx.prefix) \
+                if stop is not None else None
+            header_stop = instructions[stop - 1].end \
+                if stop is not None else None
+            # A weak shape (a cmp/jcc also tests loops and
+            # arithmetic idioms): anything failing the rules
+            # falls through to later shapes (a repeat exit
+            # below) instead of failing the span.
+            ok = stop is not None and cond is not None
+            if ok:
+                if target <= header_stop \
+                        or (target != ctx.body_end
+                            and target not in by_addr):
+                    ok = False
+            if ok:
+                statement = f"  if {cond} then"
+                if len(statement) > _STATEMENT_CAP:
+                    ok = False
+            if ok:
+                # No label inside the header (no emission point
+                # there) and none inside the body joined from
+                # outside (it would land in the converted span
+                # and fail it) - same bar as the main block.
+                # Bodies take no jumps out either: a loop-back
+                # inside belongs to a repeat exit, which the
+                # loop shapes below still claim at this pos.
+                taken = [instructions[k].addr
+                         for k in range(pos, stop)]
+                if any(addr in jumpers for addr in taken[1:]):
+                    ok = False
+            if ok:
+                for m in range(stop, by_addr.get(target, len(instructions))):
+                    if m >= len(instructions) \
+                            or instructions[m].addr >= target:
+                        break
+                    ins = instructions[m]
+                    if ins.branch_target is not None \
+                            and ins.mnemonic != "call" \
+                            and not header_stop <= ins.branch_target \
+                            <= target:
+                        ok = False
+                        break
+                    if ins.addr in jumpers:
+                        for origin in jumpers[ins.addr]:
+                            if origin < first.addr or origin >= target:
+                                ok = False
+                                break
+                        if not ok:
+                            break
+            if ok:
+                # Committed ranges that strictly cross the new
+                # if fail it too (shared with loop_ok).
+                spans = [(addr, stop) for addr, (stop, _)
+                         in found.flats.items()]
+                spans += [(addr, t) for addr, (t, _, _)
+                          in found.conds.items()]
+                spans += [(addr, t) for addr, (_, t, _)
+                          in found.ors.items()]
+                spans += [(t2, s2) for _, (t2, s2, _)
+                          in found.repeats.items()]
+                for lo, hi in spans:
+                    if first.addr < lo < target < hi \
+                            or lo < first.addr < hi < target:
+                        ok = False
+                        break
+            if ok:
+                consumed.update(range(pos, stop))
+                found.conds[first.addr] = (target, statement, header_stop)
+                pos = stop
+                continue
         try:
             assign = str_const_assign(instructions, pos, ctx.helpers)
         except Exception:

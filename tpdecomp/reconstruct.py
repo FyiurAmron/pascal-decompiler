@@ -14,9 +14,10 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, JCC_SKIP, _label_decl, basm, boolean_call,
+from .disasm import (Insn, _label_decl, basm, boolean_call,
                      close_call,
-                     crt_call, db_note, disassemble, long_arith_assign,
+                     crt_call, db_note, disassemble, if_cond_text,
+                     long_arith_assign,
                      num_cond, random_call, read_int_call, readln_call,
                      repeat_bool_end, repeat_bool_far_end,
                      repeat_cond_end, repeat_cond_text,
@@ -2429,51 +2430,10 @@ def _body_items(split: Split, labels: Dict[int, str],
                          starget, slen, sn)
                 continue
             form, a, b, is_imm, width, jcc, target, length = got
-            if jcc == "je-over":
-                rel, signed = "=", None
-            else:
-                entry = JCC_SKIP.get(jcc, None)
-                if entry is None:
-                    continue
-                rel, signed = entry
             nhdr = 2 if form == "mem" else 3
             if n + nhdr > len(split.body):
                 continue
-            cond = None
-            if is_imm:
-                entry = var_names.get(a)
-                if entry is None or entry[1] not in ("word", "integer"):
-                    continue
-                if signed == "s" and entry[1] != "integer":
-                    continue
-                if signed == "u" and entry[1] != "word":
-                    continue
-                if width == 1 and b >= 0x80 and entry[1] != "integer":
-                    # A high-bit imm8 only spells a negative
-                    # Integer constant (probe COND2: 226 takes the
-                    # `81` form, -30 the `83` form).
-                    continue
-                if entry[1] == "integer":
-                    value = b - (0x100 if width == 1 and b >= 0x80
-                                 else 0x10000 if b >= 0x8000 else 0)
-                else:
-                    value = b
-                cond = f"{entry[0]} {rel} {value}"
-            else:
-                entry = var_names.get(a)
-                bentry = var_names.get(b)
-                if entry is None or bentry is None \
-                        or entry[1] not in ("word", "integer") \
-                        or bentry[1] not in ("word", "integer"):
-                    continue
-                if signed is not None:
-                    if entry[1] != bentry[1]:
-                        continue
-                    if signed == "s" and entry[1] != "integer":
-                        continue
-                    if signed == "u" and entry[1] != "word":
-                        continue
-                cond = f"{entry[0]} {rel} {bentry[0]}"
+            cond = if_cond_text(got, var_names)
             if cond is None:
                 continue
             consider(n, cond, target, length, nhdr)

@@ -493,8 +493,8 @@ def test_bundle_code_ratio_pins():
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1802, 13231)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (747, 310)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (1678, 3962)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (832, 218)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (3207, 2476)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (172, 4)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -3019,10 +3019,10 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 1678 pascal, 3962 asm (29.8% pas)\n" in report
+    assert "TPD129D.PAS: 3207 pascal, 2476 asm (56.4% pas)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
-    assert "TPD0F5D.PAS: 747 pascal, 310 asm (70.7% pas)\n" in report
+    assert "TPD0F5D.PAS: 832 pascal, 218 asm (79.2% pas)\n" in report
     assert "TPD1BC4.PAS: 172 pascal, 4 asm (97.7% pas)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
@@ -3035,7 +3035,9 @@ def test_bundle_decodes_second_unit():
     spans keep `far` on their implementation definition (probe PV).
     Near calls between spans rebuild as manual far calls, string
     dispatch chains as `or` conditions, and six filler gaps refine
-    to word/integer fields. Site counts mirror the byte gate.
+    to word/integer fields. Site counts mirror the byte gate
+    (274 writes, 164 conditions, 2 ReadLns, 77 Randoms, 436
+    numeric ifs, 1 numeric repeat).
     """
     import re
     from tpdecomp.project import reconstruct_bundle
@@ -3060,6 +3062,7 @@ def test_bundle_decodes_second_unit():
     assert len(re.findall(r"^  until .+;$", unit, re.M)) == 1
     assert "  until TPD1BC4.Globals.G01D6 = 1000;" in unit.splitlines()
     assert "    jne L49EC" in unit.splitlines()
+    assert len(re.findall(r"^  if ", unit, re.M)) == 580
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.Globals.G019E);") == 2
     assert unit.count("Random(") == 77
@@ -3090,7 +3093,7 @@ def test_bundle_decodes_multispan_unit():
     title unit's record qualified and gains a uses edge to it, so
     it declares no record of its own and keeps no OMF object. Site
     counts mirror the byte gate (141 writes, 93 conditions, 15
-    ReadLns, 4 Randoms, 11 numeric repeats).
+    ReadLns, 4 Randoms, 12 numeric repeats, 25 numeric ifs).
     """
     import re
     from tpdecomp.project import reconstruct_bundle
@@ -3114,15 +3117,19 @@ def test_bundle_decodes_multispan_unit():
     # 21 bare inter-unit calls convert on shape alone (no
     # catalogue: armless far calls into observed entries).
     assert len(re.findall(r"^  P[0-9A-F]{4};$", unit, re.M)) == 21
-    # Eleven far-form numeric repeats (`repeat body until G01D6
-    # <> N`); four more exits stay bytes (outside labels and
-    # epilogue jumps - their tops persist as asm targets).
-    assert len(re.findall(r"^  until .+;$", unit, re.M)) == 11
-    assert len(re.findall(r"^  repeat$", unit, re.M)) == 11
+    # Twelve far-form numeric repeats (`repeat body until G01D6
+    # <> N`); the trio with epilogue jumps stays bytes (their
+    # tops persist as asm targets).
+    assert len(re.findall(r"^  until .+;$", unit, re.M)) == 12
+    assert len(re.findall(r"^  repeat$", unit, re.M)) == 12
     assert "  until TPD1BC4.Globals.G01D6 <> 5;" in unit.splitlines()
-    for top in ("L15ED", "L1707", "L1821", "L12A9"):
+    for top in ("L15ED", "L1707", "L1821"):
         assert f"    jmp {top}" in unit.splitlines()
-    assert len(re.findall(r"^  if ", unit, re.M)) == 93
+    assert len(re.findall(r"^  if ", unit, re.M)) == 118
+    assert len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 = '",
+                          unit, re.M)) \
+        + len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 <> '",
+                         unit, re.M)) == 93
     assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := 0;$",
                           unit, re.M)) == 10
     assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := "

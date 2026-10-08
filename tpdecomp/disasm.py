@@ -841,6 +841,63 @@ JCC_SKIP = {
 }
 
 
+def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
+                 variables: Dict[int, Tuple[str, str]], prefix: str = ""
+                 ) -> Optional[str]:
+    """`A rel B` text for a numeric if condition, else None.
+
+    Item 4 statement catalog shared by the main-block ifs and
+    unit conditions: `je-over` tests equality into the body,
+    otherwise the skip jump's taken-meaning decides (probes
+    COND1/COND2 map every row: equality is kind-free,
+    relationals skip unsigned for Word and signed for
+    Integer); a high-bit imm8 spells a negative Integer
+    constant only, and mixed word/integer pairs widen. `prefix`
+    qualifies the names for guest units (empty in main).
+    """
+    form, a, b, is_imm, width, jcc, target, length = got
+    if jcc == "je-over":
+        rel, signed = "=", None
+    else:
+        entry = JCC_SKIP.get(jcc, None)
+        if entry is None:
+            return None
+        rel, signed = entry
+    if is_imm:
+        entry = variables.get(a)
+        if entry is None or entry[1] not in ("word", "integer"):
+            return None
+        if signed == "s" and entry[1] != "integer":
+            return None
+        if signed == "u" and entry[1] != "word":
+            return None
+        if width == 1 and b >= 0x80 and entry[1] != "integer":
+            return None
+        if entry[1] == "integer":
+            value = b - (0x100 if width == 1 and b >= 0x80
+                         else 0x10000 if b >= 0x8000 else 0)
+        else:
+            value = b
+        return f"{prefix}{entry[0]} {rel} {value}"
+    entry = variables.get(a)
+    bentry = variables.get(b)
+    if entry is None or bentry is None \
+            or entry[1] not in ("word", "integer") \
+            or bentry[1] not in ("word", "integer"):
+        return None
+    # Mixed word/integer pairs widen to 32-bit under TPC (probe
+    # ARTOP3 for stores; the 129D P44A6 `G01D6 <> G01DA` site
+    # proves it for comparisons too: `xor dx, dx` plus a long
+    # compare), so only same-kind pairs convert.
+    if entry[1] != bentry[1]:
+        return None
+    if signed == "s" and entry[1] != "integer":
+        return None
+    if signed == "u" and entry[1] != "word":
+        return None
+    return f"{prefix}{entry[0]} {rel} {prefix}{bentry[0]}"
+
+
 def num_cond(insns: List[Insn], index: int
              ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
     """(form, a, b, is_imm, width, jcc, target, byte length) for ifs.
