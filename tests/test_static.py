@@ -492,7 +492,7 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1777, 13405)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1801, 13242)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (704, 433)
     assert code_ratio(bundle["TPD129D.PAS"]) == (1676, 3966)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (170, 10)
@@ -1212,9 +1212,10 @@ def test_plain_span16_converts_ifs():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
     assert len(re.findall(r"^  WriteLn\(", text, re.M)) == 144
-    # 106 pre-entry plus 158 body (pinned with shape coverage in
+    # 106 pre-entry plus 158 body then-block compares plus 23
+    # goto-dispatch statements (pinned with shape coverage in
     # test_body_string_ifs_emit); `<>` has no body sites.
-    assert len(re.findall(r"^  if G0564 = '", text, re.M)) == 264
+    assert len(re.findall(r"^  if G0564 = '", text, re.M)) == 287
     assert len(re.findall(r"^  if G0564 <> '", text, re.M)) == 6
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 15
@@ -2083,9 +2084,10 @@ def test_body_string_ifs_emit():
 
     All 199 body str_eq sites compare G0564 against code-segment
     records (60 distinct literals, none hoisted, none empty);
-    158 convert (the rest fail branch/label/crossing rules or
-    belong to or-chains and `if = then goto End` dispatch, which
-    needs goto support). Literals stay as db records while TPC
+    158 convert to then-block `if` statements and 23 to
+    `if = then goto End` dispatch (the rest fail branch/label/
+    crossing rules or belong to or-chains, which need more than
+    one statement). Literals stay as db records while TPC
     hoists its own copies - each site moves exactly one fixup
     (the equality call, System to System), pinned in the bundle
     gate.
@@ -2114,7 +2116,7 @@ def test_body_string_ifs_emit():
     text = reconstruct(data, "BOMBKI.EXE")
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
-    assert len(found) == 264 + 6
+    assert len(found) == 287 + 6
     assert "if G0564 = 'KUP PACZEK' then" in found
     assert "if G0564 <> 'LISTA' then" in found
     # Or-chain disjuncts never convert alone (their terminal jump
@@ -2940,7 +2942,11 @@ def test_cross_block_jumps_use_pascal_labels():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main = bundle["BOMBKI.PAS"]
-    assert main.count("label in another asm statement") == 92
+    # The 23 converted dispatch jumps leave the db-note form
+    # (their jne-over-jmp shape is now a Pascal statement);
+    # the six reverted sites keep it (their jumps still cross
+    # the statement parts as data).
+    assert main.count("label in another asm statement") == 69
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  LB0F0:\n  TPD_CODE_PREFIX_0B;" in main

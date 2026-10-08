@@ -1961,6 +1961,42 @@ def _piece_entries(groups: List[List[_Line]]) -> Tuple[Dict[int, int],
     return entries, starts
 
 
+def _insn_lines(i: Insn, labels: Dict[int, str],
+                system_seg: Optional[int],
+                code_units: Optional[Dict[int, Tuple[str, str]]],
+                far_names: Optional[Dict[int, str]],
+                unit_entries: Optional[Dict[int, Dict[int, str]]]
+                ) -> List[_Line]:
+    """One instruction's emitted lines (the body loop's tail).
+
+    An instruction stays assembled unless a `db_note` rule
+    covers it (its bytes then survive as data), and a
+    relocated far transfer into a bundled segment stays an
+    instruction because it assembles as a linkable
+    inter-segment call. Shared with the goto reversion (see
+    `_body_items`' suffix selection).
+    """
+    note = db_note(i, labels, system_seg, far_names)
+    if i.far_call is not None and code_units \
+            and i.far_call[0] in code_units:
+        # A relocated far transfer into a bundled segment
+        # assembles as a linkable inter-segment call, so it
+        # stays an instruction instead of becoming data.
+        return [_Line("    " + basm(i, labels, system_seg,
+                                        code_units, far_names,
+                                        unit_entries),
+                      nbytes=len(i.raw), insn=i)]
+    if note is not None:
+        return ([_Line(_comment_line("    ", i.text, note, 120),
+                       is_comment=True)]
+                + _db_lines([_data_byte(b) for b in i.raw]))
+    refs = ((i.branch_target,) if i.branch_target is not None
+            and i.branch_target in labels else ())
+    return [_Line("    " + basm(i, labels, system_seg, None,
+                                    far_names),
+                  nbytes=len(i.raw), refs=refs, insn=i)]
+
+
 def _body_items(split: Split, labels: Dict[int, str],
                 system_seg: Optional[int],
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
@@ -2233,6 +2269,14 @@ def _body_items(split: Split, labels: Dict[int, str],
     # The `if` line carries the join as a ref so the splitter never
     # cuts its begin/end apart (see _split_statements).
     if_sites: Dict[int, Tuple[str, int, int]] = {}
+    # Goto dispatch sites (`if S = 'lit' then goto END`,
+    # probe GOTOP in build/tmp/goto_probe.py): the
+    # jne-over-jmp far lowering consumes its header plus
+    # the jmp, the target is the body end, and the last
+    # group carries the Pascal label every goto references.
+    goto_sites: Dict[int, Tuple[str, int, int]] = {}
+    goto_line_idx: Dict[int, int] = {}
+    goto_taken: Dict[int, List[Insn]] = {}
     if var_names is not None:
         addr_index = {ins.addr: n for n, ins in enumerate(split.body)}
         addr_set = set(addr_index)
@@ -2242,6 +2286,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             if ins.branch_target is not None and ins.mnemonic != "call":
                 jumpers.setdefault(ins.branch_target, []).append(ins.addr)
         candidates: Dict[int, Tuple[str, int, int, int, int]] = {}
+        goto_candidates: Dict[int, Tuple[str, int, int]] = {}
 
         def consider(n: int, cond: str, target: int, length: int,
                      nhdr: int) -> None:
@@ -2330,6 +2375,30 @@ def _body_items(split: Split, labels: Dict[int, str],
                         slen += len(nxt.raw)
                         scond = "="
                         sn = 9
+                if scond == "=":
+                    # jne-over-jmp far lowering (probe
+                    # GOTOP): `jne JOIN; jmp END` is
+                    # `if S = 'lit' then goto END` - the
+                    # jne jumps exactly over the jmp, whose
+                    # target labels the body end. Only the
+                    # body-end target converts: a mid-body
+                    # goto label has no emission position
+                    # yet, so those stay bytes.
+                    gnx = split.body[n + 8] \
+                        if n + 8 < len(split.body) else None
+                    if (gnx is not None and gnx.mnemonic == "jmp"
+                            and gnx.raw[:1] == b"\xe9"
+                            and len(gnx.raw) == 3
+                            and not gnx.reloc
+                            and gnx.branch_target is not None
+                            and gnx.branch_target == body_end
+                            and starget == gnx.end):
+                        goto_candidates[first] = (
+                            f"{sentry[0]} = "
+                            f"{_pas_string_literal(text)}",
+                            gnx.branch_target,
+                            slen + len(gnx.raw))
+                        continue
                 consider(n, f"{sentry[0]} {scond} "
                          f"{_pas_string_literal(text)}",
                          starget, slen, sn)
@@ -2407,6 +2476,30 @@ def _body_items(split: Split, labels: Dict[int, str],
             n = addr_index[first]
             consumed.update(split.body[k].addr for k in
                             range(n, fall_idx))
+        # Goto dispatch headers commit after the if
+        # headers: a header overlapping any consumed
+        # address (an accepted if header, an earlier
+        # goto, or a repeat end) stays bytes. The goto
+        # consumes its nine instructions - the string
+        # compare header plus the jmp - and the body
+        # end label carries the target (see the body
+        # tail emission), so every goto edge stays
+        # inside the last group.
+        for first, (cond, target, length) in \
+                goto_candidates.items():
+            n = addr_index[first]
+            if n + 9 > len(split.body):
+                continue
+            taken = [split.body[k].addr
+                     for k in range(n, n + 9)]
+            if (any(addr in consumed for addr in taken)
+                    or any(addr in labels
+                           for addr in taken[1:])):
+                continue
+            goto_sites[first] = (cond, target, length)
+            goto_taken[first] = [split.body[k]
+                                  for k in range(n, n + 9)]
+            consumed.update(taken)
     # Repeat loops (see repeat_bool_end/repeat_cond_end): a body run
     # from a loop top to an exit test that jumps back. R2 tests a
     # numeric condition past the back-jump (`cmp; jcc exit; jmp
@@ -2542,6 +2635,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 and i.addr not in close_sites \
                 and i.addr not in arith_sites \
                 and i.addr not in if_sites \
+                and i.addr not in goto_sites \
                 and i.addr not in repeat_ends:
             continue
         if i.addr in repeat_tops:
@@ -2613,6 +2707,24 @@ def _body_items(split: Split, labels: Dict[int, str],
             items.append(_Line("  begin", stmt=True))
             open_ifs.append(target)
             continue
+        if i.addr in goto_sites:
+            # `if S = 'lit' then goto Lxxxx;` (probe
+            # GOTOP): the jne-over-jmp far lowering, the
+            # header plus the jmp already consumed. The
+            # goto references the body-end Pascal label
+            # the tail below declares, so the target's
+            # statement part must carry both (see the
+            # suffix selection after the loop).
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:",
+                                   defs=(i.addr,)))
+            cond_text, target, header_len = goto_sites[i.addr]
+            items.append(_Line(f"  if {cond_text} then "
+                               f"goto {_pascal_label_name(target)};",
+                               nbytes=header_len, stmt=True,
+                               refs=(target,)))
+            goto_line_idx[i.addr] = len(items) - 1
+            continue
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
         if i.mnemonic == "db":
@@ -2646,26 +2758,9 @@ def _body_items(split: Split, labels: Dict[int, str],
                 items.append(_Line(f"  {name} := {value};",
                                     nbytes=len(i.raw), stmt=True))
                 continue
-        note = db_note(i, labels, system_seg, far_names)
-        if i.far_call is not None and code_units \
-                and i.far_call[0] in code_units:
-            # A relocated far transfer into a bundled segment
-            # assembles as a linkable inter-segment call, so it
-            # stays an instruction instead of becoming data.
-            items.append(_Line("    " + basm(i, labels, system_seg,
-                                             code_units, far_names,
-                                             unit_entries),
-                               nbytes=len(i.raw), insn=i))
-            continue
-        if note is not None:
-            items.append(_Line(_comment_line("    ", i.text, note, 120), is_comment=True))
-            items.extend(_db_lines([_data_byte(b) for b in i.raw]))
-            continue
-        refs = ((i.branch_target,) if i.branch_target is not None
-                and i.branch_target in labels else ())
-        items.append(_Line("    " + basm(i, labels, system_seg, None,
-                                         far_names),
-                           nbytes=len(i.raw), refs=refs, insn=i))
+        items.extend(_insn_lines(i, labels, system_seg,
+                                 code_units, far_names,
+                                 unit_entries))
     while open_ifs:
         # A join at the very end of the body has no instruction
         # to close against; drain what the loop never reached.
@@ -2674,6 +2769,93 @@ def _body_items(split: Split, labels: Dict[int, str],
     body_end = split.body[-1].end if split.body else None
     if body_end is not None and body_end in labels:
         items.append(_Line(f"  {labels[body_end]}:", defs=(body_end,)))
+        if goto_line_idx:
+            # The dispatch gotos reference a procedure-scoped
+            # label at the body end (probe GOTOP in
+            # build/tmp/goto_probe.py): the label opens the
+            # final statement part, so every goto edge stays
+            # inside one part (Error 82 keeps a label local
+            # to its part).
+            items.append(_Line(
+                f"  {_pascal_label_name(body_end)}:",
+                defs=(body_end,), refs=(body_end,),
+                plabel=True))
+            # Only a suffix of the sites converts: TPC's Error
+            # 124 caps a statement part at 32759 units, and the
+            # tail from the first site to the label meters over
+            # the cap. Tails meter in the splitter's accounting
+            # (line costs plus one block charge per statement,
+            # piece call, or Pascal label; the body-only label
+            # index matches the splitter's combined one for
+            # every tail line, whose references all resolve to
+            # body lines or to pre-entry lines a whole-body
+            # index also resolves backwards).
+            dix: Dict[int, int] = {}
+            for k, line in enumerate(items):
+                for target in line.defs:
+                    dix[target] = k
+            tail = 0.0
+            meter: Dict[int, float] = {}
+            for k in range(len(items) - 1, -1, -1):
+                line = items[k]
+                cost = _line_cost(line, dix, k)
+                if line.stmt or line.call_to is not None \
+                        or line.plabel:
+                    cost += _BLOCK_EXTRA
+                tail += cost
+                meter[k] = tail
+            # The splitter's cut walk moves a cut that would
+            # fall inside a converted `if` body or repeat
+            # loop out to the outermost range start
+            # containing it (the `ranges` adjustment in
+            # _split_statements), so the final statement part
+            # starts at that chain's result, not at the first
+            # converted dispatch line. Simulate the chain over
+            # the non-dispatch ranges (a dispatch range never
+            # applies: its start is at or past the boundary
+            # the chain descends from, and a reverted site
+            # carries no range at all): the boundary is the
+            # earliest dispatch line whose chain result's
+            # tail meters at or under _STMT_TARGET.
+            base_ranges = []
+            goto_set = set(goto_line_idx.values())
+            for idx, line in enumerate(items):
+                if line.insn is None and line.refs \
+                        and idx not in goto_set:
+                    ends = [dix[target] for target in line.refs
+                            if target in dix]
+                    if ends and max(ends) > idx:
+                        base_ranges.append((idx, max(ends)))
+            boundary = len(items)
+            for start in sorted(goto_line_idx.values()):
+                cut = start
+                while True:
+                    cands = [rs for rs, re in base_ranges
+                             if rs < cut <= re]
+                    if not cands:
+                        break
+                    cut = min(cands)
+                if meter[cut] <= _STMT_TARGET:
+                    boundary = start
+                    break
+            for addr, gidx in sorted(
+                    goto_line_idx.items(),
+                    key=lambda site: site[1], reverse=True):
+                if gidx >= boundary:
+                    continue
+                # Revert to the nine original instructions
+                # (the same lines the emission loop's tail
+                # emits); the jmp keeps the body-end reference
+                # the splitter re-enters as data, byte for byte
+                # the pre-conversion rendering.
+                items[gidx:gidx + 1] = [
+                    line for ins in goto_taken[addr]
+                    for line in _insn_lines(
+                        ins, labels, system_seg, code_units,
+                        far_names, unit_entries)]
+            if boundary == len(items):
+                # No tail fits: the label has no reference.
+                items.pop()
     return items
 
 

@@ -2263,6 +2263,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | numeric then-only ifs | (1368, 14389) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 | 2026-10-08 | repeat loops | (1376, 14347) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 | 2026-10-08 | body string compares | (1777, 13405) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+| 2026-10-08 | goto dispatch | (1801, 13242) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2306,3 +2307,25 @@ and (25, 0) throughout and are omitted.
   or-chains, body writes/mixed/string-assigns, pre-entry span
   unlocks via Assign, Assign/Reset/Rewrite/Close, loops
   escaping outers, case.
+- Expression step 5 landed 2026-10-08: the `WYJSCIE`-to-F5C2
+  goto dispatch as `if S = 'lit' then goto LF5C2;` (23 of 29
+  sites; probe GOTOP in build/tmp/goto_probe.py). Detection
+  extends the string-compare scan: `jne`-over-`jmp` where the
+  jne jumps exactly over a 3-byte non-relocated E9 jmp whose
+  target is the body end. The body-end tail carries both
+  labels: asm-local `@LF5C2` for the main loop's short `je`,
+  Pascal `LF5C2:` (in _C1's label declaration) for the gotos,
+  so every goto edge stays inside the last statement part.
+  Only an Error-124-fitting suffix converts: the boundary is
+  the earliest dispatch line whose splitter range-chain
+  pullback still meters at or under _STMT_TARGET (the first
+  sites sit in repeat/if nests whose chain result overflows,
+  so the 6 pre-boundary sites revert to their nine original
+  instructions and their jmps db-fallback exactly as before).
+  Each converted site moves the same single equality-call
+  fixup as a then-block compare, counted in the gate by
+  emitted text (287 `=` / 6 `<>` body+pre-entry ifs, 181
+  converted body compares). Metric: BOMBKI (1801, 13242).
+  Still BASM: or-chains, body writes/mixed/string-assigns,
+  pre-entry span unlocks via Assign, Assign/Reset/Rewrite/
+  Close, loops escaping outers, case.

@@ -167,11 +167,21 @@ sites, all G0564 against code-segment records): the setup and
 jump carry no fixups, so each moves exactly one (the equality
 call, System to System). Literals stay as db records while TPC
 hoists its own copies; je-over-jmp far lowers test equality
-into the body (probe COND3), while `if = then goto End`
-dispatch (`WYJSCIE` to F5C2) needs goto support and stays
-bytes, as do or-chain disjuncts and relational exits (none in
-game). Runtime proof: STRIF checks equality, inequality,
-nesting, and a far then.
+into the body (probe COND3), as do or-chain disjuncts and
+relational exits (none in game). Runtime proof: STRIF checks
+equality, inequality, nesting, and a far then.
+
+Body goto dispatch converts as `if S = 'lit' then goto
+LF5C2;` (23 of the 29 `WYJSCIE`-to-F5C2 jne-over-jmp sites;
+probe GOTOP): the jne jumps exactly over a 3-byte
+non-relocated E9 jmp to the body end. The body-end tail
+carries both labels - asm-local `@LF5C2` for the main loop's
+short `je`, Pascal `LF5C2:` for the gotos - so every goto
+edge stays inside the last statement part. Only an
+Error-124-fitting suffix converts (the boundary simulates the
+splitter's range-chain pullback); the 6 pre-boundary sites
+revert to instructions with db-fallbacked jmps. Runtime
+proof: GOTOP checks the statement plus the dual-label tail.
 
 Repeat loops convert in the main block (29 numeric exits plus
 the KeyPressed boolean): `repeat body until cond` with the
