@@ -2266,6 +2266,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | goto dispatch | (1801, 13242) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 | 2026-10-08 | body string assignment | (1802, 13231) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 | 2026-10-08 | unit far repeat-until | (1802, 13231) | (704, 433) | (1676, 3966) | (172, 4) | 2 |
+| 2026-10-08 | shape-first calls | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2382,3 +2383,19 @@ and (25, 0) throughout and are omitted.
   Assign, Assign/Reset/Rewrite/Close, loops escaping outers,
   case. ReadKey stays unobserved everywhere: nothing to
   convert.
+- Shape-first call matching landed 2026-10-08 (the rule: never
+  match non-exceptional library functions explicitly). `crt_call`
+  now selects armless/word/byte from the setup bytes with the
+  name resolving second from the call address; stock-known
+  names corroborate their family, custom entries convert with
+  `custom=True` (the unit path - 21 bare inter-unit calls in
+  0F5D, gate-verified with no gate change). The main block
+  keeps stock-only (its link machinery renders unit calls
+  address-first; ~90 new statement marks would destabilize the
+  Error-124 split - proven by the irreducible edge a trial
+  hit). Boolean loops resolve through `boolean_call`
+  (signature table, currently KeyPressed) in both the body R1
+  and the unit repeat paths. Compiler intrinsics (Write/Read,
+  string ops) stay fingerprint-matched: their lowering is
+  genuinely special. Metric: 0F5D (725, 376); all other units
+  unchanged.

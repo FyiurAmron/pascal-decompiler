@@ -230,9 +230,19 @@ subsets. Unit literal runs are proven first-used in order with
 no cross-span sharing, so per-procedure emission needs no
 expression rendering.
 
-Calls into named Crt entries with matching argument setup
-(`mov`/`push` plus far call) emit as native Pascal
-(`Delay(5000);`, `TextBackground(G019E);`, `ClrScr;`); the
+Calls match by shape, never by name: a bare far call takes
+no arguments, otherwise one word (`mov ax, N` / direct `push
+[w]`) or one byte (`mov al, c` / `mov al, [b]`) is pushed
+immediately before - the bytes are the arity, so stock and
+custom entries (Crt or any unit) convert through one path
+(`Delay(5000);`, `TextBackground(G019E);`, `ClrScr;`,
+twenty-one bare inter-unit `PXXXX;` calls in 0F5D). The name
+resolves from the call address; stock-known names corroborate
+their family, and segments without entries (System helpers
+included) never match. The main block keeps stock-only (its
+link machinery already renders unit calls address-first);
+boolean-valued calls resolve by signature (`boolean_call`,
+currently KeyPressed) for loop exits and conditions. The
 callee segment is preserved whole so no substitution applies.
 Stub interfaces spell the four single-word signatures out,
 since bare entries make TPC reject arguments.
@@ -247,10 +257,10 @@ zero asm lines with byte-accuracy held.
 
 The 0F5Dh game unit source-emits all 12 spans as far procedures in
 segment order, each hoisting its literal run through native statements
-(141 general writes, 93 string-ifs, 15 ReadLns, 4 Randoms, word
-stores/copies); it names the title unit's data record qualified and
-passes the whole-segment byte gate with only file/helper
-substitutions.
+(141 general writes, 93 string-ifs, 15 ReadLns, 4 Randoms, 21 bare
+inter-unit calls, word stores/copies); it names the title unit's
+data record qualified and passes the whole-segment byte gate
+with only file/helper substitutions.
 
 Jumps crossing `asm...end` boundaries render against procedure-scoped
 Pascal labels (`jne L6AE6`) instead of db data, wherever a label can

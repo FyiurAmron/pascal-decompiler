@@ -515,93 +515,121 @@ def write_mixed_call(insns: List[Insn], index: int,
     return file_off, long1_off, lit_off, long2_off, char_byte, length
 
 
-# Crt routines with trivially emittable calls: no arguments, one
-# word, or one byte (stock arities verified against the 7.01 TPU:
-# Delay/Sound/TextColor/TextBackground take one, the rest none).
-# KeyPressed/ReadKey return values and need expression or branch
-# contexts, so they never match here.
+# Stock arities verified against the 7.01 TPU (Delay/Sound take
+# one word, TextColor/TextBackground take one byte, the rest
+# none) - corroboration only, never shape selection: the setup
+# bytes are the arity. Value-returning entries sit in no family:
+# a bare call would discard the result, so only boolean
+# contexts take them (see boolean_call).
 _CRT_ARMLESS = frozenset({"ClrScr", "NoSound"})
 _CRT_WORD_ARG = frozenset({"Delay", "Sound"})
 _CRT_BYTE_ARG = frozenset({"TextColor", "TextBackground"})
 
+# Stock entries returning Boolean (7.01 Crt interface:
+# `function KeyPressed: Boolean`). A boolean-valued call tested
+# inline is a boolean condition no matter which unit provides
+# it; the name resolves from the call address, so no matcher
+# keys on it. ReadKey returns Char and never qualifies.
+_CRT_BOOLEAN_RESULTS = frozenset({"KeyPressed"})
+
+
+def boolean_call(entries: Dict[int, Dict[int, str]], seg: int,
+                 off: int) -> Optional[str]:
+    """Name of a known-Boolean call target, else None.
+
+    Item 5 follow-up. `entries` maps segment paragraphs to
+    observed far-call entry names (see project.unit_entries);
+    only a stock entry with a Boolean signature qualifies, so a
+    custom unit's same-shaped test stays bytes until its
+    signature is known. The shape matchers never name a
+    function themselves.
+    """
+    name = (entries.get(seg) or {}).get(off)
+    return name if name in _CRT_BOOLEAN_RESULTS else None
+
 
 def crt_call(insns: List[Insn], index: int,
-             entries: Dict[int, Dict[int, str]]
+             entries: Dict[int, Dict[int, str]], custom: bool = False
              ) -> Optional[Tuple[str, Tuple[Tuple[str, int], ...], int]]:
-    """(name, args, byte length) for a Crt routine call, else None.
+    """(name, args, byte length) for a trivial far call, else None.
 
-    Item 5 follow-up: argument setup plus a far call into a named
-    Crt entry resolves to a native Pascal call statement, since the
-    callee's signature is stock-known and the segment is preserved
-    whole (no helper moves, so converted calls rebuild byte-exactly
-    with no gate substitution). `entries` maps segment paragraphs
-    to observed far-call entry names (see project.unit_entries);
+    Item 5 follow-up: the argument setup decides the shape, the
+    call address decides the name - never the reverse. A bare
+    far call takes no arguments; otherwise one word (`mov ax,
+    N` / direct `push [w]`) or one byte (`mov al, c` / `mov
+    al, [b]`, low byte even of a word variable) is pushed
+    immediately before. Shapes (probe build/tmp/crtcall_probe.py)
+    match any observed entry, stock or custom: a 20-unit app
+    needs no catalogue, since the bytes are the arity. The name
+    resolves from the call address (see project.unit_entries);
     segments without entries - including System helpers - never
-    match. Shapes (probe build/tmp/crtcall_probe.py):
-
-        call Name                                     (armless)
-        mov ax, N    ; push ax ; call Name            (word const)
-        push word ptr [W] ; call Name                 (word var;
-            TPC pushes the variable directly, no mov first)
-        mov al, c    ; push ax ; call Name            (byte const)
-        mov al, [b]  ; push ax ; call Name            (byte var,
-            low byte even of a word variable)
-
-    The far call carries a relocated segment word, but the setup
-    must be reloc-free. Args return as ("imm", value) or ("var",
-    offset); rendering against the variable model is the caller's
-    job - all stock parameters here are unsigned, so no signed
-    adjustment ever applies.
+    match. Stock-known names corroborate their family below;
+    custom entries convert on shape alone when `custom` holds.
+    (The main block keeps stock-only: its link machinery already
+    renders unit calls address-first, and statement marks would
+    destabilize the Error-124 split; units carry no splitter, so
+    their whole-segment gate verifies every conversion.) Callee
+    pops follow the stock signatures (retf 2 for the four
+    word/byte routines, bare retf otherwise); rendering against
+    the variable model is the caller's job - all stock
+    parameters here are unsigned, so no signed adjustment ever
+    applies.
     """
     if index >= len(insns):
         return None
     first = insns[index]
-
-    def entry_name(ins: Insn) -> Optional[str]:
-        if ins.mnemonic != "lcall" or ins.far_call is None:
-            return None
-        return (entries.get(ins.far_call[0]) or {}).get(ins.far_call[1])
-
+    arg = None
+    family = _CRT_ARMLESS
     if first.mnemonic == "lcall":
-        name = entry_name(first)
-        if name in _CRT_ARMLESS:
-            return name, (), len(first.raw)
-        return None
-    if first.reloc:
-        return None
-    # (setup insns, arg) for the four argument forms; the variable
-    # word form has no push of its own.
-    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
-            and len(first.raw) == 3:
-        setup, arg, kinds = [first], ("imm", int.from_bytes(
-            first.raw[1:3], "little")), _CRT_WORD_ARG
-    elif first.mnemonic == "push" and first.raw[:2] == b"\xff\x36" \
-            and len(first.raw) == 4:
-        setup, arg, kinds = [first], ("var", int.from_bytes(
-            first.raw[2:4], "little")), _CRT_WORD_ARG
-    elif first.mnemonic == "mov" and first.raw[:1] == b"\xb0" \
-            and len(first.raw) == 2:
-        setup, arg, kinds = [first], ("imm", first.raw[1]), _CRT_BYTE_ARG
-    elif first.mnemonic == "mov" and first.raw[:1] == b"\xa0" \
-            and len(first.raw) == 3:
-        setup, arg, kinds = [first], ("var", int.from_bytes(
-            first.raw[1:3], "little")), _CRT_BYTE_ARG
+        if first.far_call is None:
+            return None
+        setup = [first]
     else:
-        return None
-    rest = insns[index + 1:]
-    if setup[0].raw[:2] != b"\xff\x36":
-        if not rest or rest[0].mnemonic != "push" or rest[0].reloc \
-                or rest[0].raw != b"\x50":
+        if first.reloc:
+            return None
+        # (setup insns, arg) for the four argument forms; the
+        # variable word form has no push of its own.
+        if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+                and len(first.raw) == 3:
+            setup, arg, family = [first], ("imm", int.from_bytes(
+                first.raw[1:3], "little")), _CRT_WORD_ARG
+        elif first.mnemonic == "push" and first.raw[:2] == b"\xff\x36" \
+                and len(first.raw) == 4:
+            setup, arg, family = [first], ("var", int.from_bytes(
+                first.raw[2:4], "little")), _CRT_WORD_ARG
+        elif first.mnemonic == "mov" and first.raw[:1] == b"\xb0" \
+                and len(first.raw) == 2:
+            setup, arg, family = [first], ("imm", first.raw[1]), \
+                _CRT_BYTE_ARG
+        elif first.mnemonic == "mov" and first.raw[:1] == b"\xa0" \
+                and len(first.raw) == 3:
+            setup, arg, family = [first], ("var", int.from_bytes(
+                first.raw[1:3], "little")), _CRT_BYTE_ARG
+        else:
+            return None
+        rest = insns[index + 1:]
+        if setup[0].raw[:2] != b"\xff\x36":
+            if not rest or rest[0].mnemonic != "push" or rest[0].reloc \
+                    or rest[0].raw != b"\x50":
+                return None
+            setup = setup + [rest[0]]
+            rest = rest[1:]
+        if not rest or rest[0].mnemonic != "lcall" \
+                or rest[0].far_call is None:
             return None
         setup = setup + [rest[0]]
-        rest = rest[1:]
-    if not rest:
+    call = setup[-1]
+    assert call.far_call is not None
+    name = (entries.get(call.far_call[0]) or {}).get(call.far_call[1])
+    if name is None:
         return None
-    name = entry_name(rest[0])
-    if name not in kinds:
+    if name in _CRT_ARMLESS | _CRT_WORD_ARG | _CRT_BYTE_ARG:
+        if name not in family:
+            return None
+    elif not custom:
         return None
-    used = setup + [rest[0]]
-    return name, (arg,), sum(len(ins.raw) for ins in used)
+    return name, (() if arg is None else (arg,)), \
+        sum(len(ins.raw) for ins in setup)
 
 
 def word_copy(insns: List[Insn], index: int

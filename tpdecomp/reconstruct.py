@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, JCC_SKIP, _label_decl, basm, close_call,
+from .disasm import (Insn, JCC_SKIP, _label_decl, basm, boolean_call,
+                     close_call,
                      crt_call, db_note, disassemble, long_arith_assign,
                      num_cond, random_call, read_int_call, readln_call,
                      repeat_bool_end, repeat_cond_end, shortenable_jump,
@@ -2600,14 +2601,15 @@ def _body_items(split: Split, labels: Dict[int, str],
                 seg, off, top, endlen = end
                 if top not in addr_set:
                     continue
-                if unit_entries is None:
-                    continue
-                if (unit_entries.get(seg) or {}).get(off) \
-                        != "KeyPressed":
+                # A boolean repeat exit (`repeat body until
+                # <bool>`): the boolean name resolves from the
+                # call address (never matched by name).
+                name = boolean_call(unit_entries or {}, seg, off)
+                if name is None:
                     continue
                 exit = top
                 until = split.body[n + 2].addr
-                cond = "KeyPressed"
+                cond = name
             top_idx = addr_index[top]
             san_hi = addr_index[exit] if exit != body_end else \
                 len(split.body)

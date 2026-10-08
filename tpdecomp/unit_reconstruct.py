@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, _label_decl, basm, close_call, crt_call,
+from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
+                      crt_call,
                       db_note, disassemble,
                       long_arith_assign,
                       near_call_pair, or_chain, random_call, read_int_call,
@@ -472,17 +473,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             seg, off, top, byte_length = got
             stop = take(pos, byte_length)
             # A far boolean repeat exit (`repeat body until
-            # KeyPressed`, probe REPEATFAR in
-            # build/tmp/repeatfar_probe.py): the call resolves by
-            # entry name, the top must open an already-scanned
+            # <bool>`, probe REPEATFAR in
+            # build/tmp/repeatfar_probe.py): the boolean name
+            # resolves from the call address (never matched by
+            # name), the top must open an already-scanned
             # statement, and the body obeys the loop rules (no
             # jumps out but calls, labels joined only from
             # within, consumed origins invisible) - anything
             # else falls through to the plain call below.
+            name = boolean_call(ctx.entries, seg, off)
             top_pos = by_addr.get(top)
-            ok = stop is not None \
-                and (ctx.entries.get(seg) or {}).get(off) \
-                == "KeyPressed" \
+            ok = stop is not None and name is not None \
                 and top_pos is not None and top_pos < pos \
                 and (top in found.flats
                      or top in found.conds
@@ -508,13 +509,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                         if not ok:
                             break
             if ok:
-                statement = "  until KeyPressed;"
+                statement = f"  until {name};"
                 consumed.update(range(pos, stop))
                 found.repeats[first.addr] = (
                     top, instructions[stop - 1].end, statement)
                 pos = stop
                 continue
-        hit = crt_call(instructions, pos, ctx.entries)
+        hit = crt_call(instructions, pos, ctx.entries, custom=True)
         if hit is not None:
             name, args, byte_length = hit
             stop = take(pos, byte_length)

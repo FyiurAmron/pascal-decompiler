@@ -493,7 +493,7 @@ def test_bundle_code_ratio_pins():
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1802, 13231)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (704, 433)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (725, 376)
     assert code_ratio(bundle["TPD129D.PAS"]) == (1676, 3966)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (172, 4)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
@@ -1937,16 +1937,22 @@ def test_body_random_statements_emit():
 
 
 def test_crt_call_shapes():
-    """Crt routine calls: argument setup plus a named far entry.
+    """Far calls with trivial setups: shape first, name second.
 
     Probes CRT/CRTU in build/tmp/crtcall_probe.py prove every form:
     bare calls, `mov ax, imm` / direct `push [w]` for word args,
     `mov al, imm` / `mov al, [b]` (low byte, even of a word) for
-    byte args. Stock arities come from the 7.01 TPU and callee pops
-    from the linked bodies (retf 2 for the four, bare retf
-    otherwise). Game body sites are ClrScr and Delay(5000);
-    KeyPressed/ReadKey return values and never match, nor does
-    anything outside named Crt entries (System helpers included).
+    byte args. The setup bytes are the arity - no catalogue is
+    consulted to select the shape; the name resolves from the
+    call address, and stock-known names corroborate their family
+    (a 20-unit app converts custom entries on shape alone, via
+    `custom=True`). Stock arities come from the 7.01 TPU and
+    callee pops from the linked bodies (retf 2 for the four,
+    bare retf otherwise). Game body sites are ClrScr and
+    Delay(5000); the bare KeyPressed call matches only with
+    `custom=True` (the repeat pass consumes it in the body),
+    and anything outside named entries (System helpers
+    included) never matches.
     """
     from tpdecomp.disasm import crt_call
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -1965,6 +1971,18 @@ def test_crt_call_shapes():
                      (0xEF09, "Delay", (("imm", 5000),), 9)]
     shapes = {0x1C0F: dict(entries[0x1C0F])}
     call = lambda off: b"\x9a" + off.to_bytes(2, "little") + b"\x0f\x1c"  # noqa: E731
+    # Custom entries convert on shape alone with custom=True
+    # (the unit path); stock-only keeps today's body behavior.
+    # The bare KeyPressed call is a shape match the repeat pass
+    # consumes first in the body.
+    key = list(disassemble(call(0x308), 0, set()))
+    assert crt_call(key, 0, shapes) is None
+    assert crt_call(key, 0, shapes, custom=True) == ("KeyPressed", (), 5)
+    custom_call = list(disassemble(
+        b"\x9a\x14\x31\x9d\x12", 0, set()))
+    assert crt_call(custom_call, 0, {0x129D: {0x3114: "P3114"}}) is None
+    assert crt_call(custom_call, 0, {0x129D: {0x3114: "P3114"}},
+                    custom=True) == ("P3114", (), 5)
     var_word = list(disassemble(bytes.fromhex("ff363412")
                                 + call(0x2A8), 0, set()))
     assert crt_call(var_word, 0, shapes) == ("Delay", (("var", 0x1234),), 9)
@@ -1976,9 +1994,9 @@ def test_crt_call_shapes():
     assert crt_call(const_byte, 0, shapes) == ("TextColor", (("imm", 14),), 8)
     bare = list(disassemble(call(0x301), 0, set()))
     assert crt_call(bare, 0, shapes) == ("NoSound", (), 5)
-    # Value-returning entries never match, even with argument setup.
-    key = list(disassemble(call(0x308), 0, set()))
-    assert crt_call(key, 0, shapes) is None
+    # Value-returning entries take no call arguments, so a setup
+    # plus their call never matches (see above); consuming the
+    # bare call into a boolean test is the caller's job.
     keyarg = list(disassemble(bytes.fromhex("b80a00") + b"\x50"
                               + call(0x308), 0, set()))
     assert crt_call(keyarg, 0, shapes) is None
@@ -2845,7 +2863,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert "TPD129D.PAS: 1676 pascal, 3966 asm (29.7% pas)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
-    assert "TPD0F5D.PAS: 704 pascal, 433 asm (61.9% pas)\n" in report
+    assert "TPD0F5D.PAS: 725 pascal, 376 asm (65.8% pas)\n" in report
     assert "TPD1BC4.PAS: 172 pascal, 4 asm (97.7% pas)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
@@ -2929,6 +2947,9 @@ def test_bundle_decodes_multispan_unit():
     assert len(re.findall(r"(?<!Ln)Write\(", unit)) == 15
     assert unit.count("ReadLn(") == 15
     assert unit.count("Random(") == 4
+    # 21 bare inter-unit calls convert on shape alone (no
+    # catalogue: armless far calls into observed entries).
+    assert len(re.findall(r"^  P[0-9A-F]{4};$", unit, re.M)) == 21
     assert len(re.findall(r"^  if ", unit, re.M)) == 93
     assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := 0;$",
                           unit, re.M)) == 10
