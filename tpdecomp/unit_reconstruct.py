@@ -1256,12 +1256,15 @@ def reconstruct_linked_unit(
         lines.append("end;")
         lines.append("var Globals: TGlobalData;")
     for start, procedure in zip(starts, procedures):
-        # Only observed entries are interface publics; private spans
-        # stay implementation-only (probe PV in
+        # Only observed entries are interface publics, without a
+        # `far` directive (probe FAR in build/tmp/far_probe.py:
+        # interface procedures compile far implicitly, exactly
+        # like the originals that lack it); private spans stay
+        # implementation-only (probe PV in
         # build/tmp/farcall_probe.py proves `far` there keeps the far
         # epilogue and the manual-far call shape).
         if start in entries:
-            lines.append(f"procedure {procedure}; far;")
+            lines.append(f"procedure {procedure};")
     lines.append("implementation")
     if dependencies:
         lines.append("uses " + ", ".join(dependencies) + ";")

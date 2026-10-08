@@ -2527,3 +2527,12 @@ and (25, 0) throughout and are omitted.
   build's table calls it ParamCount - fingerprints rule).
   Everything else (Write bulk x1926, Read residue, or-chain
   `str_eq` x66) is the blocked B endgame.
+
+- Interface `far` directives dropped 2026-10-08 (probe FAR in
+  build/tmp/far_probe.py: an interface-declared procedure
+  compiles far implicitly, `5D CB` with no directive, exactly
+  like the originals that lack it; a private procedure without
+  one goes near, `5D C3`). Only the three implementation-only
+  spans keep `far`; externals and callers are untouched. The
+  gate rebuilds byte-identical with no gate change. No metric
+  effect (declaration lines still count).

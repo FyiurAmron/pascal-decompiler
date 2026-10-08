@@ -3110,7 +3110,10 @@ def test_bundle_decodes_second_unit():
     unit = bundle["TPD129D.PAS"]
     interface, implementation = unit.split("implementation", 1)
     for entry in ("0046", "00FA", "44A6", "7160", "9137", "9263"):
-        assert f"procedure P{entry}; far;" in interface
+        assert f"procedure P{entry};\n" in interface
+    # Interface procedures compile far implicitly (probe FAR),
+    # so only the private spans keep the directive.
+    assert "; far;" not in interface
     for entry in ("2F38", "3B12", "3F4C"):
         assert f"procedure P{entry}; far;" not in interface
         assert f"\nprocedure P{entry}; far;\n" in implementation
@@ -3168,10 +3171,13 @@ def test_bundle_decodes_multispan_unit():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     unit = bundle["TPD0F5D.PAS"]
+    interface, implementation = unit.split("implementation", 1)
     for entry in ("0196", "048F", "090F", "0E77", "1233", "15BD",
                   "1C91", "2068", "232E", "260C", "28FA", "2E44"):
-        assert f"procedure P{entry}; far;" in unit
-        assert f"\nprocedure P{entry};\n" in unit
+        assert f"procedure P{entry};\n" in interface
+        assert f"\nprocedure P{entry};\n" in implementation
+    # Interface procedures compile far implicitly (probe FAR).
+    assert "; far;" not in interface
     assert "TGlobalData" not in unit
     assert "var Globals" not in unit
     assert "TPD1BC4.Globals." in unit
@@ -3348,7 +3354,7 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "procedure TPDR1D49;\n" in host_stub
     assert "procedure TPDR1D49; external;\n" in host_stub
     decoded_interface = bundle["TPD1BC4.PAS"]
-    assert "procedure P022B; far;\n" in decoded_interface
+    assert "procedure P022B;\n" in decoded_interface
     assert "var Globals: TGlobalData;\n" in decoded_interface
     assert "WriteLn(Globals." not in decoded_interface
     assert decoded_interface.count("WriteLn('") == 15
