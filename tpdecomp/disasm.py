@@ -1497,6 +1497,105 @@ def close_call(insns: List[Insn], index: int,
     return file_off, length
 
 
+def assign_call(insns: List[Insn], index: int,
+                helpers: Dict[int, HelperShape]
+                ) -> Optional[Tuple[int, int, int]]:
+    """(file offset, name offset, byte length) for Assign, else None.
+
+    Item 4 statement catalog. `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    argument sequence an `Assign(Text, name)` call compiles to
+    (probe FILEIO in build/tmp/fileio_probe.py):
+
+        mov di, file ; push ds ; push di
+        mov di, name ; push cs ; push di
+        call far Assign core
+
+    The helper is matched by fingerprint (see helpers.py), not by
+    offset, since System offsets move per program. The `name`
+    pointer aims into the code segment (hence `push cs`, unlike
+    the `push ds` string setup of ReadLn); the two immediates
+    are returned raw: `file` a data-segment Text variable,
+    `name` a code-segment short-string record the caller must
+    recover. Unlike Reset/Rewrite/Close, no I/O check follows
+    (probe and game agree). The far call carries a relocated
+    segment word, but the argument setup is plain code, so a
+    relocated instruction there means the bytes are not this
+    shape.
+    """
+    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+            ("push", b"\x57", 1),
+            ("mov", b"\xbf", 3), ("push", b"\x0e", 1),
+            ("push", b"\x57", 1))
+    if index + len(want) + 1 > len(insns):
+        return None
+    window = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(window, want):
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    call = insns[index + len(want)]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "file_assign":
+        return None
+    file_off = int.from_bytes(window[0].raw[1:3], "little")
+    name_off = int.from_bytes(window[3].raw[1:3], "little")
+    return file_off, name_off, sum(len(ins.raw) for ins in window) \
+        + len(call.raw)
+
+
+def reset_rewrite_call(insns: List[Insn], index: int,
+                       helpers: Dict[int, HelperShape]
+                       ) -> Optional[Tuple[int, bool, int]]:
+    """(file offset, is Rewrite, byte length) for Reset/Rewrite, else None.
+
+    Item 4 statement catalog. `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    argument sequence a `Reset(Text)` or `Rewrite(Text)` call
+    compiles to (probe FILEIO in build/tmp/fileio_probe.py):
+
+        mov di, file ; push ds ; push di
+        call far open core ; call far IOResult
+
+    The helpers are matched by fingerprint (see helpers.py), not
+    by offset, since System offsets move per program. The open
+    core's entry decides the statement: the Reset and Rewrite
+    entries fingerprint differently (probe pins which is which),
+    unlike the single-entry Close core (see close_call). The far
+    calls carry relocated segment words, but the argument setup
+    is plain code, so a relocated instruction there means the
+    bytes are not this shape.
+    """
+    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+            ("push", b"\x57", 1))
+    if index + len(want) + 2 > len(insns):
+        return None
+    window = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(window, want):
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    open_call, check = insns[index + len(want):index + len(want) + 2]
+    if open_call.far_call is None or open_call.mnemonic != "lcall":
+        return None
+    found = helpers.get(open_call.far_call[1])
+    if found is None or found.name not in ("file_open_reset",
+                                           "file_open_rewrite"):
+        return None
+    is_rewrite = found.name == "file_open_rewrite"
+    if check.far_call is None or check.mnemonic != "lcall":
+        return None
+    found = helpers.get(check.far_call[1])
+    if found is None or found.name != "io_check":
+        return None
+    file_off = int.from_bytes(window[0].raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in window) \
+        + len(open_call.raw) + len(check.raw)
+    return file_off, is_rewrite, length
+
+
 def readln_call(insns: List[Insn], index: int,
                 helpers: Dict[int, HelperShape]
                 ) -> Optional[Tuple[int, int, int, int]]:

@@ -2571,3 +2571,20 @@ and (25, 0) throughout and are omitted.
   TPC's check sits at its own 02CDh, so only the segment
   word moves with a real reloc, pinned per span like units.
   Metric: BOMBKI.PAS (1800, 13211).
+
+- File-statement shapes landed as recognizers 2026-10-08
+  (output-neutral foundation for the pre-entry backend).
+  Probe FILEIO in build/tmp/fileio_probe.py drives Assign,
+  Rewrite, Reset and Close on Text files and pins the
+  templates: Assign aims a `push cs` name pointer at the
+  Assign core with no trailing check; Reset and Rewrite
+  share the open body through entries five apart (0364h and
+  0369h in BOMBKI - Rewrite is the upper one), each with
+  the I/O check after like Close. The `file_open` catalog
+  name split into `file_open_reset`/`file_open_rewrite`
+  (entry-specific fingerprints); `assign_call` and
+  `reset_rewrite_call` in disasm.py mirror `close_call`'s
+  contract (structural match, semantic checks left to the
+  emitter). BOMBKI anchors: 2 Assigns, Reset+Rewrite on the
+  disk file. Emission waits on the pre-entry statement
+  backend (assembler chunks hold every site today).

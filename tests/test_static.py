@@ -1888,6 +1888,59 @@ def test_close_call_shapes():
             if got is not None:
                 sites.append(got)
     assert sites == [(0x7E, 15), (0x7E, 15)]
+
+
+def test_assign_reset_rewrite_call_shapes():
+    """`Assign`/`Reset`/`Rewrite` on Text files: setups plus cores.
+
+    Probe FILEIO in build/tmp/fileio_probe.py proves the shapes:
+    Assign aims a `push cs` name pointer at the Assign core with
+    no trailing check; Reset and Rewrite share the open body
+    through distinct entries (0364h and 0369h in BOMBKI - the
+    entries fingerprint differently, so the name tells which)
+    with the I/O check after. Both BOMBKI Assigns target the
+    disk file; Reset and Rewrite open it in opposite modes.
+    """
+    from tpdecomp.disasm import assign_call, reset_rewrite_call
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.reconstruct import _pre_entry_segments, analyse
+    helpers = {0x2E6: HelperShape("file_assign", 8, False, ""),
+               0x364: HelperShape("file_open_reset", 4, True, ""),
+               0x369: HelperShape("file_open_rewrite", 4, True, ""),
+               0x291: HelperShape("io_check", 0, False, "")}
+    setup = bytes.fromhex("bf 7e 00 1e 57 bf 97 2b 0e 57")
+    call = bytes.fromhex("9a e6 02 71 1c")
+    insns = disassemble(setup + call, 0, set())
+    assert assign_call(insns, 0, helpers) == (0x7E, 0x2B97, 15)
+    assert assign_call(insns, 1, helpers) is None
+    # A `push ds` name pointer is the ReadLn string setup, not Assign.
+    readlnish = bytes.fromhex("bf 7e 00 1e 57 bf 97 2b 1e 57") + call
+    assert assign_call(disassemble(readlnish, 0, set()), 0,
+                       helpers) is None
+    assert assign_call(insns[:-1], 0, helpers) is None
+    for target, is_rewrite in ((0x364, False), (0x369, True)):
+        open_call = bytes.fromhex(f"9a {target & 0xFF:02x} "
+                                  f"{target >> 8:02x} 71 1c")
+        io = bytes.fromhex("9a 91 02 71 1c")
+        insns = disassemble(bytes.fromhex("bf 7e 00 1e 57")
+                            + open_call + io, 0, set())
+        assert reset_rewrite_call(insns, 0, helpers) == \
+            (0x7E, is_rewrite, 15)
+        assert reset_rewrite_call(insns, 1, helpers) is None
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, set(pre_relocs))
+    assigns, opens = [], []
+    for _, group in sorted(pre_insns.items()):
+        for n in range(len(group)):
+            got = assign_call(group, n, helpers)
+            if got is not None:
+                assigns.append(got)
+            got = reset_rewrite_call(group, n, helpers)
+            if got is not None:
+                opens.append(got)
+    assert assigns == [(0x7E, 0x2B97, 15), (0x7E, 0x7D6B, 15)]
+    assert opens == [(0x7E, True, 15), (0x7E, False, 15)]
     """push-cs-plus-call recognizer: synthetic shapes, BOMBKI-anchored.
 
     Probe FC in build/tmp/farcall_probe.py proves calling a
@@ -2852,8 +2905,8 @@ def test_unit_init_file_setup_matches_stock_skeleton():
     assert insns[0x10].branch_target == 0x3B
     end = dict(mz.relocation_segment_ranges())[0x1C71]
     helpers = shape_offsets(mz.image[0x1C71 * 16:end * 16])
-    assert helpers[0x364].name == "file_open"
-    assert helpers[0x369].name == "file_open"
+    assert helpers[0x364].name == "file_open_reset"
+    assert helpers[0x369].name == "file_open_rewrite"
     assert insns[0x21].far_call == (0x1C71, 0x364)
     assert insns[0x34].far_call == (0x1C71, 0x369)
     assert insns[0x19].mnemonic == "call"
@@ -3436,7 +3489,8 @@ def test_helper_shapes_bombki_system():
     system = parse_mz(data).image[0x1C71 * 16:0x1D49 * 16]
     found = shape_offsets(system)
     assert {s.name for s in found.values()} == {
-        "str_eq", "str_insert", "file_assign", "file_open",
+        "str_eq", "str_insert", "file_assign", "file_open_reset",
+        "file_open_rewrite",
         "text_write_str", "text_writeln", "io_check",
         "text_write_long", "text_write_char", "text_write_close",
         "random_limit", "text_read_str", "text_readln",
@@ -3445,7 +3499,8 @@ def test_helper_shapes_bombki_system():
     assert found[0x900].pops == 10 and not found[0x900].framed
     assert found[0x2E6].pops == 8 and not found[0x2E6].framed
     assert found[0x369].pops == 4 and found[0x369].framed
-    assert found[0x364].name == "file_open"
+    assert found[0x369].name == "file_open_rewrite"
+    assert found[0x364].name == "file_open_reset"
     assert found[0x701].pops == 6 and found[0x701].framed
     assert found[0x5DD].pops == 4 and found[0x5DD].framed
     assert found[0x291].pops == 0 and not found[0x291].framed
@@ -3487,8 +3542,8 @@ def test_helper_shapes_survive_small_fixtures():
     names = {s.name for s in shape_offsets(
         (Path(__file__).parent / "fixtures" / "tp70" / "HELLO.EXE")
         .read_bytes()).values()}
-    assert {"file_assign", "file_open", "text_write_str",
-            "text_writeln", "io_check"} <= names
+    assert {"file_assign", "file_open_reset", "file_open_rewrite",
+            "text_write_str", "text_writeln", "io_check"} <= names
 
 
 def test_tpc_rejected_spellings_become_data():

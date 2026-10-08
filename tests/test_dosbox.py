@@ -499,7 +499,7 @@ def _tpc_standard_files(code: bytes, relocs) -> tuple:
     from tpdecomp.disasm import disassemble
     from tpdecomp.helpers import shape_offsets as _shapes
     bodies = {off for off, shape in _shapes(code).items()
-              if shape.name == "file_open"}
+              if shape.name in ("file_open_reset", "file_open_rewrite")}
     found = []
     insns = list(disassemble(code[:0x200], 0,
                              {o for o in relocs if o < 0x200}))

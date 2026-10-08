@@ -38,10 +38,13 @@ _SHAPES: List[tuple] = [
      " Insert(src, dst, index) core (probe CC1)"),
     ("33d28bdc1e36c47f0836c57704fc33c0", "file_assign", 8, False,
      "Assign(f, name): file-record setup (probes CC2A/B/C)"),
-    ("bab2d7eb03bab3d7558becc47e06268b", "file_open", 4, True,
-     "Rewrite entry; Reset enters 5 bytes earlier, Append 5 later"),
-    ("bab1d7eb08bab2d7eb03bab3d7558bec", "file_open", 4, True,
-     "Reset entry of the shared open body"),
+    ("bab2d7eb03bab3d7558becc47e06268b", "file_open_rewrite", 4, True,
+     "Rewrite entry: probe FILEIO assigns then rewrites (0369h in "
+     "BOMBKI, 5 above Reset); Reset enters 5 bytes earlier, Append "
+     "5 later"),
+    ("bab1d7eb08bab2d7eb03bab3d7558bec", "file_open_reset", 4, True,
+     "Reset entry of the shared open body: probe FILEIO assigns "
+     "then resets (0364h in BOMBKI)"),
     ("558becc45e08268a0732e4c45e0c8b56", "text_write_str", 6, True,
      "Write(f, s) string arm (probe CC3)"),
     ("558becc45e06b80200be50008cdae858", "text_writeln", 4, True,
