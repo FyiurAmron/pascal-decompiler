@@ -14,14 +14,14 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, _label_decl, basm, boolean_call,
+from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      close_call,
                      crt_call, db_note, disassemble, if_cond_text,
                      long_arith_assign,
                      num_cond, random_call, read_int_call, readln_call,
                      repeat_bool_end, repeat_bool_far_end,
                      repeat_cond_end, repeat_cond_text,
-                     shortenable_jump,
+                     reset_rewrite_call, shortenable_jump,
                      str_const_assign, str_eq_cmp, sweep_until,
                      word_arith_assign, word_const_assign, word_zero_assign,
                      writeln_call,
@@ -469,6 +469,74 @@ def _readln_sites(data: bytes, relocs: Set[int],
                 continue
             sites[group[n].addr] = got
     return sites
+
+
+def _file_sites(data: bytes, relocs: Set[int],
+                helpers: Dict[int, HelperShape]
+                ) -> Tuple[Dict[int, Tuple[str, int, int, int]],
+                           Dict[int, bytes]]:
+    """Assign/Reset/Rewrite/Close sites of a pre-entry, and records they name.
+
+    Returns (sites, literals): `sites` maps a site's first address
+    to (kind, file offset, name offset or Rewrite flag, byte
+    length) per disasm.assign_call and disasm.reset_rewrite_call
+    (probes FILEIO in build/tmp/fileio_probe.py); `literals`
+    holds the record text of every Assign name that names an
+    actual string record, exactly as for the WriteLn family so
+    the maps merge. Close carries no name; Reset/Rewrite carry
+    the entry meaning instead of an offset.
+    """
+    segments, _, insns = _pre_entry_segments(data, relocs)
+    text = {s: bytes(t) for kind, s, _, t in segments if kind == "string"}
+    sites: Dict[int, Tuple[str, int, int, int]] = {}
+    literals: Dict[int, bytes] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = assign_call(group, n, helpers)
+            if got is not None:
+                file_off, name_off, length = got
+                sites[group[n].addr] = ("assign", file_off, name_off,
+                                        length)
+                literals.setdefault(name_off, text.get(name_off, b""))
+                continue
+            got = reset_rewrite_call(group, n, helpers)
+            if got is not None:
+                file_off, is_rewrite, length = got
+                sites[group[n].addr] = ("open", file_off, int(is_rewrite),
+                                        length)
+                continue
+            got = close_call(group, n, helpers)
+            if got is not None:
+                file_off, length = got
+                sites[group[n].addr] = ("close", file_off, 0, length)
+    return sites, {off: value for off, value in literals.items() if value}
+
+
+def _qualify_file_sites(
+        file_sites: Dict[int, Tuple[str, int, int, int]],
+        text_names: Dict[int, str], literals: Dict[int, bytes],
+        targets: Set[int], spans: list) -> Dict[int, Tuple[str, int, int, int]]:
+    """File sites safe to convert, shared by emitter and gate.
+
+    The file must name a Text variable, an Assign name a known
+    record, no jump may land inside the shape, and the shape must
+    sit within one procedure span (pieces cut at span ends).
+    Qualified names join the caller's hoisted set so no db copy
+    doubles the TPC-hoisted literal.
+    """
+    qualified: Dict[int, Tuple[str, int, int, int]] = {}
+    for addr, (kind, file_off, arg, length) in file_sites.items():
+        if file_off not in text_names:
+            continue
+        if kind == "assign" and arg not in literals:
+            continue
+        if any(addr < t < addr + length for t in targets):
+            continue
+        if not any(s0 <= addr and addr + length <= s1
+                   for s0, s1 in spans):
+            continue
+        qualified[addr] = (kind, file_off, arg, length)
+    return qualified
 
 
 def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None,
@@ -969,7 +1037,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      int_names: Optional[Dict[int, str]] = None,
                      conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None,
                      word_names: Optional[Dict[int, str]] = None,
-                     readln: Optional[Dict[int, Tuple[int, int, int, int]]] = None
+                     readln: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
+                     files: Optional[Dict[int, Tuple[str, int, int, int]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -1011,7 +1080,17 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     procedure (see _plain_spans): TPC hoists the literal into the code
     segment right before that procedure and re-emits the same three
     helper calls. A call site outside a plain piece stays as data, since
-    an `assembler;` procedure rejects a statement outright (Error 36).
+    an `assembler;` procedure rejects a statement outright (Error 36) -
+    except file statements (`files` maps a site to its (kind, file
+    offset, name offset or Rewrite flag, byte length) per
+    disasm.assign_call, disasm.reset_rewrite_call and
+    disasm.close_call): Assign names a Text file plus a known
+    record, Reset/Rewrite/Close a Text file, each with no jump
+    landing inside and the whole shape inside one procedure
+    span. Such a site becomes an `Assign`/`Reset`/`Rewrite`/`Close`
+    statement wherever it sits; its Assign name joins the hoisted
+    set so no db copy doubles the TPC-hoisted literal, and its
+    piece emits as a mixed `begin...end` procedure instead.
     """
     if not data:
         return []
@@ -1166,6 +1245,30 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 # The 11 instructions of the shape are consumed here.
                 return idx + 11
+            fsite = files.get(i.addr) if files else None
+            if fsite is not None and fsite[1] in text_names \
+                    and (fsite[0] != "assign" or fsite[2] in literals):
+                kind, file_off, arg, length = fsite
+                # File statements always name their file explicitly
+                # (there is no implicit form, unlike WriteLn): use
+                # the Text variable directly, never _file_argument.
+                file_name = text_names[file_off]
+                if kind == "assign":
+                    statement = (f"  Assign({file_name}, "
+                                 f"{_pas_string_literal(literals[arg])});")
+                elif kind == "close":
+                    statement = f"  Close({file_name});"
+                else:
+                    statement = (f"  {'Rewrite' if arg else 'Reset'}"
+                                 f"({file_name});")
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    lines.append(_Line(statement, nbytes=length, stmt=True,
+                                       span=(i.addr, i.addr + length)))
+                    return advance
             if i.mnemonic == "db":
                 run_db(i.addr, i.end, byte_items)
                 return idx + 1
@@ -1847,6 +1950,8 @@ def _asm_groups(data: bytes,
     mixed_sites: Dict[int, Tuple[int, int, int, int, int, int]] = {}
     cond_sites: Dict[int, Tuple[int, int, int, int, str]] = {}
     readln_sites: Dict[int, Tuple[int, int, int, int]] = {}
+    file_sites: Dict[int, Tuple[str, int, int, int]] = {}
+    file_hoisted: Set[int] = set()
     helpers: Dict[int, HelperShape] = {}
     literals: Dict[int, bytes] = {}
     record_text: Dict[int, bytes] = {}
@@ -1873,8 +1978,10 @@ def _asm_groups(data: bytes,
                 split.pre_entry, pre_entry_relocs, helpers)
             readln_sites = _readln_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
+            file_sites, file_literals = _file_sites(
+                split.pre_entry, pre_entry_relocs, helpers)
             literals = {**literals, **assign_literals, **mixed_literals,
-                        **cond_literals}
+                        **cond_literals, **file_literals}
             pre_strings, _, _ = _pre_entry_segments(
                 split.pre_entry, pre_entry_relocs)
             record_text = {s: bytes(t) for kind, s, _, t in pre_strings
@@ -1892,17 +1999,37 @@ def _asm_groups(data: bytes,
                 split.pre_entry, pre_entry_relocs, writeln_sites,
                 literals, text_names, assign_sites, string_names,
                 mixed_sites, int_names, cond_sites)
+            # File statements convert wherever their guards hold
+            # (plain pieces keep their five families): the file must
+            # name a Text variable, an Assign name a known record,
+            # no jump may land inside the shape, and the shape must
+            # sit within one procedure span (pieces cut at span
+            # ends). Qualified names join the hoisted set so no db
+            # copy doubles the TPC-hoisted literal.
+            targets = {i.branch_target
+                       for insns in pre_insns.values() for i in insns
+                       if i.branch_target is not None}
+            targets |= {i.branch_target for i in split.body
+                        if i.branch_target is not None}
+            spans = _procedure_spans(split.pre_entry)
+            file_sites = _qualify_file_sites(file_sites, text_names,
+                                             literals, targets, spans)
+            for addr, (kind, _, arg, _) in file_sites.items():
+                if kind == "assign":
+                    file_hoisted.add(arg)
     if split.pre_entry:
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
             labels=labels, referenced=referenced,
             code_units=code_units, system_seg=system_seg,
             far_names=far_names, writeln=writeln_sites, literals=literals,
-            text_names=text_names, hoisted=hoisted, plain=plain_spans,
+            text_names=text_names, hoisted=hoisted | file_hoisted,
+            plain=plain_spans,
             unit_entries=unit_entries, assign=assign_sites,
             string_names=string_names, mixed=mixed_sites,
             int_names=int_names, conds=cond_sites,
-            word_names=word_names, readln=readln_sites)
+            word_names=word_names, readln=readln_sites,
+            files=file_sites)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -1922,12 +2049,12 @@ def _asm_groups(data: bytes,
         labels=labels, referenced=referenced,
         code_units=code_units, system_seg=system_seg,
         far_names=far_names, writeln=writeln_sites, literals=literals,
-        text_names=text_names, hoisted=hoisted,
+        text_names=text_names, hoisted=hoisted | file_hoisted,
         plain=plain_spans, unit_entries=unit_entries,
         assign=assign_sites, string_names=string_names,
         mixed=mixed_sites, int_names=int_names,
         conds=cond_sites, word_names=word_names,
-        readln=readln_sites) if split.pre_entry else []
+        readln=readln_sites, files=file_sites) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     # Entries map before _mark_plain drops plain frames: the frame lines
@@ -3797,7 +3924,8 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 out.append("{$S+}" if needs else "{$S-}")
                 state = needs
             out.append(f"procedure TPD_CODE_PREFIX_{index:02X};")
-            if group and group[0].plain:
+            if group and (group[0].plain
+                          or any(line.stmt for line in group)):
                 decl = _procedure_labels([group])
                 if decl:
                     out.extend(_label_decl(decl))

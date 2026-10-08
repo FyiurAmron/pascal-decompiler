@@ -649,6 +649,25 @@ precedes `end.` TPC's check sits at its own 02CDh (same
 System layout), so only the segment word moves, blob to
 stock System, with a real reloc the gate pins.
 
+## Pre-entry file statements
+
+`Assign`/`Reset`/`Rewrite`/`Close` convert in ordinary
+pre-entry chunks (the pieces holding them emit as mixed
+`begin...end` procedures; `_asm_groups` promotes any piece
+with statements, not just plain ones). Qualification is
+shared by emitter and gate (`_qualify_file_sites`): the file
+names a Text variable, an Assign name a known record, no
+jump lands inside the shape, and the whole shape sits in
+one procedure span. TPC hoists the Assign name like any
+literal, so the db copy drops. Mixed pieces insert TPC
+frames, shifting downstream pre-entry offsets: the gate
+pairs original and rebuilt reloc sites into exact per-site
+deltas (counts equal, insertions only) and anchors every
+positioned read at a site's own segment-word reloc, never
+interpolating across a run boundary. Hoisted-pool pointers
+move with the pool - position discovered from the rebuilt
+image, content pinned (length byte plus text).
+
 ## Shared vars without the record
 
 One unit declares the shared data model as ordinary

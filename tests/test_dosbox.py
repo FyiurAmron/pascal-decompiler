@@ -18,8 +18,9 @@ from tpdecomp.project import link_objects, reconstruct_bundle
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.segments import analyse_unit, qualify_segments
 from tpdecomp.reconstruct import (
-    _cond_sites, _plain_spans, _pre_entry_listing, _pre_entry_segments,
-    _procedure_spans, _readln_sites, _strassign_sites, _var_items,
+    _cond_sites, _file_sites, _plain_spans, _pre_entry_listing,
+    _pre_entry_segments, _procedure_spans, _qualify_file_sites,
+    _readln_sites, _strassign_sites, _var_items,
     _var_name_map, _writemix_sites, _writeln_sites, analyse, body_bytes,
     normalized_body, render_data_inline,
 )
@@ -565,20 +566,47 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     rebuilt_pre = {site - main_segment * 16
                    for site in rebuilt.reloc_linear()
                    if main_segment * 16 <= site
-                   < main_segment * 16 + original.ip}
-    assert rebuilt_pre == resolved_pre
+                   < main_segment * 16 + original.ip + 0x20}
+    # Converted mixed procedures insert TPC frames ahead of their
+    # bodies (plus hoisted literal pools, minus dropped name
+    # records), shifting every downstream pre-entry offset; the
+    # shift is piecewise-constant (insertions only, order
+    # preserved - counts match exactly), so pair the sorted reloc
+    # sites into constant runs. The +0x20 bound admits the total
+    # shift (small by the runs below) while body relocs start
+    # 0x40 past the entry point.
+    assert len(rebuilt_pre) == len(resolved_pre)
+    # Exact per-site deltas (a run boundary only says the shift
+    # changed somewhere since the previous reloc, so positioned
+    # reads anchor at reloc sites below instead of interpolating).
+    exact = {orig: new - orig for orig, new in
+             sorted(zip(sorted(resolved_pre), sorted(rebuilt_pre)))}
+    assert max(exact.values()) <= 0x20
+    assert {orig + exact[orig] for orig in resolved_pre} == rebuilt_pre
+
+    def pre_shift(addr):
+        delta = 0
+        for site in sorted(exact):
+            if site <= addr:
+                delta = exact[site]
+            else:
+                break
+        return delta
     # The observed 1BC4h far entry is exposed by its discovered unit
     # procedure name; BASM uses that public directly instead of a base
     # symbol plus a numeric offset.
     assert "call P022B" in sources["BOMBKI"]
-    # The call itself stays at its pre-entry offset; only its segment
-    # word follows the link (body _C splits grow the main segment,
-    # so the unit paragraphs move and the gate maps them by name).
+    # The call itself keeps its bytes; only its segment word
+    # follows the link (anchored at that word's own reloc; body
+    # _C splits grow the main segment, so the unit paragraphs
+    # move and the gate maps them by name).
     unit_1bc4 = next(segment for segment, name in map_segments.items()
                      if name == "TPD1BC4")
+    assert 0x16FC in exact
     expected_call = bytearray(original.image[0x16F9:0x16FE])
     expected_call[3:5] = unit_1bc4.to_bytes(2, "little")
-    assert rebuilt.image[0x16F9:0x16FE] == expected_call
+    assert rebuilt.image[0x16FC + exact[0x16FC] - 3:
+                         0x16FC + exact[0x16FC] + 2] == expected_call
     # Ten pre-entry pieces regenerate natively: 144 WriteLn(Text,
     # literal) shapes, one string assignment, fifteen mixed-arity
     # Writes, and 112 string-compare conditions. TPC uses its own System
@@ -669,11 +697,15 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     assert len(plain_dropped) == 10
     assert sources["BOMBKI"].count("TPDR1C71 + 02CDh") == 8
     for span_start in plain_dropped:
-        assert bytes(rebuilt.image[main_segment * 16 + span_start:
-                                   main_segment * 16 + span_start + 10]) == \
+        # Anchored at the check call's own segment-word reloc
+        # (exact shift, never interpolated).
+        segreloc = span_start + 8
+        assert segreloc in exact
+        base = main_segment * 16 + segreloc + exact[segreloc]
+        assert bytes(rebuilt.image[base - 8:base + 2]) == \
             b"\x55\x89\xE5\x31\xC0\x9A\xCD\x02" + \
             system_para.to_bytes(2, "little")
-        assert main_segment * 16 + span_start + 8 in rebuilt.reloc_linear()
+        assert base in rebuilt.reloc_linear()
     spans = _procedure_spans(split.pre_entry)
     def in_plain_span(addr):
         return any(start in plain and start <= addr < end
@@ -694,6 +726,77 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         if shape.name in ("text_read_str", "text_readln", "io_check"):
             new_helpers.setdefault(shape.name, offset)
     assert set(new_helpers) == {"text_read_str", "text_readln", "io_check"}
+    # TPC's file-helper offsets are discovered, not pinned: Assign,
+    # Reset/Rewrite, Close and the check move per link (the game's
+    # own are 02E6h, 0364h/0369h, 03BEh, 0291h).
+    file_helpers = {}
+    for offset, shape in new_shapes.items():
+        if shape.name in ("file_assign", "file_open_reset",
+                          "file_open_rewrite", "file_close", "io_check"):
+            file_helpers.setdefault(shape.name, offset)
+    assert set(file_helpers) == {"file_assign", "file_open_reset",
+                                 "file_open_rewrite", "file_close",
+                                 "io_check"}
+    # Qualified exactly like the emitter (shared helper): the file
+    # must name a Text variable, an Assign name a known record, no
+    # jump may land inside, the shape within one span.
+    raw_sites, file_literals = _file_sites(split.pre_entry, pre_relocs,
+                                           helpers)
+    file_targets = {i.branch_target for insns in code_insns.values()
+                    for i in insns if i.branch_target is not None}
+    file_targets |= {i.branch_target for i in split.body
+                     if i.branch_target is not None}
+    file_spans = _procedure_spans(split.pre_entry)
+    qualified = _qualify_file_sites(
+        raw_sites, text_names,
+        {**w_literals, **a_literals, **m_literals, **c_literals,
+         **file_literals},
+        file_targets, file_spans)
+    assert sorted(qualified) == [0x2BEA, 0x2BF9, 0x355E,
+                                 0x7DA7, 0x7DB6, 0x856E]
+    assert sources["BOMBKI"].count("Assign(TPD1BC4.G007E,") == 2
+    assert sources["BOMBKI"].count("Reset(TPD1BC4.G007E);") == 1
+    assert sources["BOMBKI"].count("Rewrite(TPD1BC4.G007E);") == 1
+    assert sources["BOMBKI"].count("Close(TPD1BC4.G007E);") == 2
+    file_moves = 0
+    for address, (kind, file_off, arg, length) in sorted(qualified.items()):
+        # Anchored at the first helper call's own segment-word
+        # reloc (exact per-site delta, never interpolated): the
+        # contiguous shape read derives its base from it.
+        anchor = address + (13 if kind == "assign" else 8)
+        assert anchor in exact
+        base = main_segment * 16 + anchor + exact[anchor] \
+            - (13 if kind == "assign" else 8)
+        expected_file = bytearray(split.pre_entry[address:address + length])
+        assert expected_file[1:3] == (0x7E).to_bytes(2, "little")
+        if kind == "assign":
+            expected_file[11:13] = file_helpers["file_assign"].to_bytes(
+                2, "little")
+            expected_file[13:15] = system_para.to_bytes(2, "little")
+            # The name pointer (shape offset +6, second `mov di`)
+            # follows TPC's hoisted pool (position discovered,
+            # content pinned): patch it like a file word.
+            name_at = int.from_bytes(
+                bytes(rebuilt.image[base + 6:base + 8]), "little")
+            expected_file[6:8] = name_at.to_bytes(2, "little")
+            assert bytes(rebuilt.image[main_segment * 16 + name_at:
+                                       main_segment * 16 + name_at + 10]) == \
+                b"\x09pliki.tpu"
+        else:
+            core = {"open": file_helpers["file_open_rewrite"]
+                    if arg else file_helpers["file_open_reset"],
+                    "close": file_helpers["file_close"]}[kind]
+            expected_file[6:8] = core.to_bytes(2, "little")
+            expected_file[8:10] = system_para.to_bytes(2, "little")
+            expected_file[11:13] = file_helpers["io_check"].to_bytes(
+                2, "little")
+            expected_file[13:15] = system_para.to_bytes(2, "little")
+        assert bytes(rebuilt.image[base:base + length]) == expected_file, \
+            f"file site {address:04X}h"
+        for rel in ([13] if kind == "assign" else [8, 13]):
+            assert base + rel in rebuilt.reloc_linear()
+        file_moves += 1 + (kind != "assign")
+    assert file_moves == 10
     # Converted statements name the standard files implicitly, so TPC
     # binds its own Input/Output (discovered above, link-dependent)
     # where the original pushed 06A2h/07A2h. Every converted site in
@@ -704,6 +807,14 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         {o - system_para * 16 for o in rebuilt.reloc_linear()
          if system_para * 16 <= o < rebuilt_bounds[system_para] * 16})
     file_map = {0x06A2: tpc_input, 0x07A2: tpc_output}
+    # Every positioned read below anchors at the site's first
+    # helper-call segment word (its own reloc, so the per-site
+    # delta is exact, never interpolated across a run boundary).
+    def anchored(address, rel):
+        assert address + rel in exact
+        return main_segment * 16 + address + rel \
+            + exact[address + rel] - rel
+
     for address in sorted(read_sites):
         if not in_plain_span(address):
             continue
@@ -717,9 +828,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                 (24, new_helpers["io_check"])):
             expected_read[rel + 1:rel + 3] = helper.to_bytes(2, "little")
             expected_read[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
-        rebuilt_read = rebuilt.image[
-            main_segment * 16 + address:main_segment * 16 + address + 29]
-        assert rebuilt_read == expected_read, f"readln site {address:04X}h"
+        base = anchored(address, 17)
+        assert bytes(rebuilt.image[base:base + 29]) == expected_read, \
+            f"readln site {address:04X}h"
     for address, (file_off, _, _) in sorted(write_sites.items()):
         if not in_plain_span(address):
             continue
@@ -729,18 +840,38 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         for rel, helper in ((13, 0x0701), (18, 0x05DD), (23, 0x0291)):
             expected_site[rel + 1:rel + 3] = helper.to_bytes(2, "little")
             expected_site[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
-        rebuilt_site = rebuilt.image[
-            main_segment * 16 + address:main_segment * 16 + address + 28]
-        assert rebuilt_site == expected_site, f"WriteLn site {address:04X}h"
+        base = anchored(address, 16)
+        # The literal pointer follows TPC's hoisted pool (position
+        # discovered, content pinned: length byte plus text).
+        lit_at = int.from_bytes(
+            bytes(rebuilt.image[base + 6:base + 8]), "little")
+        expected_site[6:8] = lit_at.to_bytes(2, "little")
+        text = w_literals[write_sites[address][1]]
+        assert bytes(rebuilt.image[main_segment * 16 + lit_at:
+                                   main_segment * 16 + lit_at + 1 + len(text)]) == \
+            bytes([len(text)]) + text
+        assert bytes(rebuilt.image[base:base + 28]) == expected_site, \
+            f"WriteLn site {address:04X}h"
     for address, (_, _, _) in sorted(assign_sites.items()):
         if not in_plain_span(address):
             continue
         expected_assign = bytearray(split.pre_entry[address:address + 19])
+        # The literal pointer (shape offset +1, `push cs` pool
+        # record) follows TPC's hoisted pool: position discovered,
+        # content pinned. The variable word at +6 is data-segment
+        # stable.
+        base = anchored(address, 17)
+        lit_at = int.from_bytes(
+            bytes(rebuilt.image[base + 1:base + 3]), "little")
+        expected_assign[1:3] = lit_at.to_bytes(2, "little")
+        text = a_literals[assign_sites[address][1]]
+        assert bytes(rebuilt.image[main_segment * 16 + lit_at:
+                                   main_segment * 16 + lit_at + 1 + len(text)]) == \
+            bytes([len(text)]) + text
         expected_assign[15:17] = (0x07D7).to_bytes(2, "little")
         expected_assign[17:19] = system_para.to_bytes(2, "little")
-        rebuilt_assign = rebuilt.image[
-            main_segment * 16 + address:main_segment * 16 + address + 19]
-        assert rebuilt_assign == expected_assign, f"assign site {address:04X}h"
+        assert bytes(rebuilt.image[base:base + 19]) == expected_assign, \
+            f"assign site {address:04X}h"
     mixed_subs = ((14, 0x0789), (27, 0x0701), (41, 0x0789),
                   (52, 0x067B), (57, 0x05FE), (62, 0x0291))
     for address in sorted(mixed_sites):
@@ -753,9 +884,19 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         for rel, helper in mixed_subs:
             expected_mixed[rel + 1:rel + 3] = helper.to_bytes(2, "little")
             expected_mixed[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
-        rebuilt_mixed = rebuilt.image[
-            main_segment * 16 + address:main_segment * 16 + address + 67]
-        assert rebuilt_mixed == expected_mixed, f"mixed site {address:04X}h"
+        base = anchored(address, 17)
+        # The literal pointer (shape offset +20, `push cs` pool
+        # record) follows TPC's hoisted pool: position discovered,
+        # content pinned.
+        lit_at = int.from_bytes(
+            bytes(rebuilt.image[base + 20:base + 22]), "little")
+        expected_mixed[20:22] = lit_at.to_bytes(2, "little")
+        text = m_literals[mixed_sites[address][2]]
+        assert bytes(rebuilt.image[main_segment * 16 + lit_at:
+                                   main_segment * 16 + lit_at + 1 + len(text)]) == \
+            bytes([len(text)]) + text
+        assert bytes(rebuilt.image[base:base + 67]) == expected_mixed, \
+            f"mixed site {address:04X}h"
     for address in sorted(cond_sites):
         if not in_plain_span(address):
             continue
@@ -763,9 +904,19 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         expected_cond = bytearray(split.pre_entry[address:address + length])
         expected_cond[11:13] = (0x08AE).to_bytes(2, "little")
         expected_cond[13:15] = system_para.to_bytes(2, "little")
-        rebuilt_cond = rebuilt.image[
-            main_segment * 16 + address:main_segment * 16 + address + length]
-        assert rebuilt_cond == expected_cond, f"cond site {address:04X}h"
+        base = anchored(address, 13)
+        # The literal pointer (shape offset +6, `push cs` pool
+        # record) follows TPC's hoisted pool: position discovered,
+        # content pinned.
+        lit_at = int.from_bytes(
+            bytes(rebuilt.image[base + 6:base + 8]), "little")
+        expected_cond[6:8] = lit_at.to_bytes(2, "little")
+        text = c_literals[cond_sites[address][1]]
+        assert bytes(rebuilt.image[main_segment * 16 + lit_at:
+                                   main_segment * 16 + lit_at + 1 + len(text)]) == \
+            bytes([len(text)]) + text
+        assert bytes(rebuilt.image[base:base + length]) == expected_cond, \
+            f"cond site {address:04X}h"
     # Per-target check over the whole main segment (the body
     # sites shift with the dropped startup glue, so only counts
     # travel): every resolved far call links against its unit's
@@ -931,6 +1082,10 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                          if in_plain_span(address))
     # Dropped plain-span StackCheck prologues move one fixup each.
     converted += len(plain_dropped)
+    # Dropped file statements move one fixup per helper call from
+    # the blob to TPC's System segment (Assign one, opens and
+    # closes two each with their I/O checks).
+    converted += file_moves
     expected[linked_segments[original_system_seg]] -= converted
     expected[system_para] += 3 + converted
     # Real Crt links with its initialization: TPC's startup calls it

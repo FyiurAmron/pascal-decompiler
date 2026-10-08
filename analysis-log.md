@@ -2276,6 +2276,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | interface far drop | (1800, 13231) | (723, 172) | (2922, 2374) | (169, 0) | 2 |
 | 2026-10-08 | host record to plain vars | (1800, 13231) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 | 2026-10-08 | pre-entry plain checks via S+ | (1800, 13211) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
+| 2026-10-09 | pre-entry file statements | (1808, 13183) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2588,3 +2589,21 @@ and (25, 0) throughout and are omitted.
   emitter). BOMBKI anchors: 2 Assigns, Reset+Rewrite on the
   disk file. Emission waits on the pre-entry statement
   backend (assembler chunks hold every site today).
+
+- Pre-entry file statements landed 2026-10-09 (6 sites: two
+  Assign('pliki.tpu'), Rewrite+Reset opening the disk file,
+  two Closes - offsets 02E6h/0364h/0369h/03BEh hold zero blob
+  refs now). The chunks holding them emit as mixed
+  begin/end procedures (`_asm_groups` converts any piece with
+  statements, not just plain ones); each converted piece
+  inserts a TPC frame, shifting downstream pre-entry offsets.
+  Gate consequence: the exact-equality pre-entry reloc set
+  became a paired-delta map (counts equal, insertions only,
+  order preserved; runs 0/+3/+4/+7/+8 here), and every
+  positioned gate read anchors at a site's own segment-word
+  reloc - never interpolating across a run boundary, whose
+  exact position between relocs is unknowable. Hoisted-pool
+  literal pointers (WriteLn/mixed/cond/assign/site names) move
+  with the pool: position discovered from the rebuilt image,
+  content pinned (length byte plus text). Metric: BOMBKI.PAS
+  (1808, 13183).
