@@ -30,6 +30,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
 from .helpers import shape_offsets
 from .mz import parse_mz
 from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _file_argument
+from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
 if TYPE_CHECKING:
@@ -1221,6 +1222,7 @@ def reconstruct_linked_unit(
         lines.append("end;")
     lines.append("{$S+}")
     lines.append("end.")
-    return UnitSource("\n".join(lines) + "\n",
+    text, _, _ = reindent_plan("\n".join(lines) + "\n", 127)
+    return UnitSource(text,
                       tuple(start for start, _ in analysis.spans),
                       tuple(procedures), global_size)

@@ -28,6 +28,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                      write_mixed_call)
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
+from .reindent import plan as reindent_plan
 
 if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
@@ -3816,4 +3817,5 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     out.append("end.")
     if progress is not None:
         progress(f"emit: {len(out)} lines")
-    return "\n".join(out) + "\n"
+    text, _, _ = reindent_plan("\n".join(out) + "\n", 127)
+    return text

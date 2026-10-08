@@ -2450,3 +2450,19 @@ and (25, 0) throughout and are omitted.
   shared epilogue, one outside-joined top). The
   whole-segment gates verify byte-exact with no gate change.
   Metric: 0F5D (832, 218), 129D (3207, 2476).
+
+- Emitted PAS reindentation landed 2026-10-08
+  (`tpdecomp/reindent.py`, wired at both emission points).
+  Whitespace-only, never dedents; closers align with their
+  opener and unbraced `then` bodies gain a level. Two fixes
+  before landing: the opener set narrowed to what the emitter
+  produces (`begin`/`asm`/`repeat`) - a broader set read the
+  `var`-section layout note's `with` as a block and shifted
+  every later line by +2 - and the nesting scan blanks
+  multi-line `{...}` plus `(*...*)` with cross-line state, so
+  comment prose never shifts depth. TPU outputs are a fixed
+  point (0 lines move); BOMBKI ratios identical
+  (1802, 13231), (832, 218), (3207, 2476), (172, 4); the
+  whole-segment bundle gate rebuilds byte-identical. Count
+  pins now match with `^\s+`; the pilot `repeat` body pins
+  its new 4-space indent.

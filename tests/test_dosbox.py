@@ -616,9 +616,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     assert sources["BOMBKI"].count(
         "  Write(TPD1BC4.Globals.G019C, '%.',"
         " TPD1BC4.Globals.G01D4, '>');") == 15
-    assert len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 = '",
+    assert len(re.findall(r"^[ \t]*if TPD1BC4\.Globals\.G0564 = '",
                           sources["BOMBKI"], re.M)) == 287
-    assert len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 <> '",
+    assert len(re.findall(r"^[ \t]*if TPD1BC4\.Globals\.G0564 <> '",
                           sources["BOMBKI"], re.M)) == 6
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")

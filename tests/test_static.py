@@ -480,6 +480,67 @@ def test_code_ratio_counts_blocks():
     assert code_ratio(retagged) == (11, 4)
 
 
+def test_reindent_nests_without_touching_bytes():
+    """Reindent only ever increases leading whitespace.
+
+    Block depth sets the indent (closers align with their
+    opener, unbraced `then` bodies gain a level); already-deeper
+    lines stay, over-long lines are skipped, comment prose
+    (`with` inside a multi-line `{...}`, `begin` inside
+    `(*...*)`) never shifts depth, and a second pass is a fixed
+    point. TPC ignores leading whitespace, so compiled bytes are
+    untouched (the bundle gate proves it per build).
+    """
+    from tpdecomp.reindent import plan
+    text = ("begin\n"
+            "X := 1;\n"
+            "if C then\n"
+            "begin\n"
+            "Y := 2;\n"
+            "end;\n"
+            "repeat\n"
+            "Z := 3;\n"
+            "until K;\n"
+            "end.\n")
+    new, indented, skipped = plan(text, 127)
+    assert skipped == []
+    assert new.splitlines() == [
+        "begin",
+        "  X := 1;",
+        "  if C then",
+        "  begin",
+        "    Y := 2;",
+        "  end;",
+        "  repeat",
+        "    Z := 3;",
+        "  until K;",
+        "end.",
+    ]
+    again, more, _ = plan(new, 127)
+    assert again == new and more == []
+    # Already-deeper alignment survives; over-long lines skip.
+    deep, indented, skipped = plan("begin\n      X := 1;\nend.\n", 127)
+    assert deep == "begin\n      X := 1;\nend.\n" and indented == []
+    long = "begin\n" + "X" * 126 + ";\nend.\n"
+    _, _, skipped = plan(long, 127)
+    assert len(skipped) == 1
+    # Comment prose never shifts depth.
+    commented = ("var\n"
+                 "  { Synthetic globals\n"
+                 "    data with file I/O otherwise. }\n"
+                 "  G: Integer;\n"
+                 "procedure Q;\n"
+                 "assembler;\n"
+                 "asm\n"
+                 "end;\n"
+                 "begin\n"
+                 "  (* begin *)\n"
+                 "  X := 1;\n"
+                 "end.\n")
+    same, indented, _ = plan(commented, 127)
+    assert same == commented and indented == []
+
+
 def test_bundle_code_ratio_pins():
     """Per-unit decompiled/asm counts for the BOMBKI bundle.
 
@@ -807,7 +868,7 @@ def test_body_word_stores_become_pascal_statements():
     plain = _body_items(split, {}, None, None, None, None, None)
     assert not [line for line in plain if line.stmt]
     text = reconstruct(data, "BOMBKI.EXE")
-    found = re.findall(r"^  (G[0-9A-F]+) := (.+);$", text, re.M)
+    found = re.findall(r"^\s+(G[0-9A-F]+) := (.+);$", text, re.M)
     words = [(name, value) for name, value in found
              if re.fullmatch(r"-?\d+", value)]
     assert len(words) == 155
@@ -1211,12 +1272,12 @@ def test_plain_span16_converts_ifs():
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
-    assert len(re.findall(r"^  WriteLn\(", text, re.M)) == 144
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 144
     # 106 pre-entry plus 158 body then-block compares plus 23
     # goto-dispatch statements (pinned with shape coverage in
     # test_body_string_ifs_emit); `<>` has no body sites.
-    assert len(re.findall(r"^  if G0564 = '", text, re.M)) == 287
-    assert len(re.findall(r"^  if G0564 <> '", text, re.M)) == 6
+    assert len(re.findall(r"^\s+if G0564 = '", text, re.M)) == 287
+    assert len(re.findall(r"^\s+if G0564 <> '", text, re.M)) == 6
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 15
     assert "string at 5FBDh" not in text
@@ -1236,7 +1297,7 @@ def test_plain_span05_converts_writeln_and_assign():
     text = reconstruct(data, "BOMBKI.EXE")
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^  WriteLn\(", text, re.M)) == 144
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 144
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
@@ -1931,9 +1992,10 @@ def test_body_random_statements_emit():
                        "BOMBKI.EXE")
     found = [line for line in text.splitlines() if ":= Random(" in line]
     assert len(found) == 20
-    assert "  G019E := Random(5);" in found
-    assert "  G019E := Random(3) + 1;" in found
-    assert "  G0180 := Random(100) + 1;" in found
+    stripped = [line.strip() for line in found]
+    assert "G019E := Random(5);" in stripped
+    assert "G019E := Random(3) + 1;" in stripped
+    assert "G0180 := Random(100) + 1;" in stripped
 
 
 def test_extractor_signatures_deterministic():
@@ -2218,8 +2280,9 @@ def test_body_crt_statements_emit():
     assert "  Delay(5000);" not in text.splitlines()
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main = bundle["BOMBKI.PAS"]
-    assert "  ClrScr;" in main.splitlines()
-    assert "  Delay(5000);" in main.splitlines()
+    stripped = [line.strip() for line in main.splitlines()]
+    assert "ClrScr;" in stripped
+    assert "Delay(5000);" in stripped
     stub = bundle["_TPD1C0F.PAS"]
     assert "procedure Delay(A: Word); far;" in stub
     assert "procedure Delay(A: Word); external;" in stub
@@ -2374,10 +2437,11 @@ def test_body_readln_statements_emit():
                        "BOMBKI.EXE")
     found = [line for line in text.splitlines() if "ReadLn(" in line]
     assert len(found) == 48
-    assert "  ReadLn(G0564);" in found
-    assert "  ReadLn(G01D0);" in found
-    assert "  ReadLn(G01CC);" in found
-    assert "  ReadLn(G01CA);" in found
+    stripped = [line.strip() for line in found]
+    assert "ReadLn(G0564);" in stripped
+    assert "ReadLn(G01D0);" in stripped
+    assert "ReadLn(G01CC);" in stripped
+    assert "ReadLn(G01CA);" in stripped
 
 
 def test_qualify_segments_bombki():
@@ -3056,13 +3120,13 @@ def test_bundle_decodes_second_unit():
     assert "{$L TPD129D.OBJ}" not in unit
     assert "TPD129D.OBJ" not in bundle
     assert unit.count("  if (") == 3
-    assert len(re.findall(r"^  P[0-9A-F]{4};$", unit, re.M)) == 68
+    assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (`repeat body until G01D6 =
     # 1000`); the other exit's top label joins from outside.
-    assert len(re.findall(r"^  until .+;$", unit, re.M)) == 1
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 1
     assert "  until TPD1BC4.Globals.G01D6 = 1000;" in unit.splitlines()
     assert "    jne L49EC" in unit.splitlines()
-    assert len(re.findall(r"^  if ", unit, re.M)) == 580
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 580
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.Globals.G019E);") == 2
     assert unit.count("Random(") == 77
@@ -3116,19 +3180,19 @@ def test_bundle_decodes_multispan_unit():
     assert unit.count("Random(") == 4
     # 21 bare inter-unit calls convert on shape alone (no
     # catalogue: armless far calls into observed entries).
-    assert len(re.findall(r"^  P[0-9A-F]{4};$", unit, re.M)) == 21
+    assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 21
     # Twelve far-form numeric repeats (`repeat body until G01D6
     # <> N`); the trio with epilogue jumps stays bytes (their
     # tops persist as asm targets).
-    assert len(re.findall(r"^  until .+;$", unit, re.M)) == 12
-    assert len(re.findall(r"^  repeat$", unit, re.M)) == 12
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 12
+    assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 12
     assert "  until TPD1BC4.Globals.G01D6 <> 5;" in unit.splitlines()
     for top in ("L15ED", "L1707", "L1821"):
         assert f"    jmp {top}" in unit.splitlines()
-    assert len(re.findall(r"^  if ", unit, re.M)) == 118
-    assert len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 = '",
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 118
+    assert len(re.findall(r"^\s+if TPD1BC4\.Globals\.G0564 = '",
                           unit, re.M)) \
-        + len(re.findall(r"^  if TPD1BC4\.Globals\.G0564 <> '",
+        + len(re.findall(r"^\s+if TPD1BC4\.Globals\.G0564 <> '",
                          unit, re.M)) == 93
     assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := 0;$",
                           unit, re.M)) == 10
@@ -3156,9 +3220,9 @@ def test_body_numeric_ifs_emit():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main = bundle["BOMBKI.PAS"]
-    const = re.findall(r"^  if TPD1BC4\.Globals\.G[0-9A-F]{4} [<>=]+ "
+    const = re.findall(r"^\s+if TPD1BC4\.Globals\.G[0-9A-F]{4} [<>=]+ "
                        r"-?\d+ then$", main, re.M)
-    var = re.findall(r"^  if TPD1BC4\.Globals\.G[0-9A-F]{4} [<>=]+ "
+    var = re.findall(r"^\s+if TPD1BC4\.Globals\.G[0-9A-F]{4} [<>=]+ "
                      r"TPD1BC4\.Globals\.G[0-9A-F]{4} then$", main, re.M)
     assert len(const) == 90
     assert len(var) == 9
@@ -3282,7 +3346,7 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "Globals.G0664 := 50;" in decoded_interface
     assert "db $E9, $24, $FF" not in decoded_interface
     assert "label L03C8, L04A4;" in decoded_interface
-    assert "  L03C8:\n  Sound(100);" in decoded_interface
+    assert "    L03C8:\n    Sound(100);" in decoded_interface
     assert "  L04A4:\n  NoSound;" in decoded_interface
     # The tune loop tests KeyPressed through far-form
     # repeat-until (`repeat body until KeyPressed`, probe
@@ -3290,8 +3354,8 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     # with `jne`-over plus backward-`jmp`, which neither the
     # short repeat (`je`-back) nor while-break (trampoline)
     # matches.
-    assert "  repeat\n  L03C8:\n  Sound(100);" in decoded_interface
-    assert "  WriteLn('TICK !!!');\n  until KeyPressed;" \
+    assert "  repeat\n    L03C8:\n    Sound(100);" in decoded_interface
+    assert "    WriteLn('TICK !!!');\n  until KeyPressed;" \
         in decoded_interface
     assert "    jne L04A4" not in decoded_interface
     assert "    jmp L03C8" not in decoded_interface
@@ -3314,8 +3378,8 @@ def test_bundle_merges_filler_and_annotates_stdlib():
         assert f"procedure {name}{params}; external;\n" in frameless_unit
     for entry in ("ClrScr", "NoSound", "KeyPressed", "ReadKey", "P000D"):
         assert f"procedure {entry}; far;\n" in frameless_unit
-    assert "  ClrScr;" in main.splitlines()
-    assert "  Delay(5000);" in main.splitlines()
+    assert "ClrScr;" in [line.strip() for line in main.splitlines()]
+    assert "Delay(5000);" in [line.strip() for line in main.splitlines()]
     assert "TPDR1C0F + " not in main
     obj = make_binary_object(b"\x90" * 8, "P", extra_publics={"Q": 8})
     assert b"TPDR1D49" not in obj and b"\x01Q" in obj

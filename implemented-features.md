@@ -575,3 +575,23 @@ patch). Observed entries inside matched blocks promote to real
 TPU procedure names where 7.0/7.01 agree (BOMBKI 1C0Fh: ClrScr,
 Delay, KeyPressed, NoSound, ReadKey, Sound, TextBackground,
 TextColor; Dos GetTime); the patched 1B4Ch keeps P-numbers.
+
+## Emitted source reindentation
+
+`tpdecomp/reindent.py` reindents under-indented lines of every
+emitted PAS unit at the two emission points (`reconstruct` for
+the main program, `reconstruct_linked_unit` for guest units).
+Whitespace only and never dedenting: a line's correct indent is
+two spaces per enclosing block (`begin`/`asm`/`repeat`,
+closed by `end`/`until`), closers align with their opener, an
+unbraced `then` body gains a level, already-deeper lines
+(hand-placed `WriteLn` continuations, wrapped `label`
+declarations) stay, and lines that would exceed the 127-column
+Error 11 limit are skipped. Only blocks the emitter produces
+are tracked, and `{...}`/`(*...*)` comments (including
+multi-line ones) plus string literals are blanked before the
+nesting scan, so prose like the `var`-section layout note
+(which contains `with`) never shifts depth. TPC ignores
+leading whitespace, so compiled bytes are untouched (the
+bundle gate rebuilds byte-identical); the metric is
+indent-insensitive and all count pins match with `^\s+`.
