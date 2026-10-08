@@ -554,9 +554,9 @@ def test_bundle_code_ratio_pins():
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1800, 13231)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 218)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2922, 2476)
-    assert code_ratio(bundle["TPD1BC4.PAS"]) == (169, 4)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2922, 2374)
+    assert code_ratio(bundle["TPD1BC4.PAS"]) == (169, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
 
@@ -3083,11 +3083,11 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 2922 pascal, 2476 asm (54.1% pas)\n" in report
+    assert "TPD129D.PAS: 2922 pascal, 2374 asm (55.2% pas)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
-    assert "TPD0F5D.PAS: 723 pascal, 218 asm (76.8% pas)\n" in report
-    assert "TPD1BC4.PAS: 169 pascal, 4 asm (97.7% pas)\n" in report
+    assert "TPD0F5D.PAS: 723 pascal, 172 asm (80.8% pas)\n" in report
+    assert "TPD1BC4.PAS: 169 pascal, 0 asm (100.0% pas)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
 
@@ -3130,6 +3130,10 @@ def test_bundle_decodes_second_unit():
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.Globals.G019E);") == 2
     assert unit.count("Random(") == 77
+    # Checked prologues regenerate under the ambient {$S+}
+    # (probe STACKCHECK): no hand-emitted pair, no directives.
+    assert "TPDR1C71 + 02CDh" not in unit
+    assert "{$S-}" not in unit and "{$S+}" not in unit
     assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := 0;$",
                           unit, re.M)) == 18
     assert len(re.findall(r"TPD1BC4\.Globals\.G[0-9A-F]{4} := "
@@ -3178,6 +3182,10 @@ def test_bundle_decodes_multispan_unit():
     assert len(re.findall(r"(?<!Ln)Write\(", unit)) == 15
     assert unit.count("ReadLn(") == 15
     assert unit.count("Random(") == 4
+    # Checked prologues regenerate under the ambient {$S+}
+    # (probe STACKCHECK): no hand-emitted pair, no directives.
+    assert "TPDR1C71 + 02CDh" not in unit
+    assert "{$S-}" not in unit and "{$S+}" not in unit
     # 21 bare inter-unit calls convert on shape alone (no
     # catalogue: armless far calls into observed entries).
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 21
@@ -3360,6 +3368,11 @@ def test_bundle_merges_filler_and_annotates_stdlib():
     assert "  repeat\n    Sound(100);" in decoded_interface
     assert "    WriteLn('TICK !!!');\n  until KeyPressed;" \
         in decoded_interface
+    # Checked prologue regenerates under the ambient {$S+}
+    # (probe STACKCHECK): no hand-emitted pair, no directives.
+    assert "TPDR1C71 + 02CDh" not in decoded_interface
+    assert "{$S-}" not in decoded_interface \
+        and "{$S+}" not in decoded_interface
     assert "    jne L04A4" not in decoded_interface
     assert "    jmp L03C8" not in decoded_interface
     assert "{$L TPD1BC4.OBJ}" not in decoded_interface

@@ -609,3 +609,19 @@ the main program prunes `plabel` lines with no textual
 reference per procedure group (`_drop_dead_plabels`), where
 comments and asm-local `@L` uses never count. Labels emit no
 code, so the bundle gate rebuilds byte-identical.
+
+## Unit StackCheck via ambient {$S+}
+
+Checked guest procedures carry no hand-emitted prologue
+pair and no directives: a span opening with the framed
+StackCheck pair (`xor ax, ax` plus the far call every
+checked span of the unit agrees on) drops it and compiles
+under the ambient `{$S+}` (probe STACKCHECK in
+build/tmp/stackcheck_probe.py proves TPC generates the
+identical `55 89 E5 31 C0 9A` prologue for a far procedure;
+a 12-byte frame-check-epilogue span stands empty).
+Directives are transitions only - `{$S+}` is the default,
+so a fully checked unit has none and no dead restore
+precedes `end.` TPC's check sits at its own 02CDh (same
+System layout), so only the segment word moves, blob to
+stock System, with a real reloc the gate pins.

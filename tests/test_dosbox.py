@@ -622,6 +622,33 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                           sources["BOMBKI"], re.M)) == 6
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
+    # Dropped StackCheck prologues (source units compile checked
+    # spans under the ambient {$S+}, probe STACKCHECK in
+    # build/tmp/stackcheck_probe.py): the original pair
+    # regenerates with TPC's own 02CDh (same System layout in
+    # this link, so no offset substitution), and only the
+    # segment word moves, blob to stock System. Spans detected
+    # exactly like the emitter (frame, xor, far call into the
+    # original System, unanimous per unit).
+    dropped_checks: dict[int, list[int]] = {}
+    for unit_para in (0x0F5D, 0x129D, 0x1BC4):
+        check_spans = analyse_unit(original_data, unit_para)
+        check_base = unit_para * 16
+        check_code = original.image[check_base:
+                                    check_base + check_spans.size]
+        check_offs = set()
+        pairs = []
+        for span_start, _ in check_spans.spans:
+            pair = bytes(check_code[span_start:span_start + 10])
+            if pair[:3] == b"\x55\x89\xe5" and pair[3:5] == b"\x31\xC0" \
+                    and pair[5] == 0x9A and int.from_bytes(
+                        pair[8:10], "little") == original_system_seg:
+                check_offs.add(int.from_bytes(pair[6:8], "little"))
+                pairs.append(span_start)
+        assert check_offs == {0x02CD}, (hex(unit_para), check_offs)
+        dropped_checks[unit_para] = pairs
+    assert {para: len(spans) for para, spans in dropped_checks.items()} == \
+        {0x0F5D: 12, 0x129D: 33, 0x1BC4: 1}
     spans = _procedure_spans(split.pre_entry)
     def in_plain_span(addr):
         return any(start in plain and start <= addr < end
@@ -956,6 +983,12 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                         system_para.to_bytes(2, "little")
                     assert linked_segment * 16 + address + relative + 3 \
                         in rebuilt.reloc_linear()
+            # Dropped StackCheck prologue (see above): only the
+            # segment word moves.
+            assert dropped_checks[start_para] == [0x022B]
+            expected[0x022B + 8:0x022B + 10] = \
+                system_para.to_bytes(2, "little")
+            assert linked_segment * 16 + 0x022B + 8 in rebuilt.reloc_linear()
         if start_para == 0x0F5D:
             # The source-emitted game unit regenerates its 12
             # per-procedure literal runs and every converted call
@@ -981,6 +1014,16 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                     unit_code[body_start:body_end], body_start,
                     {offset for offset in unit_relocs
                      if body_start <= offset < body_end})
+                if span_start in dropped_checks[start_para]:
+                    # Dropped StackCheck prologue (see above):
+                    # TPC regenerates frame, xor and its own far
+                    # call, so only the segment word moves.
+                    assert body[0].raw == b"\x31\xC0"
+                    assert body[1].raw[:3] == b"\x9A\xCD\x02"
+                    expected[span_start + 8:span_start + 10] = \
+                        system_para.to_bytes(2, "little")
+                    assert linked_segment * 16 + span_start + 8 \
+                        in rebuilt.reloc_linear()
                 index = 0
                 while index < len(body):
                     byte_length = 0
@@ -1071,6 +1114,16 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                     unit_code[body_start:body_end], body_start,
                     {offset for offset in unit_relocs
                      if body_start <= offset < body_end})
+                if span_start in dropped_checks[start_para]:
+                    # Dropped StackCheck prologue (see above):
+                    # TPC regenerates frame, xor and its own far
+                    # call, so only the segment word moves.
+                    assert body[0].raw == b"\x31\xC0"
+                    assert body[1].raw[:3] == b"\x9A\xCD\x02"
+                    expected[span_start + 8:span_start + 10] = \
+                        system_para.to_bytes(2, "little")
+                    assert linked_segment * 16 + span_start + 8 \
+                        in rebuilt.reloc_linear()
                 index = 0
                 while index < len(body):
                     byte_length = 0

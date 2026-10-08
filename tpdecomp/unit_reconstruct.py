@@ -1094,7 +1094,13 @@ def reconstruct_linked_unit(
     Every located span becomes one far procedure preceded by its
     literal run: native statements regenerate each run's records in
     first-use order, frames and far epilogues regenerate, and the
-    remaining instructions stay BASM. `globals_host` names the unit
+    remaining instructions stay BASM. A span opening with the
+    framed StackCheck pair (`xor ax, ax` plus the far call every
+    checked span agrees on) drops it and compiles under the
+    ambient `{$S+}` instead (probe STACKCHECK in
+    build/tmp/stackcheck_probe.py: TPC generates the identical
+    prologue itself); directives are transitions only, since the
+    default needs no emitting. `globals_host` names the unit
     hosting the shared synthetic data record; None hosts it here
     (the pilot shape). Returns None unless every span, run, and the
     zero tail converts - otherwise the segment keeps its OMF bytes.
@@ -1154,20 +1160,54 @@ def reconstruct_linked_unit(
 
     procedures: List[str] = []
     bodies: List[Tuple[List[str], Dict[int, str]]] = []
+    needs_check: List[bool] = []
+    span_bodies: List[Tuple[str, int, int, List[Insn],
+                            Optional[int]]] = []
     for start, end in analysis.spans:
         procedure = entries.get(start, f"P{start:04X}")
         if segment[start:start + 3] != b"\x55\x89\xE5" \
                 or segment[end - 2:end] != b"\x5D\xCB":
             return None
-        body_start, body_end = start + 3, end - 2
-        instructions = disassemble(segment[body_start:body_end], body_start,
-                                   {o for o in relocs
-                                    if body_start <= o < body_end})
-        if not instructions or instructions[0].addr != body_start \
-                or instructions[-1].end != body_end:
+        full = disassemble(segment[start + 3:end - 2], start + 3,
+                           {o for o in relocs if start + 3 <= o < end - 2})
+        if not full or full[0].addr != start + 3 \
+                or full[-1].end != end - 2:
             return None
         if any(left.end != right.addr
-               for left, right in zip(instructions, instructions[1:])):
+               for left, right in zip(full, full[1:])):
+            return None
+        # A framed StackCheck pair (`xor ax, ax` plus a far call
+        # into System) at the prologue: every checked span must
+        # agree on the helper, else nothing converts this way.
+        check_off = None
+        if len(full) >= 2 and full[0].raw == b"\x31\xC0" \
+                and len(full[1].raw) == 5 \
+                and full[1].far_call is not None \
+                and full[1].far_call[0] == system_seg:
+            check_off = full[1].far_call[1]
+        span_bodies.append((procedure, start, end, full, check_off))
+    offs = {off for _, _, _, _, off in span_bodies if off is not None}
+    check = next(iter(offs)) if len(offs) == 1 else None
+    for procedure, start, end, full, span_off in span_bodies:
+        body_end = end - 2
+        if check is not None and span_off == check:
+            cut = True
+            instructions, body_start = full[2:], start + 10
+            needs = True
+        else:
+            cut = False
+            instructions, body_start = full, start + 3
+            needs = False
+        if not instructions:
+            # Only a span that was exactly frame, check and
+            # epilogue may stand empty: an empty checked
+            # procedure regenerates all three (probe STACKCHECK
+            # in build/tmp/stackcheck_probe.py); anything else
+            # keeps the OMF path.
+            if not cut or body_start != body_end:
+                return None
+        elif instructions[0].addr != body_start \
+                or instructions[-1].end != body_end:
             return None
         frame = frame_of(instructions)
         if frame.params or frame.param_bytes:
@@ -1202,6 +1242,7 @@ def reconstruct_linked_unit(
         source_lines, pascal_labels = emitted
         procedures.append(procedure)
         bodies.append((source_lines, pascal_labels))
+        needs_check.append(needs)
 
     if any(segment[analysis.spans[-1][1]:]):
         return None
@@ -1224,9 +1265,15 @@ def reconstruct_linked_unit(
     lines.append("implementation")
     if dependencies:
         lines.append("uses " + ", ".join(dependencies) + ";")
-    lines.append("{$S-}")
+    # Stack checking is on by default: emit transitions only, and
+    # no dead restore (nothing follows the last procedure).
+    state = True
     span_procs = list(zip(starts, procedures))
-    for (start, procedure), (source_lines, pascal_labels) in zip(span_procs, bodies):
+    for (start, procedure), (source_lines, pascal_labels), needs in zip(
+            span_procs, bodies, needs_check):
+        if needs != state:
+            lines.append("{$S+}" if needs else "{$S-}")
+            state = needs
         if start in entries:
             lines.append(f"procedure {procedure};")
         else:
@@ -1236,7 +1283,6 @@ def reconstruct_linked_unit(
         lines.append("begin")
         lines.extend(source_lines)
         lines.append("end;")
-    lines.append("{$S+}")
     lines.append("end.")
     text, _, _ = reindent_plan("\n".join(lines) + "\n", 127)
     return UnitSource(text,

@@ -2272,6 +2272,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | unit numeric repeats | (1802, 13231) | (832, 218) | (3207, 2476) | (172, 4) | 2 |
 | 2026-10-08 | emitted PAS reindent | (1802, 13231) | (832, 218) | (3207, 2476) | (172, 4) | 2 |
 | 2026-10-08 | unused label drop | (1800, 13231) | (723, 218) | (2922, 2476) | (169, 4) | 2 |
+| 2026-10-08 | unit StackCheck via S+ | (1800, 13231) | (723, 172) | (2922, 2374) | (169, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2485,3 +2486,22 @@ and (25, 0) throughout and are omitted.
   code, so the bundle gate rebuilds byte-identical with no
   gate change. Metric: (1800, 13231), (723, 218),
   (2922, 2476), (169, 4).
+
+- Unit StackCheck prologues regenerate via ambient {$S+}
+  2026-10-08 (46 sites: 12 in 0F5D, 33 in 129D, 1 in 1BC4 -
+  1BC4 carries no asm at all now). Probe STACKCHECK in
+  build/tmp/stackcheck_probe.py proves TPC generates the
+  identical `55 89 E5 31 C0 9A` prologue for a far procedure
+  mixing asm and Pascal (S- control skips the pair); the
+  emitter drops the hand-emitted pair per span (unanimous
+  helper per unit, else the old shape stays) and emits
+  directive transitions only - S+ is the default, so a fully
+  checked unit carries no directives at all, and no dead
+  restore precedes `end.` A span that was exactly
+  frame-check-epilogue (129D 9263, 12 bytes) stands empty.
+  The gate pins TPC's own 02CDh (same System layout in this
+  link, so only the segment word moves blob-to-stock with a
+  real reloc). Metric: (723, 172), (2922, 2374), (169, 0).
+  Remainder of the TPDR1C71 ditch: Write/Read helper arms
+  (blocked on the segment-budget decision), the SSeg-x80 and
+  one-off stragglers (survey first), and main's 18 checks.
