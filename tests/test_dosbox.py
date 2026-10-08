@@ -18,9 +18,10 @@ from tpdecomp.project import link_objects, reconstruct_bundle
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.segments import analyse_unit, qualify_segments
 from tpdecomp.reconstruct import (
-    _cond_sites, _file_sites, _plain_spans, _pre_entry_listing,
-    _pre_entry_segments, _procedure_spans, _qualify_file_sites,
-    _readln_sites, _strassign_sites, _var_items,
+    _cond_sites, _file_sites, _longdiv_sites, _plain_spans,
+    _pre_entry_listing, _pre_entry_segments, _procedure_spans,
+    _qualify_file_sites, _qualify_longdiv_sites, _qualify_read_sites,
+    _readint_sites, _readln_sites, _strassign_sites, _var_items,
     _var_name_map, _writemix_sites, _writeln_sites, analyse, body_bytes,
     normalized_body, render_data_inline,
 )
@@ -726,17 +727,21 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         if shape.name in ("text_read_str", "text_readln", "io_check"):
             new_helpers.setdefault(shape.name, offset)
     assert set(new_helpers) == {"text_read_str", "text_readln", "io_check"}
-    # TPC's file-helper offsets are discovered, not pinned: Assign,
-    # Reset/Rewrite, Close and the check move per link (the game's
-    # own are 02E6h, 0364h/0369h, 03BEh, 0291h).
-    file_helpers = {}
+    # Every TPC helper offset in one table (discovered, not
+    # pinned): the file quartet, the Read integer arm and its
+    # closer, and the LongInt cores.
+    tpc_helpers = {}
     for offset, shape in new_shapes.items():
-        if shape.name in ("file_assign", "file_open_reset",
-                          "file_open_rewrite", "file_close", "io_check"):
-            file_helpers.setdefault(shape.name, offset)
-    assert set(file_helpers) == {"file_assign", "file_open_reset",
+        tpc_helpers.setdefault(shape.name, offset)
+    assert {"file_assign", "file_open_reset", "file_open_rewrite",
+            "file_close", "io_check", "text_read_int",
+            "text_write_close", "long_div", "str_insert", "str_eq",
+            "text_write_str", "text_writeln", "text_write_long",
+            "text_write_char"} <= set(tpc_helpers)
+    file_helpers = {name: tpc_helpers[name]
+                    for name in ("file_assign", "file_open_reset",
                                  "file_open_rewrite", "file_close",
-                                 "io_check"}
+                                 "io_check")}
     # Qualified exactly like the emitter (shared helper): the file
     # must name a Text variable, an Assign name a known record, no
     # jump may land inside, the shape within one span.
@@ -837,8 +842,10 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         assert file_off in file_map
         expected_site = bytearray(split.pre_entry[address:address + 28])
         expected_site[1:3] = file_map[file_off].to_bytes(2, "little")
-        for rel, helper in ((13, 0x0701), (18, 0x05DD), (23, 0x0291)):
-            expected_site[rel + 1:rel + 3] = helper.to_bytes(2, "little")
+        for rel, helper in ((13, "text_write_str"),
+                            (18, "text_writeln"), (23, "io_check")):
+            expected_site[rel + 1:rel + 3] = \
+                tpc_helpers[helper].to_bytes(2, "little")
             expected_site[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
         base = anchored(address, 16)
         # The literal pointer follows TPC's hoisted pool (position
@@ -868,12 +875,17 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         assert bytes(rebuilt.image[main_segment * 16 + lit_at:
                                    main_segment * 16 + lit_at + 1 + len(text)]) == \
             bytes([len(text)]) + text
-        expected_assign[15:17] = (0x07D7).to_bytes(2, "little")
+        # The bounded-copy core is discovered by fingerprint: the
+        # linked System subset moves with the converted statement
+        # set, so its offset is not a constant.
+        expected_assign[15:17] = tpc_helpers["str_insert"].to_bytes(
+            2, "little")
         expected_assign[17:19] = system_para.to_bytes(2, "little")
         assert bytes(rebuilt.image[base:base + 19]) == expected_assign, \
             f"assign site {address:04X}h"
-    mixed_subs = ((14, 0x0789), (27, 0x0701), (41, 0x0789),
-                  (52, 0x067B), (57, 0x05FE), (62, 0x0291))
+    mixed_subs = ((14, "text_write_long"), (27, "text_write_str"),
+                   (41, "text_write_long"), (52, "text_write_char"),
+                   (57, "text_write_close"), (62, "io_check"))
     for address in sorted(mixed_sites):
         if not in_plain_span(address):
             continue
@@ -882,7 +894,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         expected_mixed = bytearray(split.pre_entry[address:address + 67])
         expected_mixed[1:3] = file_map[file_off].to_bytes(2, "little")
         for rel, helper in mixed_subs:
-            expected_mixed[rel + 1:rel + 3] = helper.to_bytes(2, "little")
+            expected_mixed[rel + 1:rel + 3] = \
+                tpc_helpers[helper].to_bytes(2, "little")
             expected_mixed[rel + 3:rel + 5] = system_para.to_bytes(2, "little")
         base = anchored(address, 17)
         # The literal pointer (shape offset +20, `push cs` pool
@@ -902,7 +915,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             continue
         _, _, _, length, _ = cond_sites[address]
         expected_cond = bytearray(split.pre_entry[address:address + length])
-        expected_cond[11:13] = (0x08AE).to_bytes(2, "little")
+        expected_cond[11:13] = tpc_helpers["str_eq"].to_bytes(
+            2, "little")
         expected_cond[13:15] = system_para.to_bytes(2, "little")
         base = anchored(address, 13)
         # The literal pointer (shape offset +6, `push cs` pool
@@ -917,6 +931,54 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             bytes([len(text)]) + text
         assert bytes(rebuilt.image[base:base + length]) == expected_cond, \
             f"cond site {address:04X}h"
+    # Numeric Read sites (probe RDPLAIN): the file word (the
+    # game's disk file) and the destination store keep their
+    # offsets, while TPC's integer arm, the Write closer and
+    # IOResult replace the blob trio. Qualified exactly like the
+    # emitter: Text file, modeled Word/Integer destination.
+    gate_word_names = {off: (n, k) for off, (n, k) in var_names.items()
+                       if k in ("word", "integer")}
+    gate_long_names = {off: n for off, (n, k) in var_names.items()
+                       if k == "longint"}
+    gate_int_names = {off: n for off, (n, k) in var_names.items()
+                      if k == "integer"}
+    qualified_reads = _qualify_read_sites(
+        _readint_sites(split.pre_entry, pre_relocs, helpers),
+        text_names, gate_word_names, file_targets, file_spans)
+    assert len(qualified_reads) == 70
+    assert sources["BOMBKI"].count("Read(TPD1BC4.G007E, ") == 70
+    for address, (_, _, terminator, length) in sorted(qualified_reads.items()):
+        assert not terminator
+        base = anchored(address, 8)
+        expected_read = bytearray(split.pre_entry[address:address + length])
+        assert expected_read[1:3] == (0x7E).to_bytes(2, "little")
+        expected_read[6:8] = tpc_helpers["text_read_int"].to_bytes(
+            2, "little")
+        expected_read[8:10] = system_para.to_bytes(2, "little")
+        expected_read[14:16] = tpc_helpers["text_write_close"].to_bytes(
+            2, "little")
+        expected_read[16:18] = system_para.to_bytes(2, "little")
+        expected_read[19:21] = tpc_helpers["io_check"].to_bytes(
+            2, "little")
+        expected_read[21:23] = system_para.to_bytes(2, "little")
+        assert bytes(rebuilt.image[base:base + length]) == expected_read, \
+            f"read site {address:04X}h"
+    # The LongInt div-assign (same probe): only the core call
+    # words move; both operands and stores keep their offsets.
+    qualified_divs = _qualify_longdiv_sites(
+        _longdiv_sites(split.pre_entry, pre_relocs, helpers),
+        gate_long_names, gate_int_names, file_targets, file_spans)
+    assert sorted(qualified_divs) == [0x7FA4]
+    assert "TPD1BC4.G021A := TPD1BC4.G021A div TPD1BC4.G018C;" \
+        in sources["BOMBKI"]
+    for address, (_, _, length) in sorted(qualified_divs.items()):
+        base = anchored(address, 18)
+        expected_div = bytearray(split.pre_entry[address:address + length])
+        expected_div[16:18] = tpc_helpers["long_div"].to_bytes(
+            2, "little")
+        expected_div[18:20] = system_para.to_bytes(2, "little")
+        assert bytes(rebuilt.image[base:base + length]) == expected_div, \
+            f"div site {address:04X}h"
     # Per-target check over the whole main segment (the body
     # sites shift with the dropped startup glue, so only counts
     # travel): every resolved far call links against its unit's
@@ -1086,6 +1148,10 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # the blob to TPC's System segment (Assign one, opens and
     # closes two each with their I/O checks).
     converted += file_moves
+    # Converted numeric Reads move three fixups each (integer
+    # arm, closer, IOResult); the div-assign moves its one core
+    # call.
+    converted += 3 * len(qualified_reads) + len(qualified_divs)
     expected[linked_segments[original_system_seg]] -= converted
     expected[system_para] += 3 + converted
     # Real Crt links with its initialization: TPC's startup calls it

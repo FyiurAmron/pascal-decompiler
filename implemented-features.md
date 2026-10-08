@@ -668,6 +668,23 @@ interpolating across a run boundary. Hoisted-pool pointers
 move with the pool - position discovered from the rebuilt
 image, content pinned (length byte plus text).
 
+## Pre-entry reads and LongInt division
+
+Seventy `Read(F, G)` statements convert through the mixed-piece
+path (probe RDPLAIN in build/tmp/readplain_probe.py pins the
+template: file setup, the integer arm, the destination store,
+the Write closer, IOResult), qualified exactly like the file
+family (Text file, modeled Word/Integer destination - Byte
+and LongInt destinations stay, outside the word arm's
+contract). The one LongInt `L := L div M` converts as an
+operator statement (`long_div_assign`: the Integer source
+sign-extends into the divisor, the destination loads as the
+dividend and stores the quotient). The converted statement
+set changes which System blocks TPC links, so per-link helper
+offsets drift: every helper offset in the gate's positioned
+asserts is discovered by fingerprint from the linked System,
+never a measured constant.
+
 ## Shared vars without the record
 
 One unit declares the shared data model as ordinary

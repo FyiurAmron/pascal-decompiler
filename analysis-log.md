@@ -2277,6 +2277,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | host record to plain vars | (1800, 13231) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 | 2026-10-08 | pre-entry plain checks via S+ | (1800, 13211) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 | 2026-10-09 | pre-entry file statements | (1808, 13183) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
+| 2026-10-09 | pre-entry reads + div | (1879, 12704) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2607,3 +2608,21 @@ and (25, 0) throughout and are omitted.
   with the pool: position discovered from the rebuilt image,
   content pinned (length byte plus text). Metric: BOMBKI.PAS
   (1808, 13183).
+
+- Pre-entry numeric Reads and the LongInt div-assign landed
+  2026-10-09 (70 `Read(TPD1BC4.G007E, G)` statements plus
+  `G021A := G021A div G018C;` - blob offsets 072Dh and 07FAh
+  drop to 10 and 0 refs; the 10 left are unmodeled
+  destinations: 9 byte reads and one LongInt double-store,
+  both outside the word-arm contract). Probe RDPLAIN in
+  build/tmp/readplain_probe.py pins both TPC templates
+  byte-against the game shapes (the plain `Read` ends with
+  the Write closer plus IOResult, never probe-verified
+  before; the div template sign-extends the Integer source
+  into the cx:bx divisor). Gate hardening: the converted
+  statement set changes which System blocks TPC links, so
+  per-link helper offsets drift (str_insert moved off 07D7h,
+  str_eq off 08AEh) - every helper pin in the positioned
+  asserts is now discovered by fingerprint from the linked
+  System instead of a measured constant. Metric: BOMBKI.PAS
+  (1879, 12704).

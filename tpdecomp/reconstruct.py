@@ -17,7 +17,7 @@ from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      close_call,
                      crt_call, db_note, disassemble, if_cond_text,
-                     long_arith_assign,
+                     long_arith_assign, long_div_assign,
                      num_cond, random_call, read_int_call, readln_call,
                      repeat_bool_end, repeat_bool_far_end,
                      repeat_cond_end, repeat_cond_text,
@@ -510,6 +510,98 @@ def _file_sites(data: bytes, relocs: Set[int],
                 file_off, length = got
                 sites[group[n].addr] = ("close", file_off, 0, length)
     return sites, {off: value for off, value in literals.items() if value}
+
+
+def _readint_sites(data: bytes, relocs: Set[int],
+                   helpers: Dict[int, HelperShape]
+                   ) -> Dict[int, Tuple[int, Tuple[str, int], bool, int]]:
+    """Numeric Read/ReadLn call sites of a pre-entry.
+
+    Returns `sites` mapping a site's first address to its (file
+    offset, destination, terminator flag, byte length) per
+    disasm.read_int_call. No literal is involved, so there is
+    nothing to hoist or merge.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple[int, Tuple[str, int], bool, int]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = read_int_call(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+    return sites
+
+
+def _longdiv_sites(data: bytes, relocs: Set[int],
+                   helpers: Dict[int, HelperShape]
+                   ) -> Dict[int, Tuple[int, int, int]]:
+    """LongInt `L := L div M` sites of a pre-entry.
+
+    Returns `sites` mapping a site's first address to its
+    (destination offset, source offset, byte length) per
+    disasm.long_div_assign.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple[int, int, int]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = long_div_assign(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+    return sites
+
+
+def _qualify_shape_sites(sites: Dict, targets: Set[int],
+                         spans: list) -> Dict:
+    """Drop any site a jump enters or that crosses a procedure span.
+
+    Shared by every pre-entry statement family: pieces cut at
+    span ends, and a converted shape's middle has no source
+    position to label.
+    """
+    return {addr: site for addr, site in sites.items()
+            if not any(addr < t < addr + site[-1] for t in targets)
+            and any(s0 <= addr and addr + site[-1] <= s1
+                   for s0, s1 in spans)}
+
+
+def _qualify_read_sites(
+        read_sites: Dict[int, Tuple[int, Tuple[str, int], bool, int]],
+        text_names: Dict[int, str],
+        word_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[int, Tuple[str, int], bool, int]]:
+    """Numeric Read sites safe to convert, shared by emitter and gate.
+
+    The file must name a Text variable and the destination a
+    modeled Word/Integer global (Byte and LongInt destinations
+    stay unconverted: byte vars are unmodeled, the LongInt form
+    stores a double word the word arm never produces).
+    """
+    return {addr: (file_off, dest, terminator, length)
+            for addr, (file_off, dest, terminator, length)
+            in _qualify_shape_sites(read_sites, targets, spans).items()
+            if file_off in text_names and dest[0] == "word"
+            and dest[1] in word_names}
+
+
+def _qualify_longdiv_sites(
+        longdiv_sites: Dict[int, Tuple[int, int, int]],
+        long_names: Dict[int, str], int_names: Dict[int, str],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[int, int, int]]:
+    """LongInt div-assign sites safe to convert, shared by emitter and gate.
+
+    The destination must name a modeled LongInt and the source a
+    modeled Integer (the template sign-extends a 16-bit source
+    into the divisor).
+    """
+    return {addr: (dst, src, length)
+            for addr, (dst, src, length)
+            in _qualify_shape_sites(longdiv_sites, targets, spans).items()
+            if dst in long_names and src in int_names}
 
 
 def _qualify_file_sites(
@@ -1038,7 +1130,10 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None,
                      word_names: Optional[Dict[int, str]] = None,
                      readln: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
-                     files: Optional[Dict[int, Tuple[str, int, int, int]]] = None
+                     files: Optional[Dict[int, Tuple[str, int, int, int]]] = None,
+                     readints: Optional[Dict[int, Tuple[int, Tuple[str, int], bool, int]]] = None,
+                     longdivs: Optional[Dict[int, Tuple[int, int, int]]] = None,
+                     long_names: Optional[Dict[int, str]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -1091,6 +1186,15 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     statement wherever it sits; its Assign name joins the hoisted
     set so no db copy doubles the TPC-hoisted literal, and its
     piece emits as a mixed `begin...end` procedure instead.
+    `readints` maps a numeric Read site to its (file offset,
+    destination, terminator, byte length) per disasm.read_int_call
+    (probe RDPLAIN): the file names a Text variable and the
+    destination a modeled Word/Integer global, so it becomes a
+    `Read`/`ReadLn(F, G);` statement under the same rules.
+    `longdivs` maps a LongInt `L := L div M` site to its
+    (destination, source, byte length) per disasm.long_div_assign
+    (same probe): a modeled LongInt destination and Integer
+    source become the assignment statement.
     """
     if not data:
         return []
@@ -1261,6 +1365,38 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 else:
                     statement = (f"  {'Rewrite' if arg else 'Reset'}"
                                  f"({file_name});")
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    lines.append(_Line(statement, nbytes=length, stmt=True,
+                                       span=(i.addr, i.addr + length)))
+                    return advance
+            rint = readints.get(i.addr) if readints else None
+            if rint is not None and rint[0] in text_names \
+                    and rint[1][0] == "word" \
+                    and rint[1][1] in (word_names or {}):
+                file_off, dest, terminator, length = rint
+                # The file is always explicit: pre-entry reads use
+                # the game's own disk file, never the standard pair.
+                name = "ReadLn" if terminator else "Read"
+                statement = (f"  {name}({text_names[file_off]}, "
+                             f"{word_names[dest[1]][0]});")
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    lines.append(_Line(statement, nbytes=length, stmt=True,
+                                       span=(i.addr, i.addr + length)))
+                    return advance
+            ldiv = longdivs.get(i.addr) if longdivs else None
+            if ldiv is not None and ldiv[0] in (long_names or {}) \
+                    and ldiv[1] in (int_names or {}):
+                dst, src, length = ldiv
+                statement = (f"  {long_names[dst]} := "
+                             f"{long_names[dst]} div {int_names[src]};")
                 advance, total = idx, 0
                 while advance < len(insns) and total < length:
                     total += len(insns[advance].raw)
@@ -1950,6 +2086,8 @@ def _asm_groups(data: bytes,
     mixed_sites: Dict[int, Tuple[int, int, int, int, int, int]] = {}
     cond_sites: Dict[int, Tuple[int, int, int, int, str]] = {}
     readln_sites: Dict[int, Tuple[int, int, int, int]] = {}
+    readint_sites: Dict[int, Tuple[int, Tuple[str, int], bool, int]] = {}
+    longdiv_sites: Dict[int, Tuple[int, int, int]] = {}
     file_sites: Dict[int, Tuple[str, int, int, int]] = {}
     file_hoisted: Set[int] = set()
     helpers: Dict[int, HelperShape] = {}
@@ -1992,6 +2130,8 @@ def _asm_groups(data: bytes,
                             if kind == "string"}
             int_names = {off: name for off, (name, kind) in (var_names or {}).items()
                          if kind == "integer"}
+            long_names = {off: name for off, (name, kind) in (var_names or {}).items()
+                          if kind == "longint"}
             word_names = {off: (name, kind)
                           for off, (name, kind) in (var_names or {}).items()
                           if kind in ("word", "integer")}
@@ -2017,6 +2157,19 @@ def _asm_groups(data: bytes,
             for addr, (kind, _, arg, _) in file_sites.items():
                 if kind == "assign":
                     file_hoisted.add(arg)
+            # Numeric Reads qualify the same way (modeled Word
+            # destination, Text file), and the LongInt div-assign
+            # needs a modeled LongInt destination and Integer
+            # source (probe RDPLAIN in build/tmp/readplain_probe.py
+            # pins both templates).
+            readint_sites = _qualify_read_sites(
+                _readint_sites(split.pre_entry, pre_entry_relocs,
+                               helpers),
+                text_names, word_names, targets, spans)
+            longdiv_sites = _qualify_longdiv_sites(
+                _longdiv_sites(split.pre_entry, pre_entry_relocs,
+                               helpers),
+                long_names, int_names, targets, spans)
     if split.pre_entry:
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
@@ -2029,7 +2182,8 @@ def _asm_groups(data: bytes,
             string_names=string_names, mixed=mixed_sites,
             int_names=int_names, conds=cond_sites,
             word_names=word_names, readln=readln_sites,
-            files=file_sites)
+            files=file_sites, readints=readint_sites,
+            longdivs=longdiv_sites, long_names=long_names)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -2054,7 +2208,9 @@ def _asm_groups(data: bytes,
         assign=assign_sites, string_names=string_names,
         mixed=mixed_sites, int_names=int_names,
         conds=cond_sites, word_names=word_names,
-        readln=readln_sites, files=file_sites) if split.pre_entry else []
+        readln=readln_sites, files=file_sites,
+        readints=readint_sites, longdivs=longdiv_sites,
+        long_names=long_names) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     # Entries map before _mark_plain drops plain frames: the frame lines

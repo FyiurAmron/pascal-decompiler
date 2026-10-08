@@ -1610,6 +1610,67 @@ def reset_rewrite_call(insns: List[Insn], index: int,
     return file_off, is_rewrite, length
 
 
+def long_div_assign(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape]
+                    ) -> Optional[Tuple[int, int, int]]:
+    """(destination offset, source offset, byte length) for a LongInt
+    `L := L div M`, else None.
+
+    Operator support (not a call intrinsic): `insns` is decoded
+    instructions in address order and `index` a position in it;
+    the shape is what TPC compiles the assignment to (probe
+    RDPLAIN in build/tmp/readplain_probe.py, template identical
+    to the game's one pre-entry site):
+
+        mov ax, src ; cdq ; mov cx, ax ; mov bx, dx
+        mov ax, dst ; mov dx, dst + 2
+        call far LongInt-divide core
+        mov dst, ax ; mov dst + 2, dx
+
+    The source is a 16-bit Integer sign-extended into the cx:bx
+    divisor; the destination LongInt loads as the dx:ax dividend
+    and stores the quotient back. The core is matched by
+    fingerprint (see helpers.py), not by offset. The far call
+    carries a relocated segment word, but the loads and stores
+    are plain code, so a relocated instruction there means the
+    bytes are not this shape.
+    """
+    if index + 9 > len(insns):
+        return None
+    window = insns[index:index + 9]
+    if window[0].raw[:1] != b"\xa1" or window[0].reloc \
+            or len(window[0].raw) != 3:
+        return None
+    if window[1].raw != b"\x99" or window[2].raw != b"\x8b\xc8" \
+            or window[3].raw != b"\x8b\xda":
+        return None
+    if window[4].raw[:1] != b"\xa1" or window[4].reloc \
+            or len(window[4].raw) != 3:
+        return None
+    if window[5].raw[:2] != b"\x8b\x16" or window[5].reloc \
+            or len(window[5].raw) != 4:
+        return None
+    if window[6].far_call is None or window[6].mnemonic != "lcall":
+        return None
+    found = helpers.get(window[6].far_call[1])
+    if found is None or found.name != "long_div":
+        return None
+    if window[7].raw[:1] != b"\xa3" or window[7].reloc \
+            or len(window[7].raw) != 3:
+        return None
+    if window[8].raw[:2] != b"\x89\x16" or window[8].reloc \
+            or len(window[8].raw) != 4:
+        return None
+    src = int.from_bytes(window[0].raw[1:3], "little")
+    dst_lo = int.from_bytes(window[4].raw[1:3], "little")
+    dst_hi = int.from_bytes(window[5].raw[2:4], "little")
+    store_lo = int.from_bytes(window[7].raw[1:3], "little")
+    store_hi = int.from_bytes(window[8].raw[2:4], "little")
+    if dst_lo + 2 != dst_hi or dst_lo != store_lo or dst_hi != store_hi:
+        return None
+    return dst_lo, src, sum(len(ins.raw) for ins in window)
+
+
 def readln_call(insns: List[Insn], index: int,
                 helpers: Dict[int, HelperShape]
                 ) -> Optional[Tuple[int, int, int, int]]:
