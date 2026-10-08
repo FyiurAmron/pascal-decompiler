@@ -37,7 +37,7 @@
 
 - The whole pre-entry code-segment listing compiles under TPC 7.0 for both
   BOMBKI (64560 bytes) and OTCHLAN (54784 bytes). TPC's Error 124 (statement
-  part too large) limits one statement part to a metric of 32760: generated
+  part too large) rejects a statement part whose metric exceeds 32759: generated
   bytes + 1.5 per line + 1.5 per label + 2 per forward reference + 2 per short
   backward jump, plus a close-time overhead of 24..40 at the routine `end;`
   (all calibrated by probes 10-19, see `analysis-log.md`). The listing is
@@ -282,8 +282,8 @@ Stock Crt links as the real thing: decoded and main code say
 pinned by stock name in the gate. The extracted pair survives
 underscore-renamed (`_TPD1C0F`) as documentation only, marked
 stdlib-equivalent in headers and logs, never linked. System
-helpers stay blob-backed (not interface routines) pending the
-helper-conversion endgame.
+helpers stay blob-backed (not interface routines); converting
+them is open work under TODO item 4.
 
 The 129Dh game unit source-emits all 33 spans as far procedures in
 segment order (30 observed entries public, 3 private spans keep `far`
@@ -294,8 +294,8 @@ It passes the whole-segment byte gate with only file/helper
 substitutions.
 
 The TPC-generated call sites match the original except for probe-verified
-helper targets (`Text.WriteStr` 0670h instead of 0701h, bounded copy 06B6h
-instead of 0900h) and relocation to TPC's System segment instead of the
+helper targets (Text.WriteStr 0701h matching the original's in this link,
+bounded copy 07D7h instead of 0900h) and relocation to TPC's System segment instead of the
 bundled original segment. The BOMBKI bundle gate pins those substitutions
 and verifies the bundled unit bytes. Other pieces remain assembler
 procedures unless their whole literal run can be regenerated under the
@@ -330,11 +330,12 @@ before the site) or from any relocated word beyond
 the main segment. Verified for BOMBKI: the whole
 project compiles under TPC 7.0 in DOSBox-X; all six
 segment ranges across five unit modules (57120 image
-bytes) retain their original paragraph positions. Opaque
+bytes) keep link order as the main segment grows with its
+statement parts. Opaque
 unit bytes reproduce exactly, while the source-emitted
 1BC4h segment differs only by the verified WriteLn helper/
 System-target substitutions. The rebuilt main segment carries one
-relocation per resolved far call (3222 = 3222).
+relocation per resolved far call (3275 = 3275).
 Padding tails merge into the preceding object (their TPDR name
 kept as an extra OMF public, so existing fixups link unchanged)
 and no unit is emitted for them; standard-library segments are
@@ -472,10 +473,10 @@ OTCHLAN (19 blocks). A label edge crossing a converted
 call is re-emitted as data first, exactly as for a metric
 cut (Error 82: labels are local to one statement part).
 Verified for BOMBKI: the rebuilt bundle reproduces the
-pre-entry up to the known P1 re-encodings (first diff at
-3751), the rebuilt asm body is exactly the original's
-17618 bytes, all bundled segments sit at their baseline
-paragraphs, and both relists compile under TPC 7.0.
+pre-entry up to the known P1 re-encodings, converted body
+statements regenerate their exact bytes (string literals
+pool per-procedure copies), and both relists compile under
+TPC 7.0.
 
 ## Per-unit entry handling (TP 7.0)
 
@@ -508,11 +509,14 @@ source-emitted unit pilot is BOMBKI 1BC4h:
 P022B regenerates all 15 prefixed title strings and its frame,
 epilogue, word store, and remaining BASM bytes. Its 1200-byte code
 segment matches the input except for the probe-confirmed native
-WriteStr target (0670h instead of 0701h) and relocation to TPC's
-System segment. The bundle gate checks the full unit bytes and
-relocation positions. The three other BOMBKI user-unit segments and
-all detected standard-library code remain OMF-backed; standard-library
-segments are still never decoded.
+WriteStr target (0701h, matching the original's in this link)
+and relocation to TPC's System segment. The bundle gate checks
+the full unit bytes and
+relocation positions. 0F5Dh and 129Dh source-emit the same way
+now (per-span literal runs with the full statement families);
+only frameless 1C0Fh stays documentation-only (stock Crt links
+as the real thing) with standard-library segments never
+decoded.
 
 `unit_reachability` traces direct control flow in a linked unit from
 located procedure starts, the unit initializer, and offsets named by
@@ -536,8 +540,8 @@ flags, relocation sites, and intersecting candidates; BOMBKI 1C0Fh has
 14 regions (seven code, seven unknown), with four candidates straddling
 a boundary and one relocation site in unknown bytes. BOMBKI 0F5Dh/129Dh
 repeat the pilot (literal run, framed far procedure) per span with fully
-covered gaps, but most literal uses need statement families beyond
-WriteLn plus word stores. A TPC 7.0/7.01
+covered gaps, with the full converted statement families (writes,
+string conditions, ReadLns, Randoms, calls, repeats). A TPC 7.0/7.01
 probe also confirms a
 far `assembler;` procedure always gets an appended `RETF` byte, even
 after an explicit `RETF N`; separate procedure emission must account
@@ -564,7 +568,7 @@ units are still found: OTCHLAN 1B44h is stock Dos block 1
 bundle stub carries it as a `{ stock code match: ... }` comment. A
 patched body correctly matches nothing (OTCHLAN 1B4Ch stays
 init-identified as Crt while its video-detect region carries the game
-patch). Observed entries inside matched blocks now promote to real
+patch). Observed entries inside matched blocks promote to real
 TPU procedure names where 7.0/7.01 agree (BOMBKI 1C0Fh: ClrScr,
 Delay, KeyPressed, NoSound, ReadKey, Sound, TextBackground,
 TextColor; Dos GetTime); the patched 1B4Ch keeps P-numbers.
