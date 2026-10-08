@@ -18,7 +18,8 @@ from .disasm import (Insn, JCC_SKIP, _label_decl, basm, boolean_call,
                      close_call,
                      crt_call, db_note, disassemble, long_arith_assign,
                      num_cond, random_call, read_int_call, readln_call,
-                     repeat_bool_end, repeat_cond_end, shortenable_jump,
+                     repeat_bool_end, repeat_bool_far_end,
+                     repeat_cond_end, shortenable_jump,
                      str_const_assign, str_eq_cmp, sweep_until,
                      word_arith_assign, word_const_assign, word_zero_assign,
                      writeln_call,
@@ -27,6 +28,7 @@ from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 
 if TYPE_CHECKING:
+    from .extract_signatures_from_tpus import Signature
     from .tpu import SystemSymbols
 
 
@@ -1768,6 +1770,7 @@ def _asm_groups(data: bytes,
                 var_names: Optional[Dict[int, Tuple[str, str]]] = None,
                 progress: Optional[Callable[[str], None]] = None,
                 unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
+                sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                ) -> Tuple[List[List[_Line]], List[List[_Line]]]:
     """(pre-entry chunk groups, body groups) for an asm-dialect program.
 
@@ -1879,7 +1882,8 @@ def _asm_groups(data: bytes,
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
-                             literals=record_text, hoisted=hoisted)
+                             literals=record_text, hoisted=hoisted,
+                             sigs=sigs)
     if progress is not None:
         progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
     groups = _split_statements(pre_items + body_items, progress,
@@ -1914,7 +1918,8 @@ def _asm_groups(data: bytes,
     body_fresh = _body_items(split, labels, system_seg, code_units,
                              far_names, entries, starts, var_names,
                              unit_entries, helpers=helpers,
-                             literals=record_text, hoisted=hoisted)
+                             literals=record_text, hoisted=hoisted,
+                             sigs=sigs)
     _convert_cross_chunk(pre_groups + [body_fresh])
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
@@ -2009,6 +2014,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 helpers: Optional[Dict[int, HelperShape]] = None,
                 literals: Optional[Dict[int, bytes]] = None,
                 hoisted: Optional[Set[int]] = None,
+                sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, instructions, and statements.
 
@@ -2103,10 +2109,19 @@ def _body_items(split: Split, labels: Dict[int, str],
             first = split.body[n].addr
             if first in consumed:
                 continue
-            got = crt_call(split.body, n, unit_entries)
+            got = crt_call(split.body, n, unit_entries, sigs or {})
             if got is None:
                 continue
             name, args, length = got
+            if not args and (
+                    repeat_bool_end(split.body, n) is not None
+                    or repeat_bool_far_end(split.body, n)
+                    is not None):
+                # A bare call opening a boolean loop exit stays
+                # for the repeat pass: consuming it here as a
+                # result-discarding statement would break the
+                # loop shape. Shape-based, not name-based.
+                continue
             if not args:
                 arg_text = ""
             elif args[0][0] == "imm":
@@ -2604,7 +2619,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 # A boolean repeat exit (`repeat body until
                 # <bool>`): the boolean name resolves from the
                 # call address (never matched by name).
-                name = boolean_call(unit_entries or {}, seg, off)
+                name = boolean_call(sigs or {}, seg, off)
                 if name is None:
                     continue
                 exit = top
@@ -3657,6 +3672,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
                 global_unit: Optional[str] = None,
                 demoted: Optional[Dict[int, str]] = None,
+                sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -3696,7 +3712,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         offsets = far_names.offsets if far_names else None
         pre_groups, body_groups = _asm_groups(data, code_units, offsets,
                                               var_names, progress,
-                                              unit_entries)
+                                              unit_entries, sigs)
         if progress is not None:
             stmts = sum(1 for group in pre_groups + body_groups
                         for line in group if line.stmt)

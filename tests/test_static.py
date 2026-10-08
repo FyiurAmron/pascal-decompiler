@@ -1936,6 +1936,137 @@ def test_body_random_statements_emit():
     assert "  G0180 := Random(100) + 1;" in found
 
 
+def test_extractor_signatures_deterministic():
+    """Library signatures extract deterministically with provenance.
+
+    The extractor parses every supplied 7.x library unit for
+    procedure declarations (names, entries, parameter tags,
+    result tags, callee cleanup); records sort by
+    (source, unit, name, build) with repo-relative provenance.
+    Pinned: the Crt routines the reconstructor relies on, with
+    the exact tags, kinds, and cleanup the shapes assume.
+    """
+    from tpdecomp.extract_signatures_from_tpus import extract_signatures, signatures_for
+    first = extract_signatures()
+    assert extract_signatures() == first
+    assert len(first) > 1000
+    sources = {s.source for s in first}
+    assert all(not Path(p).is_absolute() for p in sources)
+    assert any("tp701" in p for p in sources)
+    delay = signatures_for("Crt", "Delay")
+    assert delay is not None and delay.nargs == 1
+    assert delay.params == ((0x013E, 2),) and delay.arg_bytes == 2
+    assert delay.result_tag is None and not delay.returns_bool
+    keypressed = signatures_for("Crt", "KeyPressed")
+    assert keypressed is not None and keypressed.nargs == 0
+    assert keypressed.params == () and keypressed.arg_bytes == 0
+    assert keypressed.result_tag == 0x0172 and keypressed.returns_bool
+    readkey = signatures_for("Crt", "ReadKey")
+    assert readkey is not None and not readkey.returns_bool
+    assert readkey.result_tag == 0x01CE
+    textcolor = signatures_for("Crt", "TextColor")
+    assert textcolor is not None and textcolor.params == ((0x0116, 2),)
+    window = signatures_for("Crt", "Window")
+    assert window is not None and window.nargs == 4
+    assert window.arg_bytes == 8
+    gettime = signatures_for("Dos", "GetTime")
+    assert gettime is not None and gettime.nargs == 4
+    assert all(kind == 6 for _, kind in gettime.params)
+    assert gettime.arg_bytes == 16
+    assert signatures_for("Crt", "NoSuchRoutine") is None
+    assert signatures_for("NoSuchUnit", "Delay") is None
+
+
+def test_signature_cache_reuse(tmp_path, monkeypatch):
+    """Extracted signatures reuse the build cache by SHA.
+
+    The first call with a cache path extracts live and saves a
+    manifest of provider hashes plus the records; the next call
+    (with a cleared memory cache) loads from disk without
+    re-parsing. A manifest mismatch, corrupt JSON, or force=True
+    re-extracts instead.
+    """
+    import json
+    import tpdecomp.extract_signatures_from_tpus as ext
+    cache = tmp_path / "signatures.json"
+    calls = []
+    live = ext._extract_live
+    monkeypatch.setattr(ext, "_extract_live",
+                        lambda: calls.append(1) or live())
+    first = ext.extract_signatures(cache=cache)
+    assert len(first) > 1000 and len(calls) == 1
+    assert cache.exists()
+    ext._extract_cached.cache_clear()
+    assert ext.extract_signatures(cache=cache) == first
+    assert len(calls) == 1
+    ext._extract_cached.cache_clear()
+    ext.extract_signatures(cache=cache, force=True)
+    assert len(calls) == 2
+    ext._extract_cached.cache_clear()
+    payload = json.loads(cache.read_text(encoding="utf-8"))
+    payload["inputs"][0]["sha256"] = "0" * 64
+    cache.write_text(json.dumps(payload), encoding="utf-8")
+    assert ext.extract_signatures(cache=cache) == first
+    assert len(calls) == 3
+    ext._extract_cached.cache_clear()
+    cache.write_text("{ not json", encoding="utf-8")
+    assert ext.extract_signatures(cache=cache) == first
+    assert len(calls) == 4
+
+
+def test_cli_force_extract_signatures(tmp_path):
+    """de.py --force-extract-signatures re-extracts the bundle."""
+    from tpdecomp.cli import main
+    from tpdecomp.extract_signatures_from_tpus import cache_path
+    if cache_path().exists():
+        cache_path().unlink()
+    out = tmp_path / "bundle"
+    assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
+                 "--project-dir", out.as_posix(),
+                 "--force-extract-signatures"]) == 0
+    assert cache_path().exists()
+    assert (out / "BOMBKI.PAS").exists()
+
+
+def test_anchor_type_ids_stable():
+    """Compiler scalar type IDs agree across all 7.x providers.
+
+    The extractor keys Boolean-ness and stub spelling off these
+    tags; cross-build agreement (via each TPU's own procedure
+    names) fails loudly on drift instead of silently
+    mis-rendering.
+    """
+    from tpdecomp import stockunits
+    from tpdecomp.tpu import _hash_objects, PROC_ID
+    from tpdecomp.extract_signatures_from_tpus import BOOLEAN_TAG_70
+    assert BOOLEAN_TAG_70 == 0x0172
+    probes = {"Delay": (0x013E, 1), "TextColor": (0x0116, 1),
+              "TextMode": (0x012A, 1), "KeyPressed": (0x0172, 0)}
+    for root, build in stockunits._toolchain_roots():
+        for filename in ("TURBO.TPL", "TPP.TPL", "TPW.TPL"):
+            path = root / filename
+            if not path.exists():
+                continue
+            data = path.read_bytes()
+            for off, unit in stockunits._iter_tpus(data):
+                if unit.name != "Crt" or unit.version != "7.0":
+                    continue
+                img = data[off:]
+                got = {}
+                for _, typ, name, info in _hash_objects(
+                        img, unit.hdr["full_hash"] or unit.hdr["hashtable"]):
+                    if typ != PROC_ID["7.0"] or name not in probes:
+                        continue
+                    rec = img[info:info + 30]
+                    tag = int.from_bytes(rec[18:20], "little") \
+                        if name == "KeyPressed" else int.from_bytes(
+                            rec[24:26], "little")
+                    got[name] = tag
+                for name, (tag, _) in probes.items():
+                    assert got.get(name) == tag, (build, filename, name)
+                break
+
+
 def test_crt_call_shapes():
     """Far calls with trivial setups: shape first, name second.
 
@@ -1944,70 +2075,79 @@ def test_crt_call_shapes():
     `mov al, imm` / `mov al, [b]` (low byte, even of a word) for
     byte args. The setup bytes are the arity - no catalogue is
     consulted to select the shape; the name resolves from the
-    call address, and stock-known names corroborate their family
-    (a 20-unit app converts custom entries on shape alone, via
-    `custom=True`). Stock arities come from the 7.01 TPU and
-    callee pops from the linked bodies (retf 2 for the four,
-    bare retf otherwise). Game body sites are ClrScr and
-    Delay(5000); the bare KeyPressed call matches only with
-    `custom=True` (the repeat pass consumes it in the body),
-    and anything outside named entries (System helpers
-    included) never matches.
+    call address, and extracted signatures (see extract_signatures_from_tpus.py)
+    corroborate the declaration count and callee cleanup (a
+    20-unit app converts custom entries on shape alone, via
+    `custom=True`). Game body sites are ClrScr and Delay(5000),
+    plus the bare KeyPressed call the repeat pass consumes
+    first (shape match here, loop statement there); anything
+    outside named entries (System helpers included) never
+    matches.
     """
     from tpdecomp.disasm import crt_call
+    from tpdecomp.extract_signatures_from_tpus import signatures_for_segment
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     art, split, _, _, _ = analyse(data)
     entries = {0x1C0F: {0x0D: "P000D", 0x1CC: "ClrScr", 0x263: "TextColor",
                         0x27D: "TextBackground", 0x2A8: "Delay",
                         0x2D4: "Sound", 0x301: "NoSound",
                         0x308: "KeyPressed", 0x31A: "ReadKey"}}
+    sigs = {0x1C0F: signatures_for_segment("Crt", entries[0x1C0F])}
     body = list(split.body)
     sites = []
     for n in range(len(body)):
-        got = crt_call(body, n, entries)
+        got = crt_call(body, n, entries, sigs)
         if got is not None:
             sites.append((body[n].addr,) + got)
     assert sites == [(0xEBAA, "ClrScr", (), 5),
-                     (0xEF09, "Delay", (("imm", 5000),), 9)]
+                     (0xEF09, "Delay", (("imm", 5000),), 9),
+                     (0xEF5B, "KeyPressed", (), 5)]
     shapes = {0x1C0F: dict(entries[0x1C0F])}
+    from tpdecomp.extract_signatures_from_tpus import signatures_for_segment
+    sigs = {0x1C0F: signatures_for_segment("Crt", entries[0x1C0F])}
     call = lambda off: b"\x9a" + off.to_bytes(2, "little") + b"\x0f\x1c"  # noqa: E731
     # Custom entries convert on shape alone with custom=True
     # (the unit path); stock-only keeps today's body behavior.
-    # The bare KeyPressed call is a shape match the repeat pass
-    # consumes first in the body.
+    # The bare KeyPressed call matches too (its signature
+    # agrees); the repeat pass consumes it first in the body.
     key = list(disassemble(call(0x308), 0, set()))
-    assert crt_call(key, 0, shapes) is None
-    assert crt_call(key, 0, shapes, custom=True) == ("KeyPressed", (), 5)
+    assert crt_call(key, 0, shapes, sigs) == ("KeyPressed", (), 5)
+    assert crt_call(key, 0, shapes, sigs, custom=True) == \
+        ("KeyPressed", (), 5)
     custom_call = list(disassemble(
         b"\x9a\x14\x31\x9d\x12", 0, set()))
-    assert crt_call(custom_call, 0, {0x129D: {0x3114: "P3114"}}) is None
-    assert crt_call(custom_call, 0, {0x129D: {0x3114: "P3114"}},
+    custom_entries = {0x129D: {0x3114: "P3114"}}
+    assert crt_call(custom_call, 0, custom_entries, {}) is None
+    assert crt_call(custom_call, 0, custom_entries, {},
                     custom=True) == ("P3114", (), 5)
     var_word = list(disassemble(bytes.fromhex("ff363412")
                                 + call(0x2A8), 0, set()))
-    assert crt_call(var_word, 0, shapes) == ("Delay", (("var", 0x1234),), 9)
+    assert crt_call(var_word, 0, shapes, sigs) == \
+        ("Delay", (("var", 0x1234),), 9)
     var_byte = list(disassemble(bytes.fromhex("a03412") + b"\x50"
                                 + call(0x263), 0, set()))
-    assert crt_call(var_byte, 0, shapes) == ("TextColor", (("var", 0x1234),), 9)
+    assert crt_call(var_byte, 0, shapes, sigs) == \
+        ("TextColor", (("var", 0x1234),), 9)
     const_byte = list(disassemble(bytes.fromhex("b00e") + b"\x50"
                                   + call(0x263), 0, set()))
-    assert crt_call(const_byte, 0, shapes) == ("TextColor", (("imm", 14),), 8)
+    assert crt_call(const_byte, 0, shapes, sigs) == \
+        ("TextColor", (("imm", 14),), 8)
     bare = list(disassemble(call(0x301), 0, set()))
-    assert crt_call(bare, 0, shapes) == ("NoSound", (), 5)
+    assert crt_call(bare, 0, shapes, sigs) == ("NoSound", (), 5)
     # Value-returning entries take no call arguments, so a setup
     # plus their call never matches (see above); consuming the
     # bare call into a boolean test is the caller's job.
     keyarg = list(disassemble(bytes.fromhex("b80a00") + b"\x50"
                               + call(0x308), 0, set()))
-    assert crt_call(keyarg, 0, shapes) is None
+    assert crt_call(keyarg, 0, shapes, sigs) is None
     # System helpers share no entries map: no match.
-    assert crt_call(var_word, 0, {}) is None
+    assert crt_call(var_word, 0, {}, {}) is None
     sysentries = {0x1C71: {0xBE4: "P0BE4"}}
-    assert crt_call(var_word, 0, sysentries) is None
+    assert crt_call(var_word, 0, sysentries, {}) is None
     # Relocated setup is not the plain sequence.
     moved = list(disassemble(bytes.fromhex("b86400") + b"\x50"
                              + call(0x2A8), 0, {0}))
-    assert crt_call(moved, 0, shapes) is None
+    assert crt_call(moved, 0, shapes, sigs) is None
 
 
 def test_repeat_bool_far_end_shape():
@@ -2062,11 +2202,11 @@ def test_body_crt_statements_emit():
     assert "  ClrScr;" in main.splitlines()
     assert "  Delay(5000);" in main.splitlines()
     stub = bundle["_TPD1C0F.PAS"]
-    assert "procedure Delay(Ms: Word); far;" in stub
-    assert "procedure Delay(Ms: Word); external;" in stub
-    assert "procedure Sound(Hz: Word); far;" in stub
-    assert "procedure TextColor(Color: Byte); far;" in stub
-    assert "procedure TextBackground(Color: Byte); far;" in stub
+    assert "procedure Delay(A: Word); far;" in stub
+    assert "procedure Delay(A: Word); external;" in stub
+    assert "procedure Sound(A: Word); far;" in stub
+    assert "procedure TextColor(A: Byte); far;" in stub
+    assert "procedure TextBackground(A: Byte); far;" in stub
     assert "procedure P000D; far;" in stub
     assert "procedure ClrScr; far;" in stub
     pilot = bundle["TPD1BC4.PAS"]
@@ -3128,9 +3268,9 @@ def test_bundle_merges_filler_and_annotates_stdlib():
                           (0x02D4, "Sound"), (0x0301, "NoSound"),
                           (0x0308, "KeyPressed"), (0x031A, "ReadKey")):
         assert f"procedure {entry}" in frameless_unit
-    for name, params in (("Delay", "(Ms: Word)"), ("Sound", "(Hz: Word)"),
-                         ("TextColor", "(Color: Byte)"),
-                         ("TextBackground", "(Color: Byte)")):
+    for name, params in (("Delay", "(A: Word)"), ("Sound", "(A: Word)"),
+                         ("TextColor", "(A: Byte)"),
+                         ("TextBackground", "(A: Byte)")):
         assert f"procedure {name}{params}; far;\n" in frameless_unit
         assert f"procedure {name}{params}; external;\n" in frameless_unit
     for entry in ("ClrScr", "NoSound", "KeyPressed", "ReadKey", "P000D"):

@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from .detect import detect
+from .extract_signatures_from_tpus import extract_signatures
 from .project import reconstruct_bundle
 from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
@@ -50,6 +51,8 @@ def main(argv=None) -> int:
                     help="only print kind/version")
     ap.add_argument("-v", "--verbose", action="store_true",
                     help="log phase timings to stderr (a one-line summary always goes there)")
+    ap.add_argument("--force-extract-signatures", action="store_true",
+                    help="re-extract library signatures instead of reusing the build cache")
     a = ap.parse_args(argv)
     data = open(a.input, "rb").read()
     if a.detect:
@@ -60,6 +63,8 @@ def main(argv=None) -> int:
         ap.error("--project-dir and --output cannot be combined")
     symbols = load_system_symbols() if a.system_names else None
     start = time.monotonic()
+    if a.force_extract_signatures:
+        extract_signatures(force=True)
     if a.verbose:
         log = (lambda message: print(f"[{time.monotonic() - start:6.1f}s] {message}",
                                      file=sys.stderr))

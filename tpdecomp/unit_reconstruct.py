@@ -12,7 +12,7 @@ never guessed.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
@@ -28,6 +28,9 @@ from .helpers import shape_offsets
 from .mz import parse_mz
 from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _file_argument
 from .segments import UnitAnalysis, analyse_unit, unit_strings
+
+if TYPE_CHECKING:
+    from .extract_signatures_from_tpus import Signature
 
 
 
@@ -147,6 +150,7 @@ class _SpanCtx:
     paragraph: int
     body_start: int
     body_end: int
+    sigs: Dict[int, Dict[int, "Signature"]] = field(default_factory=dict)
 
 
 @dataclass
@@ -481,7 +485,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             # jumps out but calls, labels joined only from
             # within, consumed origins invisible) - anything
             # else falls through to the plain call below.
-            name = boolean_call(ctx.entries, seg, off)
+            name = boolean_call(ctx.sigs, seg, off)
             top_pos = by_addr.get(top)
             ok = stop is not None and name is not None \
                 and top_pos is not None and top_pos < pos \
@@ -515,7 +519,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                     top, instructions[stop - 1].end, statement)
                 pos = stop
                 continue
-        hit = crt_call(instructions, pos, ctx.entries, custom=True)
+        hit = crt_call(instructions, pos, ctx.entries, ctx.sigs,
+                       custom=True)
         if hit is not None:
             name, args, byte_length = hit
             stop = take(pos, byte_length)
@@ -946,6 +951,7 @@ def reconstruct_linked_unit(
         unit_entries: Dict[int, Dict[int, str]],
         global_items: Sequence[Tuple[str, int, int]],
         globals_host: Optional[str] = None,
+        sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -1037,7 +1043,7 @@ def reconstruct_linked_unit(
                        {off: record_text[off] for off in run}, run,
                        run_ranges, tuple(starts), unit_entries,
                        unit_entries, code_units, system_seg, paragraph,
-                       body_start, body_end)
+                       body_start, body_end, sigs or {})
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             return None

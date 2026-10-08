@@ -5,7 +5,7 @@ import copy
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, TYPE_CHECKING
 
 from capstone import CS_ARCH_X86, CS_GRP_BRANCH_RELATIVE, CS_GRP_CALL, CS_GRP_JUMP, CS_MODE_16, Cs
 from capstone.x86 import X86_OP_IMM
@@ -515,41 +515,30 @@ def write_mixed_call(insns: List[Insn], index: int,
     return file_off, long1_off, lit_off, long2_off, char_byte, length
 
 
-# Stock arities verified against the 7.01 TPU (Delay/Sound take
-# one word, TextColor/TextBackground take one byte, the rest
-# none) - corroboration only, never shape selection: the setup
-# bytes are the arity. Value-returning entries sit in no family:
-# a bare call would discard the result, so only boolean
-# contexts take them (see boolean_call).
-_CRT_ARMLESS = frozenset({"ClrScr", "NoSound"})
-_CRT_WORD_ARG = frozenset({"Delay", "Sound"})
-_CRT_BYTE_ARG = frozenset({"TextColor", "TextBackground"})
-
-# Stock entries returning Boolean (7.01 Crt interface:
-# `function KeyPressed: Boolean`). A boolean-valued call tested
-# inline is a boolean condition no matter which unit provides
-# it; the name resolves from the call address, so no matcher
-# keys on it. ReadKey returns Char and never qualifies.
-_CRT_BOOLEAN_RESULTS = frozenset({"KeyPressed"})
+# Argument-setup shapes carry no names; stock corroboration lives
+# in the extracted signatures (see extract_signatures_from_tpus.py).
+if TYPE_CHECKING:
+    from .extract_signatures_from_tpus import Signature
 
 
-def boolean_call(entries: Dict[int, Dict[int, str]], seg: int,
+def boolean_call(sigs: Dict[int, Dict[int, "Signature"]], seg: int,
                  off: int) -> Optional[str]:
     """Name of a known-Boolean call target, else None.
 
-    Item 5 follow-up. `entries` maps segment paragraphs to
-    observed far-call entry names (see project.unit_entries);
-    only a stock entry with a Boolean signature qualifies, so a
-    custom unit's same-shaped test stays bytes until its
-    signature is known. The shape matchers never name a
-    function themselves.
+    Item 5 follow-up. `sigs` maps segment paragraphs to observed
+    far-call entry signatures (see project); only a signature
+    whose result type is Boolean qualifies, so a custom unit's
+    same-shaped test stays bytes until its signature is known.
+    The shape matchers never name a function themselves.
     """
-    name = (entries.get(seg) or {}).get(off)
-    return name if name in _CRT_BOOLEAN_RESULTS else None
+    sig = (sigs.get(seg) or {}).get(off)
+    return sig.name if sig is not None and sig.returns_bool else None
 
 
 def crt_call(insns: List[Insn], index: int,
-             entries: Dict[int, Dict[int, str]], custom: bool = False
+             entries: Dict[int, Dict[int, str]],
+             sigs: Dict[int, Dict[int, "Signature"]],
+             custom: bool = False
              ) -> Optional[Tuple[str, Tuple[Tuple[str, int], ...], int]]:
     """(name, args, byte length) for a trivial far call, else None.
 
@@ -563,23 +552,22 @@ def crt_call(insns: List[Insn], index: int,
     needs no catalogue, since the bytes are the arity. The name
     resolves from the call address (see project.unit_entries);
     segments without entries - including System helpers - never
-    match. Stock-known names corroborate their family below;
-    custom entries convert on shape alone when `custom` holds.
+    match. Extracted signatures (see extract_signatures_from_tpus.py) corroborate
+    the declaration count and callee cleanup below; routines
+    without one convert on shape alone when `custom` holds.
     (The main block keeps stock-only: its link machinery already
     renders unit calls address-first, and statement marks would
     destabilize the Error-124 split; units carry no splitter, so
-    their whole-segment gate verifies every conversion.) Callee
-    pops follow the stock signatures (retf 2 for the four
-    word/byte routines, bare retf otherwise); rendering against
-    the variable model is the caller's job - all stock
-    parameters here are unsigned, so no signed adjustment ever
-    applies.
+    their whole-segment gate verifies every conversion.)
+    Rendering against the variable model is the caller's job -
+    all stock parameters here are unsigned, so no signed
+    adjustment ever applies.
     """
     if index >= len(insns):
         return None
     first = insns[index]
     arg = None
-    family = _CRT_ARMLESS
+    pushed = 0
     if first.mnemonic == "lcall":
         if first.far_call is None:
             return None
@@ -588,25 +576,26 @@ def crt_call(insns: List[Insn], index: int,
         if first.reloc:
             return None
         # (setup insns, arg) for the four argument forms; the
-        # variable word form has no push of its own.
+        # variable word form has no push of its own. Every form
+        # pushes exactly one word.
         if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
                 and len(first.raw) == 3:
-            setup, arg, family = [first], ("imm", int.from_bytes(
-                first.raw[1:3], "little")), _CRT_WORD_ARG
+            setup, arg = [first], ("imm", int.from_bytes(
+                first.raw[1:3], "little"))
         elif first.mnemonic == "push" and first.raw[:2] == b"\xff\x36" \
                 and len(first.raw) == 4:
-            setup, arg, family = [first], ("var", int.from_bytes(
-                first.raw[2:4], "little")), _CRT_WORD_ARG
+            setup, arg = [first], ("var", int.from_bytes(
+                first.raw[2:4], "little"))
         elif first.mnemonic == "mov" and first.raw[:1] == b"\xb0" \
                 and len(first.raw) == 2:
-            setup, arg, family = [first], ("imm", first.raw[1]), \
-                _CRT_BYTE_ARG
+            setup, arg = [first], ("imm", first.raw[1])
         elif first.mnemonic == "mov" and first.raw[:1] == b"\xa0" \
                 and len(first.raw) == 3:
-            setup, arg, family = [first], ("var", int.from_bytes(
-                first.raw[1:3], "little")), _CRT_BYTE_ARG
+            setup, arg = [first], ("var", int.from_bytes(
+                first.raw[1:3], "little"))
         else:
             return None
+        pushed = 2
         rest = insns[index + 1:]
         if setup[0].raw[:2] != b"\xff\x36":
             if not rest or rest[0].mnemonic != "push" or rest[0].reloc \
@@ -623,11 +612,21 @@ def crt_call(insns: List[Insn], index: int,
     name = (entries.get(call.far_call[0]) or {}).get(call.far_call[1])
     if name is None:
         return None
-    if name in _CRT_ARMLESS | _CRT_WORD_ARG | _CRT_BYTE_ARG:
-        if name not in family:
+    sig = (sigs.get(call.far_call[0]) or {}).get(call.far_call[1])
+    if sig is None:
+        # No library signature (a game unit's own entries):
+        # units convert on shape alone, the main block keeps
+        # its link machinery (see the `custom` note above).
+        if not custom:
             return None
-    elif not custom:
-        return None
+    else:
+        # Declaration count and callee cleanup corroborate the
+        # shape; either may be unknown for exotic routines,
+        # which then convert on shape alone like custom ones.
+        if sig.nargs != (0 if arg is None else 1):
+            return None
+        if sig.arg_bytes is not None and sig.arg_bytes != pushed:
+            return None
     return name, (() if arg is None else (arg,)), \
         sum(len(ins.raw) for ins in setup)
 

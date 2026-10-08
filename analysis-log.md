@@ -2267,6 +2267,8 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | body string assignment | (1802, 13231) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
 | 2026-10-08 | unit far repeat-until | (1802, 13231) | (704, 433) | (1676, 3966) | (172, 4) | 2 |
 | 2026-10-08 | shape-first calls | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
+| 2026-10-08 | signature extractor | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
+| 2026-10-08 | signature disk cache | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2399,3 +2401,27 @@ and (25, 0) throughout and are omitted.
   string ops) stay fingerprint-matched: their lowering is
   genuinely special. Metric: 0F5D (725, 376); all other units
   unchanged.
+- Signature extractor landed 2026-10-08 (the rule, completed:
+  no routine catalogue remains). New `tpdecomp/extract_signatures_from_tpus.py`
+  parses every supplied 7.x library unit for procedure
+  declarations (names, entries, parameter tags, result tags,
+  callee cleanup) and emits deterministic sorted records with
+  provenance. Type tags proved to be compiler-assigned IDs
+  stable across all bundled builds (Byte/Word/Integer/Boolean/
+  Char anchors, pinned by test_anchor_type_ids_stable); only
+  scalar anchors resolve to names, the rest stay opaque.
+  Consumers: `boolean_call` resolves Boolean-ness from result
+  tags (the `_CRT_BOOLEAN_RESULTS` set is gone), `crt_call`
+  corroborates declaration count and cleanup (the `_CRT_*`
+  family sets are gone), stubs spell signatures from extracted
+  types with positional names (`Delay(A: Word)`; the
+  `STOCK_SIGNATURES` catalogue is gone). Custom-unit calls
+  need nothing: shapes match, names come from addresses,
+  arities from bytes. Metric: unchanged everywhere
+  (1802, 13231) / (725, 376) / (1676, 3966) / (172, 4).
+- Signature disk cache landed 2026-10-08: extraction persists
+  to build/signatures.json with a provider-hash manifest and
+  reuses it while every hash matches (atomic saves, silent
+  fallback to live extraction); de.py
+  --force-extract-signatures re-extracts unconditionally.
+  Metric: unchanged everywhere.

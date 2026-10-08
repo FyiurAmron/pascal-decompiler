@@ -4,15 +4,17 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Union
 
 from .detect import detect
+from .extract_signatures_from_tpus import signature_text, signatures_for, signatures_for_segment
 from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import _pascal_ident, _var_items, analyse, reconstruct
 from .segments import proc_name, qualify_segments
-from .stockunits import identify_stock_unit, match_stock_code, stock_entry_names, stock_signature
+from .stockunits import identify_stock_unit, match_stock_code, stock_entry_names
 from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
                                 refine_global_items, unit_var_evidence)
 
 if TYPE_CHECKING:
+    from .extract_signatures_from_tpus import Signature
     from .stockunits import StockCodeHit
     from .tpu import SystemSymbols
 
@@ -176,6 +178,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 unit_entries[paragraph][offset] = proc
                 extra_publics[paragraph][proc] = offset
 
+    # Per-segment extracted signatures, keyed like unit_entries:
+    # matchers resolve arity and return types from call addresses
+    # through these, never from name catalogues.
+    seg_sigs: Dict[int, Dict[int, "Signature"]] = {}
+    for paragraph in code_units:
+        true_unit = demoted.get(paragraph, code_units[paragraph][0])
+        seg_sigs[paragraph] = signatures_for_segment(
+            true_unit, unit_entries.get(paragraph, {}))
+
     symbols = {para: code_units[para][1] for para in code_units}
     symbols.update({para: f"TPDR{para:04X}" for para in host_of})
     dependencies = {segment: set() for segment in code_units}
@@ -264,7 +275,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             emission = reconstruct_linked_unit(
                 data, paragraph, code_units[paragraph][0], deps,
                 code_units, unit_entries, refined_items,
-                globals_host=host_name)
+                globals_host=host_name, sigs=seg_sigs)
             if emission is not None:
                 decoded_units[paragraph] = emission
                 if host_name is None:
@@ -299,13 +310,16 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         start, end = segment_bounds[start_para]
         extras = sorted(extra_publics[start_para])
         entry_names = set(unit_entries.get(start_para, {}).values())
+        true_unit = demoted.get(start_para, unit_name)
         declarations = "".join(
-            f"procedure {extra}{stock_signature(extra)}; far;\n"
+            f"procedure {extra}"
+            f"{signature_text(true_unit, extra)}; far;\n"
             if extra in entry_names
             else f"procedure {extra};\n"
             for extra in extras)
         external_declarations = "".join(
-            f"procedure {extra}{stock_signature(extra)}; external;\n"
+            f"procedure {extra}"
+            f"{signature_text(true_unit, extra)}; external;\n"
             for extra in extras)
         stock_note = ""
         if kinds.get(start_para) == "unit":
@@ -359,7 +373,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     main_source = reconstruct(data, name, code_units=code_units,
                               far_names=far_names, progress=progress,
                               unit_entries=unit_entries,
-                              global_unit=host_name, demoted=demoted)
+                              global_unit=host_name, demoted=demoted,
+                              sigs=seg_sigs)
     files: Dict[str, Union[str, bytes]] = {
         **unit_sources,
         _pascal_ident(name).upper() + ".PAS": main_source,

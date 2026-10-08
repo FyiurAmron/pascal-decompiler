@@ -337,23 +337,3 @@ def stock_entry_names(hits: List[StockCodeHit],
     return {offset: next(iter(names.values()))
             for offset, names in claimed.items()
             if len(set(names.values())) == 1}
-
-
-# Parameter lists for stock routines with trivially emittable calls
-# (Delay/Sound/TextColor/TextBackground take one word; the armless
-# routines take none). A stub interface declaring entries bare makes
-# TPC reject any call with arguments (Error 85), so bundle stubs
-# spell these out. Pops verified against the linked bodies (retf 2
-# for the four, bare retf otherwise); KeyPressed/ReadKey return
-# values and are deliberately absent.
-STOCK_SIGNATURES: Dict[str, str] = {
-    "Delay": "(Ms: Word)",
-    "Sound": "(Hz: Word)",
-    "TextColor": "(Color: Byte)",
-    "TextBackground": "(Color: Byte)",
-}
-
-
-def stock_signature(name: str) -> str:
-    """Parameter list for a stock routine, or "" when unknown."""
-    return STOCK_SIGNATURES.get(name, "")

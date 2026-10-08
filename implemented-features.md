@@ -237,15 +237,20 @@ immediately before - the bytes are the arity, so stock and
 custom entries (Crt or any unit) convert through one path
 (`Delay(5000);`, `TextBackground(G019E);`, `ClrScr;`,
 twenty-one bare inter-unit `PXXXX;` calls in 0F5D). The name
-resolves from the call address; stock-known names corroborate
-their family, and segments without entries (System helpers
-included) never match. The main block keeps stock-only (its
-link machinery already renders unit calls address-first);
-boolean-valued calls resolve by signature (`boolean_call`,
-currently KeyPressed) for loop exits and conditions. The
+resolves from the call address; extracted library signatures
+(`tpdecomp/extract_signatures_from_tpus.py`, deterministic records from the
+supplied TPU/TPL units) corroborate declaration counts and
+callee cleanup, with no routine catalogue anywhere. The main
+block keeps stock-only (its link machinery already renders
+unit calls address-first); boolean-valued calls resolve by
+signature (`boolean_call`) for loop exits and conditions. The
 callee segment is preserved whole so no substitution applies.
-Stub interfaces spell the four single-word signatures out,
-since bare entries make TPC reject arguments.
+Stub interfaces spell extracted signatures with positional
+names, since libraries never store parameter names and bare
+entries make TPC reject arguments. Extracted records persist
+to build/signatures.json with a provider-hash manifest and
+reuse while every hash matches (`--force-extract-signatures`
+re-extracts).
 
 Jumps out of a BASM run onto native statement lines assemble
 against declared Pascal labels (`jmp L03C8`); shortenable jumps
