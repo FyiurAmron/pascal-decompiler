@@ -428,6 +428,29 @@ the frame size. BOMBKI's 19 spans all recover empty frames
 declared signatures (FRAME_SRC in tests/probes.py) and
 anchored on both sample EXEs.
 
+## Compiler intrinsics
+
+The complete list of statements the reconverter special-cases
+as compiler intrinsics - the one exception to shape-only call
+matching (every other call matches by shape, never by name):
+
+- `Write`/`WriteLn` (`writeln_call`, `write_mixed_call`)
+- `Read`/`ReadLn` (`readln_call`, `read_int_call`)
+- string operations: constant assignment and comparison
+  (`str_const_assign`, `str_eq_cmp`)
+- `Random` (`random_call`)
+- file procedures: `Assign`, `Reset`, `Rewrite`, `Close`
+  (`assign_call`, `reset_rewrite_call`, `close_call`)
+
+TPC compiles each inline as argument setup plus System helper
+calls, so the shape itself identifies the statement; the
+`helpers.py` fingerprints name the internal cores (System
+publishes no signature records). The recognizers live in
+`tpdecomp/disasm.py` (module docstring holds this same list),
+and each carries a "Compiler intrinsic" marker in its
+docstring. The LongInt multiply/divide cores are operator
+support, not intrinsic statements.
+
 ## System routine names (TP 7.0, opt-in)
 
 `reconstruct(..., far_names=...)` (CLI `--system-names`)

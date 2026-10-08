@@ -1,4 +1,18 @@
-"""16-bit x86 disassembly (Capstone) with relocation awareness and BASM-style output."""
+"""16-bit x86 disassembly (Capstone) with relocation awareness and BASM-style output.
+
+Compiler intrinsics get dedicated statement recognizers, the one
+exception to shape-only call matching (project rule). The complete
+list: Write/WriteLn (writeln_call, write_mixed_call), Read/ReadLn
+(readln_call, read_int_call), string operations (str_const_assign,
+str_eq_cmp), Random (random_call), and the file procedures
+Assign/Reset/Rewrite/Close (assign_call, reset_rewrite_call,
+close_call). TPC compiles each of these Pascal statements inline as
+argument setup plus System helper calls, so the shape itself
+identifies the statement while helpers.py fingerprints name the
+internal cores (System publishes no signature records). Every other
+call matches by shape alone - never by name - with names recovered
+secondarily from addresses (crt_call, boolean_call, near_call_pair).
+"""
 from __future__ import annotations
 
 import copy
@@ -287,7 +301,7 @@ def writeln_call(insns: List[Insn], index: int,
                  ) -> Optional[Tuple[int, int, int]]:
     """(file offset, literal offset, byte length) for `WriteLn(f, s)`, else None.
 
-    Item 4 statement catalog. `insns` is one gap's decoded instructions
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is one gap's decoded instructions
     in address order and `index` a position in it; the shape is the
     28-byte argument sequence a `WriteLn(Text, 'literal')` call
     compiles to (probe build/tmp/region01.py, WL1):
@@ -337,7 +351,7 @@ def str_const_assign(insns: List[Insn], index: int,
                      ) -> Optional[Tuple[int, int, int]]:
     """(var offset, literal offset, byte length) for `S := 'literal'`, else None.
 
-    Item 4 statement catalog. `insns` is one gap's decoded instructions
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is one gap's decoded instructions
     in address order and `index` a position in it; the shape is the
     19-byte argument sequence a string constant assignment compiles to
     (probes ASGSTR/MIXU in build/tmp/strassign_probe.py):
@@ -386,7 +400,7 @@ def str_eq_cmp(insns: List[Insn], index: int,
                ) -> Optional[Tuple[int, int, int, int, str]]:
     """(var, literal, jump target, byte length, condition) for a string compare.
 
-    Item 4 statement catalog. `insns` is one gap's decoded instructions
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is one gap's decoded instructions
     in address order and `index` a position in it; the shape is a string
     variable and a code-segment literal compared through the equality
     helper with the flags consumed immediately (BOMBKI span16's command
@@ -440,7 +454,7 @@ def write_mixed_call(insns: List[Insn], index: int,
                      ) -> Optional[Tuple[int, int, int, int, int, int]]:
     """(file, long1, literal, long2, char, length) for one Write arity, else None.
 
-    Item 4 statement catalog. `insns` is one gap's decoded instructions
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is one gap's decoded instructions
     in address order and `index` a position in it; the shape is the
     67-byte sequence a `Write(Text, Long, String, Long, Char)` call with
     default widths compiles to (probe W5 in build/tmp/width_probe.py):
@@ -1288,7 +1302,7 @@ def random_call(insns: List[Insn], index: int,
                 ) -> Optional[Tuple[int, int, bool, int, int]]:
     """(var offset, limit, limit-is-var, inc, byte length) for Random, else None.
 
-    Item 4 statement catalog. `insns` is decoded instructions in
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is what
     `W := Random(N)` compiles to (probes RND1/RNDF in
     build/tmp/random_probe.py):
@@ -1363,7 +1377,7 @@ def read_int_call(insns: List[Insn], index: int,
                     ) -> Optional[Tuple[int, Tuple[str, int], bool, int]]:
     """(file offset, destination, terminator, byte length) for Read/ReadLn.
 
-    Item 4 statement catalog. `insns` is decoded instructions in
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is the
     argument sequence a numeric `Read`/`ReadLn` call compiles to
     (probe RD701 in build/tmp/rd701_probe.py: same skeleton as the
@@ -1458,7 +1472,7 @@ def close_call(insns: List[Insn], index: int,
                  ) -> Optional[Tuple[int, int]]:
     """(file offset, byte length) for `Close(f)`, else None.
 
-    Item 4 statement catalog. `insns` is decoded instructions in
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is the
     argument sequence a `Close(Text)` call compiles to (probe RD701
     in build/tmp/rd701_probe.py: file setup, the close core, and
@@ -1502,7 +1516,7 @@ def assign_call(insns: List[Insn], index: int,
                 ) -> Optional[Tuple[int, int, int]]:
     """(file offset, name offset, byte length) for Assign, else None.
 
-    Item 4 statement catalog. `insns` is decoded instructions in
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is the
     argument sequence an `Assign(Text, name)` call compiles to
     (probe FILEIO in build/tmp/fileio_probe.py):
@@ -1551,7 +1565,7 @@ def reset_rewrite_call(insns: List[Insn], index: int,
                        ) -> Optional[Tuple[int, bool, int]]:
     """(file offset, is Rewrite, byte length) for Reset/Rewrite, else None.
 
-    Item 4 statement catalog. `insns` is decoded instructions in
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is the
     argument sequence a `Reset(Text)` or `Rewrite(Text)` call
     compiles to (probe FILEIO in build/tmp/fileio_probe.py):
@@ -1601,7 +1615,7 @@ def readln_call(insns: List[Insn], index: int,
                 ) -> Optional[Tuple[int, int, int, int]]:
     """(file offset, string offset, maxlen, byte length) for ReadLn, else None.
 
-    Item 4 statement catalog. `insns` is decoded instructions in
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is the
     29-byte argument sequence a `ReadLn(Text, s)` call compiles to
     (probes RD/RD1 in build/tmp/read_probe.py):

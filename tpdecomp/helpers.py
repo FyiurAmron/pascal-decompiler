@@ -1,5 +1,14 @@
 """Internal runtime-helper shapes for TP 7.0 (entry-shape catalog).
 
+Nearly every fingerprinted core serves a compiler intrinsic (the
+complete list sits in the disasm module docstring): TPC compiles
+Write/WriteLn, Read/ReadLn, string operations, Random and
+Assign/Reset/Rewrite/Close inline as argument setup plus these
+System helper calls, so the fingerprints are what names the
+internal cores - System publishes no signature records. The
+LongInt multiply/divide cores are operator support, not intrinsic
+statements.
+
 System offsets carry no symbol entries and move with the program
 (TPC links only the System blocks a program references), so these
 routines are identified by 16 body bytes instead: helper bodies
