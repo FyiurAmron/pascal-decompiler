@@ -13,7 +13,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      (Blocked: actionable with OTCHLAN-class demand; BOMBKI
      1C0Fh closed - stock Crt links as the real thing.)
 
-2. BOMBKI round trip as far as stock TPC 7.0 allows.
+2. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal
      (driven by item 4; blocked: body writes need the
      segment-budget decision below).
@@ -21,9 +21,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      records and re-pin the pre-entry vs stable
      capacity-bounded subsets (~8.3KB of literal pools
      demanded vs 2032B headroom - analysis-log.md).
-   - Re-measure the data base and the fillers after conversions
-     (load-bearing: code-embedded DS offsets couple data layout
-     to code bytes - analysis-log.md).
+   - Attribute main's CONTENT bytes (ledger: 16792 plus 592 size)
+     - wrappers vs converted deltas vs literal pools - then close
+     each class the way data ownership just closed.
    - Drop the TPD1C71 stub and its uses entries once the last
      TPDR1C71 asm ref converts; link order needs no change
      (probe LINKORDER: reverse uses, System always last).

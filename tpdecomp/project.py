@@ -7,7 +7,8 @@ from .detect import detect
 from .extract_signatures_from_tpus import signature_text, signatures_for, signatures_for_segment
 from .mz import parse_mz
 from .omf import make_binary_object
-from .reconstruct import _pascal_ident, _var_items, analyse, reconstruct
+from .reconstruct import (_pascal_ident, _undeclared_data, _var_items, analyse,
+                          reconstruct)
 from .segments import proc_name, qualify_segments
 from .stockunits import identify_stock_unit, match_stock_code, stock_entry_names
 from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
@@ -210,7 +211,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # program's synthetic data layout when it decodes (main already
     # names it); otherwise the first decoded unit hosts. Guests
     # reference the host vars qualified and gain a uses edge to it.
-    _, main_split, _, _, main_relocs = analyse(data)
+    _, main_split, system_seg, _, main_relocs = analyse(data)
     global_items = _var_items(data, main_split, main_relocs)
     decoded_units: Dict[int, UnitSource] = {}
     if global_items:
@@ -261,6 +262,27 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     merged[offset] = kind
         refined_items = refine_global_items(global_items, merged) \
             or list(global_items)
+        # Entries TPC provides itself stay undeclared: the standard
+        # files (game Texts are always Assigned; the pair never is)
+        # and foreign-unit data inside filler gaps (see
+        # _undeclared_data). Names keep resolving (implicit files,
+        # numeric absolutes); only the host var block drops bytes.
+        skip_vars: Set[int] = set()
+        if system_seg is not None:
+            from .helpers import shape_offsets
+            bounds = dict(mz.relocation_segment_ranges())
+            if system_seg in bounds:
+                helpers = shape_offsets(
+                    mz.image[system_seg * 16:bounds[system_seg] * 16])
+                game_paras = [para for para in code_units
+                              if kinds.get(para) == "unit"
+                              and para not in demoted]
+                foreign_paras = [para for para in code_units
+                                 if kinds.get(para) != "unit"
+                                 or para in demoted]
+                skip_vars = _undeclared_data(data, main_split, main_relocs,
+                                             refined_items, game_paras,
+                                             foreign_paras, helpers)
         for paragraph in ordered:
             # A guest naming the host's vars closes a uses cycle
             # when the host already calls it (1BC4h calls Crt): such
@@ -275,7 +297,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             emission = reconstruct_linked_unit(
                 data, paragraph, code_units[paragraph][0], deps,
                 code_units, unit_entries, refined_items,
-                globals_host=host_name, sigs=seg_sigs)
+                globals_host=host_name, sigs=seg_sigs,
+                skip_vars=skip_vars)
             if emission is not None:
                 decoded_units[paragraph] = emission
                 if host_name is None:

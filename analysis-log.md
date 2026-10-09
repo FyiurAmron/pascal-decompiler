@@ -2770,3 +2770,23 @@ and (25, 0) throughout and are omitted.
   Crt+0x0D routine identity (game-Text vs Output); decisive
   experiment is a routine-aligned diff against the TPL Crt
   symbol map, not more byte staring.
+
+- Data ownership landed 2026-10-09 (`_undeclared_data` in
+  tpdecomp/reconstruct.py, applied to the host record in
+  project.py): standard files (Text offsets pushed as file
+  operands but never Assigned - pre-entry and every game span
+  scanned, only kind `text` drops) and foreign-unit filler
+  (offsets foreign segments reference with no game reference
+  anywhere) emit no declaration. Names stay intact, so every
+  statement keeps resolving; only DS bytes drop. BOMBKI drops
+  532 bytes (Input/Output texts plus the 20-byte Crt-data
+  filler at 0x68e). Ledger proof (build/tmp/imagediff_ledger.py,
+  RELOC vs CONTENT split): units and stdlib go to CONTENT 0
+  (0F5D/129D/1BC4/Crt/System diffs are now relocation-site
+  words only - the phantom and data shifts, both structural);
+  main keeps CONTENT 16792 plus 592 size and is now the entire
+  remaining gap. The gate's file_map ({0x6A2: input,
+  0x07A2: output}) already knew the pair; the model just
+  refused to learn it. Single-file reconstruct() is
+  untouched (its var section still declares the pair) -
+  follow-up when that path targets linking.

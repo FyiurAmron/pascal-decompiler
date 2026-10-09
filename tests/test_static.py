@@ -662,7 +662,7 @@ def test_bundle_code_ratio_pins():
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1911, 12614)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
     assert code_ratio(bundle["TPD129D.PAS"]) == (3255, 1363)
-    assert code_ratio(bundle["TPD1BC4.PAS"]) == (203, 0)
+    assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
 
@@ -3254,7 +3254,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
     assert "TPD0F5D.PAS: 723 pascal, 172 asm (80.8% pas)\n" in report
-    assert "TPD1BC4.PAS: 203 pascal, 0 asm (100.0% pas)\n" in report
+    assert "TPD1BC4.PAS: 200 pascal, 0 asm (100.0% pas)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
 

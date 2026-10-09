@@ -30,6 +30,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 from .reindent import plan as reindent_plan
+from .segments import analyse_unit
 
 if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
@@ -3924,6 +3925,9 @@ def _var_name_map(items, global_unit: Optional[str] = None
     byte array; every converter additionally checks the kind
     (see _body_items), and the Text and string entries exist for
     `WriteLn` and string-assignment statements (see _plain_spans).
+    Names stay resolvable for offsets the declarations skip
+    (see _undeclared_data): standard files render implicitly and
+    foreign data numerically, so no statement can dangle.
     """
     prefix = f"{global_unit}." if global_unit else ""
     return {off: (f"{prefix}G{off:04X}", kind)
@@ -3954,6 +3958,87 @@ def _array_element(arrays: Dict[int, Tuple[str, int]], offset: int
         if base <= offset < base + size:
             return name, offset - base
     return None
+
+
+def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
+                     items, game_paras, foreign_paras,
+                     helpers: Dict[int, HelperShape]) -> Set[int]:
+    """Model offsets occupying no game DS bytes: skip from declarations.
+
+    Two ownership rules, both evidence-first. Standard files: Text
+    offsets pushed as file operands anywhere in game code but never
+    Assigned (the runtime pre-opens Input/Output; game Texts are
+    always Assigned - the assign scan covers pre-entry and every
+    game span, and only kind `"text"` entries drop, so string
+    operands never qualify). TPC links the real pair from System,
+    so the game declares nothing there. Foreign data: filler-model
+    offsets referenced from foreign (non-game) segments with no
+    game reference anywhere (BOMBKI Crt data at 0x68e; probe
+    LINKORDER in build/tmp/linkorder_probe.py owns the DGROUP
+    order that puts each owner's bytes at these offsets). Only
+    filler entries drop, whole-interval: anything game code
+    references stays declared, so the layout can only lose bytes
+    neither side owns. Names stay intact (see _var_name_map);
+    callers skip text entries by offset and filler entries by
+    full-interval containment.
+    """
+    mz = parse_mz(data)
+    main_refs: Set[int] = set()
+    pushed: Set[int] = set()
+    word_refs, byte_refs, sites = _collect_ds_refs(
+        _verified_code(split, pre_relocs))
+    main_refs |= word_refs | byte_refs | {off for off, _ in sites}
+    pushed |= {off for off, _ in sites}
+    assigned: Set[int] = set()
+    if split.pre_entry:
+        file_sites, _ = _file_sites(split.pre_entry, pre_relocs, helpers)
+        assigned |= {off for _, (kind, off, _, _)
+                     in file_sites.items() if kind == "assign"}
+    game_refs = set(main_refs)
+    for para in game_paras:
+        for insns in _span_insns(data, mz, para):
+            word_refs, byte_refs, sites = _collect_ds_refs(insns)
+            pushed |= {off for off, _ in sites}
+            game_refs |= word_refs | byte_refs | {off for off, _ in sites}
+            for pos in range(len(insns)):
+                hit = assign_call(insns, pos, helpers)
+                if hit is not None:
+                    assigned.add(hit[0])
+    foreign: Set[int] = set()
+    bounds = dict(mz.relocation_segment_ranges())
+    for para in foreign_paras:
+        if para not in bounds:
+            continue
+        end = bounds[para]
+        insns = disassemble(bytes(mz.image[para * 16:end * 16]),
+                            para * 16,
+                            {o for s, o in mz.relocs if s == para})
+        word_refs, byte_refs, sites = _collect_ds_refs(insns)
+        foreign |= word_refs | byte_refs | {off for off, _ in sites}
+    standard = {off for off in pushed if off not in assigned}
+    skip: Set[int] = set()
+    for kind, off, size in items:
+        if kind == "text" and off in standard:
+            skip.add(off)
+        elif kind == "filler" \
+                and any(off <= r < off + size for r in foreign) \
+                and not any(off <= r < off + size for r in game_refs):
+            skip.update(range(off, off + size))
+    return skip
+
+
+def _span_insns(data: bytes, mz, paragraph: int) -> List[List[Insn]]:
+    """Located-span instruction lists of one unit segment, in order."""
+    analysis = analyse_unit(data, paragraph)
+    base = paragraph * 16
+    segment = bytes(mz.image[base:base + analysis.size])
+    relocs = {o for s, o in mz.relocs if s == paragraph}
+    out = []
+    for start, end in analysis.spans:
+        out.append(list(disassemble(segment[start + 3:end - 2], start + 3,
+                                    {o for o in relocs
+                                     if start + 3 <= o < end - 2})))
+    return out
 
 
 def _visible_file_io(pre_groups: List[List[_Line]],

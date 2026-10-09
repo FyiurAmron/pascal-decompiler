@@ -12,7 +12,7 @@ never guessed.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
+from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
@@ -49,7 +49,8 @@ class UnitSource:
     global_size: int
 
 
-def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52
+def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
+                   skip: FrozenSet[int] = frozenset()
                    ) -> Optional[Tuple[List[str], Dict[int, Tuple[str, str]], int]]:
     """Plain-`var' spelling of the main program's observed data layout.
 
@@ -59,7 +60,11 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52
     no odd-start multi-byte item exists (TPC word-aligns those;
     BOMBKI has none - probe VARLAYOUT in
     build/tmp/varlayout_probe.py pins the equivalence shape,
-    the bundle gate proves the bytes)."""
+    the bundle gate proves the bytes). Offsets in `skip` emit
+    no field (standard files TPC links itself, foreign-unit
+    filler the owner provides) but still advance the cursor and
+    keep their names, so gaps around them stay exact and every
+    statement keeps resolving (see _undeclared_data)."""
     fields: List[str] = []
     names: Dict[int, Tuple[str, str]] = {}
     common_types = gap_filler_types(items)
@@ -90,7 +95,11 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52
                 if kind == "filler" else None
             if type_name is None:
                 type_name = f"array[0..{size - 1}] of Byte"
-        fields.append(f"  {name}: {type_name};")
+        dropped = (kind == "text" and offset in skip) \
+            or (kind == "filler" and all(
+                o in skip for o in range(offset, offset + size)))
+        if not dropped:
+            fields.append(f"  {name}: {type_name};")
         cursor = offset + size
     if cursor == base or not fields:
         return None
@@ -1121,6 +1130,7 @@ def reconstruct_linked_unit(
         global_items: Sequence[Tuple[str, int, int]],
         globals_host: Optional[str] = None,
         sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
+        skip_vars: FrozenSet[int] = frozenset(),
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -1186,7 +1196,7 @@ def reconstruct_linked_unit(
         if cursor != hi:
             return None
 
-    global_record = _global_record(global_items)
+    global_record = _global_record(global_items, skip=skip_vars)
     if global_record is None:
         return None
     fields, variables, global_size = global_record
