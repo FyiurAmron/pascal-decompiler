@@ -110,6 +110,14 @@ _SHAPES_MASKED = [
      "ffffffffffffffffffff0000ffffffff", "text_read_int", 0, True,
      "Read(f, x: Integer) arm: file pointer only, word result in ax"
      " (probe RD701; game byte stores take al the same way)"),
+    # Game bytes 0C79h: B4 2C CD 21 89 0E 3E 00 89 16 40 00 CB;
+    # the minimal link agrees through the retf, then diverges into
+    # whatever follows (probe RANDRKEY in build/tmp/randrkey_probe.py:
+    # `Randomize;` is one bare far call). Only the 13 body bytes
+    # are pinned; RandSeed lives at fixed data offsets either way.
+    ("b42ccd21890e3e0089164000cb000000",
+     "ffffffffffffffffffffffffff000000", "randomize", 0, False,
+     "Randomize core: seeds RandSeed from the DOS clock, no args"),
 ]
 
 

@@ -4,7 +4,8 @@ Compiler intrinsics get dedicated statement recognizers, the one
 exception to shape-only call matching (project rule). The complete
 list: Write/WriteLn (writeln_call, write_mixed_call), Read/ReadLn
 (readln_call, read_int_call), string operations (str_const_assign,
-str_eq_cmp), Random (random_call), and the file procedures
+str_eq_cmp), Random and Randomize (random_call, randomize_call),
+and the file procedures
 Assign/Reset/Rewrite/Close (assign_call, reset_rewrite_call,
 close_call). TPC compiles each of these Pascal statements inline as
 argument setup plus System helper calls, so the shape itself
@@ -1520,6 +1521,36 @@ def close_call(insns: List[Insn], index: int,
     length = sum(len(ins.raw) for ins in window) \
         + sum(len(ins.raw) for ins in calls)
     return file_off, length
+
+
+def randomize_call(insns: List[Insn], index: int,
+                   helpers: Dict[int, HelperShape]
+                   ) -> Optional[int]:
+    """Byte length for a bare `Randomize;`, else None.
+
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    whole statement a `Randomize` call compiles to (probe
+    RANDRKEY in build/tmp/randrkey_probe.py: one bare far call,
+    no argument setup, no check):
+
+        call far Randomize core
+
+    The helper is matched by fingerprint (see helpers.py), not by
+    offset, since System offsets move per program. A bare far
+    call carries a relocated segment word (the loader rewrites
+    it), so the call itself may be relocated; there is no setup
+    to demand plain.
+    """
+    if index >= len(insns):
+        return None
+    ins = insns[index]
+    if ins.mnemonic != "lcall" or ins.far_call is None:
+        return None
+    found = helpers.get(ins.far_call[1])
+    if found is None or found.name != "randomize":
+        return None
+    return len(ins.raw)
 
 
 def assign_call(insns: List[Insn], index: int,

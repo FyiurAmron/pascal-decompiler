@@ -1179,6 +1179,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # arm, closer, IOResult); the div-assign moves its one core
     # call.
     converted += 3 * len(qualified_reads) + len(qualified_divs)
+    # Randomize moves its one core call from the blob to TPC's
+    # System segment (probe RANDRKEY: one bare far call). The
+    # main-start bare ReadKey converts through the existing Crt
+    # machinery (same probe); both are single-statement pins.
+    assert sources["BOMBKI"].count("  Randomize;") == 1
+    assert sources["BOMBKI"].count("  ReadKey;") == 1
+    converted += 1
     expected[linked_segments[original_system_seg]] -= converted
     expected[system_para] += 3 + converted
     # Real Crt links with its initialization: TPC's startup calls it

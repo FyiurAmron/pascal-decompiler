@@ -79,10 +79,12 @@ def test_large_program_startup_glue_is_recognised(name):
     assert [insn.text for insn in split.prologue[2:4]] == ["push bp", "mov bp, sp"]
     assert split.epilogue[-1].far_call is not None
     if name == "BOMBKI.EXE":
-        assert len(split.prologue) == 9
-        assert [insn.mnemonic for insn in split.prologue[6:9]] == ["lcall", "call", "lcall"]
-        assert split.prologue[1].far_call[0] == split.prologue[8].far_call[0]
-        assert split.body[0].addr == 0xB0F0
+        assert len(split.prologue) == 6
+        assert [insn.addr for insn in split.body[:3]] == \
+            [0xB0E3, 0xB0E8, 0xB0EB]
+        assert split.body[0].far_call == (0x1C71, 0xC79)
+        assert split.body[1].branch_target == 0x16EF
+        assert split.body[2].far_call == (0x1C0F, 0x31A)
 
 
 def test_version_specific_glue_shapes():
@@ -659,7 +661,7 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1911, 12614)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1913, 12615)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
     assert code_ratio(bundle["TPD129D.PAS"]) == (3255, 1363)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -835,7 +837,7 @@ def test_large_executable_chunk_procedures_fit_metric(name):
 
 
 @pytest.mark.parametrize("name, markers, begin", [
-    ("BOMBKI.EXE", 20, [1, 3, 10, 18, 19]),
+    ("BOMBKI.EXE", 21, [3, 10, 18, 19]),
     ("OTCHLAN.EXE", 3, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 16,
                         17, 18]),
 ])
@@ -2308,10 +2310,10 @@ def test_crt_call_shapes():
     corroborate the declaration count and callee cleanup (a
     20-unit app converts custom entries on shape alone, via
     `custom=True`). Game body sites are ClrScr and Delay(5000),
-    plus the bare KeyPressed call the repeat pass consumes
-    first (shape match here, loop statement there); anything
-    outside named entries (System helpers included) never
-    matches.
+    the main-start bare ReadKey, plus the bare KeyPressed call
+    the repeat pass consumes first (shape match here, loop
+    statement there); anything outside named entries (System
+    helpers included) never matches.
     """
     from tpdecomp.disasm import crt_call
     from tpdecomp.extract_signatures_from_tpus import signatures_for_segment
@@ -2328,7 +2330,8 @@ def test_crt_call_shapes():
         got = crt_call(body, n, entries, sigs)
         if got is not None:
             sites.append((body[n].addr,) + got)
-    assert sites == [(0xEBAA, "ClrScr", (), 5),
+    assert sites == [(0xB0EB, "ReadKey", (), 5),
+                     (0xEBAA, "ClrScr", (), 5),
                      (0xEF09, "Delay", (("imm", 5000),), 9),
                      (0xEF5B, "KeyPressed", (), 5)]
     shapes = {0x1C0F: dict(entries[0x1C0F])}
@@ -2377,6 +2380,35 @@ def test_crt_call_shapes():
     moved = list(disassemble(bytes.fromhex("b86400") + b"\x50"
                              + call(0x2A8), 0, {0}))
     assert crt_call(moved, 0, shapes, sigs) is None
+
+
+def test_randomize_call_shape():
+    """A bare far call to the Randomize core is `Randomize;`.
+
+    Probe RANDRKEY in build/tmp/randrkey_probe.py compiles a bare
+    `Randomize;` to one far call whose target fingerprints as the
+    game's 0C79h core (DOS-clock seed of RandSeed, no args). The
+    helper is matched by fingerprint, never by offset; any other
+    helper or any non-call never matches.
+    """
+    from tpdecomp.disasm import randomize_call
+    from tpdecomp.helpers import HelperShape
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, _ = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    body = list(split.body)
+    assert randomize_call(body, 0, helpers) == 5
+    assert body[0].addr == 0xB0E3
+    assert randomize_call(body, 1, helpers) is None
+    shapes = {0x1234: HelperShape("randomize", 0, False, "")}
+    call = list(disassemble(b"\x9a\x34\x12\x34\x12", 0, set()))
+    assert randomize_call(call, 0, shapes) == 5
+    other = {0x1234: HelperShape("text_read_int", 0, True, "")}
+    assert randomize_call(call, 0, other) is None
+    assert randomize_call(call, 0, {}) is None
+    assert randomize_call(body, len(body), helpers) is None
 
 
 def test_repeat_cond_text_shared():
@@ -3609,7 +3641,7 @@ def test_helper_shapes_bombki_system():
         "file_open_rewrite",
         "text_write_str", "text_writeln", "io_check",
         "text_write_long", "text_write_char", "text_write_close",
-        "random_limit", "text_read_str", "text_readln",
+        "random_limit", "randomize", "text_read_str", "text_readln",
         "text_read_int", "file_close", "long_mul", "long_div"}
     assert found[0x9D7].pops == 8 and not found[0x9D7].framed
     assert found[0x900].pops == 10 and not found[0x900].framed
@@ -3625,6 +3657,8 @@ def test_helper_shapes_bombki_system():
     assert found[0x5FE].pops == 4 and found[0x5FE].framed
     assert found[0xBE4].name == "random_limit"
     assert found[0xBE4].pops == 2 and not found[0xBE4].framed
+    assert found[0xC79].name == "randomize"
+    assert found[0xC79].pops == 0 and not found[0xC79].framed
     assert found[0x6C6].name == "text_read_str"
     assert found[0x6C6].pops == 6 and found[0x6C6].framed
     assert found[0x59D].name == "text_readln"

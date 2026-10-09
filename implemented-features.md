@@ -296,8 +296,12 @@ Stock Crt links as the real thing: decoded and main code say
 pinned by stock name in the gate. The extracted pair survives
 underscore-renamed (`_TPD1C0F`) as documentation only, marked
 stdlib-equivalent in headers and logs, never linked. System
-helpers stay blob-backed (not interface routines); converting
-them is open work under TODO item 4.
+helpers stay blob-backed (not interface routines); the
+Randomize core is fingerprinted (`randomize`, probe RANDRKEY)
+and its bare entry call converts to `Randomize;`, while bare
+Crt calls convert by address-recovered name (`ReadKey;` at
+main start). Entry glue keeps only init-shaped far calls;
+game-shaped ones fall through to the body converters.
 
 The 129Dh game unit source-emits all 33 spans as far procedures in
 segment order (30 observed entries public, 3 private spans keep `far`

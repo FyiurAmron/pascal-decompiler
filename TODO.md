@@ -27,13 +27,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      so only the body topology differs): missing `Randomize;`
      (System:0xC79 seeds RandSeed, sole caller is the entry) and
      bare `ReadKey;` (Crt:0x31a BIOS-key routine, sole call site
-     is main start) - both single-call recognizers, probes then
-     emitter plus gate; main-start call set must equal the
-     original's {span1, span11, span18} (begin-call mechanism is
-     necessary - TPC drops unreferenced procs, probes DEAD/KEEP);
-     _C0/_C1 inline needs the merged metric under 32759 (forced
-     merge genuinely Error124s; driver is unit-call marks plus
-     the db-fallback cascade, so calibrate db true cost first).
+     is main start) - both landed (probe RANDRKEY, recognizers,
+     gate tally for the moved fixup); main-start call set must
+     equal the original's {span1, span11, span18} (begin-call
+     mechanism is necessary - TPC drops unreferenced procs,
+     probes DEAD/KEEP); _C0/_C1 inline needs the merged metric
+     under 32759 (forced merge genuinely Error124s; driver is
+     unit-call marks plus the db-fallback cascade, so calibrate
+     db true cost first).
    - Drop the TPD1C71 stub and its uses entries once the last
      TPDR1C71 asm ref converts; link order needs no change
      (probe LINKORDER: reverse uses, System always last).

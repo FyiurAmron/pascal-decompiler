@@ -2860,3 +2860,23 @@ and (25, 0) throughout and are omitted.
   Next: calibrate TPC's true db-line cost (the model charges
   80+ per wrapped line and admits the distortion); if cheaper,
   the split may be artifactual and the body inlines.
+
+- M1 entry statements landed 2026-10-09 (probes RANDRKEY in
+  build/tmp/randrkey_probe.py plus the recorded CRT probe:
+  `Randomize;` is one bare far call to the C79-shape core,
+  bare `ReadKey;` one far call to Crt:0x31a). `split_main`
+  eats the extended startup triplet only for init-shaped far
+  calls (same low-offset rule as unit_init_entries);
+  game-shaped calls fall into the body, where the Randomize
+  core is fingerprinted (`randomize`, masked past its retf)
+  and converts alongside the existing Crt path. The span1
+  near-call converts through the piece-call machinery, so its
+  keep-alive begin-call drops out with zero net bytes. Gate:
+  the moved fixup is tallied (`converted += 1`); Crt and
+  repeat/Delay/ClrScr cascades balance by construction
+  (original-mapped targets already match). Two traps met on
+  the way: the emitter's consumed-whitelist needed the new
+  site dict (recognizer fired, nothing emitted), and
+  `import tpdecomp.reconstruct as R` binds the function, not
+  the module (see the M6 entry) - a forced-merge trial on the
+  wrong object "proved" nothing.

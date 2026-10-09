@@ -19,7 +19,8 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      close_call,
                      crt_call, db_note, disassemble, if_cond_text,
                      long_arith_assign, long_div_assign,
-                     num_cond, random_call, read_int_call, readln_call,
+                     num_cond, random_call, randomize_call, read_int_call,
+                     readln_call,
                      repeat_bool_end, repeat_bool_far_end,
                      repeat_cond_end, repeat_cond_text,
                      reset_rewrite_call, shortenable_jump,
@@ -30,7 +31,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 from .reindent import plan as reindent_plan
-from .segments import analyse_unit
+from .segments import _INIT_OFFSET_MAX, analyse_unit
 
 if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
@@ -86,10 +87,20 @@ def split_main(insns: List[Insn], profile: Profile) -> Split:
         p += 2
     # Some TP 7.0 programs have an extended unit-startup sequence around the
     # frame: far System call, near helper call, then a far call back into the
-    # unit whose initializer ran before the frame was established.
+    # unit whose initializer ran before the frame was established. Only
+    # init-shaped far calls (low offsets - runtime startup lives far
+    # above this bound, same rule as unit_init_entries) count as glue:
+    # game-shaped calls here are game statements (BOMBKI's Randomize
+    # core, span call, and bare ReadKey), which fall through to the
+    # body converters instead of vanishing with the prologue.
+    def _init_shaped(ins: Insn) -> bool:
+        return ins.far_call is not None \
+            and ins.far_call[1] < _INIT_OFFSET_MAX
     if ok and unit_init and p + 2 < n and _is_far_reloc_call(insns[p]) \
+            and _init_shaped(insns[p]) \
             and insns[p + 1].mnemonic == "call" and insns[p + 1].branch_target is not None \
             and _is_far_reloc_call(insns[p + 2]) \
+            and _init_shaped(insns[p + 2]) \
             and insns[p + 2].far_call[0] == unit_init.far_call[0]:
         p += 3
     e = n
@@ -2580,6 +2591,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             consumed.update(taken)
     readint_sites: Dict[int, Tuple[int, str, str, bool, int]] = {}
     close_sites: Dict[int, Tuple[int, str, int]] = {}
+    randomize_sites: Dict[int, int] = {}
     if helpers is not None and var_names is not None:
         text_names = {off: name for off, (name, kind)
                       in var_names.items() if kind == "text"}
@@ -2639,6 +2651,15 @@ def _body_items(split: Split, labels: Dict[int, str],
                 continue
             close_sites[first] = (file_off, text_names[file_off], length)
             consumed.update(taken)
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            length = randomize_call(split.body, n, helpers)
+            if length is None:
+                continue
+            randomize_sites[first] = length
+            consumed.add(first)
     arith_sites: Dict[int, Tuple[str, str, int]] = {}
     if var_names is not None:
         for n in range(len(split.body)):
@@ -3075,6 +3096,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 and i.addr not in crt_sites \
                 and i.addr not in readint_sites \
                 and i.addr not in close_sites \
+                and i.addr not in randomize_sites \
                 and i.addr not in arith_sites \
                 and i.addr not in if_sites \
                 and i.addr not in goto_sites \
@@ -3126,6 +3148,12 @@ def _body_items(split: Split, labels: Dict[int, str],
             _, file_name, length = close_sites[i.addr]
             items.append(_Line(f"  Close({file_name});",
                                nbytes=length, stmt=True))
+            continue
+        if i.addr in randomize_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            items.append(_Line("  Randomize;",
+                               nbytes=randomize_sites[i.addr], stmt=True))
             continue
         if i.addr in arith_sites:
             if i.addr in labels:
