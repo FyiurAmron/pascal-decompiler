@@ -2888,3 +2888,14 @@ and (25, 0) throughout and are omitted.
   corroborate, and the custom path already served game units.
   The main/units asymmetry stays, stated as splitter mechanics
   (marks destabilize Error-124) rather than library privilege.
+
+- Library handling de-specialized 2026-10-09: `crt_call` is now
+  `trivial_call` (pure rename, byte-identical bundle hash) and
+  `crt_sites` is `trivial_sites` - the 0/1-argument shape catalog
+  never was Crt-specific. Demotion no longer lists libraries:
+  a stock-matched unit links as the real thing exactly when
+  every observed entry resolves to a stock name (the traced init
+  needs none); P-numbered entries keep the segment OMF-backed.
+  The old list would have demoted a patched-but-init-matched
+  unit; the new rule keeps it. BOMBKI 1C0Fh demotes identically
+  under both rules (all non-init entries named).

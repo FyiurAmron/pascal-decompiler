@@ -9,7 +9,7 @@ from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import (_pascal_ident, _undeclared_data, _var_items, analyse,
                           reconstruct)
-from .segments import proc_name, qualify_segments
+from .segments import proc_name, qualify_segments, unit_init_entries
 from .stockunits import identify_stock_unit, match_stock_code, stock_entry_names
 from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
                                 refine_global_items, unit_var_evidence)
@@ -84,22 +84,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 
     kinds = {segment.paragraph: segment.kind
              for segment in qualify_segments(data)}
-    # Stock library units with a stable interface ABI link as the
-    # real thing: decoded and main code names them directly (Crt),
-    # while the extracted OBJ+PAS pair survives under an underscore
-    # name as documentation only (never linked). System internals
-    # stay out: helpers are not interface routines.
     demoted: Dict[int, str] = {}
-    for paragraph in code_units:
-        if kinds.get(paragraph) != "unit":
-            continue
-        units = {hit.unit for hit in identify_stock_unit(data, paragraph)}
-        if len(units) == 1:
-            stock_name = next(iter(units))
-            if stock_name in ("Crt", "Dos"):
-                demoted[paragraph] = stock_name
-                unit_name, symbol = code_units[paragraph]
-                code_units[paragraph] = ("_" + unit_name, symbol)
     extra_publics: Dict[int, Dict[str, int]] = {para: {} for para in code_units}
     host_of: Dict[int, int] = {}
     for start_para in [para for para, _ in ranges
@@ -178,6 +163,33 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 del extra_publics[paragraph][unit_entries[paragraph][offset]]
                 unit_entries[paragraph][offset] = proc
                 extra_publics[paragraph][proc] = offset
+
+    # Stock library units whose every observed entry resolves to a
+    # stock name link as the real thing: decoded and main code name
+    # the real unit directly, while the extracted OBJ+PAS pair
+    # survives under an underscore name as documentation only
+    # (never linked). The traced init call needs no name (startup
+    # invokes it by offset, and the real unit runs its own); any
+    # other P-numbered entry - unit internals, patched bodies -
+    # keeps the segment OMF-backed, since only a real name links.
+    # No library is listed: System helpers match no stock block,
+    # and a patched body matches none at its offsets, so both
+    # stay out by the same rule that lets a clean unit through.
+    inits = unit_init_entries(data)
+    for paragraph in code_units:
+        if kinds.get(paragraph) != "unit":
+            continue
+        units = {hit.unit for hit in code_hits.get(paragraph, [])}
+        if len(units) != 1:
+            continue
+        entries = unit_entries.get(paragraph, {})
+        init_off = inits.get(paragraph)
+        if any(off != init_off and name == proc_name(off)
+               for off, name in entries.items()):
+            continue
+        demoted[paragraph] = next(iter(units))
+        unit_name, symbol = code_units[paragraph]
+        code_units[paragraph] = ("_" + unit_name, symbol)
 
     # Per-segment extracted signatures, keyed like unit_entries:
     # matchers resolve arity and return types from call addresses

@@ -2492,7 +2492,7 @@ def _body_items(split: Split, labels: Dict[int, str],
     readln_sites: Dict[int, Tuple[int, str, str, int]] = {}
     consumed: Set[int] = set()
     random_sites: Dict[int, Tuple[str, str, int, int]] = {}
-    crt_sites: Dict[int, Tuple[str, str, int]] = {}
+    trivial_sites: Dict[int, Tuple[str, str, int]] = {}
     if helpers is not None and var_names is not None:
         for n in range(len(split.body)):
             first = split.body[n].addr
@@ -2587,7 +2587,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 m += 1
             if cost != length or any(addr in labels for addr in taken[1:]):
                 continue
-            crt_sites[first] = (name, arg_text, length)
+            trivial_sites[first] = (name, arg_text, length)
             consumed.update(taken)
     readint_sites: Dict[int, Tuple[int, str, str, bool, int]] = {}
     close_sites: Dict[int, Tuple[int, str, int]] = {}
@@ -3093,7 +3093,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             open_ifs.pop()
         if i.addr in consumed and i.addr not in random_sites \
                 and i.addr not in readln_sites \
-                and i.addr not in crt_sites \
+                and i.addr not in trivial_sites \
                 and i.addr not in readint_sites \
                 and i.addr not in close_sites \
                 and i.addr not in randomize_sites \
@@ -3124,10 +3124,10 @@ def _body_items(split: Split, labels: Dict[int, str],
                                f"{str_name});",
                                nbytes=length, stmt=True))
             continue
-        if i.addr in crt_sites:
+        if i.addr in trivial_sites:
             if i.addr in labels:
                 items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
-            name, arg_text, length = crt_sites[i.addr]
+            name, arg_text, length = trivial_sites[i.addr]
             items.append(_Line(f"  {name}({arg_text});" if arg_text
                                else f"  {name};",
                                nbytes=length, stmt=True))
