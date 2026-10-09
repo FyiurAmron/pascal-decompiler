@@ -21,7 +21,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      records and re-pin the pre-entry vs stable
      capacity-bounded subsets (~8.3KB of literal pools
      demanded vs 2032B headroom - analysis-log.md).
-   - Re-measure the data base and the fillers after conversions.
+   - Re-measure the data base and the fillers after conversions
+     (load-bearing: code-embedded DS offsets couple data layout
+     to code bytes - analysis-log.md).
+   - Drop the TPD1C71 stub and its uses entries once the last
+     TPDR1C71 asm ref converts; link order needs no change
+     (probe LINKORDER: reverse uses, System always last).
    - Target: whole-image byte-perfection (demonstrated
      achievable by the maintainer with stock TPC 7.0; the
      pipeline must learn the build recipe - unit inits link,

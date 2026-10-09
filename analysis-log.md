@@ -2731,3 +2731,42 @@ and (25, 0) throughout and are omitted.
   pipeline produces. Working target is full whole-image
   identity; open question is the exact build recipe (units,
   link order, TPC flags, TURBO.TPL), not possibility.
+
+- TPC 7.01 link order owned 2026-10-09 (probe LINKORDER in
+  build/tmp/linkorder_probe.py, MAP-verified): the program
+  links first, then units in REVERSE uses order, implicit
+  System always last. `uses UA, UB` -> UB, UA, System;
+  swapped uses swap the segments; a transitive dep changes
+  nothing observable; a unit nothing references STILL links
+  (uses means link, unconditionally). Consequences. (1) The
+  BOMBKI bundle order is already correct - today's MAP reads
+  Bombki, TPD0F5D, TPD129D, TPD1BC4, Crt, TPD1C71, System,
+  matching the original minus one segment - so no link-order
+  change is needed and probe V1 stands; stub units' ascending
+  uses clauses do not disturb global placement (MAP proof).
+  (2) System gets its own segment automatically: the old
+  "inlined into main" reading was wrong. The real extra is
+  the phantom TPD1C71 segment (3552 bytes, our OMF object of
+  the original System bytes) sitting between Crt and System
+  and pushing System 1C71h -> 1D74h. It dies only when
+  dropped from every uses clause, and uses-means-link makes
+  that exactly the conversion endgame (last TPDR1C71 asm ref
+  converts -> stub drops -> map is original).
+- Whole-image gap decomposed 2026-10-09 (same survey,
+  build/tmp/segmap_survey.py): System 28/3456 bytes differ
+  (0.8%, subset/init drift, converges with conversions);
+  Crt 154/1568 (9.8%: phantom-shifted segment words plus
+  data pointers - original opens game Text vars 0x6a2/0x7a2
+  where rebuilt opens Output 0x9b6); rebuilt DGROUP matches
+  the model exactly (0 mismatches on all 103 named vars;
+  System data 0..0x50, ours, then Crt data with
+  Input@0x8b6 Output@0x9b6); main +592 with relocs -5 (the
+  separate wrapper story). New load-bearing fact:
+  code-embedded DS offsets couple data layout to code bytes,
+  so re-measuring the data base and fillers (TODO item 2) is
+  on the critical path, not cleanup. Neither 7.0 nor 7.01
+  reproduces Crt/System today - consistent with subset plus
+  data drift, no toolchain change indicated. Open: the
+  Crt+0x0D routine identity (game-Text vs Output); decisive
+  experiment is a routine-aligned diff against the TPL Crt
+  symbol map, not more byte staring.
