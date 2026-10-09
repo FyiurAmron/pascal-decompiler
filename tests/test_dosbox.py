@@ -20,10 +20,11 @@ from tpdecomp.segments import analyse_unit, qualify_segments
 from tpdecomp.reconstruct import (
     _cond_sites, _file_sites, _longdiv_sites, _plain_spans,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
-    _qualify_file_sites, _qualify_longdiv_sites, _qualify_read_sites,
-    _readint_sites, _readln_sites, _strassign_sites, _var_items,
-    _var_name_map, _writemix_sites, _writeln_sites, analyse, body_bytes,
-    normalized_body, render_data_inline,
+    _qualify_file_sites, _qualify_longdiv_sites, _qualify_random_sites,
+    _qualify_read_sites, _random_sites, _readint_sites, _readln_sites,
+    _strassign_sites, _var_items, _var_name_map, _writemix_sites,
+    _writeln_sites, analyse, body_bytes, normalized_body,
+    render_data_inline,
 )
 from tpdecomp.disasm import (close_call, disassemble, random_call,
                            read_int_call, readln_call, str_const_assign,
@@ -737,7 +738,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             "file_close", "io_check", "text_read_int",
             "text_write_close", "long_div", "str_insert", "str_eq",
             "text_write_str", "text_writeln", "text_write_long",
-            "text_write_char"} <= set(tpc_helpers)
+            "text_write_char", "random_limit"} <= set(tpc_helpers)
     file_helpers = {name: tpc_helpers[name]
                     for name in ("file_assign", "file_open_reset",
                                  "file_open_rewrite", "file_close",
@@ -1063,8 +1064,23 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             continue
         random_converted += 1
     assert random_converted == 20
-    assert sources["BOMBKI"].count(":= Random(") == 20
-    converted += random_converted
+    # Pre-entry Random assignments convert through the mixed-piece
+    # path now (nine sites; the plain families never included
+    # one). Each moves its single helper fixup to TPC's System.
+    qualified_randoms = _qualify_random_sites(
+        _random_sites(split.pre_entry, pre_relocs, helpers),
+        gate_word_names, file_targets, file_spans)
+    assert len(qualified_randoms) == 9
+    assert sources["BOMBKI"].count(":= Random(") == 29
+    for address, (_, _, _, _, length) in sorted(qualified_randoms.items()):
+        base = anchored(address, 7)
+        expected_rnd = bytearray(split.pre_entry[address:address + length])
+        expected_rnd[5:7] = tpc_helpers["random_limit"].to_bytes(
+            2, "little")
+        expected_rnd[7:9] = system_para.to_bytes(2, "little")
+        assert bytes(rebuilt.image[base:base + length]) == expected_rnd, \
+            f"random site {address:04X}h"
+    converted += random_converted + len(qualified_randoms)
     # Body ReadLn(Text, string) statements (see readln_call): each
     # moves three helper fixups (string arm, terminator, IOResult)
     # to TPC's System segment, mirroring _body_items.
@@ -1434,7 +1450,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                         index += 1
                     assert total == byte_length
             assert converted_counts == {"write": 274, "cond": 164,
-                                        "readln": 2, "random": 77,
+                                        "readln": 2, "random": 155,
                                         "strassign": 10, "readint": 2}, \
                 converted_counts
         start = linked_segment * 16

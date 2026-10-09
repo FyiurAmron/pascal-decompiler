@@ -523,7 +523,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             continue
         hit = random_call(instructions, pos, ctx.helpers)
         if hit is not None:
-            var_off, limit, is_var, inc, byte_length = hit
+            var_off, limit, is_var, addend, byte_length = hit
             stop = take(pos, byte_length)
             entry = ctx.variables.get(var_off)
             if stop is None or entry is None \
@@ -536,7 +536,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 limit_text = ctx.prefix + lentry[0]
             else:
                 limit_text = str(limit)
-            plus = " + 1" if inc else ""
+            plus = f" + {addend}" if addend else ""
             statement = f"  {ctx.prefix}{entry[0]} := Random({limit_text}){plus};"
             consumed.update(range(pos, stop))
             found.flats[first.addr] = (instructions[stop - 1].end, [statement])

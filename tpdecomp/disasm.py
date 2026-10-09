@@ -1300,18 +1300,20 @@ def or_chain(insns: List[Insn], index: int,
 def random_call(insns: List[Insn], index: int,
                 helpers: Dict[int, HelperShape]
                 ) -> Optional[Tuple[int, int, bool, int, int]]:
-    """(var offset, limit, limit-is-var, inc, byte length) for Random, else None.
+    """(var offset, limit, limit-is-var, addend, byte length) for Random.
 
     Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is what
-    `W := Random(N)` compiles to (probes RND1/RNDF in
-    build/tmp/random_probe.py):
+    `W := Random(N)` and `W := Random(N) + C` compile to (probes
+    RND1/RNDF in build/tmp/random_probe.py, RNDADD in
+    build/tmp/rndadd_probe.py):
 
         mov ax, N    ; push ax            (constant limit)
         - or -
         push word ptr [V]                 (variable limit)
         call far Random-limit helper
-        [inc ax]                          (`+ 1` only, probe R3)
+        [inc ax]*                          (`+ 1` each, probe R3)
+        [add ax, C]                       (`+ C`, probe RNDADD)
         mov word ptr [W], ax
 
     The helper is matched by fingerprint (see helpers.py), not by
@@ -1319,9 +1321,9 @@ def random_call(insns: List[Insn], index: int,
     carries a relocated segment word (the loader rewrites it), but
     the argument setup and result store are plain code, so a
     relocated instruction there means the bytes are not this shape.
-    `+ 2` compiles to two `inc` (probe R4) and is deliberately not
-    matched; long-scaled results (`xor dx, dx` etc.) belong to the
-    future longint-expression family.
+    The addend is the inc chain plus the add immediate (`+ 2` is
+    the two-inc form, probe R4); long-scaled results (`xor dx, dx`
+    etc.) belong to the future longint-expression family.
     """
     if index + 3 > len(insns):
         return None
@@ -1357,10 +1359,15 @@ def random_call(insns: List[Insn], index: int,
         return None
     used = [insns[index], rest[0]] if is_var else [insns[index], push, rest[0]]
     rest = rest[1:]
-    inc = 0
-    if rest and rest[0].mnemonic == "inc" and not rest[0].reloc \
+    addend = 0
+    while rest and rest[0].mnemonic == "inc" and not rest[0].reloc \
             and rest[0].raw == b"\x40":
-        inc = 1
+        addend += 1
+        used.append(rest[0])
+        rest = rest[1:]
+    if rest and rest[0].mnemonic == "add" and not rest[0].reloc \
+            and rest[0].raw[:1] == b"\x05" and len(rest[0].raw) == 3:
+        addend += int.from_bytes(rest[0].raw[1:3], "little")
         used.append(rest[0])
         rest = rest[1:]
     if not rest or rest[0].mnemonic != "mov" or rest[0].reloc \
@@ -1369,7 +1376,7 @@ def random_call(insns: List[Insn], index: int,
     var_off = int.from_bytes(rest[0].raw[1:3], "little")
     used.append(rest[0])
     length = sum(len(ins.raw) for ins in used)
-    return var_off, limit, is_var, inc, length
+    return var_off, limit, is_var, addend, length
 
 
 def read_int_call(insns: List[Insn], index: int,

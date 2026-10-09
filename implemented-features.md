@@ -114,8 +114,10 @@ precede procedures that refer to them.
 Body `W := Random(N)` statements (20 BOMBKI sites, plus two
 `+ 1` forms) convert the same way against known word/Integer
 globals: the limit helper is fingerprinted, not offset-pinned,
-and the bundle gate counts each moved helper fixup. Scaled
-results and `+ 2` (two incs) stay bytes.
+and the bundle gate counts each moved helper fixup. General
+`+ C` adds (`add ax, imm16`, including the two-`inc` `+ 2`)
+convert too (probe RNDADD); pre-entry sites convert through
+the mixed-piece path (nine sites). Scaled results stay bytes.
 
 `ReadLn(Text, s)` converts in the main block (30 sites) and in
 plain pre-entry procedures (15 sites): file and string setups

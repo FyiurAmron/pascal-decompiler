@@ -553,10 +553,10 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1879, 12704)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1901, 12695)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2917, 2374)
-    assert code_ratio(bundle["TPD1BC4.PAS"]) == (167, 0)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (3242, 1416)
+    assert code_ratio(bundle["TPD1BC4.PAS"]) == (203, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
 
@@ -2026,7 +2026,13 @@ def test_random_call_shapes():
     assert random_call(var, 0, shapes) == (0x5678, 0x1234, True, 0, 12)
     incinc = list(disassemble(bytes.fromhex("b8 14 00 50") + call
                               + bytes.fromhex("40 40 a3 78 56"), 0, set()))
-    assert random_call(incinc, 0, shapes) is None
+    # `+ 2` is the two-inc form (probe R4) and now converts.
+    assert random_call(incinc, 0, shapes) == (0x5678, 20, False, 2, 14)
+    addform = list(disassemble(bytes.fromhex("b8 14 00 50") + call
+                               + bytes.fromhex("05 14 00 a3 78 56"),
+                               0, set()))
+    # `+ 20` is the add form (probe RNDADD).
+    assert random_call(addform, 0, shapes) == (0x5678, 20, False, 20, 15)
     scaled = list(disassemble(bytes.fromhex("b8 14 00 50") + call
                               + bytes.fromhex("31 d2 8b c8"), 0, set()))
     assert random_call(scaled, 0, shapes) is None
@@ -2044,7 +2050,9 @@ def test_body_random_statements_emit():
     text = reconstruct((Path(__file__).parent / "BOMBKI.EXE").read_bytes(),
                        "BOMBKI.EXE")
     found = [line for line in text.splitlines() if ":= Random(" in line]
-    assert len(found) == 20
+    # Twenty body sites plus nine pre-entry ones (the mixed-piece
+    # path converts those now).
+    assert len(found) == 29
     stripped = [line.strip() for line in found]
     assert "G019E := Random(5);" in stripped
     assert "G019E := Random(3) + 1;" in stripped
@@ -3136,11 +3144,11 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 2917 pascal, 2374 asm (55.1% pas)\n" in report
+    assert "TPD129D.PAS: 3242 pascal, 1416 asm (69.6% pas)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
     assert "TPD0F5D.PAS: 723 pascal, 172 asm (80.8% pas)\n" in report
-    assert "TPD1BC4.PAS: 167 pascal, 0 asm (100.0% pas)\n" in report
+    assert "TPD1BC4.PAS: 203 pascal, 0 asm (100.0% pas)\n" in report
     assert "[binary object]" not in [
         line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
 
@@ -3182,16 +3190,16 @@ def test_bundle_decodes_second_unit():
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 1
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "    jne L49EC" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 580
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 658
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
-    assert unit.count("Random(") == 77
+    assert unit.count("Random(") == 155
     # Checked prologues regenerate under the ambient {$S+}
     # (probe STACKCHECK): no hand-emitted pair, no directives.
     assert "TPDR1C71 + 02CDh" not in unit
     assert "{$S-}" not in unit and "{$S+}" not in unit
     assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := 0;$",
-                          unit, re.M)) == 18
+                          unit, re.M)) == 56
     assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := "
                           r"TPD1BC4\.G[0-9A-F]{4} [+-] -?\d+;$",
                           unit, re.M)) == 180
@@ -3353,7 +3361,7 @@ def test_cross_block_jumps_use_pascal_labels():
         "{ call 0x4f53 -- label in another asm statement, "
         "emitted as data }") == 8
     assert "{ jmp 0x5650 -- label in another asm statement, " in main
-    assert len(re.findall(r"^label ", main, re.M)) == 12
+    assert len(re.findall(r"^label ", main, re.M)) == 14
 
 
 def test_split_statements_convert_cross_mark_jump():

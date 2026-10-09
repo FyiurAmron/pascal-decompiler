@@ -2278,6 +2278,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-08 | pre-entry plain checks via S+ | (1800, 13211) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 | 2026-10-09 | pre-entry file statements | (1808, 13183) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 | 2026-10-09 | pre-entry reads + div | (1879, 12704) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
+| 2026-10-09 | Random +C, pre-entry Randoms | (1901, 12695) | (723, 172) | (3242, 1416) | (203, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -2626,3 +2627,15 @@ and (25, 0) throughout and are omitted.
   asserts is now discovered by fingerprint from the linked
   System instead of a measured constant. Metric: BOMBKI.PAS
   (1879, 12704).
+
+- Random `+ C` and pre-entry Randoms landed 2026-10-09 (probe
+  RNDADD in build/tmp/rndadd_probe.py: `add ax, imm16` after
+  the helper call, `+ 2` stays the double `inc`; the
+  recognizer now returns the addend, both emitters render
+  `+ C`). Conversions cascade: 78 newly-named stores in
+  129D unlock 94 door-chain ifs plus zero-stores and label
+  decls (129D (3242, 1416)), 9 pre-entry sites convert
+  through the mixed-piece path, and the refined model names
+  G01E2..G0210 in 1BC4. 129D keeps 15 unmodeled Randoms
+  (long-scaled results) and main 3 (2 long-scaled, 1
+  outside-joined top). Metric: BOMBKI.PAS (1901, 12695).

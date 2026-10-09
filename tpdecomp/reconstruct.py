@@ -553,6 +553,26 @@ def _longdiv_sites(data: bytes, relocs: Set[int],
     return sites
 
 
+def _random_sites(data: bytes, relocs: Set[int],
+                  helpers: Dict[int, HelperShape]
+                  ) -> Dict[int, Tuple[int, int, bool, int, int]]:
+    """Random-assignment sites of a pre-entry.
+
+    Returns `sites` mapping a site's first address to its
+    (destination, limit, limit-is-var, addend, byte length) per
+    disasm.random_call.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple[int, int, bool, int, int]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = random_call(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+    return sites
+
+
 def _qualify_shape_sites(sites: Dict, targets: Set[int],
                          spans: list) -> Dict:
     """Drop any site a jump enters or that crosses a procedure span.
@@ -602,6 +622,23 @@ def _qualify_longdiv_sites(
             for addr, (dst, src, length)
             in _qualify_shape_sites(longdiv_sites, targets, spans).items()
             if dst in long_names and src in int_names}
+
+
+def _qualify_random_sites(
+        random_sites: Dict[int, Tuple[int, int, bool, int, int]],
+        word_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[int, int, bool, int, int]]:
+    """Random-assignment sites safe to convert, shared by emitter and gate.
+
+    The destination must name a modeled Word/Integer global, and
+    a variable limit must name one too (mirrors _body_items).
+    """
+    return {addr: (var_off, limit, is_var, addend, length)
+            for addr, (var_off, limit, is_var, addend, length)
+            in _qualify_shape_sites(random_sites, targets, spans).items()
+            if var_off in word_names
+            and (not is_var or limit in word_names)}
 
 
 def _qualify_file_sites(
@@ -1133,7 +1170,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      files: Optional[Dict[int, Tuple[str, int, int, int]]] = None,
                      readints: Optional[Dict[int, Tuple[int, Tuple[str, int], bool, int]]] = None,
                      longdivs: Optional[Dict[int, Tuple[int, int, int]]] = None,
-                     long_names: Optional[Dict[int, str]] = None
+                     long_names: Optional[Dict[int, str]] = None,
+                     randoms: Optional[Dict[int, Tuple[int, int, bool, int, int]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -1194,7 +1232,11 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     `longdivs` maps a LongInt `L := L div M` site to its
     (destination, source, byte length) per disasm.long_div_assign
     (same probe): a modeled LongInt destination and Integer
-    source become the assignment statement.
+    source become the assignment statement. `randoms` maps a
+    Random-assignment site to its (destination, limit,
+    limit-is-var, addend, byte length) per disasm.random_call: a
+    modeled Word/Integer destination (and limit, when variable)
+    becomes `G := Random(N)[ + C];` under the same rules.
     """
     if not data:
         return []
@@ -1397,6 +1439,22 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 dst, src, length = ldiv
                 statement = (f"  {long_names[dst]} := "
                              f"{long_names[dst]} div {int_names[src]};")
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    lines.append(_Line(statement, nbytes=length, stmt=True,
+                                       span=(i.addr, i.addr + length)))
+                    return advance
+            rsite = randoms.get(i.addr) if randoms else None
+            if rsite is not None and rsite[0] in (word_names or {}) \
+                    and (not rsite[2] or rsite[1] in (word_names or {})):
+                var_off, limit, is_var, addend, length = rsite
+                limit_text = word_names[limit][0] if is_var else str(limit)
+                plus = f" + {addend}" if addend else ""
+                statement = (f"  {word_names[var_off][0]} := "
+                             f"Random({limit_text}){plus};")
                 advance, total = idx, 0
                 while advance < len(insns) and total < length:
                     total += len(insns[advance].raw)
@@ -2088,6 +2146,7 @@ def _asm_groups(data: bytes,
     readln_sites: Dict[int, Tuple[int, int, int, int]] = {}
     readint_sites: Dict[int, Tuple[int, Tuple[str, int], bool, int]] = {}
     longdiv_sites: Dict[int, Tuple[int, int, int]] = {}
+    random_pre_sites: Dict[int, Tuple[int, int, bool, int, int]] = {}
     file_sites: Dict[int, Tuple[str, int, int, int]] = {}
     file_hoisted: Set[int] = set()
     helpers: Dict[int, HelperShape] = {}
@@ -2170,6 +2229,12 @@ def _asm_groups(data: bytes,
                 _longdiv_sites(split.pre_entry, pre_entry_relocs,
                                helpers),
                 long_names, int_names, targets, spans)
+            # Random assignments convert in pre-entry pieces too
+            # (the plain families never included one).
+            random_pre_sites = _qualify_random_sites(
+                _random_sites(split.pre_entry, pre_entry_relocs,
+                              helpers),
+                word_names, targets, spans)
     if split.pre_entry:
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
@@ -2183,7 +2248,8 @@ def _asm_groups(data: bytes,
             int_names=int_names, conds=cond_sites,
             word_names=word_names, readln=readln_sites,
             files=file_sites, readints=readint_sites,
-            longdivs=longdiv_sites, long_names=long_names)
+            longdivs=longdiv_sites, long_names=long_names,
+            randoms=random_pre_sites)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -2210,7 +2276,8 @@ def _asm_groups(data: bytes,
         conds=cond_sites, word_names=word_names,
         readln=readln_sites, files=file_sites,
         readints=readint_sites, longdivs=longdiv_sites,
-        long_names=long_names) if split.pre_entry else []
+        long_names=long_names,
+        randoms=random_pre_sites) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     # Entries map before _mark_plain drops plain frames: the frame lines
@@ -2960,8 +3027,8 @@ def _body_items(split: Split, labels: Dict[int, str],
         if i.addr in random_sites:
             if i.addr in labels:
                 items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
-            name, limit_text, inc, length = random_sites[i.addr]
-            plus = " + 1" if inc else ""
+            name, limit_text, addend, length = random_sites[i.addr]
+            plus = f" + {addend}" if addend else ""
             items.append(_Line(f"  {name} := Random({limit_text}){plus};",
                                nbytes=length, stmt=True))
             continue
