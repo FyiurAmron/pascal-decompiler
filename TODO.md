@@ -16,35 +16,35 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 2. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal
      (driven by item 4).
-   - Match the original procedure partition so literal pools land
-     once each: 19 framed pre-entry procedures plus one inline
-     body (frame census proves the body has no procedures of its
-     own). Our _C0/_C1/PREFIX_13 split hoists body literals three
-     times over - that duplication, not capacity, is the ~8.3KB
-     pool pressure. Every db byte is live original content (a
-     hand reconstruction accounts for all of it), so nothing is
-     dropped and no budget decision exists; a single merged part
-     cannot link (forced merges genuinely Error124), so the
-      calibrated Error-124 split plus far-goto feedback lands the
-     fewest trial-linked parts, converging pools toward one
-      copy and the segment toward 62928. Ledger verdict
-     is main size trending down to it.
-   - Main CONTENT (ledger: main segment +720 size, diff dominated
-     by misalignment cascade off a small insertion set; converted
-     regions are gate-exact and asm verbatim; entry-first-fallthrough holds both sides by TPC rule,
-     so only the body topology differs): missing `Randomize;`
-     (System:0xC79 seeds RandSeed, sole caller is the entry) and
-     bare `ReadKey;` (Crt:0x31a BIOS-key routine, sole call site
-     is main start) - both landed (probe RANDRKEY, recognizers,
-     gate tally for the moved fixup); main-start call set must
-     equal the original's {span1, span11, span18} (begin-call
-     mechanism is necessary - TPC drops unreferenced procs,
-     probes DEAD/KEEP); body parts land through the calibrated
-     split under the cap with far-goto feedback (pinning far
-     jumps dissolve to assembler bytes until every part trial-links).
-   - Drop the TPD1C71 stub and its uses entries once the last
-     TPDR1C71 asm ref converts; link order needs no change
-     (probe LINKORDER: reverse uses, System always last).
+   - Main segment (original 62928 bytes): converted regions
+     are gate-exact and asm verbatim; entry-first-fallthrough
+     holds both sides by TPC rule, so only the body topology
+     differs. A single merged part cannot link (forced merges
+     genuinely Error124); the calibrated Error-124 split plus
+     far-goto feedback lands the fewest trial-linked parts
+     (currently two), each hoisting its own literal-pool
+     copies. Every db byte is live original content, so
+     nothing is dropped and no budget decision exists. Ledger
+     verdict is main size trending down to 62928.
+   - Drop the TPD1C71 System-equivalent segment: the
+     linker provides System implicitly in every build, so
+     every raw `call TPDR1C71 + xxxx` site must convert to
+     the Pascal statement lowering to that helper (demand
+     ledger in test_phantom_system_demand_ledger: 1869
+     sites, Write bulk plus equality/checks/reads; never
+     grows). The drop itself is implemented
+     (`_demote_unreferenced_stdlib` keeps PAS+OBJ as
+     underscore doc-only reference, never linked, and
+     strips uses entries at zero demand) - only conversions
+     remain. No
+     BASM/Pascal spelling names implicit System internals
+     (fresh SYSDROP probes), so there is no repointing
+     shortcut and no TPL surgery. Phases: pre-entry-chunk
+     Write family first (per-procedure hoisting, no
+     segment-budget pressure), then body Writes against a
+     fresh budget trial, then equality/Random/Read residue.
+     Link order needs no change (probe LINKORDER: reverse
+     uses, System always last).
    - Target: whole-image byte-perfection (demonstrated
      achievable by the maintainer with stock TPC 7.0; the
      pipeline must learn the build recipe - unit inits link,
@@ -60,15 +60,20 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 4. Statement patterns to native Pascal with probe-verified
    codegen, one pattern family at a time. Each pattern needs
-   a TPC probe proving byte-match plus anchored tests, and the
-   Error124 metric needs Pascal-statement costs or the
-   splitter mis-cuts converted procedures. Runtime-helper
-   entry shapes live in `tpdecomp/helpers.py`.
-   - Body `Write`/`WriteLn` (259 sites): blocked on the item 2
-     body-inline work (pools must land once each).
-   - Longint/shift/mul/div expression statements (pre-entry
-     and unit residue; survey first).
-   - Loops escaping their outers (main block; unit near-form exits landed).
+   a TPC probe proving byte-match plus anchored tests; every
+   converted group trial-links through the bundle gate, which
+   has the last word over the Error-124 estimate.
+   Runtime-helper entry shapes live in `tpdecomp/helpers.py`.
+   - Body `Write`/`WriteLn` (259 sites): blocked on pool
+     headroom (needs ~8.3KB of new pools against ~2KB
+     headroom; converted literals hoist per part).
+   - Longint/shift/mul/div: no coherent family (body sites
+     are blocked-write argument promotions; unit residue is
+     singletons). Queued behind demand.
+   - Loops escaping their outers (main block; unit near-form
+     exits landed): residues are labeled entry (needs
+     unit-gotoif machinery), byte chains (no byte kind),
+     computed compares, and one bool-helper alias (doctrine).
 
 5. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 3).

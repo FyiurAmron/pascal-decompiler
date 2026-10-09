@@ -2977,41 +2977,176 @@ and (25, 0) throughout and are omitted.
 - Unit near-form numeric repeat exits landed 2026-10-09
   (probes REPCOND/REPROWS/MIXEQ in build/tmp/repcond_probe.py,
   build/tmp/reprows_probe.py, build/tmp/mixeq_probe.py fix all
-  10 continue rows): bottom-tested `cmp` plus backward-jump
-  chains are `repeat body until` with `and`-chained exits,
-  rendered directly through JCC_SKIP (taken skips the exit).
-  Signed continue jumps evidence Integer (same airtight
-  standard as _integer_refs); refine upgrades
-  under-evidenced word fields instead of failing. MIXEQ proves
-  mixed Integer/Word equality always widens (both orders and
-  relations), so plain reg-eq triples prove same-kindness: a
-  project-level propagation fixpoint carries Integer across
-  them (guests see the host interface types, so every
-  emission must share them). Two five-test loops plus one
-  single land; the ~200-strong G01D6 dispatch reunites whole -
-  nothing lost vs HEAD (strictly +10 ifs). Conditionally
-  entered loops (01FE/0366, need labeled entry), byte chains
-  (0484/04F2, no byte kind), computed compares (5369) and the
-  EF02 boolean exit (helper without bool sig) stay bytes.
-  129D ratio (3312, 1167) to (3351, 1075). Gate: tests move
-  no fixups.
-- Unit near-form numeric repeat exits landed 2026-10-09
-  (probes REPCOND/REPROWS/MIXEQ in build/tmp/repcond_probe.py,
-  build/tmp/reprows_probe.py, build/tmp/mixeq_probe.py fix all
   10 continue rows): bottom-tested `cmp` plus backward-jump chains are
   `repeat body until` with `and`-chained exits, rendered
   directly through JCC_SKIP (taken skips the exit). Signed
   jumps evidence Integer (same airtight standard as
   _integer_refs); refine upgrades under-evidenced word fields
-  instead of failing. Two five-test chains land (03A8/0416);
-  MIXEQ then reunites the whole ~200-strong G01D6 dispatch:
+  instead of failing. Two five-test chains land (03A8/0416)
+  plus one single (G01D2, newly carved); MIXEQ then reunites the whole ~200-strong G01D6 dispatch:
   mixed equality always widens, so plain triples prove
   same-kindness and a project-level propagation fixpoint
   carries Integer across units (guests see the host interface
   types). Nothing lost vs HEAD (strictly +10 ifs, +4 var-var
-  arith, one reg single).
-  Conditionally entered loops (01FE/0366, need labeled entry),
-  byte chains (0484/04F2, no byte kind), computed compares
+  arith, one reg single, one carved single-test loop).
+  Conditionally entered loops (01FE/0366, need labeled entry -
+  probe REPLAB accepts `L: repeat` with a gotoif entry, queued
+  behind unit-gotoif machinery), byte chains (0484/04F2, no byte kind), computed compares
   (5369) and the EF02 boolean exit (helper without bool sig)
-  stay bytes. 129D ratio (3312, 1167) to (3351, 1075). Gate:
-  tests move no fixups.
+  stay bytes. The EF02 exit calls KeyPressed's body at an
+  internal alias (no interface entry), so no address resolves
+  a name - doctrine keeps it asm. 129D ratio (3312, 1167) to
+  (3351, 1075). Gate: tests move no fixups.
+- TPD1C71 endgame corrected 2026-10-09: the phantom is not
+  starved out by conversions (they feed stock System, not
+  remove the need for its bytes) - it is provider duplication
+  to be unified. A rebuild links System twice: the phantom at
+  1C71 plus stock at 1D4F/1DA9 carrying identical startup
+  modulo segment constants. The original links it once
+  (1C71). Crt already proved the pattern (_TPD1C0F.OBJ
+  excluded from the link; stock Crt at CONTENT 0). The path
+  is: finish all conversions (every hand-written helper ref
+  becomes a compiler-generated one), drop the phantom
+  unit/OBJ with uses matching the original, link under TP
+  7.0 (the artifact's version - 7.01 helper bytes may differ),
+  and verify the stock segment lands at 1C71 with the
+  original subset (linker determinism + LINKORDER). The 1865
+  main near-calls are load-bearing for this, not just %pas -
+  main-side call conversion stays on the critical path behind
+  splitter pressure. Ledger goes to zero when providers
+  unify, not before.
+- TPD1C71 endgame corrected again 2026-10-09: the prior
+  "provider unification" note had the mechanism muddled.
+  TRIV (empty program) links 3 segments, so System is
+  implicit in every build - nobody includes it by hand. The
+  phantom was never needed as a LINKED unit; the endgame is
+  demotion to doc-only `_TPD1C71` (Crt precedent: underscore
+  OBJ excluded from the link), with the 1865 call sites
+  converting to Pascal/named form so TPC emits those calls
+  against implicit System itself. No repointing shortcut
+  exists (probes SYSSYM: no BASM spelling names
+  System+offset), and no TPL surgery is needed. VERIFY is
+  done: match_stock_code places only System blocks over
+  1C71h (99.3%; the gap is link-parameterized heap-init),
+  pinned by test_bombki_system_segment_is_stock, and the ref
+  count by test_phantom_system_refs_ratchet (1869, never
+  grows). Placement of the implicit segment falls out of the
+  ledger at the end.
+- System segment identified in the pipeline 2026-10-09:
+  stock matching now covers stdlib-kind segments (consumers
+  stay unit-gated: entry renaming and demotion never touch
+  them, since their entries name segment bases, not
+  routines). TPD1C71.PAS carries `{ stock code match: System
+  (7.0, 7.01, BPL 1.6) }`; the demotion comment states the
+  exclusion plainly. No BASM spelling names System+offset
+  (probes SYSSYM fail), so raw refs convert or stay - there
+  is no repointing shortcut. Pinned by the annotate test.
+- Phantom drop probed 2026-10-09 (build/tmp/dropphantom_probe.py):
+  excluding TPD1C71.OBJ from the link with all refs intact
+  fails at `Error 46: Undefined external (TPDR1C71)` - TPC
+  does not resolve externals against implicit System. No
+  repointing exists either (probes SYSSYM fail), so refs
+  convert or stay; demotion stays end-state-only.
+- System identification integrated 2026-10-09: stock
+  matching covers stdlib-kind segments (entry renaming and
+  demotion stay unit-gated - segment-base entries can never
+  resolve to routine names), so TPD1C71.PAS carries
+  `{ stock code match: System (...) }`, and decode candidacy
+  is explicitly unit-only (stdlib never decodes - it failed
+  verification emergently before). No BASM spelling names
+  System+offset and dropping the OBJ fails the link
+  (Error 46), so raw refs convert or stay; the ratchet
+  governs the count.
+- TPD1C71 drop mechanics settled 2026-10-09 (bundle.MAP):
+  the link lays segments [.., Crt, TPD1C71, System, DATA..]
+  against the original [.., Crt, System, tail] - System is
+  last among code in both, so deleting the phantom unit
+  (at zero refs) lets stock System take its natural slot
+  with no placement work. No TPL surgery, no repointing,
+  no renaming: drop PAS+OBJ+uses entry, the link does the
+  rest, the ledger confirms subset equality. The only work
+  is conversions (refs must go first - dropping the OBJ
+  alone fails Error 46, probed; no BASM spelling names
+  System+offset, probed).
+- TPD1C71 steady state 2026-10-09 (probe SYSNAME): `unit
+  System` needs SYSTEM.TPS (nonexistent) and explicit `uses
+  System` is Duplicate identifier (already implicit), so the
+  prefixed arrangement is REQUIRED, not provisional. Prior
+  drop/demote endgame language retired; the unit stops being
+  emitted once nothing references it.
+
+# 2026-10-10 - System-blob endgame restored to demand zero
+
+- Diagnosis: the 2026-10-09 steady-state run cemented the
+  TPD1C71 blob as REQUIRED and retired the drop language,
+  which blocks the engineering effort rather than advancing
+  it. The blob exists only for raw references; the linker
+  provides System implicitly in every build (every probe
+  program links it with no System unit in the project), so
+  the endgame is demand zero plus a mechanical drop - the
+  state the bundle already reaches for Crt. All prior
+  System-segment claims were re-derived below, not trusted.
+- SYSDROP probes, fresh (build/tmp/sysdrop_probe.py, one
+  DOSBox session under TPC 7.0): `uses System` is Error 4
+  Duplicate identifier; `unit System` is Error 15 File not
+  found (SYSTEM.TPS); a bare `external` with no OBJ is
+  Error 46 Undefined external; the positive control (word
+  store plus WriteLn, no System unit anywhere) links clean.
+  Verdict, on our evidence: no BASM/Pascal spelling calls
+  implicit System internals, so raw sites convert or stay -
+  no repointing, no TPL surgery. This supersedes the
+  SYSSYM/dropphantom/SYSNAME notes with identical verdicts.
+- Demand ledger, measured from the emitted bundle (not the
+  image): 1869 `call TPDR1C71` lines over BOMBKI.PAS (1865)
+  and TPD129D.PAS (4), pinned per helper in
+  test_phantom_system_demand_ledger. Write family dominates
+  (0291 x508, 0701 x479, 05DD x471, 0789 x230, 067B x43,
+  05FE x32 - the body _C0/_C1 plus pre-entry-chunk bulk),
+  then str_eq x79, StackCheck x8 in assembler chunks, and
+  single-digit Read/Random/Insert/divide residue. The 5059
+  original image sites minus converted statements is the
+  cross-check, not the driver: converted sites already call
+  implicit System, only raw sites demand the blob.
+- Drop mechanism landed (tpdecomp/project.py:
+  `_drop_unreferenced_stdlib`, wired at the end of
+  `reconstruct_bundle`): a stdlib unit whose public names
+  (base symbol plus merged filler publics) occur in no
+  other PAS file loses its PAS+OBJ pair and its uses
+  entries (emptied clauses removed). Game units never
+  drop; any nonzero demand keeps the unit byte-identical.
+  No-op on today's bundle (1869), pinned by the ledger
+  test plus pure zero/nonzero/filler/game cases. The
+  "unit stops being emitted once nothing references it"
+  line is now machinery, not aspiration.
+- Conversion order (TODO item 2): pre-entry-chunk Writes
+  first (each chunk is its own procedure, so TPC hoists
+  per chunk the way the original interleaves runs - no
+  64KB pressure by construction), then body Writes against
+  a fresh budget trial (the 8.3KB-vs-2KB figure is prior
+  data and stays quoted, not trusted, until a trial link
+  re-measures it), then equality/Random/Read residue.
+  Pre-entry StackChecks (x8) fall out with chunk
+  promotion; body checks stay explicit while their chunks
+  stay assembler.
+
+- Correction 2026-10-10: the drop above deletes too much.
+  The intended end state keeps the pair emitted under an
+  underscore prefix as debugging reference (the Crt
+  precedent: `_TPD1C0F.PAS`/`_TPD1C0F.OBJ` ship in the
+  bundle, never linked), so `_drop_unreferenced_stdlib` is
+  amended to `_demote_unreferenced_stdlib`: at zero demand
+  the stub becomes `unit _TPD1C71` with the doc-only header
+  and `{$L _TPD1C71.OBJ}`, the OBJ bytes stay in the
+  bundle (excluded from the link by the underscore rule),
+  and the unit name leaves every uses clause. Demand also
+  counts qualified `UNIT.` references now. Still a no-op on
+  today's bundle (1869).
+
+- `stdlib` is System-only, proven 2026-10-10
+  (build/tmp/crtscope_probe.py): a pristine stock Crt
+  fresh from TPC 7.01 links 48 + 1568 + 1440 bytes with Crt
+  qualifying as unit and System as stdlib (holder route, no
+  TPL hit) - so the TPL-window route has only ever fired
+  for System code, and no other stock unit can land in the
+  kind. The derived-name plumbing is therefore removed:
+  the doc-only header names System outright again.

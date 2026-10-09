@@ -367,7 +367,14 @@ P1-family re-encodings plus 25 body runs; the span-owned
 bytes fix later moved it to 127 with newly decoded code).
 The standalone single-file listing is unchanged:
 without `--project-dir` the far calls stay as db
-data exactly as before.
+data exactly as before. The stdlib unit (the System segment -
+the only kind member observed; pristine stock Crt provably
+stays unit) demotes to underscore doc-only once no other
+emitted source references its public names
+(`_demote_unreferenced_stdlib`: PAS+OBJ bytes kept for
+debugging reference but never linked, uses entries stripped)
+since the linker provides the standard library implicitly;
+any nonzero demand keeps it byte-identical.
 
 ## System build detection (EXE)
 

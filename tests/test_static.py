@@ -3345,7 +3345,7 @@ def test_stock_init_identifies_crt_units():
 
 
 def test_bundle_annotates_stock_unit_match():
-    """The Crt-backed stub names its stock match; game stubs do not."""
+    """Stock-backed stubs name their stock match; game stubs do not."""
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.stockunits import stock_unit_inits
     if not stock_unit_inits():
@@ -3355,6 +3355,7 @@ def test_bundle_annotates_stock_unit_match():
     assert "{ stock init match: Crt (" in bundle["_TPD1C0F.PAS"]
     assert "stock init match" not in bundle["TPD0F5D.PAS"]
     assert "stock init match" not in bundle["TPD1C71.PAS"]
+    assert "{ stock code match: System (" in bundle["TPD1C71.PAS"]
 
 
 def test_startup_inits_are_in_uses_closure():
@@ -3436,6 +3437,149 @@ def test_stock_code_identifies_dos_date_block():
         bseg.paragraph * 16:bseg.paragraph * 16 + bseg.size])
     assert any(h.unit == "Crt" and h.offset == 0x3B for h in match_stock_code(
         bcode, {o for h, o in parse_mz(bombki).relocs if h == bseg.paragraph}))
+
+
+def test_bombki_system_segment_is_stock():
+    """BOMBKI 1C71h is stock System code, nothing custom.
+
+    match_stock_code over the segment bytes (relocs masked)
+    places only System blocks from stock TPUs; every build in
+    the registry agrees byte-wise. The one gap is heap-init
+    with link-determined bounds (unmatchable by construction,
+    verified by reading: zero-fill between two immediates).
+    This is the VERIFY behind the TPD1C71 endgame: stock
+    identity means the implicitly linked System reproduces
+    these bytes. The refcount below tracks conversion
+    progress on the raw call sites.
+    """
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.segments import qualify_segments
+    from tpdecomp.stockunits import match_stock_code, stock_unit_code
+    if not stock_unit_code():
+        pytest.skip("no toolchains with stock TPUs installed")
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    mz = parse_mz(data)
+    seg = next(s for s in qualify_segments(data) if s.paragraph == 0x1C71)
+    code = bytes(mz.image[seg.paragraph * 16:seg.paragraph * 16 + seg.size])
+    hits = match_stock_code(
+        code, {o for h, o in mz.relocs if h == seg.paragraph})
+    assert len(hits) >= 5
+    assert {h.unit for h in hits} == {"System"}
+
+
+def test_phantom_system_refs_ratchet():
+    """TPDR1C71 call sites only ever shrink.
+
+    Every `call TPDR1C71 + xxxx` is a hand-written System
+    helper call; converting its site to Pascal/named form lets
+    TPC emit the call against implicit System itself (no BASM
+    spelling names System+offset - freshly probed in
+    build/tmp/sysdrop_probe.py: `uses System` is Duplicate
+    identifier, `unit System` needs SYSTEM.TPS, a bare
+    `external` without an OBJ is Error 46). The count below
+    must never grow; at zero `_demote_unreferenced_stdlib`
+    keeps the pair as underscore doc-only reference.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
+             for line in bundle[fn].splitlines()
+             if "call TPDR1C71" in line]
+    assert len(calls) == 1869
+
+
+def test_phantom_system_demand_ledger():
+    """Per-helper demand behind the 1869 ratchet, plus the unit retained.
+
+    Write-family helpers dominate (0291/0701/05DD/0789/067B/05FE:
+    the body and pre-entry-chunk Write/WriteLn bulk); the rest is
+    string equality, StackCheck prologues in assembler chunks, and
+    single-digit Read/Random/Insert/divide residue. Conversions
+    update this ledger entry by entry; while any entry is nonzero
+    the TPD1C71 PAS+OBJ pair stays in the bundle.
+    """
+    import re
+    from collections import Counter
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    demand: Counter = Counter()
+    for fn in ("BOMBKI.PAS", "TPD129D.PAS"):
+        for line in bundle[fn].splitlines():
+            if "call TPDR1C71" in line:
+                match = re.search(r"TPDR1C71 \+ ([0-9A-F]+)h", line)
+                assert match is not None
+                demand[match.group(1)] += 1
+    assert dict(demand) == {
+        "0291": 508, "0701": 479, "05DD": 471, "0789": 230,
+        "09D7": 79, "067B": 43, "05FE": 32, "02CD": 8,
+        "0BE4": 7, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
+    }
+    assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
+    assert "_TPD1C71.PAS" not in bundle
+
+
+def test_demote_unreferenced_stdlib():
+    """Stdlib units demote to underscore doc-only exactly at zero demand.
+
+    Demand counts the System unit's public names (plus qualified
+    `UNIT.` uses) in other PAS files only; the stub's own
+    declarations never count. Demotion renames the pair (bytes
+    kept for debugging reference, never linked - `link_objects`
+    excludes underscore objects) and strips the unit from
+    every uses clause (dropping an emptied clause entirely);
+    game units never demote, and a referenced filler public
+    retains the linked stub.
+    """
+    from tpdecomp.project import _demote_unreferenced_stdlib, link_objects
+    units = {0x1C71: ("TPD1C71", "TPDR1C71"),
+             0x0F5D: ("TPD0F5D", "TPDR0F5D")}
+    kinds = {0x1C71: "stdlib", 0x0F5D: "unit"}
+    extras = {0x1C71: {"TPDR1D49": 0xD80}, 0x0F5D: {}}
+    main = ("unit BOMBKI;\ninterface\nuses TPD1C71, TPD0F5D;\n"
+            "implementation\nend.\n")
+    stub = ("unit TPD1C71;\n{ standard library segment: binary object "
+            "kept for linking, never decoded }\ninterface\n"
+            "procedure TPDR1C71;\nprocedure TPDR1D49;\n"
+            "{$L TPD1C71.OBJ}\nimplementation\n"
+            "procedure TPDR1C71; external;\n"
+            "procedure TPDR1D49; external;\nend.\n")
+
+    # Referenced: everything retained as-is.
+    files = {"BOMBKI.PAS": main + "  call TPDR1C71 + 0291h\n",
+             "TPD1C71.PAS": stub, "TPD1C71.OBJ": b"obj"}
+    assert _demote_unreferenced_stdlib(files, units, kinds, extras) is files
+
+    # Filler public referenced: retained linked.
+    files = {"BOMBKI.PAS": main + "  call TPDR1D49\n",
+             "TPD1C71.PAS": stub, "TPD1C71.OBJ": b"obj"}
+    assert _demote_unreferenced_stdlib(files, units, kinds, extras) is files
+
+    # Qualified unit reference: retained linked.
+    files = {"BOMBKI.PAS": main + "  x := TPD1C71.G0052;\n",
+             "TPD1C71.PAS": stub, "TPD1C71.OBJ": b"obj"}
+    assert _demote_unreferenced_stdlib(files, units, kinds, extras) is files
+
+    # Zero demand: renamed pair kept, uses stripped, rest untouched.
+    files = {"BOMBKI.PAS": main,
+             "TPD0F5D.PAS": "unit TPD0F5D;\ninterface\nuses TPD1C71;\n"
+                            "implementation\nend.\n",
+             "TPD1C71.PAS": stub, "TPD1C71.OBJ": b"obj",
+             "TPD0F5D.OBJ": b"obj"}
+    out = _demote_unreferenced_stdlib(files, units, kinds, extras)
+    assert "TPD1C71.PAS" not in out and "TPD1C71.OBJ" not in out
+    assert out["_TPD1C71.OBJ"] == b"obj"
+    doc = out["_TPD1C71.PAS"]
+    assert "unit _TPD1C71;" in doc
+    assert "{$L _TPD1C71.OBJ}" in doc
+    assert "documentation only: stdlib System equivalent" in doc
+    assert "procedure TPDR1C71; external;" in doc
+    assert "TPD1C71" not in out["BOMBKI.PAS"]
+    assert "uses TPD0F5D;" in out["BOMBKI.PAS"]
+    assert "uses" not in out["TPD0F5D.PAS"]
+    assert "TPD0F5D.PAS" in out and "TPD0F5D.OBJ" in out
+    assert "_TPD1C71.OBJ" not in link_objects(out)
 
 
 def test_stock_entries_promote_to_real_names():
@@ -4009,3 +4153,4 @@ def test_frame_of_reads_otchlan_frames():
     assert first.locals[0] == (-256, 2)
     assert first.locals[-1] == (-770, 2)
     assert all(f.size is None or f.size % 2 == 0 for f in frames)
+

@@ -1,8 +1,9 @@
 """Multi-file TP 7.0 reconstruction for linked executable segments."""
 from __future__ import annotations
 
+import re
 import struct
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from .detect import detect
 from .disasm import Insn, disassemble
@@ -106,6 +107,104 @@ def _propagate_eq_integers(data: bytes, paragraphs: List[int],
                 advanced = True
         if not advanced:
             return grown
+
+
+def _demote_unreferenced_stdlib(
+        files: Dict[str, Union[str, bytes]],
+        code_units: Dict[int, Tuple[str, str]],
+        kinds: Dict[int, str],
+        extra_publics: Dict[int, Dict[str, int]]) -> Dict[str, Union[str, bytes]]:
+    """Demote the stdlib unit no emitted source references to doc-only.
+
+    The stdlib kind is the System segment: the segment holding
+    the main program's System far-call target, or a TPL-verified
+    code window (`qualify_segments`). Both routes have only ever
+    produced System (BOMBKI 1C71h stock, OTCHLAN 1BAEh
+    foreign-build yet TPL-window-matching) - pristine stock Crt
+    provably stays unit (build/tmp/crtscope_probe.py), so the
+    doc-only header names System outright.
+
+    The linker provides the standard library implicitly: every
+    `call TPDRxxxx + offh` the converters replace with a Pascal
+    statement lowers to a call against that implicit unit, so a
+    stock stdlib segment is only linked while raw references to
+    it remain. Demand is the count of its public names (the
+    segment-base symbol plus any merged filler publics, and
+    qualified `UNIT.` references) in every other emitted PAS
+    file; the unit's own stub declares them and never counts.
+    At zero the pair keeps its bytes under an underscore
+    prefix for debugging reference (`_TPDxxxx.PAS`/
+    `_TPDxxxx.OBJ`, never linked - the Crt precedent:
+    `link_objects` excludes underscore objects and the stub
+    carries the doc-only header), while its unit name leaves
+    every uses clause (generated from the original image's
+    relocations, which outlive converted references).
+
+    Only stdlib-kind segments are candidates: game units keep
+    their objects while any structural reference exists, and
+    doc-only demoted units are already excluded from the link.
+    No BASM/Pascal spelling names implicit System internals
+    (fresh SYSDROP probes: `uses System` is Duplicate
+    identifier, `unit System` needs SYSTEM.TPS, a bare
+    `external` without an OBJ is Error 46), so references can
+    only vanish through conversion, never by repointing.
+    """
+    candidates = [para for para in code_units
+                  if kinds.get(para) == "stdlib"]
+    if not candidates:
+        return files
+    wanted: Dict[int, Set[str]] = {}
+    for para in candidates:
+        unit_name, symbol = code_units[para]
+        wanted[para] = {symbol, unit_name + "."} | set(
+            extra_publics.get(para, {}))
+    others = {fn: content for fn, content in files.items()
+              if isinstance(content, str)}
+    demote: Dict[str, str] = {}
+    for para in candidates:
+        unit_name, _ = code_units[para]
+        own = unit_name + ".PAS"
+        if any(name in text
+               for fn, text in others.items() if fn != own
+               for name in wanted[para]):
+            continue
+        demote[unit_name] = "_" + unit_name
+    if not demote:
+        return files
+    kept: Dict[str, Union[str, bytes]] = {}
+    for fn, content in files.items():
+        own = next((old for old in demote
+                    if fn in (old + ".PAS", old + ".OBJ")), None)
+        if own is not None:
+            fn = demote[own] + fn[len(own):]
+        if isinstance(content, str):
+            lines = []
+            for line in content.splitlines():
+                match = re.match(r"^(\s*)uses\s+(.*?);\s*$", line)
+                if match:
+                    remaining = [entry for entry in
+                                 (part.strip() for part in
+                                  match.group(2).split(","))
+                                 if entry and entry not in demote]
+                    if not remaining:
+                        continue
+                    line = f"{match.group(1)}uses " + \
+                        ", ".join(remaining) + ";"
+                    lines.append(line)
+                    continue
+                if own is not None:
+                    if line == f"unit {own};":
+                        line = f"unit {demote[own]};"
+                    elif line == f"{{$L {own}.OBJ}}":
+                        line = f"{{$L {demote[own]}.OBJ}}"
+                    elif line == ("{ standard library segment: binary object "
+                                  "kept for linking, never decoded }"):
+                        line = ("{ documentation only: stdlib System "
+                                "equivalent, never linked }")
+                lines.append(line)
+            content = "\n".join(lines) + "\n"
+        kept[fn] = content
+    return kept
 
 
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
@@ -218,7 +317,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     code_hits: Dict[int, List["StockCodeHit"]] = {}
     proposed: Dict[int, Dict[int, str]] = {}
     for paragraph in code_units:
-        if kinds.get(paragraph) != "unit":
+        if kinds.get(paragraph) not in ("unit", "stdlib"):
             continue
         start, end = segment_bounds[paragraph]
         hits = match_stock_code(
@@ -226,6 +325,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             {offset for holder, offset in mz.relocs
              if holder == paragraph})
         code_hits[paragraph] = hits
+        if kinds.get(paragraph) != "unit":
+            continue
         if hits and paragraph in unit_entries:
             proposed[paragraph] = stock_entry_names(hits)
     claimed: Dict[str, int] = {}
@@ -248,9 +349,12 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # invokes it by offset, and the real unit runs its own); any
     # other P-numbered entry - unit internals, patched bodies -
     # keeps the segment OMF-backed, since only a real name links.
-    # No library is listed: System helpers match no stock block,
-    # and a patched body matches none at its offsets, so both
-    # stay out by the same rule that lets a clean unit through.
+    # No library is listed: stdlib segments never enter
+    # demotion candidacy (their entries name segment bases for
+    # raw call sites, not routines, so no stock name can
+    # resolve them), and a patched body matches nothing at
+    # its offsets, so both stay linked as extracted OMF by
+    # the same rule that lets a clean unit through.
     inits = unit_init_entries(data)
     for paragraph in code_units:
         if kinds.get(paragraph) != "unit":
@@ -306,6 +410,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         candidates = []
         for paragraph, entries in unit_entries.items():
             if paragraph in demoted:
+                continue
+            if kinds.get(paragraph) != "unit":
                 continue
             if set(extra_publics[paragraph]) != set(entries.values()):
                 continue
@@ -439,7 +545,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             f"{signature_text(true_unit, extra)}; external;\n"
             for extra in extras)
         stock_note = ""
-        if kinds.get(start_para) == "unit":
+        if kinds.get(start_para) in ("unit", "stdlib"):
             hits = identify_stock_unit(data, start_para)
             if hits:
                 units = ", ".join(sorted({hit.unit for hit in hits}))
@@ -497,6 +603,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         _pascal_ident(name).upper() + ".PAS": main_source,
         **objects,
     }
+    files = _demote_unreferenced_stdlib(files, code_units, kinds,
+                                         extra_publics)
     if progress is not None:
         kind_names = sorted({kinds.get(para, "?") for para in segment_bounds})
         progress(f"bundle: {len(code_units)} units "
