@@ -21,9 +21,15 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      records and re-pin the pre-entry vs stable
      capacity-bounded subsets (~8.3KB of literal pools
      demanded vs 2032B headroom - analysis-log.md).
-   - Attribute main's CONTENT bytes (ledger: 16792 plus 592 size)
-     - wrappers vs converted deltas vs literal pools - then close
-     each class the way data ownership just closed.
+   - Main CONTENT (ledger: 16792 plus 592 size; converted regions
+     are gate-exact and asm verbatim, so the gap is insertions plus
+     their misalignment cascade - only 16 anchored deltas in 16792
+     bytes): entry/startup stub (orig IP b0cf vs rebuilt f7e9;
+     init-call order is the link-order payoff), wrapper frames
+     (+6) plus one extra piece split, literal pool record
+     sequences (record-aware compare; the 0x88xx anchored deltas
+     live in PREFIX_13's pool), pool-offset consequences, and the
+     ~500B still unexplained (per-piece MAP-to-span pairing).
    - Drop the TPD1C71 stub and its uses entries once the last
      TPDR1C71 asm ref converts; link order needs no change
      (probe LINKORDER: reverse uses, System always last).

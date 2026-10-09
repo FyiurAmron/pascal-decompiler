@@ -2790,3 +2790,21 @@ and (25, 0) throughout and are omitted.
   refused to learn it. Single-file reconstruct() is
   untouched (its var section still declares the pair) -
   follow-up when that path targets linking.
+
+- Main attribution 2026-10-09 (build/tmp/maincontent_classify.py):
+  the 16792 CONTENT bytes are dominated by misalignment cascade
+  (data-soup regions never realign after insertions - only 16
+  context-anchored tiny runs in the whole segment). Insertions
+  found: +6 wrapper frames (~20B), one extra Error124 piece
+  split, entry-stub delta (orig IP b0cf, rebuilt f7e9).
+  Converted regions contribute zero (gate-exact), unconverted
+  asm is verbatim. Anchored classes: literal-pool offsets
+  (`mov di` code-pointer words shifting with pool placement -
+  converge with sizes) and pool-length bytes in PREFIX_13's
+  string pool (record set/order/boundaries still open).
+  Retrospective: the Crt+0x0D routine is Crt's INIT - the entry
+  stub calls 1C0F:0x0D right after System init, and init does
+  Reset/Rewrite on Input/Output. That single fact explains the
+  Crt file refs, the Crt data-then-files layout, and why Crt's
+  diffs were data pointers: linked Crt init references the
+  pair wherever TPC puts it.
