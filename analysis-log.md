@@ -2717,3 +2717,17 @@ and (25, 0) throughout and are omitted.
   went length-relative (calls start at length-10/length-5 in
   both templates). The 072Dh blob ref drops to zero. Metric:
   BOMBKI.PAS (1911, 12614).
+
+- Correction 2026-10-09: the "structural limit" entry above
+  claiming whole-image byte-perfection is not reachable with
+  stock TPC 7.0 is wrong. The maintainer has done a
+  byte-perfect reconstruction of BOMBKI, so the segment map
+  (System in its own segment), linked unit inits, and exact
+  relocations are all reproducible through the stock
+  toolchain - the pipeline just does not know the recipe yet.
+  That entry's conclusion is refuted; its raw observation
+  (the current bundle link inlines System code into the main
+  segment) stands only as a description of what the present
+  pipeline produces. Working target is full whole-image
+  identity; open question is the exact build recipe (units,
+  link order, TPC flags, TURBO.TPL), not possibility.

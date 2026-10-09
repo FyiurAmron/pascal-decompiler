@@ -22,11 +22,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      capacity-bounded subsets (~8.3KB of literal pools
      demanded vs 2032B headroom - analysis-log.md).
    - Re-measure the data base and the fillers after conversions.
-   - Limits (bound the actions above, decided in
-     analysis-log.md): whole-image byte-perfection is
-     unreachable (System lives in segment 1C71h); unit inits
-     stay dead (linking them costs exact-paragraph bytes);
-     body relocations sit a uniform -5 off the original's.
+   - Target: whole-image byte-perfection (demonstrated
+     achievable by the maintainer with stock TPC 7.0; the
+     pipeline must learn the build recipe - unit inits link,
+     relocations land exact, System keeps its own segment).
 
 3. OTCHLAN round trip as far as stock TPC 7.0 allows.
    - Provide a TURBO.TPL whose System puts StackCheck at 0530
