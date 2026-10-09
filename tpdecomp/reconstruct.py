@@ -111,7 +111,8 @@ def _pascal_ident(name: str) -> str:
     return stem[:1].upper() + stem[1:].lower()
 
 
-def analyse(data: bytes) -> Tuple[Artifact, Split, Optional[int], Dict[int, str], Set[int]]:
+def analyse(data: bytes, progress: Optional[Callable[[str], None]] = None
+            ) -> Tuple[Artifact, Split, Optional[int], Dict[int, str], Set[int]]:
     art = detect(data)
     if art.kind != "exe":
         raise NotImplementedError("use reconstruct() for TPU files")
@@ -124,6 +125,10 @@ def analyse(data: bytes) -> Tuple[Artifact, Split, Optional[int], Dict[int, str]
     # Drop zero padding up to the paragraph boundary, but never cut a relocated word
     # (a segment value like 0002h ends in a real zero byte).
     used = max(len(seg.rstrip(b"\x00")), max((r + 2 for r in relocs), default=0))
+    if progress is not None:
+        # The main-segment disassembly is the long silent stretch;
+        # announce it (space-prefixed: a sub-phase, not a major one).
+        progress("  analyse: disassembling main code segment")
     insns = disassemble(bytes(seg[mz.ip:used]), mz.ip, relocs)
     split = split_main(insns, PROFILES[art.version])
     split.pre_entry = bytes(seg[:mz.ip])
@@ -2140,7 +2145,7 @@ def _asm_groups(data: bytes,
     if art.kind != "exe" or art.version not in PROFILES \
             or PROFILES[art.version].dialect != "asm":
         return [], []
-    _, split, system_seg, labels, pre_entry_relocs = analyse(data)
+    _, split, system_seg, labels, pre_entry_relocs = analyse(data, progress)
     if not (split.pre_entry or split.body):
         return [], []
     # Labels are local to an asm statement (across statements TPC reports
@@ -4047,7 +4052,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         return reconstruct_unit(data, name)
     if far_names is not None and (art.version != "7.0" or not far_names):
         far_names = None
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = analyse(data, progress)
     prof = PROFILES[art.version]
     if progress is not None:
         progress(f"analyse: {len(split.pre_entry)} pre-entry bytes, "

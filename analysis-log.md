@@ -2659,3 +2659,28 @@ and (25, 0) throughout and are omitted.
   sharing (19 inits left, negligible), string-run bisect
   (runs once now). New floor near 2.0s: unique Capstone
   decodes plus splits/recognition/var-model, all single-pass.
+
+- CLI liveness 2026-10-09: a compact `tpdecomp: <input>` banner
+  line leads on stderr (stdout stays PAS), and `analyse()` takes
+  an opt-in progress callback announcing the main-segment
+  disassembly - the long silent stretch - as a sub-phase (never
+  a major: the phase-list pin is untouched). Both proposals, no
+  behavior change by default (library stays silent without the
+  callback; --detect keeps its own line).
+
+- Terse dots hue-cycle 2026-10-09: `_hue_dot(n)` paints each
+  dot truecolor at 30 degrees per call mod 360 (twelve hues,
+  reset after every dot), gated on a live stderr without
+  NO_COLOR or dumb TERM so pipes stay plain. Pinned by unit
+  (exact red/green/blue/yellow escapes plus the 13th-equals-
+  first wrap) and by TTY-stub integration (codes present,
+  absent under NO_COLOR and dumb).
+- Full CLI color 2026-10-09: the banner runs the brand
+  across the full hue wheel (45 degrees per character) with
+  a white filename; verbose lines paint gray
+  `[time]`, cyan step (hue 180) and yellow numbers (hue 60,
+  standalone decimals only so hex never fragments); summaries
+  and the per-unit report whiten filenames with yellow
+  numbers. One hue converter serves all (`_hue_esc`);
+  `_color_verbose` is pure and pinned, `_color_enabled`
+  replaced the dots-only gate.

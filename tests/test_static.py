@@ -337,10 +337,102 @@ def test_cli_progress_reports_phases(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "program X;" in captured.out
     assert "analyse:" not in captured.err
+    assert "tpdecomp: x.exe" in captured.err
     assert "PAS lines on stdout" in captured.err
     assert captured.err.count(".") >= 3
     assert main([str(p), "-v"]) == 0
     assert "s] analyse:" in capsys.readouterr().err
+
+
+def test_dots_shift_hue_thirty_degrees():
+    """Terse dots cycle twelve hues, wrapping mod 360."""
+    from tpdecomp.cli import _hue_dot
+    assert _hue_dot(0) == "\x1b[38;2;255;0;0m.\x1b[0m"
+    assert _hue_dot(4) == "\x1b[38;2;0;255;0m.\x1b[0m"
+    assert _hue_dot(8) == "\x1b[38;2;0;0;255m.\x1b[0m"
+    assert _hue_dot(2) == "\x1b[38;2;255;255;0m.\x1b[0m"
+    dots = [_hue_dot(n) for n in range(13)]
+    assert len(set(dots[:12])) == 12
+    assert dots[12] == dots[0]
+
+
+def test_banner_rainbows_brand_and_whitens_filename():
+    """Banner spreads the brand across the hue wheel, filename white."""
+    from tpdecomp.cli import _rainbow_text, _white
+    brand = _rainbow_text("tpdecomp")
+    assert brand.startswith("\x1b[38;2;255;0;0mt\x1b[0m")
+    assert brand.count("\x1b[38;2;") == 8
+    assert brand.endswith("p\x1b[0m")
+    assert _white("BOMBKI.EXE") == "\x1b[97mBOMBKI.EXE\x1b[0m"
+
+
+def test_verbose_line_paints_time_step_numbers():
+    """Verbose lines: gray stamp, cyan step, yellow numbers."""
+    from tpdecomp.cli import _color_verbose
+    line = _color_verbose("[   0.4s] analyse: 45263 pre-entry bytes")
+    assert line.startswith("\x1b[90m[   0.4s]\x1b[0m")
+    assert "\x1b[38;2;0;255;255manalyse:\x1b[0m" in line
+    assert "\x1b[38;2;255;255;0m45263\x1b[0m" in line
+    # Hex words and dotted names never fragment (the step
+    # itself still paints).
+    assert _color_verbose("[   0.0s] x: 0x1A and v1.2") == \
+        "\x1b[90m[   0.0s]\x1b[0m \x1b[38;2;0;255;255mx:\x1b[0m 0x1A and v1.2"
+
+
+def test_report_ratio_paints_file_and_numbers(capsys):
+    """Report lines whiten the filename and yellow the numbers."""
+    from tpdecomp.cli import _report_ratio
+    _report_ratio("U.PAS", "unit U;\ninterface\nbegin\n  asm\n  end;\nend.\n",
+                  color=True)
+    err = capsys.readouterr().err
+    assert "\x1b[97mU.PAS\x1b[0m" in err
+    assert err.count("\x1b[38;2;255;255;0m") == 3
+    _report_ratio("U.PAS", "unit U;\nbegin\nend.\n")
+    assert "\x1b[" not in capsys.readouterr().err
+
+
+def test_dots_color_only_on_live_terminal(tmp_path, monkeypatch):
+    """Escape codes reach a TTY only; pipes, NO_COLOR and dumb stay plain."""
+    import sys
+    from tpdecomp import cli
+    from tpdecomp.cli import main
+    assert not cli._color_enabled()
+    monkeypatch.setenv("NO_COLOR", "1")
+
+    class Stub:
+        def __init__(self):
+            self.text = ""
+
+        def write(self, s):
+            self.text += s
+
+        def flush(self):
+            pass
+
+        def isatty(self):
+            return True
+
+    stub = Stub()
+    monkeypatch.setattr(sys, "stderr", stub)
+    monkeypatch.setenv("TERM", "xterm")
+    p = tmp_path / "x.exe"
+    p.write_bytes(fx("tp70", "HELLO.EXE"))
+    assert main([str(p), "-o", str(tmp_path / "x.pas")]) == 0
+    assert "\x1b[" not in stub.text
+    assert stub.text.count(".") >= 3
+    monkeypatch.delenv("NO_COLOR")
+    stub.text = ""
+    assert main([str(p), "-o", str(tmp_path / "x.pas")]) == 0
+    assert stub.text.count("\x1b[38;2;") >= 3
+    assert stub.text.count("\x1b[0m") >= 3
+    # Banner rainbows the brand and whitens the filename; the
+    # summary whitens the name and yellows its numbers.
+    assert "\x1b[38;2;255;0;0mt\x1b[0m" in stub.text
+    assert "\x1b[97mx.exe\x1b[0m" in stub.text
+    monkeypatch.setenv("TERM", "dumb")
+    stub.text = ""
+    assert main([str(p), "-o", str(tmp_path / "x.pas")]) == 0
+    assert "\x1b[" not in stub.text
 
 
 def test_reconstruct_progress_lists_phases():
@@ -352,6 +444,20 @@ def test_reconstruct_progress_lists_phases():
     majors = [p for p in phases if not p.startswith(" ")]
     assert [p.split(":")[0] for p in majors] == [
         "analyse", "groups", "var", "emit"]
+    # The long silent stretch (main-segment disassembly) announces
+    # itself as a sub-phase, never a major.
+    assert "  analyse: disassembling main code segment" in phases
+
+
+def test_analyse_progress_is_opt_in(capsys):
+    """analyse() stays silent by default; progress is one minor line."""
+    from tpdecomp.reconstruct import analyse
+    data = fx("tp70", "HELLO.EXE")
+    analyse(data)
+    assert capsys.readouterr().err == ""
+    phases = []
+    analyse(data, phases.append)
+    assert phases == ["  analyse: disassembling main code segment"]
 
 
 def test_disassemble_memoizes_defensive_copies():
