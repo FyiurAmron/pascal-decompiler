@@ -138,8 +138,11 @@ through its own per-link arm in the same 23-byte shape, so the
 gate substitutes the arm by fingerprint name; the arm's
 System-data pointer moves per link and stays masked. Byte-array
 members convert indexed (`Read(f, B024C[i])`, probe ARRSTORE;
-9 pre-entry sites, 8 `Read` plus 1 `ReadLn`); LongInt stores
-stay bytes.
+9 pre-entry sites, 8 `Read` plus 1 `ReadLn`), and the one
+LongInt destination converts as `Read(f, L)` (probe RDLONG:
+same skeleton with the `mov [L], ax` + `mov [L+2], dx` store
+pair, 27 bytes; the gate patches the trailing pair
+length-relative). The 072Dh blob ref drops to zero.
 
 Word and LongInt assignment operators convert in the main block
 (23 zero, 39 const-arithmetic, 5 var-arithmetic, 10 long-form

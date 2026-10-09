@@ -598,17 +598,17 @@ def _qualify_read_sites(
         text_names: Dict[int, str],
         word_names: Dict[int, Tuple[str, str]],
         targets: Set[int], spans: list,
-        arrays: Optional[Dict[int, Tuple[str, int]]] = None
+        arrays: Optional[Dict[int, Tuple[str, int]]] = None,
+        long_names: Optional[Dict[int, str]] = None
         ) -> Dict[int, Tuple[int, Tuple[str, int], bool, int]]:
     """Numeric Read sites safe to convert, shared by emitter and gate.
 
     The file must name a Text variable and the destination a
-    modeled Word/Integer global - or a byte-array member, which
-    renders indexed (probe ARRSTORE in
-    build/tmp/arrstore_probe.py). Byte and LongInt destinations
-    outside arrays stay unconverted: byte vars are unmodeled,
-    the LongInt form stores a double word the word arm never
-    produces.
+    modeled Word/Integer global, a byte-array member (rendered
+    indexed, probe ARRSTORE in build/tmp/arrstore_probe.py), or
+    a modeled LongInt global (the store pair lands dx:ax, probe
+    RDLONG in build/tmp/rdlong_probe.py). Byte destinations
+    outside arrays stay unconverted: byte vars are unmodeled.
     """
     qualified: Dict[int, Tuple[int, Tuple[str, int], bool, int]] = {}
     for addr, (file_off, dest, terminator, length) in \
@@ -619,6 +619,9 @@ def _qualify_read_sites(
             qualified[addr] = (file_off, dest, terminator, length)
         elif dest[0] == "byte" and arrays is not None \
                 and _array_element(arrays, dest[1]) is not None:
+            qualified[addr] = (file_off, dest, terminator, length)
+        elif dest[0] == "long" and long_names is not None \
+                and dest[1] in long_names:
             qualified[addr] = (file_off, dest, terminator, length)
     return qualified
 
@@ -1469,6 +1472,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 file_off, dest, terminator, length = rint
                 if dest[0] == "word" and dest[1] in (word_names or {}):
                     dname = word_names[dest[1]][0]
+                elif dest[0] == "long" and dest[1] in (long_names or {}):
+                    dname = long_names[dest[1]]
                 elif dest[0] == "byte" and arrays is not None:
                     element = _array_element(arrays, dest[1])
                     dname = None if element is None \
@@ -2279,7 +2284,8 @@ def _asm_groups(data: bytes,
             readint_sites = _qualify_read_sites(
                 _readint_sites(split.pre_entry, pre_entry_relocs,
                                helpers),
-                text_names, word_names, targets, spans, arrays)
+                text_names, word_names, targets, spans, arrays,
+                long_names)
             longdiv_sites = _qualify_longdiv_sites(
                 _longdiv_sites(split.pre_entry, pre_entry_relocs,
                                helpers),

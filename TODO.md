@@ -53,7 +53,6 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - File `Assign`/`Reset`/`Rewrite`/`Close` statements in
      pre-entry spans (80 reads plus 2 closes known; needs
      Assign conversion with plain-span extension).
-   - LongInt `Read` destinations (unmodeled; byte-array members render indexed).
    - Unit numeric `if` conditions (known: 129D 49E1 region;
      survey to size the family).
 

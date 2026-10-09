@@ -2704,3 +2704,16 @@ and (25, 0) throughout and are omitted.
   gate row patches the `text_readln` closer); 4 expression-
   inline 0BE4h sites stay bytes. Metric: BOMBKI.PAS
   (1910, 12624), TPD129D.PAS (3255, 1363) (70.5% pas).
+
+- LongInt `Read` destination landed 2026-10-09 (probe RDLONG
+  in build/tmp/rdlong_probe.py: stock TPC lowers `Read(T, L)`
+  to the same skeleton as word reads - file setup, the
+  `text_read_int` arm, then the `mov [L], ax` + `mov [L+2], dx`
+  store pair, Write closer, IOResult; 27 bytes vs 23). One
+  site (@0x7f89 into G021A, feeding the div-assign). Qualifier
+  takes modeled `long_names` dests, the pre-entry emitter
+  renders them, units needed nothing (their branch already
+  accepted `long`). Gate hardening: the trailing-pair patch
+  went length-relative (calls start at length-10/length-5 in
+  both templates). The 072Dh blob ref drops to zero. Metric:
+  BOMBKI.PAS (1911, 12614).

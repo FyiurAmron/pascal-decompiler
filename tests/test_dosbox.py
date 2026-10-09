@@ -937,7 +937,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # game's disk file) and the destination store keep their
     # offsets, while TPC's integer arm, the Write closer and
     # IOResult replace the blob trio. Qualified exactly like the
-    # emitter: Text file, modeled Word/Integer destination.
+    # emitter: Text file, modeled Word/Integer destination, byte
+    # array member, or modeled LongInt destination.
     gate_word_names = {off: (n, k) for off, (n, k) in var_names.items()
                        if k in ("word", "integer")}
     gate_long_names = {off: n for off, (n, k) in var_names.items()
@@ -947,11 +948,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     qualified_reads = _qualify_read_sites(
         _readint_sites(split.pre_entry, pre_relocs, helpers),
         text_names, gate_word_names, file_targets, file_spans,
-        gate_arrays)
-    assert len(qualified_reads) == 79
-    assert sources["BOMBKI"].count("Read(TPD1BC4.G007E, ") == 78
+        gate_arrays, gate_long_names)
+    assert len(qualified_reads) == 80
+    assert sources["BOMBKI"].count("Read(TPD1BC4.G007E, ") == 79
     assert sources["BOMBKI"].count(
         "ReadLn(TPD1BC4.G007E, TPD1BC4.B024C[21]);") == 1
+    assert sources["BOMBKI"].count(
+        "Read(TPD1BC4.G007E, TPD1BC4.G021A);") == 1
     for address, (_, _, terminator, length) in sorted(qualified_reads.items()):
         base = anchored(address, 8)
         expected_read = bytearray(split.pre_entry[address:address + length])
@@ -960,12 +963,16 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             2, "little")
         expected_read[8:10] = system_para.to_bytes(2, "little")
         closer = "text_readln" if terminator else "text_write_close"
-        expected_read[14:16] = tpc_helpers[closer].to_bytes(
+        # The trailing pair sits at the same distance from the end
+        # in both templates (the LongInt store pair only shifts the
+        # middle): the calls start at length-10 and length-5, each
+        # patching its offset word (+1) and segment word (+3).
+        expected_read[length - 9:length - 7] = tpc_helpers[closer].to_bytes(
             2, "little")
-        expected_read[16:18] = system_para.to_bytes(2, "little")
-        expected_read[19:21] = tpc_helpers["io_check"].to_bytes(
+        expected_read[length - 7:length - 5] = system_para.to_bytes(2, "little")
+        expected_read[length - 4:length - 2] = tpc_helpers["io_check"].to_bytes(
             2, "little")
-        expected_read[21:23] = system_para.to_bytes(2, "little")
+        expected_read[length - 2:length] = system_para.to_bytes(2, "little")
         assert bytes(rebuilt.image[base:base + length]) == expected_read, \
             f"read site {address:04X}h"
     # The LongInt div-assign (same probe): only the core call
