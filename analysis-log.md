@@ -2914,3 +2914,18 @@ and (25, 0) throughout and are omitted.
   once each and the segment converges to 62928. Progress
   measures as main size trending down to it, not as budget
   remaining.
+
+- Body `or` chains landed 2026-10-09 (probe ORCHAIN in
+  build/tmp/orchain_probe.py, rewritten when the old negative
+  proved artifactual): plain `or` of `=` disjuncts lowers to
+  `je`-to-body per disjunct plus a `jne`-to-join terminal with
+  fallthrough into the single body - the game shape at both
+  counts (F57F x2 single-line, F11A x8 folded past the
+  127-column cap via `_fold_call`). The old probe tested a
+  `<>`-terminal chain, whose equal-outcome is the join, so its
+  `je`-terminal was the same rule, not a mismatch. Main-block
+  emission reuses `consider` plus an or_folds map (folded
+  headers stay atomic on the first line's forward ref; only the
+  head carries the statement); a new `_Line.cont` flag keeps
+  continuations as Pascal text through `_asm_block`. Gate:
+  each disjunct moves one str_eq fixup (10 total, tallied).

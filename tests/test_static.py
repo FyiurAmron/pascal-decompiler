@@ -661,7 +661,7 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1913, 12615)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1922, 12543)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
     assert code_ratio(bundle["TPD129D.PAS"]) == (3255, 1363)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -2644,6 +2644,47 @@ def test_body_readln_statements_emit():
     assert "ReadLn(G01CA);" in stripped
 
 
+def test_body_or_chains_emit():
+    """Body `or` chains emit as (folded) `if` headers.
+
+    Probe ORCHAIN in build/tmp/orchain_probe.py: plain `or` of
+    `=` disjuncts lowers to `je`-to-body per disjunct plus a
+    `jne`-to-join terminal with fallthrough into the single
+    body - the game shape at F57F (2 disjuncts, one line) and
+    F11A (8 disjuncts, folded past the 127-column cap). The
+    recognizer shape is shared with the unit path (or_chain);
+    only the main-block header emission is new.
+    """
+    import re
+    from tpdecomp.disasm import or_chain
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    mz = parse_mz(data)
+    art, split, system_seg, _, _ = analyse(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(mz.image[system_seg * 16:bounds[system_seg] * 16])
+    at = next(n for n, ins in enumerate(split.body) if ins.addr == 0xF57F)
+    disjuncts, head, target, _ = or_chain(split.body, at, helpers)
+    assert len(disjuncts) == 2 and head == 0xF5A1 and target == 0xF5A7
+    at = next(n for n, ins in enumerate(split.body) if ins.addr == 0xF11A)
+    disjuncts, head, target, _ = or_chain(split.body, at, helpers)
+    assert len(disjuncts) == 8 and head == 0xF1A2 and target == 0xF1BE
+    from tpdecomp.project import reconstruct_bundle
+    unit = reconstruct_bundle(data, "BOMBKI.EXE")["BOMBKI.PAS"]
+    stripped = [line.strip() for line in unit.splitlines()]
+    assert "if (TPD1BC4.G0564 = 'UNMODE') or " \
+        "(TPD1BC4.G0564 = 'UM') then" in stripped
+    assert stripped.count(
+        "if (TPD1BC4.G0564 = 'ODRZUC PACZEK') or "
+        "(TPD1BC4.G0564 = 'ODRZUC CIASTKO') or") == 1
+    folded = [line.strip() for line in unit.splitlines()
+              if line.strip().startswith("(TPD1BC4.G0564 = 'ODRZUC ")]
+    assert len(folded) == 3
+    assert max(len(line) for line in unit.splitlines()
+               if "TPD1BC4.G0564 = '" in line) <= 127
+
+
 def test_qualify_segments_bombki():
     """BOMBKI segments: main, four user units, stdlib, filler.
 
@@ -3492,7 +3533,7 @@ def test_cross_block_jumps_use_pascal_labels():
     # (their jne-over-jmp shape is now a Pascal statement);
     # the six reverted sites keep it (their jumps still cross
     # the statement parts as data).
-    assert main.count("label in another asm statement") == 69
+    assert main.count("label in another asm statement") == 68
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()

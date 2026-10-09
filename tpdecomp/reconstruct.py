@@ -19,8 +19,8 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      close_call,
                      trivial_call, db_note, disassemble, if_cond_text,
                      long_arith_assign, long_div_assign,
-                     num_cond, random_call, randomize_call, read_int_call,
-                     readln_call,
+                     num_cond, or_chain, random_call, randomize_call,
+                     read_int_call, readln_call,
                      repeat_bool_end, repeat_bool_far_end,
                      repeat_cond_end, repeat_cond_text,
                      reset_rewrite_call, shortenable_jump,
@@ -1034,6 +1034,12 @@ class _Line:
                                             # a cross-block jump can
                                             # target it (see
                                             # _try_pascal_label)
+    cont: bool = False                      # continuation of the previous
+                                            # Pascal statement (a folded
+                                            # header): emits as Pascal
+                                            # text without opening or
+                                            # closing an asm block (see
+                                            # _asm_block)
 
 
 # Opcodes whose backward label reference TPC charges 2 metric units
@@ -2110,7 +2116,8 @@ def _asm_block(lines: List[_Line], indent: str = "  ") -> List[str]:
     out: List[str] = []
     open_block = False
     for line in lines:
-        if line.call_to is not None or line.stmt or line.plabel:
+        if line.call_to is not None or line.stmt or line.plabel \
+                or line.cont:
             if open_block:
                 out.append(f"{indent}end;")
                 open_block = False
@@ -2768,6 +2775,8 @@ def _body_items(split: Split, labels: Dict[int, str],
                 jumpers.setdefault(ins.branch_target, []).append(ins.addr)
         candidates: Dict[int, Tuple[str, int, int, int, int]] = {}
         goto_candidates: Dict[int, Tuple[str, int, int]] = {}
+        or_folds: Dict[int, List[str]] = {}
+        or_taken: Dict[int, List[int]] = {}
 
         def consider(n: int, cond: str, target: int, length: int,
                      nhdr: int) -> None:
@@ -2823,6 +2832,47 @@ def _body_items(split: Split, labels: Dict[int, str],
             first = split.body[n].addr
             if first in consumed:
                 continue
+            if helpers is not None:
+                ogot = or_chain(split.body, n, helpers)
+                if ogot is not None:
+                    disjuncts, head, target, length = ogot
+                    parts = []
+                    for var_off, literal in disjuncts:
+                        entry = (var_names or {}).get(var_off)
+                        text = (literals or {}).get(literal)
+                        if entry is None or entry[1] != "string" \
+                                or not text \
+                                or literal in (hoisted or set()):
+                            break
+                        parts.append(f"({entry[0]} = "
+                                     f"{_pas_string_literal(text)})")
+                    else:
+                        # Folded headers stay atomic through the
+                        # splitter on the first line's forward ref
+                        # (the ranges mechanism); continuations cost
+                        # plain lines, so only the head carries the
+                        # statement. Over-capable single items fail
+                        # the whole chain back to single ifs.
+                        from .unit_reconstruct import _fold_call
+                        folded = _fold_call("  if ", parts, " then",
+                                            " or")
+                        if not any(len(line) > 127 for line in folded):
+                            cost, m = 0, n
+                            while cost < length and m < len(split.body):
+                                cost += len(split.body[m].raw)
+                                m += 1
+                            if cost == length:
+                                consider(n, " or ".join(parts), target,
+                                         length, m - n)
+                                if first in candidates:
+                                    or_folds[first] = folded
+                                    consumed.update(
+                                        split.body[k].addr
+                                        for k in range(n, m))
+                                    or_taken[first] = [
+                                        split.body[k].addr
+                                        for k in range(n, m)]
+                                    continue
             got = num_cond(split.body, n)
             if got is None:
                 if helpers is None:
@@ -2911,6 +2961,10 @@ def _body_items(split: Split, labels: Dict[int, str],
             if drop is None:
                 break
             del accepted[drop]
+            if drop in or_taken:
+                consumed.difference_update(or_taken[drop])
+                del or_taken[drop]
+                del or_folds[drop]
         for first, (cond, target, length, fall_idx, _) in accepted.items():
             if_sites[first] = (cond, target, length)
             n = addr_index[first]
@@ -3173,8 +3227,14 @@ def _body_items(split: Split, labels: Dict[int, str],
             if i.addr in labels:
                 items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
             cond_text, target, header_len = if_sites[i.addr]
-            items.append(_Line(f"  if {cond_text} then",
-                               nbytes=header_len, stmt=True, refs=(target,)))
+            if i.addr in or_folds:
+                folded = or_folds[i.addr]
+                items.append(_Line(folded[0], nbytes=header_len,
+                                   stmt=True, refs=(target,)))
+                items.extend(_Line(line, cont=True) for line in folded[1:])
+            else:
+                items.append(_Line(f"  if {cond_text} then",
+                                   nbytes=header_len, stmt=True, refs=(target,)))
             items.append(_Line("  begin", stmt=True))
             open_ifs.append(target)
             continue

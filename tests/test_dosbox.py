@@ -1186,6 +1186,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     assert sources["BOMBKI"].count("  Randomize;") == 1
     assert sources["BOMBKI"].count("  ReadKey;") == 1
     converted += 1
+    # Or-chain disjuncts move one str_eq fixup each from the blob
+    # to TPC's System segment (probe ORCHAIN: je-to-body per `=`
+    # disjunct, jne-to-join terminal). Parenthesized disjuncts
+    # never trip the single-if tallies above.
+    or_disjuncts = sources["BOMBKI"].count("(TPD1BC4.G0564 = '")
+    assert or_disjuncts == 10
+    converted += or_disjuncts
     expected[linked_segments[original_system_seg]] -= converted
     expected[system_para] += 3 + converted
     # Real Crt links with its initialization: TPC's startup calls it

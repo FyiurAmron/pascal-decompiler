@@ -27,9 +27,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      (M6: merged metric under 32759) collapses the pools back to
      one copy and the segment converges to 62928. Ledger verdict
      is main size trending down to it.
-   - Main CONTENT (ledger: 16792 plus 592 size; converted regions
-     are gate-exact and asm verbatim - the gap is insertions plus
-     cascade; entry-first-fallthrough holds both sides by TPC rule,
+   - Main CONTENT (ledger: main segment +720 size, diff dominated
+     by misalignment cascade off a small insertion set; converted
+     regions are gate-exact and asm verbatim; entry-first-fallthrough holds both sides by TPC rule,
      so only the body topology differs): missing `Randomize;`
      (System:0xC79 seeds RandSeed, sole caller is the entry) and
      bare `ReadKey;` (Crt:0x31a BIOS-key routine, sole call site
@@ -64,10 +64,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    splitter mis-cuts converted procedures. Runtime-helper
    entry shapes live in `tpdecomp/helpers.py`.
    - Body `Write`/`WriteLn` (259 sites): blocked on the item 2
-     segment decision.
-   - Body `or` chains (F11A x8, F57F x2): blocked, no TPC
-     formulation produces the `jne`-terminal shape; F11A
-     additionally needs line folding if one is ever found.
+     body-inline work (pools must land once each).
    - Longint/shift/mul/div expression statements (pre-entry
      and unit residue; survey first).
    - Loops escaping their outers (main block).
@@ -128,8 +125,3 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    (`repeat_cond_text`, `loop_ok`, `boolean_call`) already
    point that way. Pure refactor, gate-verified, no output
    change by construction.
-
-5. Multi-line statement folding for the main block: the unit
-   `_fold_call` precedent extended to `asm`-block emission, so
-   over-long single statements (the 223-column F11A `or`
-   chain) can convert once a matching lowering exists.

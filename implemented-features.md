@@ -199,11 +199,13 @@ The single body string assignment converts as
 bounded-copy shape with the same commitment rules and the
 same single-fixup ledger treatment as the pre-entry assign.
 Body WriteLn/Write shapes (230 + 29 sites, same recognizers)
-stay bytes: their pooled literals overflow the 64KB code
-segment (analysis-log.md measurements). The two body
-`or` chains stay bytes too: TPC lowers `or` with a
-`je`-to-join terminal on both toolchains (probe ORCHAIN)
-while the game ends both chains in short `jne`.
+stay bytes pending the item-2 body-inline work: per-procedure
+hoisting would duplicate the shared pools, while one inline
+body hoists each once like the original. The two body `or`
+chains convert (F57F x2 single-line, F11A x8 folded):
+plain `or` of `=` disjuncts lowers to `je`-to-body per
+disjunct plus a `jne`-to-join terminal with fallthrough
+(probe ORCHAIN); each disjunct moves one str_eq fixup.
 
 Far boolean repeat-until converts in units (`repeat tune
 until KeyPressed` in 1BC4, probe REPEATFAR): a body past the
