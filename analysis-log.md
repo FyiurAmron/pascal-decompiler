@@ -2899,3 +2899,18 @@ and (25, 0) throughout and are omitted.
   The old list would have demoted a patched-but-init-matched
   unit; the new rule keeps it. BOMBKI 1C0Fh demotes identically
   under both rules (all non-init entries named).
+
+- Correction 2026-10-09: the code-segment "budget decision"
+  (drop dead db records vs capacity-bounded subsets) was a false
+  choice - there are no dead db records. Every db byte is live
+  original content, proven by the hand reconstruction accounting
+  for all of it, so dropping was never an option. The ~8.3KB
+  pool pressure is a partition artifact: the original is 19
+  framed pre-entry procedures plus one inline body (frame census:
+  zero body frames), so TPC hoists body literals once, while our
+  _C0/_C1/PREFIX_13 split hoists them three times over plus
+  wrapper overhead. The work item is matching the original
+  partition (inline the body per M6), after which pools land
+  once each and the segment converges to 62928. Progress
+  measures as main size trending down to it, not as budget
+  remaining.

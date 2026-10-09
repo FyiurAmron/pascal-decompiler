@@ -15,12 +15,18 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 2. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal
-     (driven by item 4; blocked: body writes need the
-     segment-budget decision below).
-   - Decide the code-segment budget strategy: drop dead db
-     records and re-pin the pre-entry vs stable
-     capacity-bounded subsets (~8.3KB of literal pools
-     demanded vs 2032B headroom - analysis-log.md).
+     (driven by item 4).
+   - Match the original procedure partition so literal pools land
+     once each: 19 framed pre-entry procedures plus one inline
+     body (frame census proves the body has no procedures of its
+     own). Our _C0/_C1/PREFIX_13 split hoists body literals three
+     times over - that duplication, not capacity, is the ~8.3KB
+     pool pressure. Every db byte is live original content (a
+     hand reconstruction accounts for all of it), so nothing is
+     dropped and no budget decision exists; inlining the body
+     (M6: merged metric under 32759) collapses the pools back to
+     one copy and the segment converges to 62928. Ledger verdict
+     is main size trending down to it.
    - Main CONTENT (ledger: 16792 plus 592 size; converted regions
      are gate-exact and asm verbatim - the gap is insertions plus
      cascade; entry-first-fallthrough holds both sides by TPC rule,
