@@ -68,7 +68,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      body-inline work (pools must land once each).
    - Longint/shift/mul/div expression statements (pre-entry
      and unit residue; survey first).
-   - Loops escaping their outers (main block).
+   - Loops escaping their outers (main block; unit near-form exits landed).
 
 5. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 3).

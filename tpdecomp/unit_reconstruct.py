@@ -22,7 +22,8 @@ from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
                       near_call_pair, num_cond, num_or_chain, or_chain,
                       random_call, read_int_call,
                       readln_call, repeat_bool_far_end,
-                      repeat_cond_end, repeat_cond_text,
+                      repeat_cond_end, repeat_cond_near_end,
+                      repeat_cond_text,
                       shortenable_jump,
                       str_const_assign,
                       str_eq_cmp, word_arith_assign, word_const_assign,
@@ -748,6 +749,43 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                     top, instructions[stop - 1].end, statement)
                 pos = stop
                 continue
+        got = repeat_cond_near_end(instructions, pos)
+        if got is not None:
+            tests, top, byte_length = got
+            stop = take(pos, byte_length)
+            conds: List[str] = []
+            if stop is not None:
+                for (form, a, b, is_imm, width, jcc, _, _) in tests:
+                    text = if_cond_text((form, a, b, is_imm, width, jcc,
+                                         top, 0), ctx.variables,
+                                        ctx.prefix)
+                    if text is None:
+                        break
+                    conds.append(text)
+            # A weak shape (each test also matches lone shapes):
+            # anything failing the rules falls through to later
+            # shapes instead of failing the span.
+            ok = stop is not None and len(conds) == len(tests)
+            statement = ""
+            if ok:
+                if len(conds) == 1:
+                    statement = f"  until {conds[0]};"
+                else:
+                    header = _fold_call("  until ",
+                                        [f"({text})" for text in conds],
+                                        ";", " and")
+                    if any(len(line) > _STATEMENT_CAP for line in header):
+                        ok = False
+                    else:
+                        statement = "\n".join(header)
+            if ok and not loop_ok(top, pos, instructions[stop - 1].end):
+                ok = False
+            if ok:
+                consumed.update(range(pos, stop))
+                found.repeats[first.addr] = (
+                    top, instructions[stop - 1].end, statement)
+                pos = stop
+                continue
         hit = trivial_call(instructions, pos, ctx.entries, ctx.sigs,
                        custom=True)
         if hit is not None:
@@ -1143,6 +1181,27 @@ def unit_var_evidence(data: bytes, paragraph: int
                 note(hit[1], "word")
                 pos += 1
                 continue
+            # A signed jump on a compare evidences Integer for its
+            # operands (TPC uses unsigned jumps for Word - probes
+            # COND1/COND2): the binary proves signedness where
+            # stores only suggest word. Only backward (loop
+            # continue) jumps count; forward skips are left for
+            # their own shapes. Kind-free (je/jne) and unsigned
+            # jumps evidence nothing (a word note could conflict
+            # a main-map integer and fail the refinement).
+            if pos + 1 < len(body):
+                cmp, jump = body[pos], body[pos + 1]
+                back = jump.branch_target is not None \
+                    and jump.branch_target < jump.addr
+                if back and not cmp.reloc and not jump.reloc \
+                        and cmp.mnemonic == "cmp" \
+                        and cmp.raw[:2] in (b"\x83\x3e", b"\x81\x3e") \
+                        and (len(cmp.raw), cmp.raw[:2]) in (
+                            (5, b"\x83\x3e"), (6, b"\x81\x3e")) \
+                        and jump.mnemonic in ("jl", "jge", "jle", "jg") \
+                        and len(jump.raw) == 2:
+                    note(int.from_bytes(cmp.raw[2:4], "little"),
+                         "integer")
             pos += 1
     return evidence
 
@@ -1153,12 +1212,17 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
     """Refine filler entries with unit-evidenced word/integer kinds.
 
     Carves exact 2-byte fields out of filler gaps (leftovers stay
-    filler); inferred non-filler kinds are immutable, and anything
-    uncarvable - an unknown kind, a conflict, an odd offset, a gap
-    overrun, an overlap, an offset no item covers - fails the whole
+    filler); inferred non-filler kinds are immutable, except a
+    word field with integer evidence upgrades: the evidence marks
+    only airtight signedness (a signed jump the compiler never
+    emits for Word, like _integer_refs), so the field was
+    under-evidenced, not contested - and every consumer declines
+    on kind mismatch, so bytes hold either way. Anything else
+    uncarvable - an unknown kind, an odd offset, a gap overrun,
+    an overlap, an offset no item covers - fails the whole
     refinement (None) so the unit keeps its OMF bytes. Layout is
-    preserved by construction: every replacement tiles its filler's
-    bytes exactly.
+    preserved by construction: every replacement tiles its
+    filler's bytes exactly.
     """
     for kind in evidence.values():
         if kind not in ("word", "integer"):
@@ -1177,6 +1241,15 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
             continue
         elif item_kind == "word" and kind == "word":
             continue
+        elif item_kind == "word" and kind == "integer":
+            # Airtight signedness (see unit_var_evidence): the
+            # field was under-evidenced, not contested - upgrade
+            # it in place. Consumers decline on kind mismatch,
+            # so bytes hold either way.
+            _, off0, size0 = items[pos]
+            if offset != off0 or size0 != 2:
+                return None
+            items[pos] = ("integer", off0, size0)
         elif item_kind == "bytes":
             # Byte arrays are layout-final dense-evidence runs, not
             # carvable filler: word evidence on a member refines

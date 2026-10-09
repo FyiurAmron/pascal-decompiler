@@ -1,15 +1,18 @@
 """Multi-file TP 7.0 reconstruction for linked executable segments."""
 from __future__ import annotations
 
+import struct
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Union
 
 from .detect import detect
+from .disasm import Insn, disassemble
 from .extract_signatures_from_tpus import signature_text, signatures_for, signatures_for_segment
 from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import (_pascal_ident, _undeclared_data, _var_items, analyse,
                           reconstruct)
-from .segments import proc_name, qualify_segments, unit_init_entries
+from .segments import (analyse_unit, proc_name, qualify_segments,
+                       unit_init_entries)
 from .stockunits import identify_stock_unit, match_stock_code, stock_entry_names
 from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
                                 refine_global_items, unit_var_evidence)
@@ -30,6 +33,79 @@ def link_objects(files: Dict[str, Union[str, bytes]]) -> Dict[str, bytes]:
     return {filename: contents for filename, contents in files.items()
             if filename.endswith(".OBJ") and not filename.startswith("_")
             and isinstance(contents, bytes)}
+
+
+def _propagate_eq_integers(data: bytes, paragraphs: List[int],
+                           body: List[Insn],
+                           items: List[Tuple[str, int, int]],
+                           kinds: Dict[int, str]
+                           ) -> Dict[int, str]:
+    """Integer kinds through plain same-kind reg-compares, to fixpoint.
+
+    A plain `mov ax, [A]` / `cmp ax, [B]` / short `je`-or-`jne`
+    triple with no widening traffic proves same-kindness (probe
+    MIXEQ in build/tmp/mixeq_probe.py: mixed Integer/Word
+    equality widens to 32 bits in both orders and relations),
+    so an Integer-known side evidences Integer for the other.
+    Only word/unknown targets upgrade; longint/text/string
+    members and byte arrays never do (their compares stay
+    bytes). Main body plus decoded units feed the scan
+    (pre-entry keeps its own gates); units the emitter rejects
+    stay out, so the evidence never outruns it - same bar as
+    unit_var_evidence. Bounded by the offset count (each round
+    upgrades at least one).
+    """
+    mz = parse_mz(data)
+
+    def triples(insns):
+        out = []
+        for n in range(len(insns) - 2):
+            mov, cmp, jcc = insns[n], insns[n + 1], insns[n + 2]
+            if mov.reloc or cmp.reloc or jcc.reloc:
+                continue
+            if not (mov.mnemonic == "mov" and mov.raw[:1] == b"\xa1"
+                    and len(mov.raw) == 3):
+                continue
+            if not (cmp.mnemonic == "cmp" and cmp.raw[:2] == b"\x3b\x06"
+                    and len(cmp.raw) == 4):
+                continue
+            if len(jcc.raw) != 2 or jcc.mnemonic not in ("je", "jne"):
+                continue
+            out.append((struct.unpack("<H", mov.raw[1:3])[0],
+                        struct.unpack("<H", cmp.raw[2:4])[0]))
+        return out
+
+    pairs = list(triples(body))
+    for paragraph in paragraphs:
+        analysis = analyse_unit(data, paragraph)
+        base = paragraph * 16
+        segment = bytes(mz.image[base:base + analysis.size])
+        relocs = {o for h, o in mz.relocs if h == paragraph}
+        insns = []
+        for start, end in analysis.spans:
+            insns.extend(disassemble(segment[start + 3:end - 2],
+                                     start + 3,
+                                     {o for o in relocs
+                                      if start + 3 <= o < end - 2}))
+        pairs.extend(triples(sorted(insns, key=lambda i: i.addr)))
+    layout = {}
+    for kind, off, size in items:
+        for o in range(off, off + size):
+            layout[o] = kind
+    grown = dict(kinds)
+    while True:
+        advanced = False
+        for a, b in pairs:
+            ka = grown.get(a, layout.get(a, "unknown"))
+            kb = grown.get(b, layout.get(b, "unknown"))
+            if ka == "integer" and kb in ("word", "unknown"):
+                grown[b] = "integer"
+                advanced = True
+            elif kb == "integer" and ka in ("word", "unknown"):
+                grown[a] = "integer"
+                advanced = True
+        if not advanced:
+            return grown
 
 
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
@@ -272,6 +348,12 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     unit_var_evidence(data, paragraph) or {}).items():
                 if kind == "integer" or offset not in merged:
                     merged[offset] = kind
+        # Plain same-kind compares propagate Integer across units
+        # (see _propagate_eq_integers): guests see the host's
+        # interface types, so every emission must share them.
+        merged = _propagate_eq_integers(
+            data, [para for para in ordered if para not in cycled],
+            list(main_split.body), global_items, merged)
         refined_items = refine_global_items(global_items, merged) \
             or list(global_items)
         # Entries TPC provides itself stay undeclared: the standard

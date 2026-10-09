@@ -2974,3 +2974,44 @@ and (25, 0) throughout and are omitted.
   untouched. 129D ratio (3255, 1363) to (3312, 1167). Gate:
   numeric disjuncts move no fixups. Main block carries no
   numeric ors, so the family is units-only and whole.
+- Unit near-form numeric repeat exits landed 2026-10-09
+  (probes REPCOND/REPROWS/MIXEQ in build/tmp/repcond_probe.py,
+  build/tmp/reprows_probe.py, build/tmp/mixeq_probe.py fix all
+  10 continue rows): bottom-tested `cmp` plus backward-jump
+  chains are `repeat body until` with `and`-chained exits,
+  rendered directly through JCC_SKIP (taken skips the exit).
+  Signed continue jumps evidence Integer (same airtight
+  standard as _integer_refs); refine upgrades
+  under-evidenced word fields instead of failing. MIXEQ proves
+  mixed Integer/Word equality always widens (both orders and
+  relations), so plain reg-eq triples prove same-kindness: a
+  project-level propagation fixpoint carries Integer across
+  them (guests see the host interface types, so every
+  emission must share them). Two five-test loops plus one
+  single land; the ~200-strong G01D6 dispatch reunites whole -
+  nothing lost vs HEAD (strictly +10 ifs). Conditionally
+  entered loops (01FE/0366, need labeled entry), byte chains
+  (0484/04F2, no byte kind), computed compares (5369) and the
+  EF02 boolean exit (helper without bool sig) stay bytes.
+  129D ratio (3312, 1167) to (3351, 1075). Gate: tests move
+  no fixups.
+- Unit near-form numeric repeat exits landed 2026-10-09
+  (probes REPCOND/REPROWS/MIXEQ in build/tmp/repcond_probe.py,
+  build/tmp/reprows_probe.py, build/tmp/mixeq_probe.py fix all
+  10 continue rows): bottom-tested `cmp` plus backward-jump chains are
+  `repeat body until` with `and`-chained exits, rendered
+  directly through JCC_SKIP (taken skips the exit). Signed
+  jumps evidence Integer (same airtight standard as
+  _integer_refs); refine upgrades under-evidenced word fields
+  instead of failing. Two five-test chains land (03A8/0416);
+  MIXEQ then reunites the whole ~200-strong G01D6 dispatch:
+  mixed equality always widens, so plain triples prove
+  same-kindness and a project-level propagation fixpoint
+  carries Integer across units (guests see the host interface
+  types). Nothing lost vs HEAD (strictly +10 ifs, +4 var-var
+  arith, one reg single).
+  Conditionally entered loops (01FE/0366, need labeled entry),
+  byte chains (0484/04F2, no byte kind), computed compares
+  (5369) and the EF02 boolean exit (helper without bool sig)
+  stay bytes. 129D ratio (3312, 1167) to (3351, 1075). Gate:
+  tests move no fixups.

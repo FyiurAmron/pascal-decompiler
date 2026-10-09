@@ -666,7 +666,7 @@ def test_bundle_code_ratio_pins():
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1761, 12704)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (3312, 1167)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (3351, 1075)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -1736,14 +1736,16 @@ def test_unit_numeric_or_pairs_convert():
 
 
 def test_unit_var_evidence_129d():
-    """Unit-evidenced word/integer kinds for 129D's six refined offsets.
+    """Unit-evidenced word/integer kinds for 129D's refined offsets.
 
     The emitter's own kind rules run over the spans: `cdq` longs
-    evidence Integer, stores and Random evidence Word (Integer wins
-    on merge). Five offsets hit filler gaps (01B4/0214 retype,
-    01BA/01BC/01C0 carve out of the 8-byte gap); everything else
-    agrees with the main-segment model, and hosts/guests evidence
-    nothing conflicting.
+    and signed loop-continue jumps evidence Integer, stores and
+    Random evidence Word (Integer wins on merge). Five offsets
+    hit filler gaps (01B4/0214 retype, 01BA/01BC/01C0 carve out
+    of the 8-byte gap); signed-tested vars upgrade their word
+    fields (the binary proves signedness TPC never emits for
+    Word); everything else agrees with the main-segment model,
+    and hosts/guests evidence nothing conflicting.
     """
     from tpdecomp.unit_reconstruct import refine_global_items, unit_var_evidence
     from tpdecomp.reconstruct import _var_items, analyse
@@ -1761,11 +1763,15 @@ def test_unit_var_evidence_129d():
     assert merged[0x01BC] == "word" and 0x01BC not in model
     assert merged[0x01C0] == "integer" and 0x01C0 not in model
     assert merged[0x0214] == "word" and model[0x0214] == "filler"
+    upgraded = {off for off, kind in merged.items()
+                if model.get(off) == "word" and kind == "integer"}
+    assert upgraded == {0x666, 0x668, 0x66A, 0x66C, 0x66E,
+                        0x670, 0x672, 0x674, 0x676, 0x678}
     for off, kind in merged.items():
         if off in model and model[off] not in ("filler", "word", "integer"):
             raise AssertionError((hex(off), kind, model[off]))
         if model.get(off) == "word":
-            assert kind == "word", hex(off)
+            assert kind in ("word", "integer"), hex(off)
     refined = refine_global_items(_var_items(data, main_split, main_relocs),
                                   merged)
     assert refined is not None
@@ -1774,7 +1780,8 @@ def test_unit_var_evidence_129d():
     assert got[0x01BC] == "word" and got[0x01C0] == "integer"
     assert got[0x01BE] == "filler" and got[0x0214] == "word"
     assert refine_global_items([("filler", 0x100, 2)], {0x101: "word"}) is None
-    assert refine_global_items([("word", 0x100, 2)], {0x100: "integer"}) is None
+    assert refine_global_items([("word", 0x100, 2)],
+                               {0x100: "integer"}) == [("integer", 0x100, 2)]
     assert refine_global_items([("string", 0x100, 9)], {0x100: "word"}) is None
 
 
@@ -2077,6 +2084,88 @@ def test_repeat_end_shapes():
         elif repeat_bool_end(body, n) is not None:
             found["bool"] += 1
     assert found == {"cond": 30, "bool": 1}
+
+
+def test_repeat_cond_near_end_shape():
+    """Near-form numeric repeat exits: continue-tests to one top.
+
+    Probes REPCOND/REPROWS in build/tmp/repcond_probe.py and
+    build/tmp/reprows_probe.py fix every row: `repeat body
+    until COND` with a near body tests inline as
+    continue-while-not-done per disjunct (`cmp` plus a backward
+    jump), `and`-chained disjuncts falling through to the exit.
+    The recognizer takes one or more tests sharing one top;
+    anything else (forward jumps, split tops, non-test
+    fallthrough shapes) ends or voids the chain.
+    """
+    from tpdecomp.disasm import repeat_cond_near_end
+
+    def cmp8(addr, off, imm):
+        return Insn(addr, bytes([0x83, 0x3E, off & 0xFF, off >> 8, imm]),
+                    "cmp", hex(off))
+
+    def jcc(addr, target, op=0x7E):
+        return Insn(addr, bytes([op, (target - addr - 2) & 0xFF]),
+                    {0x74: "je", 0x75: "jne", 0x7E: "jle"}[op],
+                    hex(target), branch_target=target)
+
+    def nop(addr):
+        return Insn(addr, b"\x90", "nop", "nop")
+
+    top, join = 0x100, 0x120
+    single = [cmp8(0x110, 0x50, 10), jcc(0x115, top, 0x7E), nop(join)]
+    hit = repeat_cond_near_end(single, 0)
+    assert hit is not None
+    tests, rtop, nbytes = hit
+    assert len(tests) == 1 and rtop == top and nbytes == 5 + 2
+    assert tests[0][:6] == ("mem", 0x50, 10, True, 1, "jle")
+    pair = [cmp8(0x110, 0x50, 10), jcc(0x115, top, 0x7E),
+            cmp8(0x117, 0x52, 20), jcc(0x11C, top, 0x75), nop(join)]
+    hit2 = repeat_cond_near_end(pair, 0)
+    assert hit2 is not None and len(hit2[0]) == 2
+    assert hit2[1:] == (top, 5 + 2 + 5 + 2)
+    # Forward jumps never continue a loop.
+    fwd = [cmp8(0x110, 0x50, 10), jcc(0x115, 0x200, 0x7E), nop(join)]
+    assert repeat_cond_near_end(fwd, 0) is None
+    # A second test to another top voids the whole chain.
+    split = [cmp8(0x110, 0x50, 10), jcc(0x115, top, 0x7E),
+             cmp8(0x117, 0x52, 20), jcc(0x11C, 0x50, 0x7E), nop(join)]
+    assert repeat_cond_near_end(split, 0) is None
+    # A forward test after a clean prefix ends the chain there.
+    pre = [cmp8(0x110, 0x50, 10), jcc(0x115, top, 0x7E),
+           cmp8(0x117, 0x52, 20), jcc(0x11C, 0x300, 0x75), nop(join)]
+    hitp = repeat_cond_near_end(pre, 0)
+    assert hitp is not None and len(hitp[0]) == 1
+    # Byte compares have no modeled kind.
+    bytecmp = [Insn(0x110, bytes([0x80, 0x3E, 0x50, 0x00, 10]),
+                    "cmp", "byte"), jcc(0x115, top, 0x7E), nop(join)]
+    assert repeat_cond_near_end(bytecmp, 0) is None
+
+
+def test_unit_numeric_repeat_exits_convert():
+    """129D near-form numeric repeat exits go native.
+
+    Bottom-tested continue chains (`cmp` plus a backward jump
+    per test, exits falling through) are `repeat body until`
+    with `and`-chained disjuncts (probes REPCOND/REPROWS); the
+    two five-test Integer chains convert whole. Conditionally
+    entered loops (01FE/0366, joined from outside), byte chains
+    (0484/04F2, no byte kind), and computed compares (5369)
+    stay bytes with their principled reasons.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    src = reconstruct_bundle(data, "BOMBKI.EXE")["TPD129D.PAS"]
+    assert "  until (TPD1BC4.G0666 > 19) and (TPD1BC4.G0668 > 19) " \
+        "and (TPD1BC4.G066E > 19) and\n" \
+        "    (TPD1BC4.G066A > 19) and (TPD1BC4.G066C > 19);" in src
+    assert "  until (TPD1BC4.G0670 > 19) and (TPD1BC4.G0672 > 19) " \
+        "and (TPD1BC4.G0674 > 19) and\n" \
+        "    (TPD1BC4.G0676 > 19) and (TPD1BC4.G0678 > 19);" in src
+    assert "  until TPD1BC4.G01D6 = 1000;" in src
+    assert "  until TPD1BC4.G01D2 = 1;" in src
+    assert src.count("  repeat") == 4
+    assert "cmp byte ptr [251h], 3Ch" in src
 
 
 def test_close_call_shapes():
@@ -3442,7 +3531,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 3312 pascal, 1167 asm (73.9% pas)\n" in report
+    assert "TPD129D.PAS: 3351 pascal, 1075 asm (75.7% pas)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
     assert "TPD0F5D.PAS: 723 pascal, 172 asm (80.8% pas)\n" in report
@@ -3459,8 +3548,8 @@ def test_bundle_decodes_second_unit():
     Near calls between spans rebuild as manual far calls, string
     dispatch chains as `or` conditions, and six filler gaps refine
     to word/integer fields. Site counts mirror the byte gate
-    (274 writes, 196 conditions, 2 ReadLns, 77 Randoms, 436
-    numeric ifs, 1 numeric repeat).
+    (274 writes, 196 conditions, 2 ReadLns, 77 Randoms, 422
+    numeric ifs, 4 numeric repeats).
     """
     import re
     from tpdecomp.project import reconstruct_bundle
@@ -3484,11 +3573,14 @@ def test_bundle_decodes_second_unit():
     assert unit.count("  if (") == 35
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (`repeat body until G01D6 =
-    # 1000`); the other exit's top label joins from outside.
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 1
+    # 1000`) plus one single-test near-form exit (`until G01D2
+    # = 1`); the other exit's top label joins from outside.
+    # (Multi-test untils fold past one line - pinned in
+    # test_unit_numeric_repeat_exits_convert.)
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 2
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
-    assert "    jne L49EC" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 690
+    assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then" in unit.splitlines()
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 700
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
@@ -3506,11 +3598,12 @@ def test_bundle_decodes_second_unit():
     assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := "
                           r"TPD1BC4\.G[0-9A-F]{4} [+-] "
                           r"TPD1BC4\.G[0-9A-F]{4};$",
-                          unit, re.M)) == 18
-    # Mixed word/integer pairs widen under TPC (probe ARTOP3): the
-    # 44A6 `G01B2 := G018E - G01B6` shapes stay bytes, never Pascal.
-    assert "G01B2 := TPD1BC4.G018E" not in unit
-    assert "G01B6 - TPD1BC4.G018E" not in unit
+                          unit, re.M)) == 22
+    # Same-kind integer arithmetic converts (probe ARTOP3 widens only
+    # truly mixed pairs): the 44A6 `G01B2 := G018E - G01B6` shapes go
+    # native once propagation unites their kinds.
+    assert "G01B2 := TPD1BC4.G018E - TPD1BC4.G01B6;" in unit
+    assert "G01B6 - TPD1BC4.G018E;" in unit
     host = bundle["TPD1BC4.PAS"]
     for field in ("G01B4: Integer;", "G01BA: Word;", "G01BC: Word;",
                   "G01C0: Integer;", "G0214: Word;"):

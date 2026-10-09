@@ -842,6 +842,72 @@ def repeat_cond_end(insns: List[Insn], index: int
         skip.branch_target, length
 
 
+def repeat_cond_near_end(insns: List[Insn], index: int
+                         ) -> Optional[Tuple[List[Tuple[str, int, int, bool,
+                                                        int, str, int, int]],
+                                             int, int]]:
+    """Tests, top, and byte length for a near-form numeric repeat exit.
+
+    Item 4 statement catalog. One or more `cmp` plus backward
+    continue-jump tests to one top, with the exit falling through
+    past the last test (probes REP1/REPCOND/REPROWS in
+    build/tmp/rep1_probe.py, build/tmp/repcond_probe.py, and
+    build/tmp/reprows_probe.py: `repeat body until COND` with a
+    near body tests inline as continue-while-not-done per
+    disjunct, `and`-chained disjuncts falling through to the
+    exit). Each test keeps its num_cond-style mem-imm tuple;
+    reg-fed and byte compares stay bytes (no observed sites
+    need them - the one reg exit tests a computed value, the
+    byte chains have no modeled kind). The caller renders each
+    through if_cond_text directly (the continue jump skips the
+    exit, like an if-skip, on every probed row).
+    """
+    tests: List[Tuple[str, int, int, bool, int, str, int, int]] = []
+    top = -1
+    nbytes = 0
+    pos = index
+    while True:
+        if pos >= len(insns):
+            break
+        first = insns[pos]
+        if first.reloc:
+            break
+        step = 0
+        test = None
+        if first.mnemonic == "cmp" \
+                and first.raw[:2] in (b"\x83\x3e", b"\x81\x3e") \
+                and (len(first.raw), first.raw[:2]) in (
+                    (5, b"\x83\x3e"), (6, b"\x81\x3e")) \
+                and pos + 1 < len(insns):
+            width = 1 if first.raw[:2] == b"\x83\x3e" else 2
+            dest = int.from_bytes(first.raw[2:4], "little")
+            value = first.raw[4] if width == 1 \
+                else int.from_bytes(first.raw[4:6], "little")
+            test = ("mem", dest, value, True, width, "", 0, 0)
+            step = 2
+        else:
+            break
+        jump = insns[pos + step - 1]
+        if jump.reloc or len(jump.raw) != 2 \
+                or JCC_SKIP.get(jump.mnemonic or "") is None \
+                or jump.branch_target is None:
+            return None
+        if jump.branch_target >= jump.addr:
+            break
+        if top < 0:
+            top = jump.branch_target
+        elif jump.branch_target != top:
+            return None
+        nbytes += sum(len(insns[pos + k].raw) for k in range(step))
+        form, a, b, is_imm, width, _, _, _ = test
+        tests.append((form, a, b, is_imm, width, jump.mnemonic or "",
+                      jump.branch_target, 0))
+        pos += step
+    if not tests:
+        return None
+    return tests, top, nbytes
+
+
 # Skip jump for `if A rel B then`, by mnemonic: the source relation
 # plus, for ordering relations, the operand signedness the jump
 # tests ("u" unsigned, "s" signed; equality is kind-free). Probes
