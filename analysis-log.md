@@ -2639,3 +2639,23 @@ and (25, 0) throughout and are omitted.
   G01E2..G0210 in 1BC4. 129D keeps 15 unmodeled Randoms
   (long-scaled results) and main 3 (2 long-scaled, 1
   outside-joined top). Metric: BOMBKI.PAS (1901, 12695).
+
+- Perf run 2026-10-09: smoke 4.4s to 2.2s, byte-identical PAS
+  (single-file diffed; bundle units diffed; both suites green).
+  Two changes: (1) memoize the pre-entry pipeline -
+  `_pre_entry_segments` recomputed 16x per run (once per site
+  finder; each new conversion family had added another full
+  segmentation pass), now `lru_cache` hit 15/16, plus direct
+  caches on `_procedure_spans` and `_pascal_string_runs`
+  (pure functions; callers only read - the disassemble memoize
+  test already pins the no-mutation contract for Insn, and
+  container audits show reads only); (2) `_try_pascal_label`
+  three full scans collapsed into one collection pass
+  (validate plus locate together, re-render over collected
+  indexes - exact precedence preserved). Declined, measured:
+  recognizer dispatch tables (all 16 shapes flat at ~1.3us,
+  no dominant candidate), loop-to-single-pass splitter
+  rewrite (real restructuring risk for ~0.1s), sweep Cs
+  sharing (19 inits left, negligible), string-run bisect
+  (runs once now). New floor near 2.0s: unique Capstone
+  decodes plus splits/recognition/var-model, all single-pass.

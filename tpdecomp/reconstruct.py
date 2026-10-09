@@ -10,7 +10,8 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
+from functools import lru_cache
+from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
@@ -670,7 +671,20 @@ def _qualify_file_sites(
 
 def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None,
                         preferred_starts: Optional[Set[int]] = None
-                       ) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
+                        ) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
+    """Find likely tables of adjacent Pascal short strings in an opaque data range.
+
+    Results cache per input (pure function; see _procedure_spans).
+    """
+    return _pascal_string_runs_cached(data, _frozen(code_offsets),
+                                      _frozen(preferred_starts))
+
+
+@lru_cache(maxsize=32)
+def _pascal_string_runs_cached(
+        data: bytes, code_offsets: Optional[FrozenSet[int]],
+        preferred_starts: Optional[FrozenSet[int]]
+        ) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
     """Find likely tables of adjacent Pascal short strings in an opaque data range.
 
     A string table needs at least two length-prefixed, non-NUL strings and 20
@@ -792,6 +806,12 @@ def _db_string_items(text: bytes, max_literal: int = 64) -> List[str]:
 _PROLOGUE = b"\x55\x89\xe5"
 
 
+def _frozen(offsets: Optional[Set[int]]) -> Optional[FrozenSet[int]]:
+    """Hashable cache key for an offset set (None stays None)."""
+    return None if offsets is None else frozenset(offsets)
+
+
+@lru_cache(maxsize=32)
 def _procedure_spans(data: bytes, max_span: int = 0x10000) -> List[Tuple[int, int]]:
     """Locate procedure bodies: prologue -> matching epilogue.
 
@@ -801,6 +821,9 @@ def _procedure_spans(data: bytes, max_span: int = 0x10000) -> List[Tuple[int, in
     code - including fragments the string record detector split out of the
     middle: strings sitting between a procedure's prologue and epilogue do not
     end the procedure, so mid-procedure gaps need no prologue of their own.
+
+    Results cache per input (pure function; callers only read
+    them - see disassemble's no-mutation contract for Insn).
     """
     spans: List[Tuple[int, int]] = []
     i = data.find(_PROLOGUE)
@@ -1081,6 +1104,16 @@ def _string_kind(start: int, text: bytes,
 
 
 def _pre_entry_segments(data: bytes, code_offsets: Optional[Set[int]] = None):
+    """Split pre-entry bytes into string records and gaps; disassemble code gaps.
+
+    Results cache per input (pure function; see _procedure_spans).
+    """
+    return _pre_entry_segments_cached(data, _frozen(code_offsets))
+
+
+@lru_cache(maxsize=32)
+def _pre_entry_segments_cached(data: bytes,
+                               code_offsets: Optional[FrozenSet[int]]):
     """Split pre-entry bytes into string records and gaps; disassemble code gaps.
 
     Returns (segments, gaps, code_insns): ordered (kind, start, end, payload)
@@ -1608,31 +1641,29 @@ def _try_pascal_label(items: List[_Line], idx: int,
         return False
     # Every live user must be a rewritable jump: calls cannot
     # target labels, and a jump TPC would shorten cannot share
-    # the definition.
-    for other in items:
-        if other.insn is None or target not in (other.refs or ()):
-            continue
-        if other.insn.mnemonic in ("call", "lcall") \
-                or shortenable_jump(other.insn) \
-                or token not in other.text:
-            return False
-    # Locate the target's line: a consumed statement carries its
-    # start in span, other instructions keep their address.
-    found = False
-    for other in items:
-        if other.insn is not None and other.insn.addr == target:
-            found = True
-            break
-        if (other.call_to is not None or other.stmt) \
-                and other.span is not None \
-                and other.span[0] == target:
-            found = True
-            break
-    if not found:
-        return False
-    for other in items:
+    # the definition. One pass collects the users and locates
+    # the target's line (a consumed statement carries its start
+    # in span, other instructions keep their address).
+    users: List[int] = []
+    tpos: Optional[int] = None
+    for pos, other in enumerate(items):
         if other.insn is not None and target in (other.refs or ()):
-            other.text = other.text.replace(token, name)
+            if other.insn.mnemonic in ("call", "lcall") \
+                    or shortenable_jump(other.insn) \
+                    or token not in other.text:
+                return False
+            users.append(pos)
+        if tpos is None:
+            if other.insn is not None and other.insn.addr == target:
+                tpos = pos
+            elif (other.call_to is not None or other.stmt) \
+                    and other.span is not None \
+                    and other.span[0] == target:
+                tpos = pos
+    if tpos is None:
+        return False
+    for pos in users:
+        items[pos].text = items[pos].text.replace(token, name)
     # The asm-local definition is now unreferenced: drop it so no
     # dangling `@L` remains.
     items[:] = [other for other in items
