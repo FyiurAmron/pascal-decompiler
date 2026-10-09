@@ -17,7 +17,7 @@ from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      close_call,
-                     crt_call, db_note, disassemble, if_cond_text,
+                     trivial_call, db_note, disassemble, if_cond_text,
                      long_arith_assign, long_div_assign,
                      num_cond, random_call, randomize_call, read_int_call,
                      readln_call,
@@ -2556,7 +2556,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             first = split.body[n].addr
             if first in consumed:
                 continue
-            got = crt_call(split.body, n, unit_entries, sigs or {})
+            got = trivial_call(split.body, n, unit_entries, sigs or {})
             if got is None:
                 continue
             name, args, length = got

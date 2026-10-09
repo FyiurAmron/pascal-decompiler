@@ -16,7 +16,7 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_C
 
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
-                      crt_call,
+                      trivial_call,
                       db_note, disassemble, if_cond_text,
                       long_arith_assign,
                       near_call_pair, num_cond, or_chain, random_call,
@@ -667,7 +667,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                     top, instructions[stop - 1].end, statement)
                 pos = stop
                 continue
-        hit = crt_call(instructions, pos, ctx.entries, ctx.sigs,
+        hit = trivial_call(instructions, pos, ctx.entries, ctx.sigs,
                        custom=True)
         if hit is not None:
             name, args, byte_length = hit

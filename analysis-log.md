@@ -2880,3 +2880,11 @@ and (25, 0) throughout and are omitted.
   `import tpdecomp.reconstruct as R` binds the function, not
   the module (see the M6 entry) - a forced-merge trial on the
   wrong object "proved" nothing.
+
+- `crt_call` generalized to `trivial_call` 2026-10-09 (pure
+  rename, byte-identical bundle hash before and after): the
+  0/1-argument far-call recognizer never was Crt-specific -
+  shape is arity, names come from addresses, signatures
+  corroborate, and the custom path already served game units.
+  The main/units asymmetry stays, stated as splitter mechanics
+  (marks destabilize Error-124) rather than library privilege.

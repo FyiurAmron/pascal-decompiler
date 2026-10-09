@@ -12,7 +12,7 @@ argument setup plus System helper calls, so the shape itself
 identifies the statement while helpers.py fingerprints name the
 internal cores (System publishes no signature records). Every other
 call matches by shape alone - never by name - with names recovered
-secondarily from addresses (crt_call, boolean_call, near_call_pair).
+secondarily from addresses (trivial_call, boolean_call, near_call_pair).
 """
 from __future__ import annotations
 
@@ -550,30 +550,33 @@ def boolean_call(sigs: Dict[int, Dict[int, "Signature"]], seg: int,
     return sig.name if sig is not None and sig.returns_bool else None
 
 
-def crt_call(insns: List[Insn], index: int,
+def trivial_call(insns: List[Insn], index: int,
              entries: Dict[int, Dict[int, str]],
              sigs: Dict[int, Dict[int, "Signature"]],
              custom: bool = False
              ) -> Optional[Tuple[str, Tuple[Tuple[str, int], ...], int]]:
     """(name, args, byte length) for a trivial far call, else None.
 
-    Item 5 follow-up: the argument setup decides the shape, the
-    call address decides the name - never the reverse. A bare
-    far call takes no arguments; otherwise one word (`mov ax,
-    N` / direct `push [w]`) or one byte (`mov al, c` / `mov
-    al, [b]`, low byte even of a word variable) is pushed
-    immediately before. Shapes (probe build/tmp/crtcall_probe.py)
-    match any observed entry, stock or custom: a 20-unit app
-    needs no catalogue, since the bytes are the arity. The name
-    resolves from the call address (see project.unit_entries);
-    segments without entries - including System helpers - never
-    match. Extracted signatures (see extract_signatures_from_tpus.py) corroborate
-    the declaration count and callee cleanup below; routines
-    without one convert on shape alone when `custom` holds.
-    (The main block keeps stock-only: its link machinery already
-    renders unit calls address-first, and statement marks would
-    destabilize the Error-124 split; units carry no splitter, so
-    their whole-segment gate verifies every conversion.)
+    Any library unit's 0/1-argument routines share one shape catalog:
+    the argument setup decides the shape, the call address decides
+    the name - never the reverse. A bare far call takes no
+    arguments; otherwise one word (`mov ax, N` / direct `push [w]`)
+    or one byte (`mov al, c` / `mov al, [b]`, low byte even of a
+    word variable) is pushed immediately before. Shapes (probe
+    build/tmp/crtcall_probe.py) match any observed entry, stock or
+    custom: a 20-unit app needs no catalogue, since the bytes are
+    the arity. The name resolves from the call address (see
+    project.unit_entries); segments without entries - including
+    System helpers - never match. Extracted signatures (see
+    extract_signatures_from_tpus.py) corroborate the declaration count
+    and callee cleanup below; routines without one convert on
+    shape alone when `custom` holds. (Callers without a splitter
+    verify every conversion through the whole-segment gate, so
+    units pass `custom=True`; the main block's link machinery
+    already renders unit calls address-first, and statement marks
+    would destabilize its Error-124 split, so it converts only
+    signature-backed entries. Either way the same procedure
+    serves every library - no unit is special-cased.)
     Rendering against the variable model is the caller's job -
     all stock parameters here are unsigned, so no signed
     adjustment ever applies.

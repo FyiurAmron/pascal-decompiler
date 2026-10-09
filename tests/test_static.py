@@ -2298,13 +2298,14 @@ def test_anchor_type_ids_stable():
                 break
 
 
-def test_crt_call_shapes():
+def test_trivial_call_shapes():
     """Far calls with trivial setups: shape first, name second.
 
-    Probes CRT/CRTU in build/tmp/crtcall_probe.py prove every form:
-    bare calls, `mov ax, imm` / direct `push [w]` for word args,
-    `mov al, imm` / `mov al, [b]` (low byte, even of a word) for
-    byte args. The setup bytes are the arity - no catalogue is
+    One procedure serves every library unit: bare calls, `mov ax,
+    imm` / direct `push [w]` for word args, `mov al, imm` /
+    `mov al, [b]` (low byte, even of a word) for byte args
+    (probes CRT/CRTU in build/tmp/crtcall_probe.py prove every
+    form). The setup bytes are the arity - no catalogue is
     consulted to select the shape; the name resolves from the
     call address, and extracted signatures (see extract_signatures_from_tpus.py)
     corroborate the declaration count and callee cleanup (a
@@ -2315,7 +2316,7 @@ def test_crt_call_shapes():
     statement there); anything outside named entries (System
     helpers included) never matches.
     """
-    from tpdecomp.disasm import crt_call
+    from tpdecomp.disasm import trivial_call
     from tpdecomp.extract_signatures_from_tpus import signatures_for_segment
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     art, split, _, _, _ = analyse(data)
@@ -2327,7 +2328,7 @@ def test_crt_call_shapes():
     body = list(split.body)
     sites = []
     for n in range(len(body)):
-        got = crt_call(body, n, entries, sigs)
+        got = trivial_call(body, n, entries, sigs)
         if got is not None:
             sites.append((body[n].addr,) + got)
     assert sites == [(0xB0EB, "ReadKey", (), 5),
@@ -2343,43 +2344,43 @@ def test_crt_call_shapes():
     # The bare KeyPressed call matches too (its signature
     # agrees); the repeat pass consumes it first in the body.
     key = list(disassemble(call(0x308), 0, set()))
-    assert crt_call(key, 0, shapes, sigs) == ("KeyPressed", (), 5)
-    assert crt_call(key, 0, shapes, sigs, custom=True) == \
+    assert trivial_call(key, 0, shapes, sigs) == ("KeyPressed", (), 5)
+    assert trivial_call(key, 0, shapes, sigs, custom=True) == \
         ("KeyPressed", (), 5)
     custom_call = list(disassemble(
         b"\x9a\x14\x31\x9d\x12", 0, set()))
     custom_entries = {0x129D: {0x3114: "P3114"}}
-    assert crt_call(custom_call, 0, custom_entries, {}) is None
-    assert crt_call(custom_call, 0, custom_entries, {},
+    assert trivial_call(custom_call, 0, custom_entries, {}) is None
+    assert trivial_call(custom_call, 0, custom_entries, {},
                     custom=True) == ("P3114", (), 5)
     var_word = list(disassemble(bytes.fromhex("ff363412")
                                 + call(0x2A8), 0, set()))
-    assert crt_call(var_word, 0, shapes, sigs) == \
+    assert trivial_call(var_word, 0, shapes, sigs) == \
         ("Delay", (("var", 0x1234),), 9)
     var_byte = list(disassemble(bytes.fromhex("a03412") + b"\x50"
                                 + call(0x263), 0, set()))
-    assert crt_call(var_byte, 0, shapes, sigs) == \
+    assert trivial_call(var_byte, 0, shapes, sigs) == \
         ("TextColor", (("var", 0x1234),), 9)
     const_byte = list(disassemble(bytes.fromhex("b00e") + b"\x50"
                                   + call(0x263), 0, set()))
-    assert crt_call(const_byte, 0, shapes, sigs) == \
+    assert trivial_call(const_byte, 0, shapes, sigs) == \
         ("TextColor", (("imm", 14),), 8)
     bare = list(disassemble(call(0x301), 0, set()))
-    assert crt_call(bare, 0, shapes, sigs) == ("NoSound", (), 5)
+    assert trivial_call(bare, 0, shapes, sigs) == ("NoSound", (), 5)
     # Value-returning entries take no call arguments, so a setup
     # plus their call never matches (see above); consuming the
     # bare call into a boolean test is the caller's job.
     keyarg = list(disassemble(bytes.fromhex("b80a00") + b"\x50"
                               + call(0x308), 0, set()))
-    assert crt_call(keyarg, 0, shapes, sigs) is None
+    assert trivial_call(keyarg, 0, shapes, sigs) is None
     # System helpers share no entries map: no match.
-    assert crt_call(var_word, 0, {}, {}) is None
+    assert trivial_call(var_word, 0, {}, {}) is None
     sysentries = {0x1C71: {0xBE4: "P0BE4"}}
-    assert crt_call(var_word, 0, sysentries, {}) is None
+    assert trivial_call(var_word, 0, sysentries, {}) is None
     # Relocated setup is not the plain sequence.
     moved = list(disassemble(bytes.fromhex("b86400") + b"\x50"
                              + call(0x2A8), 0, {0}))
-    assert crt_call(moved, 0, shapes, sigs) is None
+    assert trivial_call(moved, 0, shapes, sigs) is None
 
 
 def test_randomize_call_shape():
