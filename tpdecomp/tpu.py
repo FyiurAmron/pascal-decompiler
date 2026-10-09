@@ -271,8 +271,8 @@ class SystemSymbols:
     """Offset -> routine name for a TP 7.0 System unit, plus the
     providing file and its SHA-256. The TP 7 library builds form
     a small closed set, so provenance tells which build named an
-    input's System calls (inputs from another build, e.g.
-    OTCHLAN, may use the same offsets for other routines)."""
+    input's System calls (inputs from another build may use the
+    same offsets for other routines)."""
     offsets: Dict[int, str]
     source: str = ""
     sha256: str = ""

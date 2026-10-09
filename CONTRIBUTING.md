@@ -20,6 +20,17 @@
 One line, Conventional Commit prefix (`docs: feat: fix: refactor: ci:` etc.), no bodies.
 History rewrites on `main` need to be agreed first.
 
+## Generality
+
+This is a general-use Turbo Pascal decompiler for arbitrary
+applications. Shipped code (`tpdecomp/`, `de.py`) names only
+compiler concepts (units, segments, helpers, offsets as
+structural roles); specific applications, binaries, and their
+concrete offsets, paragraphs, or segments belong in `tests/`
+and `build/tmp/` probes, which cite the probe behind each
+shape or rule. Branching stays on structural properties, so
+every application takes the same code paths.
+
 ## Text
 
 Files always end with a newline.

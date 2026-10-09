@@ -58,7 +58,7 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
     gaps as `F....`) in offset order for a unit `var` block.
     Byte-identical layout to the packed spelling holds while
     no odd-start multi-byte item exists (TPC word-aligns those;
-    BOMBKI has none - probe VARLAYOUT in
+    none observed - probe VARLAYOUT in
     build/tmp/varlayout_probe.py pins the equivalence shape,
     the bundle gate proves the bytes). Offsets in `skip` emit
     no field (standard files TPC links itself, foreign-unit
@@ -616,7 +616,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                     or file_off in (STANDARD_INPUT, STANDARD_OUTPUT):
                 return None
             # Close always names its file; the standard pair stays
-            # implicit-only and is never closed in game code.
+            # implicit-only and is never closed in application code.
             statement = f"  Close({ctx.prefix}{variable[0]});"
             consumed.update(range(pos, stop))
             found.flats[first.addr] = (instructions[stop - 1].end, [statement])

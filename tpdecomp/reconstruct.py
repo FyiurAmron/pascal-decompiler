@@ -90,8 +90,8 @@ def split_main(insns: List[Insn], profile: Profile) -> Split:
     # unit whose initializer ran before the frame was established. Only
     # init-shaped far calls (low offsets - runtime startup lives far
     # above this bound, same rule as unit_init_entries) count as glue:
-    # game-shaped calls here are game statements (BOMBKI's Randomize
-    # core, span call, and bare ReadKey), which fall through to the
+    # non-init calls here are program statements (a Randomize core,
+    # a span call, and a bare ReadKey), which fall through to the
     # body converters instead of vanishing with the prologue.
     def _init_shaped(ins: Insn) -> bool:
         return ins.far_call is not None \
@@ -188,10 +188,10 @@ def _pas_string_literal(text: bytes) -> str:
     return "".join(parts)
 
 
-# Data-segment offsets of the standard Input/Output files. The Crt
-# init opens 06A2h for input and 07A2h for output exactly as stock
-# Crt opens the standard pair; game code reads only from the first
-# (45 sites) and writes only to the second (159 sites), while the
+# Data-segment offsets of the standard Input/Output files. Crt init
+# opens the pair at these offsets exactly as stock; application code
+# reads only from the first (45 sites) and writes only to the second
+# (159 sites), while the
 # one disk file (007Eh) is opened explicitly in code. Nothing else
 # in any segment names a file variable.
 STANDARD_INPUT = 0x06A2
@@ -204,8 +204,8 @@ def _file_argument(name: str, offset: int) -> str:
     The standard pair emits in the implicit form (`WriteLn('x')`,
     `ReadLn(s)`): TPC binds those to its own always-open Input and
     Output, while the explicit form would name a file nothing ever
-    opens in the rebuild (the game inits that opened them are dead
-    bytes). A probe proves the forms compile identically apart from
+    opens in the rebuild (the original openers are dead bytes in
+    the rebuild). A probe proves the forms compile identically apart from
     the file word (build/tmp/read_probe.py RD4). Any other known
     Text file keeps its explicit argument.
     """
@@ -1494,7 +1494,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     dname = None
                 if dname is not None:
                     # The file is always explicit: pre-entry reads use
-                    # the game's own disk file, never the standard pair.
+                    # the application's own disk file, never the standard pair.
                     name = "ReadLn" if terminator else "Read"
                     statement = (f"  {name}({text_names[file_off]}, "
                                  f"{dname});")
@@ -1585,7 +1585,7 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 120,
 # headroom below TPC's Error 124 limit of 32760 for the line
 # that crosses it and for the close-time overhead (probes
 # C1976..C1985: the check at the routine `end;` adds a further
-# 24..40 units; BOMBKI's passing part bounds it below 57 for
+# 24..40 units; the passing part bounds it below 57 for
 # composed parts).
 _STMT_TARGET = 32700.0
 
@@ -1742,7 +1742,7 @@ def _split_statements(items: List[_Line],
     fragmentation the line-cost terms alone miss - converted `if`
     structure fragments open blocks without adding bytes, and
     cap-riding parts then fail TPC's close-time check (probes
-    IF124/IF124B vs the BOMBKI body). Piece paths keep 0.0; their
+    IF124/IF124B vs the analyzed body). Piece paths keep 0.0; their
     bounds come from spans and chunks instead.
     `progress` hears about slow passes (one line per second at most).
     """
@@ -2636,7 +2636,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 continue
             file_off, length = got
             # Close always names its file; the standard pair stays
-            # implicit-only and is never closed in game code.
+            # implicit-only and is never closed in application code.
             if file_off not in text_names \
                     or file_off in (STANDARD_INPUT, STANDARD_OUTPUT):
                 continue
@@ -3991,20 +3991,22 @@ def _array_element(arrays: Dict[int, Tuple[str, int]], offset: int
 def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                      items, game_paras, foreign_paras,
                      helpers: Dict[int, HelperShape]) -> Set[int]:
-    """Model offsets occupying no game DS bytes: skip from declarations.
+    """Model offsets occupying no application DS bytes: skip from
+    declarations.
 
     Two ownership rules, both evidence-first. Standard files: Text
-    offsets pushed as file operands anywhere in game code but never
-    Assigned (the runtime pre-opens Input/Output; game Texts are
-    always Assigned - the assign scan covers pre-entry and every
-    game span, and only kind `"text"` entries drop, so string
-    operands never qualify). TPC links the real pair from System,
-    so the game declares nothing there. Foreign data: filler-model
-    offsets referenced from foreign (non-game) segments with no
-    game reference anywhere (BOMBKI Crt data at 0x68e; probe
+    offsets pushed as file operands anywhere in application code
+    but never Assigned (the runtime pre-opens Input/Output;
+    application Texts are always Assigned - the assign scan covers
+    pre-entry and every user span, and only kind `"text"` entries
+    drop, so string operands never qualify). TPC links the real
+    pair from System, so the application declares nothing there.
+    Foreign data: filler-model offsets referenced from library
+    segments with no application reference anywhere (Crt data at
+    0x68e in one analyzed binary; probe
     LINKORDER in build/tmp/linkorder_probe.py owns the DGROUP
     order that puts each owner's bytes at these offsets). Only
-    filler entries drop, whole-interval: anything game code
+    filler entries drop, whole-interval: anything application code
     references stays declared, so the layout can only lose bytes
     neither side owns. Names stay intact (see _var_name_map);
     callers skip text entries by offset and filler entries by

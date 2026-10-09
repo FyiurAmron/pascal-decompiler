@@ -281,7 +281,7 @@ def word_const_assign(ins: Insn) -> Optional[Tuple[int, int]]:
     Item 4 statement catalog: a plain Pascal `G := N` compiles to
     exactly this C7 06 form (probe build/tmp/wordasg_probe.py: the
     Pascal and assembler spellings are byte-identical at the
-    statement level, and the frame matches BOMBKI's span heads).
+    statement level, and the frame matches a framed span head).
     Raw bytes decide, not the rendered text. A relocated word
     (a loader-fixed segment value, not a plain assignment) never
     qualifies, so `ins.reloc` must be clear. The value is the raw
@@ -404,8 +404,8 @@ def str_eq_cmp(insns: List[Insn], index: int,
     Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is one gap's decoded instructions
     in address order and `index` a position in it; the shape is a string
     variable and a code-segment literal compared through the equality
-    helper with the flags consumed immediately (BOMBKI span16's command
-    dispatch, e.g. `if G0564 = 'MODE'`):
+    helper with the flags consumed immediately (a string-variable
+    command dispatch, e.g. `if S = 'MODE'`):
 
         mov di, var  ; push ds ; push di
         mov di, lit  ; push cs ; push di
@@ -632,7 +632,7 @@ def trivial_call(insns: List[Insn], index: int,
         return None
     sig = (sigs.get(call.far_call[0]) or {}).get(call.far_call[1])
     if sig is None:
-        # No library signature (a game unit's own entries):
+        # No library signature (a user unit's own entries):
         # units convert on shape alone, the main block keeps
         # its link machinery (see the `custom` note above).
         if not custom:
@@ -698,8 +698,8 @@ def repeat_bool_end(insns: List[Insn], index: int
     The call carries a relocated segment word, so the caller
     resolves the entry name (KeyPressed here - the only observed
     and probed boolean loop) instead of the offset. `test al,
-    al` and forward or taken-unequal forms stay bytes: the game
-    shows one site, all `or` plus `je`-back.
+    al` and forward or taken-unequal forms stay bytes: the one
+    observed site shows `or` plus `je`-back.
     """
     if index + 3 > len(insns):
         return None
@@ -802,8 +802,8 @@ def repeat_cond_end(insns: List[Insn], index: int
 
         cmp [D], C ; jcc exit ; jmp top      (exit past the transfer)
 
-    Only mem-imm equality exits occur in the game (29 `jne`,
-    one `je`); relational and reg-mem exits stay bytes. The
+    Observed equality exits are mem-imm only (29 `jne`, one `je`);
+    relational and reg-mem exits stay bytes. The
     until relation is the jump's own taken-meaning (`jne` exits
     on not-equal, so `until A <> B` - no inversion, unlike the
     `if` reading whose body runs on the untaken path). Constant
@@ -848,7 +848,7 @@ def repeat_cond_end(insns: List[Insn], index: int
 # COND1/COND2 in build/tmp/cond1_probe.py and cond2_probe.py map
 # every row: `if W > C` skips with jbe, `if I > C` with jle, and
 # a far then-block lowers as je-over-jmp (never a near conditional).
-# Overflow/sign/parity jumps have no game sites and stay bytes.
+# Overflow/sign/parity jumps have no observed sites and stay bytes.
 JCC_SKIP = {
     "jo": None, "jno": None, "jb": (">=", "u"), "jae": ("<", "u"),
     "je": ("<>", None), "jne": ("=", None),
@@ -1112,8 +1112,8 @@ def long_arith_assign(insns: List[Insn], index: int
     `sext` names the extension the shape used ("word" for
     `xor dx, dx`, "integer" for `cwd`). The shapes are what the
     probe pair ARTOP/ARTOP2 in build/tmp/artop_probe.py emits
-    (loads and stores name the same pair throughout, which the
-    game sites all satisfy):
+    (loads and stores name the same pair throughout, which all
+    observed sites satisfy):
 
         xor ax, ax ; mov [lo], ax ; mov [lo+2], ax        (L := 0)
         mov ax, [lo] ; mov dx, [lo+2] ; add ax, imm16 ;
@@ -1217,9 +1217,9 @@ def near_call_pair(insns: List[Insn], index: int,
 
     The target must be a located span start of the same unit; a
     bare near call or a mid-span target stays assembled. Whether
-    the call carries arguments is the caller's to decide: every
-    game span takes none (a `Pxxxx;` statement regenerates the
-    pair byte-exactly).
+    the call carries arguments is the caller's to decide: no
+    observed span takes arguments (a `Pxxxx;` statement
+    regenerates the pair byte-exactly).
     """
     if index + 2 > len(insns):
         return None
@@ -1261,8 +1261,8 @@ def or_chain(insns: List[Insn], index: int,
     Each disjunct is the fixed 8-instruction str_eq_cmp shape; the
     helper is matched by fingerprint, not offset. The disjuncts
     return as (var offset, literal offset) pairs in order; H must
-    equal the end of the last jump (the game shape - anything else
-    is not this threading), and T must move forward past it. A lone
+    equal the end of the last jump (the required shape - anything
+    else is not this threading), and T must move forward past it. A lone
     `je` run without the terminal `jne` is not an `or` (it may be
     sequential empty-then ifs, which TPC keeps as `74 00` per probe
     EMT and which the plain condition path handles).
@@ -1411,9 +1411,9 @@ def read_int_call(insns: List[Insn], index: int,
     offset); a long pair must be contiguous. The far calls carry
     relocated segment words (the loader rewrites them), but the
     argument setup and stores are plain code, so a relocated
-    instruction there means the bytes are not this shape. BOMBKI
-    reads integers through its own 072D arm; the stock toolchain
-    reads them through the string arm instead, so converted sites
+    instruction there means the bytes are not this shape. Some
+    builds read integers through a dedicated 072D-class arm while
+    the stock toolchain reuses the string arm, so converted sites
     substitute the helper exactly like every other helper move.
     """
     want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
@@ -1577,7 +1577,7 @@ def assign_call(insns: List[Insn], index: int,
     are returned raw: `file` a data-segment Text variable,
     `name` a code-segment short-string record the caller must
     recover. Unlike Reset/Rewrite/Close, no I/O check follows
-    (probe and game agree). The far call carries a relocated
+    (probe agrees). The far call carries a relocated
     segment word, but the argument setup is plain code, so a
     relocated instruction there means the bytes are not this
     shape.
@@ -1665,7 +1665,7 @@ def long_div_assign(insns: List[Insn], index: int,
     instructions in address order and `index` a position in it;
     the shape is what TPC compiles the assignment to (probe
     RDPLAIN in build/tmp/readplain_probe.py, template identical
-    to the game's one pre-entry site):
+    to the one observed pre-entry site):
 
         mov ax, src ; cdq ; mov cx, ax ; mov bx, dx
         mov ax, dst ; mov dx, dst + 2
@@ -1779,7 +1779,7 @@ def write_stmt(insns: List[Insn], index: int,
     """(file offset, groups, is-writeln, byte length) for Write/WriteLn.
 
     Item 4 statement catalog, compositional over argument lists of
-    any length (the game links a 12-argument monster). Grammar:
+    any length (up to 12 arguments observed). Grammar:
 
         FileSetup Group+ Tail
         FileSetup := mov di, F ; push ds ; push di
@@ -1848,7 +1848,7 @@ def write_stmt(insns: List[Insn], index: int,
                     used.append(call)
                     pos += 6
                     continue
-        # Char group: always an immediate in game code.
+        # Char group: always an immediate in observed inputs.
         if pos + 5 <= total:
             window = insns[pos:pos + 5]
             if all(ins.mnemonic == want and not ins.reloc

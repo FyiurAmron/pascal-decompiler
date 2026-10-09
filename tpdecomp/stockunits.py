@@ -2,9 +2,10 @@
 
 A linked unit segment is identified by the init body it runs: unit
 startup sections always link whole, so their bytes are a stable
-fingerprint (unlike procedure bodies, which a game build may patch -
-BOMBKI's Crt AssignCrt driver word differs from stock while its init
-does not). Comparison is literal with loader-relocated words
+fingerprint (unlike procedure bodies, which a vendor-patched build
+may patch - one analyzed Crt's AssignCrt driver word differs from
+stock while its init does not). Comparison is literal with
+loader-relocated words
 wildcarded on both sides, the same technique segments.py uses for
 TPL code windows.
 

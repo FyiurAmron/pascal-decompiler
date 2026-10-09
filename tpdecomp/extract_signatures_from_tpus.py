@@ -394,7 +394,7 @@ def signatures_for_segment(unit: str, entries: Dict[int, str]
                            ) -> Dict[int, Signature]:
     """Offset-keyed signatures for one segment's entries.
 
-    Entries without a library signature (a game unit's own
+    Entries without a library signature (a user unit's own
     P-numbers) stay absent; callers convert those on shape
     alone where their layout allows.
     """

@@ -150,8 +150,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 
     # Name observed entries inside stock-matched blocks with their real
     # procedure names. A code hit places a whole stock block, so its TPU
-    # entries rebase to linked offsets (BOMBKI 1C0Fh block 2 at 003Bh:
-    # ClrScr at 01CCh, Delay at 02A8h, ...; OTCHLAN 1B44h block 1 at
+    # entries rebase to linked offsets (e.g. a Crt block 2 at 003Bh:
+    # ClrScr at 01CCh, Delay at 02A8h, ...; a Dos block 1 at
     # zero: GetTime at 0036h). Patched bodies match nothing and keep
     # P-numbers; a name claimed by two units stays anonymous as well.
     code_hits: Dict[int, List["StockCodeHit"]] = {}
@@ -263,7 +263,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         refined_items = refine_global_items(global_items, merged) \
             or list(global_items)
         # Entries TPC provides itself stay undeclared: the standard
-        # files (game Texts are always Assigned; the pair never is)
+        # files (application Texts are always Assigned; the pair never is)
         # and foreign-unit data inside filler gaps (see
         # _undeclared_data). Names keep resolving (implicit files,
         # numeric absolutes); only the host var block drops bytes.

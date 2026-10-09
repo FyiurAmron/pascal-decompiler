@@ -48,12 +48,12 @@ _SHAPES: List[tuple] = [
     ("33d28bdc1e36c47f0836c57704fc33c0", "file_assign", 8, False,
      "Assign(f, name): file-record setup (probes CC2A/B/C)"),
     ("bab2d7eb03bab3d7558becc47e06268b", "file_open_rewrite", 4, True,
-     "Rewrite entry: probe FILEIO assigns then rewrites (0369h in "
-     "BOMBKI, 5 above Reset); Reset enters 5 bytes earlier, Append "
+     "Rewrite entry: probe FILEIO assigns then rewrites (0369h, "
+     "5 above Reset); Reset enters 5 bytes earlier, Append "
      "5 later"),
     ("bab1d7eb08bab2d7eb03bab3d7558bec", "file_open_reset", 4, True,
      "Reset entry of the shared open body: probe FILEIO assigns "
-     "then resets (0364h in BOMBKI)"),
+     "then resets (0364h)"),
     ("558becc45e08268a0732e4c45e0c8b56", "text_write_str", 6, True,
      "Write(f, s) string arm (probe CC3)"),
     ("558becc45e06b80200be50008cdae858", "text_writeln", 4, True,
@@ -93,24 +93,24 @@ _SHAPES_INNER = [
 # `mov ax, imm16` plus near-call displacements (probes RD/RD1 in
 # build/tmp/read_probe.py: same skeleton, different words).
 _SHAPES_MASKED = [
-    # Game bytes 06C6h: 55 8B EC C4 5E 0C B8 E9 06 8B 4E 06 8B 7E 08 8B;
+    # Linked bytes at 06C6h: 55 8B EC C4 5E 0C B8 E9 06 8B 4E 06 8B 7E 08 8B;
     # the probe link has 58 06 in place of E9 06.
     ("558becc45e0cb8e9068b4e068b7e088b",
      "ffffffffffffff0000ffffffffffffff", "text_read_str", 6, True,
      "Read(f, s) string arm: file pointer, string pointer, maxlen"),
-    # Game bytes 059Dh: 55 8B EC C4 5E 06 B8 BB 05 33 D2 E8 EE FE 75 0A.
+    # Linked bytes at 059Dh: 55 8B EC C4 5E 06 B8 BB 05 33 D2 E8 EE FE 75 0A.
     ("558becc45e06b8bb0533d2e8eefe750a",
      "ffffffffffffff0000ffffff0000ffff", "text_readln", 4, True,
      "ReadLn terminator: file pointer only, skips to end of line"),
-    # Game bytes 072Dh: 55 8B EC 83 EC 20 C4 5E 06 B8 64 07 B9 20 00 8D;
+    # Linked bytes at 072Dh: 55 8B EC 83 EC 20 C4 5E 06 B8 64 07 B9 20 00 8D;
     # the minimal link has 6C 06 in place of 64 07 (probe RDINT in
     # build/tmp/rdint_probe.py: same arm, same 23-byte call shape,
     # per-link System-data pointer).
     ("558bec83ec20c45e06b86407b920008d",
      "ffffffffffffffffffff0000ffffffff", "text_read_int", 0, True,
      "Read(f, x: Integer) arm: file pointer only, word result in ax"
-     " (probe RD701; game byte stores take al the same way)"),
-    # Game bytes 0C79h: B4 2C CD 21 89 0E 3E 00 89 16 40 00 CB;
+     " (probe RD701; byte stores take al the same way)"),
+    # Linked bytes at 0C79h: B4 2C CD 21 89 0E 3E 00 89 16 40 00 CB;
     # the minimal link agrees through the retf, then diverges into
     # whatever follows (probe RANDRKEY in build/tmp/randrkey_probe.py:
     # `Randomize;` is one bare far call). Only the 13 body bytes

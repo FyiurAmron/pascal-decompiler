@@ -154,7 +154,7 @@ def qualify_segments(data: bytes) -> List[Segment]:
 # the head of the unit's code segment; the startup prologue calls
 # each unit's init in dependency order (System first). Runtime
 # startup calls (StackCheck and System helpers) live far above
-# this bound in BOMBKI, and a whole-image scan finds no other
+# this bound, and a whole-image scan finds no other
 # low-offset far call into any unit segment.
 _INIT_OFFSET_MAX = 0x40
 
@@ -622,7 +622,7 @@ def unit_strings(data: bytes, paragraph: int,
       them);
     - relocated words are code, not record bytes: the segment's own
       relocation sites plus their one-byte opcode are blocked. No
-      BOMBKI or OTCHLAN record contains one (checked in the tests),
+      analyzed record contains one (checked in the tests),
       which is what makes this evidence safe to use here;
     - records the located spans name through a direct operand are
       code-referenced.
@@ -633,7 +633,8 @@ def unit_strings(data: bytes, paragraph: int,
     were never reached.
 
     Residual (analysis-log, 2026-10-06): a frameless unit routine
-    (BOMBKI unit 1C0Fh) has no prologue for the span locator, so some
+    (e.g. in a Crt segment) has no prologue for the span locator,
+    so some
     code bytes read as `possible` record candidates. Reachability from
     known entries identifies a subset; unvisited bytes remain unknown,
     not proven string data.
@@ -666,8 +667,9 @@ def unit_strings(data: bytes, paragraph: int,
                   for ins in disassemble(seg[start:stop], start, relocs)]
     # Far calls name entries in other segments (System helpers or unit
     # entries), not string literals in this segment: their offset operands
-    # can numerically coincide with a unit offset (BOMBKI 1C0Fh 0369h is
-    # both a System helper and a unit offset) and must not count as a
+    # can numerically coincide with a unit offset (0369h naming
+    # both a System helper and a unit offset in one binary) and must
+    # not count as a
     # direct string reference.
     referenced = _direct_references(
         [ins for ins in span_insns if ins.far_call is None])
