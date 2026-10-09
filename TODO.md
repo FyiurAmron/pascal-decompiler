@@ -69,8 +69,6 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - Longint/shift/mul/div expression statements (pre-entry
      and unit residue; survey first).
    - Loops escaping their outers (main block).
-   - Unit numeric `if` conditions (known: 129D 49E1 region;
-     survey to size the family).
 
 5. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 3).

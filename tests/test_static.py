@@ -666,7 +666,7 @@ def test_bundle_code_ratio_pins():
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1761, 12704)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (3255, 1363)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (3312, 1167)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -1647,6 +1647,92 @@ def test_or_chain_shape():
                        for other, _, ostop in matches))
     assert heads[0x0F5D] == [] and heads[0x1BC4] == []
     assert heads[0x129D] == [(0x20AD, 8), (0x25C6, 8), (0x2935, 5)]
+
+
+def test_num_or_chain_shape():
+    """`or` of numeric equalities: je-rungs plus terminal skip, one header.
+
+    Probe JEOR/JEOR3 in build/tmp/jeorfull_probe.py proves TPC
+    threads an `or` of equalities as je-to-body per disjunct with
+    a final skip-to-join and no trailing jump. The recognizer
+    takes (n - 1) je-rungs sharing one body plus the terminal,
+    with the body starting immediately past it.
+    """
+    from tpdecomp.disasm import num_or_chain
+
+    def cmp8(addr, off, imm):
+        return Insn(addr, bytes([0x83, 0x3E, off & 0xFF, off >> 8, imm]),
+                    "cmp", hex(off))
+
+    def je(addr, target):
+        return Insn(addr, bytes([0x74, (target - addr - 2) & 0xFF]),
+                    "je", hex(target), branch_target=target)
+
+    def jne(addr, target):
+        return Insn(addr, bytes([0x75, (target - addr - 2) & 0xFF]),
+                    "jne", hex(target), branch_target=target)
+
+    def jle(addr, target):
+        return Insn(addr, bytes([0x7E, (target - addr - 2) & 0xFF]),
+                    "jle", hex(target), branch_target=target)
+
+    def jmpn(addr, target):
+        disp = (target - addr - 3) & 0xFFFF
+        return Insn(addr, bytes([0xE9, disp & 0xFF, disp >> 8]),
+                    "jmp", hex(target), branch_target=target)
+
+    def nop(addr):
+        return Insn(addr, b"\x90", "nop", "nop")
+
+    body, join = 0x100, 0x110
+    pair = [cmp8(0x00, 0x50, 1), je(0x05, body),
+            cmp8(0x07, 0x50, 2), jne(0x0C, join), nop(body)]
+    hit = num_or_chain(pair, 0)
+    assert hit is not None
+    disjuncts, rbody, rjoin, nbytes = hit
+    assert len(disjuncts) == 2 and rbody == body and rjoin == join
+    assert [d[1:4] for d in disjuncts] == [(0x50, 1, True), (0x50, 2, True)]
+    assert nbytes == 5 + 2 + 5 + 2
+    triple = [cmp8(0x00, 0x50, 1), je(0x05, body),
+              cmp8(0x07, 0x50, 2), je(0x0C, body),
+              cmp8(0x0E, 0x50, 3), jle(0x13, join), nop(body)]
+    hit3 = num_or_chain(triple, 0)
+    assert hit3 is not None and len(hit3[0]) == 3
+    assert hit3[1:] == (body, join, 5 + 2 + 5 + 2 + 5 + 2)
+    # Lone je-rung with no terminal pair stays a single if.
+    assert num_or_chain(pair[:3] + [nop(0x07)], 0) is None
+    # Terminal back into the body is not an or join.
+    bad = [cmp8(0x00, 0x50, 1), je(0x05, body),
+           cmp8(0x07, 0x50, 2), jne(0x0C, body), nop(body)]
+    assert num_or_chain(bad, 0) is None
+    # Body must start immediately past the terminal.
+    gap = [cmp8(0x00, 0x50, 1), je(0x05, body),
+           cmp8(0x07, 0x50, 2), jne(0x0C, join), nop(body + 1)]
+    assert num_or_chain(gap, 0) is None
+    # je-over rungs (cmp plus je plus jmp) never open a chain.
+    over = [cmp8(0x00, 0x50, 1), je(0x05, 0x07), jmpn(0x07, 0x20),
+            nop(body)]
+    assert num_or_chain(over, 0) is None
+
+
+def test_unit_numeric_or_pairs_convert():
+    """129D numeric `or` ladders go native whole.
+
+    The 49E1 dispatch ladder (and its twins) tests one variable
+    against successive constants with a shared body per pair:
+    exactly TPC's `or`-of-equalities lowering (probes
+    JEOR/JEOR3), so all 32 runs (28 pairs, 3 triples, 1 quad)
+    convert with the bodies they already had. 0F5D and 1BC4
+    carry no numeric ors, so their paths are untouched.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    src = reconstruct_bundle(data, "BOMBKI.EXE")["TPD129D.PAS"]
+    firsts = [line for line in src.splitlines()
+              if line.strip().startswith("if (") and "'" not in line]
+    assert len(firsts) == 32
+    assert "  if (TPD1BC4.G01B2 = 1) or (TPD1BC4.G01B2 = 2) then" in firsts
+    assert "  if (TPD1BC4.G01B2 = 3) or (TPD1BC4.G01B2 = 4) then" in firsts
 
 
 def test_unit_var_evidence_129d():
@@ -3356,7 +3442,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 3255 pascal, 1363 asm (70.5% pas)\n" in report
+    assert "TPD129D.PAS: 3312 pascal, 1167 asm (73.9% pas)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
     assert "TPD0F5D.PAS: 723 pascal, 172 asm (80.8% pas)\n" in report
@@ -3373,7 +3459,7 @@ def test_bundle_decodes_second_unit():
     Near calls between spans rebuild as manual far calls, string
     dispatch chains as `or` conditions, and six filler gaps refine
     to word/integer fields. Site counts mirror the byte gate
-    (274 writes, 164 conditions, 2 ReadLns, 77 Randoms, 436
+    (274 writes, 196 conditions, 2 ReadLns, 77 Randoms, 436
     numeric ifs, 1 numeric repeat).
     """
     import re
@@ -3395,14 +3481,14 @@ def test_bundle_decodes_second_unit():
     assert "uses Crt, TPD1C71, TPD1BC4;" in unit
     assert "{$L TPD129D.OBJ}" not in unit
     assert "TPD129D.OBJ" not in bundle
-    assert unit.count("  if (") == 3
+    assert unit.count("  if (") == 35
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (`repeat body until G01D6 =
     # 1000`); the other exit's top label joins from outside.
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 1
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "    jne L49EC" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 658
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 690
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166

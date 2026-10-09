@@ -19,8 +19,8 @@ from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
                       trivial_call,
                       db_note, disassemble, if_cond_text,
                       long_arith_assign,
-                      near_call_pair, num_cond, or_chain, random_call,
-                      read_int_call,
+                      near_call_pair, num_cond, num_or_chain, or_chain,
+                      random_call, read_int_call,
                       readln_call, repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_text,
                       shortenable_jump,
@@ -408,6 +408,87 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             found.ors[first.addr] = (head, target, header)
             pos = stop
             continue
+        try:
+            nchain = num_or_chain(instructions, pos)
+        except Exception:
+            nchain = None
+        if nchain is not None:
+            disjuncts, body, join, byte_length = nchain
+            stop = take(pos, byte_length)
+            parts: List[str] = []
+            if stop is not None:
+                for num, got in enumerate(disjuncts):
+                    form, a, b, is_imm, width, jcc, target, length = got
+                    if num < len(disjuncts) - 1:
+                        # A je-rung tests equality into the body,
+                        # which is the skip-meaning of jne; the
+                        # terminal renders through its own jump.
+                        got = (form, a, b, is_imm, width,
+                               "jne", target, length)
+                    text = if_cond_text(got, ctx.variables, ctx.prefix)
+                    if text is None:
+                        break
+                    parts.append(f"({text})")
+            # A weak shape (each rung also matches a lone if):
+            # anything failing the rules falls through to the
+            # single-condition shapes below instead of failing
+            # the span.
+            ok = stop is not None and len(parts) == len(disjuncts)
+            header_stop = instructions[stop - 1].end if ok else None
+            if ok:
+                if body < header_stop or join <= header_stop \
+                        or body not in by_addr \
+                        or (join != ctx.body_end and join not in by_addr):
+                    ok = False
+            if ok:
+                header = _fold_call("  if ", parts, " then", " or")
+                if any(len(line) > _STATEMENT_CAP for line in header):
+                    ok = False
+            if ok:
+                taken = [instructions[k].addr
+                         for k in range(pos, stop)]
+                if any(addr in jumpers for addr in taken[1:]):
+                    ok = False
+            if ok:
+                for m in range(stop, by_addr.get(join, len(instructions))):
+                    if m >= len(instructions) \
+                            or instructions[m].addr >= join:
+                        break
+                    ins = instructions[m]
+                    if ins.branch_target is not None \
+                            and ins.mnemonic != "call" \
+                            and not header_stop <= ins.branch_target \
+                            <= join:
+                        ok = False
+                        break
+                    if ins.addr in jumpers:
+                        for origin in jumpers[ins.addr]:
+                            if origin < first.addr or origin >= join:
+                                ok = False
+                                break
+                        if not ok:
+                            break
+            if ok:
+                # Committed ranges that strictly cross the new
+                # chain fail it too (shared with loop_ok).
+                spans = [(addr, stop) for addr, (stop, _)
+                         in found.flats.items()]
+                spans += [(addr, t) for addr, (t, _, _)
+                          in found.conds.items()]
+                spans += [(addr, t) for addr, (_, t, _)
+                          in found.ors.items()]
+                spans += [(t2, s2) for _, (t2, s2, _)
+                          in found.repeats.items()]
+                for lo, hi in spans:
+                    if first.addr < lo < join < hi \
+                            or lo < first.addr < hi < join:
+                        ok = False
+                        break
+            if ok:
+                consumed.update(range(pos, stop))
+                found.ors[first.addr] = (body, join, header)
+                pos = stop
+                continue
         try:
             cond = str_eq_cmp(instructions, pos, ctx.helpers)
         except Exception:

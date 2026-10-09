@@ -990,6 +990,58 @@ def num_cond(insns: List[Insn], index: int
         second.branch_target, length
 
 
+def num_or_chain(insns: List[Insn], index: int
+                 ) -> Optional[Tuple[List[Tuple[str, int, int, bool, int,
+                                                str, int, int]],
+                                     int, int, int]]:
+    """Disjuncts, body, join, and byte length for a numeric `or` chain.
+
+    Item 4 statement catalog. (n - 1) `cmp` plus `je BODY` rungs
+    and one terminal `cmp` plus skip jump to JOIN, with the body
+    starting immediately past the terminal (probes JEOR/JEOR3 in
+    build/tmp/jeorfull_probe.py: TPC threads an `or` of
+    equalities as je-to-body per disjunct with a final
+    skip-to-join and no trailing jump). Each disjunct keeps its
+    num_cond tuple; the caller renders je-rungs through the
+    `jne` row (equality into the body) and the terminal through
+    its own jump.
+    """
+    try:
+        first = num_cond(insns, index)
+    except Exception:
+        return None
+    if first is None or first[5] != "je":
+        return None
+    body = first[6]
+    disjuncts = [first]
+    nbytes = first[7]
+    pos = index + (2 if first[0] == "mem" else 3)
+    while True:
+        if pos >= len(insns):
+            return None
+        try:
+            got = num_cond(insns, pos)
+        except Exception:
+            return None
+        if got is None:
+            return None
+        form, _, _, _, _, jcc, target, length = got
+        step = 2 if form == "mem" else 3
+        if jcc == "je" and target == body:
+            disjuncts.append(got)
+            nbytes += length
+            pos += step
+            continue
+        if jcc in ("je", "je-over") or target == body:
+            return None
+        disjuncts.append(got)
+        nbytes += length
+        pos += step
+        if pos >= len(insns) or insns[pos].addr != body:
+            return None
+        return disjuncts, body, target, nbytes
+
+
 def word_zero_assign(insns: List[Insn], index: int
                      ) -> Optional[Tuple[int, int]]:
     """(dst offset, byte length) for `W := 0`, else None.

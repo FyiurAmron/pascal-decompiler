@@ -2958,3 +2958,19 @@ and (25, 0) throughout and are omitted.
   range head, per-landing span checks over prefix sums).
   Body lands as two trial-linked parts (28066 + 5683); eq-if
   count 287 to 264, all 23 far exits dissolved.
+- Unit numeric `or` chains landed 2026-10-09 (probes JEOR/JEOR3
+  in build/tmp/jeorfull_probe.py): the 129D dispatch ladders
+  (49E1 region and twins) test one variable against successive
+  constants with a shared body per group - exactly TPC's
+  `or`-of-equalities lowering (`je` to body per disjunct, a
+  final skip to the join, no trailing jump), so the je-rungs
+  are disjuncts, not lone ifs. New `num_or_chain` recognizer
+  (2-4 disjuncts, same-body runs; je-rungs render through the
+  `jne` equality row, the terminal through its own jump) plus
+  a unit consumer with single-if-style guards and span
+  fallthrough (never a whole-span failure). All 32 runs land
+  (28 pairs, 3 triples, 1 quad) on already-converted arith
+  bodies; the 3 string chains ride the same emission
+  untouched. 129D ratio (3255, 1363) to (3312, 1167). Gate:
+  numeric disjuncts move no fixups. Main block carries no
+  numeric ors, so the family is units-only and whole.
