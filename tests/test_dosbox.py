@@ -648,7 +648,10 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         "  Write(TPD1BC4.G019C, '%.',"
         " TPD1BC4.G01D4, '>');") == 15
     assert len(re.findall(r"^[ \t]*if TPD1BC4\.G0564 = '",
-                          sources["BOMBKI"], re.M)) == 287
+                          sources["BOMBKI"], re.M)) == 264
+    # 23 far-goto exits dissolve back to assembler bytes: a
+    # converted jump cannot cross a statement part, so pinning
+    # heads yield through far-goto feedback until parts link.
     assert len(re.findall(r"^[ \t]*if TPD1BC4\.G0564 <> '",
                           sources["BOMBKI"], re.M)) == 6
     system_para = next(segment for segment, name in map_segments.items()
@@ -1150,11 +1153,11 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         sources["BOMBKI"].count("if TPD1BC4.G0564 = '")
         + sources["BOMBKI"].count("if TPD1BC4.G0564 <> '")
         - pre_strif)
-    # The `=` total includes the goto-dispatch statements
-    # (`if ... = 'WYJSCIE' then goto LF5C2;`): each consumes
-    # the same one-call shape and moves the same single
-    # equality-call fixup as a then-block compare.
-    assert strif_converted == 181
+    # Far goto-dispatch exits dissolve back to assembler bytes
+    # (see _BlockedByFarGoto): the `=` total keeps only plain
+    # then-block compares, each consuming the same one-call shape
+    # and moving the same single equality-call fixup.
+    assert strif_converted == 158
     converted += strif_converted
     # The single body string assignment (see str_const_assign):
     # the setup carries no fixups, so it moves only its

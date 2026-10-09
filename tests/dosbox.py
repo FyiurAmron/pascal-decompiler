@@ -87,11 +87,18 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
         for name in sources:
             produced = False
             for ext in (".EXE", ".TPU", ".MAP"):
-                p = work / f"{name}{ext}"
-                if p.exists():
-                    out[f"{name}{ext}"] = p.read_bytes()
-                    produced = True
+                # DOS uppercases outputs on the case-sensitive host
+                # filesystem, so a mixed-case source name never
+                # matches its own products without this fallback.
+                for cand in (f"{name}{ext}", f"{name.upper()}{ext}"):
+                    p = work / cand
+                    if p.exists():
+                        out[f"{name}{ext}"] = p.read_bytes()
+                        produced = True
+                        break
             log = work / f"{name}.LOG"
+            if not log.exists():
+                log = work / f"{name.upper()}.LOG"
             if not produced and log.exists():
                 out[f"{name}.LOG"] = log.read_bytes()
         return out

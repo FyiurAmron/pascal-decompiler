@@ -1002,7 +1002,7 @@ class _Line:
 
     TPC 7.0 rejects a statement part whose metric exceeds 32759 with
     Error 124; the metric is emitted bytes + 1.5 per non-comment line +
-    1.5 per label definition + 2 per reference to a label defined later
+    1.9 per label definition + 2 per reference to a label defined later
     + 2 per short backward jump (a jump opcode 0x70-0x7F/0xE0-0xE3/0xEB
     referencing a label defined earlier - probes 12, 18, 19 in
     analysis-log.md). `defs`/`refs` hold label targets.
@@ -1040,6 +1040,14 @@ class _Line:
                                             # text without opening or
                                             # closing an asm block (see
                                             # _asm_block)
+    site: Optional[int] = None              # original address of the
+                                            # converted shape heading
+                                            # this line (a goto-dispatch
+                                            # head): lets the splitter
+                                            # name the conversion to
+                                            # dissolve when its far edge
+                                            # pins the only cut (see
+                                            # _BlockedByFarGoto)
 
 
 # Opcodes whose backward label reference TPC charges 2 metric units
@@ -1597,29 +1605,75 @@ _STMT_TARGET = 32700.0
 
 # Charges beyond the byte and per-line terms _Line documents, measured
 # with TPC 7.0 probes (build/tmp/stmtmetric[234]_probe.py, findings in
-# analysis-log.md 2026-10-05):
+# analysis-log.md 2026-10-05, recalibrated by COSTASM/COSTDB/COSTSTMT
+# in 2026-10-09):
 #
 # - A converted Pascal statement costs more than its emitted bytes and
 #   its line: `Gxxxx := N` (6 bytes) meters at 12.05, `Gxxxx := Gyyyy`
 #   (6 bytes) at 14.55, a LongInt constant store (12 bytes) at 18.53 -
 #   so 4.6 to 7.1 above `bytes + 1.5` depending on the shape.
-# - Every `asm ... end;` block costs 6.06 on top of its lines: one
+#   `_STMT_EXTRA` charges the const-assign end; var-var shapes cost
+#   more (see the trial-link validation below - the bundle gate
+#   trial-links every group, so an undercounted shape fails loudly
+#   instead of silently).
+# - Every `asm ... end;` run costs 6.06 on top of its lines: one
 #   `nop` block meters at 8.557 and a two-`nop` block at 11.046, so
-#   2.5 more per extra `nop`.
+#   2.5 more per extra `nop`. Runs mirror `_asm_block` exactly, so
+#   consecutive Pascal statements share one charge.
+# - A label definition costs 1.9 over its line (probe COSTLABEL:
+#   labeled `nop` pairs meter 5.92 against 2.50 plain, so 3.42
+#   per label line, 1.5 of it the line base). Applies to every
+#   definition; only label-shaped lines were probed.
+# - A string-conditional header costs 18.3 over its base (probes
+#   COSTSTRIF/COSTDISTSTR: shared- and distinct-literal variants
+#   both threshold at 858, so pools are free and each header
+#   meters 38.18 against the 31.9 base). Numeric headers keep
+#   their probe-backed 13.0 (probe COSTIF empty-numeric meters
+#   21.55 against a 21.7 base - exact).
 #
-# Both constants are upper bounds over the measured shapes, so a
-# converted part is split no later than TPC would reject it.
-_STMT_EXTRA = 8.0
-_BLOCK_EXTRA = 6.5
+# A part whose metered total fits still trial-links through the
+# bundle gate; a part that does not fit splits earlier. Either way
+# TPC has the last word, never the estimate.
+_STMT_EXTRA = 5.0
+_IF_EXTRA = 18.3
+_NUMIF_EXTRA = 13.0
+_DEF_EXTRA = 1.9
+_BLOCK_EXTRA = 6.06
 
 
 def _line_cost(line: _Line, def_index: Dict[int, int], idx: int) -> float:
-    """Metric one line adds to its statement part (see _Line docstring)."""
+    """Metric one line adds to its statement part (see _Line docstring).
+
+    Plain instruction lines cost per emitted byte (probes COSTASM:
+    1-byte lines meter bytes + 1.5 like data, multi-byte lines
+    2.0 + 0.5 per byte); data lines cost bytes + 1.5 (probes
+    COSTDB at two widths, exact); bare `begin`/`end;` structure
+    lines cost 3.5 each (probe COSTBEGIN: an empty compound
+    meters 7.07). Everything else keeps the bytes + 1.5 base.
+    """
     if line.is_comment:
         return 0.0                       # comment lines cost nothing (probe KD77)
-    cost = line.nbytes + 1.5 + 1.5 * len(line.defs)
-    if line.stmt:
-        cost += _STMT_EXTRA              # a Pascal statement, not an asm line
+    stripped = line.text.strip()
+    if stripped.startswith("db "):
+        cost = line.nbytes + 1.5
+    elif line.insn is not None and line.insn.mnemonic != "db":
+        cost = 2.0 + 0.5 * line.nbytes
+    elif line.stmt and stripped in ("begin", "end;"):
+        cost = 3.5
+    else:
+        cost = line.nbytes + 1.5
+    cost += _DEF_EXTRA * len(line.defs)
+    if line.stmt and stripped not in ("begin", "end;"):
+        if stripped.startswith("if "):
+            # Conditional headers cost over generic statements
+            # (see the _IF_EXTRA/_NUMIF_EXTRA probe notes above);
+            # the or-header first lines ride along.
+            if "= '" in stripped or "<> '" in stripped:
+                cost += _IF_EXTRA
+            else:
+                cost += _NUMIF_EXTRA
+        else:
+            cost += _STMT_EXTRA       # a Pascal statement, not an asm line
     for target in line.refs:
         if def_index.get(target, len(def_index)) > idx:
             cost += 2.0                  # forward reference: fixup (probe BRAN)
@@ -1635,14 +1689,21 @@ def _group_metric(group: List[_Line]) -> float:
         for target in line.defs:
             def_index[target] = idx
     cost = sum(_line_cost(line, def_index, idx) for idx, line in enumerate(group))
-    # Each Pascal statement, piece call, or Pascal label closes the
-    # open `asm` block and opens another (see _asm_block), and every
-    # block costs _BLOCK_EXTRA. A label before its statement adds no
-    # block on its own, so this overcounts those slightly; the slack
-    # in _BLOCK_EXTRA (6.5 over 6.06 measured) absorbs it.
-    breaks = sum(1 for line in group
-                 if line.stmt or line.call_to is not None or line.plabel)
-    return cost + _BLOCK_EXTRA * (1 + breaks) if group else 0.0
+    # Each `asm ... end;` run costs _BLOCK_EXTRA (probe IF124B):
+    # the run count mirrors _asm_block exactly (a mark closes the
+    # run, any other line opens one), so consecutive Pascal
+    # statements share one charge instead of one each. A label
+    # before its statement adds no run on its own; the 6.1 over
+    # 6.06 measured absorbs that and the comment-only runs.
+    runs = 0
+    open_block = False
+    for line in group:
+        if line.call_to is not None or line.stmt or line.plabel:
+            open_block = False
+        elif not open_block:
+            runs += 1
+            open_block = True
+    return cost + _BLOCK_EXTRA * runs if group else 0.0
 
 
 def _pascal_label_name(target: int) -> str:
@@ -1728,6 +1789,23 @@ def _try_pascal_label(items: List[_Line], idx: int,
     return True
 
 
+class _BlockedByFarGoto(Exception):
+    """A split cut is pinned by converted far jumps (head addresses).
+
+    A converted `if ... then goto` cannot cross a statement part
+    (Pascal labels are procedure-local), so its range admits no cut
+    between head and exit. When every cut up to the overflow
+    frontier crosses such a range, the split cannot proceed: the
+    caller dissolves the named head conversions back to assembler
+    bytes and splits again. Bytes never change - only the spelling
+    of jumps no single part can carry.
+    """
+
+    def __init__(self, addrs: List[int]) -> None:
+        super().__init__("split pinned by far goto heads %r" % (addrs,))
+        self.addrs = addrs
+
+
 def _split_statements(items: List[_Line],
                       progress: Optional[Callable[[str], None]] = None,
                       block_extra: float = 0.0
@@ -1742,8 +1820,7 @@ def _split_statements(items: List[_Line],
     _try_pascal_label). Conversion fires only at `call_to`/`stmt`
     marks, so `assembler;` bodies (which hold no Pascal statements)
     keep the db form; only `begin...end` procedures gain labels.
-    `block_extra` charges each break line (statement, piece call, or
-    Pascal label) for the `asm` block boundary it opens (see
+    `block_extra` charges each `asm` run the split opens (see
     _group_metric): the main body passes _BLOCK_EXTRA, whose
     fragmentation the line-cost terms alone miss - converted `if`
     structure fragments open blocks without adding bytes, and
@@ -1807,15 +1884,26 @@ def _split_statements(items: List[_Line],
                         if target in def_index]
                 if ends and max(ends) > idx:
                     ranges.append((idx, max(ends)))
+        # pref[c] counts the label edges spanning the cut before
+        # line c, so each candidate cut tests in O(1) (see below).
+        pref = [0] * (len(items) + 1)
+        for c in range(1, len(items) + 1):
+            pref[c] = pref[c - 1] + forbid[c - 1]
         groups: List[List[_Line]] = []
         start = 0
         acc = 0.0
         pending = 0
         blocked_at = None
+        open_block = False
         for idx, line in enumerate(items):
             cost = _line_cost(line, def_index, idx)
             if line.stmt or line.call_to is not None or line.plabel:
+                open_block = False
+            elif not open_block:
+                # A run opens where _asm_block opens one; consecutive
+                # Pascal statements share the charge.
                 cost += block_extra
+                open_block = True
             # Cut before a line that would push the part over the
             # target, so no part's metric exceeds it - not even the
             # last part, and not by the overshoot of a large `db`
@@ -1823,22 +1911,24 @@ def _split_statements(items: List[_Line],
             # `pending` is the number of label edges spanning the cut
             # after line idx-1, which is where this cut would go.
             if acc + cost > _STMT_TARGET:
+                # Latest cut the constraints allow: dodge enclosing
+                # converted bodies to the nearest head, and step past
+                # label-spanned positions one line at a time. Nearest
+                # keeps parts as large as possible; the walk ends at
+                # the first span-free head-or-gap past `start`, or at
+                # `start` itself when no valid cut exists above it.
                 cutpos = idx
                 while True:
-                    moved = False
-                    for rs, re in ranges:
-                        if rs < cutpos <= re and rs > start:
-                            cutpos = rs
-                            moved = True
-                            break
-                    if not moved:
+                    heads = [rs for rs, re in ranges
+                             if rs < cutpos <= re and rs > start]
+                    if heads:
+                        cutpos = max(heads)
+                        continue
+                    if cutpos <= start or pref[cutpos] == 0:
                         break
-                # Edges spanning the earlier cut.
-                span = 0
-                for k in range(cutpos):
-                    span += forbid[k]
-                if span:
-                    blocked_at = cutpos - 1
+                    cutpos -= 1
+                if cutpos <= start or pref[cutpos]:
+                    blocked_at = idx - 1
                     break
                 groups.append(items[start:cutpos])
                 start = cutpos
@@ -1846,12 +1936,16 @@ def _split_statements(items: List[_Line],
                 # tail below adds the current line itself.
                 acc = 0.0
                 pending = 0
+                open_block = False
                 for k in range(cutpos, idx):
                     other = items[k]
                     acc += _line_cost(other, def_index, k)
                     if other.stmt or other.call_to is not None \
                             or other.plabel:
+                        open_block = False
+                    elif not open_block:
                         acc += block_extra
+                        open_block = True
                     pending += forbid[k]
             acc += cost
             pending += forbid[idx]
@@ -1861,6 +1955,16 @@ def _split_statements(items: List[_Line],
         # A label edge blocks the cut: re-emit the crossing references as
         # data (removing those edges) and walk again.
         if not _convert_crossed(items, blocked_at, def_index):
+            # Nothing dissolves: name the converted far jumps whose
+            # ranges reach past the overflow frontier, so the caller
+            # can dissolve them at the source and split again.
+            # Other range heads (plain `if` bodies) cannot dissolve,
+            # so an empty naming still fails loudly below.
+            pins = sorted({items[rs].site for rs, re in ranges
+                           if rs <= idx < re and rs >= start
+                           and items[rs].site is not None})
+            if pins:
+                raise _BlockedByFarGoto(pins)
             raise RuntimeError("statement split blocked by an irreducible label edge")
 
 
@@ -2183,7 +2287,37 @@ def _asm_groups(data: bytes,
     offsets to (Pascal name, kind) for statement conversion; without
     it the body keeps the assembler spelling of every store.
     Sub-phase lines (two-space indent) go to `progress` when given.
+
+    Converted far jumps pin the split (see _BlockedByFarGoto):
+    the body is rebuilt with the pinning heads left as assembler
+    bytes until it splits. Each round dissolves at least one head,
+    so the loop ends after at most the goto-site count.
     """
+    skip: Set[int] = set()
+    while True:
+        try:
+            return _asm_groups_once(data, code_units, far_names,
+                                    var_names, progress, unit_entries,
+                                    sigs, arrays, skip)
+        except _BlockedByFarGoto as blocked:
+            fresh = set(blocked.addrs) - skip
+            if not fresh:
+                raise RuntimeError("statement split blocked by an "
+                                   "irreducible label edge") from blocked
+            skip |= fresh
+
+
+def _asm_groups_once(data: bytes,
+                     code_units: Optional[Dict[int, Tuple[str, str]]] = None,
+                     far_names: Optional[Dict[int, str]] = None,
+                     var_names: Optional[Dict[int, Tuple[str, str]]] = None,
+                     progress: Optional[Callable[[str], None]] = None,
+                     unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
+                     sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
+                     arrays: Optional[Dict[int, Tuple[str, int]]] = None,
+                     goto_skip: Optional[Set[int]] = None,
+                    ) -> Tuple[List[List[_Line]], List[List[_Line]]]:
+    """One _asm_groups attempt; `goto_skip` leaves heads as bytes."""
     art = detect(data)
     if art.kind != "exe" or art.version not in PROFILES \
             or PROFILES[art.version].dialect != "asm":
@@ -2334,7 +2468,7 @@ def _asm_groups(data: bytes,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
                              literals=record_text, hoisted=hoisted,
-                             sigs=sigs)
+                             sigs=sigs, goto_skip=goto_skip)
     if progress is not None:
         progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
     groups = _split_statements(pre_items + body_items, progress,
@@ -2373,7 +2507,7 @@ def _asm_groups(data: bytes,
                              far_names, entries, starts, var_names,
                              unit_entries, helpers=helpers,
                              literals=record_text, hoisted=hoisted,
-                             sigs=sigs)
+                             sigs=sigs, goto_skip=goto_skip)
     _convert_cross_chunk(pre_groups + [body_fresh])
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
@@ -2457,6 +2591,47 @@ def _insn_lines(i: Insn, labels: Dict[int, str],
                   nbytes=len(i.raw), refs=refs, insn=i)]
 
 
+def _elide_braces(items: List[_Line]) -> None:
+    """Drop `begin`/`end;` around single-statement bodies, in place.
+
+    `if c then S;` compiles byte-identically to the braced form
+    while metering one statement instead of three, so bracing
+    only multi-statement bodies keeps statement parts fitting
+    longer (probe COSTBEGIN bounds bare structure). Only a lone
+    leaf statement qualifies - never an `if` (dangling else),
+    `goto`, `repeat`/`until`, an asm run, or anything carrying
+    a label - so pairing, references, and bytes are untouched.
+    Main body only: pre-entry pieces and units carry no
+    splitter pressure.
+    """
+    seq = items
+    while True:
+        out: List[_Line] = []
+        i = 0
+        changed = False
+        while i < len(seq):
+            line = seq[i]
+            if line.stmt and line.text.strip() == "begin" \
+                    and i + 2 < len(seq):
+                mid, end = seq[i + 1], seq[i + 2]
+                if (mid.stmt or mid.call_to is not None) \
+                        and end.stmt and end.text.strip() == "end;" \
+                        and not mid.text.strip().startswith("if ") \
+                        and "goto" not in mid.text \
+                        and "repeat" not in mid.text \
+                        and "until " not in mid.text:
+                    out.append(mid)
+                    i += 3
+                    changed = True
+                    continue
+            out.append(line)
+            i += 1
+        if not changed:
+            break
+        seq = out
+    items[:] = seq
+
+
 def _body_items(split: Split, labels: Dict[int, str],
                 system_seg: Optional[int],
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
@@ -2469,8 +2644,14 @@ def _body_items(split: Split, labels: Dict[int, str],
                 literals: Optional[Dict[int, bytes]] = None,
                 hoisted: Optional[Set[int]] = None,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
+                goto_skip: Optional[Set[int]] = None,
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, instructions, and statements.
+
+    `goto_skip` names goto-dispatch head addresses to leave as
+    assembler bytes: a converted far jump pins every cut up to its
+    exit (see _BlockedByFarGoto), so the splitter empties this set
+    into it and the body is rebuilt until it splits.
 
     A word constant store to a known global (see word_const_assign)
     becomes a Pascal `Gxxxx := N;` line instead of its `mov` bytes:
@@ -2981,6 +3162,8 @@ def _body_items(split: Split, labels: Dict[int, str],
         # inside the last group.
         for first, (cond, target, length) in \
                 goto_candidates.items():
+            if first in (goto_skip or ()):
+                continue
             n = addr_index[first]
             if n + 9 > len(split.body):
                 continue
@@ -3253,7 +3436,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             items.append(_Line(f"  if {cond_text} then "
                                f"goto {_pascal_label_name(target)};",
                                nbytes=header_len, stmt=True,
-                               refs=(target,)))
+                               refs=(target,), site=i.addr))
             goto_line_idx[i.addr] = len(items) - 1
             continue
         if i.addr in strassign_sites:
@@ -3307,6 +3490,7 @@ def _body_items(split: Split, labels: Dict[int, str],
         # to close against; drain what the loop never reached.
         items.append(_Line("  end;", stmt=True))
         open_ifs.pop()
+    _elide_braces(items)
     body_end = split.body[-1].end if split.body else None
     if body_end is not None and body_end in labels:
         items.append(_Line(f"  {labels[body_end]}:", defs=(body_end,)))
@@ -3337,12 +3521,18 @@ def _body_items(split: Split, labels: Dict[int, str],
                     dix[target] = k
             tail = 0.0
             meter: Dict[int, float] = {}
+            closed = True
             for k in range(len(items) - 1, -1, -1):
                 line = items[k]
                 cost = _line_cost(line, dix, k)
                 if line.stmt or line.call_to is not None \
                         or line.plabel:
+                    closed = True
+                elif closed:
+                    # A run opens where _asm_block opens one;
+                    # consecutive Pascal statements share it.
                     cost += _BLOCK_EXTRA
+                    closed = False
                 tail += cost
                 meter[k] = tail
             # The splitter's cut walk moves a cut that would

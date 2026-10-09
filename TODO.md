@@ -23,9 +23,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      times over - that duplication, not capacity, is the ~8.3KB
      pool pressure. Every db byte is live original content (a
      hand reconstruction accounts for all of it), so nothing is
-     dropped and no budget decision exists; inlining the body
-     (M6: merged metric under 32759) collapses the pools back to
-     one copy and the segment converges to 62928. Ledger verdict
+     dropped and no budget decision exists; a single merged part
+     cannot link (forced merges genuinely Error124), so the
+      calibrated Error-124 split plus far-goto feedback lands the
+     fewest trial-linked parts, converging pools toward one
+      copy and the segment toward 62928. Ledger verdict
      is main size trending down to it.
    - Main CONTENT (ledger: main segment +720 size, diff dominated
      by misalignment cascade off a small insertion set; converted
@@ -37,10 +39,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      gate tally for the moved fixup); main-start call set must
      equal the original's {span1, span11, span18} (begin-call
      mechanism is necessary - TPC drops unreferenced procs,
-     probes DEAD/KEEP); _C0/_C1 inline needs the merged metric
-     under 32759 (forced merge genuinely Error124s; driver is
-     unit-call marks plus the db-fallback cascade, so calibrate
-     db true cost first).
+     probes DEAD/KEEP); body parts land through the calibrated
+     split under the cap with far-goto feedback (pinning far
+     jumps dissolve to assembler bytes until every part trial-links).
    - Drop the TPD1C71 stub and its uses entries once the last
      TPDR1C71 asm ref converts; link order needs no change
      (probe LINKORDER: reverse uses, System always last).
@@ -68,9 +69,6 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - Longint/shift/mul/div expression statements (pre-entry
      and unit residue; survey first).
    - Loops escaping their outers (main block).
-   - File `Assign`/`Reset`/`Rewrite`/`Close` statements in
-     pre-entry spans (80 reads plus 2 closes known; needs
-     Assign conversion with plain-span extension).
    - Unit numeric `if` conditions (known: 129D 49E1 region;
      survey to size the family).
 

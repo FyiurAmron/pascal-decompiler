@@ -12,13 +12,13 @@ from tpdecomp.disasm import (Insn, db_note, disassemble, or_chain,
                              word_copy, writeln_call, write_mixed_call)
 from tpdecomp.helpers import HelperShape, shape_offsets
 from tpdecomp.mz import parse_mz
-from tpdecomp.reconstruct import (_Line, _asm_groups, _chunk_bounds,
-                                  _convert_cross_chunk, _direct_references,
-                                  _group_metric, _pascal_string_runs,
-                                  _pre_entry_items, _pre_entry_listing,
-                                  _pre_entry_segments, _procedure_spans,
-                                  _split_chunks, analyse, frame_of,
-                                  normalized_body)
+from tpdecomp.reconstruct import (_BlockedByFarGoto, _Line, _asm_groups,
+                                  _chunk_bounds, _convert_cross_chunk,
+                                  _direct_references, _group_metric,
+                                  _pascal_string_runs, _pre_entry_items,
+                                  _pre_entry_listing, _pre_entry_segments,
+                                  _procedure_spans, _split_chunks, analyse,
+                                  frame_of, normalized_body)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
 VERS = [("tp70", "7.0"), ("tp55", "5.5")]
@@ -654,14 +654,17 @@ def test_bundle_code_ratio_pins():
 
     The main program is almost entirely BASM blocks; the
     source-emitted title unit is mostly Pascal; stubs carry no
-    code at all. These pins move with conversion progress (asm
-    must only ever shrink for the same input).
+    code at all. These pins move with conversion progress; asm
+    also grows where far-goto feedback dissolves conversions no
+    part can carry (each dissolved exit trades one Pascal line
+    for its assembler bytes), and `_elide_braces` deletes
+    single-leaf begin/end pairs outright.
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1922, 12543)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1761, 12704)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
     assert code_ratio(bundle["TPD129D.PAS"]) == (3255, 1363)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -946,8 +949,11 @@ def test_stmt_lines_break_asm_blocks():
     assert out == ["  asm", "    mov word ptr [50h], 0Ah", "  end;",
                    "  G0050 := 10;", "  asm", "    mov word ptr [50h], 0Ah",
                    "  end;"]
+    assert _STMT_EXTRA == 5.0 and _BLOCK_EXTRA == 6.06
+    # The statement line (6 + 1.5 + 5.0) replaces a mov line
+    # (2.0 + 0.5 * 6) and opens one extra asm run.
     assert _group_metric([mov, stmt, mov]) - _group_metric([mov, mov, mov]) \
-        == _STMT_EXTRA + _BLOCK_EXTRA
+        == pytest.approx((12.5 - 5.0) + _BLOCK_EXTRA)
     assert _split_statements([mov, stmt, mov]) == [[mov, stmt, mov]]
     head = _Line("  @L0010:", defs=(16,))
     jump = _Line("    je @L0010", nbytes=2, refs=(16,),
@@ -956,6 +962,31 @@ def test_stmt_lines_break_asm_blocks():
     assert len(groups) == 1
     assert groups[0][:2] == [head, stmt]
     assert not [line.refs for line in groups[0] if line.refs]
+
+
+def test_far_gotoif_pins_name_its_head(monkeypatch):
+    """A converted far jump pins the split by name, not by failure.
+
+    One `if ... then goto` line whose exit lies past the overflow
+    frontier admits no cut between head and exit (Pascal labels are
+    procedure-local), and every cut below the frontier is spanned by
+    its edge. The splitter names the head address
+    (`_BlockedByFarGoto`) so the caller can dissolve that one
+    conversion and split again, instead of failing on the
+    irreducible edge.
+    """
+    import importlib
+    from tpdecomp.reconstruct import _split_statements
+    R = importlib.import_module("tpdecomp.reconstruct")
+    monkeypatch.setattr(R, "_STMT_TARGET", 190.0)
+    items = [_Line("    nop", nbytes=1,
+                   insn=Insn(n, b"\x90", "nop", "nop")) for n in range(85)]
+    items[10] = _Line("  if S = 'AA' then goto L9999;", nbytes=18,
+                      stmt=True, refs=(999,), site=0x1234)
+    items[75] = _Line("  L9999:", plabel=True, defs=(999,))
+    with pytest.raises(_BlockedByFarGoto) as exc:
+        _split_statements(items)
+    assert exc.value.addrs == [0x1234]
 
 
 def test_body_word_stores_become_pascal_statements():
@@ -1381,10 +1412,11 @@ def test_plain_span16_converts_ifs():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
     assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 144
-    # 106 pre-entry plus 158 body then-block compares plus 23
-    # goto-dispatch statements (pinned with shape coverage in
-    # test_body_string_ifs_emit); `<>` has no body sites.
-    assert len(re.findall(r"^\s+if G0564 = '", text, re.M)) == 287
+    # 106 pre-entry plus 158 body then-block compares; the 23
+    # far-goto exits dissolve back to assembler bytes through
+    # far-goto feedback (test_body_string_ifs_emit pins the
+    # shape coverage); `<>` has no body sites.
+    assert len(re.findall(r"^\s+if G0564 = '", text, re.M)) == 264
     assert len(re.findall(r"^\s+if G0564 <> '", text, re.M)) == 6
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 15
@@ -2591,7 +2623,7 @@ def test_body_string_ifs_emit():
     text = reconstruct(data, "BOMBKI.EXE")
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
-    assert len(found) == 287 + 6
+    assert len(found) == 264 + 6
     assert "if G0564 = 'KUP PACZEK' then" in found
     assert "if G0564 <> 'LISTA' then" in found
     # Or-chain disjuncts never convert alone (their terminal jump
@@ -3529,11 +3561,11 @@ def test_cross_block_jumps_use_pascal_labels():
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main = bundle["BOMBKI.PAS"]
-    # The 23 converted dispatch jumps leave the db-note form
-    # (their jne-over-jmp shape is now a Pascal statement);
-    # the six reverted sites keep it (their jumps still cross
-    # the statement parts as data).
-    assert main.count("label in another asm statement") == 68
+    # The 23 dissolved dispatch jumps rejoin the db-note form
+    # (22 cross the new part boundaries as data; the last stays
+    # a plain intra-part jump); the six reverted sites keep it
+    # (their jumps still cross the statement parts as data).
+    assert main.count("label in another asm statement") == 90
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()

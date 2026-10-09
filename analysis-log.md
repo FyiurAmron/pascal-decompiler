@@ -2929,3 +2929,32 @@ and (25, 0) throughout and are omitted.
   head carries the statement); a new `_Line.cont` flag keeps
   continuations as Pascal text through `_asm_block`. Gate:
   each disjunct moves one str_eq fixup (10 total, tallied).
+
+- Error-124 recalibration landed 2026-10-09 (probes COSTASM,
+  COSTDB, COSTSTMT, COSTBEGIN, COSTLIT, COSTLABEL, COSTIF,
+  COSTSTRIF, COSTDISTSTR, COSTIDENT in build/tmp/): per-kind
+  line bases (insn 2.0 + 0.5/byte, data bytes + 1.5, bare
+  begin/end 3.5), _STMT_EXTRA 8.0 to 5.0, _BLOCK_EXTRA per asm
+  run 6.06 (runs mirror _asm_block), label definitions 1.9
+  (labeled nop pairs meter 5.92 vs 2.50 plain), numeric if
+  headers 13.0 (empty-numeric meters 21.55 vs a 21.7 base),
+  string if headers 18.3 (shared- and distinct-literal variants
+  both threshold at 858, so pools are free and each meters
+  38.18 vs the 31.9 base), identifier characters free
+  (short/long names both threshold at 2712). `_elide_braces`
+  drops begin/end around single leaf statements. A single
+  merged body part cannot link however the model counts (its
+  true cost exceeds the cap - forced merges genuinely
+  Error124), so the merge goal is dropped in favor of the
+  fewest trial-linked parts.
+- Far-goto feedback landed 2026-10-09: the dispatch thicket
+  (23 `if G0564 = '...' then goto EXIT` over 5600 lines, all
+  reaching the body end) pins every cut up to the overflow
+  frontier - a Pascal goto cannot cross a statement part - so
+  the splitter names the pinning heads (`_BlockedByFarGoto`)
+  and the body rebuilds with those heads as assembler bytes
+  until it splits (bounded by the head count; bytes never
+  change). The cut scan takes the nearest valid cut (nearest
+  range head, per-landing span checks over prefix sums).
+  Body lands as two trial-linked parts (28066 + 5683); eq-if
+  count 287 to 264, all 23 far exits dissolved.
