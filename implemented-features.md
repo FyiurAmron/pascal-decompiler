@@ -235,7 +235,7 @@ exit shape (the KeyPressed exit has no headless proof: stdin
 cannot signal the BIOS keyboard).
 
 File statements naming 06A2h/07A2h (the standard Input/Output
-pair, opened only by the dead Crt init) emit without a file
+pair, opened by Crt init at startup) emit without a file
 argument, so TPC binds its own always-open files; disk file
 007Eh stays explicit. The substitution is one word per site,
 discovered per link, and the rebuilt title renders at runtime

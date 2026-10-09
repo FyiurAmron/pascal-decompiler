@@ -180,6 +180,10 @@
   shifted layout so every branch and call still reaches its label. Net
   content change: BOMBKI -4 bytes, OTCHLAN -24 bytes.
 
+[Superseded 2026-10-09: single-file-era findings. The bundle pipeline
+  links segments at the original paragraphs (data ownership and ledger
+  entries apply) with TPL-linked System/Crt inits; see the LINKORDER,
+  data-ownership, and entry-stub entries.]
 - The recompiled EXE is compile-clean and instruction-equivalent but not
   byte-identical and not runtime-correct. Measured causes: (1) each of
   the three wrapper procedures adds 12 bytes of TPC-generated glue
@@ -255,6 +259,10 @@
   stays well under the Error 124 cap, so no wrapper split is
   needed for them.
 
+[Superseded 2026-10-09: the conclusion below is refuted (see the
+  correction entry) - byte-perfection through stock TPC is demonstrated.
+  The raw observation (extra bytes in the rebuilt link at that time) was
+  the wrapper/phantom era. The segment facts stay true.]
 - Structural limit on the whole-image round trip: the original
   keeps the System unit's code in a separate segment (BOMBKI
   far calls name segment 1C71h, which after relocation
@@ -2031,7 +2039,9 @@
   paragraph drift. The uses closure already covers both
   startup-called inits in startup order (pinned by test), so the
   only thing the dead inits still cost is the custom console
-  driver; Crt routines fall back to BIOS behavior and the heap is
+  driver [stale 2026-10-09: the rebuilt entry calls Crt init
+  (1C0F:0x0D), so the driver installs and this cost is gone];
+  Crt routines fall back to BIOS behavior and the heap is
   untouched by game code (no heap helpers anywhere in it).
 - TPC's Input/Output offsets move per link (they follow unit and
   program data: 0152h/0252h in a minimal link, 08A2h/09A2h in the
@@ -2051,6 +2061,11 @@
   redirect stdout only; host stdin stays detached.
 
 ## 2026-10-06 - rebuilt EXE never runs unit inits: files stay closed
+[Superseded 2026-10-09 in the blanket form: the rebuilt entry calls System
+  and Crt inits from TPL (only game-unit init calls, if those units even
+  have inits, are still dropped - see the M1 entry). The 105 abort below
+  is already fixed by implicit files (see the 2026-10-06 standard-files
+  entry); the remaining startup gap is tracked, not optional.]
 
 - The original BOMBKI startup (cs:B0CFh) makes two unit-init far
   calls before the main frame: `lcall 1C71h:0000h` (System init)
@@ -2060,8 +2075,10 @@
   both calls as startup glue, and no emitted unit PAS carries an
   `initialization` section, so TPC's startup has nothing to call:
   the rebuilt startup is just TPC's own System init
-  (`lcall 1D4Fh:0000h`), frame, StackCheck, and body. The game
-  init bodies survive as dead bytes inside the OMF blobs.
+  (`lcall 1D4Fh:0000h`), frame, StackCheck, and body [stale
+  2026-10-09: the rebuilt entry also calls Crt init and the
+  wrapper/body calls; the dropped calls are the open M1 item].
+  The game init bodies survive as dead bytes inside the OMF blobs.
 - This is the ignored implication of the `uses` directive: `uses X`
   means X's initialization runs before use. Our bundles link the
   code but never run it.
@@ -2078,8 +2095,10 @@
   OMF code uses (field G07A2h at ds:07A2h both ways). No
   split-brain; the single defect is the missing inits. OTCHLAN
   has the same shape (1BAEh + 1B4Ch inits dropped).
-- Fix tension, for maintainer decision: restoring the calls
-  (stub `initialization` sections or explicit main-start calls)
+- Fix tension, for maintainer decision [stale 2026-10-09: with
+  whole-image identity as the target, restoring the startup calls
+  is required work (M1), not an optional variant]: restoring the
+  calls (stub `initialization` sections or explicit main-start calls)
   adds bytes that move every later paragraph - incompatible
   with the current exact-paragraph gate. Also the game System
   init writes heap/stack state at game ds offsets that TPC's
@@ -2279,6 +2298,9 @@ and (25, 0) throughout and are omitted.
 | 2026-10-09 | pre-entry file statements | (1808, 13183) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 | 2026-10-09 | pre-entry reads + div | (1879, 12704) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
 | 2026-10-09 | Random +C, pre-entry Randoms | (1901, 12695) | (723, 172) | (3242, 1416) | (203, 0) | 2 |
+| 2026-10-09 | array-element byte dests | (1910, 12624) | (723, 172) | (3255, 1363) | (203, 0) | 2 |
+| 2026-10-09 | LongInt Read dest | (1911, 12614) | (723, 172) | (3255, 1363) | (203, 0) | 2 |
+| 2026-10-09 | data ownership (std files) | (1911, 12614) | (723, 172) | (3255, 1363) | (200, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
