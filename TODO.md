@@ -22,14 +22,18 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      capacity-bounded subsets (~8.3KB of literal pools
      demanded vs 2032B headroom - analysis-log.md).
    - Main CONTENT (ledger: 16792 plus 592 size; converted regions
-     are gate-exact and asm verbatim, so the gap is insertions plus
-     their misalignment cascade - only 16 anchored deltas in 16792
-     bytes): entry/startup stub (orig IP b0cf vs rebuilt f7e9;
-     init-call order is the link-order payoff), wrapper frames
-     (+6) plus one extra piece split, literal pool record
-     sequences (record-aware compare; the 0x88xx anchored deltas
-     live in PREFIX_13's pool), pool-offset consequences, and the
-     ~500B still unexplained (per-piece MAP-to-span pairing).
+     are gate-exact and asm verbatim - the gap is insertions plus
+     cascade; entry-first-fallthrough holds both sides by TPC rule,
+     so only the body topology differs): missing `Randomize;`
+     (System:0xC79 seeds RandSeed, sole caller is the entry) and
+     bare `ReadKey;` (Crt:0x31a BIOS-key routine, sole call site
+     is main start) - both single-call recognizers, probes then
+     emitter plus gate; main-start call set must equal the
+     original's {span1, span11, span18} (begin-call mechanism is
+     necessary - TPC drops unreferenced procs, probes DEAD/KEEP);
+     _C0/_C1 inline needs the merged metric under 32759 (forced
+     merge genuinely Error124s; driver is unit-call marks plus
+     the db-fallback cascade, so calibrate db true cost first).
    - Drop the TPD1C71 stub and its uses entries once the last
      TPDR1C71 asm ref converts; link order needs no change
      (probe LINKORDER: reverse uses, System always last).

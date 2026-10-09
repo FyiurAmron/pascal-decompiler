@@ -2830,3 +2830,33 @@ and (25, 0) throughout and are omitted.
   Crt file refs, the Crt data-then-files layout, and why Crt's
   diffs were data pointers: linked Crt init references the
   pair wherever TPC puts it.
+
+- M1 entry anatomy closed 2026-10-09 (build/tmp/entry_piece_survey.py):
+  inits, frame and check match modulo the phantom segment; the
+  original then calls System:0xC79, span1, Crt:0x31a, span11,
+  span18 and falls through into 16KB of inline body, while ours
+  calls PREFIX_01+2E9/PREFIX_03+4FE/PREFIX_0A/PREFIX_12+186h,
+  PREFIX_13, _C0, _C1 into a 55-byte main. System:0xC79 seeds
+  RandSeed from the DOS clock (sole caller is the entry) - the
+  source is missing `Randomize;`. Crt:0x31a is the ReadKey
+  routine (BIOS int 16h plus the 0x69f flag, sole call site is
+  main start) - the source is missing a bare `ReadKey;`. Both
+  are single-far-call shapes: probe, then recognizer plus gate.
+  Topology: TPC lays entry-first-fallthrough whenever the main
+  block is inline (minimal-program probe) - our entry-last
+  follows from the _C0/_C1 split, and the begin-call mechanism
+  itself is necessary (unreferenced procedures vanish from the
+  link, probe DEAD in this session plus recorded probe KEEP).
+  Frames align 19/19 on spans; only _C0/_C1/entry are extra.
+- M6 split cause found 2026-10-09: forcing one body group gets
+  a genuine Error 124 (line 14235), so the metric stands. In
+  bundle configuration the merged body meters 43558 against
+  32700 (without unit matching it is one group at 30334): the
+  unit-call marks plus the db-fallback cascade they force are
+  the excess. Lesson recorded: `import tpdecomp.reconstruct
+  as R` binds the reconstruct FUNCTION (package attribute
+  shadowing), not the module - patching `_STMT_TARGET` on it
+  silently does nothing; use importlib for module patching.
+  Next: calibrate TPC's true db-line cost (the model charges
+  80+ per wrapped line and admits the distortion); if cheaper,
+  the split may be artifactual and the body inlines.
