@@ -117,7 +117,11 @@ globals: the limit helper is fingerprinted, not offset-pinned,
 and the bundle gate counts each moved helper fixup. General
 `+ C` adds (`add ax, imm16`, including the two-`inc` `+ 2`)
 convert too (probe RNDADD); pre-entry sites convert through
-the mixed-piece path (nine sites). Scaled results stay bytes.
+the mixed-piece path (nine sites). Byte-array members convert
+indexed (`B024C[i] := Random(N) + C`, probe ARRSTORE): the
+constant index folds into the store address, so the bytes match
+a scalar store and only the rendering changes (11 sites in
+129D). Scaled results stay bytes.
 
 `ReadLn(Text, s)` converts in the main block (30 sites) and in
 plain pre-entry procedures (15 sites): file and string setups
@@ -132,8 +136,10 @@ setup, the fingerprinted integer arm, the word store, the
 terminator, and the IOResult check. TPC 7.01 lowers integer reads
 through its own per-link arm in the same 23-byte shape, so the
 gate substitutes the arm by fingerprint name; the arm's
-System-data pointer moves per link and stays masked. Byte and
-LongInt stores, pre-entry reads, and `Close` stay bytes.
+System-data pointer moves per link and stays masked. Byte-array
+members convert indexed (`Read(f, B024C[i])`, probe ARRSTORE;
+9 pre-entry sites, 8 `Read` plus 1 `ReadLn`); LongInt stores
+stay bytes.
 
 Word and LongInt assignment operators convert in the main block
 (23 zero, 39 const-arithmetic, 5 var-arithmetic, 10 long-form

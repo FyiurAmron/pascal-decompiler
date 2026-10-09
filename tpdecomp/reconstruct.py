@@ -597,20 +597,30 @@ def _qualify_read_sites(
         read_sites: Dict[int, Tuple[int, Tuple[str, int], bool, int]],
         text_names: Dict[int, str],
         word_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list
+        targets: Set[int], spans: list,
+        arrays: Optional[Dict[int, Tuple[str, int]]] = None
         ) -> Dict[int, Tuple[int, Tuple[str, int], bool, int]]:
     """Numeric Read sites safe to convert, shared by emitter and gate.
 
     The file must name a Text variable and the destination a
-    modeled Word/Integer global (Byte and LongInt destinations
-    stay unconverted: byte vars are unmodeled, the LongInt form
-    stores a double word the word arm never produces).
+    modeled Word/Integer global - or a byte-array member, which
+    renders indexed (probe ARRSTORE in
+    build/tmp/arrstore_probe.py). Byte and LongInt destinations
+    outside arrays stay unconverted: byte vars are unmodeled,
+    the LongInt form stores a double word the word arm never
+    produces.
     """
-    return {addr: (file_off, dest, terminator, length)
-            for addr, (file_off, dest, terminator, length)
-            in _qualify_shape_sites(read_sites, targets, spans).items()
-            if file_off in text_names and dest[0] == "word"
-            and dest[1] in word_names}
+    qualified: Dict[int, Tuple[int, Tuple[str, int], bool, int]] = {}
+    for addr, (file_off, dest, terminator, length) in \
+            _qualify_shape_sites(read_sites, targets, spans).items():
+        if file_off not in text_names:
+            continue
+        if dest[0] == "word" and dest[1] in word_names:
+            qualified[addr] = (file_off, dest, terminator, length)
+        elif dest[0] == "byte" and arrays is not None \
+                and _array_element(arrays, dest[1]) is not None:
+            qualified[addr] = (file_off, dest, terminator, length)
+    return qualified
 
 
 def _qualify_longdiv_sites(
@@ -1209,7 +1219,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      readints: Optional[Dict[int, Tuple[int, Tuple[str, int], bool, int]]] = None,
                      longdivs: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      long_names: Optional[Dict[int, str]] = None,
-                     randoms: Optional[Dict[int, Tuple[int, int, bool, int, int]]] = None
+                     randoms: Optional[Dict[int, Tuple[int, int, bool, int, int]]] = None,
+                     arrays: Optional[Dict[int, Tuple[str, int]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -1454,23 +1465,30 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                        span=(i.addr, i.addr + length)))
                     return advance
             rint = readints.get(i.addr) if readints else None
-            if rint is not None and rint[0] in text_names \
-                    and rint[1][0] == "word" \
-                    and rint[1][1] in (word_names or {}):
+            if rint is not None and rint[0] in text_names:
                 file_off, dest, terminator, length = rint
-                # The file is always explicit: pre-entry reads use
-                # the game's own disk file, never the standard pair.
-                name = "ReadLn" if terminator else "Read"
-                statement = (f"  {name}({text_names[file_off]}, "
-                             f"{word_names[dest[1]][0]});")
-                advance, total = idx, 0
-                while advance < len(insns) and total < length:
-                    total += len(insns[advance].raw)
-                    advance += 1
-                if total == length:
-                    lines.append(_Line(statement, nbytes=length, stmt=True,
-                                       span=(i.addr, i.addr + length)))
-                    return advance
+                if dest[0] == "word" and dest[1] in (word_names or {}):
+                    dname = word_names[dest[1]][0]
+                elif dest[0] == "byte" and arrays is not None:
+                    element = _array_element(arrays, dest[1])
+                    dname = None if element is None \
+                        else f"{element[0]}[{element[1]}]"
+                else:
+                    dname = None
+                if dname is not None:
+                    # The file is always explicit: pre-entry reads use
+                    # the game's own disk file, never the standard pair.
+                    name = "ReadLn" if terminator else "Read"
+                    statement = (f"  {name}({text_names[file_off]}, "
+                                 f"{dname});")
+                    advance, total = idx, 0
+                    while advance < len(insns) and total < length:
+                        total += len(insns[advance].raw)
+                        advance += 1
+                    if total == length:
+                        lines.append(_Line(statement, nbytes=length, stmt=True,
+                                           span=(i.addr, i.addr + length)))
+                        return advance
             ldiv = longdivs.get(i.addr) if longdivs else None
             if ldiv is not None and ldiv[0] in (long_names or {}) \
                     and ldiv[1] in (int_names or {}):
@@ -2128,6 +2146,7 @@ def _asm_groups(data: bytes,
                 progress: Optional[Callable[[str], None]] = None,
                 unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
+                arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                ) -> Tuple[List[List[_Line]], List[List[_Line]]]:
     """(pre-entry chunk groups, body groups) for an asm-dialect program.
 
@@ -2260,7 +2279,7 @@ def _asm_groups(data: bytes,
             readint_sites = _qualify_read_sites(
                 _readint_sites(split.pre_entry, pre_entry_relocs,
                                helpers),
-                text_names, word_names, targets, spans)
+                text_names, word_names, targets, spans, arrays)
             longdiv_sites = _qualify_longdiv_sites(
                 _longdiv_sites(split.pre_entry, pre_entry_relocs,
                                helpers),
@@ -2285,7 +2304,7 @@ def _asm_groups(data: bytes,
             word_names=word_names, readln=readln_sites,
             files=file_sites, readints=readint_sites,
             longdivs=longdiv_sites, long_names=long_names,
-            randoms=random_pre_sites)
+            randoms=random_pre_sites, arrays=arrays)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -2312,7 +2331,7 @@ def _asm_groups(data: bytes,
         conds=cond_sites, word_names=word_names,
         readln=readln_sites, files=file_sites,
         readints=readint_sites, longdivs=longdiv_sites,
-        long_names=long_names,
+        long_names=long_names, arrays=arrays,
         randoms=random_pre_sites) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
@@ -3908,6 +3927,29 @@ def _var_name_map(items, global_unit: Optional[str] = None
             or kind in ("text", "string")}
 
 
+def _byte_arrays(items, prefix: str = "") -> Dict[int, Tuple[str, int]]:
+    """Byte-array members for indexed rendering: base -> (name, size).
+
+    Only `bytes`-kind items qualify (dense-evidence arrays, probe
+    ARRSTORE in build/tmp/arrstore_probe.py); `filler` gaps never
+    index. Names match `_global_record` exactly (B + zero-padded
+    hex, holding element 0 at the base), qualified with `prefix`
+    like `_var_name_map` so cross-unit references render the same
+    way scalar ones do.
+    """
+    return {off: (f"{prefix}B{off:04X}", size)
+            for kind, off, size in items if kind == "bytes"}
+
+
+def _array_element(arrays: Dict[int, Tuple[str, int]], offset: int
+                   ) -> Optional[Tuple[str, int]]:
+    """(array name, index) holding `offset`, else None."""
+    for base, (name, size) in arrays.items():
+        if base <= offset < base + size:
+            return name, offset - base
+    return None
+
+
 def _visible_file_io(pre_groups: List[List[_Line]],
                       body_groups: List[List[_Line]]) -> bool:
     """Do the emitted Pascal statements perform file I/O?
@@ -4068,10 +4110,14 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             if global_unit is None:
                 var_section = _emit_var_section(var_items)
             var_names = _var_name_map(var_items, global_unit)
+        arrays = _byte_arrays(
+            var_items,
+            f"{global_unit}." if global_unit else "") if var_items else {}
         offsets = far_names.offsets if far_names else None
         pre_groups, body_groups = _asm_groups(data, code_units, offsets,
                                               var_names, progress,
-                                              unit_entries, sigs)
+                                              unit_entries, sigs,
+                                              arrays=arrays)
         # Statement conversion and chunking orphan labels: drop
         # definitions no emitted line references before anything
         # reads declarations or emits text below.

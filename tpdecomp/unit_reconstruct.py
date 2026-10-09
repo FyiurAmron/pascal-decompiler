@@ -29,7 +29,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _file_argument
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _file_argument
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -163,6 +163,7 @@ class _SpanCtx:
     body_start: int
     body_end: int
     sigs: Dict[int, Dict[int, "Signature"]] = field(default_factory=dict)
+    arrays: Dict[int, Tuple[str, int]] = field(default_factory=dict)
 
 
 @dataclass
@@ -525,10 +526,20 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
         if hit is not None:
             var_off, limit, is_var, addend, byte_length = hit
             stop = take(pos, byte_length)
-            entry = ctx.variables.get(var_off)
-            if stop is None or entry is None \
-                    or entry[1] not in ("word", "integer"):
+            if stop is None:
                 return None
+            entry = ctx.variables.get(var_off)
+            if entry is not None and entry[1] in ("word", "integer"):
+                target = f"{ctx.prefix}{entry[0]}"
+            else:
+                # Byte-array members render indexed (probe
+                # ARRSTORE); unnameable destinations fail the span
+                # as before.
+                element = _array_element(ctx.arrays, var_off)
+                if element is None:
+                    return None
+                ename, index = element
+                target = f"{ename}[{index}]"
             if is_var:
                 lentry = ctx.variables.get(limit)
                 if lentry is None or lentry[1] not in ("word", "integer"):
@@ -537,7 +548,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             else:
                 limit_text = str(limit)
             plus = f" + {addend}" if addend else ""
-            statement = f"  {ctx.prefix}{entry[0]} := Random({limit_text}){plus};"
+            statement = f"  {target} := Random({limit_text}){plus};"
             consumed.update(range(pos, stop))
             found.flats[first.addr] = (instructions[stop - 1].end, [statement])
             pos = stop
@@ -1017,9 +1028,18 @@ def unit_var_evidence(data: bytes, paragraph: int
                 continue
             hit = random_call(body, pos, helpers)
             if hit is not None:
-                note(hit[0], "word")
-                if hit[2]:
-                    note(hit[1], "word")
+                # A byte store evidences nothing new (this walk
+                # reports word/integer kinds only); the limit, when
+                # variable, evidences independently of the store.
+                var_off, limit, is_var, addend, byte_length = hit
+                total, sub = 0, pos
+                while total < byte_length:
+                    total += len(body[sub].raw)
+                    sub += 1
+                if body[sub - 1].raw[:1] == b"\xa3":
+                    note(var_off, "word")
+                if is_var:
+                    note(limit, "word")
                 pos += 1
                 continue
             hit = word_const_assign(body[pos])
@@ -1066,6 +1086,11 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
         elif item_kind == "integer":
             continue
         elif item_kind == "word" and kind == "word":
+            continue
+        elif item_kind == "bytes":
+            # Byte arrays are layout-final dense-evidence runs, not
+            # carvable filler: word evidence on a member refines
+            # nothing (element access still addresses the array).
             continue
         else:
             return None
@@ -1165,6 +1190,7 @@ def reconstruct_linked_unit(
     if global_record is None:
         return None
     fields, variables, global_size = global_record
+    arrays = _byte_arrays(global_items, prefix)
 
     procedures: List[str] = []
     bodies: List[Tuple[List[str], Dict[int, str]]] = []
@@ -1227,7 +1253,8 @@ def reconstruct_linked_unit(
                        {off: record_text[off] for off in run}, run,
                        run_ranges, tuple(starts), unit_entries,
                        unit_entries, code_units, system_seg, paragraph,
-                       body_start, body_end, sigs or {})
+                       body_start, body_end, sigs or {},
+                       arrays)
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             return None

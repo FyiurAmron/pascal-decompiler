@@ -1312,9 +1312,9 @@ def random_call(insns: List[Insn], index: int,
         - or -
         push word ptr [V]                 (variable limit)
         call far Random-limit helper
-        [inc ax]*                          (`+ 1` each, probe R3)
+        [inc ax]*                          (each `+ 1`, probe R3)
         [add ax, C]                       (`+ C`, probe RNDADD)
-        mov word ptr [W], ax
+        mov word ptr [W], ax | mov byte ptr [B], al
 
     The helper is matched by fingerprint (see helpers.py), not by
     offset, since System offsets move per program. The far call
@@ -1322,8 +1322,11 @@ def random_call(insns: List[Insn], index: int,
     the argument setup and result store are plain code, so a
     relocated instruction there means the bytes are not this shape.
     The addend is the inc chain plus the add immediate (`+ 2` is
-    the two-inc form, probe R4); long-scaled results (`xor dx, dx`
-    etc.) belong to the future longint-expression family.
+    the two-inc form, probe R4); the destination width rides
+    along untouched (word and byte stores share the 3-byte form),
+    so callers tell them apart by the offset, not the tuple.
+    Long-scaled results (`xor dx, dx` etc.) belong to the future
+    longint-expression family.
     """
     if index + 3 > len(insns):
         return None
@@ -1371,7 +1374,8 @@ def random_call(insns: List[Insn], index: int,
         used.append(rest[0])
         rest = rest[1:]
     if not rest or rest[0].mnemonic != "mov" or rest[0].reloc \
-            or rest[0].raw[:1] != b"\xa3" or len(rest[0].raw) != 3:
+            or rest[0].raw[:1] not in (b"\xa3", b"\xa2") \
+            or len(rest[0].raw) != 3:
         return None
     var_off = int.from_bytes(rest[0].raw[1:3], "little")
     used.append(rest[0])

@@ -18,7 +18,7 @@ from tpdecomp.project import link_objects, reconstruct_bundle
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.segments import analyse_unit, qualify_segments
 from tpdecomp.reconstruct import (
-    _cond_sites, _file_sites, _longdiv_sites, _plain_spans,
+    _byte_arrays, _cond_sites, _file_sites, _longdiv_sites, _plain_spans,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
     _qualify_file_sites, _qualify_longdiv_sites, _qualify_random_sites,
     _qualify_read_sites, _random_sites, _readint_sites, _readln_sites,
@@ -627,8 +627,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         split.pre_entry, pre_relocs, helpers)
     cond_sites, c_literals = _cond_sites(
         split.pre_entry, pre_relocs, helpers)
-    var_names = _var_name_map(
-        _var_items(original_data, split, pre_relocs), None)
+    gate_items = _var_items(original_data, split, pre_relocs)
+    var_names = _var_name_map(gate_items, None)
+    gate_arrays = _byte_arrays(gate_items)
     text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
     plain, _ = _plain_spans(
         split.pre_entry, pre_relocs, write_sites,
@@ -735,7 +736,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     for offset, shape in new_shapes.items():
         tpc_helpers.setdefault(shape.name, offset)
     assert {"file_assign", "file_open_reset", "file_open_rewrite",
-            "file_close", "io_check", "text_read_int",
+            "file_close", "io_check", "text_read_int", "text_readln",
             "text_write_close", "long_div", "str_insert", "str_eq",
             "text_write_str", "text_writeln", "text_write_long",
             "text_write_char", "random_limit"} <= set(tpc_helpers)
@@ -945,18 +946,21 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                       if k == "integer"}
     qualified_reads = _qualify_read_sites(
         _readint_sites(split.pre_entry, pre_relocs, helpers),
-        text_names, gate_word_names, file_targets, file_spans)
-    assert len(qualified_reads) == 70
-    assert sources["BOMBKI"].count("Read(TPD1BC4.G007E, ") == 70
+        text_names, gate_word_names, file_targets, file_spans,
+        gate_arrays)
+    assert len(qualified_reads) == 79
+    assert sources["BOMBKI"].count("Read(TPD1BC4.G007E, ") == 78
+    assert sources["BOMBKI"].count(
+        "ReadLn(TPD1BC4.G007E, TPD1BC4.B024C[21]);") == 1
     for address, (_, _, terminator, length) in sorted(qualified_reads.items()):
-        assert not terminator
         base = anchored(address, 8)
         expected_read = bytearray(split.pre_entry[address:address + length])
         assert expected_read[1:3] == (0x7E).to_bytes(2, "little")
         expected_read[6:8] = tpc_helpers["text_read_int"].to_bytes(
             2, "little")
         expected_read[8:10] = system_para.to_bytes(2, "little")
-        expected_read[14:16] = tpc_helpers["text_write_close"].to_bytes(
+        closer = "text_readln" if terminator else "text_write_close"
+        expected_read[14:16] = tpc_helpers[closer].to_bytes(
             2, "little")
         expected_read[16:18] = system_para.to_bytes(2, "little")
         expected_read[19:21] = tpc_helpers["io_check"].to_bytes(
@@ -1122,7 +1126,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             continue
         readint_converted += 1
     assert readint_converted == 3
-    assert sources["BOMBKI"].count("ReadLn(") == 48
+    assert sources["BOMBKI"].count("ReadLn(") == 49
     for dest in ("G01CA", "G01CC", "G01D0"):
         assert f"ReadLn(TPD1BC4.{dest});" in sources["BOMBKI"]
     converted += 3 * readln_converted + 3 * readint_converted
@@ -1450,7 +1454,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                         index += 1
                     assert total == byte_length
             assert converted_counts == {"write": 274, "cond": 164,
-                                        "readln": 2, "random": 155,
+                                        "readln": 2, "random": 166,
                                         "strassign": 10, "readint": 2}, \
                 converted_counts
         start = linked_segment * 16

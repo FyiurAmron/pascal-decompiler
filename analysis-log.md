@@ -2684,3 +2684,23 @@ and (25, 0) throughout and are omitted.
   numbers. One hue converter serves all (`_hue_esc`);
   `_color_verbose` is pure and pinned, `_color_enabled`
   replaced the dots-only gate.
+
+- Array-element byte destinations landed 2026-10-09 (probe
+  ARRSTORE in build/tmp/arrstore_probe.py: `B[i] := Random(N)
+  + C` and `Read(T, B[i])` compile to plain absolute byte
+  stores, the constant index folded into the address, so the
+  bytes match a scalar store and only the rendering changes).
+  `random_call` now accepts the `a2` store with the width
+  riding along untouched (callers tell word from byte by the
+  offset); `_byte_arrays`/`_array_element` map `bytes`-kind
+  items to indexed names, qualified with the unit prefix like
+  scalars. Two widening traps fixed together: unit evidence
+  notes only `a3` stores as words (a byte store is not word
+  evidence), and `refine_global_items` skips `bytes` items
+  instead of failing the whole refinement (either alone lost
+  every unit-evidenced word and collapsed 129D to OMF).
+  Conversions: 11 `Random` stores in 129D, 9 pre-entry reads
+  (8 `Read` plus the terminator-form `ReadLn` at 853Ah, whose
+  gate row patches the `text_readln` closer); 4 expression-
+  inline 0BE4h sites stay bytes. Metric: BOMBKI.PAS
+  (1910, 12624), TPD129D.PAS (3255, 1363) (70.5% pas).

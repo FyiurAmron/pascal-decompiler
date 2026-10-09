@@ -659,9 +659,9 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1901, 12695)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1910, 12624)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (3242, 1416)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (3255, 1363)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (203, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -2603,7 +2603,7 @@ def test_body_readln_statements_emit():
     text = reconstruct((Path(__file__).parent / "BOMBKI.EXE").read_bytes(),
                        "BOMBKI.EXE")
     found = [line for line in text.splitlines() if "ReadLn(" in line]
-    assert len(found) == 48
+    assert len(found) == 49
     stripped = [line.strip() for line in found]
     assert "ReadLn(G0564);" in stripped
     assert "ReadLn(G01D0);" in stripped
@@ -3250,7 +3250,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 3242 pascal, 1416 asm (69.6% pas)\n" in report
+    assert "TPD129D.PAS: 3255 pascal, 1363 asm (70.5% pas)\n" in report
     assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
         "[binary object, stdlib Crt equivalent]" in report
     assert "TPD0F5D.PAS: 723 pascal, 172 asm (80.8% pas)\n" in report
@@ -3299,7 +3299,9 @@ def test_bundle_decodes_second_unit():
     assert len(re.findall(r"^\s+if ", unit, re.M)) == 658
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
-    assert unit.count("Random(") == 155
+    assert unit.count("Random(") == 166
+    assert len(re.findall(r"TPD1BC4\.B024C\[\d+\]", unit)) == 11
+    assert "  TPD1BC4.B024C[0] := Random(7) + 60;" in unit.splitlines()
     # Checked prologues regenerate under the ambient {$S+}
     # (probe STACKCHECK): no hand-emitted pair, no directives.
     assert "TPDR1C71 + 02CDh" not in unit
