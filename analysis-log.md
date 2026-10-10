@@ -2307,6 +2307,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-10 | byte compares | (1559, 11789) | (599, 172) | (2245, 1013) | (200, 0) | 2 |
 | 2026-10-10 | unit goto-ifs | (1559, 11789) | (602, 159) | (2274, 890) | (200, 0) | 2 |
 | 2026-10-10 | forward goto-ifs | (1575, 11766) | (600, 127) | (2311, 534) | (200, 0) | 2 |
+| 2026-10-10 | signed evidence | (1575, 11766) | (600, 127) | (2406, 257) | (200, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -3292,6 +3293,14 @@ and (25, 0) throughout and are omitted.
   emit EB where the input has E9 - same trap as the
   shortenable bypass). 21 more in 129D, 8 in 0F5D, 3 in
   main. Verified by the bundle gate (byte-identical EXE).
+
+- Direction-free signed evidence 2026-10-10: unit evidence
+  marks Integer for signed jumps either way (like the main
+  map), carving F01BE to G01BE Integer and unlocking its 88
+  compare sites plus same-kind arithmetics. Evidence on
+  longint halves is dropped (layout wins - word compares of
+  long halves are normal); strings/texts still fail loud.
+  Verified by the bundle gate (byte-identical EXE).
 
 - 129D asm survey 2026-10-10: 145 asm blocks (600 lines)  block-by-block census toward 100% Pascal. Converted since:
   byte stores (17), byte-fed headers (22+), then-goto
