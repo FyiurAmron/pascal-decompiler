@@ -31,7 +31,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _byte_cell_names, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -1575,12 +1575,11 @@ def reconstruct_linked_unit(
         return None
     fields, variables, global_size = global_record
     arrays = _byte_arrays(global_items, prefix)
-    for base, (aname, size) in arrays.items():
+    for off, entry in _byte_cell_names(global_items).items():
         # Byte cells behind the condition catalog (see
         # if_cond_text): element names without the prefix the
         # callers add, kind "byte" no other consumer honors.
-        for i in range(size):
-            variables.setdefault(base + i, (f"B{base:04X}[{i}]", "byte"))
+        variables.setdefault(off, entry)
 
     procedures: List[str] = []
     bodies: List[Tuple[List[str], Dict[int, str]]] = []

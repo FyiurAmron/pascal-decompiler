@@ -4623,6 +4623,21 @@ def _byte_arrays(items, prefix: str = "") -> Dict[int, Tuple[str, int]]:
             for kind, off, size in items if kind == "bytes"}
 
 
+def _byte_cell_names(items, prefix: str = ""
+                     ) -> Dict[int, Tuple[str, str]]:
+    """Per-offset ("Bx[i]", "byte") entries for byte arrays.
+
+    Shared cell-naming rule for the main block and unit
+    models (see if_cond_text): element names without any
+    model-specific decoration beyond `prefix`, kind "byte"
+    which no word/integer consumer honors. Callers merge with
+    setdefault so scalar entries always win.
+    """
+    return {off + i: (f"{prefix}B{off:04X}[{i}]", "byte")
+            for kind, off, size in items if kind == "bytes"
+            for i in range(size)}
+
+
 def _array_element(arrays: Dict[int, Tuple[str, int]], offset: int
                    ) -> Optional[Tuple[str, int]]:
     """(array name, index) holding `offset`, else None."""
@@ -4878,6 +4893,14 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         arrays = _byte_arrays(
             var_items,
             f"{global_unit}." if global_unit else "") if var_items else {}
+        if var_items:
+            # Same byte-cell rule as the unit models (see
+            # _byte_cell_names): names come pre-qualified here
+            # since main consumers add no prefix.
+            for off, entry in _byte_cell_names(
+                    var_items,
+                    f"{global_unit}." if global_unit else "").items():
+                var_names.setdefault(off, entry)
         offsets = far_names.offsets if far_names else None
         pre_groups, body_groups = _asm_groups(data, code_units, offsets,
                                               var_names, progress,

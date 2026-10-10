@@ -667,7 +667,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1559, 11789)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1563, 11785)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (599, 140)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2294, 636)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -4035,7 +4035,7 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # (22 cross the new part boundaries as data; the last stays
     # a plain intra-part jump); the six reverted sites keep it
     # (their jumps still cross the statement parts as data).
-    assert main.count("label in another asm statement") == 90
+    assert main.count("label in another asm statement") == 87
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()
