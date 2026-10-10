@@ -124,7 +124,22 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    (Error-124 splitting, span recursion, chunk pinning) as a
    parameter. The compiler lowers every module identically and
    links segments, so today's three implementations are one
-   shape catalog with three layout backends; shared leaves
-   (`repeat_cond_text`, `loop_ok`, `boolean_call`) already
-   point that way. Pure refactor, gate-verified, no output
-   change by construction.
+   shape catalog with three layout backends; the catalog
+   (disasm.py) and the var models are already shared, and
+   main handles unit shapes through the same code paths.
+   Staged program, each stage gate-verified (pure-refactor
+   stages output-identical, no flag days): (1) shared
+   validators extracted from consider()/conds/goto branches;
+   (2) table-driven unit driver, behavior-identical; (3)
+   forward goto-if in both backends (speculative labels);
+   (4) unconditional goto plus if/else skeletons; (5)
+   main-level then-goto peephole; (6) multi-test repeats in
+   main; (7) Length-byte plus remaining triage; (8)-(9)
+   Write/Read/call-family convergence (pools stay
+   backend-specific, probe-first per shape); (10) single
+   driver function with backend hooks; (11) pre-entry
+   convergence last. Splitter plus far-goto feedback (main),
+   span/procedure layout plus literal runs (units), and chunk
+   pinning (pre-entry) stay backend-specific permanently.
+   Analysis through located spans/pieces/entries is out of
+   scope (feeds the engines, stays as is).
