@@ -3328,6 +3328,18 @@ and (25, 0) throughout and are omitted.
   or epilogue targets). Length-byte and forward-label
   machinery remain open.
 
+- Remainder verdicts 2026-10-10: P00FA 5+1 funnel and
+  7160 je-chains are ladder-class (direct rungs match no
+  7.x template - or-goto always trampolines per ORGB, all
+  directions and widths); mixed signed/unsigned dispatch
+  nests (P64C5/P8BE7 `jl/jg/ja` mixes) need else support
+  plus unmodelable unsigned rows; lone-reg then-blocks
+  veto on escaping EB transfers (coupled pair with the
+  unlabeled-target stay); div/long residue stays (no
+  family). Length tests/clears and the byte-add variant
+  converted (probes LENNE/LENEQ/SEMP/ADDV); the three
+  unit cond branches now share one commit_cond.
+
 - Engine unification 2026-10-10: one byte-cell rule
   (`_byte_cell_names`) feeds both the unit models and the
   main var_names, so the main block handles the shared
