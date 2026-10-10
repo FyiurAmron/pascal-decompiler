@@ -297,6 +297,94 @@ def word_const_assign(ins: Insn) -> Optional[Tuple[int, int]]:
     return (addr, value)
 
 
+def byte_const_assign(ins: Insn) -> Optional[Tuple[int, int]]:
+    """(data offset, value) for `mov byte ptr [imm16], imm8`, else None.
+
+    Item 4 statement catalog: `B[i] := N` compiles to exactly
+    this C6 06 form (probe BYTEMATRIX in
+    build/tmp/bytematrix_probe.py). Raw bytes decide; a
+    relocated word never qualifies. The value is the raw
+    unsigned byte.
+    """
+    if ins.reloc or ins.mnemonic != "mov" or ins.raw[:2] != b"\xC6\x06":
+        return None
+    if len(ins.raw) != 5:
+        return None
+    addr = int.from_bytes(ins.raw[2:4], "little")
+    return (addr, ins.raw[4])
+
+
+def byte_self_arith(insns: List[Insn], index: int
+                    ) -> Optional[Tuple[int, str, int, int]]:
+    """(data offset, op, arg, byte length) for `B[i] := ShortInt(B[i]) op N`.
+
+    Item 4 statement catalog: signed byte self-arithmetic
+    compiles to load, cbw, word op, truncating store (probes
+    SSSUB/SSADD/SSINC/SSDEC in build/tmp/bytematrix_probe.py -
+    plain Byte arithmetic instead zeroes ah with 30 E4). `inc`
+    and `dec` spell +1 and -1. Both memory words must name the
+    same offset with clear relocs.
+    """
+    if index + 4 > len(insns):
+        return None
+    load, ext, op, store = insns[index:index + 4]
+    if load.reloc or load.mnemonic != "mov" or load.raw[:1] != b"\xA0" \
+            or len(load.raw) != 3:
+        return None
+    if ext.reloc or ext.raw != b"\x98":
+        return None
+    if op.reloc:
+        return None
+    if op.raw[:1] == b"\x2D" and len(op.raw) == 3:
+        oper, arg = "-", int.from_bytes(op.raw[1:3], "little")
+    elif op.raw[:1] == b"\x05" and len(op.raw) == 3:
+        oper, arg = "+", int.from_bytes(op.raw[1:3], "little")
+    elif op.raw == b"\x40":
+        oper, arg = "+", 1
+    elif op.raw == b"\x48":
+        oper, arg = "-", 1
+    else:
+        return None
+    if store.reloc or store.mnemonic != "mov" or store.raw[:1] != b"\xA2" \
+            or len(store.raw) != 3:
+        return None
+    addr = int.from_bytes(load.raw[1:3], "little")
+    if int.from_bytes(store.raw[1:3], "little") != addr:
+        return None
+    return (addr, oper, arg,
+            len(load.raw) + len(ext.raw) + len(op.raw) + len(store.raw))
+
+
+def byte_add_word(insns: List[Insn], index: int
+                  ) -> Optional[Tuple[int, int, int]]:
+    """(word offset, byte offset, byte length) for `W := W + ShortInt(B[i])`.
+
+    Item 4 statement catalog: load, cbw, add, word store
+    (probe BSADDW in build/tmp/bytematrix_probe.py). Relocs
+    never qualify.
+    """
+    if index + 4 > len(insns):
+        return None
+    load, ext, add, store = insns[index:index + 4]
+    if load.reloc or load.mnemonic != "mov" or load.raw[:1] != b"\xA0" \
+            or len(load.raw) != 3:
+        return None
+    if ext.reloc or ext.raw != b"\x98":
+        return None
+    if add.reloc or add.mnemonic != "add" or add.raw[:2] != b"\x03\x06" \
+            or len(add.raw) != 4:
+        return None
+    if store.reloc or store.mnemonic != "mov" \
+            or store.raw[:1] != b"\xA3" or len(store.raw) != 3:
+        return None
+    byte_addr = int.from_bytes(load.raw[1:3], "little")
+    word_addr = int.from_bytes(add.raw[2:4], "little")
+    if int.from_bytes(store.raw[1:3], "little") != word_addr:
+        return None
+    return (word_addr, byte_addr,
+            len(load.raw) + len(ext.raw) + len(add.raw) + len(store.raw))
+
+
 def writeln_call(insns: List[Insn], index: int,
                  helpers: Dict[int, HelperShape]
                  ) -> Optional[Tuple[int, int, int]]:

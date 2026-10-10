@@ -15,8 +15,9 @@ from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
-                      trivial_call,
+from .disasm import (Insn, _label_decl, basm, boolean_call,
+                      byte_add_word, byte_const_assign, byte_self_arith,
+                      close_call, trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
                       long_arith_assign,
                       near_call_pair, num_cond, num_or_chain, or_chain,
@@ -962,6 +963,68 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 first.end, [f"  {ctx.prefix}{variable[0]} := {value};"])
             consumed.add(pos)
             pos += 1
+            continue
+        try:
+            bhit = byte_const_assign(first)
+        except Exception:
+            bhit = None
+        if bhit is not None:
+            offset, value = bhit
+            element = _array_element(ctx.arrays, offset)
+            if element is None:
+                # Unnameable destinations stay BASM (see
+                # long_arith_assign).
+                pos += 1
+                continue
+            ename, index = element
+            found.flats[first.addr] = (
+                first.end, [f"  {ename}[{index}] := {value};"])
+            consumed.add(pos)
+            pos += 1
+            continue
+        try:
+            bahit = byte_self_arith(instructions, pos)
+        except Exception:
+            bahit = None
+        if bahit is not None:
+            offset, oper, arg, byte_length = bahit
+            stop = take(pos, byte_length)
+            element = _array_element(ctx.arrays, offset) \
+                if stop is not None else None
+            if stop is None or element is None:
+                pos += 1
+                continue
+            ename, index = element
+            found.flats[first.addr] = (
+                instructions[stop - 1].end,
+                [f"  {ename}[{index}] := "
+                 f"ShortInt({ename}[{index}]) {oper} {arg};"])
+            consumed.update(range(pos, stop))
+            pos = stop
+            continue
+        try:
+            bshit = byte_add_word(instructions, pos)
+        except Exception:
+            bshit = None
+        if bshit is not None:
+            word_addr, byte_addr, byte_length = bshit
+            stop = take(pos, byte_length)
+            variable = ctx.variables.get(word_addr) \
+                if stop is not None else None
+            element = _array_element(ctx.arrays, byte_addr) \
+                if stop is not None else None
+            if stop is None or element is None or variable is None \
+                    or variable[1] not in ("word", "integer"):
+                pos += 1
+                continue
+            ename, index = element
+            found.flats[first.addr] = (
+                instructions[stop - 1].end,
+                [f"  {ctx.prefix}{variable[0]} := "
+                 f"{ctx.prefix}{variable[0]} + "
+                 f"ShortInt({ename}[{index}]);"])
+            consumed.update(range(pos, stop))
+            pos = stop
             continue
         hit = word_copy(instructions, pos)
         if hit is not None:
