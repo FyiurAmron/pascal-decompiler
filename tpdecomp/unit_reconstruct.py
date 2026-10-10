@@ -143,6 +143,22 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
                                      and ins.branch_target not in rendered):
             lines.append(f"    {_raw_db(ins)}")
             continue
+        # A shortenable jump to a resolved label renders as a
+        # plain jmp - but only when the original displacement
+        # never fit a byte: trial link proved TPC 7.01 emits EB
+        # where the input has E9 at |disp| <= 127 (129D @573D
+        # disp +126, 0F5D @3296 disp +125), shifting every later
+        # byte. The bundle gate verifies the encoding each link.
+        if ins.branch_target is not None and shortenable_jump(ins) \
+                and ins.branch_target in rendered:
+            disp = (ins.branch_target - ins.end) & 0xFFFF
+            if disp >= 0x8000:
+                disp -= 0x10000
+            if abs(disp) > 127:
+                lines.append("    " + basm(ins, rendered, system_seg,
+                                            code_units,
+                                            unit_entries=unit_entries))
+                continue
         note = db_note(ins, rendered, system_seg)
         if note is not None and ins.far_call is None:
             lines.append(f"    {_raw_db(ins)}")
