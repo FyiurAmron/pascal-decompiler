@@ -19,9 +19,10 @@ from .tpu import load_system_symbols
 #: Hue step between consecutive terse-mode progress dots, in degrees.
 _DOT_HUE_STEP = 30
 #: Fixed hue indexes into the same wheel: step cyan, number
-#: yellow. The brand runs the full rainbow instead.
+#: yellow, clean-rebuild green. The brand runs the full rainbow instead.
 _STEP_HUE_INDEX = 6
 _NUMBER_HUE_INDEX = 2
+_CLEAN_HUE_INDEX = 4
 
 #: ANSI reset / bright white / dim gray (the achromatic specials;
 #: hues go through _hue_esc).
@@ -191,7 +192,14 @@ def _bundle_table(files, rows, color: bool = False) -> None:
             padded = cell.ljust(widths[pos]) if pos == 0 \
                 else cell.rjust(widths[pos])
             if pos == 0:
-                painted.append(_white(padded) if color else padded)
+                if color:
+                    row = by_row.get(cell.strip())
+                    if row is not None and row.content_diffs == 0:
+                        painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
+                    else:
+                        painted.append(_white(padded))
+                else:
+                    painted.append(padded)
             else:
                 painted.append(_hue_text(padded, _NUMBER_HUE_INDEX)
                                if color else padded)

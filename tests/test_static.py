@@ -3729,6 +3729,25 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
     assert "System" not in rows
 
 
+def test_bundle_table_paints_clean_files_green(capsys):
+    """Zero-diff filenames go green instead of white."""
+    from tpdecomp.cli import _bundle_table, _hue_esc, _CLEAN_HUE_INDEX
+    from tpdecomp.ledger import LedgerRow
+    files = {
+        "A.PAS": "begin\nend.\n",
+        "BOMBKI.PAS": "begin\n  asm\n  end;\nend.\n",
+    }
+    rows = [LedgerRow("A.PAS", 10, 10, 0, 0, 1, 1),
+            LedgerRow("BOMBKI.PAS", 10, 12, 0, 2, 3, 3)]
+    _bundle_table(files, rows, color=True)
+    err = capsys.readouterr().err
+    green = _hue_esc(_CLEAN_HUE_INDEX)
+    assert green == "\x1b[38;2;0;255;0m"
+    assert f"{green}A.PAS" in err
+    assert f"{green}BOMBKI.PAS" not in err
+    assert "\x1b[97mBOMBKI.PAS" in err
+
+
 def test_bundle_table_cells_and_markers(capsys):
     """Table cells align, markers dangle, link-only rows join."""
     from tpdecomp.cli import _bundle_table
