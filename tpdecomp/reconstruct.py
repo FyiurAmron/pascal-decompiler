@@ -3341,14 +3341,17 @@ def _body_items(split: Split, labels: Dict[int, str],
             if rendered is None:
                 bw = byte_add_word(split.body, n)
                 if bw is not None:
-                    woff, boff, blen = bw
+                    soff, woff, boff, blen = bw
                     entry = var_names.get(woff)
+                    stored = var_names.get(soff)
                     bentry = var_names.get(boff)
                     if entry is not None \
                             and entry[1] in ("word", "integer") \
+                            and stored is not None \
+                            and stored[1] in ("word", "integer") \
                             and bentry is not None \
                             and bentry[1] == "byte":
-                        rendered = (entry[0],
+                        rendered = (stored[0],
                                     f"{entry[0]} + ShortInt({bentry[0]})",
                                     blen)
             if rendered is None:

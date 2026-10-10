@@ -356,12 +356,13 @@ def byte_self_arith(insns: List[Insn], index: int
 
 
 def byte_add_word(insns: List[Insn], index: int
-                  ) -> Optional[Tuple[int, int, int]]:
-    """(word offset, byte offset, byte length) for `W := W + ShortInt(B[i])`.
+                  ) -> Optional[Tuple[int, int, int, int]]:
+    """(store offset, addend offset, byte offset, byte length).
 
-    Item 4 statement catalog: load, cbw, add, word store
-    (probe BSADDW in build/tmp/bytematrix_probe.py). Relocs
-    never qualify.
+    Item 4 statement catalog: `D := S + ShortInt(B[i])`
+    compiles to load, cbw, add, word store (probe BSADDW in
+    build/tmp/bytematrix_probe.py, ADDV for distinct
+    destination and addend). Relocs never qualify.
     """
     if index + 4 > len(insns):
         return None
@@ -379,9 +380,8 @@ def byte_add_word(insns: List[Insn], index: int
         return None
     byte_addr = int.from_bytes(load.raw[1:3], "little")
     word_addr = int.from_bytes(add.raw[2:4], "little")
-    if int.from_bytes(store.raw[1:3], "little") != word_addr:
-        return None
-    return (word_addr, byte_addr,
+    store_addr = int.from_bytes(store.raw[1:3], "little")
+    return (store_addr, word_addr, byte_addr,
             len(load.raw) + len(ext.raw) + len(add.raw) + len(store.raw))
 
 

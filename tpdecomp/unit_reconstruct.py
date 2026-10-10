@@ -1045,20 +1045,24 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
         except Exception:
             bshit = None
         if bshit is not None:
-            word_addr, byte_addr, byte_length = bshit
+            store_addr, word_addr, byte_addr, byte_length = bshit
             stop = take(pos, byte_length)
             variable = ctx.variables.get(word_addr) \
+                if stop is not None else None
+            stored = ctx.variables.get(store_addr) \
                 if stop is not None else None
             element = _array_element(ctx.arrays, byte_addr) \
                 if stop is not None else None
             if stop is None or element is None or variable is None \
-                    or variable[1] not in ("word", "integer"):
+                    or variable[1] not in ("word", "integer") \
+                    or stored is None \
+                    or stored[1] not in ("word", "integer"):
                 pos += 1
                 continue
             ename, index = element
             found.flats[first.addr] = (
                 instructions[stop - 1].end,
-                [f"  {ctx.prefix}{variable[0]} := "
+                [f"  {ctx.prefix}{stored[0]} := "
                  f"{ctx.prefix}{variable[0]} + "
                  f"ShortInt({ename}[{index}]);"])
             consumed.update(range(pos, stop))
