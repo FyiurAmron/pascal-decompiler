@@ -3212,3 +3212,11 @@ and (25, 0) throughout and are omitted.
   repairs. Next: body Writes (same pattern plus splitter
   statement costs and far-goto interplay), then str_eq and
   multi-arg residues.
+
+- Combined CLI table 2026-10-10: `--project-dir` holds all
+  output until the link finishes, then prints one table
+  with pascal/asm/%pas plus the ledger columns (dynamic
+  widths, same white/yellow coding as the ratio lines).
+  `link_ledger` returns rows instead of rendered lines;
+  `--no-ledger` and skip paths render the same table with
+  dashed link cells.

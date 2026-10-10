@@ -154,37 +154,21 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
     return rows
 
 
-def format_ledger(rows: List[LedgerRow]) -> List[str]:
-    """Plain-text ledger table lines (callers add color)."""
-    lines = ["  file           orig  linked  para  diffs  relocs"]
-    for row in rows:
-        orig = str(row.orig_size) if row.orig_size is not None else "-"
-        linked = str(row.linked_size) if row.linked_size is not None \
-            else "-"
-        para = f"{row.linked_para:04X}" if row.linked_para is not None \
-            else "-"
-        diffs = str(row.content_diffs) if row.content_diffs is not None \
-            else "-"
-        lines.append(f"  {row.filename:14s} {orig:>5s} {linked:>6s} "
-                     f"{para:>4s} {diffs:>5s} "
-                     f"{row.orig_relocs}/{row.new_relocs}")
-    return lines
-
-
 #: Toolchains to try, best first (the bundle gate links BOMBKI
 #: under 7.01; plain 7.0 covers the rest).
 _TOOLCHAINS = ("7.01", "7.0")
 
 
 def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
-                ) -> Tuple[List[str], Optional[str]]:
-    """Compile the bundle and render its byte-perfection ledger.
+                ) -> Tuple[Optional[List[LedgerRow]], Optional[str],
+                           Optional[str]]:
+    """Compile the bundle and compare its linked segments.
 
-    Returns (report lines, toolchain version): the per-file
-    segment table on success, else a one-line note saying why
-    no link happened (no toolchain, no DOSBox, TPC errors).
-    Never raises for link problems; files are already written
-    by the time this runs.
+    Returns (rows, toolchain version, skip reason): the
+    per-file segment rows on success, else None rows with the
+    reason no link happened (no toolchain, no DOSBox, TPC
+    errors). Never raises for link problems; files are already
+    written by the time this runs.
     """
     from .dosbox import compile_all, compiler_dir, dosbox_cmd
     from .mapfile import parse_map
@@ -192,16 +176,14 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
     version = next((v for v in _TOOLCHAINS if compiler_dir(v) is not None),
                    None)
     if version is None or dosbox_cmd() is None:
-        return (["  ledger skipped: no Turbo Pascal toolchain or "
-                 "DOSBox-X"], None)
+        return (None, None, "no Turbo Pascal toolchain or DOSBox-X")
     sources = {fn[:-4]: contents for fn, contents in bundle.items()
                if fn.endswith(".PAS") and isinstance(contents, str)}
     try:
         out = compile_all(version, sources,
                           objects=link_objects(bundle), timeout=600)
     except FileNotFoundError:
-        return (["  ledger skipped: no Turbo Pascal toolchain or "
-                 "DOSBox-X"], None)
+        return (None, None, "no Turbo Pascal toolchain or DOSBox-X")
     stems = [fn[:-4] for fn in bundle
              if fn.endswith(".PAS") and not _UNIT_FILE.match(fn)]
     exe = next((out[stem + ".EXE"] for stem in stems
@@ -213,11 +195,9 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
             errors.extend(line.strip() for line in log.splitlines()
                           if "Error" in line or "Fatal" in line)
         detail = "; ".join(errors[:3]) if errors else "link produced no EXE"
-        return ([f"  ledger skipped: {detail}"], version)
+        return (None, version, detail)
     mmap = next((out[stem + ".MAP"] for stem in stems
                  if stem + ".MAP" in out), None)
     if mmap is None:
-        return (["  ledger skipped: link produced no MAP"], version)
-    rows = build_ledger(data, bundle, exe, parse_map(mmap))
-    return ([f"  ledger (linked with {version}):"] + format_ledger(rows),
-            version)
+        return (None, version, "link produced no MAP")
+    return (build_ledger(data, bundle, exe, parse_map(mmap)), version, None)

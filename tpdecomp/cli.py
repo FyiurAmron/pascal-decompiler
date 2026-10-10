@@ -122,12 +122,12 @@ def _report_ratio(filename: str, contents: str,
     share = 100.0 * pascal / total if total else 0.0
     marker = ""
     if has_object:
-        marker = " [binary object]"
+        marker = " [PAS+OBJ]"
         name = doc_only_name(contents)
         if name == "System":
-            marker = " [binary object, System unit equivalent]"
+            marker = " [PAS+OBJ == System equiv]"
         elif name is not None:
-            marker = f" [binary object, stdlib {name} equivalent]"
+            marker = f" [PAS+OBJ == {name} equiv]"
     if color:
         yellow = _hue_esc(_NUMBER_HUE_INDEX)
         line = (f"  {_white(filename)}: {yellow}{pascal}{_RESET} pascal, "
@@ -137,6 +137,87 @@ def _report_ratio(filename: str, contents: str,
         line = (f"  {filename}: {pascal} pascal, {asm} asm "
                 f"({share:.1f}% pas){marker}")
     print(line, file=sys.stderr)
+
+
+def _bundle_table(files, rows, color: bool = False) -> None:
+    """One combined per-file table: decompiled lines plus linked sizes.
+
+    Printed only once the link behind it is done, so ratios and
+    ledger rows always describe the same bundle. Columns align
+    on dynamic widths (numbers right, filenames left); filenames
+    whiten and numbers yellow exactly like _report_ratio.
+    """
+    names = sorted(fn for fn in files if fn.endswith(".PAS"))
+    by_row = {row.filename: row for row in rows or []}
+    extra = [row for row in rows or [] if row.filename not in files]
+    body = []
+    for filename in names + [row.filename for row in extra]:
+        row = by_row.get(filename)
+        if filename in files:
+            pascal, asm = code_ratio(files[filename])
+        else:
+            pascal, asm = None, None
+        if row is None:
+            ledger = ["-", "-", "-", "-", "-/-"]
+        else:
+            ledger = [
+                _cell(row.orig_size),
+                _cell(row.linked_size),
+                f"{row.linked_para:04X}" if row.linked_para is not None
+                else "-",
+                _cell(row.content_diffs),
+                f"{row.orig_relocs}/{row.new_relocs}",
+            ]
+        marker = _object_marker(files, filename)
+        if pascal is None:
+            cells = [filename, "-", "-", "-"] + ledger
+        else:
+            total = pascal + asm
+            share = 100.0 * pascal / total if total else 0.0
+            cells = [filename, str(pascal), str(asm), f"{share:.1f}"] + ledger
+        body.append((cells, marker))
+    header = ["file", "pascal", "asm", "%pas", "orig", "linked",
+              "para", "diffs", "relocs"]
+    widths = [len(cell) for cell in header]
+    for cells, _ in body:
+        for pos, cell in enumerate(cells):
+            widths[pos] = max(widths[pos], len(cell))
+    lines = ["  " + "  ".join(
+        cell.ljust(widths[pos]) if pos == 0 else cell.rjust(widths[pos])
+        for pos, cell in enumerate(header))]
+    for cells, marker in body:
+        painted = []
+        for pos, cell in enumerate(cells):
+            padded = cell.ljust(widths[pos]) if pos == 0 \
+                else cell.rjust(widths[pos])
+            if pos == 0:
+                painted.append(_white(padded) if color else padded)
+            else:
+                painted.append(_hue_text(padded, _NUMBER_HUE_INDEX)
+                               if color else padded)
+        line = "  " + "  ".join(painted)
+        if marker:
+            line += "  " + marker
+        lines.append(line)
+    for line in lines:
+        print(line, file=sys.stderr)
+
+
+def _cell(value) -> str:
+    """A ledger number cell, dashed when the link has no value."""
+    return str(value) if value is not None else "-"
+
+
+def _object_marker(files, filename: str) -> str:
+    """The binary-object note for a bundle PAS, else empty."""
+    if filename.endswith(".PAS") and filename[:-4] + ".OBJ" in files:
+        name = doc_only_name(files[filename])
+        if name == "System":
+            return "[PAS+OBJ == System equiv]"
+        if name is not None:
+            return f"[PAS+OBJ == {name} equiv]"
+        return "[PAS+OBJ]"
+    return ""
 
 
 def main(argv=None) -> int:
@@ -184,7 +265,7 @@ def main(argv=None) -> int:
             print(_color_verbose(line) if color else line, file=sys.stderr)
 
         def done(message):
-            print(f"\n{message}", file=sys.stderr)
+            print(f"{message}", file=sys.stderr)
     else:
         count = [0]
 
@@ -207,18 +288,21 @@ def main(argv=None) -> int:
                     path.write_bytes(contents)
                 else:
                     path.write_text(contents, newline="\n")
+            if a.no_ledger:
+                rows, version, note = None, None, None
+            else:
+                if a.verbose:
+                    log("ledger: linking bundle")
+                rows, version, note = link_ledger(data, files)
             elapsed = f"{time.monotonic() - start:.1f}"
             done(f"{white(name)}: {yellow(len(files))} bundle files in "
                  f"{white(directory)} in {yellow(elapsed)}s")
-            for filename in sorted(files):
-                if filename.endswith(".PAS"):
-                    _report_ratio(filename, files[filename],
-                                  has_object=filename[:-4] + ".OBJ" in files,
-                                  color=color)
-            if not a.no_ledger:
-                log("ledger: linking bundle")
-                for line in link_ledger(data, files)[0]:
-                    print(line, file=sys.stderr)
+            if rows is not None:
+                print(f"  ledger (linked with {version}):",
+                      file=sys.stderr)
+            elif note is not None:
+                print(f"  ledger skipped: {note}", file=sys.stderr)
+            _bundle_table(files, rows, color)
             return 0
         text = reconstruct(data, a.input, far_names=symbols, progress=log)
     except (NotImplementedError, ValueError) as e:

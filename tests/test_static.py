@@ -3675,13 +3675,82 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
-    assert "TPD129D.PAS: 3351 pascal, 1075 asm (75.7% pas)\n" in report
-    assert "_TPD1C0F.PAS: 25 pascal, 0 asm (100.0% pas) " \
-        "[binary object, stdlib Crt equivalent]" in report
-    assert "TPD0F5D.PAS: 723 pascal, 172 asm (80.8% pas)\n" in report
-    assert "TPD1BC4.PAS: 200 pascal, 0 asm (100.0% pas)\n" in report
-    assert "[binary object]" not in [
-        line for line in report.splitlines() if "BOMBKI.PAS" in line][0]
+    rows = {}
+    extra = {}
+    for line in report.splitlines():
+        tokens = line.split()
+        if not tokens:
+            continue
+        if tokens[0].endswith(".PAS"):
+            rows[tokens[0]] = tokens[1:]
+        elif tokens[0] == "System":
+            extra[tokens[0]] = tokens[1:]
+    assert rows["TPD129D.PAS"][:3] == ["3351", "1075", "75.7"]
+    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12C6", "0",
+                                       "1288/1288"]
+    assert rows["TPD0F5D.PAS"][:3] == ["723", "172", "80.8"]
+    assert rows["TPD1BC4.PAS"][:3] == ["200", "0", "100.0"]
+    assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
+    assert rows["_TPD1C0F.PAS"][8:] == [
+        "[PAS+OBJ", "==", "Crt", "equiv]"]
+    assert rows["BOMBKI.PAS"][:3] == ["1906", "11789", "13.9"]
+    assert len(rows["BOMBKI.PAS"]) == 8
+    assert extra["System"][0:3] == ["-", "-", "-"]
+    # Numeric cores align across rows (markers dangle past them).
+    cores = [line.split("  [")[0].rstrip() for line in report.splitlines()
+             if line.split() and (line.split()[0] in rows
+                                  or line.split()[0] in extra)]
+    assert len({len(core) for core in cores}) == 1
+
+
+def test_cli_table_without_link_has_dashes(tmp_path, capsys):
+    """--no-ledger prints the same table with dashed link columns."""
+    from tpdecomp.cli import main
+    out = tmp_path / "bundle"
+    assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
+                 "--project-dir", out.as_posix(), "--no-ledger"]) == 0
+    report = capsys.readouterr().err
+    assert "linked with" not in report
+    rows = {}
+    for line in report.splitlines():
+        tokens = line.split()
+        if tokens and tokens[0].endswith(".PAS"):
+            rows[tokens[0]] = tokens[1:]
+    assert rows["TPD129D.PAS"] == ["3351", "1075", "75.7", "-", "-",
+                                   "-", "-", "-/-"]
+    assert rows["_TPD1C0F.PAS"][8:] == [
+        "[PAS+OBJ", "==", "Crt", "equiv]"]
+    assert "System" not in rows
+
+
+def test_bundle_table_cells_and_markers(capsys):
+    """Table cells align, markers dangle, link-only rows join."""
+    from tpdecomp.cli import _bundle_table
+    from tpdecomp.ledger import LedgerRow
+    files = {
+        "BOMBKI.PAS": "begin\n  asm\n  end;\nend.\n",
+        "TPD1C71.PAS": "unit TPD1C71;\ninterface\nprocedure TPDR1C71;\n"
+                       "{$L TPD1C71.OBJ}\nimplementation\n"
+                       "procedure TPDR1C71; external;\nend.\n",
+        "TPD1C71.OBJ": b"obj",
+    }
+    rows = [LedgerRow("BOMBKI.PAS", 10, 12, 0, 2, 3, 3),
+            LedgerRow("TPD1C71.PAS", 6, 6, 9, 0, 1, 1),
+            LedgerRow("System", None, 6, 10, None, 0, 1)]
+    _bundle_table(files, rows, color=False)
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0].split() == ["file", "pascal", "asm", "%pas", "orig",
+                                "linked", "para", "diffs", "relocs"]
+    body = {}
+    for line in lines[1:]:
+        tokens = line.split()
+        body[tokens[0]] = tokens[1:]
+    assert body["BOMBKI.PAS"][:3] == ["2", "2", "50.0"]
+    assert body["BOMBKI.PAS"][3:8] == ["10", "12", "0000", "2", "3/3"]
+    assert body["TPD1C71.PAS"][8:] == ["[PAS+OBJ]"]
+    assert body["System"][:4] == ["-", "-", "-", "-"]
+    cores = [line.split("  [")[0].rstrip() for line in lines]
+    assert len({len(core) for core in cores}) == 1
 
 
 def test_bundle_decodes_second_unit():

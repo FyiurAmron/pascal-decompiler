@@ -11,13 +11,13 @@ per phase plus a summary with elapsed time; `-v` prints each
 phase with its timing instead of dots. On a live terminal each
 dot cycles hue (30 degrees per dot) and verbose lines paint
 gray time, cyan step, yellow numbers; pipes, `NO_COLOR`, and
-dumb terminals stay plain. With `--project-dir` the per-unit
-report is followed by a link ledger when a toolchain and
-DOSBox-X are available (skipped otherwise, `--no-ledger`
-forces the skip): the bundle is linked and every file gets
-one row with its original segment size, linked size and
-paragraph, reloc-masked differing bytes, and relocation
-counts either side.
+dumb terminals stay plain. With `--project-dir` the bundle is
+linked first when a toolchain and DOSBox-X are available
+(skipped otherwise, `--no-ledger` forces the skip), and one
+combined table follows: per file, pascal/asm/%pas columns
+plus the link ledger (original segment size, linked size
+and paragraph, reloc-masked differing bytes, relocation
+counts either side).
 
 ## What it does
 * **EXE**: MZ + relocations -> main code segment -> Capstone (16-bit) -> drop compiler glue
@@ -63,9 +63,9 @@ decompiled. `db` needs no rule of its own: it only occurs inside `asm`
 blocks, so it counts as asm there like any other instruction. The goal is
 asm == 0 with byte-accuracy held; data recognition is tracked separately
 by string record counts, so data tables never pollute the code-conversion
-number. Units backed by a linked binary object carry a `[binary object]`
+number. Units backed by a linked binary object carry a `[PAS+OBJ]`
 marker next to their numbers; documentation-only stubs name the standard
-library they stand for (`[binary object, stdlib Crt equivalent]`).
+library they stand for (`[PAS+OBJ == Crt equiv]`).
 
 ## Not done
 * Parameter names/types, result types, locals (argument *count* is detected and flagged),
