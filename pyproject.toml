@@ -16,4 +16,6 @@ packages = ["tpdecomp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["dosbox: needs DOSBox-X plus a Turbo Pascal compiler (skipped if unavailable)"]
+addopts = ["-m", "not slow"]
+markers = ["dosbox: needs DOSBox-X plus a Turbo Pascal compiler (skipped if unavailable)",
+           "slow: full rebuilds, links or emulator runs (default suite skips these; run with -m '' for everything)"]

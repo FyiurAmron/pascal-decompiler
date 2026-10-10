@@ -44,6 +44,9 @@ instead, except when reproducing a direct quotation verbatim.
   with every commit that modifies codegen (baseline 2026-10-05:
   BOMBKI 13.0s, OTCHLAN 5.1s). Run test suites with `pytest -v`
   and CLI checks with `de.py -v` so phase timings are visible.
+  Test budget is 30s literally: plain `pytest` runs the fast
+  subset only (`slow`-marked rebuild/link/emulator tests stay
+  out); full verification is `pytest -m ""`.
 - Verify the worktree, then commit and push when the current task is complete.
 
 ## Autonomy

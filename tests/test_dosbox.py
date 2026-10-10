@@ -32,7 +32,7 @@ from tpdecomp.disasm import (close_call, disassemble, random_call,
                            str_eq_cmp, write_stmt)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
-pytestmark = pytest.mark.dosbox
+pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
 
 
 def get(tp, file):
@@ -528,7 +528,7 @@ def _tpc_standard_files(code: bytes, relocs) -> tuple:
     return found[0], found[1]
 
 
-def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
+def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle, bombki_analysis, bombki_segments):
     """The union: Pascal main segment plus source/OMF linked units.
     allowing only the measured native-WriteLn substitutions in source
     unit 1BC4h. Opaque segments are byte-identical after relocation words
@@ -539,7 +539,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     _require_toolchain("7.01")
     original_data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     original = parse_mz(original_data)
-    bundle = reconstruct_bundle(original_data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
     objects = link_objects(bundle)
@@ -557,7 +557,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # compiler startup glue was. Far calls whose opcodes the
     # disassembly cannot resolve (misclassified string records,
     # misaligned code gaps) stay as db data.
-    art, split, original_system_seg, _, pre_relocs = analyse(original_data)
+    art, split, original_system_seg, _, pre_relocs = bombki_analysis
     _, _, code_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
     resolved_pre = {i.addr + 3 for insns in code_insns.values()
                     for i in insns if i.far_call is not None}
@@ -1087,7 +1087,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # the System segment also carries its three startup/Halt calls.
     linked_segments = {}
     kinds = {segment.paragraph: segment.kind
-             for segment in qualify_segments(original_data)}
+             for segment in bombki_segments}
     for start_para, _ in original.relocation_segment_ranges()[1:]:
         if kinds.get(start_para) == "filler":
             continue

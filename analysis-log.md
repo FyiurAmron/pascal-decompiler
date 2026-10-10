@@ -3231,3 +3231,23 @@ and (25, 0) throughout and are omitted.
   never fuse); index maps stay valid (goto bookkeeping is
   local and runs first). Verified by the bundle gate (byte-
   identical EXE) plus relist stability.
+
+- Test suite speedup 2026-10-10: `tests/test_static.py`
+  ran 186 tests in ~310s, nearly all of it repeated full
+  BOMBKI reconstructions (~30 default-arg bundle/text
+  builds across tests, zero cross-test sharing). Session
+  fixtures (`bombki_data/bundle/text` in conftest.py, same
+  read-only dict shared - no test mutates it; the
+  determinism test keeps local builds by design) cut it to
+  ~114s with identical results. Next options if needed:
+  the same treatment for OTCHLAN builds and the DOSBox
+  suite's repeated links, or xdist (new dep, emulator
+  contention) - neither justified yet.
+
+- 30s test budget 2026-10-10: `tests/test_static.py` took
+  ~114s even after session fixtures (CLI end-to-end
+  rebuilds, variant builds and corpus loops dominate).
+  `slow`-marked tests now stay out of the default run
+  (select with `-m slow`, everything with `-m ""`); plain
+  `pytest` is the fast subset at ~27s. Full static plus
+  emulator coverage still runs on demand and in CI.

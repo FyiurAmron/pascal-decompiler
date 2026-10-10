@@ -197,9 +197,9 @@ def test_pre_entry_region_without_code_evidence_is_unclassified():
     ("BOMBKI.EXE", "WriteLn('NOSISZ ZE SOBA:');"),
     ("OTCHLAN.EXE", "db 04h, '****'"),
 ])
-def test_large_executable_pre_entry_data_is_compiled_and_wrapped(name, needle):
-    data = (Path(__file__).parent / name).read_bytes()
-    text = reconstruct(data, name)
+def test_large_executable_pre_entry_data_is_compiled_and_wrapped(
+        name, needle, bombki_text, otchlan_text):
+    text = bombki_text if name == "BOMBKI.EXE" else otchlan_text
     assert needle in text
     assert "0E0h" in text  # high byte encoded as numeric
     # TPC 7.0 rejects source lines over 127 chars
@@ -324,6 +324,7 @@ def test_unit_args_flagged(sub, ver):
 
 
 @pytest.mark.parametrize("sub", ["tp70", "tp55"])
+@pytest.mark.slow
 def test_output_is_deterministic(sub):
     for f in ("HELLO.EXE", "UNIT2.TPU"):
         d = fx(sub, f)
@@ -520,6 +521,7 @@ def test_first_crossed_matches_convert_crossed():
             brute(items, marks, def_index)
 
 
+@pytest.mark.slow
 def test_cli(tmp_path, capsys):
     p = tmp_path / "x.exe"
     p.write_bytes(fx("tp70", "HELLO.EXE"))
@@ -649,7 +651,7 @@ def test_reindent_nests_without_touching_bytes():
     assert same == commented and indented == []
 
 
-def test_bundle_code_ratio_pins():
+def test_bundle_code_ratio_pins(bombki_bundle):
     """Per-unit decompiled/asm counts for the BOMBKI bundle.
 
     The main program is almost entirely BASM blocks; the
@@ -662,8 +664,7 @@ def test_bundle_code_ratio_pins():
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
-    bundle = reconstruct_bundle(
-        (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
+    bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1604, 11789)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (605, 172)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2651, 1075)
@@ -828,6 +829,7 @@ def test_near_jump_to_label_is_emitted_as_data():
 
 
 @pytest.mark.parametrize("name", ["BOMBKI.EXE", "OTCHLAN.EXE"])
+@pytest.mark.slow
 def test_large_executable_chunk_procedures_fit_metric(name):
     data = (Path(__file__).parent / name).read_bytes()
     text = reconstruct(data, name)
@@ -874,10 +876,11 @@ def test_body_calls_cover_pieces_and_begin_calls_the_rest(name, markers,
     assert len(called | set(begin)) == len(pre)   # full coverage
 
 
-def test_far_names_name_system_calls():
+@pytest.mark.slow
+def test_far_names_name_system_calls(bombki_text):
     from tpdecomp.tpu import SystemSymbols
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    plain = reconstruct(data, "BOMBKI.EXE")
+    plain = bombki_text
     assert "System.ParamCount" not in plain
     syms = SystemSymbols({0x59D: "ParamCount"})
     named = reconstruct(data, "BOMBKI.EXE", far_names=syms)
@@ -989,7 +992,7 @@ def test_far_gotoif_pins_name_its_head(monkeypatch):
     assert exc.value.addrs == [0x1234]
 
 
-def test_body_word_stores_become_pascal_statements():
+def test_body_word_stores_become_pascal_statements(bombki_text, bombki_analysis):
     """BOMBKI body: 89 stores convert, names and signs exact.
 
     Every body C7 06 site with a word-typed global becomes
@@ -1003,10 +1006,10 @@ def test_body_word_stores_become_pascal_statements():
     import re
     from tpdecomp.reconstruct import _body_items
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, _, _, _ = analyse(data)
+    art, split, _, _, _ = bombki_analysis
     plain = _body_items(split, {}, None, None, None, None, None)
     assert not [line for line in plain if line.stmt]
-    text = reconstruct(data, "BOMBKI.EXE")
+    text = bombki_text
     found = re.findall(r"^\s+(G[0-9A-F]+) := (.+);$", text, re.M)
     words = [(name, value) for name, value in found
              if re.fullmatch(r"-?\d+", value)]
@@ -1018,7 +1021,7 @@ def test_body_word_stores_become_pascal_statements():
     assert sum(1 for name, _ in words if name == "G01D6") == 90
 
 
-def test_writeln_call_shape_recognised():
+def test_writeln_call_shape_recognised(bombki_analysis):
     """`WriteLn(Text, 'literal')` sites: 230 in BOMBKI, 28 bytes each.
 
     The shape is the argument sequence plus three far calls identified
@@ -1028,7 +1031,7 @@ def test_writeln_call_shape_recognised():
     the piece to convert (that is TPC's literal hoisting).
     """
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -1093,7 +1096,7 @@ def test_writeln_call_rejects_near_shape():
     assert writeln_call(moved, 0, helpers) is None
 
 
-def test_write_stmt_general_shapes():
+def test_write_stmt_general_shapes(bombki_analysis):
     """Compositional Write/WriteLn over argument lists of any length.
 
     The game links arities from one bare long to a twelve-argument
@@ -1107,7 +1110,7 @@ def test_write_stmt_general_shapes():
     """
     from tpdecomp.disasm import write_stmt, writeln_call, write_mixed_call
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, _ = analyse(data)
+    art, split, system_seg, _, _ = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -1165,7 +1168,7 @@ def test_write_stmt_general_shapes():
                                        0, set())), 0, shapes) is None
 
 
-def test_str_const_assign_shape_recognised():
+def test_str_const_assign_shape_recognised(bombki_text, bombki_analysis):
     """`S := 'literal'` sites: 2 in BOMBKI, 19 bytes each.
 
     The shape is the (literal, variable, maxlen) argument sequence plus
@@ -1202,7 +1205,7 @@ def test_str_const_assign_shape_recognised():
     assert str_const_assign(moved, 0, helpers) is None
     # BOMBKI-anchored: both sites name string records into G0564.
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     real_helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -1220,11 +1223,11 @@ def test_str_const_assign_shape_recognised():
     assert sites == [(0x2BAB, 0x0564, 0x2B75, 19),
                      (0x381F, 0x0564, 0x36EB, 19)]
     assert all(lit in records for _, _, lit, _ in sites)
-    text = reconstruct(data, "BOMBKI.EXE")
+    text = bombki_text
     assert "  G0564: string; { ds:0564h }" in text
 
 
-def test_str_eq_cmp_shape_recognised():
+def test_str_eq_cmp_shape_recognised(bombki_analysis):
     """String equality compares: 160 in BOMBKI, setup plus jcc each.
 
     The shape is the (variable, literal) argument sequence, one far
@@ -1270,7 +1273,7 @@ def test_str_eq_cmp_shape_recognised():
     # uncovered (5FBD '%.' goes through the Write-arity shape with
     # width words via helper 0789h instead).
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     real_helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -1295,7 +1298,7 @@ def test_str_eq_cmp_shape_recognised():
     assert uncovered <= {lit for _, _, lit, _, _, _ in span16}
 
 
-def test_write_mixed_call_shape_recognised():
+def test_write_mixed_call_shape_recognised(bombki_analysis):
     """One Write arity: (Long, String, Long, Char), 16 sites, 67 bytes.
 
     The shape is the file setup, two Integer-promoted longs, one
@@ -1369,7 +1372,7 @@ def test_write_mixed_call_shape_recognised():
     assert write_mixed_call(moved, 0, helpers) is None
     # BOMBKI-anchored: 16 identical-argument sites at 67 bytes.
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     real_helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -1399,7 +1402,7 @@ def test_pascal_string_literal_escapes_shortstring_bytes():
     assert _pas_string_literal(b"A\x01B\x80\xff") == "'A'#1'B'#128#255"
 
 
-def test_plain_span16_converts_ifs():
+def test_plain_span16_converts_ifs(bombki_text):
     """Span16 68BCh: conditions plus bodies go native together.
 
     Ten spans are plain now; span16 contributes 51 WriteLn, 12 mixed
@@ -1410,7 +1413,7 @@ def test_plain_span16_converts_ifs():
     """
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    text = reconstruct(data, "BOMBKI.EXE")
+    text = bombki_text
     assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 225
     # 106 pre-entry plus 158 body then-block compares; the 23
     # far-goto exits dissolve back to assembler bytes through
@@ -1424,7 +1427,7 @@ def test_plain_span16_converts_ifs():
     assert "{ code-referenced Pascal short string at 2B75h }" in text
 
 
-def test_plain_span05_converts_writeln_and_assign():
+def test_plain_span05_converts_writeln_and_assign(bombki_text):
     """Span05 36F4h: seven WriteLn plus one string assignment go native.
 
     The run's eight records regenerate in first-use order across both
@@ -1434,7 +1437,7 @@ def test_plain_span05_converts_writeln_and_assign():
     """
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    text = reconstruct(data, "BOMBKI.EXE")
+    text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
     assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 225
@@ -1443,7 +1446,7 @@ def test_plain_span05_converts_writeln_and_assign():
     assert "{ code-referenced Pascal short string at 2B75h }" in text
 
 
-def test_data_base_pad_covers_hidden_file_io():
+def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
     """TPC uses ds:0050h with file I/O hidden in asm, ds:0052h with it.
 
     The var model claims ds:0052h (true for the original, whose file
@@ -1457,7 +1460,7 @@ def test_data_base_pad_covers_hidden_file_io():
     """
     from tpdecomp.reconstruct import _Line, _visible_file_io
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    text = reconstruct(data, "BOMBKI.EXE")
+    text = bombki_text
     assert "P0050" not in text              # pad gone: file I/O is visible
     assert "  G0052: Integer; { ds:0052h }" in text
     assert "WriteLn('" in text                # the visible file calls
@@ -1476,13 +1479,12 @@ def test_data_base_pad_covers_hidden_file_io():
     assert "code-referenced Pascal short string at 5186h" not in text
     assert max(len(line) for line in text.splitlines()
                if line.startswith("  WriteLn(")) <= 120
-    assert "P0050" not in reconstruct(
-        (Path(__file__).parent / "OTCHLAN.EXE").read_bytes(), "OTCHLAN.EXE")
+    assert "P0050" not in otchlan_text
     assert not _visible_file_io([], [[_Line("  G01D6 := 11;", stmt=True)]])
     assert _visible_file_io([], [[_Line("  Writeln(T, S);", stmt=True)]])
 
 
-def test_unreferenced_gap_fillers_use_common_scalar_types():
+def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
     """Common-size gaps use frequent scalar spellings, not inferred semantics."""
     from tpdecomp.data_layout import gap_filler_type
     from tpdecomp.reconstruct import _emit_var_section
@@ -1526,7 +1528,7 @@ def test_unreferenced_gap_fillers_use_common_scalar_types():
                         "  G0056: Word;", "  F0058: Integer;"]
 
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    text = reconstruct(data, "BOMBKI.EXE")
+    text = bombki_text
     assert "F0064: Integer; { unreferenced gap at ds:0064h }" in text
     assert "F0072: Integer; { unreferenced gap at ds:0072h }" in text
 
@@ -1582,7 +1584,7 @@ def test_word_copy_shape():
     assert word_copy([src, store], 0) is None
 
 
-def test_or_chain_shape():
+def test_or_chain_shape(bombki_analysis):
     """`or` of string equalities: je-run plus terminal jne, one header.
 
     Probe ORN in build/tmp/bool_probe.py proves TPC threads an `or`
@@ -1622,7 +1624,7 @@ def test_or_chain_shape():
     from tpdecomp.reconstruct import analyse
     from tpdecomp.helpers import shape_offsets
     mz = parse_mz(data)
-    _, _, system_seg, _, _ = analyse(data)
+    _, _, system_seg, _, _ = bombki_analysis
     bounds = dict(mz.relocation_segment_ranges())
     shapes = shape_offsets(mz.image[system_seg * 16:bounds[system_seg] * 16])
     heads = {}
@@ -1715,7 +1717,7 @@ def test_num_or_chain_shape():
     assert num_or_chain(over, 0) is None
 
 
-def test_unit_numeric_or_pairs_convert():
+def test_unit_numeric_or_pairs_convert(bombki_bundle):
     """129D numeric `or` ladders go native whole.
 
     The 49E1 dispatch ladder (and its twins) tests one variable
@@ -1727,7 +1729,7 @@ def test_unit_numeric_or_pairs_convert():
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    src = reconstruct_bundle(data, "BOMBKI.EXE")["TPD129D.PAS"]
+    src = bombki_bundle["TPD129D.PAS"]
     firsts = [line for line in src.splitlines()
               if line.strip().startswith("if (") and "'" not in line]
     assert len(firsts) == 32
@@ -1735,7 +1737,7 @@ def test_unit_numeric_or_pairs_convert():
     assert "  if (TPD1BC4.G01B2 = 3) or (TPD1BC4.G01B2 = 4) then begin" in firsts
 
 
-def test_unit_var_evidence_129d():
+def test_unit_var_evidence_129d(bombki_analysis):
     """Unit-evidenced word/integer kinds for 129D's refined offsets.
 
     The emitter's own kind rules run over the spans: `cdq` longs
@@ -1750,7 +1752,7 @@ def test_unit_var_evidence_129d():
     from tpdecomp.unit_reconstruct import refine_global_items, unit_var_evidence
     from tpdecomp.reconstruct import _var_items, analyse
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    _, main_split, _, _, main_relocs = analyse(data)
+    _, main_split, _, _, main_relocs = bombki_analysis
     model = {off: kind for kind, off, _ in
              _var_items(data, main_split, main_relocs)}
     merged = {}
@@ -1804,7 +1806,7 @@ def test_noncanonical_direction_stays_data():
     assert db_note(mem, {}) is None
 
 
-def test_read_int_call_shapes():
+def test_read_int_call_shapes(bombki_analysis):
     """Numeric `Read`/`ReadLn`: 85 sites, file plus int arm plus store.
 
     Probe RD701 in build/tmp/rd701_probe.py proves the shape: file
@@ -1822,7 +1824,7 @@ def test_read_int_call_shapes():
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -1864,7 +1866,7 @@ def test_read_int_call_shapes():
     assert sum(1 for _, d, _, _ in sites if d[0] == "byte") == 9
 
 
-def test_word_arith_shapes():
+def test_word_arith_shapes(bombki_analysis):
     """Word/long assignment operators: inline load-op-store shapes.
 
     Probes ARTOP/ARTOP2 in build/tmp/artop_probe.py and
@@ -1928,7 +1930,7 @@ def test_word_arith_shapes():
     from tpdecomp.segments import analyse_unit
     from tpdecomp.mz import parse_mz
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, _, _, pre_relocs = analyse(data)
+    art, split, _, _, pre_relocs = bombki_analysis
     body = list(split.body)
     idx = {ins.addr: n for n, ins in enumerate(body)}
     assert word_arith_assign(body, idx[0xF02D]) == \
@@ -1967,7 +1969,7 @@ def test_word_arith_shapes():
     assert counts["units"] == [22, 66, 199]
 
 
-def test_num_cond_shapes():
+def test_num_cond_shapes(bombki_analysis):
     """Numeric then-only ifs: cmp plus skip jump, join past the header.
 
     Probes COND1/COND2 in build/tmp/cond1_probe.py and
@@ -2018,7 +2020,7 @@ def test_num_cond_shapes():
     # Game anchors: B280 equality, D0D9 signed relational.
     from tpdecomp.reconstruct import analyse
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    _, split, _, _, _ = analyse(data)
+    _, split, _, _, _ = bombki_analysis
     body = list(split.body)
     idx = {ins.addr: n for n, ins in enumerate(body)}
     assert num_cond(body, idx[0xB280]) == \
@@ -2040,7 +2042,7 @@ def test_num_cond_shapes():
     assert found[("reg", False, 0, "jne")] == 5
 
 
-def test_repeat_end_shapes():
+def test_repeat_end_shapes(bombki_analysis):
     """Repeat loops: boolean-call and exit-plus-back-jump ends.
 
     Probe REP1 in build/tmp/rep1_probe.py maps both lowerings:
@@ -2069,7 +2071,7 @@ def test_repeat_end_shapes():
     # Game anchors: E304's exit plus back-jump, EF02's KeyPressed.
     from tpdecomp.reconstruct import analyse
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    _, split, _, _, _ = analyse(data)
+    _, split, _, _, _ = bombki_analysis
     body = list(split.body)
     idx = {ins.addr: n for n, ins in enumerate(body)}
     assert repeat_cond_end(body, idx[0xE421]) == \
@@ -2142,7 +2144,7 @@ def test_repeat_cond_near_end_shape():
     assert repeat_cond_near_end(bytecmp, 0) is None
 
 
-def test_unit_numeric_repeat_exits_convert():
+def test_unit_numeric_repeat_exits_convert(bombki_bundle):
     """129D near-form numeric repeat exits go native.
 
     Bottom-tested continue chains (`cmp` plus a backward jump
@@ -2155,7 +2157,7 @@ def test_unit_numeric_repeat_exits_convert():
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    src = reconstruct_bundle(data, "BOMBKI.EXE")["TPD129D.PAS"]
+    src = bombki_bundle["TPD129D.PAS"]
     assert "  until (TPD1BC4.G0666 > 19) and (TPD1BC4.G0668 > 19) " \
         "and (TPD1BC4.G066E > 19) and\n" \
         "    (TPD1BC4.G066A > 19) and (TPD1BC4.G066C > 19);" in src
@@ -2168,7 +2170,7 @@ def test_unit_numeric_repeat_exits_convert():
     assert "cmp byte ptr [251h], 3Ch" in src
 
 
-def test_close_call_shapes():
+def test_close_call_shapes(bombki_analysis):
     """`Close(f)`: file setup, close core, I/O check, no store.
 
     Probe RD701 in build/tmp/rd701_probe.py proves `Close(f)`
@@ -2181,7 +2183,7 @@ def test_close_call_shapes():
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -2205,7 +2207,7 @@ def test_close_call_shapes():
     assert sites == [(0x7E, 15), (0x7E, 15)]
 
 
-def test_assign_reset_rewrite_call_shapes():
+def test_assign_reset_rewrite_call_shapes(bombki_analysis):
     """`Assign`/`Reset`/`Rewrite` on Text files: setups plus cores.
 
     Probe FILEIO in build/tmp/fileio_probe.py proves the shapes:
@@ -2243,7 +2245,7 @@ def test_assign_reset_rewrite_call_shapes():
             (0x7E, is_rewrite, 15)
         assert reset_rewrite_call(insns, 1, helpers) is None
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     _, _, pre_insns = _pre_entry_segments(split.pre_entry, set(pre_relocs))
     assigns, opens = [], []
     for _, group in sorted(pre_insns.items()):
@@ -2275,7 +2277,7 @@ def test_assign_reset_rewrite_call_shapes():
     assert near_call_pair([mov] + pair[1:], 0, {0x44A6}) is None
 
 
-def test_word_const_assign_bombki_sites():
+def test_word_const_assign_bombki_sites(bombki_analysis):
     """BOMBKI holds 101 pre-entry and 89 body sites.
 
     Two pre-entry sites carry high-bit values (negative under
@@ -2286,7 +2288,7 @@ def test_word_const_assign_bombki_sites():
     """
     from tpdecomp.reconstruct import _pre_entry_segments
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    _, split, _, _, relocs = analyse(data)
+    _, split, _, _, relocs = bombki_analysis
     _, _, pre_insns = _pre_entry_segments(split.pre_entry, set(relocs))
     pre = [word_const_assign(i) for insns in pre_insns.values() for i in insns]
     pre = [s for s in pre if s is not None]
@@ -2306,7 +2308,7 @@ def test_word_const_assign_bombki_sites():
     assert sum(1 for _, v in body if v >= 0x8000) == 6
 
 
-def test_random_call_shapes():
+def test_random_call_shapes(bombki_analysis):
     """`W := Random(N)[+1]`: 20 BOMBKI body sites plus synthetic forms.
 
     Probes RND1/RNDF in build/tmp/random_probe.py prove the codegen:
@@ -2318,7 +2320,7 @@ def test_random_call_shapes():
     """
     from tpdecomp.disasm import random_call
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, _ = analyse(data)
+    art, split, system_seg, _, _ = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -2360,10 +2362,9 @@ def test_random_call_shapes():
     assert random_call(moved, 0, shapes) is None
 
 
-def test_body_random_statements_emit():
+def test_body_random_statements_emit(bombki_text):
     """Body Random sites emit as Pascal with qualified/global names."""
-    text = reconstruct((Path(__file__).parent / "BOMBKI.EXE").read_bytes(),
-                       "BOMBKI.EXE")
+    text = bombki_text
     found = [line for line in text.splitlines() if ":= Random(" in line]
     # Twenty body sites plus nine pre-entry ones (the mixed-piece
     # path converts those now).
@@ -2452,6 +2453,7 @@ def test_signature_cache_reuse(tmp_path, monkeypatch):
     assert len(calls) == 4
 
 
+@pytest.mark.slow
 def test_cli_force_extract_signatures(tmp_path):
     """de.py --force-extract-signatures re-extracts the bundle."""
     from tpdecomp.cli import main
@@ -2505,7 +2507,7 @@ def test_anchor_type_ids_stable():
                 break
 
 
-def test_trivial_call_shapes():
+def test_trivial_call_shapes(bombki_analysis):
     """Far calls with trivial setups: shape first, name second.
 
     One procedure serves every library unit: bare calls, `mov ax,
@@ -2526,7 +2528,7 @@ def test_trivial_call_shapes():
     from tpdecomp.disasm import trivial_call
     from tpdecomp.extract_signatures_from_tpus import signatures_for_segment
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, _, _, _ = analyse(data)
+    art, split, _, _, _ = bombki_analysis
     entries = {0x1C0F: {0x0D: "P000D", 0x1CC: "ClrScr", 0x263: "TextColor",
                         0x27D: "TextBackground", 0x2A8: "Delay",
                         0x2D4: "Sound", 0x301: "NoSound",
@@ -2590,7 +2592,7 @@ def test_trivial_call_shapes():
     assert trivial_call(moved, 0, shapes, sigs) is None
 
 
-def test_randomize_call_shape():
+def test_randomize_call_shape(bombki_analysis):
     """A bare far call to the Randomize core is `Randomize;`.
 
     Probe RANDRKEY in build/tmp/randrkey_probe.py compiles a bare
@@ -2602,7 +2604,7 @@ def test_randomize_call_shape():
     from tpdecomp.disasm import randomize_call
     from tpdecomp.helpers import HelperShape
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, _ = analyse(data)
+    art, split, system_seg, _, _ = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -2672,7 +2674,7 @@ def test_repeat_bool_far_end_shape():
         base[0] + b"\x09\xc0\x75\x03" + base[3], 0, set())), 0) is None
 
 
-def test_body_crt_statements_emit():
+def test_body_crt_statements_emit(bombki_text, bombki_bundle):
     """Body Crt calls emit as Pascal; the stub declares signatures.
 
     A bare interface entry makes TPC reject calls with arguments
@@ -2682,10 +2684,10 @@ def test_body_crt_statements_emit():
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    text = reconstruct(data, "BOMBKI.EXE")
+    text = bombki_text
     assert "  ClrScr;" not in text.splitlines()
     assert "  Delay(5000);" not in text.splitlines()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
     stripped = [line.strip() for line in main.splitlines()]
     assert "ClrScr;" in stripped
@@ -2704,7 +2706,7 @@ def test_body_crt_statements_emit():
     assert "  NoSound;" in pilot.splitlines()
 
 
-def test_readln_call_shapes():
+def test_readln_call_shapes(bombki_analysis):
     """`ReadLn(Text, s)`: 30 body sites, 19 pre-entry, synthetic rejects.
 
     Probes RD/RD1 in build/tmp/read_probe.py prove the 29-byte shape:
@@ -2716,7 +2718,7 @@ def test_readln_call_shapes():
     from tpdecomp.disasm import readln_call
     from tpdecomp.reconstruct import _pre_entry_segments, _readln_sites
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -2761,7 +2763,7 @@ def test_readln_call_shapes():
     assert readln_call(short, 0, shapes) == (0x6A2, 0x564, 0x0A, 29)
 
 
-def test_body_string_ifs_emit():
+def test_body_string_ifs_emit(bombki_text, bombki_analysis):
     """Body string compares emit as Pascal `if S = 'lit' then`.
 
     All 199 body str_eq sites compare G0564 against code-segment
@@ -2780,7 +2782,7 @@ def test_body_string_ifs_emit():
     from tpdecomp.mz import parse_mz
     from tpdecomp.reconstruct import _pre_entry_segments, analyse
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -2795,7 +2797,7 @@ def test_body_string_ifs_emit():
     segments, _, _ = _pre_entry_segments(split.pre_entry, set(pre_relocs))
     records = {s for kind, s, _, _ in segments if kind == "string"}
     assert all(lit in records for _, lit, _, _, _ in sites)
-    text = reconstruct(data, "BOMBKI.EXE")
+    text = bombki_text
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
     assert len(found) == 264 + 6
@@ -2807,7 +2809,7 @@ def test_body_string_ifs_emit():
     assert "if G0564 = 'ODRZUC BIGOS' then" not in text
 
 
-def test_body_strassign_emit():
+def test_body_strassign_emit(bombki_text, bombki_analysis):
     """The single body string assignment emits as Pascal.
 
     One `str_const_assign` site sits in the body (0xECA7,
@@ -2823,7 +2825,7 @@ def test_body_strassign_emit():
     from tpdecomp.mz import parse_mz
     from tpdecomp.reconstruct import _pre_entry_segments, analyse
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     mz = parse_mz(data)
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
@@ -2834,14 +2836,13 @@ def test_body_strassign_emit():
         if got is not None:
             sites.append((body[n].addr, got))
     assert sites == [(0xECA7, (0x564, 0xABC0, 0x13))]
-    text = reconstruct(data, "BOMBKI.EXE")
+    text = bombki_text
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
 
 
-def test_body_readln_statements_emit():
+def test_body_readln_statements_emit(bombki_text):
     """Body and plain-piece ReadLn sites emit as Pascal."""
-    text = reconstruct((Path(__file__).parent / "BOMBKI.EXE").read_bytes(),
-                       "BOMBKI.EXE")
+    text = bombki_text
     found = [line for line in text.splitlines() if "ReadLn(" in line]
     assert len(found) == 49
     stripped = [line.strip() for line in found]
@@ -2851,7 +2852,7 @@ def test_body_readln_statements_emit():
     assert "ReadLn(G01CA);" in stripped
 
 
-def test_body_or_chains_emit():
+def test_body_or_chains_emit(bombki_bundle, bombki_analysis):
     """Body `or` chains emit as (folded) `if` headers.
 
     Probe ORCHAIN in build/tmp/orchain_probe.py: plain `or` of
@@ -2868,7 +2869,7 @@ def test_body_or_chains_emit():
     from tpdecomp.mz import parse_mz
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     mz = parse_mz(data)
-    art, split, system_seg, _, _ = analyse(data)
+    art, split, system_seg, _, _ = bombki_analysis
     bounds = dict(mz.relocation_segment_ranges())
     helpers = shape_offsets(mz.image[system_seg * 16:bounds[system_seg] * 16])
     at = next(n for n, ins in enumerate(split.body) if ins.addr == 0xF57F)
@@ -2878,7 +2879,7 @@ def test_body_or_chains_emit():
     disjuncts, head, target, _ = or_chain(split.body, at, helpers)
     assert len(disjuncts) == 8 and head == 0xF1A2 and target == 0xF1BE
     from tpdecomp.project import reconstruct_bundle
-    unit = reconstruct_bundle(data, "BOMBKI.EXE")["BOMBKI.PAS"]
+    unit = bombki_bundle["BOMBKI.PAS"]
     stripped = [line.strip() for line in unit.splitlines()]
     assert "if (TPD1BC4.G0564 = 'UNMODE') or " \
         "(TPD1BC4.G0564 = 'UM') then begin" in stripped
@@ -2892,7 +2893,7 @@ def test_body_or_chains_emit():
                if "TPD1BC4.G0564 = '" in line) <= 127
 
 
-def test_qualify_segments_bombki():
+def test_qualify_segments_bombki(bombki_segments):
     """BOMBKI segments: main, four user units, System unit, filler.
 
     Only the System segment verifies against the bundled TURBO.TPLs
@@ -2901,7 +2902,7 @@ def test_qualify_segments_bombki():
     """
     from tpdecomp.segments import qualify_segments
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    segs = qualify_segments(data)
+    segs = bombki_segments
     assert [(s.paragraph, s.kind) for s in segs] == [
         (0x0, "main"), (0xF5D, "unit"), (0x129D, "unit"),
         (0x1BC4, "unit"), (0x1C0F, "unit"), (0x1C71, "system"),
@@ -2913,7 +2914,7 @@ def test_qualify_segments_bombki():
     assert all(s.tpl_hit is None for s in segs if s.kind == "unit")
 
 
-def test_unit_proc_naming_scheme():
+def test_unit_proc_naming_scheme(bombki_segments):
     """Anonymous names are deterministic, valid, collision-free.
 
     Units keep bundle names, procedures are P{offset} (entries tile,
@@ -2928,7 +2929,7 @@ def test_unit_proc_naming_scheme():
     assert proc_name(0x22B) == "P022B"
     assert unit_name(0x1C71).isidentifier() and proc_name(0).isidentifier()
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    kinds = {s.paragraph: s.kind for s in qualify_segments(data)}
+    kinds = {s.paragraph: s.kind for s in bombki_segments}
     maps = {}
     for para in (0xF5D, 0x129D, 0x1BC4, 0x1C0F):
         maps[para] = proc_map(analyse_unit(data, para))
@@ -2975,7 +2976,7 @@ def test_qualify_segments_rejects_non_70():
         qualify_segments(fx("tp55", "EMPTY.EXE"))
 
 
-def test_unit_strings_catalogue_unit_literal_pools():
+def test_unit_strings_catalogue_unit_literal_pools(bombki_segments, otchlan_segments):
     """Unit literal pools: same detector and confidence split as pre-entry.
 
     BOMBKI's three literal-pool units hold 661 records, 658 of
@@ -2989,7 +2990,7 @@ def test_unit_strings_catalogue_unit_literal_pools():
     from tpdecomp.segments import qualify_segments, unit_strings
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     got = {}
-    for seg in qualify_segments(data):
+    for seg in bombki_segments:
         if seg.kind != "unit":
             continue
         recs = unit_strings(data, seg.paragraph)
@@ -3001,7 +3002,7 @@ def test_unit_strings_catalogue_unit_literal_pools():
 
     other = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     tallies = {seg.paragraph: len(unit_strings(other, seg.paragraph))
-               for seg in qualify_segments(other) if seg.kind == "unit"}
+               for seg in otchlan_segments if seg.kind == "unit"}
     assert tallies == {0xCFB: 15, 0xD57: 172, 0x13ED: 163, 0x17C6: 198,
                        0x1B44: 1, 0x1B4C: 27, 0x1CDD: 48}
     keyboard = unit_strings(other, 0x1CDD)
@@ -3169,6 +3170,7 @@ def test_unit_literal_runs_precede_framed_procedures():
                and segment[end - 2:end] == b"\x5D\xCB") == 1
 
 
+@pytest.mark.slow
 def test_unit_run_coverage_first_use_order():
     """Every unit run record is first-used in order, inside its span.
 
@@ -3220,6 +3222,7 @@ def test_unit_run_coverage_first_use_order():
     assert (0x1186, "write") in by_span[0x1233].first_uses
 
 
+@pytest.mark.slow
 def test_unit_string_candidates_avoid_spans_and_relocations():
     """Candidates avoid located spans and relocation words, not all code.
 
@@ -3344,21 +3347,20 @@ def test_stock_init_identifies_crt_units():
     assert identify_stock_unit(other, 0x1CDD) == []
 
 
-def test_bundle_annotates_stock_unit_match():
+def test_bundle_annotates_stock_unit_match(bombki_bundle):
     """Stock-backed stubs name their stock match; game stubs do not."""
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.stockunits import stock_unit_inits
     if not stock_unit_inits():
         pytest.skip("no toolchains with stock TPUs installed")
-    bundle = reconstruct_bundle(
-        (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
+    bundle = bombki_bundle
     assert "{ stock init match: Crt (" in bundle["_TPD1C0F.PAS"]
     assert "stock init match" not in bundle["TPD0F5D.PAS"]
     assert "stock init match" not in bundle["TPD1C71.PAS"]
     assert "{ stock code match: System (" in bundle["TPD1C71.PAS"]
 
 
-def test_startup_inits_are_in_uses_closure():
+def test_startup_inits_are_in_uses_closure(bombki_bundle, bombki_analysis):
     """Both startup-called inits resolve to used units, correctly ordered.
 
     BOMBKI's startup calls exactly two unit inits: System 1C71h:0000h
@@ -3377,7 +3379,7 @@ def test_startup_inits_are_in_uses_closure():
     if not stock_unit_inits():
         pytest.skip("no toolchains with stock TPUs installed")
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    art, split, _, _, _ = analyse(data)
+    art, split, _, _, _ = bombki_analysis
     mz = parse_mz(data)
     inits = unit_init_entries(data)
     calls = [(i.addr, i.far_call) for i in split.prologue
@@ -3386,7 +3388,7 @@ def test_startup_inits_are_in_uses_closure():
     assert calls == [(mz.ip, (0x1C71, 0)), (mz.ip + 5, (0x1C0F, 0x0D))]
     assert identify_stock_unit(data, 0x1C71) == []
     assert {hit.unit for hit in identify_stock_unit(data, 0x1C0F)} == {"Crt"}
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     main_uses = next(line for line in bundle["BOMBKI.PAS"].splitlines()
                      if line.startswith("uses "))
     assert "TPD1C71" in main_uses and "Crt" in main_uses
@@ -3405,7 +3407,7 @@ def test_file_argument_implicit_standard_pair():
     assert _file_argument("T", 0x1234) == "T, "
 
 
-def test_stock_code_identifies_dos_date_block():
+def test_stock_code_identifies_dos_date_block(bombki_segments, otchlan_segments):
     """OTCHLAN 1B44h is stock Dos date/time code, placed whole at zero."""
     from tpdecomp.mz import parse_mz
     from tpdecomp.stockunits import match_stock_code, stock_unit_code
@@ -3414,7 +3416,7 @@ def test_stock_code_identifies_dos_date_block():
     from tpdecomp.segments import qualify_segments
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     mz = parse_mz(data)
-    seg = next(s for s in qualify_segments(data) if s.paragraph == 0x1B44)
+    seg = next(s for s in otchlan_segments if s.paragraph == 0x1B44)
     code = bytes(mz.image[seg.paragraph * 16:seg.paragraph * 16 + seg.size])
     hits = match_stock_code(
         code, {o for h, o in mz.relocs if h == seg.paragraph})
@@ -3426,20 +3428,20 @@ def test_stock_code_identifies_dos_date_block():
     assert placed[0].procs == ("GetDate", "GetTime", "SetDate", "SetTime")
     # The patched Crt body next door is correctly NOT a code match,
     # while its init still identifies the unit.
-    seg2 = next(s for s in qualify_segments(data) if s.paragraph == 0x1B4C)
+    seg2 = next(s for s in otchlan_segments if s.paragraph == 0x1B4C)
     code2 = bytes(mz.image[seg2.paragraph * 16:seg2.paragraph * 16 + seg2.size])
     assert not [h for h in match_stock_code(
         code2, {o for h, o in mz.relocs if h == seg2.paragraph})
         if h.unit == "Crt" and h.build in ("7.0", "7.01")]
     bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bseg = next(s for s in qualify_segments(bombki) if s.paragraph == 0x1C0F)
+    bseg = next(s for s in bombki_segments if s.paragraph == 0x1C0F)
     bcode = bytes(parse_mz(bombki).image[
         bseg.paragraph * 16:bseg.paragraph * 16 + bseg.size])
     assert any(h.unit == "Crt" and h.offset == 0x3B for h in match_stock_code(
         bcode, {o for h, o in parse_mz(bombki).relocs if h == bseg.paragraph}))
 
 
-def test_bombki_system_segment_is_stock():
+def test_bombki_system_segment_is_stock(bombki_segments):
     """BOMBKI 1C71h is stock System code, nothing custom.
 
     match_stock_code over the segment bytes (relocs masked)
@@ -3459,7 +3461,7 @@ def test_bombki_system_segment_is_stock():
         pytest.skip("no toolchains with stock TPUs installed")
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     mz = parse_mz(data)
-    seg = next(s for s in qualify_segments(data) if s.paragraph == 0x1C71)
+    seg = next(s for s in bombki_segments if s.paragraph == 0x1C71)
     code = bytes(mz.image[seg.paragraph * 16:seg.paragraph * 16 + seg.size])
     hits = match_stock_code(
         code, {o for h, o in mz.relocs if h == seg.paragraph})
@@ -3467,7 +3469,7 @@ def test_bombki_system_segment_is_stock():
     assert {h.unit for h in hits} == {"System"}
 
 
-def test_phantom_system_refs_ratchet():
+def test_phantom_system_refs_ratchet(bombki_bundle):
     """TPDR1C71 call sites only ever shrink.
 
     Every `call TPDR1C71 + xxxx` is a hand-written System
@@ -3482,14 +3484,14 @@ def test_phantom_system_refs_ratchet():
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
     assert len(calls) == 1618
 
 
-def test_phantom_system_demand_ledger():
+def test_phantom_system_demand_ledger(bombki_bundle):
     """Per-helper demand behind the 1869 ratchet, plus the unit retained.
 
     Write-family helpers dominate (0291/0701/05DD/0789/067B/05FE:
@@ -3503,7 +3505,7 @@ def test_phantom_system_demand_ledger():
     from collections import Counter
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     demand: Counter = Counter()
     for fn in ("BOMBKI.PAS", "TPD129D.PAS"):
         for line in bundle[fn].splitlines():
@@ -3582,7 +3584,7 @@ def test_demote_unreferenced_system():
     assert "_TPD1C71.OBJ" not in link_objects(out)
 
 
-def test_stock_entries_promote_to_real_names():
+def test_stock_entries_promote_to_real_names(bombki_bundle, bombki_segments):
     """Observed entries inside stock-matched blocks use TPU proc names."""
     from tpdecomp.mz import parse_mz
     from tpdecomp.stockunits import (
@@ -3591,7 +3593,7 @@ def test_stock_entries_promote_to_real_names():
         pytest.skip("no toolchains with stock TPUs installed")
     from tpdecomp.segments import qualify_segments
     bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bseg = next(s for s in qualify_segments(bombki) if s.paragraph == 0x1C0F)
+    bseg = next(s for s in bombki_segments if s.paragraph == 0x1C0F)
     bcode = bytes(parse_mz(bombki).image[
         bseg.paragraph * 16:bseg.paragraph * 16 + bseg.size])
     names = stock_entry_names(match_stock_code(
@@ -3616,7 +3618,7 @@ def test_stock_entries_promote_to_real_names():
     assert stock_entry_names(clash) == {}
     assert stock_entry_names([]) == {}
     from tpdecomp.project import reconstruct_bundle
-    bundle = reconstruct_bundle(bombki, "BOMBKI.EXE")
+    bundle = bombki_bundle
     stub = bundle["_TPD1C0F.PAS"]
     assert "procedure ClrScr; far;" in stub
     assert "procedure P01CC" not in stub
@@ -3624,7 +3626,8 @@ def test_stock_entries_promote_to_real_names():
     assert "\n    call ClrScr" in bundle["BOMBKI.PAS"]
 
 
-def test_bundle_progress_callback_reports_kinds():
+@pytest.mark.slow
+def test_bundle_progress_callback_reports_kinds(bombki_bundle):
     """The CLI progress path reports unit kinds without failing.
 
     `reconstruct_bundle` with a progress callback used to crash
@@ -3635,7 +3638,7 @@ def test_bundle_progress_callback_reports_kinds():
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     seen = []
-    first = reconstruct_bundle(data, "BOMBKI.EXE")
+    first = bombki_bundle
     second = reconstruct_bundle(data, "BOMBKI.EXE", progress=seen.append)
     assert second == first
     assert any(line.startswith("bundle: ") for line in seen)
@@ -3643,15 +3646,16 @@ def test_bundle_progress_callback_reports_kinds():
                            if line.startswith("bundle: "))
 
 
-def test_cli_project_dir_writes_bundle(tmp_path):
+@pytest.mark.slow
+def test_cli_project_dir_writes_bundle(tmp_path, bombki_bundle):
     """`de.py --project-dir` writes the same bundle the API returns."""
     from tpdecomp.cli import main
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     out = tmp_path / "bundle"
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
-                 "--project-dir", out.as_posix()]) == 0
+                 "--project-dir", out.as_posix(), "--no-ledger"]) == 0
     on_disk = {path.name: (path.read_bytes() if path.suffix == ".OBJ"
                            else path.read_text())
                for path in sorted(out.iterdir())}
@@ -3663,6 +3667,7 @@ def test_cli_project_dir_writes_bundle(tmp_path):
             assert on_disk[filename] == contents.replace("\r\n", "\n")
 
 
+@pytest.mark.slow
 def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     """The per-unit metric flags OMF-backed stubs as binary objects.
 
@@ -3703,6 +3708,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert len({len(core) for core in cores}) == 1
 
 
+@pytest.mark.slow
 def test_cli_table_without_link_has_dashes(tmp_path, capsys):
     """--no-ledger prints the same table with dashed link columns."""
     from tpdecomp.cli import main
@@ -3753,7 +3759,7 @@ def test_bundle_table_cells_and_markers(capsys):
     assert len({len(core) for core in cores}) == 1
 
 
-def test_bundle_decodes_second_unit():
+def test_bundle_decodes_second_unit(bombki_bundle):
     """129Dh emits as 33 source procedures naming the host vars.
 
     Thirty observed entries stay interface publics; three private
@@ -3767,7 +3773,7 @@ def test_bundle_decodes_second_unit():
     import re
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     unit = bundle["TPD129D.PAS"]
     interface, implementation = unit.split("implementation", 1)
     for entry in ("0046", "00FA", "44A6", "7160", "9137", "9263"):
@@ -3823,7 +3829,7 @@ def test_bundle_decodes_second_unit():
         assert field in host
 
 
-def test_bundle_decodes_multispan_unit():
+def test_bundle_decodes_multispan_unit(bombki_bundle):
     """0F5Dh emits as twelve source procedures naming the host vars.
 
     Every span becomes one far procedure in segment order, each
@@ -3836,7 +3842,7 @@ def test_bundle_decodes_multispan_unit():
     import re
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     unit = bundle["TPD0F5D.PAS"]
     interface, implementation = unit.split("implementation", 1)
     for entry in ("0196", "048F", "090F", "0E77", "1233", "15BD",
@@ -3886,7 +3892,7 @@ def test_bundle_decodes_multispan_unit():
                           unit, re.M)) == 1
 
 
-def test_body_numeric_ifs_emit():
+def test_body_numeric_ifs_emit(bombki_bundle):
     """Body numeric ifs emit as Pascal with statement bodies.
 
     Ninety const-operand and nine var-var conditions convert
@@ -3899,7 +3905,7 @@ def test_body_numeric_ifs_emit():
     import re
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
     const = re.findall(r"^\s+if TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
                        r"-?\d+ then( begin)?$", main, re.M)
@@ -3913,7 +3919,7 @@ def test_body_numeric_ifs_emit():
     assert "  if TPD1BC4.G0688 <> 0 then" in main
 
 
-def test_body_repeat_loops_emit():
+def test_body_repeat_loops_emit(bombki_bundle):
     """Body repeat loops emit as Pascal with until closers.
 
     Twenty-nine numeric exits plus the KeyPressed boolean
@@ -3926,7 +3932,7 @@ def test_body_repeat_loops_emit():
     import re
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
     assert sum(1 for line in main.splitlines()
                if line.strip() == "repeat") == 30
@@ -3938,7 +3944,7 @@ def test_body_repeat_loops_emit():
     assert not [line for line in untils if "193" in line]
 
 
-def test_cross_block_jumps_use_pascal_labels():
+def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     """Block-crossing jumps render against Pascal labels, not db.
 
     An asm-local `@L` reference cannot cross an `asm...end` boundary
@@ -3951,7 +3957,7 @@ def test_cross_block_jumps_use_pascal_labels():
     import re
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
     # The 23 dissolved dispatch jumps rejoin the db-note form
     # (22 cross the new part boundaries as data; the last stays
@@ -3999,7 +4005,7 @@ def test_split_statements_convert_cross_mark_jump():
     assert groups[0][1].plabel and groups[0][1].defs == (0x20,)
 
 
-def test_bundle_merges_filler_and_annotates_system():
+def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
     """Filler emits no unit: it merges into the preceding blob.
 
     BOMBKI's 1D49h tail joins the System object with its TPDR name
@@ -4010,7 +4016,7 @@ def test_bundle_merges_filler_and_annotates_system():
     from tpdecomp.omf import make_binary_object
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     assert "TPD1D49.PAS" not in bundle
     assert "TPD1D49.OBJ" not in bundle
     assert b"TPDR1D49" in bundle["TPD1C71.OBJ"]
@@ -4205,10 +4211,9 @@ def test_frame_of_reads_bombki_frames_as_empty():
         assert (frame.size, frame.param_bytes) == (0, 0)
 
 
-def test_frame_of_reads_otchlan_frames():
+def test_frame_of_reads_otchlan_frames(otchlan_analysis):
     """OTCHLAN: real frames survive recovery even though the round trip is blocked."""
-    art, split, _, _, relocs = analyse((Path(__file__).parent
-                                        / "OTCHLAN.EXE").read_bytes())
+    art, split, _, _, relocs = otchlan_analysis
     spans = _procedure_spans(split.pre_entry)
     frames = [frame_of(disassemble(split.pre_entry[s:e], s, set(relocs)))
               for s, e in spans]
@@ -4235,7 +4240,7 @@ def test_ledger_masked_diffs():
     assert masked_diffs(b"abc", [], b"abcdef", [4]) == 3
 
 
-def test_ledger_pairs_bundle_files_to_segments():
+def test_ledger_pairs_bundle_files_to_segments(bombki_bundle):
     """Ledger rows pair every bundle file with its segment, zero diffs.
 
     The original image stands in as its own rebuild with a MAP
@@ -4249,7 +4254,7 @@ def test_ledger_pairs_bundle_files_to_segments():
     from tpdecomp.mz import parse_mz
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     mz = parse_mz(data)
     paras = [start for start, _ in mz.relocation_segment_ranges()]
     names = {0x0000: "Bombki", 0x0F5D: "TPD0F5D", 0x129D: "TPD129D",
@@ -4273,14 +4278,14 @@ def test_ledger_pairs_bundle_files_to_segments():
     assert not [row for row in rows if "1D49" in row.filename]
 
 
-def test_ledger_marks_link_only_segments():
+def test_ledger_marks_link_only_segments(bombki_bundle):
     """Linked CODE segments with no original counterpart get bare rows."""
     from tpdecomp.ledger import build_ledger
     from tpdecomp.mapfile import LinkMap
     from tpdecomp.mz import parse_mz
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     mz = parse_mz(data)
     paras = [start for start, _ in mz.relocation_segment_ranges()]
     names = {0x0000: "Bombki", 0x0F5D: "TPD0F5D", 0x129D: "TPD129D",
@@ -4294,7 +4299,7 @@ def test_ledger_marks_link_only_segments():
     assert extra.linked_para == 0x1D49
 
 
-def test_chunk_writeln_demand_and_disjointness():
+def test_chunk_writeln_demand_and_disjointness(bombki_analysis):
     """Chunk 1-arg WriteLn sites: count, column cap, disjoint literals.
 
     81 of the 230 pre-entry WriteLn sites sit outside plain spans
@@ -4313,7 +4318,7 @@ def test_chunk_writeln_demand_and_disjointness():
     from tpdecomp.mz import parse_mz
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     mz = parse_mz(data)
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     bounds = dict(mz.relocation_segment_ranges())
     helpers = shape_offsets(
         mz.image[system_seg * 16:bounds[system_seg] * 16])
@@ -4350,7 +4355,7 @@ def test_chunk_writeln_demand_and_disjointness():
     assert not (chunk_lits & others)
 
 
-def test_no_raw_namers_of_dropped_records():
+def test_no_raw_namers_of_dropped_records(bombki_bundle, bombki_analysis):
     """Every dropped db record's namers all converted (emitted truth).
 
     A dropped record (plain-hoisted or chunk-write-hoisted) must
@@ -4363,7 +4368,7 @@ def test_no_raw_namers_of_dropped_records():
     import re
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"].splitlines()
     from tpdecomp.reconstruct import (
         _cond_sites, _file_sites, _plain_spans, _pre_entry_segments,
@@ -4373,7 +4378,7 @@ def test_no_raw_namers_of_dropped_records():
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
     mz = parse_mz(data)
-    art, split, system_seg, _, pre_relocs = analyse(data)
+    art, split, system_seg, _, pre_relocs = bombki_analysis
     bounds = dict(mz.relocation_segment_ranges())
     helpers = shape_offsets(
         mz.image[system_seg * 16:bounds[system_seg] * 16])

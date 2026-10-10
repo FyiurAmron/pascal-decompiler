@@ -15,6 +15,71 @@ def fixture_bytes():
     return lambda sub, name: (FIXTURES / sub / name).read_bytes()
 
 
+@pytest.fixture(scope="session")
+def bombki_data():
+    """Raw BOMBKI.EXE bytes, read once per session."""
+    return (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+
+
+@pytest.fixture(scope="session")
+def bombki_bundle(bombki_data):
+    """Default BOMBKI project bundle, built once per session.
+
+    Read-only sharing: no test mutates it (the determinism
+    test keeps its own local builds by design).
+    """
+    from tpdecomp.project import reconstruct_bundle
+    return reconstruct_bundle(bombki_data, "BOMBKI.EXE")
+
+
+@pytest.fixture(scope="session")
+def bombki_text(bombki_data):
+    """Default BOMBKI single-file reconstruction, built once."""
+    from tpdecomp.reconstruct import reconstruct
+    return reconstruct(bombki_data, "BOMBKI.EXE")
+
+
+@pytest.fixture(scope="session")
+def bombki_analysis(bombki_data):
+    """BOMBKI disassembly and analysis, run once per session."""
+    from tpdecomp.reconstruct import analyse
+    return analyse(bombki_data)
+
+
+@pytest.fixture(scope="session")
+def bombki_segments(bombki_data):
+    """BOMBKI segment qualification, run once per session."""
+    from tpdecomp.segments import qualify_segments
+    return qualify_segments(bombki_data)
+
+
+@pytest.fixture(scope="session")
+def otchlan_data():
+    """Raw OTCHLAN.EXE bytes, read once per session."""
+    return (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+
+
+@pytest.fixture(scope="session")
+def otchlan_text(otchlan_data):
+    """Default OTCHLAN single-file reconstruction, built once."""
+    from tpdecomp.reconstruct import reconstruct
+    return reconstruct(otchlan_data, "OTCHLAN.EXE")
+
+
+@pytest.fixture(scope="session")
+def otchlan_analysis(otchlan_data):
+    """OTCHLAN disassembly and analysis, run once per session."""
+    from tpdecomp.reconstruct import analyse
+    return analyse(otchlan_data)
+
+
+@pytest.fixture(scope="session")
+def otchlan_segments(otchlan_data):
+    """OTCHLAN segment qualification, run once per session."""
+    from tpdecomp.segments import qualify_segments
+    return qualify_segments(otchlan_data)
+
+
 @pytest.fixture(scope="session", params=["7.0", "5.5"])
 def tp(request):
     """(version, {file: bytes}) with every sample program and unit compiled by that compiler."""
