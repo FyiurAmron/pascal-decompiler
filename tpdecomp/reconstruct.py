@@ -1628,6 +1628,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
         index = 0
         while index < len(insns):
             index = emit_one(index)
+    _fuse_then_begin(lines)
     return lines
 
 
@@ -1724,6 +1725,12 @@ def _line_cost(line: _Line, def_index: Dict[int, int], idx: int) -> float:
                 cost += _NUMIF_EXTRA
         else:
             cost += _STMT_EXTRA       # a Pascal statement, not an asm line
+    if line.insn is None and not line.is_comment \
+            and stripped != "begin" and stripped.endswith(" begin") \
+            and not stripped.startswith("db "):
+        # Fused `then begin`: keep metering the dropped bare-`begin`
+        # line, so statement parts split exactly as before.
+        cost += 3.5
     for target in line.refs:
         if def_index.get(target, len(def_index)) > idx:
             cost += 2.0                  # forward reference: fixup (probe BRAN)
@@ -2698,6 +2705,38 @@ def _elide_braces(items: List[_Line]) -> None:
     items[:] = seq
 
 
+def _then_begin_merged(prev: str, cur: str) -> Optional[str]:
+    """`begin` fused onto a preceding `then` header, fitting 127 columns."""
+    if cur.strip() == "begin" and prev.rstrip().endswith("then") \
+            and len(prev + " begin") <= 127:
+        return prev + " begin"
+    return None
+
+
+def _fuse_then_begin(lines: List[_Line]) -> None:
+    """Fuse `begin` onto a preceding `if...then` header, in place.
+
+    Whitespace-only: TPC ignores line breaks outside the
+    127-column Error 11 limit, which the merge refuses to cross.
+    Only `then` headers qualify (top-level and procedure `begin`
+    lines never follow one), comments and instructions never
+    match, and the header keeps its flags, so label edges,
+    spans, and calls ride along untouched. Runs after
+    `_elide_braces`, so elided single statements never fuse.
+    """
+    out: List[_Line] = []
+    for line in lines:
+        if (out and not line.is_comment and line.insn is None
+                and not out[-1].is_comment and out[-1].insn is None
+                and not out[-1].text.strip().startswith("db ")):
+            merged = _then_begin_merged(out[-1].text, line.text)
+            if merged is not None:
+                out[-1].text = merged
+                continue
+        out.append(line)
+    lines[:] = out
+
+
 def _body_items(split: Split, labels: Dict[int, str],
                 system_seg: Optional[int],
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
@@ -3653,6 +3692,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             if boundary == len(items):
                 # No tail fits: the label has no reference.
                 items.pop()
+    _fuse_then_begin(items)
     return items
 
 

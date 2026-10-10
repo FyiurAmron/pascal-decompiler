@@ -664,9 +664,9 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1906, 11789)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (3351, 1075)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1604, 11789)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (605, 172)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2651, 1075)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -1731,8 +1731,8 @@ def test_unit_numeric_or_pairs_convert():
     firsts = [line for line in src.splitlines()
               if line.strip().startswith("if (") and "'" not in line]
     assert len(firsts) == 32
-    assert "  if (TPD1BC4.G01B2 = 1) or (TPD1BC4.G01B2 = 2) then" in firsts
-    assert "  if (TPD1BC4.G01B2 = 3) or (TPD1BC4.G01B2 = 4) then" in firsts
+    assert "  if (TPD1BC4.G01B2 = 1) or (TPD1BC4.G01B2 = 2) then begin" in firsts
+    assert "  if (TPD1BC4.G01B2 = 3) or (TPD1BC4.G01B2 = 4) then begin" in firsts
 
 
 def test_unit_var_evidence_129d():
@@ -2799,8 +2799,8 @@ def test_body_string_ifs_emit():
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
     assert len(found) == 264 + 6
-    assert "if G0564 = 'KUP PACZEK' then" in found
-    assert "if G0564 <> 'LISTA' then" in found
+    assert "if G0564 = 'KUP PACZEK' then begin" in found
+    assert "if G0564 <> 'LISTA' then begin" in found
     # Or-chain disjuncts never convert alone (their terminal jump
     # leaves any single-statement body): the F11A dispatch keeps
     # its threading with zero lone `if` lines.
@@ -2881,7 +2881,7 @@ def test_body_or_chains_emit():
     unit = reconstruct_bundle(data, "BOMBKI.EXE")["BOMBKI.PAS"]
     stripped = [line.strip() for line in unit.splitlines()]
     assert "if (TPD1BC4.G0564 = 'UNMODE') or " \
-        "(TPD1BC4.G0564 = 'UM') then" in stripped
+        "(TPD1BC4.G0564 = 'UM') then begin" in stripped
     assert stripped.count(
         "if (TPD1BC4.G0564 = 'ODRZUC PACZEK') or "
         "(TPD1BC4.G0564 = 'ODRZUC CIASTKO') or") == 1
@@ -3685,15 +3685,15 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             rows[tokens[0]] = tokens[1:]
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"][:3] == ["3351", "1075", "75.7"]
+    assert rows["TPD129D.PAS"][:3] == ["2651", "1075", "71.1"]
     assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12C6", "0",
                                        "1288/1288"]
-    assert rows["TPD0F5D.PAS"][:3] == ["723", "172", "80.8"]
+    assert rows["TPD0F5D.PAS"][:3] == ["605", "172", "77.9"]
     assert rows["TPD1BC4.PAS"][:3] == ["200", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["1906", "11789", "13.9"]
+    assert rows["BOMBKI.PAS"][:3] == ["1604", "11789", "12.0"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -3716,7 +3716,7 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
         tokens = line.split()
         if tokens and tokens[0].endswith(".PAS"):
             rows[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"] == ["3351", "1075", "75.7", "-", "-",
+    assert rows["TPD129D.PAS"] == ["2651", "1075", "71.1", "-", "-",
                                    "-", "-", "-/-"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
@@ -3792,7 +3792,7 @@ def test_bundle_decodes_second_unit():
     # test_unit_numeric_repeat_exits_convert.)
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 2
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
-    assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then" in unit.splitlines()
+    assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
     assert len(re.findall(r"^\s+if ", unit, re.M)) == 700
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
@@ -3902,9 +3902,9 @@ def test_body_numeric_ifs_emit():
     bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     main = bundle["BOMBKI.PAS"]
     const = re.findall(r"^\s+if TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
-                       r"-?\d+ then$", main, re.M)
+                       r"-?\d+ then( begin)?$", main, re.M)
     var = re.findall(r"^\s+if TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
-                     r"TPD1BC4\.G[0-9A-F]{4} then$", main, re.M)
+                     r"TPD1BC4\.G[0-9A-F]{4} then( begin)?$", main, re.M)
     assert len(const) == 90
     assert len(var) == 9
     assert "  if TPD1BC4.G005A = 14 then" in main

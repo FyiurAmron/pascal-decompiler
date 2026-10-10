@@ -2302,6 +2302,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-09 | LongInt Read dest | (1911, 12614) | (723, 172) | (3255, 1363) | (203, 0) | 2 |
 | 2026-10-09 | data ownership (std files) | (1911, 12614) | (723, 172) | (3255, 1363) | (200, 0) | 2 |
 | 2026-10-10 | chunk 1-arg WriteLn + checks | (1906, 11789) | (723, 172) | (3351, 1075) | (200, 0) | 2 |
+| 2026-10-10 | then-begin fusion | (1604, 11789) | (605, 172) | (2651, 1075) | (200, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -3220,3 +3221,13 @@ and (25, 0) throughout and are omitted.
   `link_ledger` returns rows instead of rendered lines;
   `--no-ledger` and skip paths render the same table with
   dashed link cells.
+
+- `then begin` fusion 2026-10-10: `begin` emits on the `if`
+  header line wherever it fits 127 columns (body, pre-entry
+  and units; top-level procedure/main blocks excluded).
+  Whitespace-only by construction; the Error 124 model keeps
+  metering the dropped line (+3.5 on fused headers) so splits
+  are unchanged. A post-elision fuse pass (elided singles
+  never fuse); index maps stay valid (goto bookkeeping is
+  local and runs first). Verified by the bundle gate (byte-
+  identical EXE) plus relist stability.

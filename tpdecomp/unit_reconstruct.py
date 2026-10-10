@@ -30,7 +30,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _file_argument
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _file_argument, _then_begin_merged
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -1081,7 +1081,16 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
             if addr in used}
     dead_defs = {f"  {name}:" for addr, name in pascal_labels.items()
                  if addr not in used}
-    return [line for line in source_lines if line not in dead_defs], live
+    fused: List[str] = []
+    for line in source_lines:
+        if fused and not fused[-1].lstrip().startswith("{") \
+                and not line.lstrip().startswith("{"):
+            merged = _then_begin_merged(fused[-1], line)
+            if merged is not None:
+                fused[-1] = merged
+                continue
+        fused.append(line)
+    return [line for line in fused if line not in dead_defs], live
 
 
 def _previous_span_end(start: int,
