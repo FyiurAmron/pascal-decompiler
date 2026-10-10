@@ -1383,6 +1383,12 @@ def reconstruct_linked_unit(
         return None
     fields, variables, global_size = global_record
     arrays = _byte_arrays(global_items, prefix)
+    for base, (aname, size) in arrays.items():
+        # Byte cells behind the condition catalog (see
+        # if_cond_text): element names without the prefix the
+        # callers add, kind "byte" no other consumer honors.
+        for i in range(size):
+            variables.setdefault(base + i, (f"B{base:04X}[{i}]", "byte"))
 
     procedures: List[str] = []
     bodies: List[Tuple[List[str], Dict[int, str]]] = []

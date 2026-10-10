@@ -855,12 +855,12 @@ def repeat_cond_near_end(insns: List[Insn], index: int
     build/tmp/reprows_probe.py: `repeat body until COND` with a
     near body tests inline as continue-while-not-done per
     disjunct, `and`-chained disjuncts falling through to the
-    exit). Each test keeps its num_cond-style mem-imm tuple;
-    reg-fed and byte compares stay bytes (no observed sites
-    need them - the one reg exit tests a computed value, the
-    byte chains have no modeled kind). The caller renders each
-    through if_cond_text directly (the continue jump skips the
-    exit, like an if-skip, on every probed row).
+    exit). Each test keeps its num_cond-style mem-imm tuple
+    (width 0 for byte compares, see num_cond); reg-fed tests
+    stay bytes (the one reg exit tests a computed value).
+    The caller renders each through if_cond_text directly
+    (the continue jump skips the exit, like an if-skip, on
+    every probed row).
     """
     tests: List[Tuple[str, int, int, bool, int, str, int, int]] = []
     top = -1
@@ -875,13 +875,16 @@ def repeat_cond_near_end(insns: List[Insn], index: int
         step = 0
         test = None
         if first.mnemonic == "cmp" \
-                and first.raw[:2] in (b"\x83\x3e", b"\x81\x3e") \
+                and first.raw[:2] in (b"\x83\x3e", b"\x81\x3e",
+                                      b"\x80\x3e") \
                 and (len(first.raw), first.raw[:2]) in (
-                    (5, b"\x83\x3e"), (6, b"\x81\x3e")) \
+                    (5, b"\x83\x3e"), (6, b"\x81\x3e"),
+                    (5, b"\x80\x3e")) \
                 and pos + 1 < len(insns):
-            width = 1 if first.raw[:2] == b"\x83\x3e" else 2
+            width = 1 if first.raw[:2] == b"\x83\x3e" \
+                else 2 if first.raw[:2] == b"\x81\x3e" else 0
             dest = int.from_bytes(first.raw[2:4], "little")
-            value = first.raw[4] if width == 1 \
+            value = first.raw[4] if width in (0, 1) \
                 else int.from_bytes(first.raw[4:6], "little")
             test = ("mem", dest, value, True, width, "", 0, 0)
             step = 2
@@ -936,8 +939,11 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
     COND1/COND2 map every row: equality is kind-free,
     relationals skip unsigned for Word and signed for
     Integer); a high-bit imm8 spells a negative Integer
-    constant only, and mixed word/integer pairs widen. `prefix`
-    qualifies the names for guest units (empty in main).
+    constant only, and mixed word/integer pairs widen. Byte
+    cells (kind "byte", width 0) render equality plain and
+    signed relationals through ShortInt (probes BYTECMP/RPT).
+    `prefix` qualifies the names for guest units (empty in
+    main).
     """
     form, a, b, is_imm, width, jcc, target, length = got
     if jcc == "je-over":
@@ -949,7 +955,26 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
         rel, signed = entry
     if is_imm:
         entry = variables.get(a)
-        if entry is None or entry[1] not in ("word", "integer"):
+        if entry is None:
+            return None
+        if entry[1] == "byte":
+            # Byte cells compare widened to signed Integer:
+            # TPC 7.01 emits unsigned jumps for Byte operands
+            # (probes BYTECMP), so the game's signed jumps
+            # reproduce only through ShortInt (probes
+            # BYTECAST/RPT); equality is kind-free and needs no
+            # cast. A ShortInt holds -128..127, so a raw byte
+            # past 0x7F spells a negative constant (probe
+            # NEG10: `<= -10` lowers to `80 3E F6` direct, while
+            # `<= 246` widens through cbw). Unsigned rows have
+            # no observed sites and stay bytes.
+            if signed is None:
+                return f"{prefix}{entry[0]} {rel} {b}"
+            if signed == "s":
+                value = b if b < 0x80 else b - 0x100
+                return f"ShortInt({prefix}{entry[0]}) {rel} {value}"
+            return None
+        if entry[1] not in ("word", "integer"):
             return None
         if signed == "s" and entry[1] != "integer":
             return None
@@ -1000,8 +1025,10 @@ def num_cond(insns: List[Insn], index: int
     spell a negative Integer constant. Whether a constant
     renders signed, and whether a jump's signedness fits the
     operand kinds, is the caller's call (see _body_items); byte
-    compares (`80 3e`, no modeled byte kind) never qualify, nor
-    do relocated words or non-short skip jumps.
+    compares (`80 3e`) qualify with width 0 for byte cells
+    (ShortInt-cast text, see if_cond_text - the main block
+    declines them through its var model), nor do relocated
+    words or non-short skip jumps.
     """
     if index + 2 > len(insns):
         return None
@@ -1025,12 +1052,15 @@ def num_cond(insns: List[Insn], index: int
         return "reg", a, b, False, 0, third.mnemonic, \
             third.branch_target, length
     if first.mnemonic != "cmp" or first.raw[:2] not in (b"\x83\x3e",
-                                                       b"\x81\x3e"):
+                                                       b"\x81\x3e",
+                                                       b"\x80\x3e"):
         return None
     if (len(first.raw), first.raw[:2]) not in ((5, b"\x83\x3e"),
-                                               (6, b"\x81\x3e")):
+                                               (6, b"\x81\x3e"),
+                                               (5, b"\x80\x3e")):
         return None
-    width = 1 if first.raw[:2] == b"\x83\x3e" else 2
+    width = 1 if first.raw[:2] == b"\x83\x3e" \
+        else 2 if first.raw[:2] == b"\x81\x3e" else 0
     dest = int.from_bytes(first.raw[2:4], "little")
     value = first.raw[4] if width == 1 \
         else int.from_bytes(first.raw[4:6], "little")

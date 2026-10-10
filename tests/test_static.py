@@ -669,7 +669,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1559, 11789)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (599, 172)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2231, 1075)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2245, 1013)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -1989,9 +1989,10 @@ def test_num_cond_shapes(bombki_analysis):
     then-block lowers as je-over-jmp (never a near conditional).
     Immediates 226/255 take the `81` form while -128..127 take
     `83`, so a high-bit imm8 only spells a negative Integer.
-    Raw recognizer totals, kind-agnostic: 165 mem-imm, 10
-    reg-var; 3 byte-cmps and 3 computed-operand compares stay
-    unmatched.
+    Byte compares (`80 3e`) match with width 0 for byte cells
+    (probes BYTECAST/RPT/NEG10). Raw recognizer totals,
+    kind-agnostic: 168 mem-imm, 10 reg-var; 3 computed-operand
+    compares stay unmatched.
     """
     from tpdecomp.disasm import JCC_SKIP, disassemble, num_cond
 
@@ -2024,7 +2025,8 @@ def test_num_cond_shapes(bombki_analysis):
     assert num_cond(over, 0) == \
         ("mem", 0x52, 0x0E, True, 1, "je-over", 0xFA, 10)
     assert num_cond(over, 1) is None
-    assert num_cond(at("80 3e 52 00 0e 74 1a"), 0) is None
+    assert num_cond(at("80 3e 52 00 0e 74 1a"), 0) == \
+        ("mem", 0x52, 0x0E, True, 0, "je", 0x21, 7)
     assert num_cond(at("83 3e 52 00 0e 0f 85 1a 00"), 0) is None
     # Game anchors: B280 equality, D0D9 signed relational.
     from tpdecomp.reconstruct import analyse
@@ -2045,10 +2047,12 @@ def test_num_cond_shapes(bombki_analysis):
         if got is not None:
             form, _, _, is_imm, width, jcc, _, _ = got
             found[(form, is_imm, width, jcc)] += 1
-    assert sum(found.values()) == 175
+    assert sum(found.values()) == 178
     assert found[("mem", True, 1, "jne")] == 81
     assert found[("mem", True, 1, "je-over")] == 34
     assert found[("reg", False, 0, "jne")] == 5
+    assert found[("mem", True, 0, "jle")] == 2
+    assert found[("mem", True, 0, "je")] == 1
 
 
 def test_repeat_end_shapes(bombki_analysis):
@@ -2147,10 +2151,13 @@ def test_repeat_cond_near_end_shape():
            cmp8(0x117, 0x52, 20), jcc(0x11C, 0x300, 0x75), nop(join)]
     hitp = repeat_cond_near_end(pre, 0)
     assert hitp is not None and len(hitp[0]) == 1
-    # Byte compares have no modeled kind.
+    # Byte compares match with width 0 for byte cells.
     bytecmp = [Insn(0x110, bytes([0x80, 0x3E, 0x50, 0x00, 10]),
                     "cmp", "byte"), jcc(0x115, top, 0x7E), nop(join)]
-    assert repeat_cond_near_end(bytecmp, 0) is None
+    hitb = repeat_cond_near_end(bytecmp, 0)
+    assert hitb is not None and len(hitb[0]) == 1
+    assert hitb[0][0][:6] == ("mem", 0x50, 10, True, 0, "jle")
+    assert hitb[1:] == (top, 5 + 2)
 
 
 def test_unit_numeric_repeat_exits_convert(bombki_bundle):
@@ -2159,10 +2166,12 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
     Bottom-tested continue chains (`cmp` plus a backward jump
     per test, exits falling through) are `repeat body until`
     with `and`-chained disjuncts (probes REPCOND/REPROWS); the
-    two five-test Integer chains convert whole. Conditionally
-    entered loops (01FE/0366, joined from outside), byte chains
-    (0484/04F2, no byte kind), and computed compares (5369)
-    stay bytes with their principled reasons.
+    two five-test Integer chains convert whole, as do the two
+    five-test byte chains (0484/04F2 - `cmp byte` rungs render
+    through ShortInt, probes BYTECAST/RPT/NEG10).
+    Conditionally entered loops (01FE/0366, joined from
+    outside) and computed compares (5369) stay bytes with
+    their principled reasons.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -2175,8 +2184,13 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
         "    (TPD1BC4.G0676 > 19) and (TPD1BC4.G0678 > 19);" in src
     assert "  until TPD1BC4.G01D6 = 1000;" in src
     assert "  until TPD1BC4.G01D2 = 1;" in src
-    assert src.count("  repeat") == 4
-    assert "cmp byte ptr [251h], 3Ch" in src
+    assert src.count("  repeat") == 6
+    assert "until (ShortInt(TPD1BC4.B024C[0]) > 60) and " \
+        "(ShortInt(TPD1BC4.B024C[1]) > 60) and\n" \
+        "    (ShortInt(TPD1BC4.B024C[2]) > 60) and " \
+        "(ShortInt(TPD1BC4.B024C[3]) > 60) and\n" \
+        "    (ShortInt(TPD1BC4.B024C[4]) > 60);" in src
+    assert "cmp byte ptr [264h], 0" in src
 
 
 def test_close_call_shapes(bombki_analysis):
@@ -3831,7 +3845,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert sum(1 for line in unit.splitlines() if " or " in line
                and line.strip().startswith("if ")) == 35
     assert len(re.findall(r"^\s*if \(.*\) and \(.*\) then( begin)?$",
-                          unit, re.M)) == 196
+                          unit, re.M)) == 200
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (`repeat body until G01D6 =
     # 1000`) plus one single-test near-form exit (`until G01D2
@@ -3841,12 +3855,12 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 2
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 490
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 496
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
-    assert len(re.findall(r"TPD1BC4\.B024C\[\d+\]", unit)) == 11
-    assert "  TPD1BC4.B024C[0] := Random(7) + 60;" in unit.splitlines()
+    assert len(re.findall(r"TPD1BC4\.B024C\[\d+\]", unit)) == 31
+    assert "    TPD1BC4.B024C[0] := Random(7) + 60;" in unit.splitlines()
     # Checked prologues regenerate under the ambient {$S+}
     # (probe STACKCHECK): no hand-emitted pair, no directives.
     assert "TPDR1C71 + 02CDh" not in unit
