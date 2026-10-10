@@ -11,7 +11,13 @@ per phase plus a summary with elapsed time; `-v` prints each
 phase with its timing instead of dots. On a live terminal each
 dot cycles hue (30 degrees per dot) and verbose lines paint
 gray time, cyan step, yellow numbers; pipes, `NO_COLOR`, and
-dumb terminals stay plain.
+dumb terminals stay plain. With `--project-dir` the per-unit
+report is followed by a link ledger when a toolchain and
+DOSBox-X are available (skipped otherwise, `--no-ledger`
+forces the skip): the bundle is linked and every file gets
+one row with its original segment size, linked size and
+paragraph, reloc-masked differing bytes, and relocation
+counts either side.
 
 ## What it does
 * **EXE**: MZ + relocations -> main code segment -> Capstone (16-bit) -> drop compiler glue

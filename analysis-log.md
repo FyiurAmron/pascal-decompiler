@@ -3142,6 +3142,32 @@ and (25, 0) throughout and are omitted.
   counts qualified `UNIT.` references now. Still a no-op on
   today's bundle (1869).
 
+- `stdlib` defined 2026-10-10: not System-only. The kind
+  covers the segment holding the main program's System
+  far-call target plus any TPL-verified code window
+  (`qualify_segments`); both real inputs land exactly their
+  System segment there (BOMBKI 1C71h stock, OTCHLAN 1BAEh
+  foreign-build yet TPL-window-matching), while Crt/Dos
+  travel the unit path. The demote header therefore names
+  the actual stock match (init, then code, then System by
+  holder role, else a library fallback) instead of a fixed
+  System - pinned by Dos-named and fallback cases.
+
+- Link ledger in terminal output 2026-10-10
+  (`tpdecomp/ledger.py`, `de.py --project-dir`): after the
+  per-unit report the bundle is linked under the best
+  installed toolchain (7.01 first) and every file gets one
+  row - original segment size, linked size and paragraph,
+  reloc-masked differing bytes, relocation counts either
+  side - with link-only CODE segments (today the implicit
+  System) as bare rows. Skipped gracefully with no
+  toolchain/DOSBox or a failed link (`--no-ledger` forces
+  the skip); the DOSBox harness moved to `tpdecomp/dosbox.py`
+  with a re-export shim under `tests/`. First BOMBKI table:
+  main 62928 to 63600 with 43627 content diffs, all three
+  game units and real Crt at zero, phantom TPD1C71 3456 to
+  3552 (+96 filler), implicit System link-only at 1D79.
+
 - `stdlib` is System-only, proven 2026-10-10
   (build/tmp/crtscope_probe.py): a pristine stock Crt
   fresh from TPC 7.01 links 48 + 1568 + 1440 bytes with Crt
@@ -3149,4 +3175,6 @@ and (25, 0) throughout and are omitted.
   TPL hit) - so the TPL-window route has only ever fired
   for System code, and no other stock unit can land in the
   kind. The derived-name plumbing is therefore removed:
-  the doc-only header names System outright again.
+  the doc-only header names System outright again. This
+  supersedes the `not System-only` definition above (the
+  kind definition stands; only the header derivation goes).

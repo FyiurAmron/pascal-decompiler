@@ -1,0 +1,213 @@
+"""Per-file byte-perfection ledger: original vs linked code segments.
+
+Each bundle file that contributes a code segment gets one row:
+the original segment size before decompilation, the linked
+segment size after compilation, the linked paragraph (start
+offset after linking), the content-differing byte count with
+relocation-site words masked on both sides (those legitimately
+move with the link), and the relocation counts either side.
+Linked CODE segments with no original counterpart (the
+implicit System alongside a still-bundled phantom) get rows
+with no original size. Doc-only stubs (`_TPDxxxx`) report
+their real counterpart through the `stdlib ... equivalent`
+note, exactly as the bundle gate resolves it.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple, Union
+
+from .mapfile import LinkMap
+from .mz import parse_mz
+
+#: Bundle unit files: TPD1C71.PAS or _TPD1C71.PAS.
+_UNIT_FILE = re.compile(r"^_?TPD([0-9A-F]{4})\.PAS$")
+#: Doc-only note naming the real unit, as the gate resolves it.
+_STDLIB_EQUIV = re.compile(r"documentation only: stdlib (\w+) equivalent")
+
+
+@dataclass(frozen=True)
+class LedgerRow:
+    filename: str               # bundle file the row reports on
+    orig_size: Optional[int]    # original segment size, None when link-only
+    linked_size: Optional[int]  # linked segment size, None when unlinked
+    linked_para: Optional[int]  # linked paragraph, None when unlinked
+    content_diffs: Optional[int]  # reloc-masked differing bytes
+    orig_relocs: int            # relocation sites held, original
+    new_relocs: int             # relocation sites held, rebuilt
+
+
+def masked_diffs(orig: bytes, orig_sites: List[int],
+                 new: bytes, new_sites: List[int]) -> int:
+    """Reloc-masked differing byte count over two segment images.
+
+    Two bytes at every relocation site on either side never
+    compare (segment words legitimately move with the link);
+    bytes past the shorter image all count.
+    """
+    skip = set()
+    for site in orig_sites:
+        skip.update((site, site + 1))
+    for site in new_sites:
+        skip.update((site, site + 1))
+    common = min(len(orig), len(new))
+    diffs = sum(1 for pos in range(common)
+                if pos not in skip and orig[pos] != new[pos])
+    return diffs + abs(len(orig) - len(new))
+
+
+def _sites(relocs: List[Tuple[int, int]], base: int, size: int) -> List[int]:
+    """Segment-relative relocation-site offsets held by one segment."""
+    out = []
+    for holder, offset in relocs:
+        site = holder * 16 + offset - base
+        if 0 <= site < size:
+            out.append(site)
+    return out
+
+
+def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
+                 exe: bytes, link_map: LinkMap) -> List[LedgerRow]:
+    """One row per bundle file plus link-only CODE segments.
+
+    Pairing is by link name, case-insensitively: bundle unit
+    names, doc-only real names from the stub note, and the main
+    program file stem against the MAP's CODE segment names.
+    """
+    orig_mz = parse_mz(data)
+    new_mz = parse_mz(exe)
+    orig_ranges = {start: end for start, end in
+                   orig_mz.relocation_segment_ranges()}
+    new_ranges = {start: end for start, end in
+                  new_mz.relocation_segment_ranges()}
+    by_name = {}
+    for para, segname in link_map.segments.items():
+        by_name.setdefault(segname.lower(), para)
+    rows: List[LedgerRow] = []
+    seen_link = set()
+
+    def pair(orig_para: Optional[int], link_para: Optional[int],
+             filename: str) -> None:
+        if orig_para is None or orig_para not in orig_ranges:
+            fresh = []
+            if link_para is not None and link_para in new_ranges:
+                size = (new_ranges[link_para] - link_para) * 16
+                fresh = _sites(new_mz.relocs, link_para * 16, size)
+            rows.append(LedgerRow(filename, None, None, link_para, None,
+                                  0, len(fresh)))
+            return
+        orig_base = orig_para * 16
+        orig_size = (orig_ranges[orig_para] - orig_para) * 16
+        orig_image = orig_mz.image[orig_base:orig_base + orig_size]
+        held = _sites(orig_mz.relocs, orig_base, orig_size)
+        if link_para is None or link_para not in new_ranges:
+            rows.append(LedgerRow(filename, orig_size, None, None, None,
+                                  len(held), 0))
+            return
+        seen_link.add(link_para)
+        new_base = link_para * 16
+        new_size = (new_ranges[link_para] - link_para) * 16
+        new_image = new_mz.image[new_base:new_base + new_size]
+        fresh = _sites(new_mz.relocs, new_base, new_size)
+        rows.append(LedgerRow(filename, orig_size, new_size, link_para,
+                              masked_diffs(bytes(orig_image), held,
+                                           bytes(new_image), fresh),
+                              len(held), len(fresh)))
+
+    main_file = next((fn for fn in bundle
+                      if fn.endswith(".PAS")
+                      and not _UNIT_FILE.match(fn)), None)
+    mains = ([main_file] if main_file is not None else [])
+    for filename in mains:
+        stem = filename[:-4]
+        match = by_name.get(stem.lower())
+        pair(orig_mz.cs, match, filename)
+    for filename in sorted(fn for fn in bundle if _UNIT_FILE.match(fn)):
+        para = int(_UNIT_FILE.match(filename).group(1), 16)  # type: ignore[union-attr]
+        if filename.startswith("_"):
+            contents = bundle[filename]
+            text = contents if isinstance(contents, str) else ""
+            note = _STDLIB_EQUIV.search(text)
+            match = by_name.get(note.group(1).lower()) if note else None
+            pair(para if para in orig_ranges else None, match, filename)
+        else:
+            match = by_name.get(filename[:-4].lower())
+            pair(para if para in orig_ranges else None, match, filename)
+    for para in sorted(by_name.values()):
+        if para not in seen_link and para in new_ranges:
+            size = (new_ranges[para] - para) * 16
+            base = para * 16
+            rows.append(LedgerRow(link_map.segments[para], None, size,
+                                  para, None, 0,
+                                  len(_sites(new_mz.relocs, base, size))))
+    return rows
+
+
+def format_ledger(rows: List[LedgerRow]) -> List[str]:
+    """Plain-text ledger table lines (callers add color)."""
+    lines = ["  file           orig  linked  para  diffs  relocs"]
+    for row in rows:
+        orig = str(row.orig_size) if row.orig_size is not None else "-"
+        linked = str(row.linked_size) if row.linked_size is not None \
+            else "-"
+        para = f"{row.linked_para:04X}" if row.linked_para is not None \
+            else "-"
+        diffs = str(row.content_diffs) if row.content_diffs is not None \
+            else "-"
+        lines.append(f"  {row.filename:14s} {orig:>5s} {linked:>6s} "
+                     f"{para:>4s} {diffs:>5s} "
+                     f"{row.orig_relocs}/{row.new_relocs}")
+    return lines
+
+
+#: Toolchains to try, best first (the bundle gate links BOMBKI
+#: under 7.01; plain 7.0 covers the rest).
+_TOOLCHAINS = ("7.01", "7.0")
+
+
+def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
+                ) -> Tuple[List[str], Optional[str]]:
+    """Compile the bundle and render its byte-perfection ledger.
+
+    Returns (report lines, toolchain version): the per-file
+    segment table on success, else a one-line note saying why
+    no link happened (no toolchain, no DOSBox, TPC errors).
+    Never raises for link problems; files are already written
+    by the time this runs.
+    """
+    from .dosbox import compile_all, compiler_dir, dosbox_cmd
+    from .mapfile import parse_map
+    from .project import link_objects
+    version = next((v for v in _TOOLCHAINS if compiler_dir(v) is not None),
+                   None)
+    if version is None or dosbox_cmd() is None:
+        return (["  ledger skipped: no Turbo Pascal toolchain or "
+                 "DOSBox-X"], None)
+    sources = {fn[:-4]: contents for fn, contents in bundle.items()
+               if fn.endswith(".PAS") and isinstance(contents, str)}
+    try:
+        out = compile_all(version, sources,
+                          objects=link_objects(bundle), timeout=600)
+    except FileNotFoundError:
+        return (["  ledger skipped: no Turbo Pascal toolchain or "
+                 "DOSBox-X"], None)
+    stems = [fn[:-4] for fn in bundle
+             if fn.endswith(".PAS") and not _UNIT_FILE.match(fn)]
+    exe = next((out[stem + ".EXE"] for stem in stems
+                if stem + ".EXE" in out), None)
+    if exe is None:
+        errors = []
+        for stem in stems:
+            log = out.get(stem + ".LOG", b"").decode("latin1")
+            errors.extend(line.strip() for line in log.splitlines()
+                          if "Error" in line or "Fatal" in line)
+        detail = "; ".join(errors[:3]) if errors else "link produced no EXE"
+        return ([f"  ledger skipped: {detail}"], version)
+    mmap = next((out[stem + ".MAP"] for stem in stems
+                 if stem + ".MAP" in out), None)
+    if mmap is None:
+        return (["  ledger skipped: link produced no MAP"], version)
+    rows = build_ledger(data, bundle, exe, parse_map(mmap))
+    return ([f"  ledger (linked with {version}):"] + format_ledger(rows),
+            version)

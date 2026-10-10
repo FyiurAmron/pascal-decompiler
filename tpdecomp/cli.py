@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
+from .ledger import link_ledger
 from .project import reconstruct_bundle
 from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
@@ -152,6 +153,8 @@ def main(argv=None) -> int:
                     help="log phase timings to stderr (a one-line summary always goes there)")
     ap.add_argument("--force-extract-signatures", action="store_true",
                     help="re-extract library signatures instead of reusing the build cache")
+    ap.add_argument("--no-ledger", action="store_true",
+                    help="skip the link-and-compare ledger after --project-dir")
     a = ap.parse_args(argv)
     data = open(a.input, "rb").read()
     if a.detect:
@@ -212,6 +215,10 @@ def main(argv=None) -> int:
                     _report_ratio(filename, files[filename],
                                   has_object=filename[:-4] + ".OBJ" in files,
                                   color=color)
+            if not a.no_ledger:
+                log("ledger: linking bundle")
+                for line in link_ledger(data, files)[0]:
+                    print(line, file=sys.stderr)
             return 0
         text = reconstruct(data, a.input, far_names=symbols, progress=log)
     except (NotImplementedError, ValueError) as e:

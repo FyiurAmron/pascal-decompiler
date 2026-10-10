@@ -4154,3 +4154,72 @@ def test_frame_of_reads_otchlan_frames():
     assert first.locals[-1] == (-770, 2)
     assert all(f.size is None or f.size % 2 == 0 for f in frames)
 
+
+def test_ledger_masked_diffs():
+    """Relocation-site words never count; size deltas do."""
+    from tpdecomp.ledger import masked_diffs
+    assert masked_diffs(b"abcdef", [], b"abcdef", []) == 0
+    assert masked_diffs(b"abcdef", [], b"abcXef", []) == 1
+    assert masked_diffs(b"abcdef", [3], b"abcXef", []) == 0
+    assert masked_diffs(b"abcdef", [], b"abcXef", [3]) == 0
+    assert masked_diffs(b"abcdef", [2], b"abc", []) == 3
+    assert masked_diffs(b"abc", [], b"abcdef", [4]) == 3
+
+
+def test_ledger_pairs_bundle_files_to_segments():
+    """Ledger rows pair every bundle file with its segment, zero diffs.
+
+    The original image stands in as its own rebuild with a MAP
+    naming every linked segment at its original paragraph, so
+    masking and pairing are measured without DOSBox: main and
+    game units pair by bundle name, the doc-only Crt stub by
+    its real name, and the filler emits no row.
+    """
+    from tpdecomp.ledger import build_ledger
+    from tpdecomp.mapfile import LinkMap
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    mz = parse_mz(data)
+    paras = [start for start, _ in mz.relocation_segment_ranges()]
+    names = {0x0000: "Bombki", 0x0F5D: "TPD0F5D", 0x129D: "TPD129D",
+             0x1BC4: "TPD1BC4", 0x1C0F: "Crt", 0x1C71: "TPD1C71"}
+    link_map = LinkMap({para: names[para] for para in paras
+                        if para in names}, {})
+    rows = build_ledger(data, bundle, data, link_map)
+    by_file = {row.filename: row for row in rows}
+    assert by_file["BOMBKI.PAS"].orig_size == 62928
+    assert by_file["BOMBKI.PAS"].linked_para == 0x0000
+    assert by_file["TPD0F5D.PAS"].orig_size == 13312
+    assert by_file["TPD129D.PAS"].orig_size == 37488
+    assert by_file["TPD1BC4.PAS"].orig_size == 1200
+    assert by_file["TPD1C71.PAS"].orig_size == 3456
+    assert by_file["_TPD1C0F.PAS"].orig_size == 1568
+    assert by_file["_TPD1C0F.PAS"].linked_para == 0x1C0F
+    assert all(row.content_diffs == 0 for row in rows
+               if row.content_diffs is not None)
+    assert all(row.linked_size == row.orig_size for row in rows
+               if row.linked_size is not None)
+    assert not [row for row in rows if "1D49" in row.filename]
+
+
+def test_ledger_marks_link_only_segments():
+    """Linked CODE segments with no original counterpart get bare rows."""
+    from tpdecomp.ledger import build_ledger
+    from tpdecomp.mapfile import LinkMap
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    mz = parse_mz(data)
+    paras = [start for start, _ in mz.relocation_segment_ranges()]
+    names = {0x0000: "Bombki", 0x0F5D: "TPD0F5D", 0x129D: "TPD129D",
+             0x1BC4: "TPD1BC4", 0x1C0F: "Crt", 0x1C71: "TPD1C71",
+             0x1D49: "System"}
+    link_map = LinkMap({para: names[para] for para in paras
+                        if para in names}, {})
+    rows = build_ledger(data, bundle, data, link_map)
+    extra = next(row for row in rows if row.filename == "System")
+    assert extra.orig_size is None and extra.linked_size == 96
+    assert extra.linked_para == 0x1D49
