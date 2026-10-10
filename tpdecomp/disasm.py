@@ -1078,6 +1078,18 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
         return f"{prefix}{entry[0]} {rel} {value}"
     entry = variables.get(a)
     bentry = variables.get(b)
+    if entry is not None and entry[1] == "byte" \
+            and bentry is not None \
+            and bentry[1] in ("word", "integer"):
+        # Byte-fed register compares widen through cbw
+        # (probes BFEQ/BFNE/BFLE): ShortInt text always - a
+        # plain Byte source zeroes ah instead (probe
+        # BYTEMATRIX). Unsigned rows have no observed sites
+        # and stay bytes.
+        if signed is None or signed == "s":
+            return (f"ShortInt({prefix}{entry[0]}) {rel} "
+                    f"{prefix}{bentry[0]}")
+        return None
     if entry is None or bentry is None \
             or entry[1] not in ("word", "integer") \
             or bentry[1] not in ("word", "integer"):
@@ -1191,13 +1203,18 @@ def goto_cond(insns: List[Insn], index: int
     try:
         got = num_cond(insns, index)
     except Exception:
-        return None
+        got = None
+    if got is None:
+        try:
+            got = bytefed_cond(insns, index)
+        except Exception:
+            got = None
     if got is None:
         return None
     form, a, b, is_imm, width, jcc, target, length = got
     if form == "over":
         return None
-    step = 2 if form == "mem" else 3
+    step = 2 if form == "mem" else 3 if form == "reg" else 4
     if index + step >= len(insns):
         return None
     head = insns[index]
@@ -1210,6 +1227,38 @@ def goto_cond(insns: List[Insn], index: int
         return None
     return (form, a, b, is_imm, width, jcc, back.branch_target,
             length + len(back.raw))
+
+
+def bytefed_cond(insns: List[Insn], index: int
+                 ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
+    """(form, byte-off, word-off, is_imm, width, jcc, target, length) for ifs.
+
+    Item 4 statement catalog. A byte cell tested against a
+    word variable loads through al with cbw (`mov al, [B] ;
+    cbw ; cmp ax, [W] ; jcc`, probes BFEQ/BFNE/BFLE in
+    build/tmp/bytematrix_probe.py - a plain Byte source zeroes
+    ah instead). Form "breg" with width 0; the caller renders
+    through if_cond_text exactly like a reg compare.
+    """
+    if index + 4 > len(insns):
+        return None
+    load, ext, cmp, jump = insns[index:index + 4]
+    if load.reloc or load.mnemonic != "mov" or load.raw[:1] != b"\xA0" \
+            or len(load.raw) != 3:
+        return None
+    if ext.reloc or ext.raw != b"\x98":
+        return None
+    if cmp.reloc or cmp.mnemonic != "cmp" or cmp.raw[:2] != b"\x3B\x06" \
+            or len(cmp.raw) != 4:
+        return None
+    entry = JCC_SKIP.get(jump.mnemonic or "")
+    if jump.reloc or entry is None or len(jump.raw) != 2 \
+            or jump.branch_target is None:
+        return None
+    return ("breg", int.from_bytes(load.raw[1:3], "little"),
+            int.from_bytes(cmp.raw[2:4], "little"), False, 0,
+            jump.mnemonic, jump.branch_target,
+            len(load.raw) + len(ext.raw) + len(cmp.raw) + len(jump.raw))
 
 
 def num_or_chain(insns: List[Insn], index: int
