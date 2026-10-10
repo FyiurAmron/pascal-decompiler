@@ -119,8 +119,7 @@ def _demote_unreferenced_system(
     The system kind is the System segment: the segment holding
     the main program's System far-call target, or a TPL-verified
     code window (`qualify_segments`). Both routes have only ever
-    produced System (BOMBKI 1C71h stock, OTCHLAN 1BAEh
-    foreign-build yet TPL-window-matching) - pristine stock Crt
+    produced System (stock or foreign-build) - pristine stock Crt
     provably stays unit (build/tmp/crtscope_probe.py), so the
     doc-only header names the System unit outright.
 
@@ -140,7 +139,7 @@ def _demote_unreferenced_system(
     every uses clause (generated from the original image's
     relocations, which outlive converted references).
 
-    Only system-kind segments are candidates: game units keep
+    Only system-kind segments are candidates: app units keep
     their objects while any structural reference exists, and
     doc-only demoted units are already excluded from the link.
     No BASM/Pascal spelling names implicit System internals
@@ -474,14 +473,14 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if system_seg in bounds:
                 helpers = shape_offsets(
                     mz.image[system_seg * 16:bounds[system_seg] * 16])
-                game_paras = [para for para in code_units
+                app_paras = [para for para in code_units
                               if kinds.get(para) == "unit"
                               and para not in demoted]
                 foreign_paras = [para for para in code_units
                                  if kinds.get(para) != "unit"
                                  or para in demoted]
                 skip_vars = _undeclared_data(data, main_split, main_relocs,
-                                             refined_items, game_paras,
+                                             refined_items, app_paras,
                                              foreign_paras, helpers)
         for paragraph in ordered:
             # A guest naming the host's vars closes a uses cycle

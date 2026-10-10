@@ -109,8 +109,7 @@ def qualify_segments(data: bytes) -> List[Segment]:
     the System unit; a segment with a verified TPL code window is
     the System unit too (covers unknown-build inputs whose System
     paragraph is not detected - in practice only System code has
-    ever matched, e.g. OTCHLAN's foreign build); the rest are
-    user units. Unknown-build library code reads as unit, which
+    ever matched); the rest are user units. Unknown-build library code reads as unit, which
     decodes rather than skips: the safe direction until the
     build is identified.
     """

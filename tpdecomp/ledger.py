@@ -154,8 +154,8 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
     return rows
 
 
-#: Toolchains to try, best first (the bundle gate links BOMBKI
-#: under 7.01; plain 7.0 covers the rest).
+#: Toolchains to try, best first (latest patch grade first,
+#: plain 7.0 as fallback).
 _TOOLCHAINS = ("7.01", "7.0")
 
 

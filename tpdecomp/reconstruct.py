@@ -4345,7 +4345,7 @@ def _array_element(arrays: Dict[int, Tuple[str, int]], offset: int
 
 
 def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
-                     items, game_paras, foreign_paras,
+                     items, app_paras, foreign_paras,
                      helpers: Dict[int, HelperShape]) -> Set[int]:
     """Model offsets occupying no application DS bytes: skip from
     declarations.
@@ -4380,12 +4380,12 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
         file_sites, _ = _file_sites(split.pre_entry, pre_relocs, helpers)
         assigned |= {off for _, (kind, off, _, _)
                      in file_sites.items() if kind == "assign"}
-    game_refs = set(main_refs)
-    for para in game_paras:
+    app_refs = set(main_refs)
+    for para in app_paras:
         for insns in _span_insns(data, mz, para):
             word_refs, byte_refs, sites = _collect_ds_refs(insns)
             pushed |= {off for off, _ in sites}
-            game_refs |= word_refs | byte_refs | {off for off, _ in sites}
+            app_refs |= word_refs | byte_refs | {off for off, _ in sites}
             for pos in range(len(insns)):
                 hit = assign_call(insns, pos, helpers)
                 if hit is not None:
@@ -4408,7 +4408,7 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
             skip.add(off)
         elif kind == "filler" \
                 and any(off <= r < off + size for r in foreign) \
-                and not any(off <= r < off + size for r in game_refs):
+                and not any(off <= r < off + size for r in app_refs):
             skip.update(range(off, off + size))
     return skip
 
