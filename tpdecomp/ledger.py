@@ -23,8 +23,18 @@ from .mz import parse_mz
 
 #: Bundle unit files: TPD1C71.PAS or _TPD1C71.PAS.
 _UNIT_FILE = re.compile(r"^_?TPD([0-9A-F]{4})\.PAS$")
-#: Doc-only note naming the real unit, as the gate resolves it.
+#: Doc-only note naming a standard-library equivalent (Crt path).
 _STDLIB_EQUIV = re.compile(r"documentation only: stdlib (\w+) equivalent")
+#: Doc-only note for the System unit (the system kind's only member).
+_SYSTEM_EQUIV = "documentation only: System unit equivalent"
+
+
+def doc_only_name(contents: str) -> Optional[str]:
+    """Real unit name behind a doc-only stub note, else None."""
+    if _SYSTEM_EQUIV in contents:
+        return "System"
+    match = _STDLIB_EQUIV.search(contents)
+    return match.group(1) if match else None
 
 
 @dataclass(frozen=True)
@@ -128,9 +138,9 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
         if filename.startswith("_"):
             contents = bundle[filename]
             text = contents if isinstance(contents, str) else ""
-            note = _STDLIB_EQUIV.search(text)
-            match = by_name.get(note.group(1).lower()) if note else None
-            pair(para if para in orig_ranges else None, match, filename)
+            match = doc_only_name(text)
+            link = by_name.get(match.lower()) if match else None
+            pair(para if para in orig_ranges else None, link, filename)
         else:
             match = by_name.get(filename[:-4].lower())
             pair(para if para in orig_ranges else None, match, filename)

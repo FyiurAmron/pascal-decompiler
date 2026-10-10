@@ -2893,7 +2893,7 @@ def test_body_or_chains_emit():
 
 
 def test_qualify_segments_bombki():
-    """BOMBKI segments: main, four user units, stdlib, filler.
+    """BOMBKI segments: main, four user units, System unit, filler.
 
     Only the System segment verifies against the bundled TURBO.TPLs
     (reloc-masked code windows); the 96-byte zero-dominant tail with
@@ -2904,12 +2904,12 @@ def test_qualify_segments_bombki():
     segs = qualify_segments(data)
     assert [(s.paragraph, s.kind) for s in segs] == [
         (0x0, "main"), (0xF5D, "unit"), (0x129D, "unit"),
-        (0x1BC4, "unit"), (0x1C0F, "unit"), (0x1C71, "stdlib"),
+        (0x1BC4, "unit"), (0x1C0F, "unit"), (0x1C71, "system"),
         (0x1D49, "filler")]
     assert [s.size for s in segs] == [
         62928, 13312, 37488, 1200, 1568, 3456, 96]
-    stdlib = [s for s in segs if s.kind == "stdlib"]
-    assert len(stdlib) == 1 and stdlib[0].tpl_hit == "7.0"
+    system = [s for s in segs if s.kind == "system"]
+    assert len(system) == 1 and system[0].tpl_hit == "7.0"
     assert all(s.tpl_hit is None for s in segs if s.kind == "unit")
 
 
@@ -2918,7 +2918,7 @@ def test_unit_proc_naming_scheme():
 
     Units keep bundle names, procedures are P{offset} (entries tile,
     so offsets are unique per unit), and far references resolve to
-    qualified names only at known entries - stdlib helpers and
+    qualified names only at known entries - System helpers and
     mid-range code keep the linkable TPDR form byte-identical to
     basm's. BOMBKI: 95 named entries, 21 entry calls resolve.
     """
@@ -3477,7 +3477,7 @@ def test_phantom_system_refs_ratchet():
     build/tmp/sysdrop_probe.py: `uses System` is Duplicate
     identifier, `unit System` needs SYSTEM.TPS, a bare
     `external` without an OBJ is Error 46). The count below
-    must never grow; at zero `_demote_unreferenced_stdlib`
+    must never grow; at zero `_demote_unreferenced_system`
     keeps the pair as underscore doc-only reference.
     """
     from tpdecomp.project import reconstruct_bundle
@@ -3520,8 +3520,8 @@ def test_phantom_system_demand_ledger():
     assert "_TPD1C71.PAS" not in bundle
 
 
-def test_demote_unreferenced_stdlib():
-    """Stdlib units demote to underscore doc-only exactly at zero demand.
+def test_demote_unreferenced_system():
+    """System units demote to underscore doc-only exactly at zero demand.
 
     Demand counts the System unit's public names (plus qualified
     `UNIT.` uses) in other PAS files only; the stub's own
@@ -3532,14 +3532,14 @@ def test_demote_unreferenced_stdlib():
     game units never demote, and a referenced filler public
     retains the linked stub.
     """
-    from tpdecomp.project import _demote_unreferenced_stdlib, link_objects
+    from tpdecomp.project import _demote_unreferenced_system, link_objects
     units = {0x1C71: ("TPD1C71", "TPDR1C71"),
              0x0F5D: ("TPD0F5D", "TPDR0F5D")}
-    kinds = {0x1C71: "stdlib", 0x0F5D: "unit"}
+    kinds = {0x1C71: "system", 0x0F5D: "unit"}
     extras = {0x1C71: {"TPDR1D49": 0xD80}, 0x0F5D: {}}
     main = ("unit BOMBKI;\ninterface\nuses TPD1C71, TPD0F5D;\n"
             "implementation\nend.\n")
-    stub = ("unit TPD1C71;\n{ standard library segment: binary object "
+    stub = ("unit TPD1C71;\n{ System unit segment: binary object "
             "kept for linking, never decoded }\ninterface\n"
             "procedure TPDR1C71;\nprocedure TPDR1D49;\n"
             "{$L TPD1C71.OBJ}\nimplementation\n"
@@ -3549,17 +3549,17 @@ def test_demote_unreferenced_stdlib():
     # Referenced: everything retained as-is.
     files = {"BOMBKI.PAS": main + "  call TPDR1C71 + 0291h\n",
              "TPD1C71.PAS": stub, "TPD1C71.OBJ": b"obj"}
-    assert _demote_unreferenced_stdlib(files, units, kinds, extras) is files
+    assert _demote_unreferenced_system(files, units, kinds, extras) is files
 
     # Filler public referenced: retained linked.
     files = {"BOMBKI.PAS": main + "  call TPDR1D49\n",
              "TPD1C71.PAS": stub, "TPD1C71.OBJ": b"obj"}
-    assert _demote_unreferenced_stdlib(files, units, kinds, extras) is files
+    assert _demote_unreferenced_system(files, units, kinds, extras) is files
 
     # Qualified unit reference: retained linked.
     files = {"BOMBKI.PAS": main + "  x := TPD1C71.G0052;\n",
              "TPD1C71.PAS": stub, "TPD1C71.OBJ": b"obj"}
-    assert _demote_unreferenced_stdlib(files, units, kinds, extras) is files
+    assert _demote_unreferenced_system(files, units, kinds, extras) is files
 
     # Zero demand: renamed pair kept, uses stripped, rest untouched.
     files = {"BOMBKI.PAS": main,
@@ -3567,13 +3567,13 @@ def test_demote_unreferenced_stdlib():
                             "implementation\nend.\n",
              "TPD1C71.PAS": stub, "TPD1C71.OBJ": b"obj",
              "TPD0F5D.OBJ": b"obj"}
-    out = _demote_unreferenced_stdlib(files, units, kinds, extras)
+    out = _demote_unreferenced_system(files, units, kinds, extras)
     assert "TPD1C71.PAS" not in out and "TPD1C71.OBJ" not in out
     assert out["_TPD1C71.OBJ"] == b"obj"
     doc = out["_TPD1C71.PAS"]
     assert "unit _TPD1C71;" in doc
     assert "{$L _TPD1C71.OBJ}" in doc
-    assert "documentation only: stdlib System equivalent" in doc
+    assert "documentation only: System unit equivalent" in doc
     assert "procedure TPDR1C71; external;" in doc
     assert "TPD1C71" not in out["BOMBKI.PAS"]
     assert "uses TPD0F5D;" in out["BOMBKI.PAS"]
@@ -3930,12 +3930,12 @@ def test_split_statements_convert_cross_mark_jump():
     assert groups[0][1].plabel and groups[0][1].defs == (0x20,)
 
 
-def test_bundle_merges_filler_and_annotates_stdlib():
+def test_bundle_merges_filler_and_annotates_system():
     """Filler emits no unit: it merges into the preceding blob.
 
     BOMBKI's 1D49h tail joins the System object with its TPDR name
     kept as an extra public (existing fixups link unchanged), the
-    main uses clause drops the filler unit, and the stdlib stub
+    main uses clause drops the filler unit, and the System stub
     carries the never-decoded note. Extra publics also validate.
     """
     from tpdecomp.omf import make_binary_object

@@ -16,6 +16,7 @@ from tpdecomp.mapfile import parse_map
 from tpdecomp.mz import parse_mz
 from tpdecomp.project import link_objects, reconstruct_bundle
 from tpdecomp.helpers import shape_offsets
+from tpdecomp.ledger import doc_only_name
 from tpdecomp.segments import analyse_unit, qualify_segments
 from tpdecomp.reconstruct import (
     _byte_arrays, _cond_sites, _file_sites, _longdiv_sites, _plain_spans,
@@ -1017,13 +1018,12 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     real_segments = {}
     for filename, contents in bundle.items():
         if filename.startswith("_TPD") and filename.endswith(".PAS"):
-            match = re.search(r"documentation only: stdlib (\w+) equivalent",
-                              contents)
-            if match:
+            real = doc_only_name(contents)
+            if real:
                 para = int(filename[4:8], 16)
                 real_segments[para] = next(
-                    segment for segment, name in map_segments.items()
-                    if name == match.group(1))
+                    segment for segment, segname in map_segments.items()
+                    if segname == real)
     assert link_map.publics[(linked_segments[0x1BC4], 0x022B)] == "P022B"
     # The Crt entries link under their stock names from the real
     # unit; offsets are link-dependent, names are not.

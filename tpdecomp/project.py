@@ -109,25 +109,25 @@ def _propagate_eq_integers(data: bytes, paragraphs: List[int],
             return grown
 
 
-def _demote_unreferenced_stdlib(
+def _demote_unreferenced_system(
         files: Dict[str, Union[str, bytes]],
         code_units: Dict[int, Tuple[str, str]],
         kinds: Dict[int, str],
         extra_publics: Dict[int, Dict[str, int]]) -> Dict[str, Union[str, bytes]]:
-    """Demote the stdlib unit no emitted source references to doc-only.
+    """Demote the System unit no emitted source references to doc-only.
 
-    The stdlib kind is the System segment: the segment holding
+    The system kind is the System segment: the segment holding
     the main program's System far-call target, or a TPL-verified
     code window (`qualify_segments`). Both routes have only ever
     produced System (BOMBKI 1C71h stock, OTCHLAN 1BAEh
     foreign-build yet TPL-window-matching) - pristine stock Crt
     provably stays unit (build/tmp/crtscope_probe.py), so the
-    doc-only header names System outright.
+    doc-only header names the System unit outright.
 
     The linker provides the standard library implicitly: every
     `call TPDRxxxx + offh` the converters replace with a Pascal
     statement lowers to a call against that implicit unit, so a
-    stock stdlib segment is only linked while raw references to
+    stock System segment is only linked while raw references to
     it remain. Demand is the count of its public names (the
     segment-base symbol plus any merged filler publics, and
     qualified `UNIT.` references) in every other emitted PAS
@@ -140,7 +140,7 @@ def _demote_unreferenced_stdlib(
     every uses clause (generated from the original image's
     relocations, which outlive converted references).
 
-    Only stdlib-kind segments are candidates: game units keep
+    Only system-kind segments are candidates: game units keep
     their objects while any structural reference exists, and
     doc-only demoted units are already excluded from the link.
     No BASM/Pascal spelling names implicit System internals
@@ -150,7 +150,7 @@ def _demote_unreferenced_stdlib(
     only vanish through conversion, never by repointing.
     """
     candidates = [para for para in code_units
-                  if kinds.get(para) == "stdlib"]
+                  if kinds.get(para) == "system"]
     if not candidates:
         return files
     wanted: Dict[int, Set[str]] = {}
@@ -197,9 +197,9 @@ def _demote_unreferenced_stdlib(
                         line = f"unit {demote[own]};"
                     elif line == f"{{$L {own}.OBJ}}":
                         line = f"{{$L {demote[own]}.OBJ}}"
-                    elif line == ("{ standard library segment: binary object "
+                    elif line == ("{ System unit segment: binary object "
                                   "kept for linking, never decoded }"):
-                        line = ("{ documentation only: stdlib System "
+                        line = ("{ documentation only: System unit "
                                 "equivalent, never linked }")
                 lines.append(line)
             content = "\n".join(lines) + "\n"
@@ -317,7 +317,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     code_hits: Dict[int, List["StockCodeHit"]] = {}
     proposed: Dict[int, Dict[int, str]] = {}
     for paragraph in code_units:
-        if kinds.get(paragraph) not in ("unit", "stdlib"):
+        if kinds.get(paragraph) not in ("unit", "system"):
             continue
         start, end = segment_bounds[paragraph]
         hits = match_stock_code(
@@ -349,7 +349,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # invokes it by offset, and the real unit runs its own); any
     # other P-numbered entry - unit internals, patched bodies -
     # keeps the segment OMF-backed, since only a real name links.
-    # No library is listed: stdlib segments never enter
+    # No library is listed: system segments never enter
     # demotion candidacy (their entries name segment bases for
     # raw call sites, not routines, so no stock name can
     # resolve them), and a patched body matches nothing at
@@ -545,7 +545,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             f"{signature_text(true_unit, extra)}; external;\n"
             for extra in extras)
         stock_note = ""
-        if kinds.get(start_para) in ("unit", "stdlib"):
+        if kinds.get(start_para) in ("unit", "system"):
             hits = identify_stock_unit(data, start_para)
             if hits:
                 units = ", ".join(sorted({hit.unit for hit in hits}))
@@ -564,9 +564,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             by_unit.values())) + " }\n")
         unit_sources[unit_name + ".PAS"] = (
             f"unit {unit_name};\n"
-            + ("{ standard library segment: binary object kept "
+            + ("{ System unit segment: binary object kept "
                "for linking, never decoded }\n"
-               if kinds.get(start_para) == "stdlib" else "")
+               if kinds.get(start_para) == "system" else "")
             + (f"{{ documentation only: stdlib {demoted[start_para]} "
                f"equivalent, never linked }}\n"
                if start_para in demoted else "")
@@ -603,7 +603,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         _pascal_ident(name).upper() + ".PAS": main_source,
         **objects,
     }
-    files = _demote_unreferenced_stdlib(files, code_units, kinds,
+    files = _demote_unreferenced_system(files, code_units, kinds,
                                          extra_publics)
     if progress is not None:
         kind_names = sorted({kinds.get(para, "?") for para in segment_bounds})

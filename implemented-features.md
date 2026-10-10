@@ -367,11 +367,11 @@ P1-family re-encodings plus 25 body runs; the span-owned
 bytes fix later moved it to 127 with newly decoded code).
 The standalone single-file listing is unchanged:
 without `--project-dir` the far calls stay as db
-data exactly as before. The stdlib unit (the System segment -
-the only kind member observed; pristine stock Crt provably
-stays unit) demotes to underscore doc-only once no other
+data exactly as before. The System unit (the system kind's
+only member observed; pristine stock Crt provably stays
+unit) demotes to underscore doc-only once no other
 emitted source references its public names
-(`_demote_unreferenced_stdlib`: PAS+OBJ bytes kept for
+(`_demote_unreferenced_system`: PAS+OBJ bytes kept for
 debugging reference but never linked, uses entries stripped)
 since the linker provides the standard library implicitly;
 any nonzero demand keeps it byte-identical.
@@ -531,12 +531,12 @@ TPC 7.0.
 ## Per-unit entry handling (TP 7.0)
 
 `tpdecomp/segments.py` qualifies every relocation-delimited
-segment of a TP 7.0 EXE as main, unit, stdlib, or filler
+segment of a TP 7.0 EXE as main, unit, system, or filler
 (`qualify_segments`: entry segment is main; no relocation
 sites plus majority-zero bytes is filler; the segment holding
 the main program's System far-call target, or a reloc-masked
-code window verified against the bundled TURBO.TPLs, is
-stdlib; the rest are user units) and traces each unit's init
+code window verified against the bundled TURBO.TPLs, is the
+System unit; the rest are user units) and traces each unit's init
 offset from the startup prologue's far calls
 (`unit_init_entries`, first low-offset call per segment;
 init-less units stay absent). `analyse_unit` ties the entry
@@ -544,7 +544,7 @@ spec together: traced init, framed procedures from the
 main-segment span locator, and RET-aligned `_chunk_bounds`
 ranges over every non-span gap, so spans plus chunks tile the
 whole segment. Verified for BOMBKI: main, four user units,
-stdlib, filler; unit inits System:0 and 1C0Fh:0Dh; unit tiles
+System unit, filler; unit inits System:0 and 1C0Fh:0Dh; unit tiles
 12+13, 33+31, 1+2, 2+1 spans+chunks.
 
 Unit analysis entries use bundle unit names (TPD{para}) and P{offset}

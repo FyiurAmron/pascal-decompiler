@@ -1,8 +1,8 @@
-"""Segment qualification for TP 7.0 EXEs: main, unit, stdlib, filler.
+"""Segment qualification for TP 7.0 EXEs: main, unit, system, filler.
 
 `relocation_segment_ranges` delimits the linked segments; this
 classifies each one so later passes know what to decode: the main
-program segment, user-unit segments, the standard-library segment,
+program segment, user-unit segments, the System unit segment,
 and zero-dominant padding tails with no relocation sites (which
 carry no code and are never emitted as units). Method per segment:
 paragraph range and size, printable-ASCII share, far-call count
@@ -32,7 +32,7 @@ _KEY_MIN = 24
 class Segment:
     paragraph: int            # segment base, in paragraphs
     size: int                 # segment length, in bytes
-    kind: str                 # "main", "unit", "stdlib", or "filler"
+    kind: str                 # "main", "unit", "system", or "filler"
     ascii_share: int          # percent of bytes in 20h..7Eh
     far_calls: int            # far transfers in a linear sweep
     tpl_hit: Optional[str] = None   # TPL version with a verified code window
@@ -106,11 +106,13 @@ def qualify_segments(data: bytes) -> List[Segment]:
     Precedence: the entry segment is main; a segment with no
     relocation sites and majority-zero bytes is filler; the
     segment holding the main program's System far-call target is
-    stdlib; a segment with a verified TPL code window is stdlib
-    too (covers unknown-build inputs whose System paragraph is
-    not detected); the rest are user units. Unknown-build library
-    code reads as unit, which decodes rather than skips: the safe
-    direction until the build is identified.
+    the System unit; a segment with a verified TPL code window is
+    the System unit too (covers unknown-build inputs whose System
+    paragraph is not detected - in practice only System code has
+    ever matched, e.g. OTCHLAN's foreign build); the rest are
+    user units. Unknown-build library code reads as unit, which
+    decodes rather than skips: the safe direction until the
+    build is identified.
     """
     from .reconstruct import analyse
 
@@ -138,14 +140,14 @@ def qualify_segments(data: bytes) -> List[Segment]:
         elif not inside and zeros * 2 >= len(seg):
             kind = "filler"
         elif system_seg is not None and start <= system_seg < end:
-            kind = "stdlib"
+            kind = "system"
             hit = next((v for v, tpl in tpls.items()
                         if tpl_matches(seg, base, relocs, tpl)), None)
         else:
             hit = next((v for v, tpl in tpls.items()
                         if tpl_matches(seg, base, relocs, tpl)), None)
             if hit is not None:
-                kind = "stdlib"
+                kind = "system"
         out.append(Segment(start, size, kind, ascii_share, far_calls, hit))
     return out
 
@@ -788,12 +790,12 @@ def far_proc_ref(target_para: int, target_off: int,
 
     A known entry of a decoded unit becomes the qualified
     TPD{para}.P{off} call; anything else keeps the linkable
-    TPDR{para} + {off}h form byte-identical to basm's (stdlib
+    TPDR{para} + {off}h form byte-identical to basm's (System
     helpers and mid-range code never take Pascal names). Unit
     to main-segment calls are not observed and fall back to the
     linkable form like unknown targets.
     """
-    if kinds.get(target_para) != "stdlib":
+    if kinds.get(target_para) != "system":
         name = maps.get(target_para, {}).get(target_off)
         if name is not None:
             return f"{unit_name(target_para)}.{name}"

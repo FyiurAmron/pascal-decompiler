@@ -3178,3 +3178,11 @@ and (25, 0) throughout and are omitted.
   the doc-only header names System outright again. This
   supersedes the `not System-only` definition above (the
   kind definition stands; only the header derivation goes).
+
+- Kind renamed stdlib to system 2026-10-10: the crtscope
+  probe proved no other stock unit can land in the kind
+  (pristine Crt stays unit), so the euphemism goes. The
+  segment kind is now `system`; System notes and markers
+  say "System unit". Untouched and still correct: the
+  `stdlib X equivalent` note for demoted Crt, TPL/TPU
+  library names, and the whole log history above.

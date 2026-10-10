@@ -10,13 +10,11 @@ from pathlib import Path
 
 from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
-from .ledger import link_ledger
+from .ledger import doc_only_name, link_ledger
 from .project import reconstruct_bundle
 from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
 
-
-_STDLIB_EQUIV = re.compile(r"documentation only: stdlib (\w+) equivalent")
 
 #: Hue step between consecutive terse-mode progress dots, in degrees.
 _DOT_HUE_STEP = 30
@@ -125,9 +123,11 @@ def _report_ratio(filename: str, contents: str,
     marker = ""
     if has_object:
         marker = " [binary object]"
-        match = _STDLIB_EQUIV.search(contents)
-        if match:
-            marker = f" [binary object, stdlib {match.group(1)} equivalent]"
+        name = doc_only_name(contents)
+        if name == "System":
+            marker = " [binary object, System unit equivalent]"
+        elif name is not None:
+            marker = f" [binary object, stdlib {name} equivalent]"
     if color:
         yellow = _hue_esc(_NUMBER_HUE_INDEX)
         line = (f"  {_white(filename)}: {yellow}{pascal}{_RESET} pascal, "

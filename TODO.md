@@ -33,7 +33,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      ledger in test_phantom_system_demand_ledger: 1869
      sites, Write bulk plus equality/checks/reads; never
      grows). The drop itself is implemented
-     (`_demote_unreferenced_stdlib` keeps PAS+OBJ as
+     (`_demote_unreferenced_system` keeps PAS+OBJ as
      underscore doc-only reference, never linked, and
      strips uses entries at zero demand) - only conversions
      remain. No
