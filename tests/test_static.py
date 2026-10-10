@@ -111,7 +111,7 @@ def test_hello_keeps_only_user_visible_code(sub, ver):
     assert "push bp" not in body and "pop bp" not in body
     text = reconstruct(data, "HELLO.EXE")
     if ver == "7.0":
-        assert "db 02h, 'Hi'" in text
+        assert "WriteLn(G0152, 'Hi');" in text
     else:
         assert "inline(\n    $02/$48/$69" in text
 
@@ -667,7 +667,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1575, 11766)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1819, 7724)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -1416,7 +1416,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 225
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 468
     # 106 pre-entry plus 158 body then-block compares; the 23
     # far-goto exits dissolve back to assembler bytes through
     # far-goto feedback (test_body_string_ifs_emit pins the
@@ -1425,10 +1425,10 @@ def test_plain_span16_converts_ifs(bombki_text):
     # occurrences in non-or `if` lines, not line heads.
     if_lines = [line for line in text.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
-    assert sum(line.count("G0564 = '") for line in if_lines) == 264
+    assert sum(line.count("G0564 = '") for line in if_lines) == 265
     assert sum(line.count("G0564 <> '") for line in if_lines) == 6
     assert text.count(
-        "  Write(G019C, '%.', G01D4, '>');") == 15
+        "  Write(G019C, '%.', G01D4, '>');") == 44
     assert "string at 5FBDh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
 
@@ -1446,7 +1446,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 225
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 468
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
@@ -2836,15 +2836,18 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
     assert all(lit in records for _, lit, _, _, _ in sites)
     text = bombki_text
     # Fused `and` headers keep every condition text once, so the
-    # tally counts occurrences in non-or `if` lines (270 = 264
+    # tally counts occurrences in non-or `if` lines (271 = 265
     # `=` plus 6 `<>`); line-head matching would miss fused
-    # second conjuncts.
+    # second conjuncts. The single-file path keeps unconverted
+    # sites as asm chains (no TPD1C71 shim), so its part
+    # boundaries meter one `WYJSCIE` site differently than the
+    # shim-based bundle (test_dosbox pins that path at 264).
     if_lines = [line for line in text.splitlines()
                 if re.match(r"^if ", line.strip()) and " or " not in line]
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
     assert (sum(line.count("G0564 = '") for line in if_lines)
-            + sum(line.count("G0564 <> '") for line in if_lines)) == 264 + 6
+            + sum(line.count("G0564 <> '") for line in if_lines)) == 265 + 6
     assert "if G0564 = 'KUP PACZEK' then begin" in found
     assert "if G0564 <> 'LISTA' then begin" in found
     # Or-chain disjuncts never convert alone (their terminal jump
@@ -3532,7 +3535,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 1618
+    assert len(calls) == 687
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -3558,8 +3561,8 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 427, "0701": 398, "05DD": 390, "0789": 230,
-        "09D7": 79, "067B": 43, "05FE": 32,
+        "0291": 154, "0701": 118, "05DD": 147, "0789": 159,
+        "09D7": 79, "067B": 9, "05FE": 2,
         "0BE4": 7, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
@@ -3734,15 +3737,15 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             rows[tokens[0]] = tokens[1:]
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"][:3] == ["2651", "1075", "71.1"]
-    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12C6", "0",
+    assert rows["TPD129D.PAS"][:3] == ["2407", "237", "91.0"]
+    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12C7", "0",
                                        "1288/1288"]
-    assert rows["TPD0F5D.PAS"][:3] == ["605", "172", "77.9"]
+    assert rows["TPD0F5D.PAS"][:3] == ["600", "127", "82.5"]
     assert rows["TPD1BC4.PAS"][:3] == ["200", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["1604", "11789", "12.0"]
+    assert rows["BOMBKI.PAS"][:3] == ["1819", "7724", "19.1"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -3766,7 +3769,7 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
         tokens = line.split()
         if tokens and tokens[0].endswith(".PAS"):
             rows[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"] == ["2651", "1075", "71.1", "-", "-",
+    assert rows["TPD129D.PAS"] == ["2407", "237", "91.0", "-", "-",
                                    "-", "-", "-/-"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
@@ -4043,11 +4046,13 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
-    # The 23 dissolved dispatch jumps rejoin the db-note form
-    # (22 cross the new part boundaries as data; the last stays
-    # a plain intra-part jump); the six reverted sites keep it
-    # (their jumps still cross the statement parts as data).
-    assert main.count("label in another asm statement") == 86
+    # The dissolved dispatch jumps rejoin the db-note form
+    # (most cross the new part boundaries as data; the last
+    # stays a plain intra-part jump); the six reverted sites
+    # keep it (their jumps still cross the statement parts
+    # as data). The body-Write conversion moves the part
+    # boundaries, so three more crossers fall to data.
+    assert main.count("label in another asm statement") == 89
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()

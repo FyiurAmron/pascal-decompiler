@@ -28,7 +28,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      str_const_assign, str_eq_cmp, sweep_until,
                      word_arith_assign, word_const_assign, word_zero_assign,
                      writeln_call,
-                     write_mixed_call)
+                     write_mixed_call, write_stmt)
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 from .reindent import plan as reindent_plan
@@ -728,6 +728,141 @@ def _qualify_writeln_sites(
             continue
         qualified[addr] = (file_off, literal, length)
     return qualified
+
+
+def _body_write_sites(
+        split: Split, helpers: Dict[int, HelperShape],
+        var_names: Dict[int, Tuple[str, str]],
+        literals: Dict[int, bytes]
+) -> Tuple[Dict[int, Tuple[int, Tuple[Tuple[str, int], ...],
+                                    bool, int, Tuple[int, ...], str]],
+           Set[int]]:
+    """Convertible body Write/WriteLn sites and their droppable records.
+
+    Item 4: the main block lowers Write/WriteLn exactly the way the
+    pre-entry pieces do (see writeln_call, write_mixed_call,
+    write_stmt; probes WL, W5, W678 in build/tmp/), so the same
+    statements convert here. A site converts when its file names a
+    Text variable, every string group's literal names a known
+    pre-entry record, every long group names an Integer (a Word
+    operand widens with `xor dx, dx`, not `cdq` - probe W5), and no
+    computed long group rides the shape (probe W678: no rendering
+    yet). The taken range must span the shape's exact byte length
+    with no label inside (a branch into the middle would lose its
+    target) and the rendered line must fit TPC's 127-column limit
+    (probe LL).
+
+    Returns (sites, drops): `sites` maps a site's first address to
+    (file offset, normalized groups, is-Writeln, byte length, taken
+    addresses, rendered statement) with groups ("str", literal),
+    ("long", offset) or ("char", byte); `drops` holds every literal
+    offset whose `mov di` references all sit inside converted
+    ranges. Those records drop from the pre-entry db listing
+    (drop+hoist: TPC pools them at the part head, deduplicated per
+    part - probe DUP - and the pooled bytes replace the dropped ones
+    one-for-one, so every downstream offset holds). A literal any
+    surviving instruction still names stays listed.
+    """
+    text_names = {off: name for off, (name, kind)
+                  in var_names.items() if kind == "text"}
+    body = split.body
+    addrs = {ins.addr for ins in body}
+    labels = {ins.branch_target for ins in body
+              if ins.branch_target in addrs}
+
+    def taken_from(n: int, length: int) -> Optional[Tuple[int, ...]]:
+        """Addresses of the instructions spanning `length` bytes."""
+        taken = [body[n].addr]
+        cost = len(body[n].raw)
+        m = n + 1
+        while cost < length and m < len(body):
+            taken.append(body[m].addr)
+            cost += len(body[m].raw)
+            m += 1
+        if cost != length or any(a in labels for a in taken[1:]):
+            return None
+        return tuple(taken)
+
+    sites: Dict[int, Tuple[int, Tuple[Tuple[str, int], ...],
+                             bool, int, Tuple[int, ...], str]] = {}
+    ranges: List[Tuple[int, int]] = []
+    for n, first in enumerate(body):
+        if first.reloc:
+            continue
+        got = writeln_call(body, n, helpers)
+        if got is not None:
+            file_off, literal, length = got
+            groups: Tuple[Tuple[str, int], ...] = (("str", literal),)
+            is_writeln = True
+        else:
+            got = write_mixed_call(body, n, helpers)
+            if got is not None:
+                (file_off, long1, literal, long2,
+                 char, length) = got
+                groups = (("long", long1), ("str", literal),
+                          ("long", long2), ("char", char))
+                is_writeln = False
+            else:
+                got = write_stmt(body, n, helpers)
+                if got is None:
+                    continue
+                file_off, raw_groups, is_writeln, length = got
+                groups = tuple(
+                    (g[0], g[2] if g[0] == "str" else g[1])
+                    for g in raw_groups)
+        taken = taken_from(n, length)
+        if taken is None or file_off not in text_names:
+            continue
+        parts: List[str] = []
+        for kind, value in groups:
+            if kind == "str":
+                text = literals.get(value)
+                if text is None:
+                    parts = []
+                    break
+                parts.append(_pas_string_literal(text))
+            elif kind == "long":
+                entry = var_names.get(value)
+                if entry is None or entry[1] != "integer":
+                    parts = []
+                    break
+                parts.append(entry[0])
+            elif kind == "char":
+                parts.append(_pas_string_literal(bytes([value])))
+            else:
+                parts = []      # a computed long (probe W678)
+                break
+        if not parts:
+            continue
+        statement = (f"  {'WriteLn' if is_writeln else 'Write'}("
+                     f"{_file_argument(text_names[file_off], file_off)}"
+                     f"{', '.join(parts)});")
+        if len(statement) > 127:
+            continue
+        sites[first.addr] = (file_off, groups, is_writeln,
+                             length, taken, statement)
+        ranges.append((n, n + len(taken)))
+    # Drop+hoist: a record drops only while every `mov di` that names
+    # it sits inside a converted range - a surviving reference would
+    # dangle once the db copy is gone.
+    ref_positions: Dict[int, List[int]] = {}
+    for n, ins in enumerate(body):
+        if ins.mnemonic == "mov" and ins.raw[:1] == b"\xbf" \
+                and len(ins.raw) == 3:
+            ref_positions.setdefault(
+                int.from_bytes(ins.raw[1:3], "little"), []).append(n)
+    drops: Set[int] = set()
+    for _, groups, _, _, _, _ in sites.values():
+        for kind, value in groups:
+            if kind != "str":
+                continue
+            positions = ref_positions.get(value)
+            if not positions:
+                continue
+            if all(any(s <= p < e for s, e in ranges)
+                   for p in positions):
+                drops.add(value)
+    return sites, drops
 
 
 def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None,
@@ -1705,6 +1840,34 @@ def _cond_extra(stripped: str) -> float:
     if "= '" in stripped or "<> '" in stripped:
         return _IF_EXTRA
     return _NUMIF_EXTRA
+
+
+# A converted Write/WriteLn statement meters its generated
+# code bytes plus a per-argument charge over the generic
+# statement terms (probes WLCOST/WLCOST2/4 in build/tmp/:
+# a bare `WriteLn;` meters 22.04, and each string argument
+# adds 7.51 over its bytes, each long 9.0, each char 5.0 -
+# fit on ten shapes, residuals within the bisect error;
+# pooled literal bytes meter free, see COSTSTRIF). The
+# generic `_STMT_EXTRA` is already charged by _line_cost, so
+# the helper returns only the delta beyond it.
+_WRITE_ARG_EXTRA = (7.51, 9.0, 5.0)
+_WRITE_BASE_EXTRA = 0.54
+
+
+def _write_extra_cost(
+        groups: Tuple[Tuple[str, int], ...]) -> float:
+    """Error 124 metric charge of a converted Write/WriteLn
+    statement beyond the generic statement terms."""
+    counts = {"str": 0, "long": 0, "char": 0}
+    for kind, _ in groups:
+        counts[kind] += 1
+    return (_WRITE_BASE_EXTRA
+            + _WRITE_ARG_EXTRA[0] * counts["str"]
+            + _WRITE_ARG_EXTRA[1] * counts["long"]
+            + _WRITE_ARG_EXTRA[2] * counts["char"])
+
+
 _BLOCK_EXTRA = 6.06
 
 
@@ -2535,13 +2698,24 @@ def _asm_groups_once(data: bytes,
                 _random_sites(split.pre_entry, pre_entry_relocs,
                               helpers),
                 word_names, targets, spans)
+    # Body Write/WriteLn sites (item 4): the main block
+    # lowers the same shapes the pre-entry pieces convert
+    # (see _body_write_sites). Computed before any listing
+    # is built so the records only these sites name drop
+    # from the pre-entry db copies (drop+hoist: TPC pools
+    # them at the part head, replacing the dropped bytes
+    # one-for-one, so every downstream offset holds).
+    body_write_sites, body_write_drops = _body_write_sites(
+        split, helpers, var_names or {}, record_text)
     if split.pre_entry:
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
             labels=labels, referenced=referenced,
             code_units=code_units, system_seg=system_seg,
             far_names=far_names, writeln=writeln_sites, literals=literals,
-            text_names=text_names, hoisted=hoisted | file_hoisted | write_hoisted,
+            text_names=text_names,
+            hoisted=hoisted | file_hoisted | write_hoisted
+            | body_write_drops,
             plain=plain_spans,
             unit_entries=unit_entries, assign=assign_sites,
             string_names=string_names, mixed=mixed_sites,
@@ -2555,7 +2729,8 @@ def _asm_groups_once(data: bytes,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
                              literals=record_text, hoisted=hoisted,
-                             sigs=sigs, goto_skip=goto_skip)
+                             sigs=sigs, goto_skip=goto_skip,
+                             writes=body_write_sites)
     if progress is not None:
         progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
     groups = _split_statements(pre_items + body_items, progress,
@@ -2570,7 +2745,9 @@ def _asm_groups_once(data: bytes,
         labels=labels, referenced=referenced,
         code_units=code_units, system_seg=system_seg,
         far_names=far_names, writeln=writeln_sites, literals=literals,
-        text_names=text_names, hoisted=hoisted | file_hoisted | write_hoisted,
+        text_names=text_names,
+        hoisted=hoisted | file_hoisted | write_hoisted
+        | body_write_drops,
         plain=plain_spans, unit_entries=unit_entries,
         assign=assign_sites, string_names=string_names,
         mixed=mixed_sites, int_names=int_names,
@@ -2594,7 +2771,8 @@ def _asm_groups_once(data: bytes,
                              far_names, entries, starts, var_names,
                              unit_entries, helpers=helpers,
                              literals=record_text, hoisted=hoisted,
-                             sigs=sigs, goto_skip=goto_skip)
+                             sigs=sigs, goto_skip=goto_skip,
+                             writes=body_write_sites)
     _convert_cross_chunk(pre_groups + [body_fresh])
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
@@ -3037,6 +3215,9 @@ def _body_items(split: Split, labels: Dict[int, str],
                 hoisted: Optional[Set[int]] = None,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                 goto_skip: Optional[Set[int]] = None,
+                writes: Optional[Dict[int, Tuple[
+                    int, Tuple[Tuple[str, int], ...], bool, int,
+                    Tuple[int, ...], str]]] = None,
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, instructions, and statements.
 
@@ -3044,6 +3225,11 @@ def _body_items(split: Split, labels: Dict[int, str],
     assembler bytes: a converted far jump pins every cut up to its
     exit (see _BlockedByFarGoto), so the splitter empties this set
     into it and the body is rebuilt until it splits.
+
+    `writes` carries the body Write/WriteLn sites _body_write_sites
+    recognized (item 4): each becomes a Pascal statement, and the
+    records only its converted ranges name drop from the pre-entry
+    db listing (drop+hoist - TPC pools them at the part head).
 
     A word constant store to a known global (see word_const_assign)
     becomes a Pascal `Gxxxx := N;` line instead of its `mov` bytes:
@@ -3075,6 +3261,16 @@ def _body_items(split: Split, labels: Dict[int, str],
     trivial_sites: Dict[int, Tuple[str, str, int]] = {}
     or_folds: Dict[int, List[str]] = {}
     or_taken: Dict[int, List[int]] = {}
+    # Body Write/WriteLn sites (item 4, see _body_write_sites):
+    # consumed ahead of every other scan so no recognizer can
+    # match inside a converted shape.
+    write_sites: Dict[int, Tuple[int, Tuple[Tuple[str, int], ...],
+                                    bool, int, Tuple[int, ...],
+                                    str]] = {}
+    if writes:
+        write_sites.update(writes)
+        for _, _, _, _, taken, _ in write_sites.values():
+            consumed.update(taken)
     if helpers is not None and var_names is not None:
         for n in range(len(split.body)):
             first = split.body[n].addr
@@ -3831,6 +4027,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 and i.addr not in goto_sites \
                 and i.addr not in num_goto_sites \
                 and i.addr not in strassign_sites \
+                and i.addr not in write_sites \
                 and i.addr not in repeat_ends:
             continue
         if i.addr in num_goto_targets and i.addr not in num_labeled:
@@ -3965,6 +4162,25 @@ def _body_items(split: Split, labels: Dict[int, str],
             var_name, lit_text, length = strassign_sites[i.addr]
             items.append(_Line(f"  {var_name} := {lit_text};",
                                nbytes=length, stmt=True))
+            continue
+        if i.addr in write_sites:
+            # Body Write/WriteLn (item 4): the pre-entry
+            # lowering (probes WL, W5, W678), drop+hoist. The
+            # statement carries the shape's byte length, so the
+            # splitter meters the bytes the Pascal code
+            # regenerates; the records only these ranges name
+            # already dropped from the pre-entry db listing. The
+            # per-argument metric (see _write_extra_cost) rides
+            # extra_cost, since the bytes alone under-meter the
+            # far-call shapes and Error 124 would reject the
+            # part.
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:",
+                                   defs=(i.addr,)))
+            _, groups, _, length, _, statement = write_sites[i.addr]
+            items.append(_Line(statement, nbytes=length,
+                               stmt=True,
+                               extra_cost=_write_extra_cost(groups)))
             continue
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))

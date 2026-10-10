@@ -64,11 +64,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    converted group trial-links through the bundle gate, which
    has the last word over the Error-124 estimate.
    Runtime-helper entry shapes live in `tpdecomp/helpers.py`.
-   - Body `Write`/`WriteLn` (278 sites): drop+hoist proven on
-     pre-entry chunks this turn (same pattern, plus splitter
-     statement costs and far-goto interplay); 8.8KB of pools
-     against ~2KB headroom makes hoist-only impossible
-     (measured twice, zero text sharing).
+   - Body `Write`/`WriteLn` (278 sites): 273 converted
+     (drop+hoist); the 5 computed-long* sites stay as
+     bytes. A converted statement meters B + 1.5 +
+     extra with extra = 0.54 + 7.51*n_str + 9.0*n_long
+     + 5.0*n_char (probes WLCOST..WLCOST4 in build/tmp/);
+     each helper call moves its fixup from the original
+     System segment to TPC's (+931 sites, phantom
+     demand 1618 -> 687).
    - Longint/shift/mul/div: no coherent family (body sites
      are blocked-write argument promotions; unit residue is
      singletons). Queued behind demand.

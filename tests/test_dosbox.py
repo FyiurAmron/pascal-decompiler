@@ -19,7 +19,8 @@ from tpdecomp.helpers import shape_offsets
 from tpdecomp.ledger import doc_only_name
 from tpdecomp.segments import analyse_unit, qualify_segments
 from tpdecomp.reconstruct import (
-    _byte_arrays, _cond_sites, _file_sites, _longdiv_sites, _plain_spans,
+    _body_write_sites, _byte_arrays, _cond_sites, _file_sites,
+    _longdiv_sites, _plain_spans,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
     _qualify_file_sites, _qualify_longdiv_sites, _qualify_random_sites,
     _qualify_read_sites, _qualify_writeln_sites, _random_sites,
@@ -558,7 +559,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # disassembly cannot resolve (misclassified string records,
     # misaligned code gaps) stay as db data.
     art, split, original_system_seg, _, pre_relocs = bombki_analysis
-    _, _, code_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
+    pre_strings, _, code_insns = _pre_entry_segments(
+        split.pre_entry, pre_relocs)
+    # Body Write/WriteLn sites (item 4) name these
+    # pre-entry string records, so their literals drop
+    # from the pre-entry db copies (drop+hoist).
+    record_text = {s: bytes(t) for kind, s, _, t in pre_strings
+                   if kind == "string"}
     resolved_pre = {i.addr + 3 for insns in code_insns.values()
                     for i in insns if i.far_call is not None}
     resolved = (resolved_pre
@@ -667,11 +674,16 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # Ten pre-entry pieces regenerate natively: 144 WriteLn(Text,
     # literal) shapes in plain pieces plus 81 in mixed chunks, one
     # string assignment, fifteen mixed-arity
-    # Writes, and 112 string-compare conditions. TPC uses its own System
-    # helpers (WriteStr 0701h matching the original's in this link;
-    # bounded copy 07D7h vs 0900h; equality 08AEh vs 09D7h; the long,
-    # char, and closer arms matching) and its own System segment; all
-    # call-site positions remain exact.
+    # Writes, and 112 string-compare conditions. The main
+    # block's own Write/WriteLn statements convert the same
+    # way (item 4, _body_write_sites), taking the source
+    # tallies to 468 WriteLn and 44 mixed-arity Writes;
+    # every helper call moves its fixup to TPC's System
+    # segment. TPC uses its own System helpers (WriteStr
+    # 0701h matching the original's in this link; bounded
+    # copy 07D7h vs 0900h; equality 08AEh vs 09D7h; the
+    # long, char, and closer arms matching) and its own
+    # System segment; all call-site positions remain exact.
     bounds = dict(original.relocation_segment_ranges())
     helpers = shape_offsets(
         original.image[original_system_seg * 16:bounds[original_system_seg] * 16])
@@ -686,6 +698,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     gate_items = _var_items(original_data, split, pre_relocs)
     var_names = _var_name_map(gate_items, None)
     gate_arrays = _byte_arrays(gate_items)
+    # Body Write/WriteLn sites (item 4): the main block
+    # lowers the same shapes the pre-entry pieces convert
+    # (see _body_write_sites). Counted for the relocation
+    # tally below; each statement's helper calls move their
+    # fixups from the original System segment to TPC's.
+    body_write_sites, _ = _body_write_sites(
+        split, helpers, var_names, record_text)
     text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
     plain, _ = _plain_spans(
         split.pre_entry, pre_relocs, write_sites,
@@ -698,7 +717,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 225
+                          sources["BOMBKI"], re.M)) == 468
     # Fused `and` headers keep every condition text once, so
     # condition tallies count occurrences in non-or `if` lines
     # (game literals never hold ` or ` or ` and `, verified;
@@ -708,7 +727,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert "  TPD1BC4.G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
     assert sources["BOMBKI"].count(
         "  Write(TPD1BC4.G019C, '%.',"
-        " TPD1BC4.G01D4, '>');") == 15
+        " TPD1BC4.G01D4, '>');") == 44
     assert sum(line.count("TPD1BC4.G0564 = '") for line in if_lines) == 264
     # 23 far-goto exits dissolve back to assembler bytes: a
     # converted jump cannot cross a statement part, so pinning
@@ -1285,6 +1304,15 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert sources["BOMBKI"].count("  Randomize;") == 1
     assert sources["BOMBKI"].count("  ReadKey;") == 1
     converted += 1
+    # Converted body Write/WriteLn statements (item 4):
+    # every helper call in the statement's shape moves its
+    # fixup from the original System segment to TPC's - one
+    # per argument group plus the closer and the IOResult
+    # check (groups + 2 per statement), matching the
+    # pre-entry WriteLn (3) and mixed Write (6) arms.
+    converted += sum(len(groups) + 2
+                     for _, groups, _, _, _, _
+                     in body_write_sites.values())
     # Or-chain disjuncts move one str_eq fixup each from the blob
     # to TPC's System segment (probe ORCHAIN: je-to-body per `=`
     # disjunct, jne-to-join terminal). Parenthesized disjuncts

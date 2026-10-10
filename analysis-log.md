@@ -3380,3 +3380,24 @@ and (25, 0) throughout and are omitted.
   (select with `-m slow`, everything with `-m ""`); plain
   `pytest` is the fast subset at ~27s. Full static plus
   emulator coverage still runs on demand and in CI.
+
+- Body Write conversion 2026-10-11: the main
+  block's 273 Write/WriteLn statements (230
+  writeln_call, 29 write_mixed_call, 14 write_stmt;
+  5 computed-long* sites stay as bytes) lower to
+  native Pascal through `_body_write_sites`, the
+  same shape machinery the pre-entry pieces use. A
+  converted statement meters B + 1.5 + extra with
+  extra = 0.54 + 7.51*n_str + 9.0*n_long +
+  5.0*n_char (Error-124 probes WLCOST..WLCOST4,
+  ten shapes, residuals within +/-0.19); the
+  drop+hoist pool records regenerate at the part
+  head, so the rebuilt main segment holds at 63600
+  bytes and every code offset holds. Each helper
+  call moves its fixup from the original System
+  segment to TPC's (+931 sites; phantom TPDR1C71
+  demand 1618 -> 687). The single-file path (asm
+  chains, no shim) meters one WYJSCIE eqcmp site
+  differently than the shim-based bundle (265 vs
+  264 `G0564 = '` conditions); both compile and
+  the bundle gate stays byte-exact.
