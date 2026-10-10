@@ -3280,8 +3280,7 @@ and (25, 0) throughout and are omitted.
   forward targets have no definition point yet and stay
   bytes. Verified by the bundle gate (byte-identical EXE).
 
-- 129D asm survey 2026-10-10: 145 asm blocks (600 lines)
-  block-by-block census toward 100% Pascal. Converted since:
+- 129D asm survey 2026-10-10: 145 asm blocks (600 lines)  block-by-block census toward 100% Pascal. Converted since:
   byte stores (17), byte-fed headers (22+), then-goto
   peephole (27+); 88 blocks (460 lines) left, by family:
   range-ladder or-pairs (`cmp W,lo;jle;cmp W,hi;jge`, both
@@ -3298,6 +3297,17 @@ and (25, 0) throughout and are omitted.
   then-blocks with db-jump bodies (~10, shortenable check
   per site); P00FA/7160/8BE7/P64C5 chains and neg-imm rows
   triage per site.
+
+- Engine unification 2026-10-10: one byte-cell rule
+  (`_byte_cell_names`) feeds both the unit models and the
+  main var_names, so the main block handles the shared
+  catalog's byte shapes through the same code paths -
+  byte then-block ifs, byte-fed headers, byte stores and
+  self-arithmetic. First flow-through converts main's byte
+  ifs and 5 byte stores with zero unit fallout; all main
+  consumers were already kind-gated. Goto-if and repeat
+  shapes stay backend-specific for now (splitter and label
+  machinery differ).
 
 - Test suite speedup 2026-10-10: `tests/test_static.py`
   ran 186 tests in ~310s, nearly all of it repeated full
