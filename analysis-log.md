@@ -3309,6 +3309,16 @@ and (25, 0) throughout and are omitted.
   shapes stay backend-specific for now (splitter and label
   machinery differ).
 
+- Main goto-if negative result 2026-10-10: all 29 main
+  backward skip+jmp shapes are claimed far-repeat dice
+  exits (`G01D6 <> N`, verified operand by operand) - the
+  repeat scan consumes every one, so main needs no
+  numeric-goto support: a full collect/commit/emission
+  path (shared goto_cond, mid-body plabels, splitter pins)
+  was built and measured zero sites, then removed rather
+  than kept dead. Forward goto-ifs (both backends) still
+  need speculative-label machinery.
+
 - Test suite speedup 2026-10-10: `tests/test_static.py`
   ran 186 tests in ~310s, nearly all of it repeated full
   BOMBKI reconstructions (~30 default-arg bundle/text
