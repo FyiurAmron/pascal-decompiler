@@ -669,7 +669,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1575, 11766)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 251)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -2193,7 +2193,16 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
         "    (ShortInt(TPD1BC4.B024C[4]) > 60);" in src
     assert "  until (TPD1BC4.G020C > 32) and (TPD1BC4.G020E > 32) " \
         "and (TPD1BC4.G0210 > 32);" in src
-    assert "cmp byte ptr [264h], 0" in src
+    # Length-byte sites render inline (probes LENNE/LENEQ/SEMP):
+    # emptiness tests as Length() conditions, clearings as
+    # empty-string assignments.
+    assert sum(1 for line in src.splitlines()
+               if "Length(TPD1BC4.G0264)" in line) == 2
+    assert "if (TPD1BC4.G0564 = 'UZYJ KOMPLET') and " \
+        "(TPD1BC4.G0216 <= -10) and (Length(TPD1BC4.G0264) = 0) " \
+        "then begin" in [line.strip() for line in src.splitlines()]
+    assert sum(1 for line in src.splitlines()
+               if line.strip() == "TPD1BC4.G0264 := '';") == 2
 
 
 def test_close_call_shapes(bombki_analysis):

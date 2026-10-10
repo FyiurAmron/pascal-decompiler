@@ -1045,6 +1045,11 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
         entry = variables.get(a)
         if entry is None:
             return None
+        if entry[1] == "string" and width == 0 and signed is None:
+            # A length byte tested for equality inlines
+            # Length() (probes LENNE/LENEQ); relationals stay
+            # bytes (unsigned-vs-signed unprobed).
+            return f"Length({prefix}{entry[0]}) {rel} {b}"
         if entry[1] == "byte":
             # Byte cells compare widened to signed Integer:
             # TPC 7.01 emits unsigned jumps for Byte operands
@@ -1301,6 +1306,31 @@ def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
     if any(addr in label_addrs for addr in taken[1:]):
         return None
     return (pos + nhdr, stop_idx)
+
+
+def len_cond(insns: List[Insn], index: int
+             ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
+    """(form, string-off, imm, is_imm, width, jcc, target, length) for ifs.
+
+    Item 4 statement catalog. `Length(S)` inlines as a length-byte
+    compare (`cmp byte [S], N ; jcc`, probes LENNE/LENEQ in
+    build/tmp/len_probe.py); only equality rows observed, so
+    relationals stay bytes. Form "len" with width 0; the caller
+    renders through if_cond_text like any imm compare.
+    """
+    if index + 2 > len(insns):
+        return None
+    first, second = insns[index], insns[index + 1]
+    if first.reloc or first.mnemonic != "cmp" \
+            or first.raw[:2] != b"\x80\x3e" or len(first.raw) != 5:
+        return None
+    entry = JCC_SKIP.get(second.mnemonic or "")
+    if second.reloc or entry is None or len(second.raw) != 2 \
+            or second.branch_target is None:
+        return None
+    return ("len", int.from_bytes(first.raw[2:4], "little"), first.raw[4],
+            True, 0, second.mnemonic, second.branch_target,
+            len(first.raw) + len(second.raw))
 
 
 def num_or_chain(insns: List[Insn], index: int

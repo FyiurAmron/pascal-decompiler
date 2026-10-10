@@ -19,7 +19,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       bytefed_cond, check_then_body, close_call, trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
-                      long_arith_assign,
+                      len_cond, long_arith_assign,
                       near_call_pair, num_cond, num_or_chain, or_chain,
                       random_call, read_int_call,
                       readln_call, repeat_bool_far_end,
@@ -327,6 +327,56 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             return None
         return stop
 
+    def commit_cond(got, pos: int) -> Optional[int]:
+        """Commit a then-block if for a recognized header.
+
+        Shared by the numeric, byte-fed, and length headers:
+        take, text through if_cond_text, the shared
+        join/body/label rules, the statement cap, and the
+        committed-range crossing check. Weak like each
+        historical branch: None falls through to later
+        shapes instead of failing the span. Returns the new
+        stop on commit.
+        """
+        if got is None:
+            return None
+        form, a, b, is_imm, width, jcc, target, length = got
+        first = instructions[pos]
+        stop = take(pos, length)
+        cond = if_cond_text(got, ctx.variables, ctx.prefix) \
+            if stop is not None else None
+        header_stop = instructions[stop - 1].end \
+            if stop is not None else None
+        ok = stop is not None and cond is not None
+        if ok:
+            scoped = check_then_body(instructions, pos, stop - pos,
+                                     target, ctx.body_end, by_addr,
+                                     jumpers, jumpers)
+            ok = scoped is not None
+        if ok:
+            statement = f"  if {cond} then"
+            if len(statement) > _STATEMENT_CAP:
+                ok = False
+        if ok:
+            spans = [(addr, stop) for addr, (stop, _)
+                     in found.flats.items()]
+            spans += [(addr, t) for addr, (t, _, _)
+                      in found.conds.items()]
+            spans += [(addr, t) for addr, (_, t, _)
+                      in found.ors.items()]
+            spans += [(t2, s2) for _, (t2, s2, _)
+                      in found.repeats.items()]
+            for lo, hi in spans:
+                if first.addr < lo < target < hi \
+                        or lo < first.addr < hi < target:
+                    ok = False
+                    break
+        if ok:
+            consumed.update(range(pos, stop))
+            found.conds[first.addr] = (target, statement, header_stop)
+            return stop
+        return None
+
     def note_literal(offset: int) -> bool:
         if offset not in ctx.record_text:
             return False
@@ -538,93 +588,33 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             numif = num_cond(instructions, pos)
         except Exception:
             numif = None
-        if numif is not None:
-            form, a, b, is_imm, width, jcc, target, length = numif
-            stop = take(pos, length)
-            cond = if_cond_text(numif, ctx.variables, ctx.prefix) \
-                if stop is not None else None
-            header_stop = instructions[stop - 1].end \
-                if stop is not None else None
-            # A weak shape (a cmp/jcc also tests loops and
-            # arithmetic idioms): anything failing the rules
-            # falls through to later shapes (a repeat exit
-            # below) instead of failing the span. The join,
-            # body, and header-label rules are check_then_body,
-            # shared with the main block's consider().
-            ok = stop is not None and cond is not None
-            if ok:
-                scoped = check_then_body(instructions, pos, stop - pos,
-                                         target, ctx.body_end, by_addr,
-                                         jumpers, jumpers)
-                ok = scoped is not None
-            if ok:
-                statement = f"  if {cond} then"
-                if len(statement) > _STATEMENT_CAP:
-                    ok = False
-            if ok:
-                # Committed ranges that strictly cross the new
-                # if fail it too (shared with loop_ok).
-                spans = [(addr, stop) for addr, (stop, _)
-                         in found.flats.items()]
-                spans += [(addr, t) for addr, (t, _, _)
-                          in found.conds.items()]
-                spans += [(addr, t) for addr, (_, t, _)
-                          in found.ors.items()]
-                spans += [(t2, s2) for _, (t2, s2, _)
-                          in found.repeats.items()]
-                for lo, hi in spans:
-                    if first.addr < lo < target < hi \
-                            or lo < first.addr < hi < target:
-                        ok = False
-                        break
-            if ok:
-                consumed.update(range(pos, stop))
-                found.conds[first.addr] = (target, statement, header_stop)
-                pos = stop
-                continue
+        # A weak shape (a cmp/jcc also tests loops and
+        # arithmetic idioms): failures fall through to later
+        # shapes (a repeat exit below) instead of failing
+        # the span.
+        stop = commit_cond(numif, pos)
+        if stop is not None:
+            pos = stop
+            continue
         try:
             bfed = bytefed_cond(instructions, pos)
         except Exception:
             bfed = None
-        if bfed is not None:
-            # Byte-fed register header (`mov al, [B]; cbw;
-            # cmp ax, [W]; jcc`, probes BFEQ/BFNE/BFLE): same
-            # then-block rules as a numeric if, weak like it.
-            form, a, b, is_imm, width, jcc, target, length = bfed
-            stop = take(pos, length)
-            cond = if_cond_text(bfed, ctx.variables, ctx.prefix) \
-                if stop is not None else None
-            header_stop = instructions[stop - 1].end \
-                if stop is not None else None
-            ok = stop is not None and cond is not None
-            if ok:
-                scoped = check_then_body(instructions, pos, stop - pos,
-                                         target, ctx.body_end, by_addr,
-                                         jumpers, jumpers)
-                ok = scoped is not None
-            if ok:
-                statement = f"  if {cond} then"
-                if len(statement) > _STATEMENT_CAP:
-                    ok = False
-            if ok:
-                spans = [(addr, stop) for addr, (stop, _)
-                         in found.flats.items()]
-                spans += [(addr, t) for addr, (t, _, _)
-                          in found.conds.items()]
-                spans += [(addr, t) for addr, (_, t, _)
-                          in found.ors.items()]
-                spans += [(t2, s2) for _, (t2, s2, _)
-                          in found.repeats.items()]
-                for lo, hi in spans:
-                    if first.addr < lo < target < hi \
-                            or lo < first.addr < hi < target:
-                        ok = False
-                        break
-            if ok:
-                consumed.update(range(pos, stop))
-                found.conds[first.addr] = (target, statement, header_stop)
-                pos = stop
-                continue
+        # Weak like the numeric if above.
+        stop = commit_cond(bfed, pos)
+        if stop is not None:
+            pos = stop
+            continue
+        try:
+            lenc = len_cond(instructions, pos)
+        except Exception:
+            lenc = None
+        # Length-byte header (`cmp byte [S], N ; jcc`, probes
+        # LENNE/LENEQ): same rules again, weak like the rest.
+        stop = commit_cond(lenc, pos)
+        if stop is not None:
+            pos = stop
+            continue
         try:
             assign = str_const_assign(instructions, pos, ctx.helpers)
         except Exception:
@@ -1008,6 +998,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             bhit = None
         if bhit is not None:
             offset, value = bhit
+            variable = ctx.variables.get(offset)
+            if value == 0 and variable is not None \
+                    and variable[1] == "string":
+                # Empty-string assignment zeroes the length
+                # byte (probe SEMP).
+                found.flats[first.addr] = (
+                    first.end,
+                    [f"  {ctx.prefix}{variable[0]} := '';"])
+                consumed.add(pos)
+                pos += 1
+                continue
             element = _array_element(ctx.arrays, offset)
             if element is None:
                 # Unnameable destinations stay BASM (see
