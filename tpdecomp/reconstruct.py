@@ -1078,6 +1078,13 @@ class _Line:
                                             # dissolve when its far edge
                                             # pins the only cut (see
                                             # _BlockedByFarGoto)
+    extra_cost: float = 0.0             # carried metric of fused-away
+                                            # lines, so statement parts
+                                            # split exactly as before
+                                            # (see _fuse_and_ifs)
+    and_parts: Tuple[str, ...] = ()     # conjuncts of a fused `and`
+                                            # header (see _fuse_and_ifs);
+                                            # empty means a simple header
 
 
 # Opcodes whose backward label reference TPC charges 2 metric units
@@ -1628,6 +1635,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
         index = 0
         while index < len(insns):
             index = emit_one(index)
+    _fuse_and_ifs(lines, set())
     _fuse_then_begin(lines)
     return lines
 
@@ -1689,6 +1697,13 @@ _STMT_EXTRA = 5.0
 _IF_EXTRA = 18.3
 _NUMIF_EXTRA = 13.0
 _DEF_EXTRA = 1.9
+
+
+def _cond_extra(stripped: str) -> float:
+    """Extra metric charge of an `if` header by its condition kind."""
+    if "= '" in stripped or "<> '" in stripped:
+        return _IF_EXTRA
+    return _NUMIF_EXTRA
 _BLOCK_EXTRA = 6.06
 
 
@@ -1719,10 +1734,7 @@ def _line_cost(line: _Line, def_index: Dict[int, int], idx: int) -> float:
             # Conditional headers cost over generic statements
             # (see the _IF_EXTRA/_NUMIF_EXTRA probe notes above);
             # the or-header first lines ride along.
-            if "= '" in stripped or "<> '" in stripped:
-                cost += _IF_EXTRA
-            else:
-                cost += _NUMIF_EXTRA
+            cost += _cond_extra(stripped)
         else:
             cost += _STMT_EXTRA       # a Pascal statement, not an asm line
     if line.insn is None and not line.is_comment \
@@ -1731,6 +1743,7 @@ def _line_cost(line: _Line, def_index: Dict[int, int], idx: int) -> float:
         # Fused `then begin`: keep metering the dropped bare-`begin`
         # line, so statement parts split exactly as before.
         cost += 3.5
+    cost += line.extra_cost
     for target in line.refs:
         if def_index.get(target, len(def_index)) > idx:
             cost += 2.0                  # forward reference: fixup (probe BRAN)
@@ -2713,6 +2726,239 @@ def _then_begin_merged(prev: str, cur: str) -> Optional[str]:
     return None
 
 
+def _if_cond_parts(line: _Line, excluded: Set[str]) -> Optional[List[str]]:
+    """Conjunct list if `line` is a fusable `if...then` header.
+
+    Plain and already-fused `and` headers qualify (the latter
+    through their stored parts); or-chain headers (exact members
+    of `excluded`) and anything else never do. Exact matching
+    keeps string literals containing ` or ` safe.
+    """
+    if line.insn is not None or line.is_comment or line.defs:
+        return None
+    if line.text in excluded:
+        return None
+    stripped = line.text.strip()
+    if not stripped.startswith("if ") or not stripped.endswith(" then"):
+        return None
+    if line.and_parts:
+        return list(line.and_parts)
+    return [stripped[len("if "):-len(" then")]]
+
+
+def _fuse_and_ifs(items: List[_Line], excluded: Set[str]) -> None:
+    """Fuse nested `if...then begin...end` into `and` chains, in place.
+
+    A braced `if` whose body is exactly one braced `if` becomes a
+    single `if (A) and (B) then` over the inner body; chains
+    flatten over fixpoint passes. Probes ANDMATRIX (in
+    build/tmp/andmatrix_probe.py and the inline round below)
+    prove the parenthesized lowering byte-identical to nesting
+    for every polarity, relation, string compare and depth, so
+    only or-chain headers (unprobed combinations) stay nested.
+    The metric stays exact: the fused line carries the removed
+    lines' charges (see _line_cost), hence splits never move.
+    """
+    changed = True
+    while changed:
+        changed = False
+        # One def index per pass; bottom-up application keeps
+        # earlier lines' forward/backward relations exact (only
+        # order-preserving deletions past them occur, and no
+        # label definition line is ever removed).
+        def_index: Dict[int, int] = {}
+        for idx, line in enumerate(items):
+            for target in line.defs:
+                def_index[target] = idx
+        i = len(items) - 1
+        while i >= 0:
+            outer = _and_fusion_at(items, i, def_index, excluded)
+            if outer is None:
+                i -= 1
+                continue
+            o_hdr, parts, drop, refs, nbytes, span, extra = outer
+            fused = items[o_hdr]
+            fused.text = (" " * (len(fused.text) - len(fused.text.lstrip()))
+                          + "if " + " and ".join(f"({part})" for part in parts)
+                          + " then")
+            fused.nbytes = nbytes
+            fused.refs = refs
+            fused.span = span
+            fused.and_parts = tuple(parts)
+            fused.extra_cost = extra
+            for pos in sorted(drop, reverse=True):
+                del items[pos]
+            changed = True
+            i = o_hdr - 1
+
+
+def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
+                   excluded: Set[str]
+                   ) -> Optional[Tuple[int, List[str], List[int],
+                                       Tuple[int, ...], int,
+                                       Optional[Tuple[int, int]], float]]:
+    """One fusion at `idx`: outer header index plus the merged facts.
+
+    Matches [header][begin][header][begin]...[end][end] with exact
+    adjacency (labels, comments and any other line in the seams
+    veto), the inner body arbitrary and preserved. Headers are
+    plain or already-fused `and` chains, never or-chain lines.
+    Returns the outer index, the joint conjunct list, doomed
+    line positions, refs union, byte sum, spanned range and the
+    carried metric that keeps the split model exact.
+    """
+    def bare(line: _Line, word: str) -> bool:
+        return bool(line.stmt) and not line.is_comment \
+            and line.insn is None and not line.defs \
+            and line.text.strip() == word
+    if idx + 5 >= len(items):
+        return None
+    outer, obeg, inner, ibeg = (items[idx], items[idx + 1],
+                                items[idx + 2], items[idx + 3])
+    if not bare(obeg, "begin") or not bare(ibeg, "begin"):
+        return None
+    outer_parts = _if_cond_parts(outer, excluded)
+    inner_parts = _if_cond_parts(inner, excluded)
+    if outer_parts is None or inner_parts is None:
+        return None
+    if outer.defs or inner.defs:
+        return None
+    # Inner end: brace depth over statement begin/end lines
+    # (asm `end;` closers render later and never appear here).
+    depth = 1
+    pos = idx + 4
+    while pos < len(items):
+        stripped = items[pos].text.strip()
+        if items[pos].stmt and not items[pos].is_comment \
+                and items[pos].insn is None:
+            if stripped == "begin":
+                depth += 1
+            elif stripped == "end;":
+                depth -= 1
+                if depth == 0:
+                    break
+        pos += 1
+    else:
+        return None
+    iend = pos
+    if iend + 1 >= len(items) or not bare(items[iend + 1], "end;"):
+        return None
+    oend = iend + 1
+    parts = outer_parts + inner_parts
+    # TPC Error 11 caps source lines at 127 columns; the later
+    # `then begin` fusion may append ` begin`, so the fused
+    # header alone must already fit (units veto the same way).
+    indent = items[idx].text[:len(items[idx].text)
+                             - len(items[idx].text.lstrip())]
+    merged = indent + "if " + " and ".join(f"({part})" for part in parts) \
+        + " then"
+    if len(merged) > 127:
+        return None
+    doomed = [idx + 2, idx + 3, iend]
+    refs: Tuple[int, ...] = outer.refs
+    for target in inner.refs:
+        if target not in refs:
+            refs = refs + (target,)
+    nbytes = outer.nbytes + inner.nbytes
+    span: Optional[Tuple[int, int]] = None
+    for candidate in (outer.span, inner.span):
+        if candidate is not None:
+            span = candidate if span is None else (
+                min(span[0], candidate[0]), max(span[1], candidate[1]))
+    removed = sum(_line_cost(items[pos], def_index, pos) for pos in doomed)
+    removed += _line_cost(outer, def_index, idx)
+    base = nbytes + 1.5 + _cond_extra(
+        "if " + " and ".join(f"({part})" for part in parts) + " then")
+    base += 2.0 * len(refs)
+    return (idx, parts, doomed, refs, nbytes, span, removed - base)
+
+
+def _fuse_and_strings(lines: List[str], excluded: Set[str]) -> None:
+    """Fuse nested `if...then begin...end` into `and` chains, in place.
+
+    Text-only twin of `_fuse_and_ifs` for unit span sources (no
+    metric: units never split on Error 124). Conjuncts ride a
+    parallel list in lockstep with the lines (no stale indices
+    by construction); or-chain header texts stay out exactly.
+    Brace depth tracks an `asm` state past comment lines, since
+    unit BASM blocks render inline here.
+    """
+    parts: List[Optional[List[str]]] = []
+    for line in lines:
+        stripped = line.strip()
+        if line.lstrip().startswith("{") or line in excluded \
+                or not stripped.startswith("if ") \
+                or not stripped.endswith(" then"):
+            parts.append(None)
+        else:
+            # Simple headers parse atomically (never split: a
+            # literal may itself contain `and`); fused headers
+            # below extend through this same list in lockstep.
+            parts.append([stripped[len("if "):-len(" then")]])
+    changed = True
+    while changed:
+        changed = False
+        i = len(lines) - 1
+        while i >= 0:
+            hit = _and_string_at(lines, parts, i)
+            if hit is None:
+                i -= 1
+                continue
+            o_hdr, joint, drop = hit
+            indent = lines[o_hdr][:len(lines[o_hdr])
+                                  - len(lines[o_hdr].lstrip())]
+            lines[o_hdr] = indent + "if " + " and ".join(
+                f"({part})" for part in joint) + " then"
+            parts[o_hdr] = joint
+            for pos in sorted(drop, reverse=True):
+                del lines[pos]
+                del parts[pos]
+            changed = True
+            i = o_hdr - 1
+
+
+def _and_string_at(lines: List[str], parts: List[Optional[List[str]]],
+                   idx: int) -> Optional[Tuple[int, List[str], List[int]]]:
+    """One fusion at `idx`: outer header index, conjuncts, doomed lines."""
+    if idx + 5 >= len(lines):
+        return None
+    if parts[idx] is None or parts[idx + 2] is None:
+        return None
+    if lines[idx + 1].strip() != "begin" \
+            or lines[idx + 3].strip() != "begin":
+        return None
+    depth = 1
+    in_asm = False
+    pos = idx + 4
+    while pos < len(lines):
+        stripped = lines[pos].strip()
+        if lines[pos].lstrip().startswith("{"):
+            pos += 1
+            continue
+        if stripped == "asm":
+            in_asm = True
+        elif stripped == "end;" and in_asm:
+            in_asm = False
+        elif not in_asm and stripped == "begin":
+            depth += 1
+        elif not in_asm and stripped == "end;":
+            depth -= 1
+            if depth == 0:
+                break
+        pos += 1
+    else:
+        return None
+    iend = pos
+    if iend + 1 >= len(lines) or lines[iend + 1].strip() != "end;":
+        return None
+    joint = parts[idx] + parts[idx + 2]
+    merged = lines[idx][:len(lines[idx]) - len(lines[idx].lstrip())] \
+        + "if " + " and ".join(f"({part})" for part in joint) + " then"
+    if len(merged) > 127:
+        return None
+    return (idx, joint, [idx + 2, idx + 3, iend])
+
+
 def _fuse_then_begin(lines: List[_Line]) -> None:
     """Fuse `begin` onto a preceding `if...then` header, in place.
 
@@ -2786,6 +3032,8 @@ def _body_items(split: Split, labels: Dict[int, str],
     consumed: Set[int] = set()
     random_sites: Dict[int, Tuple[str, str, int, int]] = {}
     trivial_sites: Dict[int, Tuple[str, str, int]] = {}
+    or_folds: Dict[int, List[str]] = {}
+    or_taken: Dict[int, List[int]] = {}
     if helpers is not None and var_names is not None:
         for n in range(len(split.body)):
             first = split.body[n].addr
@@ -3061,8 +3309,6 @@ def _body_items(split: Split, labels: Dict[int, str],
                 jumpers.setdefault(ins.branch_target, []).append(ins.addr)
         candidates: Dict[int, Tuple[str, int, int, int, int]] = {}
         goto_candidates: Dict[int, Tuple[str, int, int]] = {}
-        or_folds: Dict[int, List[str]] = {}
-        or_taken: Dict[int, List[int]] = {}
 
         def consider(n: int, cond: str, target: int, length: int,
                      nhdr: int) -> None:
@@ -3692,6 +3938,8 @@ def _body_items(split: Split, labels: Dict[int, str],
             if boundary == len(items):
                 # No tail fits: the label has no reference.
                 items.pop()
+    _fuse_and_ifs(items, {line for folded in or_folds.values()
+                          for line in folded})
     _fuse_then_begin(items)
     return items
 

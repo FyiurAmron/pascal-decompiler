@@ -699,17 +699,21 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
                           sources["BOMBKI"], re.M)) == 225
+    # Fused `and` headers keep every condition text once, so
+    # condition tallies count occurrences in non-or `if` lines
+    # (game literals never hold ` or ` or ` and `, verified;
+    # or-chain disjuncts tally separately below).
+    if_lines = [line for line in sources["BOMBKI"].splitlines()
+                if re.match(r"^[ \t]*if ", line) and " or " not in line]
     assert "  TPD1BC4.G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
     assert sources["BOMBKI"].count(
         "  Write(TPD1BC4.G019C, '%.',"
         " TPD1BC4.G01D4, '>');") == 15
-    assert len(re.findall(r"^[ \t]*if TPD1BC4\.G0564 = '",
-                          sources["BOMBKI"], re.M)) == 264
+    assert sum(line.count("TPD1BC4.G0564 = '") for line in if_lines) == 264
     # 23 far-goto exits dissolve back to assembler bytes: a
     # converted jump cannot cross a statement part, so pinning
     # heads yield through far-goto feedback until parts link.
-    assert len(re.findall(r"^[ \t]*if TPD1BC4\.G0564 <> '",
-                          sources["BOMBKI"], re.M)) == 6
+    assert sum(line.count("TPD1BC4.G0564 <> '") for line in if_lines) == 6
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     # Dropped StackCheck prologues (source units compile checked
@@ -1235,8 +1239,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                     if in_plain_span(address))
     assert pre_strif == 112
     strif_converted = (
-        sources["BOMBKI"].count("if TPD1BC4.G0564 = '")
-        + sources["BOMBKI"].count("if TPD1BC4.G0564 <> '")
+        sum(line.count("TPD1BC4.G0564 = '") for line in if_lines)
+        + sum(line.count("TPD1BC4.G0564 <> '") for line in if_lines)
         - pre_strif)
     # Far goto-dispatch exits dissolve back to assembler bytes
     # (see _BlockedByFarGoto): the `=` total keeps only plain
@@ -1285,7 +1289,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # to TPC's System segment (probe ORCHAIN: je-to-body per `=`
     # disjunct, jne-to-join terminal). Parenthesized disjuncts
     # never trip the single-if tallies above.
-    or_disjuncts = sources["BOMBKI"].count("(TPD1BC4.G0564 = '")
+    or_disjuncts = sum(line.count("(TPD1BC4.G0564 = '")
+                        for line in sources["BOMBKI"].splitlines()
+                        if " and " not in line)
     assert or_disjuncts == 10
     converted += or_disjuncts
     expected[linked_segments[original_system_seg]] -= converted

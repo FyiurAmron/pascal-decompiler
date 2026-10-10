@@ -660,14 +660,16 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     also grows where far-goto feedback dissolves conversions no
     part can carry (each dissolved exit trades one Pascal line
     for its assembler bytes), and `_elide_braces` deletes
-    single-leaf begin/end pairs outright.
+    single-leaf begin/end pairs outright. Nested-`if` to `and`
+    fusion drops Pascal lines only (each fusion removes the
+    inner header/begin/end trio, metric carried so splits hold).
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1604, 11789)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (605, 172)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2651, 1075)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1559, 11789)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (599, 172)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2231, 1075)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -1418,9 +1420,13 @@ def test_plain_span16_converts_ifs(bombki_text):
     # 106 pre-entry plus 158 body then-block compares; the 23
     # far-goto exits dissolve back to assembler bytes through
     # far-goto feedback (test_body_string_ifs_emit pins the
-    # shape coverage); `<>` has no body sites.
-    assert len(re.findall(r"^\s+if G0564 = '", text, re.M)) == 264
-    assert len(re.findall(r"^\s+if G0564 <> '", text, re.M)) == 6
+    # shape coverage); `<>` has no body sites. Fused `and`
+    # headers keep every condition text once, so tallies count
+    # occurrences in non-or `if` lines, not line heads.
+    if_lines = [line for line in text.splitlines()
+                if re.match(r"^\s*if ", line) and " or " not in line]
+    assert sum(line.count("G0564 = '") for line in if_lines) == 264
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 6
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 15
     assert "string at 5FBDh" not in text
@@ -1730,8 +1736,11 @@ def test_unit_numeric_or_pairs_convert(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     src = bombki_bundle["TPD129D.PAS"]
+    # `and`-fused headers also open with `if (` but carry no
+    # `or`: only `or` disjuncts pin the ladder count.
     firsts = [line for line in src.splitlines()
-              if line.strip().startswith("if (") and "'" not in line]
+              if line.strip().startswith("if (") and " or " in line
+              and "'" not in line]
     assert len(firsts) == 32
     assert "  if (TPD1BC4.G01B2 = 1) or (TPD1BC4.G01B2 = 2) then begin" in firsts
     assert "  if (TPD1BC4.G01B2 = 3) or (TPD1BC4.G01B2 = 4) then begin" in firsts
@@ -2768,10 +2777,12 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
 
     All 199 body str_eq sites compare G0564 against code-segment
     records (60 distinct literals, none hoisted, none empty);
-    158 convert to then-block `if` statements and 23 to
+    158 convert to then-block `if` conditions and 23 to
     `if = then goto End` dispatch (the rest fail branch/label/
     crossing rules or belong to or-chains, which need more than
-    one statement). Literals stay as db records while TPC
+    one statement). Nested conditions fuse to `and` chains
+    (byte-identical per probe ANDMATRIX), so tallies count
+    conditions, not header lines. Literals stay as db records while TPC
     hoists its own copies - each site moves exactly one fixup
     (the equality call, System to System), pinned in the bundle
     gate.
@@ -2798,9 +2809,16 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
     records = {s for kind, s, _, _ in segments if kind == "string"}
     assert all(lit in records for _, lit, _, _, _ in sites)
     text = bombki_text
+    # Fused `and` headers keep every condition text once, so the
+    # tally counts occurrences in non-or `if` lines (270 = 264
+    # `=` plus 6 `<>`); line-head matching would miss fused
+    # second conjuncts.
+    if_lines = [line for line in text.splitlines()
+                if re.match(r"^if ", line.strip()) and " or " not in line]
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
-    assert len(found) == 264 + 6
+    assert (sum(line.count("G0564 = '") for line in if_lines)
+            + sum(line.count("G0564 <> '") for line in if_lines)) == 264 + 6
     assert "if G0564 = 'KUP PACZEK' then begin" in found
     assert "if G0564 <> 'LISTA' then begin" in found
     # Or-chain disjuncts never convert alone (their terminal jump
@@ -3808,7 +3826,12 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert "uses Crt, TPD1C71, TPD1BC4;" in unit
     assert "{$L TPD129D.OBJ}" not in unit
     assert "TPD129D.OBJ" not in bundle
-    assert unit.count("  if (") == 35
+    # 35 `or` headers plus 196 `and`-fused headers (each fusion
+    # drops its inner header, so `if` lines fall 700 to 490).
+    assert sum(1 for line in unit.splitlines() if " or " in line
+               and line.strip().startswith("if ")) == 35
+    assert len(re.findall(r"^\s*if \(.*\) and \(.*\) then( begin)?$",
+                          unit, re.M)) == 196
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (`repeat body until G01D6 =
     # 1000`) plus one single-test near-form exit (`until G01D2
@@ -3818,7 +3841,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 2
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 700
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 490
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
@@ -3895,11 +3918,14 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
     assert "  until TPD1BC4.G01D6 <> 5;" in unit.splitlines()
     for top in ("L15ED", "L1707", "L1821"):
         assert f"    jmp {top}" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 118
-    assert len(re.findall(r"^\s+if TPD1BC4\.G0564 = '",
-                          unit, re.M)) \
-        + len(re.findall(r"^\s+if TPD1BC4\.G0564 <> '",
-                         unit, re.M)) == 93
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 115
+    # Fused `and` headers keep every condition text once, so the
+    # 93 string conditions tally as occurrences in non-or `if`
+    # lines, not line heads.
+    if_lines = [line for line in unit.splitlines()
+                if re.match(r"^\s*if ", line) and " or " not in line]
+    assert sum(line.count("TPD1BC4.G0564 = '") for line in if_lines) \
+        + sum(line.count("TPD1BC4.G0564 <> '") for line in if_lines) == 93
     assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := 0;$",
                           unit, re.M)) == 10
     assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := "
@@ -3919,19 +3945,27 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     signedness agreement, mixed word/integer pairs left as
     bytes); bodies mix converted statements and assembly under
     one begin/end, joins carry the splitter past the block, and
-    the far je-over-jmp headers read as plain equality.
+    the far je-over-jmp headers read as plain equality. Nested
+    conditions fuse to `and` chains (byte-identical per probe
+    ANDMATRIX), so tallies count conditions, not header lines.
     """
     import re
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
-    const = re.findall(r"^\s+if TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
-                       r"-?\d+ then( begin)?$", main, re.M)
-    var = re.findall(r"^\s+if TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
-                     r"TPD1BC4\.G[0-9A-F]{4} then( begin)?$", main, re.M)
-    assert len(const) == 90
-    assert len(var) == 9
+    # Fused `and` headers keep every condition text once, so the
+    # tallies count occurrences in non-or `if` lines; plain
+    # line-head matching would miss fused conjuncts.
+    if_lines = [line for line in main.splitlines()
+                if re.match(r"^\s*if ", line) and " or " not in line]
+    const = sum(len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} [<>=]+ -?\d+", line))
+                for line in if_lines)
+    var = sum(len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
+                             r"TPD1BC4\.G[0-9A-F]{4}", line))
+              for line in if_lines)
+    assert const == 90
+    assert var == 9
     assert "  if TPD1BC4.G005A = 14 then" in main
     assert "  if TPD1BC4.G019C > 0 then" in main
     assert "  if TPD1BC4.G019E < 7 then" in main
