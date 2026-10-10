@@ -1390,16 +1390,15 @@ def unit_var_evidence(data: bytes, paragraph: int
             # A signed jump on a compare evidences Integer for its
             # operands (TPC uses unsigned jumps for Word - probes
             # COND1/COND2): the binary proves signedness where
-            # stores only suggest word. Only backward (loop
-            # continue) jumps count; forward skips are left for
-            # their own shapes. Kind-free (je/jne) and unsigned
-            # jumps evidence nothing (a word note could conflict
-            # a main-map integer and fail the refinement).
+            # stores only suggest word, in either direction like
+            # the main map's _integer_refs. Kind-free (je/jne)
+            # and unsigned jumps evidence nothing (a word note
+            # could conflict a main-map integer and fail the
+            # refinement).
             if pos + 1 < len(body):
                 cmp, jump = body[pos], body[pos + 1]
-                back = jump.branch_target is not None \
-                    and jump.branch_target < jump.addr
-                if back and not cmp.reloc and not jump.reloc \
+                if jump.branch_target is not None \
+                        and not cmp.reloc and not jump.reloc \
                         and cmp.mnemonic == "cmp" \
                         and cmp.raw[:2] in (b"\x83\x3e", b"\x81\x3e") \
                         and (len(cmp.raw), cmp.raw[:2]) in (
@@ -1460,6 +1459,12 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
             # Byte arrays are layout-final dense-evidence runs, not
             # carvable filler: word evidence on a member refines
             # nothing (element access still addresses the array).
+            continue
+        elif item_kind in ("longint",):
+            # Fixed-layout cells: evidence of a signed access
+            # (a word compare of a longint half) cannot carve
+            # them, so the layout wins and the note is dropped
+            # instead of failing the refinement.
             continue
         else:
             return None

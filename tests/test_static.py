@@ -669,7 +669,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1575, 11766)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2311, 534)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2406, 257)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -1751,10 +1751,11 @@ def test_unit_var_evidence_129d(bombki_analysis):
 
     The emitter's own kind rules run over the spans: `cdq` longs
     and signed loop-continue jumps evidence Integer, stores and
-    Random evidence Word (Integer wins on merge). Five offsets
-    hit filler gaps (01B4/0214 retype, 01BA/01BC/01C0 carve out
-    of the 8-byte gap); signed-tested vars upgrade their word
-    fields (the binary proves signedness TPC never emits for
+    Random evidence Word (Integer wins on merge). Six offsets
+    hit filler gaps (01B4/0214 retype, 01BA/01BC/01C0/01BE carve
+    out of the 8-byte gap - signed jumps evidence independently
+    of direction, like the main map); signed-tested vars upgrade
+    their word fields (the binary proves signedness TPC never emits for
     Word); everything else agrees with the main-segment model,
     and hosts/guests evidence nothing conflicting.
     """
@@ -1789,7 +1790,7 @@ def test_unit_var_evidence_129d(bombki_analysis):
     got = {off: kind for kind, off, _ in refined}
     assert got[0x01B4] == "integer" and got[0x01BA] == "word"
     assert got[0x01BC] == "word" and got[0x01C0] == "integer"
-    assert got[0x01BE] == "filler" and got[0x0214] == "word"
+    assert got[0x01BE] == "integer" and got[0x0214] == "word"
     assert refine_global_items([("filler", 0x100, 2)], {0x101: "word"}) is None
     assert refine_global_items([("word", 0x100, 2)],
                                {0x100: "integer"}) == [("integer", 0x100, 2)]
@@ -3847,7 +3848,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert sum(1 for line in unit.splitlines() if " or " in line
                and line.strip().startswith("if ")) == 35
     assert len(re.findall(r"^\s*if \(.*\) and \(.*\) then( begin)?$",
-                          unit, re.M)) == 201
+                          unit, re.M)) == 241
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (`repeat body until G01D6 =
     # 1000`) plus one single-test near-form exit (`until G01D2
@@ -3857,7 +3858,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 3
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 561
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 609
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
@@ -3875,7 +3876,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := "
                           r"TPD1BC4\.G[0-9A-F]{4} [+-] "
                           r"TPD1BC4\.G[0-9A-F]{4};$",
-                          unit, re.M)) == 22
+                          unit, re.M)) == 24
     # Same-kind integer arithmetic converts (probe ARTOP3 widens only
     # truly mixed pairs): the 44A6 `G01B2 := G018E - G01B6` shapes go
     # native once propagation unites their kinds.
