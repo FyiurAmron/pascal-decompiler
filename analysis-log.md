@@ -2305,6 +2305,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-10 | then-begin fusion | (1604, 11789) | (605, 172) | (2651, 1075) | (200, 0) | 2 |
 | 2026-10-10 | and-if fusion | (1559, 11789) | (599, 172) | (2231, 1075) | (200, 0) | 2 |
 | 2026-10-10 | byte compares | (1559, 11789) | (599, 172) | (2245, 1013) | (200, 0) | 2 |
+| 2026-10-10 | unit goto-ifs | (1559, 11789) | (602, 159) | (2274, 890) | (200, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -3270,6 +3271,14 @@ and (25, 0) throughout and are omitted.
   clean singles to then-block ifs (one and-fuses across
   kinds); goto-trampoline and length-byte sites stay bytes.
   Verified by the bundle gate (byte-identical EXE).
+
+- Unit goto-ifs 2026-10-10: backward `if C then goto L`
+  (`cmp; skip past transfer; jmp L`, probe WG) convert to
+  goto statements on the target's Pascal label (new
+  shapes.gotos; repeat exits claim their identical far form
+  first). 28 convert in 129D plus 3 loop-entries in 0F5D;
+  forward targets have no definition point yet and stay
+  bytes. Verified by the bundle gate (byte-identical EXE).
 
 - Test suite speedup 2026-10-10: `tests/test_static.py`
   ran 186 tests in ~310s, nearly all of it repeated full
