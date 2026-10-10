@@ -3320,6 +3320,14 @@ and (25, 0) throughout and are omitted.
   per site); P00FA/7160/8BE7/P64C5 chains and neg-imm rows
   triage per site.
 
+- Skeleton verdict 2026-10-10: if/else skeletons
+  (`cmp;jcc L1;jmp L2`, both labeled) stay bytes - every
+  goto reading trampolines under 7.x (probes WG/BGOTO/
+  SGOTO/ORG70), and loop/while readings mismatch (probe
+  WHL uses skip form). Lone transfers stay too (unlabeled
+  or epilogue targets). Length-byte and forward-label
+  machinery remain open.
+
 - Engine unification 2026-10-10: one byte-cell rule
   (`_byte_cell_names`) feeds both the unit models and the
   main var_names, so the main block handles the shared
