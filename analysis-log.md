@@ -3247,6 +3247,15 @@ and (25, 0) throughout and are omitted.
   conditions in non-or `if` lines, not header lines.
   Verified by the bundle gate (byte-identical EXE).
 
+- Unit shortenable jumps 2026-10-10: a shortenable E9 to an
+  already-labeled target renders as plain `jmp` instead of
+  `db` - but only past the byte range (|disp| > 127).
+  Trial link proved TPC 7.01 emits EB where the input has E9
+  at |disp| <= 127 (129D @573D disp +126, 0F5D @3296 disp
+  +125), shifting every later byte; those stay data. Six
+  129D plus one 0F5D dispatch jumps converted (BOA class);
+  epilogue targets still lack labels and stay data.
+
 - Test suite speedup 2026-10-10: `tests/test_static.py`
   ran 186 tests in ~310s, nearly all of it repeated full
   BOMBKI reconstructions (~30 default-arg bundle/text
