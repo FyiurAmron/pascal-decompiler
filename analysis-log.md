@@ -3280,6 +3280,25 @@ and (25, 0) throughout and are omitted.
   forward targets have no definition point yet and stay
   bytes. Verified by the bundle gate (byte-identical EXE).
 
+- 129D asm survey 2026-10-10: 145 asm blocks (600 lines)
+  block-by-block census toward 100% Pascal. Converted since:
+  byte stores (17), byte-fed headers (22+), then-goto
+  peephole (27+); 88 blocks (460 lines) left, by family:
+  range-ladder or-pairs (`cmp W,lo;jle;cmp W,hi;jge`, both
+  jumps short-direct to one forward label, ~40 in P44A6)
+  stay bytes - probe ORG70 proves 7.0 and 7.01 trampoline
+  or-goto, so the shape is unrepresentable; long-division
+  residue (cwd/sbb + helper calls, 2) and mul/div (2) stay
+  (no coherent family); length-byte sites at [264h] (4,
+  string length cell) need a Length() probe; forward
+  goto-trampolines (3) need forward-label machinery.
+  Convertible next: if/else skeletons (`jcc L1;jmp L2`,
+  both labeled, ~10) and lone transfers (~5) via general
+  goto statements; `W := ShortInt(B)+W` variant (1);
+  then-blocks with db-jump bodies (~10, shortenable check
+  per site); P00FA/7160/8BE7/P64C5 chains and neg-imm rows
+  triage per site.
+
 - Test suite speedup 2026-10-10: `tests/test_static.py`
   ran 186 tests in ~310s, nearly all of it repeated full
   BOMBKI reconstructions (~30 default-arg bundle/text
