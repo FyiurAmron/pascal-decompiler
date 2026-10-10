@@ -2303,6 +2303,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-09 | data ownership (std files) | (1911, 12614) | (723, 172) | (3255, 1363) | (200, 0) | 2 |
 | 2026-10-10 | chunk 1-arg WriteLn + checks | (1906, 11789) | (723, 172) | (3351, 1075) | (200, 0) | 2 |
 | 2026-10-10 | then-begin fusion | (1604, 11789) | (605, 172) | (2651, 1075) | (200, 0) | 2 |
+| 2026-10-10 | and-if fusion | (1559, 11789) | (599, 172) | (2231, 1075) | (200, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -3231,6 +3232,20 @@ and (25, 0) throughout and are omitted.
   never fuse); index maps stay valid (goto bookkeeping is
   local and runs first). Verified by the bundle gate (byte-
   identical EXE) plus relist stability.
+
+- `and`-if fusion 2026-10-10: a braced `if` whose body is
+  exactly one braced `if` fuses to `if (A) and (B) then`
+  over the inner body (body, pre-entry and units; chains
+  flatten over fixpoint passes). Probes ANDMATRIX prove the
+  parenthesized lowering byte-identical to nesting for every
+  polarity, relation, string compare and depth (bare `and`
+  is a TPC syntax error, so parens are mandatory); or-chain
+  headers stay nested (unprobed combinations, exact-match
+  exclusion). The Error 124 model carries the removed lines'
+  charges on the fused header (`extra_cost`) so splits never
+  move; fused headers veto past 127 columns. Tallies count
+  conditions in non-or `if` lines, not header lines.
+  Verified by the bundle gate (byte-identical EXE).
 
 - Test suite speedup 2026-10-10: `tests/test_static.py`
   ran 186 tests in ~310s, nearly all of it repeated full
