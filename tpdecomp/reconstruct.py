@@ -17,7 +17,7 @@ from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      byte_add_word, byte_const_assign, byte_self_arith,
-                     bytefed_cond, close_call,
+                     bytefed_cond, check_then_body, close_call,
                      trivial_call, db_note, disassemble, if_cond_text,
                      long_arith_assign, long_div_assign,
                      num_cond, or_chain, random_call, randomize_call,
@@ -3406,47 +3406,21 @@ def _body_items(split: Split, labels: Dict[int, str],
                      nhdr: int) -> None:
             """Validate an if-header at `split.body[n]`; record or skip.
 
-            Shared by numeric and string conditions: the join must
-            follow the header at an instruction start, no jump may
-            leave the body, labels inside join only from within,
-            and the header bytes must be untouched. Anything else
-            stays BASM, exactly as before.
+            Shared by numeric and string conditions; the body
+            rules live in check_then_body (shared with the unit
+            conds branches). Anything else stays BASM, exactly
+            as before.
             """
             first = split.body[n].addr
-            if target != body_end and target not in addr_set:
+            scoped = check_then_body(split.body, n, nhdr, target,
+                                     body_end, addr_index, labels,
+                                     jumpers)
+            if scoped is None:
                 return
-            if target != body_end and addr_index[target] <= n + nhdr - 1:
-                # No fallthrough join for an empty body.
-                return
-            if target == body_end:
-                fall_idx, stop_idx = n + nhdr, len(split.body)
-            else:
-                fall_idx, stop_idx = n + nhdr, addr_index[target]
-            # There is no fallthrough join for an empty body.
-            if stop_idx <= fall_idx:
-                return
-            fall_addr = split.body[fall_idx].addr
-            ok = True
-            for m in range(fall_idx, stop_idx):
-                ins = split.body[m]
-                if ins.branch_target is not None \
-                        and ins.mnemonic != "call" \
-                        and not fall_addr <= ins.branch_target <= target:
-                    ok = False
-                    break
-                if ins.addr in labels:
-                    for origin in jumpers.get(ins.addr, []):
-                        if origin < first or (
-                                target != body_end and origin >= target):
-                            ok = False
-                            break
-                    if not ok:
-                        break
-            if not ok:
-                return
+            fall_idx, stop_idx = scoped
             taken = [split.body[k].addr for k in range(n, n + nhdr)]
             cost = sum(len(split.body[k].raw) for k in range(n, n + nhdr))
-            if cost != length or any(addr in labels for addr in taken[1:]):
+            if cost != length:
                 return
             if any(addr in consumed for addr in taken):
                 return

@@ -1261,6 +1261,44 @@ def bytefed_cond(insns: List[Insn], index: int
             len(load.raw) + len(ext.raw) + len(cmp.raw) + len(jump.raw))
 
 
+def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
+                    body_end: int, by_addr: Dict[int, int],
+                    label_addrs, jumpers) -> Optional[Tuple[int, int]]:
+    """(fall_idx, stop_idx) for a then-block body, else None.
+
+    Item 4 shared validator for the main-block consider() and
+    the unit conds branches: the join must follow the header
+    at an instruction start (or at the body end, whose exit
+    falls through), no jump may leave the body, labels inside
+    join only from within, and no jump may land in the header
+    middle. Costs, statement limits, span crossing, and nesting
+    stay caller-side.
+    """
+    first = insns[pos].addr
+    if target != body_end and target not in by_addr:
+        return None
+    if target != body_end and by_addr[target] <= pos + nhdr - 1:
+        return None
+    stop_idx = len(insns) if target == body_end else by_addr[target]
+    if stop_idx <= pos + nhdr:
+        return None
+    fall_addr = insns[pos + nhdr].addr
+    for m in range(pos + nhdr, stop_idx):
+        ins = insns[m]
+        if ins.branch_target is not None and ins.mnemonic != "call" \
+                and not fall_addr <= ins.branch_target <= target:
+            return None
+        if ins.addr in label_addrs:
+            for origin in jumpers.get(ins.addr, []):
+                if origin < first \
+                        or (target != body_end and origin >= target):
+                    return None
+    taken = [insns[k].addr for k in range(pos, pos + nhdr)]
+    if any(addr in label_addrs for addr in taken[1:]):
+        return None
+    return (pos + nhdr, stop_idx)
+
+
 def num_or_chain(insns: List[Insn], index: int
                  ) -> Optional[Tuple[List[Tuple[str, int, int, bool, int,
                                                 str, int, int]],

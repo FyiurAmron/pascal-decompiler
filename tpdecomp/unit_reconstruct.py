@@ -17,7 +17,7 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_C
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
-                      bytefed_cond, close_call, trivial_call,
+                      bytefed_cond, check_then_body, close_call, trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
                       long_arith_assign,
                       near_call_pair, num_cond, num_or_chain, or_chain,
@@ -548,48 +548,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             # A weak shape (a cmp/jcc also tests loops and
             # arithmetic idioms): anything failing the rules
             # falls through to later shapes (a repeat exit
-            # below) instead of failing the span.
+            # below) instead of failing the span. The join,
+            # body, and header-label rules are check_then_body,
+            # shared with the main block's consider().
             ok = stop is not None and cond is not None
             if ok:
-                if target <= header_stop \
-                        or (target != ctx.body_end
-                            and target not in by_addr):
-                    ok = False
+                scoped = check_then_body(instructions, pos, stop - pos,
+                                         target, ctx.body_end, by_addr,
+                                         jumpers, jumpers)
+                ok = scoped is not None
             if ok:
                 statement = f"  if {cond} then"
                 if len(statement) > _STATEMENT_CAP:
                     ok = False
-            if ok:
-                # No label inside the header (no emission point
-                # there) and none inside the body joined from
-                # outside (it would land in the converted span
-                # and fail it) - same bar as the main block.
-                # Bodies take no jumps out either: a loop-back
-                # inside belongs to a repeat exit, which the
-                # loop shapes below still claim at this pos.
-                taken = [instructions[k].addr
-                         for k in range(pos, stop)]
-                if any(addr in jumpers for addr in taken[1:]):
-                    ok = False
-            if ok:
-                for m in range(stop, by_addr.get(target, len(instructions))):
-                    if m >= len(instructions) \
-                            or instructions[m].addr >= target:
-                        break
-                    ins = instructions[m]
-                    if ins.branch_target is not None \
-                            and ins.mnemonic != "call" \
-                            and not header_stop <= ins.branch_target \
-                            <= target:
-                        ok = False
-                        break
-                    if ins.addr in jumpers:
-                        for origin in jumpers[ins.addr]:
-                            if origin < first.addr or origin >= target:
-                                ok = False
-                                break
-                        if not ok:
-                            break
             if ok:
                 # Committed ranges that strictly cross the new
                 # if fail it too (shared with loop_ok).
@@ -627,39 +598,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 if stop is not None else None
             ok = stop is not None and cond is not None
             if ok:
-                if target <= header_stop \
-                        or (target != ctx.body_end
-                            and target not in by_addr):
-                    ok = False
+                scoped = check_then_body(instructions, pos, stop - pos,
+                                         target, ctx.body_end, by_addr,
+                                         jumpers, jumpers)
+                ok = scoped is not None
             if ok:
                 statement = f"  if {cond} then"
                 if len(statement) > _STATEMENT_CAP:
                     ok = False
-            if ok:
-                taken = [instructions[k].addr
-                         for k in range(pos, stop)]
-                if any(addr in jumpers for addr in taken[1:]):
-                    ok = False
-            if ok:
-                for m in range(stop, by_addr.get(target,
-                                                 len(instructions))):
-                    if m >= len(instructions) \
-                            or instructions[m].addr >= target:
-                        break
-                    ins = instructions[m]
-                    if ins.branch_target is not None \
-                            and ins.mnemonic != "call" \
-                            and not header_stop <= ins.branch_target \
-                            <= target:
-                        ok = False
-                        break
-                    if ins.addr in jumpers:
-                        for origin in jumpers[ins.addr]:
-                            if origin < first.addr or origin >= target:
-                                ok = False
-                                break
-                        if not ok:
-                            break
             if ok:
                 spans = [(addr, stop) for addr, (stop, _)
                          in found.flats.items()]
