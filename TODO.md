@@ -30,19 +30,19 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      linker provides System implicitly in every build, so
      every raw `call TPDR1C71 + xxxx` site must convert to
      the Pascal statement lowering to that helper (demand
-     ledger in test_phantom_system_demand_ledger: 1869
-     sites, Write bulk plus equality/checks/reads; never
-     grows). The drop itself is implemented
+     ledger in test_phantom_system_demand_ledger: 1618
+     sites after the chunk-WriteLn landing, Write bulk plus
+     equality/checks/reads; never grows). The drop itself is implemented
      (`_demote_unreferenced_system` keeps PAS+OBJ as
      underscore doc-only reference, never linked, and
      strips uses entries at zero demand) - only conversions
      remain. No
      BASM/Pascal spelling names implicit System internals
      (fresh SYSDROP probes), so there is no repointing
-     shortcut and no TPL surgery. Phases: pre-entry-chunk
-     Write family first (per-procedure hoisting, no
-     segment-budget pressure), then body Writes against a
-     fresh budget trial, then equality/Random/Read residue.
+     shortcut and no TPL surgery. Phases: body Writes next
+     (drop+hoist proven on chunks, plus splitter statement
+     costs and far-goto interplay), then equality/Random/Read
+     residue.
      Link order needs no change (probe LINKORDER: reverse
      uses, System always last).
    - Target: whole-image byte-perfection (demonstrated
@@ -64,9 +64,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    converted group trial-links through the bundle gate, which
    has the last word over the Error-124 estimate.
    Runtime-helper entry shapes live in `tpdecomp/helpers.py`.
-   - Body `Write`/`WriteLn` (259 sites): blocked on pool
-     headroom (needs ~8.3KB of new pools against ~2KB
-     headroom; converted literals hoist per part).
+   - Body `Write`/`WriteLn` (278 sites): drop+hoist proven on
+     pre-entry chunks this turn (same pattern, plus splitter
+     statement costs and far-goto interplay); 8.8KB of pools
+     against ~2KB headroom makes hoist-only impossible
+     (measured twice, zero text sharing).
    - Longint/shift/mul/div: no coherent family (body sites
      are blocked-write argument promotions; unit residue is
      singletons). Queued behind demand.

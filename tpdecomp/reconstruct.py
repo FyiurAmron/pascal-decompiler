@@ -699,6 +699,36 @@ def _qualify_file_sites(
     return qualified
 
 
+def _qualify_writeln_sites(
+        writeln_sites: Dict[int, Tuple[int, int, int]],
+        text_names: Dict[int, str], literals: Dict[int, bytes],
+        targets: Set[int], spans: list) -> Dict[int, Tuple[int, int, int]]:
+    """1-arg WriteLn sites safe to convert in any piece, shared by emitter and gate.
+
+    The file must name a Text variable and the literal a known
+    record, no jump may land inside the shape, the shape must sit
+    within one procedure span (pieces cut at span ends), and the
+    rendered line must fit TPC's 127-column limit (probe LL in
+    build/tmp/ll_probe.py). Unlike plain pieces there is no
+    whole-run rule: each site hoists only its own literal, and
+    chunk literals are disjoint from every other family's
+    (measured per input, pinned by the no-raw-namers test).
+    """
+    qualified: Dict[int, Tuple[int, int, int]] = {}
+    for addr, (file_off, literal, length) in _qualify_shape_sites(
+            writeln_sites, targets, spans).items():
+        if file_off not in text_names:
+            continue
+        if literal not in literals:
+            continue
+        line = (f"  WriteLn({_file_argument(text_names[file_off], file_off)}"
+                f"{_pas_string_literal(literals[literal])});")
+        if len(line) > 127:
+            continue
+        qualified[addr] = (file_off, literal, length)
+    return qualified
+
+
 def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None,
                         preferred_starts: Optional[Set[int]] = None
                         ) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
@@ -1249,7 +1279,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      longdivs: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      long_names: Optional[Dict[int, str]] = None,
                      randoms: Optional[Dict[int, Tuple[int, int, bool, int, int]]] = None,
-                     arrays: Optional[Dict[int, Tuple[str, int]]] = None
+                     arrays: Optional[Dict[int, Tuple[str, int]]] = None,
+                     chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -1315,6 +1346,11 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     limit-is-var, addend, byte length) per disasm.random_call: a
     modeled Word/Integer destination (and limit, when variable)
     becomes `G := Random(N)[ + C];` under the same rules.
+    `chunk_writes` maps a 1-arg WriteLn site in a non-plain piece
+    per `_qualify_writeln_sites`; such a site becomes a
+    `WriteLn(F, 'x');` statement wherever it sits (hoisting its
+    literal like an Assign name), and its piece emits as a mixed
+    `begin...end` procedure instead.
     """
     if not data:
         return []
@@ -1469,6 +1505,20 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 # The 11 instructions of the shape are consumed here.
                 return idx + 11
+            wsite = chunk_writes.get(i.addr) if chunk_writes else None
+            if wsite is not None and wsite[0] in text_names \
+                    and wsite[1] in literals:
+                file_off, literal, length = wsite
+                lines.append(_Line(f"  WriteLn({_file_argument(text_names[file_off], file_off)}"
+                                   f"{_pas_string_literal(literals[literal])});",
+                                   nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    return advance
             fsite = files.get(i.addr) if files else None
             if fsite is not None and fsite[1] in text_names \
                     and (fsite[0] != "assign" or fsite[2] in literals):
@@ -2362,6 +2412,8 @@ def _asm_groups_once(data: bytes,
     random_pre_sites: Dict[int, Tuple[int, int, bool, int, int]] = {}
     file_sites: Dict[int, Tuple[str, int, int, int]] = {}
     file_hoisted: Set[int] = set()
+    chunk_writes: Dict[int, Tuple[int, int, int]] = {}
+    write_hoisted: Set[int] = set()
     helpers: Dict[int, HelperShape] = {}
     literals: Dict[int, bytes] = {}
     record_text: Dict[int, bytes] = {}
@@ -2429,6 +2481,19 @@ def _asm_groups_once(data: bytes,
             for addr, (kind, _, arg, _) in file_sites.items():
                 if kind == "assign":
                     file_hoisted.add(arg)
+            # 1-arg WriteLn converts in any piece (plain pieces own
+            # their spans' sites through the plain path below, so
+            # only chunk sites land here); each hoists its own
+            # literal and drops its db record like an Assign name.
+            plain_ranges = [s for s in spans if s[0] in plain_spans]
+            chunk_writes = {
+                addr: site for addr, site in _qualify_writeln_sites(
+                    writeln_sites, text_names, literals,
+                    targets, spans).items()
+                if not any(s0 <= addr < s1
+                           for s0, s1 in plain_ranges)}
+            write_hoisted = {literal for _, literal, _
+                             in chunk_writes.values()}
             # Numeric Reads qualify the same way (modeled Word
             # destination, Text file), and the LongInt div-assign
             # needs a modeled LongInt destination and Integer
@@ -2455,7 +2520,7 @@ def _asm_groups_once(data: bytes,
             labels=labels, referenced=referenced,
             code_units=code_units, system_seg=system_seg,
             far_names=far_names, writeln=writeln_sites, literals=literals,
-            text_names=text_names, hoisted=hoisted | file_hoisted,
+            text_names=text_names, hoisted=hoisted | file_hoisted | write_hoisted,
             plain=plain_spans,
             unit_entries=unit_entries, assign=assign_sites,
             string_names=string_names, mixed=mixed_sites,
@@ -2463,7 +2528,8 @@ def _asm_groups_once(data: bytes,
             word_names=word_names, readln=readln_sites,
             files=file_sites, readints=readint_sites,
             longdivs=longdiv_sites, long_names=long_names,
-            randoms=random_pre_sites, arrays=arrays)
+            randoms=random_pre_sites, arrays=arrays,
+            chunk_writes=chunk_writes)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -2483,7 +2549,7 @@ def _asm_groups_once(data: bytes,
         labels=labels, referenced=referenced,
         code_units=code_units, system_seg=system_seg,
         far_names=far_names, writeln=writeln_sites, literals=literals,
-        text_names=text_names, hoisted=hoisted | file_hoisted,
+        text_names=text_names, hoisted=hoisted | file_hoisted | write_hoisted,
         plain=plain_spans, unit_entries=unit_entries,
         assign=assign_sites, string_names=string_names,
         mixed=mixed_sites, int_names=int_names,
@@ -2491,7 +2557,7 @@ def _asm_groups_once(data: bytes,
         readln=readln_sites, files=file_sites,
         readints=readint_sites, longdivs=longdiv_sites,
         long_names=long_names, arrays=arrays,
-        randoms=random_pre_sites) if split.pre_entry else []
+        randoms=random_pre_sites, chunk_writes=chunk_writes) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     # Entries map before _mark_plain drops plain frames: the frame lines
@@ -4568,30 +4634,51 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # native statement's global names invisible to TPC.
         if var_section is not None:
             out.extend(var_section.splitlines())
-        # Checked plain prologues regenerate under the ambient
+        # Checked prologues regenerate under the ambient
         # `{$S+}` (see above): drop the pair where every checked
-        # plain piece agrees on the helper, else keep the old shape.
+        # piece agrees on the helper, else keep the old shape.
+        # Plain pieces already lost their frames to _mark_plain;
+        # mixed pieces carry the original frame ahead of the pair
+        # (TPC regenerates `55 8B E5` byte-identically per probe
+        # PFRAME), so those four lines go together.
         checked: Dict[int, bool] = {}
         check_offs = set()
+        framed: Dict[int, List[int]] = {}
         for index, group in enumerate(pre_groups):
-            if not (group and group[0].plain):
+            if not group or not (group[0].plain
+                                 or any(line.stmt for line in group)):
                 continue
             code = [pos for pos, line in enumerate(group)
                     if line.insn is not None]
             if len(code) < 2:
                 continue
-            first, second = (group[code[0]], group[code[1]])
+            if group[0].plain:
+                first, second = (group[code[0]], group[code[1]])
+            elif len(code) >= 4 and group[code[0]].insn is not None \
+                    and group[code[0]].insn.raw == b"\x55" \
+                    and group[code[1]].insn is not None \
+                    and group[code[1]].insn.raw == b"\x89\xE5":
+                framed[index] = [code[0], code[1]]
+                first, second = (group[code[2]], group[code[3]])
+            else:
+                continue
             if first.insn is not None and first.insn.raw == b"\x31\xC0" \
                     and second.insn is not None \
                     and len(second.insn.raw) == 5 \
                     and second.insn.far_call is not None \
                     and second.insn.far_call[0] == system_seg:
                 check_offs.add(second.insn.far_call[1])
-                checked[index] = code[1]
+                if group[0].plain:
+                    checked[index] = [code[0], code[1]]
+                else:
+                    checked[index] = [code[2], code[3]]
         check = next(iter(check_offs)) if len(check_offs) == 1 else None
-        for index, pos in checked.items():
+        for index, positions in checked.items():
             if check is not None:
-                del pre_groups[index][pos - 1:pos + 1]
+                drop = sorted(positions + framed.get(index, []),
+                              reverse=True)
+                for pos in drop:
+                    del pre_groups[index][pos]
         # Stack checking is on by default: emit transitions only.
         state = True
         for index, group in enumerate(pre_groups):

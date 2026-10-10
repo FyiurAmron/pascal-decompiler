@@ -194,7 +194,7 @@ def test_pre_entry_region_without_code_evidence_is_unclassified():
 
 
 @pytest.mark.parametrize("name,needle", [
-    ("BOMBKI.EXE", "db 0Fh, 'NOSISZ ZE SOBA:'"),
+    ("BOMBKI.EXE", "WriteLn('NOSISZ ZE SOBA:');"),
     ("OTCHLAN.EXE", "db 04h, '****'"),
 ])
 def test_large_executable_pre_entry_data_is_compiled_and_wrapped(name, needle):
@@ -664,7 +664,7 @@ def test_bundle_code_ratio_pins():
     from tpdecomp.reconstruct import code_ratio
     bundle = reconstruct_bundle(
         (Path(__file__).parent / "BOMBKI.EXE").read_bytes(), "BOMBKI.EXE")
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1761, 12704)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1906, 11789)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (723, 172)
     assert code_ratio(bundle["TPD129D.PAS"]) == (3351, 1075)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -1411,7 +1411,7 @@ def test_plain_span16_converts_ifs():
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = reconstruct(data, "BOMBKI.EXE")
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 144
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 225
     # 106 pre-entry plus 158 body then-block compares; the 23
     # far-goto exits dissolve back to assembler bytes through
     # far-goto feedback (test_body_string_ifs_emit pins the
@@ -1437,7 +1437,7 @@ def test_plain_span05_converts_writeln_and_assign():
     text = reconstruct(data, "BOMBKI.EXE")
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 144
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 225
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
@@ -3486,7 +3486,7 @@ def test_phantom_system_refs_ratchet():
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 1869
+    assert len(calls) == 1618
 
 
 def test_phantom_system_demand_ledger():
@@ -3512,8 +3512,8 @@ def test_phantom_system_demand_ledger():
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 508, "0701": 479, "05DD": 471, "0789": 230,
-        "09D7": 79, "067B": 43, "05FE": 32, "02CD": 8,
+        "0291": 427, "0701": 398, "05DD": 390, "0789": 230,
+        "09D7": 79, "067B": 43, "05FE": 32,
         "0BE4": 7, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
@@ -3898,7 +3898,7 @@ def test_cross_block_jumps_use_pascal_labels():
         "{ call 0x4f53 -- label in another asm statement, "
         "emitted as data }") == 8
     assert "{ jmp 0x5650 -- label in another asm statement, " in main
-    assert len(re.findall(r"^label ", main, re.M)) == 14
+    assert len(re.findall(r"^label ", main, re.M)) == 18
 
 
 def test_split_statements_convert_cross_mark_jump():
@@ -4223,3 +4223,125 @@ def test_ledger_marks_link_only_segments():
     extra = next(row for row in rows if row.filename == "System")
     assert extra.orig_size is None and extra.linked_size == 96
     assert extra.linked_para == 0x1D49
+
+
+def test_chunk_writeln_demand_and_disjointness():
+    """Chunk 1-arg WriteLn sites: count, column cap, disjoint literals.
+
+    81 of the 230 pre-entry WriteLn sites sit outside plain spans
+    (144 convert there, 5 match the shape with no record text and
+    stay raw); all render within 127 columns, and their 81
+    literals are disjoint from the plain-hoisted set and from
+    every other statement family's literals, so dropping their db
+    records strands no other site.
+    """
+    from tpdecomp.reconstruct import (
+        _cond_sites, _file_sites, _plain_spans, _procedure_spans,
+        _qualify_writeln_sites, _strassign_sites, _var_items,
+        _var_name_map, _writemix_sites, _writeln_sites, analyse)
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    mz = parse_mz(data)
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
+    w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
+    a, alits = _strassign_sites(split.pre_entry, pre_relocs, helpers)
+    m, mlits = _writemix_sites(split.pre_entry, pre_relocs, helpers)
+    c, clits = _cond_sites(split.pre_entry, pre_relocs, helpers)
+    f, flits = _file_sites(split.pre_entry, pre_relocs, helpers)
+    lits = {**lits, **alits, **mlits, **clits, **flits}
+    text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
+    plain, hoisted = _plain_spans(
+        split.pre_entry, pre_relocs, w, lits, text_names, a,
+        {o: n for o, (n, k) in var_names.items() if k == "string"}, m,
+        {o: n for o, (n, k) in var_names.items() if k == "integer"}, c)
+    spans = _procedure_spans(split.pre_entry)
+    targets = {i.branch_target for i in split.body
+               if i.branch_target is not None}
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
+    for insns in pre_insns.values():
+        for i in insns:
+            if i.branch_target is not None:
+                targets.add(i.branch_target)
+    qualified = _qualify_writeln_sites(w, text_names, lits, targets, spans)
+    plain_ranges = [s for s in spans if s[0] in plain]
+    chunk = {a: s for a, s in qualified.items()
+             if not any(s0 <= a < s1 for s0, s1 in plain_ranges)}
+    assert len(chunk) == 81
+    chunk_lits = {lit for _, lit, _ in chunk.values()}
+    assert len(chunk_lits) == 81
+    assert not (chunk_lits & hoisted)
+    others = ({s[1] for s in a.values()} | {s[2] for s in m.values()}
+              | {s[1] for s in c.values()})
+    assert not (chunk_lits & others)
+
+
+def test_no_raw_namers_of_dropped_records():
+    """Every dropped db record's namers all converted (emitted truth).
+
+    A dropped record (plain-hoisted or chunk-write-hoisted) must
+    have no remaining raw `mov di` reference in the emitted
+    bundle: only `push cs` literal loads count (file setups push
+    ds). This pins the drop+hoist soundness invariant end to
+    end; any future family sharing a literal with a raw site
+    fails here instead of emitting a dangling reference.
+    """
+    import re
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    main = bundle["BOMBKI.PAS"].splitlines()
+    from tpdecomp.reconstruct import (
+        _cond_sites, _file_sites, _plain_spans, _pre_entry_segments,
+        _procedure_spans, _qualify_writeln_sites, _strassign_sites,
+        _var_items, _var_name_map, _writemix_sites, _writeln_sites,
+        analyse)
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    mz = parse_mz(data)
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
+    w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
+    a, alits = _strassign_sites(split.pre_entry, pre_relocs, helpers)
+    m, mlits = _writemix_sites(split.pre_entry, pre_relocs, helpers)
+    c, clits = _cond_sites(split.pre_entry, pre_relocs, helpers)
+    f, flits = _file_sites(split.pre_entry, pre_relocs, helpers)
+    lits = {**lits, **alits, **mlits, **clits, **flits}
+    text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
+    plain, hoisted = _plain_spans(
+        split.pre_entry, pre_relocs, w, lits, text_names, a,
+        {o: n for o, (n, k) in var_names.items() if k == "string"}, m,
+        {o: n for o, (n, k) in var_names.items() if k == "integer"}, c)
+    spans = _procedure_spans(split.pre_entry)
+    targets = {i.branch_target for i in split.body
+               if i.branch_target is not None}
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
+    for insns in pre_insns.values():
+        for i in insns:
+            if i.branch_target is not None:
+                targets.add(i.branch_target)
+    qualified = _qualify_writeln_sites(w, text_names, lits, targets, spans)
+    plain_ranges = [s for s in spans if s[0] in plain]
+    chunk_lits = {lit for addr, (_, lit, _) in qualified.items()
+                  if not any(s0 <= addr < s1 for s0, s1 in plain_ranges)}
+    dropped = hoisted | chunk_lits
+    dangling = []
+    for i, line in enumerate(main):
+        if "call TPDR1C71" not in line:
+            continue
+        for j in range(max(0, i - 12), i):
+            match = re.match(r"\s*mov\s+di,\s*([0-9A-F]+)h", main[j])
+            if match is None or int(match.group(1), 16) not in dropped:
+                continue
+            nxt = main[j + 1] if j + 1 < len(main) else ""
+            if "push cs" in nxt:
+                dangling.append((i, main[j].strip()))
+    assert dangling == []

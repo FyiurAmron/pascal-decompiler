@@ -22,10 +22,10 @@ from tpdecomp.reconstruct import (
     _byte_arrays, _cond_sites, _file_sites, _longdiv_sites, _plain_spans,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
     _qualify_file_sites, _qualify_longdiv_sites, _qualify_random_sites,
-    _qualify_read_sites, _random_sites, _readint_sites, _readln_sites,
-    _strassign_sites, _var_items, _var_name_map, _writemix_sites,
-    _writeln_sites, analyse, body_bytes, normalized_body,
-    render_data_inline,
+    _qualify_read_sites, _qualify_writeln_sites, _random_sites,
+    _readint_sites, _readln_sites, _strassign_sites, _var_items,
+    _var_name_map, _writemix_sites, _writeln_sites, analyse, body_bytes,
+    normalized_body, render_data_inline,
 )
 from tpdecomp.disasm import (close_call, disassemble, random_call,
                            read_int_call, readln_call, str_const_assign,
@@ -252,7 +252,7 @@ def test_dos_unit_bundle_annotates_code_match():
     assert "procedure GetTime; far;" in bundle[unit]
     assert "procedure P0036" not in bundle[unit]
     mains = [name for name in bundle if name.endswith(".PAS")
-             and not name.startswith("TPD")]
+             and not name.startswith("TPD") and not name.startswith("_TPD")]
     assert len(mains) == 1
     assert "GetTime" in bundle[mains[0]]
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
@@ -566,26 +566,80 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     assert resolved <= original.reloc_linear()
     bombki_end = min(segment for segment in map_segments
                      if segment != main_segment) * 16
-    rebuilt_pre = {site - main_segment * 16
-                   for site in rebuilt.reloc_linear()
-                   if main_segment * 16 <= site
-                   < main_segment * 16 + original.ip + 0x20}
+    # Pairing v2: TPC-regenerated StackCheck prologues have no
+    # original counterpart at their positions (and dropped
+    # explicit pairs have no rebuilt one), so both sides filter
+    # them before the sorted zip below. Order is preserved
+    # everywhere else (drops/pools/frames carry no relocs;
+    # converted calls keep theirs one-for-one).
+    orig_checks = set()
+    for insns in code_insns.values():
+        ordered = sorted(insns, key=lambda i: i.addr)
+        for first, second in zip(ordered, ordered[1:]):
+            if second.addr == first.end and first.raw == b"\x31\xC0" \
+                    and second.far_call is not None \
+                    and second.far_call[0] == original_system_seg:
+                orig_checks.add(second.addr + 3)
+    assert len(orig_checks) == 18
+    # Layout order is entry-last on both sides after the _C split
+    # ([chunks][_C0][_C1][main][startup]), so the pre-entry block
+    # is a prefix of the sorted relocs: kept/converted calls plus
+    # TPC-regenerated checks. The startup tail never enters.
+    all_main = sorted(site for site in rebuilt.reloc_linear()
+                      if main_segment * 16 <= site < bombki_end)
+    assert len(all_main) == 3281
+    tpc_checks = set()
+    tpc_pat = bytes.fromhex("5589e531c09acd02")
+    tpc_sys = next(segment for segment, name in map_segments.items()
+                   if name.lower() == "system").to_bytes(2, "little")
+    for match in re.finditer(re.escape(tpc_pat),
+                             bytes(rebuilt.image[main_segment * 16:bombki_end])):
+        pos = main_segment * 16 + match.start() + 8
+        if bytes(rebuilt.image[pos:pos + 2]) == tpc_sys \
+                and pos in rebuilt.reloc_linear():
+            tpc_checks.add(pos)
+    assert len(tpc_checks) == 19
+    # The entry `Randomize;` has no original counterpart (its call
+    # sat in the dropped startup glue, outside every resolved
+    # set), so its rebuilt far call is filtered like the checks:
+    # TPC's randomize core by fingerprint, segment word aside.
+    rb_bounds = dict(
+        parse_mz(output["BOMBKI.EXE"]).relocation_segment_ranges())
+    sys_para = next(segment for segment, name in map_segments.items()
+                    if name.lower() == "system")
+    rnd_shapes = shape_offsets(
+        rebuilt.image[sys_para * 16:rb_bounds[sys_para] * 16])
+    rnd_core = next(offset for offset, shape in rnd_shapes.items()
+                    if shape.name == "randomize")
+    rnd_sys = sys_para.to_bytes(2, "little")
+    rnd_extra = set()
+    for site in all_main[:1897]:
+        if site in tpc_checks:
+            continue
+        if bytes(rebuilt.image[site - 3:site]) == b"\x9A" + \
+                rnd_core.to_bytes(2, "little") \
+                and bytes(rebuilt.image[site:site + 2]) == rnd_sys \
+                and site in rebuilt.reloc_linear():
+            rnd_extra.add(site)
+    assert len(rnd_extra) == 1
+    rebuilt_pre = {site - main_segment * 16 for site in all_main[:1897]
+                   if site not in tpc_checks and site not in rnd_extra}
     # Converted mixed procedures insert TPC frames ahead of their
-    # bodies (plus hoisted literal pools, minus dropped name
-    # records), shifting every downstream pre-entry offset; the
-    # shift is piecewise-constant (insertions only, order
-    # preserved - counts match exactly), so pair the sorted reloc
-    # sites into constant runs. The +0x20 bound admits the total
-    # shift (small by the runs below) while body relocs start
-    # 0x40 past the entry point.
-    assert len(rebuilt_pre) == len(resolved_pre)
+    # bodies (plus hoisted literal pools, minus dropped records),
+    # shifting every downstream pre-entry offset; the shift is
+    # piecewise-constant with drops going negative (order
+    # preserved, counts match exactly - dropped records never
+    # overlap relocations), so pair the sorted reloc
+    # sites into constant runs.
+    assert len(rebuilt_pre) == len(resolved_pre - orig_checks)
     # Exact per-site deltas (a run boundary only says the shift
     # changed somewhere since the previous reloc, so positioned
     # reads anchor at reloc sites below instead of interpolating).
     exact = {orig: new - orig for orig, new in
-             sorted(zip(sorted(resolved_pre), sorted(rebuilt_pre)))}
-    assert max(exact.values()) <= 0x20
-    assert {orig + exact[orig] for orig in resolved_pre} == rebuilt_pre
+             sorted(zip(sorted(resolved_pre - orig_checks),
+                        sorted(rebuilt_pre)))}
+    assert {orig + exact[orig]
+            for orig in resolved_pre - orig_checks} == rebuilt_pre
 
     def pre_shift(addr):
         delta = 0
@@ -611,7 +665,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     assert rebuilt.image[0x16FC + exact[0x16FC] - 3:
                          0x16FC + exact[0x16FC] + 2] == expected_call
     # Ten pre-entry pieces regenerate natively: 144 WriteLn(Text,
-    # literal) shapes, one string assignment, fifteen mixed-arity
+    # literal) shapes in plain pieces plus 81 in mixed chunks, one
+    # string assignment, fifteen mixed-arity
     # Writes, and 112 string-compare conditions. TPC uses its own System
     # helpers (WriteStr 0701h matching the original's in this link;
     # bounded copy 07D7h vs 0900h; equality 08AEh vs 09D7h; the long,
@@ -643,7 +698,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 144
+                          sources["BOMBKI"], re.M)) == 225
     assert "  TPD1BC4.G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
     assert sources["BOMBKI"].count(
         "  Write(TPD1BC4.G019C, '%.',"
@@ -689,8 +744,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
     # build/tmp/nearcheck_probe.py): unanimous helper like units;
     # TPC regenerates frame, xor and its own 02CDh (same System
     # layout in this link), so only the segment word moves, blob
-    # to stock System. The eight assembler-chunk checks stay
-    # explicit (no TPC frame there).
+    # to stock System. Converted mixed-chunk prologues drop the
+    # same way (their TPC frame and check regenerate under the
+    # same ambient); the census below covers both.
     plain_dropped = []
     plain_offs = set()
     for span_start in sorted(plain):
@@ -702,17 +758,32 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             plain_dropped.append(span_start)
     assert plain_offs == {0x02CD}
     assert len(plain_dropped) == 10
-    assert sources["BOMBKI"].count("TPDR1C71 + 02CDh") == 8
+    assert sources["BOMBKI"].count("TPDR1C71 + 02CDh") == 0
     for span_start in plain_dropped:
-        # Anchored at the check call's own segment-word reloc
-        # (exact shift, never interpolated).
-        segreloc = span_start + 8
-        assert segreloc in exact
-        base = main_segment * 16 + segreloc + exact[segreloc]
-        assert bytes(rebuilt.image[base - 8:base + 2]) == \
+        # Dropped pairs filter out of exact, so anchor at the
+        # span's first surviving far call instead: entry code is
+        # byte-identical both sides (conversions preserve bytes,
+        # drops never land inside span code), and both prologues
+        # are 10 bytes, so the rebuilt procedure start falls out.
+        assert span_start + 8 in orig_checks
+        proc_spans = _procedure_spans(split.pre_entry)
+        span_end = next(end for start, end in proc_spans
+                        if start == span_start)
+        span_relocs = {o for o in pre_relocs
+                       if span_start <= o < span_end}
+        anchor = None
+        for ins in disassemble(split.pre_entry[span_start:span_end],
+                               span_start, span_relocs):
+            if ins.far_call is not None and ins.addr + 3 in exact:
+                anchor = ins.addr + 3
+                break
+        assert anchor is not None
+        base = main_segment * 16 + anchor + exact[anchor]
+        proc = base - (anchor - span_start)
+        assert bytes(rebuilt.image[proc:proc + 10]) == \
             b"\x55\x89\xE5\x31\xC0\x9A\xCD\x02" + \
             system_para.to_bytes(2, "little")
-        assert base in rebuilt.reloc_linear()
+        assert proc + 8 in rebuilt.reloc_linear()
     spans = _procedure_spans(split.pre_entry)
     def in_plain_span(addr):
         return any(start in plain and start <= addr < end
@@ -842,8 +913,20 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
         base = anchored(address, 17)
         assert bytes(rebuilt.image[base:base + 29]) == expected_read, \
             f"readln site {address:04X}h"
+    # Chunk 1-arg WriteLn converts exactly like the plain ones
+    # (shared qualifier): their literals join the hoisted set
+    # and drop from db, verified per site below with the same
+    # 28-byte patching. Plain-span sites stay on the plain path.
+    chunk_writes = {
+        addr: site for addr, site in _qualify_writeln_sites(
+            write_sites, text_names,
+            {**w_literals, **a_literals, **m_literals, **c_literals,
+             **file_literals},
+            file_targets, file_spans).items()
+        if not in_plain_span(addr)}
+    assert len(chunk_writes) == 81
     for address, (file_off, _, _) in sorted(write_sites.items()):
-        if not in_plain_span(address):
+        if not in_plain_span(address) and address not in chunk_writes:
             continue
         assert file_off in file_map
         expected_site = bytearray(split.pre_entry[address:address + 28])
@@ -1055,9 +1138,11 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
             target = original.word(site)
             expected[linked_target(target)] += 1
     # Each converted site moves its helper fixups from the original
-    # System segment to TPC's: three per WriteLn, one per assignment,
+    # System segment to TPC's: three per WriteLn (plain and chunk),
+    # one per assignment,
     # six per mixed Write, one per compare.
     converted = 3 * sum(1 for address in write_sites if in_plain_span(address))
+    converted += 3 * len(chunk_writes)
     converted += sum(1 for address in assign_sites if in_plain_span(address))
     converted += 6 * sum(1 for address in mixed_sites if in_plain_span(address))
     converted += sum(1 for address in cond_sites if in_plain_span(address))
@@ -1174,6 +1259,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes():
                          if in_plain_span(address))
     # Dropped plain-span StackCheck prologues move one fixup each.
     converted += len(plain_dropped)
+    # Dropped mixed-chunk prologues move one fixup each, exactly
+    # like the plain ones (their xor sits outside every plain
+    # span by construction).
+    mixed_dropped = [reloc for reloc in orig_checks
+                     if not in_plain_span(reloc - 5)]
+    assert len(mixed_dropped) == 8
+    converted += len(mixed_dropped)
     # Dropped file statements move one fixup per helper call from
     # the blob to TPC's System segment (Assign one, opens and
     # closes two each with their I/O checks).

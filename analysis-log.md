@@ -2301,6 +2301,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-09 | array-element byte dests | (1910, 12624) | (723, 172) | (3255, 1363) | (203, 0) | 2 |
 | 2026-10-09 | LongInt Read dest | (1911, 12614) | (723, 172) | (3255, 1363) | (203, 0) | 2 |
 | 2026-10-09 | data ownership (std files) | (1911, 12614) | (723, 172) | (3255, 1363) | (200, 0) | 2 |
+| 2026-10-10 | chunk 1-arg WriteLn + checks | (1906, 11789) | (723, 172) | (3351, 1075) | (200, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -3186,3 +3187,28 @@ and (25, 0) throughout and are omitted.
   say "System unit". Untouched and still correct: the
   `stdlib X equivalent` note for demoted Crt, TPL/TPU
   library names, and the whole log history above.
+
+- Chunk 1-arg WriteLn converts with drop+hoist 2026-10-10
+  (demand 1869 to 1618): 81 of the 230 pre-entry WriteLn
+  sites sit outside plain spans; each now emits natively in
+  its mixed chunk while its literal drops from db (83
+  records, zero overlap with plain-hoisted or any other
+  family's literals - measured, pinned, plus a no-raw-
+  namers invariant test). Eight chunk StackCheck prologues
+  drop with their TPC-regenerated frames the same way
+  (PREFIX_11 rode along via its Reads). Each site moves 3
+  fixups; the bundle gate pairs with TPC-check filtering on
+  both sides, signed deltas, and a body-anchored boundary.
+- Budget verdict, measured twice: body Writes need 8.8KB of
+  pools (202 distinct literals, zero text sharing) against
+  1.9KB headroom, and pre-entry needed 9.9KB - hoist-only
+  was never an option for either, confirming the old
+  analysis. Drop+hoist is net-zero on record bytes
+  (identical bytes relocated); paragraphs already shift
+  under remapping, so no net-zero main constraint exists -
+  only TPC's own limits. No regressed conversion was found
+  (demand fell monotonically 2215 to 1869; body Writes were
+  never converted): the remaining work is new families, not
+  repairs. Next: body Writes (same pattern plus splitter
+  statement costs and far-goto interplay), then str_eq and
+  multi-arg residues.
