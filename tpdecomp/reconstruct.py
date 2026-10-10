@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, List, Optional, Set
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
-                     close_call,
+                     byte_add_word, byte_const_assign, byte_self_arith,
+                     bytefed_cond, close_call,
                      trivial_call, db_note, disassemble, if_cond_text,
                      long_arith_assign, long_div_assign,
                      num_cond, or_chain, random_call, randomize_call,
@@ -3313,6 +3314,57 @@ def _body_items(split: Split, labels: Dict[int, str],
                 continue
             arith_sites[first] = rendered
             consumed.update(taken)
+    # Byte stores and self-arithmetic (see byte_const_assign and
+    # friends): same arith_sites rendering through the shared
+    # byte-cell model, so the main block handles exactly what
+    # the unit spans handle.
+    if var_names is not None:
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            rendered: Optional[Tuple[str, str, int]] = None
+            bhit = byte_const_assign(split.body[n])
+            if bhit is not None:
+                entry = var_names.get(bhit[0])
+                if entry is not None and entry[1] == "byte":
+                    rendered = (entry[0], str(bhit[1]), 5)
+            if rendered is None:
+                bs = byte_self_arith(split.body, n)
+                if bs is not None:
+                    off, oper, arg, blen = bs
+                    entry = var_names.get(off)
+                    if entry is not None and entry[1] == "byte":
+                        rendered = (entry[0],
+                                    f"ShortInt({entry[0]}) {oper} {arg}",
+                                    blen)
+            if rendered is None:
+                bw = byte_add_word(split.body, n)
+                if bw is not None:
+                    woff, boff, blen = bw
+                    entry = var_names.get(woff)
+                    bentry = var_names.get(boff)
+                    if entry is not None \
+                            and entry[1] in ("word", "integer") \
+                            and bentry is not None \
+                            and bentry[1] == "byte":
+                        rendered = (entry[0],
+                                    f"{entry[0]} + ShortInt({bentry[0]})",
+                                    blen)
+            if rendered is None:
+                continue
+            _, _, length = rendered
+            taken = [first]
+            cost = len(split.body[n].raw)
+            m = n + 1
+            while cost < length and m < len(split.body):
+                taken.append(split.body[m].addr)
+                cost += len(split.body[m].raw)
+                m += 1
+            if cost != length or any(addr in labels for addr in taken[1:]):
+                continue
+            arith_sites[first] = rendered
+            consumed.update(taken)
     # Then-only numeric ifs (see num_cond): headers with a join past
     # the header, rendered `if A rel B then` with the body running
     # to the join. Jumps never leave a body (no else, break, or
@@ -3447,6 +3499,15 @@ def _body_items(split: Split, labels: Dict[int, str],
                                     continue
             got = num_cond(split.body, n)
             if got is None:
+                # Byte-fed register headers ride the same
+                # consider() path as numeric ifs (see
+                # bytefed_cond); the shared text rules and the
+                # body/join validation decide per site.
+                try:
+                    got = bytefed_cond(split.body, n)
+                except Exception:
+                    got = None
+            if got is None:
                 if helpers is None:
                     continue
                 sgot = str_eq_cmp(split.body, n, helpers)
@@ -3507,7 +3568,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                          starget, slen, sn)
                 continue
             form, a, b, is_imm, width, jcc, target, length = got
-            nhdr = 2 if form == "mem" else 3
+            nhdr = 2 if form == "mem" else 4 if form == "breg" else 3
             if n + nhdr > len(split.body):
                 continue
             cond = if_cond_text(got, var_names)

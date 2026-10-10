@@ -667,7 +667,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1563, 11785)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1567, 11769)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (599, 140)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2294, 636)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
