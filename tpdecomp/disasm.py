@@ -1086,6 +1086,44 @@ def num_cond(insns: List[Insn], index: int
         second.branch_target, length
 
 
+def goto_cond(insns: List[Insn], index: int
+              ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
+    """(form, a, b, is_imm, width, jcc, goto-target, byte length) for if-goto.
+
+    Item 4 statement catalog. `if C then goto L` with a near
+    body lowers as the condition's skip jump past a near
+    transfer to L (probes WG in build/tmp/wordgoto_probe.py,
+    BGOTO/SGOTO rounds: `cmp; jg fall; jmp L`). The skip must
+    land exactly past the transfer and the transfer must run
+    backward (forward labels have no definition point yet);
+    je-over far blocks carry their own jump and never qualify.
+    The caller renders the condition through if_cond_text
+    with the skip jump, exactly like a then-only if.
+    """
+    try:
+        got = num_cond(insns, index)
+    except Exception:
+        return None
+    if got is None:
+        return None
+    form, a, b, is_imm, width, jcc, target, length = got
+    if form == "over":
+        return None
+    step = 2 if form == "mem" else 3
+    if index + step >= len(insns):
+        return None
+    head = insns[index]
+    back = insns[index + step]
+    if back.addr != head.addr + length or back.reloc \
+            or back.mnemonic != "jmp" or back.raw[:1] != b"\xe9" \
+            or len(back.raw) != 3 or back.branch_target is None:
+        return None
+    if target != back.end or back.branch_target >= back.addr:
+        return None
+    return (form, a, b, is_imm, width, jcc, back.branch_target,
+            length + len(back.raw))
+
+
 def num_or_chain(insns: List[Insn], index: int
                  ) -> Optional[Tuple[List[Tuple[str, int, int, bool, int,
                                                 str, int, int]],

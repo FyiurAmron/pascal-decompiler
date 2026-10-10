@@ -668,8 +668,8 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (1559, 11789)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (599, 172)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2245, 1013)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (602, 159)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2274, 890)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -2184,12 +2184,14 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
         "    (TPD1BC4.G0676 > 19) and (TPD1BC4.G0678 > 19);" in src
     assert "  until TPD1BC4.G01D6 = 1000;" in src
     assert "  until TPD1BC4.G01D2 = 1;" in src
-    assert src.count("  repeat") == 6
+    assert src.count("  repeat") == 7
     assert "until (ShortInt(TPD1BC4.B024C[0]) > 60) and " \
         "(ShortInt(TPD1BC4.B024C[1]) > 60) and\n" \
         "    (ShortInt(TPD1BC4.B024C[2]) > 60) and " \
         "(ShortInt(TPD1BC4.B024C[3]) > 60) and\n" \
         "    (ShortInt(TPD1BC4.B024C[4]) > 60);" in src
+    assert "  until (TPD1BC4.G020C > 32) and (TPD1BC4.G020E > 32) " \
+        "and (TPD1BC4.G0210 > 32);" in src
     assert "cmp byte ptr [264h], 0" in src
 
 
@@ -3852,10 +3854,10 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     # = 1`); the other exit's top label joins from outside.
     # (Multi-test untils fold past one line - pinned in
     # test_unit_numeric_repeat_exits_convert.)
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 2
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 3
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 496
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 524
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
@@ -3926,13 +3928,16 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 21
     # Twelve far-form numeric repeats (`repeat body until G01D6
     # <> N`); the trio with epilogue jumps stays bytes (their
-    # tops persist as asm targets).
+    # tops persist as asm targets), while the three loop-entry
+    # transfers convert to backward goto-ifs naming those tops.
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 12
     assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 12
     assert "  until TPD1BC4.G01D6 <> 5;" in unit.splitlines()
-    for top in ("L15ED", "L1707", "L1821"):
-        assert f"    jmp {top}" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 115
+    for top, num in (("L15ED", 6), ("L1707", 8), ("L1821", 7)):
+        assert f"    jmp {top}" not in unit.splitlines()
+        assert f"  if TPD1BC4.G01D6 = {num} then goto {top};" \
+            in unit.splitlines()
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 118
     # Fused `and` headers keep every condition text once, so the
     # 93 string conditions tally as occurrences in non-or `if`
     # lines, not line heads.

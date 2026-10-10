@@ -17,7 +17,7 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_C
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, boolean_call, close_call,
                       trivial_call,
-                      db_note, disassemble, if_cond_text,
+                      db_note, disassemble, goto_cond, if_cond_text,
                       long_arith_assign,
                       near_call_pair, num_cond, num_or_chain, or_chain,
                       random_call, read_int_call,
@@ -199,6 +199,7 @@ class _SpanShapes:
     conds: Dict[int, Tuple[int, str, int]] = field(default_factory=dict)
     ors: Dict[int, Tuple[int, int, List[str]]] = field(default_factory=dict)
     repeats: Dict[int, Tuple[int, int, str]] = field(default_factory=dict)
+    gotos: Dict[int, Tuple[int, str, int]] = field(default_factory=dict)
     order: List[int] = field(default_factory=list)
 
 
@@ -802,6 +803,48 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                     top, instructions[stop - 1].end, statement)
                 pos = stop
                 continue
+        try:
+            goif = goto_cond(instructions, pos)
+        except Exception:
+            goif = None
+        if goif is not None:
+            # Backward `if C then goto L` (probe WG): the repeat
+            # exits above claim loop-structured matches first
+            # (their 3-insn far form is identical), so only
+            # non-loop leftovers land here. A weak shape like
+            # the conds: failures fall through to later shapes.
+            form, a, b, is_imm, width, jcc, target, length = goif
+            stop = take(pos, length)
+            cond = if_cond_text(goif, ctx.variables, ctx.prefix) \
+                if stop is not None else None
+            header_stop = instructions[stop - 1].end \
+                if stop is not None else None
+            ok = stop is not None and cond is not None
+            if ok:
+                if target >= first.addr or target not in by_addr:
+                    ok = False
+            if ok:
+                starts = set(found.flats) | set(found.conds) \
+                    | set(found.ors)
+                if target not in starts:
+                    # The goto needs a label definition, which
+                    # only converted statement starts render.
+                    ok = False
+            if ok:
+                statement = f"  if {cond} then goto L{target:04X};"
+                if len(statement) > _STATEMENT_CAP:
+                    ok = False
+            if ok:
+                taken = [instructions[k].addr
+                         for k in range(pos, stop)]
+                if any(addr in jumpers for addr in taken[1:]):
+                    ok = False
+            if ok:
+                consumed.update(range(pos, stop))
+                found.gotos[first.addr] = (
+                    target, statement, header_stop)
+                pos = stop
+                continue
         hit = trivial_call(instructions, pos, ctx.entries, ctx.sigs,
                        custom=True)
         if hit is not None:
@@ -990,7 +1033,8 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     exits) are consumed by their statements, so their targets
     stay undeclared unless surviving BASM still jumps there.
     """
-    converted_starts = set(shapes.flats) | set(shapes.conds) | set(shapes.ors)
+    converted_starts = set(shapes.flats) | set(shapes.conds) | set(shapes.ors) \
+        | set(shapes.gotos)
     pascal_labels: Dict[int, str] = {}
     for ins in instructions:
         target = ins.branch_target
@@ -999,6 +1043,11 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                 or target in pascal_labels or shortenable_jump(ins):
             continue
         pascal_labels[target] = f"L{target:04X}"
+    for _, (target, _, _) in shapes.gotos.items():
+        # Consumed transfers name no label above; the goto
+        # statement still needs its target declared.
+        if target not in pascal_labels:
+            pascal_labels[target] = f"L{target:04X}"
     by_addr = {ins.addr: pos for pos, ins in enumerate(instructions)}
     source_lines: List[str] = []
     asm_run: List[Insn] = []
@@ -1071,6 +1120,17 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                     return False
                 source_lines.append("  end;")
                 pos = by_addr.get(target, len(instructions))
+                continue
+            if ins.addr in shapes.gotos:
+                target, statement, end = shapes.gotos[ins.addr]
+                if end > hi:
+                    return False
+                flush()
+                if ins.addr in pascal_labels:
+                    source_lines.append(f"  {pascal_labels[ins.addr]}:")
+                source_lines.append(statement)
+                used.add(target)
+                pos = by_addr.get(end, len(instructions))
                 continue
             if ins.addr in shapes.repeats:
                 top, stop, statement = shapes.repeats[ins.addr]
