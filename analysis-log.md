@@ -2306,6 +2306,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-10 | and-if fusion | (1559, 11789) | (599, 172) | (2231, 1075) | (200, 0) | 2 |
 | 2026-10-10 | byte compares | (1559, 11789) | (599, 172) | (2245, 1013) | (200, 0) | 2 |
 | 2026-10-10 | unit goto-ifs | (1559, 11789) | (602, 159) | (2274, 890) | (200, 0) | 2 |
+| 2026-10-10 | forward goto-ifs | (1575, 11766) | (600, 127) | (2311, 534) | (200, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -3279,6 +3280,18 @@ and (25, 0) throughout and are omitted.
   first). 28 convert in 129D plus 3 loop-entries in 0F5D;
   forward targets have no definition point yet and stay
   bytes. Verified by the bundle gate (byte-identical EXE).
+
+- Forward goto-ifs 2026-10-10: the skip+jmp shape with a
+  forward transfer converts in both backends through the
+  same goto_cond (direction flag): units resolve labels in
+  a post-scan fixup pass (drops targets that never became
+  statement starts), main reuses its forward ranges plus
+  the dissolve loop with zero splitter changes. The
+  consumed transfer must not fit a short jump in either
+  backend (129D @573D disp +126 and 0F5D @3296 disp +125
+  emit EB where the input has E9 - same trap as the
+  shortenable bypass). 21 more in 129D, 8 in 0F5D, 3 in
+  main. Verified by the bundle gate (byte-identical EXE).
 
 - 129D asm survey 2026-10-10: 145 asm blocks (600 lines)  block-by-block census toward 100% Pascal. Converted since:
   byte stores (17), byte-fed headers (22+), then-goto
