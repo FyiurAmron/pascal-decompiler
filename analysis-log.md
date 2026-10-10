@@ -2304,6 +2304,7 @@ and (25, 0) throughout and are omitted.
 | 2026-10-10 | chunk 1-arg WriteLn + checks | (1906, 11789) | (723, 172) | (3351, 1075) | (200, 0) | 2 |
 | 2026-10-10 | then-begin fusion | (1604, 11789) | (605, 172) | (2651, 1075) | (200, 0) | 2 |
 | 2026-10-10 | and-if fusion | (1559, 11789) | (599, 172) | (2231, 1075) | (200, 0) | 2 |
+| 2026-10-10 | byte compares | (1559, 11789) | (599, 172) | (2245, 1013) | (200, 0) | 2 |
 - Expression step 3 landed 2026-10-08: repeat loops in the body
   (29 numeric exits plus the KeyPressed boolean; probes REP1 in
   build/tmp/rep1_probe.py and GOUT2 in build/tmp/gout_probe.py).
@@ -3255,6 +3256,20 @@ and (25, 0) throughout and are omitted.
   +125), shifting every later byte; those stay data. Six
   129D plus one 0F5D dispatch jumps converted (BOA class);
   epilogue targets still lack labels and stay data.
+
+- Byte compares 2026-10-10: `cmp byte` (`80 3E`) rungs join
+  the statement catalog with width 0 (num_cond,
+  repeat_cond_near_end); byte cells render equality plain and
+  signed relationals through ShortInt (if_cond_text, unit
+  variables gain per-element "byte" entries the main model
+  declines). Probes BYTECMP (7.01 emits unsigned jumps for
+  Byte), BYTECAST/RPT (ShortInt reproduces signed jumps),
+  NEG10 (raw past 0x7F spells a negative ShortInt: `<= -10`
+  lowers direct, `<= 246` widens through cbw). The two
+  five-rung 0484/04F2 chains convert to repeat-until-AND,
+  clean singles to then-block ifs (one and-fuses across
+  kinds); goto-trampoline and length-byte sites stay bytes.
+  Verified by the bundle gate (byte-identical EXE).
 
 - Test suite speedup 2026-10-10: `tests/test_static.py`
   ran 186 tests in ~310s, nearly all of it repeated full
