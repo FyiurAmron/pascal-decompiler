@@ -31,7 +31,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _file_argument, _fuse_and_strings, _then_begin_merged
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -1290,6 +1290,7 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                  if addr not in used}
     or_lines = {line for _, _, header in shapes.ors.values()
                 for line in header}
+    _goto_peephole(source_lines, or_lines)
     _fuse_and_strings(source_lines, or_lines)
     fused: List[str] = []
     for line in source_lines:

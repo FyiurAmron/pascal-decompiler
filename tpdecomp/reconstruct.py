@@ -2873,6 +2873,46 @@ def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
     return (idx, parts, doomed, refs, nbytes, span, removed - base)
 
 
+def _goto_peephole(lines: List[str], excluded: Set[str]) -> None:
+    """Collapse then-blocks with a sole labeled jump to `goto`, in place.
+
+    `if C then begin asm jmp L end; end;` becomes
+    `if C then goto L;`: TPC picks the transfer encoding by
+    distance either way (probe WG), so the bundle gate holds
+    the bytes. Only exact-adjacency single-jump bodies with a
+    Pascal label (`jmp Lxxxx`, never db) qualify, and or-chain
+    headers stay out exactly (their goto lowering trampolines
+    - probes SGOTO/ORG70). Runs before _fuse_and_strings, so
+    only simple headers meet it.
+    """
+    i = 0
+    while i + 5 < len(lines):
+        head, obeg, asm, jmp, aend, oend = lines[i:i + 6]
+        if head in excluded or asm.strip() != "asm" \
+                or obeg.strip() != "begin" or aend.strip() != "end;" \
+                or oend.strip() != "end;":
+            i += 1
+            continue
+        stripped = head.strip()
+        if not stripped.startswith("if ") \
+                or not stripped.endswith(" then"):
+            i += 1
+            continue
+        jm = re.match(r"^jmp (L[0-9A-F]{4})$", jmp.strip())
+        if jm is None:
+            i += 1
+            continue
+        indent = head[:len(head) - len(head.lstrip())]
+        merged = (indent + "if " + stripped[len("if "):-len(" then")]
+                  + f" then goto {jm.group(1)};")
+        if len(merged) > 127:
+            i += 1
+            continue
+        lines[i] = merged
+        del lines[i + 1:i + 6]
+        i += 1
+
+
 def _fuse_and_strings(lines: List[str], excluded: Set[str]) -> None:
     """Fuse nested `if...then begin...end` into `and` chains, in place.
 
