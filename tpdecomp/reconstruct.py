@@ -17,7 +17,7 @@ from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      byte_add_word, byte_const_assign, byte_self_arith,
-                     bytefed_cond, check_then_body, close_call,
+                     bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
                      long_arith_assign, long_div_assign,
                      num_cond, or_chain, random_call, randomize_call,
@@ -3383,6 +3383,12 @@ def _body_items(split: Split, labels: Dict[int, str],
     goto_sites: Dict[int, Tuple[str, int, int]] = {}
     goto_line_idx: Dict[int, int] = {}
     goto_taken: Dict[int, List[Insn]] = {}
+    # Committed forward numeric gotos, their taken insns, and
+    # (at emission) their items indexes for the unplaced-target
+    # revert below.
+    num_goto_sites: Dict[int, Tuple[str, int, int]] = {}
+    num_goto_taken: Dict[int, List[Insn]] = {}
+    num_goto_idx: Dict[int, int] = {}
     # Body string assignment (`S := 'lit'`, probe WLBODY in
     # build/tmp/wlbody_probe.py): the 19-byte bounded-copy shape.
     # The statement carries no label references, so the splitter
@@ -3401,6 +3407,11 @@ def _body_items(split: Split, labels: Dict[int, str],
                 jumpers.setdefault(ins.branch_target, []).append(ins.addr)
         candidates: Dict[int, Tuple[str, int, int, int, int]] = {}
         goto_candidates: Dict[int, Tuple[str, int, int]] = {}
+        # Forward numeric `if C then goto L` heads (see
+        # goto_cond with forward=True): (condition, target,
+        # byte length, insn count). Backward shapes are all
+        # claimed far-repeat exits, so only forward runs here.
+        num_goto_candidates: Dict[int, Tuple[str, int, int, int]] = {}
 
         def consider(n: int, cond: str, target: int, length: int,
                      nhdr: int) -> None:
@@ -3549,6 +3560,38 @@ def _body_items(split: Split, labels: Dict[int, str],
             if cond is None:
                 continue
             consider(n, cond, target, length, nhdr)
+            try:
+                ngo = goto_cond(split.body, n, forward=True)
+            except Exception:
+                ngo = None
+            if ngo is not None and helpers is not None \
+                    and var_names is not None:
+                # Forward numeric `if C then goto L` (probes
+                # WG/ORG70): same consider() honesty -
+                # untouched header bytes, no labels inside.
+                # Far-repeat exits all jump backward, so no
+                # ordering against repeats is needed; the
+                # consumed transfer must still not fit a short
+                # jump (see the units rule).
+                form, a, b, is_imm, width, jcc, target, length = ngo
+                nhdr = 5 if form == "breg" \
+                    else (3 if form == "mem" else 4)
+                if n + nhdr <= len(split.body):
+                    cond = if_cond_text(ngo, var_names)
+                    taken = [split.body[k].addr
+                             for k in range(n, n + nhdr)]
+                    cost = sum(len(split.body[k].raw)
+                               for k in range(n, n + nhdr))
+                    disp = target - split.body[n + nhdr - 1].end
+                    if cond is not None and target in addr_set \
+                            and target > first and cost == length \
+                            and abs(disp) > 127 \
+                            and not any(addr in consumed
+                                        for addr in taken) \
+                            and not any(addr in labels
+                                        for addr in taken[1:]):
+                        num_goto_candidates[first] = (
+                            cond, target, length, nhdr)
         # An if reaching past its outer would cross begin/end
         # blocks, so the outer stays BASM; the inner still stands
         # alone. Only accepted headers are consumed.
@@ -3602,6 +3645,23 @@ def _body_items(split: Split, labels: Dict[int, str],
             goto_sites[first] = (cond, target, length)
             goto_taken[first] = [split.body[k]
                                   for k in range(n, n + 9)]
+            consumed.update(taken)
+        # Forward numeric goto-ifs commit with the dispatch
+        # gotos (no repeat interplay: far exits jump back).
+        for first, (cond, target, length, nhdr) in \
+                num_goto_candidates.items():
+            if first in (goto_skip or ()):
+                continue
+            n = addr_index[first]
+            if n + nhdr > len(split.body):
+                continue
+            taken = [split.body[k].addr for k in range(n, n + nhdr)]
+            if (any(addr in consumed for addr in taken)
+                    or any(addr in labels for addr in taken[1:])):
+                continue
+            num_goto_sites[first] = (cond, target, length)
+            num_goto_taken[first] = [split.body[k]
+                                     for k in range(n, n + nhdr)]
             consumed.update(taken)
         # Body string assignment commits after the
         # control-flow headers: a shape overlapping any
@@ -3749,6 +3809,9 @@ def _body_items(split: Split, labels: Dict[int, str],
                          for k in range(n, n + 3))
             repeat_ends[until] = (cond, length)
             consumed.update(taken)
+    num_goto_targets = {target for (_, target, _)
+                        in num_goto_sites.values()}
+    num_labeled: Set[int] = set()
     open_ifs: List[int] = []
     for i in split.body:
         while open_ifs and open_ifs[-1] == i.addr:
@@ -3763,9 +3826,20 @@ def _body_items(split: Split, labels: Dict[int, str],
                 and i.addr not in arith_sites \
                 and i.addr not in if_sites \
                 and i.addr not in goto_sites \
+                and i.addr not in num_goto_sites \
                 and i.addr not in strassign_sites \
                 and i.addr not in repeat_ends:
             continue
+        if i.addr in num_goto_targets and i.addr not in num_labeled:
+            # A forward goto target gains its Pascal label
+            # definition here, ahead of whatever line starts
+            # it (stacked labels are legal - probe DBL). The
+            # splitter's forward ranges keep the edge together
+            # or name the head for the dissolve below.
+            items.append(_Line(f"  {_pascal_label_name(i.addr)}:",
+                               defs=(i.addr,), refs=(i.addr,),
+                               plabel=True))
+            num_labeled.add(i.addr)
         if i.addr in repeat_tops:
             # A pure marker: the label (if any) and any site also
             # starting here emit below, in order.
@@ -3865,6 +3939,20 @@ def _body_items(split: Split, labels: Dict[int, str],
                                refs=(target,), site=i.addr))
             goto_line_idx[i.addr] = len(items) - 1
             continue
+        if i.addr in num_goto_sites:
+            # Forward numeric `if C then goto L`: same line
+            # shape as the dispatch gotos, with the target's
+            # label defined inline above.
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:",
+                                   defs=(i.addr,)))
+            cond_text, target, header_len = num_goto_sites[i.addr]
+            items.append(_Line(f"  if {cond_text} then "
+                               f"goto {_pascal_label_name(target)};",
+                               nbytes=header_len, stmt=True,
+                               refs=(target,), site=i.addr))
+            num_goto_idx[i.addr] = len(items) - 1
+            continue
         if i.addr in strassign_sites:
             # `S := 'lit';` (probe WLBODY): the 19-byte
             # bounded-copy shape.
@@ -3911,6 +3999,20 @@ def _body_items(split: Split, labels: Dict[int, str],
         items.extend(_insn_lines(i, labels, system_seg,
                                  code_units, far_names,
                                  unit_entries))
+    for head in sorted(num_goto_sites, reverse=True):
+        # A target with no emission line starts nothing (its
+        # address was consumed without a site head): the goto
+        # cannot name it, so the shape dissolves back to bytes
+        # here instead of dangling through the splitter.
+        # Reverse order keeps the recorded indexes valid.
+        target = num_goto_sites[head][1]
+        if target not in num_labeled:
+            gidx = num_goto_idx[head]
+            items[gidx:gidx + 1] = [
+                line for ins in num_goto_taken[head]
+                for line in _data_fallback(ins, span=(ins.addr,
+                                                      ins.end))]
+            del num_goto_sites[head]
     while open_ifs:
         # A join at the very end of the body has no instruction
         # to close against; drain what the loop never reached.

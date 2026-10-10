@@ -667,9 +667,9 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1567, 11769)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (599, 140)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2294, 636)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1575, 11766)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2311, 534)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -3857,11 +3857,11 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 3
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 540
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 561
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
-    assert len(re.findall(r"TPD1BC4\.B024C\[\d+\]", unit)) == 75
+    assert len(re.findall(r"TPD1BC4\.B024C\[\d+\]", unit)) == 77
     assert "    TPD1BC4.B024C[0] := Random(7) + 60;" in unit.splitlines()
     # Checked prologues regenerate under the ambient {$S+}
     # (probe STACKCHECK): no hand-emitted pair, no directives.
@@ -3937,7 +3937,7 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
         assert f"    jmp {top}" not in unit.splitlines()
         assert f"  if TPD1BC4.G01D6 = {num} then goto {top};" \
             in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 118
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 121
     # Fused `and` headers keep every condition text once, so the
     # 93 string conditions tally as occurrences in non-or `if`
     # lines, not line heads.
@@ -3975,7 +3975,9 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     main = bundle["BOMBKI.PAS"]
     # Fused `and` headers keep every condition text once, so the
     # tallies count occurrences in non-or `if` lines; plain
-    # line-head matching would miss fused conjuncts.
+    # line-head matching would miss fused conjuncts. Goto
+    # statements carry their conditions the same way (3 more
+    # here), so the tally counts all rendered conditions.
     if_lines = [line for line in main.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
     const = sum(len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} [<>=]+ -?\d+", line))
@@ -3983,8 +3985,8 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
                              r"TPD1BC4\.G[0-9A-F]{4}", line))
               for line in if_lines)
-    assert const == 90
-    assert var == 9
+    assert const == 93
+    assert var == 10
     assert "  if TPD1BC4.G005A = 14 then" in main
     assert "  if TPD1BC4.G019C > 0 then" in main
     assert "  if TPD1BC4.G019E < 7 then" in main
@@ -4035,7 +4037,7 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # (22 cross the new part boundaries as data; the last stays
     # a plain intra-part jump); the six reverted sites keep it
     # (their jumps still cross the statement parts as data).
-    assert main.count("label in another asm statement") == 87
+    assert main.count("label in another asm statement") == 86
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()

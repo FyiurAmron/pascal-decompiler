@@ -822,12 +822,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             goif = goto_cond(instructions, pos)
         except Exception:
             goif = None
+        fwd = False
+        if goif is None:
+            try:
+                goif = goto_cond(instructions, pos, forward=True)
+                fwd = True
+            except Exception:
+                goif = None
         if goif is not None:
-            # Backward `if C then goto L` (probe WG): the repeat
-            # exits above claim loop-structured matches first
-            # (their 3-insn far form is identical), so only
-            # non-loop leftovers land here. A weak shape like
-            # the conds: failures fall through to later shapes.
+            # `if C then goto L` (probe WG): the repeat exits
+            # above claim loop-structured matches first (their
+            # 3-insn far form is identical), so only non-loop
+            # leftovers land here. Backward targets resolve to
+            # converted starts immediately; forward targets
+            # resolve after the scan (see the fixup below).
+            # A weak shape like the conds: failures fall
+            # through to later shapes.
             form, a, b, is_imm, width, jcc, target, length = goif
             stop = take(pos, length)
             cond = if_cond_text(goif, ctx.variables, ctx.prefix) \
@@ -836,9 +846,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 if stop is not None else None
             ok = stop is not None and cond is not None
             if ok:
-                if target >= first.addr or target not in by_addr:
+                if target not in by_addr or target == ctx.body_end:
                     ok = False
-            if ok:
+                elif not fwd and target >= first.addr:
+                    ok = False
+                elif fwd and target <= first.addr:
+                    ok = False
+            if ok and not fwd:
                 starts = set(found.flats) | set(found.conds) \
                     | set(found.ors)
                 if target not in starts:
@@ -848,6 +862,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             if ok:
                 statement = f"  if {cond} then goto L{target:04X};"
                 if len(statement) > _STATEMENT_CAP:
+                    ok = False
+            if ok:
+                jmp = instructions[stop - 1]
+                disp = target - jmp.end
+                if abs(disp) <= 127:
+                    # The consumed transfer fits a short jump:
+                    # TPC emits EB for the goto statement where
+                    # the input has E9 (129D @573D disp +126),
+                    # shifting every later byte. Mirror rule in
+                    # _asm_block's shortenable bypass.
                     ok = False
             if ok:
                 taken = [instructions[k].addr
@@ -1072,6 +1096,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             pos = stop
             continue
         pos += 1
+    starts = set(found.flats) | set(found.conds) | set(found.ors)
+    for addr in list(found.gotos):
+        # Forward-goto fixup: labels resolve after the scan,
+        # so a target that never became a converted statement
+        # start drops here (its bytes return to the pool for
+        # BASM emission - the shapes hold no literal refs).
+        target = found.gotos[addr][0]
+        if target not in starts:
+            end = found.gotos[addr][2]
+            pos0 = by_addr.get(addr, len(instructions))
+            k = pos0
+            while k < len(instructions) \
+                    and instructions[k].addr < end:
+                consumed.discard(k)
+                k += 1
+            del found.gotos[addr]
     if found.order != list(ctx.run_order):
         return None
     # Every code-segment literal reference in the body must sit

@@ -1186,7 +1186,7 @@ def num_cond(insns: List[Insn], index: int
         second.branch_target, length
 
 
-def goto_cond(insns: List[Insn], index: int
+def goto_cond(insns: List[Insn], index: int, forward: bool = False
               ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
     """(form, a, b, is_imm, width, jcc, goto-target, byte length) for if-goto.
 
@@ -1194,11 +1194,13 @@ def goto_cond(insns: List[Insn], index: int
     body lowers as the condition's skip jump past a near
     transfer to L (probes WG in build/tmp/wordgoto_probe.py,
     BGOTO/SGOTO rounds: `cmp; jg fall; jmp L`). The skip must
-    land exactly past the transfer and the transfer must run
-    backward (forward labels have no definition point yet);
-    je-over far blocks carry their own jump and never qualify.
-    The caller renders the condition through if_cond_text
-    with the skip jump, exactly like a then-only if.
+    land exactly past the transfer; je-over far blocks carry
+    their own jump and never qualify. Backward targets (the
+    default) suit retry loops; forward targets suit exits,
+    validated by the caller (labels resolve in opposite
+    order). The caller renders the condition through
+    if_cond_text with the skip jump, exactly like a
+    then-only if.
     """
     try:
         got = num_cond(insns, index)
@@ -1214,7 +1216,7 @@ def goto_cond(insns: List[Insn], index: int
     form, a, b, is_imm, width, jcc, target, length = got
     if form == "over":
         return None
-    step = 2 if form == "mem" else 3 if form == "reg" else 4
+    step = {"mem": 2, "reg": 3, "breg": 4}[form]
     if index + step >= len(insns):
         return None
     head = insns[index]
@@ -1223,7 +1225,9 @@ def goto_cond(insns: List[Insn], index: int
             or back.mnemonic != "jmp" or back.raw[:1] != b"\xe9" \
             or len(back.raw) != 3 or back.branch_target is None:
         return None
-    if target != back.end or back.branch_target >= back.addr:
+    if target != back.end:
+        return None
+    if forward == (back.branch_target < back.addr):
         return None
     return (form, a, b, is_imm, width, jcc, back.branch_target,
             length + len(back.raw))
