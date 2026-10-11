@@ -3414,3 +3414,65 @@ and (25, 0) throughout and are omitted.
   wrapper for runs left empty or holding notes only.
   BOMBKI.PAS 9906 -> 8940 lines at zero byte cost
   (labels are zero-width; the gate stays byte-exact).
+
+- OTCHLAN StackCheck correction 2026-10-11: RETRACTS
+  the "unknown build / foreign TPL" verdict. 0530 is
+  the correct stock TP 7.0/7.01 StackCheck offset, so
+  there is no discrepancy in the binary. Reproduced
+  from the bytes (bases stated; TPL file offsets are
+  from the System code start at file 0x1770, found by
+  masked init-sequence search in both TPLs; EXE
+  linear addresses are load-image based via parse_mz):
+  OTCHLAN is MZ with the 1983,92 Borland string, entry
+  0000:C92E runs call 1BAE:0000, one unit init call
+  1B4C:000D, then push bp / mov bp,sp / xor ax,ax /
+  call 1BAE:0530. System+0530 is StackCheck (add
+  ax,200h; jc; sub ax,sp; jnc; neg ax; cmp
+  ax,[00C0]; jc; retf; mov ax,202); 04F4 is IOCheck
+  ([00C2]); 052A is the 215 entry. Both TPLs hold the
+  identical routine at System+0530, their first 0x1300
+  System bytes are byte-identical, and OTCHLAN
+  System[0000:0547] matches the TPL mod linker fixups
+  only (113 diff bytes: DS/data placeholder words
+  0000/0002 to linked values, zeroed e8/e9
+  displacements, segment words, mov-immediate data
+  addresses incl. 02E8/0304). tp55's StackCheck is a
+  different shape (si-based, TPL file 0x1334), so the
+  EXE is not 5.5. BOMBKI calls the byte-identical
+  routine at System+02CD (only the StackLimit word
+  differs, [003A] vs [00C0]) - same library, different
+  linked subset. Root cause of the original error:
+  02CD was measured from smart-linked reduced output
+  (BOMBKI plus minimal probes - every TPC-7.01-built
+  EXE in build/tmp reads 02CD, including our own
+  OTCHLAN rebuilds) and canonized as the stock offset
+  in detect.py KNOWN_SYSTEM_BUILDS without ever
+  consulting the TPL; the old block arithmetic was
+  circular (0263h came from 0530h - 02CDh, then
+  "explained" it). Proof it is linkage, not build:
+  our stock 7.01 links a heap-using program with
+  StackCheck at 0530 (probe SCMEM,
+  build/tmp/sc_offset_probe*.py) while five small
+  programs stay at 02CD. Consequences marked for
+  re-verification: TODO's "TURBO.TPL whose System puts
+  StackCheck at 0530" is moot (in-repo TPLs already
+  do); detect_build's offset table cannot fingerprint
+  builds and needs a byte-compare redesign (OTCHLAN's
+  None/unknown is that table's artifact); recorded
+  probe offsets (tests/probes.py 029F/02C7/07C1/07CB)
+  are same-source differential fingerprints only,
+  never canonical positions. Unaffected: the gate's
+  "TPC's own 02CDh" (our rebuilt link genuinely links
+  it there) and the 02CD-absence pins (about our
+  output). Separately verified while here: the
+  7.0-vs-7.01 shift distinction is real library
+  content (16-bit SHRD/SHLD bodies only in tp70's
+  TPL, 66-prefixed only in tp701's; BOMBKI links the
+  66 form, matching tp701 mod fixups) - but it lives
+  outside the verified-identical prefix, so System
+  bytes shared by both game links cannot separate
+  7.0 from 7.01; BOMBKI's 7.01 stands as
+  single-family evidence. Two slips in the request
+  itself, measured not trusted: the 201 entry sits at
+  System+0524 (0x502 opens a LongInt compare helper),
+  and the MZ header field reads 0x49F0, not 0x4A00.
