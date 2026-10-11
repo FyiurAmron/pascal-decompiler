@@ -3109,26 +3109,49 @@ def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
 def _goto_peephole(lines: List[str], excluded: Set[str]) -> None:
     """Collapse then-blocks with a sole labeled jump to `goto`, in place.
 
-    `if C then begin asm jmp L end; end;` becomes
+    `if C then begin asm jmp L end; end;` (or the fused
+    `if C then begin` single-line head) becomes
     `if C then goto L;`: TPC picks the transfer encoding by
     distance either way (probe WG), so the bundle gate holds
     the bytes. Only exact-adjacency single-jump bodies with a
-    Pascal label (`jmp Lxxxx`, never db) qualify, and or-chain
-    headers stay out exactly (their goto lowering trampolines
-    - probes SGOTO/ORG70). Runs before _fuse_and_strings, so
-    only simple headers meet it.
+    Pascal label (`jmp Lxxxx`, never db) qualify. Or-chain
+    headers stay out: exact members via `excluded`, and any
+    head containing `") or ("` (every multi-disjunct header
+    parenthesizes its disjuncts - their goto lowering
+    trampolines, probes SGOTO/ORG70). Runs before
+    _fuse_and_strings in units, so only simple headers meet
+    it there; main runs it on fused output.
     """
     i = 0
-    while i + 5 < len(lines):
-        head, obeg, asm, jmp, aend, oend = lines[i:i + 6]
-        if head in excluded or asm.strip() != "asm" \
-                or obeg.strip() != "begin" or aend.strip() != "end;" \
-                or oend.strip() != "end;":
+    while i + 4 < len(lines):
+        head = lines[i]
+        if head in excluded or ") or (" in head:
             i += 1
             continue
         stripped = head.strip()
-        if not stripped.startswith("if ") \
-                or not stripped.endswith(" then"):
+        if stripped.endswith(" then begin"):
+            # Fused single-line header: five-line window, no
+            # `begin` line.
+            window = lines[i:i + 5]
+            if len(window) < 5:
+                i += 1
+                continue
+            _, asm, jmp, aend, oend = window
+            tail = len(" then begin")
+            chop = 5
+        elif stripped.endswith(" then"):
+            window = lines[i:i + 6]
+            if len(window) < 6 or window[1].strip() != "begin":
+                i += 1
+                continue
+            _, _, asm, jmp, aend, oend = window
+            tail = len(" then")
+            chop = 6
+        else:
+            i += 1
+            continue
+        if not stripped.startswith("if ") or asm.strip() != "asm" \
+                or aend.strip() != "end;" or oend.strip() != "end;":
             i += 1
             continue
         jm = re.match(r"^jmp (L[0-9A-F]{4})$", jmp.strip())
@@ -3136,13 +3159,13 @@ def _goto_peephole(lines: List[str], excluded: Set[str]) -> None:
             i += 1
             continue
         indent = head[:len(head) - len(head.lstrip())]
-        merged = (indent + "if " + stripped[len("if "):-len(" then")]
+        merged = (indent + "if " + stripped[len("if "):-tail]
                   + f" then goto {jm.group(1)};")
         if len(merged) > 127:
             i += 1
             continue
         lines[i] = merged
-        del lines[i + 1:i + 6]
+        del lines[i + 1:i + chop]
         i += 1
 
 
@@ -5541,5 +5564,13 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     out.append("end.")
     if progress is not None:
         progress(f"emit: {len(out)} lines")
+    if prof.dialect == "asm":
+        # Main-level then-goto peephole (shared with units):
+        # collapse fused single-jump then-blocks the splitter
+        # left standing. Or-chain headers cannot occur here
+        # unlisted (multi-line ones never match a head slot,
+        # single-line ones carry ") or ("), so no set is
+        # needed; the bundle gate holds the bytes.
+        _goto_peephole(out, set())
     text, _, _ = reindent_plan("\n".join(out) + "\n", 127)
     return text

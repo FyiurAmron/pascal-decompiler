@@ -667,7 +667,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1819, 6758)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1815, 6746)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -3713,6 +3713,36 @@ def test_no_bare_gotos_in_reconstruction(
     assert bare == []
 
 
+def test_then_goto_peephole_collapses_main_guards(bombki_bundle):
+    """Main-level then-goto peephole (stage 5): fused single-jump
+    then-blocks collapse to `goto`, sharing the unit peephole.
+
+    The four `<>` guards all convert (byte-exact per the bundle
+    gate); no fused five-line shape survives in main output.
+    """
+    import re
+    text = bombki_bundle["BOMBKI.PAS"]
+    stripped = [line.strip() for line in text.splitlines()]
+    for lit, label in (("LISTA", "L3AA0"), ("LISTA", "L4BDB"),
+                       ("ZABIJ MINI-BARMAN", "L745C"),
+                       ("ZABIJ D.J", "L78DC")):
+        assert (f"if TPD1BC4.G0564 <> '{lit}' then goto {label};"
+                in stripped)
+    lines = text.splitlines()
+    left = []
+    for i in range(len(lines) - 4):
+        head = lines[i]
+        window = lines[i:i + 5]
+        if head.strip().endswith(" then begin") \
+                and window[1].strip() == "asm" \
+                and re.match(r"^jmp (L[0-9A-F]{4})$",
+                             window[2].strip()) \
+                and window[3].strip() == "end;" \
+                and window[4].strip() == "end;":
+            left.append((i, head.strip()))
+    assert left == []
+
+
 @pytest.mark.slow
 def test_cli_project_dir_writes_bundle(tmp_path, bombki_bundle):
     """`de.py --project-dir` writes the same bundle the API returns."""
@@ -3812,7 +3842,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["1819", "6758", "21.2"]
+    assert rows["BOMBKI.PAS"][:3] == ["1815", "6746", "21.2"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).

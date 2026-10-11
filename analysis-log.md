@@ -3531,3 +3531,14 @@ and (25, 0) throughout and are omitted.
   single-transfer converter exists in either backend,
   and Pascal gotos risk the EB shortening the mirror
   rule guards, so even the shared-block jumps stay asm.
+
+- Unification stage 5 2026-10-11: the shared
+  then-goto peephole now runs on main output too, with a
+  fused five-line shape (`if C then begin` single-line
+  head) alongside the six-line one, both guarded by a
+  uniform `") or ("` or-header exclusion. Four `<>`
+  guards in pre-entry chunks collapse to `goto`
+  (byte-exact per the bundle gate); units are unchanged
+  (the peephole runs pre-fusion there, so no fused heads
+  exist) and no uncollapsed shape of either form remains
+  anywhere. Stage 5 done.
