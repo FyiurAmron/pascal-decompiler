@@ -3543,6 +3543,18 @@ and (25, 0) throughout and are omitted.
   exist) and no uncollapsed shape of either form remains
   anywhere. Stage 5 done.
 
+- Unification stage 7 verdict 2026-10-11: triage is
+  complete - every remaining family has a stay-verdict
+  or an owner. Length landed (d1421cd); the verdict
+  docs plus stages 2/4/6 cover the rest, except one
+  bucket: dispatch chains (str_eq `<>` tails, numeric
+  and case dispatch nests - 54 tails in main, zero
+  `else`/`case` anywhere in output). That bucket needs
+  else-capable lowering proven by probe first, so it is
+  scoped as an item-5 pattern family, not verdict'd.
+  Stage 7 done; stages 8-11 (family convergence, single
+  driver, pre-entry) remain.
+
 - Unification stage 6 verdict 2026-10-11: multi-test
   repeats have no main-level sites - there is nothing to
   converge. BOMBKI main holds zero near-form repeat

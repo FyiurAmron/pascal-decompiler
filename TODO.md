@@ -15,11 +15,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    (units), and chunk pinning (pre-entry) stay
    backend-specific permanently. Analysis through located
    spans/pieces/entries is out of scope.
-   Remaining stages: (7) remaining triage;
-   (8)-(9) Write/Read/call-family convergence (pools stay
-   backend-specific, probe-first per shape); (10) single
-   driver function with backend hooks; (11) pre-entry
-   convergence last.
+   Remaining stages: (8)-(9) Write/Read/call-family
+   convergence (pools stay backend-specific, probe-first
+   per shape); (10) single driver function with backend
+   hooks; (11) pre-entry convergence last.
 
 2. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal
@@ -82,6 +81,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      exits landed): residues are labeled entry (needs
      unit-gotoif machinery), byte chains (no byte kind),
      computed compares, and one bool-helper alias (doctrine).
+   - Dispatch chains via goto/if-else (str_eq `<>` tails,
+     numeric and case dispatch nests - 54 tails in main):
+     no else/case machinery exists in any output; needs
+     else-capable lowering proven by probe, then per-site
+     triage.
 
 6. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 4's
