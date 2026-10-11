@@ -3743,6 +3743,27 @@ def test_then_goto_peephole_collapses_main_guards(bombki_bundle):
     assert left == []
 
 
+def test_no_multi_test_until_in_main(
+        bombki_bundle, bombki_text, otchlan_text):
+    """Multi-test repeat exits have no main-level sites (stage 6).
+
+    Main converts single-test far/bool exits only; the only
+    near-form exits anywhere (9 in OTCHLAN main) test an
+    unnamed byte with no var model, so they stay bytes too -
+    OTCHLAN main holds no `until` at all. Units keep their
+    own multi-test `until (A) and (B)` machinery.
+    """
+    import re
+    mains = [bombki_bundle["BOMBKI.PAS"], bombki_text, otchlan_text]
+    multi = [line.strip() for text in mains
+             for line in text.splitlines()
+             if re.match(r"^until \(.*\) and ", line.strip())]
+    assert multi == []
+    untils = [line.strip() for line in otchlan_text.splitlines()
+              if re.match(r"^until ", line.strip())]
+    assert untils == []
+
+
 @pytest.mark.slow
 def test_cli_project_dir_writes_bundle(tmp_path, bombki_bundle):
     """`de.py --project-dir` writes the same bundle the API returns."""

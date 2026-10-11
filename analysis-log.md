@@ -3542,3 +3542,15 @@ and (25, 0) throughout and are omitted.
   (the peephole runs pre-fusion there, so no fused heads
   exist) and no uncollapsed shape of either form remains
   anywhere. Stage 5 done.
+
+- Unification stage 6 verdict 2026-10-11: multi-test
+  repeats have no main-level sites - there is nothing to
+  converge. BOMBKI main holds zero near-form repeat
+  exits (its 30 backward jumps all target converted
+  far/bool tops, plus one while-test); OTCHLAN main
+  holds 9 single-test near-form exits, all testing an
+  unnamed byte with no var model, so they stay bytes
+  (byte-kind naming is a separate track). Pinned by
+  test_no_multi_test_until_in_main (no `until (A) and`
+  in main outputs, no `until` at all in OTCHLAN main);
+  units keep their multi-test machinery. Stage 6 done.
