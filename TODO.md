@@ -5,73 +5,79 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 ## Remaining work
 
-1. Short-string recognition beyond pre-entry tables.
-   Keep ambiguous bytes hexadecimal rather than guessing at
-   code or other data.
-   - Resolve overlapping entry regions into non-overlapping
-     source layouts for frameless units with shared code.
-     (Blocked: actionable with OTCHLAN-class demand; BOMBKI
-     1C0Fh closed - stock Crt links as the real thing.)
+1. Unified statement engine: one scan/commit/emit core for
+   main-block, unit, and pre-entry statements with layout
+   (Error-124 splitting, span recursion, chunk pinning) as a
+   parameter (the compiler lowers every module identically).
+   Each stage gate-verified; pure-refactor stages stay
+   output-identical, no flag days. Splitter plus far-goto
+   feedback (main), span/procedure layout plus literal runs
+   (units), and chunk pinning (pre-entry) stay
+   backend-specific permanently. Analysis through located
+   spans/pieces/entries is out of scope.
+   Remaining stages: (2) table-driven unit driver,
+   behavior-identical; (4) unconditional goto plus lone
+   transfers; (5) then-goto peephole remainder; (6)
+   multi-test repeats in main; (7) remaining triage;
+   (8)-(9) Write/Read/call-family convergence (pools stay
+   backend-specific, probe-first per shape); (10) single
+   driver function with backend hooks; (11) pre-entry
+   convergence last.
 
 2. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal
-     (driven by item 4).
-   - Main segment (original 62928 bytes): converted regions
-     are gate-exact and asm verbatim; entry-first-fallthrough
-     holds both sides by TPC rule, so only the body topology
-     differs. A single merged part cannot link (forced merges
-     genuinely Error124); the calibrated Error-124 split plus
-     far-goto feedback lands the fewest trial-linked parts
-     (currently two), each hoisting its own literal-pool
-     copies. Every db byte is live original content, so
-     nothing is dropped and no budget decision exists. Ledger
-     verdict is main size trending down to 62928.
+     (driven by item 5).
+   - Main segment (original 62928 bytes): keep the fewest
+     trial-linked parts (currently two) via the calibrated
+     Error-124 split plus far-goto feedback - a single
+     merged part cannot link (forced merges genuinely
+     Error124). Every db byte is live original content:
+     nothing is dropped. Main size trends down to 62928.
    - Drop the TPD1C71 System-equivalent segment: the
      linker provides System implicitly in every build, so
-     every raw `call TPDR1C71 + xxxx` site must convert to
-     the Pascal statement lowering to that helper (demand
-     ledger in test_phantom_system_demand_ledger: 1618
-     sites after the chunk-WriteLn landing, Write bulk plus
-     equality/checks/reads; never grows). The drop itself is implemented
-     (`_demote_unreferenced_system` keeps PAS+OBJ as
-     underscore doc-only reference, never linked, and
-     strips uses entries at zero demand) - only conversions
-     remain. No
-     BASM/Pascal spelling names implicit System internals
-     (fresh SYSDROP probes), so there is no repointing
-     shortcut and no TPL surgery. Phases: body Writes next
-     (drop+hoist proven on chunks, plus splitter statement
-     costs and far-goto interplay), then equality/Random/Read
-     residue.
-     Link order needs no change (probe LINKORDER: reverse
-     uses, System always last).
+     convert every raw `call TPDR1C71 + xxxx` site to the
+     Pascal statement lowering to that helper (demand
+     ledger in test_phantom_system_demand_ledger: 687
+     sites - mixed-chunk and dissolved-block write
+     residues plus equality/checks/reads/long-mul/str-insert;
+     never grows; at zero demand
+     `_demote_unreferenced_system` strips uses entries).
+     No BASM/Pascal spelling names implicit System
+     internals, so there is no repointing shortcut and no
+     TPL surgery. Phases: write residues, then
+     equality/Random/Read. Link order: reverse uses,
+     System always last.
    - Target: whole-image byte-perfection (demonstrated
-     achievable by the maintainer with stock TPC 7.0; the
+     achievable by the maintainer with a stock TPC 7.x
+     toolchain; the
      pipeline must learn the build recipe - unit inits link,
      relocations land exact, System keeps its own segment).
 
-3. OTCHLAN round trip as far as stock TPC 7.0 allows.
-   - Provide a TURBO.TPL whose System puts StackCheck at 0530
-     (toolchain blocker; detect_build reads None until then).
-   - Reconstruct the 65280 image bytes beyond the code segment.
-   - Rebase OTCHLAN 1B4Ch entries once unblocked (its
-     video-detect region carries a game patch, so entry
-     rebasing is unproven there).
+3. Short-string recognition beyond pre-entry tables.
+   Keep ambiguous bytes hexadecimal rather than guessing at
+   code or other data.
+   - Resolve overlapping entry regions into non-overlapping
+     source layouts for frameless units with shared code
+     (blocked: needs OTCHLAN-class demand).
 
-4. Statement patterns to native Pascal with probe-verified
+4. OTCHLAN round trip as far as stock TPC 7.x allows.
+   - Reconstruct the 65280 image bytes beyond the code segment.
+   - Rebase OTCHLAN 1B4Ch entries (its video-detect region
+     carries a game patch, so entry rebasing is unproven
+     there). Its System segment matches the in-repo
+     TURBO.TPLs byte-for-byte mod fixups - StackCheck at
+     0530 is stock, not a toolchain blocker (see
+     analysis-log 2026-10-11).
+
+5. Statement patterns to native Pascal with probe-verified
    codegen, one pattern family at a time. Each pattern needs
    a TPC probe proving byte-match plus anchored tests; every
    converted group trial-links through the bundle gate, which
    has the last word over the Error-124 estimate.
    Runtime-helper entry shapes live in `tpdecomp/helpers.py`.
-   - Body `Write`/`WriteLn` (278 sites): 273 converted
-     (drop+hoist); the 5 computed-long* sites stay as
-     bytes. A converted statement meters B + 1.5 +
-     extra with extra = 0.54 + 7.51*n_str + 9.0*n_long
-     + 5.0*n_char (probes WLCOST..WLCOST4 in build/tmp/);
-     each helper call moves its fixup from the original
-     System segment to TPC's (+931 sites, phantom
-     demand 1618 -> 687).
+   - Body `Write`/`WriteLn` residue: convert mixed-chunk
+     and dissolved-block sites plus the 5 computed-long*
+     stayers.
    - Longint/shift/mul/div: no coherent family (body sites
      are blocked-write argument promotions; unit residue is
      singletons). Queued behind demand.
@@ -80,8 +86,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      unit-gotoif machinery), byte chains (no byte kind),
      computed compares, and one bool-helper alias (doctrine).
 
-5. Calls and units.
-   - OTCHLAN entry rebasing (blocked on item 3).
+6. Calls and units.
+   - OTCHLAN entry rebasing (blocked on item 4's
+     remaining image/entry work above).
    - Multi-argument call shapes when a 2+-push site appears
      (none observed; BGI-style coverage).
 
@@ -121,28 +128,3 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    formats (README lists them as not done). Each needs
    version detection, a dialect profile, and its own probe
    set before reconstruction support.
-
-4. Unified statement engine: one scan/commit/emit core for
-   main-block, unit, and pre-entry statements with layout
-   (Error-124 splitting, span recursion, chunk pinning) as a
-   parameter. The compiler lowers every module identically and
-   links segments, so today's three implementations are one
-   shape catalog with three layout backends; the catalog
-   (disasm.py) and the var models are already shared, and
-   main handles unit shapes through the same code paths.
-   Staged program, each stage gate-verified (pure-refactor
-   stages output-identical, no flag days): (1) shared
-   validators extracted from consider()/conds/goto branches;
-   (2) table-driven unit driver, behavior-identical; (3)
-   forward goto-if in both backends (speculative labels);
-   (4) unconditional goto plus if/else skeletons; (5)
-   main-level then-goto peephole; (6) multi-test repeats in
-   main; (7) Length-byte plus remaining triage; (8)-(9)
-   Write/Read/call-family convergence (pools stay
-   backend-specific, probe-first per shape); (10) single
-   driver function with backend hooks; (11) pre-entry
-   convergence last. Splitter plus far-goto feedback (main),
-   span/procedure layout plus literal runs (units), and chunk
-   pinning (pre-entry) stay backend-specific permanently.
-   Analysis through located spans/pieces/entries is out of
-   scope (feeds the engines, stays as is).

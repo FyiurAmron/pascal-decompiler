@@ -3476,3 +3476,14 @@ and (25, 0) throughout and are omitted.
   itself, measured not trusted: the 201 entry sits at
   System+0524 (0x502 opens a LongInt compare helper),
   and the MZ header field reads 0x49F0, not 0x4A00.
+  Addendum (TODO audit): two more invalid items in the
+  same family - the "TPC.EXE and TURBO.TPL bit-identical
+  (same SHA-256)" notes are false as measured (TPC.EXE
+  md5 f85b.. vs dc68.., TPL 48432 vs 48464 bytes, md5
+  50a2.. vs eec2..); only the first 0x1300 System bytes
+  are identical. TODO and implemented-features.md
+  cleaned accordingly: the moot StackCheck-0530 TPL item
+  is dropped, 02CD-canonical language is removed, the
+  completed Write family is retired to
+  implemented-features.md, and the demand ledger now
+  reads 687 post-landing.

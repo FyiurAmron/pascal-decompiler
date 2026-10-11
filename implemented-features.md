@@ -387,23 +387,37 @@ any nonzero demand keeps it byte-identical.
 `tpdecomp.detect.detect_build` names the TP build that
 linked an input's System unit, or None when unknown.
 Version strings cannot separate builds (7.0 and 7.01
-embed identical RTL text and ship bit-identical DOS
-compilers and libraries here - the bundled toolchain
-behaves as 7.01 by the LongInt-shift probe); the StackCheck helper
-offset can (`tpdecomp.detect.stackcheck_offset`,
-identified by prologue shape). Known builds: stock
-7.0/7.01 (02CD), BPL 1.6 (03C0). BOMBKI reads "7.0/7.01";
-OTCHLAN reads unknown (0530 with a foreign helper
-profile). No StackCheck evidence ($S- programs) also
-reads unknown. Shift-helper form separates the builds
-below detection level: 7.0 builds them on
-SHLD/SHRD, 7.01 on 66 C1 sequences without. Pinned helper
-offsets per toolchain (tests/probes.py): 7.0 shl-value
-07C1 / shr-value 07A8, shl-assign 0595 / shr-assign 057C;
-7.01 shl-value 07CB / shr-value 07A8, shl-assign 059F /
-shr-assign 057C; both share range check 029F (di: 0 Byte,
-7 Word, 8 ShortInt), overflow 02C7 on jno fallthrough,
-and StackCheck 02CD. `Word(Hi())` reads neighbour-inclusive
+embed identical RTL text). Helper offsets cannot
+either: the linker lays out only the referenced System
+blocks, so the same routine sits at different offsets
+in different links - BOMBKI calls StackCheck at
+System+02CD, OTCHLAN at System+0530, byte-identical
+routine at the stock in-TPL position in both cases,
+and our own 7.01 links land at 02CD for small programs
+and 0530 once the heap manager is referenced (see
+analysis-log 2026-10-11). `stackcheck_offset`
+(prologue shape) still locates the helper, but the
+KNOWN_SYSTEM_BUILDS offset table cannot name a build
+this way: BOMBKI reads "7.0/7.01" only because its
+reduced link happens to put StackCheck at 02CD, and
+OTCHLAN's None is that table's artifact, not evidence
+of a foreign toolchain - the table needs a byte-compare
+redesign. BPL 1.6 (03C0) was read with the same offset
+method and needs the same re-verification. No
+StackCheck evidence ($S- programs) still reads
+unknown. What does separate the builds is
+shift-helper form, verified against the TPL bytes:
+16-bit SHRD/SHLD bodies exist only in tp70's TPL,
+66-prefixed only in tp701's, and BOMBKI links the 66
+form. Pinned helper offsets per toolchain
+(tests/probes.py) are same-source recordings (7.0
+shl-value 07C1 / shr-value 07A8, shl-assign 0595 /
+shr-assign 057C; 7.01 shl-value 07CB / shr-value 07A8,
+shl-assign 059F / shr-assign 057C; range 029F (di: 0
+Byte, 7 Word, 8 ShortInt), overflow 02C7 on jno
+fallthrough, StackCheck 02CD in those links) -
+differential fingerprints for one fixed source, never
+canonical System positions. `Word(Hi())` reads neighbour-inclusive
 on 7.0, zero-extended on 7.01; BASM decimal `DD` keeps the
 full dword on 7.01, low word only on 7.0. The sibling PascalTools checkout
 carries an 18-test DOSBox execution suite over the same
@@ -660,7 +674,13 @@ placed label. Guest spans track labels an emitted BASM jump
 references and undeclare the rest (`used` in `_emit_span`);
 the main program prunes `plabel` lines with no textual
 reference per procedure group (`_drop_dead_plabels`), where
-comments and asm-local `@L` uses never count. Labels emit no
+comments and asm-local `@L` uses never count. Asm-local
+`@L` definitions drop at render instead: `_asm_block`
+keeps a pure `@L` definition only when a jump in the same
+`asm...end` block references its address (every live
+reference was verified to resolve in-block first), and a
+run left with no code, data, or label lines emits no
+wrapper. Labels emit no
 code, so the bundle gate rebuilds byte-identical.
 
 ## Unit StackCheck via ambient {$S+}
@@ -740,3 +760,22 @@ directives transition across chunk and plain procedures
 with the main block restoring at the end. Assembler-chunk
 checks stay explicit. TPC's check sits at its own 02CDh,
 so only the segment word moves with a real reloc.
+
+## Body Write/WriteLn statements (TP 7.0)
+
+The main block's 273 Write/WriteLn statements lower to
+native Pascal through `_body_write_sites` (230
+writeln_call, 29 write_mixed_call, 14 write_stmt); the 5
+computed-long* sites stay as bytes. Same shape
+machinery as the pre-entry pieces, drop+hoist: the
+write-owned literal records drop from the pre-entry db
+listing while TPC's pool regenerates them at the part
+head, so every body code offset holds. A converted
+statement meters B + 1.5 + extra with extra = 0.54 +
+7.51*n_str + 9.0*n_long + 5.0*n_char (Error-124 probes
+WLCOST..WLCOST4 in build/tmp/, ten shapes, residuals
+within +/-0.19); without the per-argument extra the
+part crosses 32759 and TPC rejects it. Each helper call
+moves its fixup from the original System segment to
+TPC's (+931 sites), dropping phantom TPDR1C71 demand
+1618 -> 687; the bundle gate stays byte-exact.
