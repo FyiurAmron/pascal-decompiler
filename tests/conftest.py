@@ -80,6 +80,16 @@ def otchlan_segments(otchlan_data):
     return qualify_segments(otchlan_data)
 
 
+@pytest.fixture(scope="session")
+def otchlan_bundle(otchlan_data):
+    """Default OTCHLAN project bundle, built once per session.
+
+    Read-only sharing: no test mutates it.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    return reconstruct_bundle(otchlan_data, "OTCHLAN.EXE")
+
+
 @pytest.fixture(scope="session", params=["7.0", "5.5"])
 def tp(request):
     """(version, {file: bytes}) with every sample program and unit compiled by that compiler."""

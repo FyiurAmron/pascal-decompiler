@@ -3714,6 +3714,42 @@ def test_cli_project_dir_writes_bundle(tmp_path, bombki_bundle):
             assert on_disk[filename] == contents.replace("\r\n", "\n")
 
 
+def test_otchlan_bundle_merges_cyclic_units(otchlan_bundle):
+    """Mutually calling segments emit as one unit, not a circular uses.
+
+    OTCHLAN's 0xD57 and 0x13ED segments call each other directly,
+    which no pair of TP units can spell (a circular uses clause
+    is uncompilable): the bundle merges them into TPD0D57, one
+    PAS linking both OBJs with the union of external edges.
+    """
+    import re
+    bundle = otchlan_bundle
+    assert "TPD0D57.PAS" in bundle
+    assert "TPD13ED.PAS" not in bundle
+    assert "TPD13ED.OBJ" in bundle
+    merged = bundle["TPD0D57.PAS"]
+    assert "{$L TPD0D57.OBJ}" in merged
+    assert "{$L TPD13ED.OBJ}" in merged
+    assert "procedure TPDR0D57;" in merged
+    assert "procedure TPDR13ED;" in merged
+    assert "uses TPD1B44, TPD1B4C, TPD1BAE;" in merged
+    # Every uses clause names each unit once: no circular (or
+    # duplicate) edge survives for TPC to reject.
+    for filename, contents in bundle.items():
+        if not filename.endswith(".PAS"):
+            continue
+        for line in contents.splitlines():
+            match = re.match(r"^\s*uses\s+(.*?);\s*$", line)
+            if match:
+                names = [part.strip() for part in match.group(1).split(",")]
+                assert len(names) == len(set(names)), (filename, line)
+    mains = [name for name in bundle if name.endswith(".PAS")
+             and not name.startswith("TPD") and not name.startswith("_TPD")]
+    assert mains == ["OTCHLAN.PAS"]
+    assert "TPD0D57" in bundle["OTCHLAN.PAS"]
+    assert "TPD13ED.PAS" not in bundle["OTCHLAN.PAS"]
+
+
 @pytest.mark.slow
 def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     """The per-unit metric flags OMF-backed stubs as binary objects.

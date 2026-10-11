@@ -272,6 +272,25 @@ def test_dos_unit_bundle_annotates_code_match():
         new.image[linked * 16:linked * 16 + 128]
 
 
+def test_otchlan_bundle_links_merged_units():
+    """The OTCHLAN bundle compiles and links under stock TPC 7.01.
+
+    Its 0xD57 and 0x13ED segments call each other, so the
+    bundle merges them into one TPD0D57 unit linking both
+    OBJs; TPC accepts the merged unit (no circular uses)
+    and links every cross-OBJ fixup.
+    """
+    _require_toolchain("7.01")
+    original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
+    sources = {filename[:-4]: contents for filename, contents in bundle.items()
+               if filename.endswith(".PAS")}
+    rebuilt = dosbox.compile_all("7.01", sources,
+                                 objects=link_objects(bundle))
+    assert "OTCHLAN.EXE" in rebuilt, rebuilt.get("OTCHLAN.LOG", b"").decode("latin1")
+    assert "TPD0D57.TPU" in rebuilt
+
+
 def _run_exe(exe: bytes, name: str, stdin_text: bytes, timeout: int = 90):
     """Run an EXE under DOSBox-X with piped stdin, capturing stdout.
 

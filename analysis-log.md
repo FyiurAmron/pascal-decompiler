@@ -3487,3 +3487,21 @@ and (25, 0) throughout and are omitted.
   completed Write family is retired to
   implemented-features.md, and the demand ledger now
   reads 687 post-landing.
+
+- Cyclic unit merge 2026-10-11: OTCHLAN's project-dir
+  rebuild died in the bundle uses sort (0xD57 and 0x13ED
+  call each other directly - 6 sites one way, 18 the
+  other - which no pair of TP units can spell). Such a
+  strongly connected group is one unit the relocation
+  heuristic over-split, so reconstruct_bundle collapses
+  each group: one PAS linking every member OBJ (union of
+  external uses and publics), cross-member fixups staying
+  ordinary OMF externals. Members stay OMF-backed (half
+  Pascal would orphan the other half's bytes); groups
+  with a demoted/non-unit member, non-adjacent members,
+  or a shared public name keep the old ValueError. DAG
+  inputs collapse to singletons: BOMBKI's bundle is
+  byte-identical before/after. The OTCHLAN bundle now
+  emits 16 files and links under stock TPC 7.01
+  (test_otchlan_bundle_links_merged_units); layout drift
+  and the dropped 1B4C init call stay item-3 work.

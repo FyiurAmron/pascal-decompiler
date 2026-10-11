@@ -206,6 +206,61 @@ def _demote_unreferenced_system(
     return kept
 
 
+def _member_stock_note(data: bytes, para: int, kinds: Dict[int, str],
+                       code_hits: Dict[int, List["StockCodeHit"]]) -> str:
+    """Stock-match note lines for one bundle segment, as emitted."""
+    if kinds.get(para) not in ("unit", "system"):
+        return ""
+    hits = identify_stock_unit(data, para)
+    if hits:
+        units = ", ".join(sorted({hit.unit for hit in hits}))
+        builds = ", ".join(sorted({hit.build for hit in hits}))
+        return f"{{ stock init match: {units} ({builds}) }}\n"
+    hits_here = code_hits.get(para, [])
+    if not hits_here:
+        return ""
+    by_unit: Dict[str, Set[str]] = {}
+    for hit in hits_here:
+        by_unit.setdefault(hit.unit.lower(),
+                           (hit.unit, set()))[1].add(hit.build)
+    return ("{ stock code match: " + ", ".join(
+        f"{unit} ({', '.join(sorted(unit_builds))})"
+        for unit, unit_builds in sorted(
+            by_unit.values())) + " }\n")
+
+
+def _strongly_connected(dependencies: Dict[int, Set[int]]) -> List[List[int]]:
+    """Strongly connected paragraph groups of the uses graph.
+
+    Mutual reachability is an equivalence, so grouping by it
+    partitions the graph; each group must compile as one unit.
+    Tiny graphs (a handful of segments), so plain DFS pairing
+    beats Tarjan here.
+    """
+    reach: Dict[int, Set[int]] = {}
+    for node in dependencies:
+        seen: Set[int] = set()
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            for nxt in dependencies.get(cur, ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        reach[node] = seen
+    groups = []
+    used = set()
+    for node in sorted(dependencies):
+        if node in used:
+            continue
+        group = sorted(n for n in dependencies
+                       if n == node or (n in reach[node]
+                                       and node in reach[n]))
+        used.update(group)
+        groups.append(group)
+    return groups
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
@@ -397,6 +452,54 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if dep != source_segment and dep in code_units:
                 dependencies[source_segment].add(dep)
 
+    # Segments that call each other directly cannot be separate
+    # TP units (a circular uses clause is uncompilable): they
+    # are one unit the relocation heuristic over-split. Each
+    # multi-node strongly connected group therefore decodes
+    # never (half-Pascal would orphan the other half's bytes)
+    # and emits as a single PAS linking every member OBJ;
+    # cross-member fixups stay ordinary OMF externals. DAG
+    # inputs collapse to singletons and behave exactly as
+    # before. Groups with a demoted or non-unit member,
+    # non-adjacent members, or a twice-claimed public name
+    # keep the historical ValueError below.
+    groups = _strongly_connected(dependencies)
+    rep_of: Dict[int, int] = {}
+    for group in groups:
+        rep = min(group)
+        for para in group:
+            rep_of[para] = rep
+    merged_members: Set[int] = set()
+    for group in groups:
+        if len(group) < 2:
+            continue
+        if any(para in demoted for para in group):
+            raise ValueError(
+                "cyclic references involving a demoted stock unit")
+        if any(kinds.get(para) != "unit" for para in group):
+            raise ValueError(
+                "cyclic references involving a non-unit segment")
+        members_sorted = sorted(group)
+        for index, para in enumerate(members_sorted[:-1]):
+            if segment_bounds[para][1] != segment_bounds[members_sorted[index + 1]][0]:
+                raise ValueError(
+                    "cyclic references between non-adjacent segments")
+        merged_name = code_units[min(group)][0]
+        seen: Set[str] = set()
+        for para in members_sorted:
+            for public in [code_units[para][1]] + list(
+                    extra_publics.get(para, ())):
+                if public in seen:
+                    raise ValueError(
+                        "cyclic references with a shared public name")
+                seen.add(public)
+        if merged_name in seen:
+            raise ValueError(
+                "cyclic references with a shared public name")
+        for para in group:
+            code_units[para] = (merged_name, code_units[para][1])
+        merged_members.update(group)
+
     # Source-decode every unit whose literal runs and far procedures
     # pass the conservative emitter. The title unit keeps hosting the
     # program's synthetic data layout when it decodes (main already
@@ -489,8 +592,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if host_para is not None \
                     and paragraph in dependencies.get(host_para, ()):
                 continue
-            deps = [demoted.get(target, code_units[target][0])
-                    for target in sorted(dependencies[paragraph])]
+            # Members of a merged group stay OMF-backed too:
+            # decoding half a unit would orphan the other
+            # half's bytes (its OBJ is never emitted for
+            # decoded units).
+            if paragraph in merged_members:
+                continue
+            deps = list(dict.fromkeys(
+                demoted.get(target, code_units[target][0])
+                for target in sorted(dependencies[paragraph])))
             if host_name is not None and host_name not in deps:
                 deps = deps + [host_name]
             emission = reconstruct_linked_unit(
@@ -510,15 +620,28 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 extra_publics[paragraph].pop(entry_name, None)
 
     # TPC resolves OMF external names while compiling a unit, so dependencies
-    # must appear earlier in the bundle's source order.
-    remaining = set(code_units)
+    # must appear earlier in the bundle's source order. Order by
+    # collapsed group (members of one group compile as a single
+    # unit below); DAG inputs order exactly as before.
+    members_of: Dict[int, List[int]] = {}
+    for group in groups:
+        members_of[min(group)] = sorted(group)
+    collapsed: Dict[int, Set[int]] = {}
+    for rep, members in members_of.items():
+        eds: Set[int] = set()
+        for para in members:
+            eds.update(rep_of[d] for d in dependencies[para])
+        eds.discard(rep)
+        collapsed[rep] = eds
+    remaining = set(collapsed)
     compile_order = []
     while remaining:
-        ready = sorted(segment for segment in remaining
-                       if not (dependencies[segment] & remaining))
+        ready = sorted(rep for rep in remaining
+                       if not (collapsed[rep] & remaining))
         if not ready:
             raise ValueError("cyclic references between extracted code segments")
-        compile_order.extend(ready)
+        for rep in ready:
+            compile_order.extend(members_of[rep])
         remaining.difference_update(ready)
 
     unit_sources = {}
@@ -528,60 +651,132 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         if start_para in decoded_units:
             unit_sources[unit_name + ".PAS"] = decoded_units[start_para].source
             continue
-        object_name = unit_name + ".OBJ"
-        start, end = segment_bounds[start_para]
-        extras = sorted(extra_publics[start_para])
-        entry_names = set(unit_entries.get(start_para, {}).values())
-        true_unit = demoted.get(start_para, unit_name)
-        declarations = "".join(
-            f"procedure {extra}"
-            f"{signature_text(true_unit, extra)}; far;\n"
-            if extra in entry_names
-            else f"procedure {extra};\n"
-            for extra in extras)
-        external_declarations = "".join(
-            f"procedure {extra}"
-            f"{signature_text(true_unit, extra)}; external;\n"
-            for extra in extras)
-        stock_note = ""
-        if kinds.get(start_para) in ("unit", "system"):
-            hits = identify_stock_unit(data, start_para)
-            if hits:
-                units = ", ".join(sorted({hit.unit for hit in hits}))
-                builds = ", ".join(sorted({hit.build for hit in hits}))
-                stock_note = f"{{ stock init match: {units} ({builds}) }}\n"
-            else:
-                hits_here = code_hits.get(start_para, [])
-                if hits_here:
-                    by_unit: Dict[str, Set[str]] = {}
-                    for hit in hits_here:
-                        by_unit.setdefault(hit.unit.lower(),
-                                           (hit.unit, set()))[1].add(hit.build)
-                    stock_note = ("{ stock code match: " + ", ".join(
-                        f"{unit} ({', '.join(sorted(unit_builds))})"
-                        for unit, unit_builds in sorted(
-                            by_unit.values())) + " }\n")
-        unit_sources[unit_name + ".PAS"] = (
-            f"unit {unit_name};\n"
-            + ("{ System unit segment: binary object kept "
-               "for linking, never decoded }\n"
-               if kinds.get(start_para) == "system" else "")
-            + (f"{{ documentation only: stdlib {demoted[start_para]} "
-               f"equivalent, never linked }}\n"
-               if start_para in demoted else "")
-            + stock_note
-            + "interface\n"
-            f"procedure {symbol};\n"
-            + declarations
-            + f"{{$L {object_name}}}\n"
-            "implementation\n"
-            + ("uses " + ", ".join(code_units[target][0]
-                                     for target in sorted(dependencies[start_para])) + ";\n"
-               if dependencies[start_para] else "")
-            + f"procedure {symbol}; external;\n"
-            + external_declarations
-            + "end.\n"
-        )
+        rep = rep_of[start_para]
+        members = members_of[rep]
+        if len(members) > 1 and start_para != rep:
+            # Absorbed member of a merged group: its OBJ links
+            # under the merged unit's PAS (emitted at the
+            # representative); no PAS of its own.
+            object_name = f"TPD{start_para:04X}.OBJ"
+            start, end = segment_bounds[start_para]
+            objects[object_name] = make_binary_object(
+                mz.image[start:end], symbol,
+                segment_relocations=segment_relocations[start_para],
+                extra_publics=extra_publics[start_para] or None)
+            continue
+        if len(members) > 1:
+            # One PAS for the whole group: every member keeps
+            # its own OBJ (linked in paragraph order, as laid
+            # out originally) and its own publics; the uses
+            # clause unions the members' external edges.
+            # Guards above leave only plain units here, so no
+            # system/doc-only notes apply to any member.
+            # The representative's own OBJ builds at the
+            # shared tail below like a singleton's.
+            object_name = unit_name + ".OBJ"
+            start, end = segment_bounds[start_para]
+            bodies = []
+            member_symbols = []
+            uses_names: List[str] = []
+            for member in members:
+                _, member_symbol = code_units[member]
+                member_symbols.append(member_symbol)
+                member_extras = sorted(extra_publics[member])
+                member_entries = set(
+                    unit_entries.get(member, {}).values())
+                member_true = f"TPD{member:04X}"
+                bodies.append("".join(
+                    f"procedure {extra}"
+                    f"{signature_text(member_true, extra)}; far;\n"
+                    if extra in member_entries
+                    else f"procedure {extra};\n"
+                    for extra in member_extras))
+                for target in sorted(dependencies[member]):
+                    target_name = code_units[target][0]
+                    if target_name != unit_name \
+                            and target_name not in uses_names:
+                        uses_names.append(target_name)
+            member_notes = ""
+            for member in members:
+                member_notes += _member_stock_note(
+                    data, member, kinds, code_hits)
+            unit_sources[unit_name + ".PAS"] = (
+                f"unit {unit_name};\n"
+                + member_notes
+                + "interface\n"
+                + "".join(f"procedure {sym};\n" for sym in member_symbols)
+                + "".join(bodies)
+                + "".join(f"{{$L TPD{member:04X}.OBJ}}\n"
+                          for member in members)
+                + "implementation\n"
+                + ("uses " + ", ".join(uses_names) + ";\n"
+                   if uses_names else "")
+                + "".join(f"procedure {sym}; external;\n"
+                          for sym in member_symbols)
+                + "".join(
+                    f"procedure {extra}"
+                    f"{signature_text(f'TPD{member:04X}', extra)};"
+                    f" external;\n"
+                    for member in members
+                    for extra in sorted(extra_publics[member]))
+                + "end.\n"
+            )
+        else:
+            object_name = unit_name + ".OBJ"
+            start, end = segment_bounds[start_para]
+            extras = sorted(extra_publics[start_para])
+            entry_names = set(unit_entries.get(start_para, {}).values())
+            true_unit = demoted.get(start_para, unit_name)
+            declarations = "".join(
+                f"procedure {extra}"
+                f"{signature_text(true_unit, extra)}; far;\n"
+                if extra in entry_names
+                else f"procedure {extra};\n"
+                for extra in extras)
+            external_declarations = "".join(
+                f"procedure {extra}"
+                f"{signature_text(true_unit, extra)}; external;\n"
+                for extra in extras)
+            stock_note = ""
+            if kinds.get(start_para) in ("unit", "system"):
+                hits = identify_stock_unit(data, start_para)
+                if hits:
+                    units = ", ".join(sorted({hit.unit for hit in hits}))
+                    builds = ", ".join(sorted({hit.build for hit in hits}))
+                    stock_note = f"{{ stock init match: {units} ({builds}) }}\n"
+                else:
+                    hits_here = code_hits.get(start_para, [])
+                    if hits_here:
+                        by_unit: Dict[str, Set[str]] = {}
+                        for hit in hits_here:
+                            by_unit.setdefault(hit.unit.lower(),
+                                               (hit.unit, set()))[1].add(hit.build)
+                        stock_note = ("{ stock code match: " + ", ".join(
+                            f"{unit} ({', '.join(sorted(unit_builds))})"
+                            for unit, unit_builds in sorted(
+                                by_unit.values())) + " }\n")
+            unit_sources[unit_name + ".PAS"] = (
+                f"unit {unit_name};\n"
+                + ("{ System unit segment: binary object kept "
+                   "for linking, never decoded }\n"
+                   if kinds.get(start_para) == "system" else "")
+                + (f"{{ documentation only: stdlib {demoted[start_para]} "
+                   f"equivalent, never linked }}\n"
+                   if start_para in demoted else "")
+                + stock_note
+                + "interface\n"
+                f"procedure {symbol};\n"
+                + declarations
+                + f"{{$L {object_name}}}\n"
+                "implementation\n"
+                + ("uses " + ", ".join(dict.fromkeys(
+                    code_units[target][0]
+                    for target in sorted(dependencies[start_para]))) + ";\n"
+                   if dependencies[start_para] else "")
+                + f"procedure {symbol}; external;\n"
+                + external_declarations
+                + "end.\n"
+            )
         objects[object_name] = make_binary_object(
             mz.image[start:end], symbol,
             segment_relocations=segment_relocations[start_para],

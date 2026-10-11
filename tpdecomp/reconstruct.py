@@ -5355,10 +5355,18 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # uses link at the original paragraphs), so list them in
         # descending paragraph order to reproduce the original layout.
         # Demoted standard-library units name the real thing.
+        # Merged groups share one unit name across members: list it
+        # once (first, highest-paragraph occurrence keeps the
+        # layout position).
         demoted = demoted or {}
-        out.append("uses " + ", ".join(
-            demoted.get(segment, code_units[segment][0])
-            for segment in sorted(code_units, reverse=True)) + ";")
+        seen_uses: Set[str] = set()
+        use_names: List[str] = []
+        for segment in sorted(code_units, reverse=True):
+            use_name = demoted.get(segment, code_units[segment][0])
+            if use_name not in seen_uses:
+                seen_uses.add(use_name)
+                use_names.append(use_name)
+        out.append("uses " + ", ".join(use_names) + ";")
     if pre_groups or len(body_groups) > 1:
         # One statement part cannot hold the whole code (TPC rejects it with
         # Error 124), so each piece becomes a called procedure: procedures are
