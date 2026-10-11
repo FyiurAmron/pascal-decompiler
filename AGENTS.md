@@ -1,6 +1,6 @@
-# AGENTS.md — AI working notes
+# AGENTS.md - AI working notes
 
-`CONTRIBUTING.md` is the project rules — read it in full before starting and
+`CONTRIBUTING.md` is the project rules - read it in full before starting and
 comply. This file is the operational layer for non-human contributors: the
 concrete checks and procedures, not a restatement of the rules.
 
@@ -91,13 +91,13 @@ Temporary build and analysis files belong under the project-local
 
 ## Committing
 
-- Subject: one line, one idea, ≤ 60 chars, prefix from the CONTRIBUTING list,
+- Subject: one line, one idea, <= 60 chars, prefix from the CONTRIBUTING list,
   no body. Author: `FyiurAmron <spamove@gmail.com>`.
 - Stage explicit paths only (`git add <files>`), never `git add -A`.
 - Pre-commit checks: file is LF-only (no CR bytes), no trailing whitespace,
   `git diff --check` clean.
 - Hook: enable `.githooks/pre-commit` with `git config core.hooksPath .githooks`
-  — enforces newline at EOF, LF-only, no trailing whitespace
+  - enforces newline at EOF, LF-only, no trailing whitespace
 
 ## History rewrites
 
