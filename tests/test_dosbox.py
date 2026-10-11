@@ -275,10 +275,13 @@ def test_dos_unit_bundle_annotates_code_match():
 def test_otchlan_bundle_links_merged_units():
     """The OTCHLAN bundle compiles and links under stock TPC 7.01.
 
-    Its 0xD57 and 0x13ED segments call each other, so the
-    bundle merges them into one TPD0D57 unit linking both
-    OBJs; TPC accepts the merged unit (no circular uses)
-    and links every cross-OBJ fixup.
+    Its 0xD57 and 0x13ED segments call each other, and 0x17C6
+    calls into both while linking after them, so the bundle
+    merges all three into one TPD0D57 unit linking three OBJs;
+    TPC accepts the merged unit (no circular uses) and links
+    every cross-OBJ fixup. The linked units land in original
+    relative order, and the startup regenerates both init calls
+    (System's plus the 1B4C unit init from its init section).
     """
     _require_toolchain("7.01")
     original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
@@ -289,6 +292,15 @@ def test_otchlan_bundle_links_merged_units():
                                  objects=link_objects(bundle))
     assert "OTCHLAN.EXE" in rebuilt, rebuilt.get("OTCHLAN.LOG", b"").decode("latin1")
     assert "TPD0D57.TPU" in rebuilt
+    order = [name for _, name in sorted(
+        parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1")).segments.items())]
+    assert order == ["Otchlan", "TPD0CFB", "TPD0D57", "TPD1B44",
+                     "TPD1B4C", "TPD1BAE", "TPD1CDD", "System"]
+    mz = parse_mz(rebuilt["OTCHLAN.EXE"])
+    seg = mz.image[mz.cs * 16:]
+    head = disassemble(bytes(seg[mz.ip:mz.ip + 32]), mz.ip, set())
+    assert head[0].mnemonic == "lcall" and head[0].far_call[1] == 0
+    assert head[1].mnemonic == "lcall" and head[1].far_call[1] == 0
 
 
 def _run_exe(exe: bytes, name: str, stdin_text: bytes, timeout: int = 90):

@@ -3950,23 +3950,31 @@ def test_strongly_connected_groups_cycles():
 
 @pytest.mark.slow
 def test_otchlan_bundle_merges_cyclic_units(otchlan_bundle):
-    """Mutually calling segments emit as one unit, not a circular uses.
+    """Unorderable segments emit as one unit, not a circular uses.
 
     OTCHLAN's 0xD57 and 0x13ED segments call each other directly,
     which no pair of TP units can spell (a circular uses clause
-    is uncompilable): the bundle merges them into TPD0D57, one
-    PAS linking both OBJs with the union of external edges.
+    is uncompilable); 0x17C6 calls into both while linking after
+    them, which no uses edge can spell either (TPC links a unit
+    strictly before the units it uses, so the edge would flip
+    their order). The bundle merges all three into TPD0D57, one
+    PAS linking three OBJs in original paragraph order with the
+    union of external edges.
     """
     import re
     bundle = otchlan_bundle
     assert "TPD0D57.PAS" in bundle
     assert "TPD13ED.PAS" not in bundle
     assert "TPD13ED.OBJ" in bundle
+    assert "TPD17C6.PAS" not in bundle
+    assert "TPD17C6.OBJ" in bundle
     merged = bundle["TPD0D57.PAS"]
     assert "{$L TPD0D57.OBJ}" in merged
     assert "{$L TPD13ED.OBJ}" in merged
+    assert "{$L TPD17C6.OBJ}" in merged
     assert "procedure TPDR0D57;" in merged
     assert "procedure TPDR13ED;" in merged
+    assert "procedure TPDR17C6;" in merged
     assert "uses TPD1B44, TPD1B4C, TPD1BAE;" in merged
     # Every uses clause names each unit once: no circular (or
     # duplicate) edge survives for TPC to reject.
@@ -3983,6 +3991,23 @@ def test_otchlan_bundle_merges_cyclic_units(otchlan_bundle):
     assert mains == ["OTCHLAN.PAS"]
     assert "TPD0D57" in bundle["OTCHLAN.PAS"]
     assert "TPD13ED.PAS" not in bundle["OTCHLAN.PAS"]
+    assert "TPD17C6" not in bundle["OTCHLAN.PAS"]
+
+
+def test_otchlan_wrapper_init_section_regenerates_startup_call(otchlan_bundle):
+    """A startup-called app-unit init gains a `begin...end.` section.
+
+    The original startup calls 1B4C:000D directly after System's
+    init; TPC regenerates that call only from an init section,
+    so TPD1B4C runs its declared entry there. System-kind and
+    demoted units stay init-less (TPC's own System, the linked
+    stock unit).
+    """
+    init_unit = otchlan_bundle["TPD1B4C.PAS"]
+    assert "procedure P000D; far;" in init_unit
+    assert "begin\n  P000D;\nend." in init_unit
+    assert otchlan_bundle["TPD0D57.PAS"].rstrip().endswith("end.")
+    assert otchlan_bundle["TPD0CFB.PAS"].rstrip().endswith("end.")
 
 
 @pytest.mark.slow

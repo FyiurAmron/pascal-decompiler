@@ -42,7 +42,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      (blocked: needs OTCHLAN-class demand).
 
 3. OTCHLAN round trip as far as stock TPC 7.x allows.
-   - Reconstruct the 65280 image bytes beyond the code segment.
+   - Units link in original relative order (backward
+     references absorbed into the callee group; 1B4C init
+     regenerates from its init section - see analysis-log
+     2026-10-12). Remaining: exact paragraphs (entry
+     rebasing) and the 65280 image bytes beyond the code
+     segment.
    - Rebase OTCHLAN 1B4Ch entries (its video-detect region
      carries a game patch, so entry rebasing is unproven
      there). Its System segment matches the in-repo

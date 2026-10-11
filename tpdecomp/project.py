@@ -229,6 +229,48 @@ def _member_stock_note(data: bytes, para: int, kinds: Dict[int, str],
             by_unit.values())) + " }\n")
 
 
+def _startup_init_call(paragraph: int, inits: Dict[int, int],
+                       unit_entries: Dict[int, Dict[int, str]],
+                       kinds: Dict[int, str], demoted: Dict[int, str],
+                       declared: Set[str]) -> Optional[str]:
+    """Name of the startup-called init entry, if the unit needs an init section.
+
+    The original startup calls each unit's init directly; TPC
+    regenerates that call only from a `begin...end.` init
+    section. System-kind and demoted units are covered already
+    (TPC's own System, the linked stock unit) and stay
+    init-less; an app unit whose traced init entry is a
+    declared external gains `begin <entry>; end.` so the call -
+    and the init order it anchors - survives the rebuild.
+    """
+    if kinds.get(paragraph) != "unit" or paragraph in demoted:
+        return None
+    init_off = inits.get(paragraph)
+    if init_off is None:
+        return None
+    name = (unit_entries.get(paragraph) or {}).get(init_off)
+    if name is None or name not in declared:
+        return None
+    return name
+
+
+def _init_tail(paragraphs: List[int], inits: Dict[int, int],
+               unit_entries: Dict[int, Dict[int, str]],
+               kinds: Dict[int, str], demoted: Dict[int, str],
+               extra_publics: Dict[int, Dict[str, int]]) -> str:
+    """Closing `begin...end.` when a member owns the startup init call, else `end.`."""
+    for paragraph in paragraphs:
+        call = _startup_init_call(
+            paragraph, inits, unit_entries, kinds, demoted,
+            set(extra_publics.get(paragraph, ())))
+        if call is not None:
+            return ("{ startup calls " + call + " as this unit's init "
+                    "(see unit_init_entries): the init section makes TPC "
+                    "regenerate that call }\n"
+                    f"begin\n  {call};\nend.\n")
+    return "end.\n"
+
+
 def _strongly_connected(dependencies: Dict[int, Set[int]]) -> List[List[int]]:
     """Strongly connected paragraph groups of the uses graph.
 
@@ -458,17 +500,62 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # multi-node strongly connected group therefore decodes
     # never (half-Pascal would orphan the other half's bytes)
     # and emits as a single PAS linking every member OBJ;
-    # cross-member fixups stay ordinary OMF externals. DAG
-    # inputs collapse to singletons and behave exactly as
+    # cross-member fixups stay ordinary OMF externals. Groups
+    # joined by backward references merge the same way below.
+    # DAG inputs collapse to singletons and behave exactly as
     # before. Groups with a demoted or non-unit member,
     # non-adjacent members, or a twice-claimed public name
     # keep the historical ValueError below.
     groups = _strongly_connected(dependencies)
+    # Backward references join their ends into one group: under
+    # TPC's verified order (probes ORD/ORDEXT in
+    # build/tmp/ordprobe: init in uses order deps-first, link in
+    # reverse init order, and an OBJ external never resolves
+    # without a uses edge) a unit links strictly before the
+    # units it uses, so a reference pointing backward in image
+    # order proves its ends cannot be separate units - keeping
+    # the edge misorders them (17C6 would link before D57
+    # against the original layout), dropping it fails the
+    # compile (Error 46). Union-find absorbs such callers into
+    # the callee's group; forward edges stay uses edges below.
+    # Intra-group OMF externals resolve in the merged unit's own
+    # scope, so no uses edge is needed for them.
     rep_of: Dict[int, int] = {}
     for group in groups:
         rep = min(group)
         for para in group:
             rep_of[para] = rep
+    parent = {para: rep_of[para] for para in code_units}
+
+    def find(paragraph: int) -> int:
+        while parent[paragraph] != paragraph:
+            parent[paragraph] = parent[parent[paragraph]]
+            paragraph = parent[paragraph]
+        return paragraph
+
+    for source, targets in dependencies.items():
+        for target in targets:
+            if target < source:
+                other, here = find(target), find(source)
+                parent[max(other, here)] = min(other, here)
+    joined: Dict[int, List[int]] = {}
+    for para in code_units:
+        joined.setdefault(find(para), []).append(para)
+    groups = [sorted(members) for members in joined.values()]
+    rep_of = {}
+    for group in groups:
+        rep = min(group)
+        for para in group:
+            rep_of[para] = rep
+    # Forward references become uses edges below; backward ones
+    # were absorbed above, so none remain across groups (kept as
+    # a filter for safety, and to retire intra-group edges that
+    # never reach a uses clause).
+    dependencies = {
+        source: {target for target in targets
+                 if rep_of[target] >= rep_of[source]}
+        for source, targets in dependencies.items()
+    }
     merged_members: Set[int] = set()
     for group in groups:
         if len(group) < 2:
@@ -719,7 +806,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     f" external;\n"
                     for member in members
                     for extra in sorted(extra_publics[member]))
-                + "end.\n"
+                + _init_tail(members, inits, unit_entries, kinds,
+                             demoted, extra_publics)
             )
         else:
             object_name = unit_name + ".OBJ"
@@ -775,7 +863,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                    if dependencies[start_para] else "")
                 + f"procedure {symbol}; external;\n"
                 + external_declarations
-                + "end.\n"
+                + _init_tail([start_para], inits, unit_entries, kinds,
+                             demoted, extra_publics)
             )
         objects[object_name] = make_binary_object(
             mz.image[start:end], symbol,

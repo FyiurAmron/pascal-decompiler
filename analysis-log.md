@@ -3661,3 +3661,32 @@ and (25, 0) throughout and are omitted.
   asserts. OTCHLAN's remaining bulk is genuinely
   uncovered families (dispatch chains, multi-arg/Crt
   calls, indexed stores - items 4/5), not overtuning.
+
+- OTCHLAN unit order + init call 2026-10-12: the bundle
+  linked units as CFB, 17C6, D57 against the original
+  CFB, D57, 13ED, 17C6, and dropped the `lcall 1B4C:000D`
+  startup init with no regeneration. Two probe-backed
+  findings drove the fix (probes ORD/ORDEXT in
+  build/tmp/ordprobe, 7.0 and 7.01 agree): TPC inits in
+  uses order deps-first and links in reverse init order,
+  so a unit links strictly before the units it uses; and
+  an OBJ external never resolves without a uses edge
+  (Error 46). 17C6's 39 direct far calls into D57/13ED
+  therefore prove those segments cannot be separate units
+  - keeping the edge misorders them, dropping it breaks
+  the compile - so backward references join the merge
+  criterion alongside cycles (union-find over backward
+  edges after SCC; forward edges stay uses edges; OMF
+  externals stay raw). The merged TPD0D57 now links
+  three OBJs in original paragraph order, the MAP reads
+  Otchlan, CFB, D57, 1B44, 1B4C, 1BAE, 1CDD, System, and
+  BOMBKI is byte-identical (no backward edges there).
+  The startup init regenerates from a new `begin P000D;
+  end.` section on TPD1B4C (traced via
+  unit_init_entries; system-kind and demoted units stay
+  init-less - TPC's own System, the linked stock unit);
+  the rebuilt head reads `lcall System:0; lcall
+  unit-init:0` like the original. Pinned by the extended
+  merge test, the init-section test, and MAP-order plus
+  startup-call asserts in the link test. Exact paragraphs
+  still await entry rebasing (item 3).
