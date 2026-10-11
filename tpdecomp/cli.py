@@ -231,9 +231,14 @@ def _object_marker(files, filename: str) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="tpdecomp", description=__doc__)
     ap.add_argument("input", help="EXE or TPU file produced by Turbo Pascal 5.5 / 7.0")
-    ap.add_argument("-o", "--output", help="write PAS here (default: stdout)")
+    ap.add_argument("-o", "--output",
+                    help="write single-file PAS here (default: stdout; needs --only-main)")
     ap.add_argument("-p", "--project-dir",
-                      help="write a multi-file TP 7.0 project bundle here")
+                    help="write a multi-file TP 7.0 project bundle here "
+                         "(required unless --only-main)")
+    ap.add_argument("-m", "--only-main", action="store_true",
+                    help="emit only the main program as single-file Pascal "
+                         "instead of the default bundle")
     ap.add_argument("-s", "--system-names", action="store_true",
                     help="name TP 7.0 System calls from the bundled symbols (comments only)")
     ap.add_argument("-d", "--detect", action="store_true",
@@ -243,15 +248,22 @@ def main(argv=None) -> int:
     ap.add_argument("--force-extract-signatures", action="store_true",
                     help="re-extract library signatures instead of reusing the build cache")
     ap.add_argument("--no-ledger", action="store_true",
-                    help="skip the link-and-compare ledger after --project-dir")
+                    help="skip the link-and-compare ledger (bundle mode only)")
     a = ap.parse_args(argv)
     data = open(a.input, "rb").read()
     if a.detect:
         art = detect(data)
         print(f"{art.kind} version={art.version} verified={art.verified} ({art.detail})")
         return 0
-    if a.project_dir and a.output:
-        ap.error("--project-dir and --output cannot be combined")
+    if a.only_main and a.project_dir:
+        ap.error("--only-main and --project-dir cannot be combined")
+    if a.only_main and a.no_ledger:
+        ap.error("--no-ledger needs bundle mode (it is the default)")
+    if not a.only_main and not a.project_dir:
+        ap.error("--project-dir is required (the bundle is the default; "
+                 "--only-main for single-file output)")
+    if not a.only_main and a.output:
+        ap.error("--output needs --only-main (the bundle writes into --project-dir)")
     symbols = load_system_symbols() if a.system_names else None
     start = time.monotonic()
     if a.force_extract_signatures:
@@ -285,7 +297,7 @@ def main(argv=None) -> int:
         def done(message):
             print(f"\n{message}", file=sys.stderr)
     try:
-        if a.project_dir:
+        if not a.only_main:
             files = reconstruct_bundle(data, a.input, far_names=symbols,
                                        progress=log)
             directory = Path(a.project_dir)

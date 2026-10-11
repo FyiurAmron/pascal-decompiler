@@ -336,15 +336,34 @@ def test_cli_progress_reports_phases(tmp_path, capsys):
     from tpdecomp.cli import main
     p = tmp_path / "x.exe"
     p.write_bytes(fx("tp70", "HELLO.EXE"))
-    assert main([str(p)]) == 0
+    assert main([str(p), "--only-main"]) == 0
     captured = capsys.readouterr()
     assert "program X;" in captured.out
     assert "analyse:" not in captured.err
     assert "tpdecomp: x.exe" in captured.err
     assert "PAS lines on stdout" in captured.err
     assert captured.err.count(".") >= 3
-    assert main([str(p), "-v"]) == 0
+    assert main([str(p), "--only-main", "-v"]) == 0
     assert "s] analyse:" in capsys.readouterr().err
+
+
+def test_cli_requires_project_dir_or_only_main(tmp_path, capsys):
+    """Bundle is the default: bare input and mixed modes fail loudly."""
+    from tpdecomp.cli import main
+    p = tmp_path / "x.exe"
+    p.write_bytes(fx("tp70", "HELLO.EXE"))
+    with pytest.raises(SystemExit):
+        main([str(p)])
+    with pytest.raises(SystemExit):
+        main([str(p), "--only-main", "--project-dir",
+              str(tmp_path / "bundle")])
+    with pytest.raises(SystemExit):
+        main([str(p), "-o", str(tmp_path / "x.pas")])
+    with pytest.raises(SystemExit):
+        main([str(p), "--only-main", "--no-ledger"])
+    assert main([str(p), "--only-main",
+                 "-o", str(tmp_path / "x.pas")]) == 0
+    assert (tmp_path / "x.pas").read_text().startswith("{ tpdecomp:")
 
 
 def test_dots_shift_hue_thirty_degrees():
@@ -420,12 +439,12 @@ def test_dots_color_only_on_live_terminal(tmp_path, monkeypatch):
     monkeypatch.setenv("TERM", "xterm")
     p = tmp_path / "x.exe"
     p.write_bytes(fx("tp70", "HELLO.EXE"))
-    assert main([str(p), "-o", str(tmp_path / "x.pas")]) == 0
+    assert main([str(p), "--only-main", "-o", str(tmp_path / "x.pas")]) == 0
     assert "\x1b[" not in stub.text
     assert stub.text.count(".") >= 3
     monkeypatch.delenv("NO_COLOR")
     stub.text = ""
-    assert main([str(p), "-o", str(tmp_path / "x.pas")]) == 0
+    assert main([str(p), "--only-main", "-o", str(tmp_path / "x.pas")]) == 0
     assert stub.text.count("\x1b[38;2;") >= 3
     assert stub.text.count("\x1b[0m") >= 3
     # Banner rainbows the brand and whitens the filename; the
@@ -434,7 +453,7 @@ def test_dots_color_only_on_live_terminal(tmp_path, monkeypatch):
     assert "\x1b[97mx.exe\x1b[0m" in stub.text
     monkeypatch.setenv("TERM", "dumb")
     stub.text = ""
-    assert main([str(p), "-o", str(tmp_path / "x.pas")]) == 0
+    assert main([str(p), "--only-main", "-o", str(tmp_path / "x.pas")]) == 0
     assert "\x1b[" not in stub.text
 
 
@@ -527,15 +546,15 @@ def test_cli(tmp_path, capsys):
     p.write_bytes(fx("tp70", "HELLO.EXE"))
     assert main(["--detect", str(p)]) == 0
     assert "version=7.0" in capsys.readouterr().out
-    assert main([str(p)]) == 0
+    assert main([str(p), "--only-main"]) == 0
     assert "program X;" in capsys.readouterr().out
     p = Path(__file__).parent / "BOMBKI.EXE"
     out = tmp_path / "bombki.pas"
-    assert main([str(p), "-o", str(out)]) == 0
+    assert main([str(p), "--only-main", "-o", str(out)]) == 0
     assert b"0E0h" in out.read_bytes()
     q = tmp_path / "u.tpu"
     q.write_bytes(fx("tp55", "UNIT1.TPU"))
-    assert main([str(q)]) == 0
+    assert main([str(q), "--only-main"]) == 0
     assert "unit u" in capsys.readouterr().out.lower()
 
 
@@ -549,6 +568,8 @@ def test_cli_short_flags_match_long_ones(tmp_path, capsys):
     assert main([str(p), "-p", str(out)]) == 0
     assert (out / "X.PAS").exists() or list(out.iterdir())
     assert main(["-s", "-d", str(p)]) == 0
+    assert main([str(p), "-m", "-o", str(tmp_path / "m.pas")]) == 0
+    assert (tmp_path / "m.pas").read_text().startswith("{ tpdecomp:")
 
 
 def test_code_ratio_counts_blocks():

@@ -2,8 +2,9 @@
 
 ```
 python3 de.py --detect FOO.EXE        # kind + Turbo Pascal version (5.5 / 7.0)
-python3 de.py FOO.EXE -o FOO.PAS      # reconstructed program
-python3 de.py FOO.TPU -o FOO.PAS      # reconstructed unit
+python3 de.py FOO.EXE -p PROJ         # multi-file project bundle in PROJ/
+python3 de.py FOO.EXE -m -o FOO.PAS   # main program only, single file
+python3 de.py FOO.TPU -m -o FOO.PAS   # reconstructed unit
 ```
 Progress goes to stderr (stdout stays clean PAS): a `tpdecomp: <input>`
 banner line leads (brand tinted, filename white), then one dot
@@ -11,7 +12,7 @@ per phase plus a summary with elapsed time; `-v` prints each
 phase with its timing instead of dots. On a live terminal each
 dot cycles hue (30 degrees per dot) and verbose lines paint
 gray time, cyan step, yellow numbers; pipes, `NO_COLOR`, and
-dumb terminals stay plain. With `--project-dir` the bundle is
+dumb terminals stay plain. In bundle mode (the default) the bundle is
 linked first when a toolchain and DOSBox-X are available
 (skipped otherwise, `--no-ledger` forces the skip), and one
 combined table follows: per file, pascal/asm/%pas columns
