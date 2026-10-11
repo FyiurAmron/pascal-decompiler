@@ -3543,6 +3543,18 @@ and (25, 0) throughout and are omitted.
   exist) and no uncollapsed shape of either form remains
   anywhere. Stage 5 done.
 
+- Unification stage 6 verdict 2026-10-11: multi-test
+  repeats have no main-level sites - there is nothing to
+  converge. BOMBKI main holds zero near-form repeat
+  exits (its 30 backward jumps all target converted
+  far/bool tops, plus one while-test); OTCHLAN main
+  holds 9 single-test near-form exits, all testing an
+  unnamed byte with no var model, so they stay bytes
+  (byte-kind naming is a separate track). Pinned by
+  test_no_multi_test_until_in_main (no `until (A) and`
+  in main outputs, no `until` at all in OTCHLAN main);
+  units keep their multi-test machinery. Stage 6 done.
+
 - Unification stage 7 verdict 2026-10-11: triage is
   complete - every remaining family has a stay-verdict
   or an owner. Length landed (d1421cd); the verdict
@@ -3556,15 +3568,16 @@ and (25, 0) throughout and are omitted.
   driver, pre-entry) remain.
 
 - Unification stage 8 2026-10-11: Write recognition
-  converged. Main's narrow-first cascade
-  (writeln_call, write_mixed_call) matches a strict
-  subset of the shared compositional write_stmt both
-  units commit through (all 259 narrow hits on the
-  corpus agree on length and groups), so
-  _body_write_sites runs one shared scan; pre-entry
-  keeps its narrow scanners until stage 11. Read/call
+  converged - the main-body narrow-first cascade
+  (writeln_call, write_mixed_call) is redundant with the
+  shared compositional write_stmt both units commit
+  through (every narrow hit on the corpus is a
+  write_stmt hit with identical length and groups:
+  230 + 29 in BOMBKI, none elsewhere), so
+  _body_write_sites runs one shared scan. Read/call
   recognizers were already shared; guards, rendering,
-  and metric stay backend-specific by design. Pinned
+  and metric stay backend-specific by design
+  (splitter labels/taken-ranges vs run pools). Pinned
   by test_narrow_write_shapes_are_write_stmt_subset;
   BOMBKI bundle byte-identical, gate passes.
 
@@ -3585,33 +3598,15 @@ and (25, 0) throughout and are omitted.
   (92 statements, each interface-declared). Stage 9
   done; stages 10-11 remain.
 
-- Unification stage 8 2026-10-11: Write recognition
-  converged - the main-body narrow-first cascade
-  (writeln_call, write_mixed_call) is redundant with the
-  shared compositional write_stmt both units commit
-  through (every narrow hit on the corpus is a
-  write_stmt hit with identical length and groups:
-  230 + 29 in BOMBKI, none elsewhere), so
-  _body_write_sites runs one shared scan. Read/call
-  recognizers were already shared; guards, rendering,
-  and metric stay backend-specific by design
-  (splitter labels/taken-ranges vs run pools). Pinned
-  by test_narrow_write_shapes_are_write_stmt_subset;
-  BOMBKI bundle byte-identical, gate passes. Main
-  far-calls to unit entries (92 asm sites; units spell
-  near-calls Pascal) stay open as stage 9 - probe
-  FARCALL in build/tmp/ shows both spellings emit the
-  identical far transfer, so conversion needs only
-  scan/commit/emit plus metric, gate-verified.
-
-- Unification stage 6 verdict 2026-10-11: multi-test
-  repeats have no main-level sites - there is nothing to
-  converge. BOMBKI main holds zero near-form repeat
-  exits (its 30 backward jumps all target converted
-  far/bool tops, plus one while-test); OTCHLAN main
-  holds 9 single-test near-form exits, all testing an
-  unnamed byte with no var model, so they stay bytes
-  (byte-kind naming is a separate track). Pinned by
-  test_no_multi_test_until_in_main (no `until (A) and`
-  in main outputs, no `until` at all in OTCHLAN main);
-  units keep their multi-test machinery. Stage 6 done.
+- Unification stage 10 2026-10-11: one shared
+  position-major scan driver (`_drive_scan`, verdict
+  protocol commit/next/skip/abort) called by both
+  backends - units route their 26-row table through
+  it, and main's 9 simple scans (random through byte
+  chains, in current scan order) are rows through it
+  too. If/goto/or arbitration, repeat spans, writes,
+  emission, and the splitter stay explicit passes:
+  they need the global candidate picture no row can
+  see. Pure refactor, identical on the corpus (no
+  cross-family byte competition; BOMBKI and OTCHLAN
+  bundles byte-identical, full suite green).

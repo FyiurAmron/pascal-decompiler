@@ -31,7 +31,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _byte_cell_names, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _byte_cell_names, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -1201,24 +1201,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
         ("word_copy", attempt_word_copy),
         ("near_call", attempt_near_call),
     ]
-    pos = 0
-    while pos < len(instructions):
-        if pos in consumed:
-            pos += 1
-            continue
-        for _, attempt in table:
-            verdict = attempt(pos)
-            if verdict == "next":
-                continue
-            if verdict == "skip":
-                pos += 1
-            elif verdict == "abort":
-                return None
-            else:
-                pos = verdict[1]
-            break
-        else:
-            pos += 1
+    if _drive_scan(len(instructions), table,
+                   skip=lambda pos: pos in consumed) is None:
+        return None
     starts = set(found.flats) | set(found.conds) | set(found.ors)
     for addr in list(found.gotos):
         # Forward-goto fixup: labels resolve after the scan,

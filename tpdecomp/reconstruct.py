@@ -3272,6 +3272,44 @@ def _fuse_then_begin(lines: List[_Line]) -> None:
     lines[:] = out
 
 
+def _drive_scan(count: int,
+                rows: List[Tuple[str, Callable[[int], object]]],
+                skip: Optional[Callable[[int], bool]] = None
+                ) -> Optional[bool]:
+    """Position-major single pass over attempt rows (shared scan driver).
+
+    Each row tries its shapes at one position and answers with a
+    verdict: ("commit", stop) claims through stop, "next" falls
+    through to the next row, "skip" advances one position,
+    "abort" fails the whole scan. Positions the `skip`
+    predicate claims are bypassed (consumed ranges). True on
+    a clean pass, None on abort. Units drive their shape
+    table through it; main drives its simple-scan rows the
+    same way, with arbitration passes staying explicit -
+    those need the global candidate picture, which no row
+    can see.
+    """
+    pos = 0
+    while pos < count:
+        if skip is not None and skip(pos):
+            pos += 1
+            continue
+        for _, attempt in rows:
+            verdict = attempt(pos)
+            if verdict == "next":
+                continue
+            if verdict == "skip":
+                pos += 1
+            elif verdict == "abort":
+                return None
+            else:
+                pos = verdict[1]
+            break
+        else:
+            pos += 1
+    return True
+
+
 def _body_items(split: Split, labels: Dict[int, str],
                 system_seg: Optional[int],
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
@@ -3341,326 +3379,338 @@ def _body_items(split: Split, labels: Dict[int, str],
         write_sites.update(writes)
         for _, _, _, _, taken, _ in write_sites.values():
             consumed.update(taken)
-    if helpers is not None and var_names is not None:
-        for n in range(len(split.body)):
-            first = split.body[n].addr
-            if first in consumed:
-                continue
-            got = random_call(split.body, n, helpers)
-            if got is None:
-                continue
-            var_off, limit, is_var, inc, length = got
-            entry = var_names.get(var_off)
+    call_sites: Dict[int, Tuple[str, int]] = {}
+    readint_sites: Dict[int, Tuple[int, str, str, bool, int]] = {}
+    close_sites: Dict[int, Tuple[int, str, int]] = {}
+    randomize_sites: Dict[int, int] = {}
+    arith_sites: Dict[int, Tuple[str, str, int]] = {}
+    def attempt_random(pos):
+        first = split.body[pos].addr
+        got = random_call(split.body, pos, helpers)
+        if got is None:
+            return "next"
+        var_off, limit, is_var, inc, length = got
+        entry = var_names.get(var_off)
+        if entry is None or entry[1] not in ("word", "integer"):
+            return "next"
+        if is_var:
+            lentry = var_names.get(limit)
+            if lentry is None or lentry[1] not in ("word", "integer"):
+                return "next"
+            limit_text = lentry[0]
+        else:
+            limit_text = str(limit)
+        taken = [first]
+        cost = len(split.body[pos].raw)
+        m = pos + 1
+        while cost < length and m < len(split.body):
+            taken.append(split.body[m].addr)
+            cost += len(split.body[m].raw)
+            m += 1
+        if cost != length or any(addr in labels for addr in taken[1:]):
+            return "next"
+        random_sites[first] = (entry[0], limit_text, inc, length)
+        consumed.update(taken)
+        return ("commit", pos + len(taken))
+
+    def attempt_readln(pos):
+        first = split.body[pos].addr
+        got = readln_call(split.body, pos, helpers)
+        if got is None:
+            return "next"
+        file_off, str_off, maxlen, length = got
+        if maxlen != 0xFF or file_off not in text_names \
+                or str_off not in string_names:
+            return "next"
+        taken = [first]
+        cost = len(split.body[pos].raw)
+        m = pos + 1
+        while cost < length and m < len(split.body):
+            taken.append(split.body[m].addr)
+            cost += len(split.body[m].raw)
+            m += 1
+        if cost != length or any(addr in labels for addr in taken[1:]):
+            return "next"
+        readln_sites[first] = (file_off, text_names[file_off],
+                               string_names[str_off], length)
+        consumed.update(taken)
+        return ("commit", pos + len(taken))
+
+    def attempt_trivial(pos):
+        first = split.body[pos].addr
+        got = trivial_call(split.body, pos, unit_entries, sigs or {})
+        if got is None:
+            return "next"
+        name, args, length = got
+        if not args and (
+                repeat_bool_end(split.body, pos) is not None
+                or repeat_bool_far_end(split.body, pos)
+                is not None):
+            # A bare call opening a boolean loop exit stays
+            # for the repeat pass: consuming it here as a
+            # result-discarding statement would break the
+            # loop shape. Shape-based, not name-based.
+            return "next"
+        if not args:
+            arg_text = ""
+        elif args[0][0] == "imm":
+            arg_text = str(args[0][1])
+        else:
+            entry = var_names.get(args[0][1])
             if entry is None or entry[1] not in ("word", "integer"):
-                continue
-            if is_var:
-                lentry = var_names.get(limit)
-                if lentry is None or lentry[1] not in ("word", "integer"):
-                    continue
-                limit_text = lentry[0]
-            else:
-                limit_text = str(limit)
-            taken = [first]
-            cost = len(split.body[n].raw)
-            m = n + 1
-            while cost < length and m < len(split.body):
-                taken.append(split.body[m].addr)
-                cost += len(split.body[m].raw)
-                m += 1
-            if cost != length or any(addr in labels for addr in taken[1:]):
-                continue
-            random_sites[first] = (entry[0], limit_text, inc, length)
-            consumed.update(taken)
+                return "next"
+            arg_text = entry[0]
+        taken = [first]
+        cost = len(split.body[pos].raw)
+        m = pos + 1
+        while cost < length and m < len(split.body):
+            taken.append(split.body[m].addr)
+            cost += len(split.body[m].raw)
+            m += 1
+        if cost != length or any(addr in labels for addr in taken[1:]):
+            return "next"
+        trivial_sites[first] = (name, arg_text, length)
+        consumed.update(taken)
+        return ("commit", pos + len(taken))
+
+    def attempt_call(pos):
+        first = split.body[pos].addr
+        ins = split.body[pos]
+        if ins.mnemonic != "lcall" or ins.far_call is None:
+            return "next"
+        seg, off = ins.far_call
+        if seg == system_seg or seg not in code_units:
+            return "next"
+        if code_units[seg][0].startswith("_"):
+            # Demoted stock units keep the trivial path:
+            # their P-numbered entries name nothing linkable.
+            return "next"
+        name = (unit_entries.get(seg) or {}).get(off)
+        if name is None:
+            return "next"
+        if repeat_bool_end(split.body, pos) is not None \
+                or repeat_bool_far_end(split.body, pos) is not None:
+            # Same guard as trivial_sites above: a bare call
+            # opening a boolean loop exit belongs to the loop.
+            return "next"
+        call_sites[first] = (name, len(ins.raw))
+        consumed.add(first)
+        return ("commit", pos + 1)
+
+    def attempt_readint(pos):
+        first = split.body[pos].addr
+        got = read_int_call(split.body, pos, helpers)
+        if got is None:
+            return "next"
+        file_off, dest, terminator, length = got
+        if file_off not in text_names:
+            return "next"
+        if dest[0] == "word":
+            entry = var_names.get(dest[1])
+            if entry is None or entry[1] not in ("word", "integer"):
+                return "next"
+        elif dest[0] == "long":
+            entry = var_names.get(dest[1])
+            if entry is None or entry[1] != "longint":
+                return "next"
+        else:
+            return "next"
+        taken = [first]
+        cost = len(split.body[pos].raw)
+        m = pos + 1
+        while cost < length and m < len(split.body):
+            taken.append(split.body[m].addr)
+            cost += len(split.body[m].raw)
+            m += 1
+        if cost != length or any(addr in labels for addr in taken[1:]):
+            return "next"
+        readint_sites[first] = (file_off, text_names[file_off],
+                                entry[0], terminator, length)
+        consumed.update(taken)
+        return ("commit", pos + len(taken))
+
+    def attempt_close(pos):
+        first = split.body[pos].addr
+        got = close_call(split.body, pos, helpers)
+        if got is None:
+            return "next"
+        file_off, length = got
+        # Close always names its file; the standard pair stays
+        # implicit-only and is never closed in application code.
+        if file_off not in text_names \
+                or file_off in (STANDARD_INPUT, STANDARD_OUTPUT):
+            return "next"
+        taken = [first]
+        cost = len(split.body[pos].raw)
+        m = pos + 1
+        while cost < length and m < len(split.body):
+            taken.append(split.body[m].addr)
+            cost += len(split.body[m].raw)
+            m += 1
+        if cost != length or any(addr in labels for addr in taken[1:]):
+            return "next"
+        close_sites[first] = (file_off, text_names[file_off], length)
+        consumed.update(taken)
+        return ("commit", pos + len(taken))
+
+    def attempt_randomize(pos):
+        first = split.body[pos].addr
+        length = randomize_call(split.body, pos, helpers)
+        if length is None:
+            return "next"
+        randomize_sites[first] = length
+        consumed.add(first)
+        return ("commit", pos + 1)
+
+    def attempt_arith(pos):
+        first = split.body[pos].addr
+        rendered: Optional[Tuple[str, str, int]] = None
+        got_long = long_arith_assign(split.body, pos)
+        if got_long is not None:
+            lo, src, op, arg, is_imm, sext, length = got_long
+            entry = var_names.get(lo)
+            if entry is not None and entry[1] == "longint":
+                if op == "=":
+                    rendered = (entry[0], "0", length)
+                elif is_imm and arg is not None:
+                    rendered = (entry[0],
+                                f"{entry[0]} {op} {arg}", length)
+                elif not is_imm:
+                    ventry = var_names.get(src)
+                    if ventry is not None \
+                            and ventry[1] == (sext or ""):
+                        rendered = (entry[0],
+                                    f"{entry[0]} + {ventry[0]}", length)
+        if rendered is None:
+            got_zero = word_zero_assign(split.body, pos)
+            if got_zero is not None:
+                dest, length = got_zero
+                entry = var_names.get(dest)
+                if entry is not None \
+                        and entry[1] in ("word", "integer"):
+                    rendered = (entry[0], "0", length)
+        if rendered is None:
+            got_arith = word_arith_assign(split.body, pos)
+            if got_arith is not None:
+                dest, src, op, arg, is_imm, length = got_arith
+                entry = var_names.get(dest)
+                sentry = var_names.get(src)
+                if entry is not None \
+                        and entry[1] in ("word", "integer") \
+                        and sentry is not None \
+                        and sentry[1] in ("word", "integer"):
+                    if is_imm:
+                        value = arg
+                        if entry[1] == "integer" and value >= 0x8000:
+                            value -= 0x10000
+                        rendered = (entry[0],
+                                    f"{sentry[0]} {op} {value}", length)
+                    else:
+                        aentry = var_names.get(arg)
+                        # Mixed word/integer pairs widen to 32-bit
+                        # under TPC (probe ARTOP3); only same-kind
+                        # pairs reproduce these bytes.
+                        if aentry is not None and aentry[1] in (
+                                "word", "integer") \
+                                and aentry[1] == sentry[1]:
+                            rendered = (entry[0],
+                                        f"{sentry[0]} {op} "
+                                        f"{aentry[0]}", length)
+        if rendered is None:
+            return "next"
+        _, _, length = rendered
+        taken = [first]
+        cost = len(split.body[pos].raw)
+        m = pos + 1
+        while cost < length and m < len(split.body):
+            taken.append(split.body[m].addr)
+            cost += len(split.body[m].raw)
+            m += 1
+        if cost != length or any(addr in labels for addr in taken[1:]):
+            return "next"
+        arith_sites[first] = rendered
+        consumed.update(taken)
+        return ("commit", pos + len(taken))
+
+    def attempt_byte(pos):
+        first = split.body[pos].addr
+        rendered: Optional[Tuple[str, str, int]] = None
+        bhit = byte_const_assign(split.body[pos])
+        if bhit is not None:
+            entry = var_names.get(bhit[0])
+            if entry is not None and entry[1] == "byte":
+                rendered = (entry[0], str(bhit[1]), 5)
+        if rendered is None:
+            bs = byte_self_arith(split.body, pos)
+            if bs is not None:
+                off, oper, arg, blen = bs
+                entry = var_names.get(off)
+                if entry is not None and entry[1] == "byte":
+                    rendered = (entry[0],
+                                f"ShortInt({entry[0]}) {oper} {arg}",
+                                blen)
+        if rendered is None:
+            bw = byte_add_word(split.body, pos)
+            if bw is not None:
+                soff, woff, boff, blen = bw
+                entry = var_names.get(woff)
+                stored = var_names.get(soff)
+                bentry = var_names.get(boff)
+                if entry is not None \
+                        and entry[1] in ("word", "integer") \
+                        and stored is not None \
+                        and stored[1] in ("word", "integer") \
+                        and bentry is not None \
+                        and bentry[1] == "byte":
+                    rendered = (stored[0],
+                                f"{entry[0]} + ShortInt({bentry[0]})",
+                                blen)
+        if rendered is None:
+            return "next"
+        _, _, length = rendered
+        taken = [first]
+        cost = len(split.body[pos].raw)
+        m = pos + 1
+        while cost < length and m < len(split.body):
+            taken.append(split.body[m].addr)
+            cost += len(split.body[m].raw)
+            m += 1
+        if cost != length or any(addr in labels for addr in taken[1:]):
+            return "next"
+        arith_sites[first] = rendered
+        consumed.update(taken)
+        return ("commit", pos + len(taken))
+
+    # Simple per-position scans as rows, in current scan order.
+    # The or/if/goto/strassign arbitration and the repeat pass
+    # stay explicit below: they need the global candidate
+    # picture, which no row can see.
+    rows = []
+    if helpers is not None and var_names is not None:
+        rows.append(("random", attempt_random))
     if helpers is not None and var_names is not None:
         text_names = {off: name for off, (name, kind)
                       in var_names.items() if kind == "text"}
         string_names = {off: name for off, (name, kind)
                         in var_names.items() if kind == "string"}
-        for n in range(len(split.body)):
-            first = split.body[n].addr
-            if first in consumed:
-                continue
-            got = readln_call(split.body, n, helpers)
-            if got is None:
-                continue
-            file_off, str_off, maxlen, length = got
-            if maxlen != 0xFF or file_off not in text_names \
-                    or str_off not in string_names:
-                continue
-            taken = [first]
-            cost = len(split.body[n].raw)
-            m = n + 1
-            while cost < length and m < len(split.body):
-                taken.append(split.body[m].addr)
-                cost += len(split.body[m].raw)
-                m += 1
-            if cost != length or any(addr in labels for addr in taken[1:]):
-                continue
-            readln_sites[first] = (file_off, text_names[file_off],
-                                   string_names[str_off], length)
-            consumed.update(taken)
+        rows.append(("readln", attempt_readln))
     if unit_entries is not None and var_names is not None:
-        for n in range(len(split.body)):
-            first = split.body[n].addr
-            if first in consumed:
-                continue
-            got = trivial_call(split.body, n, unit_entries, sigs or {})
-            if got is None:
-                continue
-            name, args, length = got
-            if not args and (
-                    repeat_bool_end(split.body, n) is not None
-                    or repeat_bool_far_end(split.body, n)
-                    is not None):
-                # A bare call opening a boolean loop exit stays
-                # for the repeat pass: consuming it here as a
-                # result-discarding statement would break the
-                # loop shape. Shape-based, not name-based.
-                continue
-            if not args:
-                arg_text = ""
-            elif args[0][0] == "imm":
-                arg_text = str(args[0][1])
-            else:
-                entry = var_names.get(args[0][1])
-                if entry is None or entry[1] not in ("word", "integer"):
-                    continue
-                arg_text = entry[0]
-            taken = [first]
-            cost = len(split.body[n].raw)
-            m = n + 1
-            while cost < length and m < len(split.body):
-                taken.append(split.body[m].addr)
-                cost += len(split.body[m].raw)
-                m += 1
-            if cost != length or any(addr in labels for addr in taken[1:]):
-                continue
-            trivial_sites[first] = (name, arg_text, length)
-            consumed.update(taken)
-    call_sites: Dict[int, Tuple[str, int]] = {}
+        rows.append(("trivial", attempt_trivial))
     if unit_entries is not None and var_names is not None \
             and code_units is not None:
-        for n in range(len(split.body)):
-            first = split.body[n].addr
-            if first in consumed:
-                continue
-            ins = split.body[n]
-            if ins.mnemonic != "lcall" or ins.far_call is None:
-                continue
-            seg, off = ins.far_call
-            if seg == system_seg or seg not in code_units:
-                continue
-            if code_units[seg][0].startswith("_"):
-                # Demoted stock units keep the trivial path:
-                # their P-numbered entries name nothing linkable.
-                continue
-            name = (unit_entries.get(seg) or {}).get(off)
-            if name is None:
-                continue
-            if repeat_bool_end(split.body, n) is not None \
-                    or repeat_bool_far_end(split.body, n) is not None:
-                # Same guard as trivial_sites above: a bare call
-                # opening a boolean loop exit belongs to the loop.
-                continue
-            call_sites[first] = (name, len(ins.raw))
-            consumed.add(first)
-    readint_sites: Dict[int, Tuple[int, str, str, bool, int]] = {}
-    close_sites: Dict[int, Tuple[int, str, int]] = {}
-    randomize_sites: Dict[int, int] = {}
+        rows.append(("call", attempt_call))
     if helpers is not None and var_names is not None:
         text_names = {off: name for off, (name, kind)
                       in var_names.items() if kind == "text"}
-        for n in range(len(split.body)):
-            first = split.body[n].addr
-            if first in consumed:
-                continue
-            got = read_int_call(split.body, n, helpers)
-            if got is None:
-                continue
-            file_off, dest, terminator, length = got
-            if file_off not in text_names:
-                continue
-            if dest[0] == "word":
-                entry = var_names.get(dest[1])
-                if entry is None or entry[1] not in ("word", "integer"):
-                    continue
-            elif dest[0] == "long":
-                entry = var_names.get(dest[1])
-                if entry is None or entry[1] != "longint":
-                    continue
-            else:
-                continue
-            taken = [first]
-            cost = len(split.body[n].raw)
-            m = n + 1
-            while cost < length and m < len(split.body):
-                taken.append(split.body[m].addr)
-                cost += len(split.body[m].raw)
-                m += 1
-            if cost != length or any(addr in labels for addr in taken[1:]):
-                continue
-            readint_sites[first] = (file_off, text_names[file_off],
-                                    entry[0], terminator, length)
-            consumed.update(taken)
-        for n in range(len(split.body)):
-            first = split.body[n].addr
-            if first in consumed:
-                continue
-            got = close_call(split.body, n, helpers)
-            if got is None:
-                continue
-            file_off, length = got
-            # Close always names its file; the standard pair stays
-            # implicit-only and is never closed in application code.
-            if file_off not in text_names \
-                    or file_off in (STANDARD_INPUT, STANDARD_OUTPUT):
-                continue
-            taken = [first]
-            cost = len(split.body[n].raw)
-            m = n + 1
-            while cost < length and m < len(split.body):
-                taken.append(split.body[m].addr)
-                cost += len(split.body[m].raw)
-                m += 1
-            if cost != length or any(addr in labels for addr in taken[1:]):
-                continue
-            close_sites[first] = (file_off, text_names[file_off], length)
-            consumed.update(taken)
-        for n in range(len(split.body)):
-            first = split.body[n].addr
-            if first in consumed:
-                continue
-            length = randomize_call(split.body, n, helpers)
-            if length is None:
-                continue
-            randomize_sites[first] = length
-            consumed.add(first)
-    arith_sites: Dict[int, Tuple[str, str, int]] = {}
+        rows.extend([("readint", attempt_readint),
+                     ("close", attempt_close),
+                     ("randomize", attempt_randomize)])
     if var_names is not None:
-        for n in range(len(split.body)):
-            first = split.body[n].addr
-            if first in consumed:
-                continue
-            rendered: Optional[Tuple[str, str, int]] = None
-            got_long = long_arith_assign(split.body, n)
-            if got_long is not None:
-                lo, src, op, arg, is_imm, sext, length = got_long
-                entry = var_names.get(lo)
-                if entry is not None and entry[1] == "longint":
-                    if op == "=":
-                        rendered = (entry[0], "0", length)
-                    elif is_imm and arg is not None:
-                        rendered = (entry[0],
-                                    f"{entry[0]} {op} {arg}", length)
-                    elif not is_imm:
-                        ventry = var_names.get(src)
-                        if ventry is not None \
-                                and ventry[1] == (sext or ""):
-                            rendered = (entry[0],
-                                        f"{entry[0]} + {ventry[0]}", length)
-            if rendered is None:
-                got_zero = word_zero_assign(split.body, n)
-                if got_zero is not None:
-                    dest, length = got_zero
-                    entry = var_names.get(dest)
-                    if entry is not None \
-                            and entry[1] in ("word", "integer"):
-                        rendered = (entry[0], "0", length)
-            if rendered is None:
-                got_arith = word_arith_assign(split.body, n)
-                if got_arith is not None:
-                    dest, src, op, arg, is_imm, length = got_arith
-                    entry = var_names.get(dest)
-                    sentry = var_names.get(src)
-                    if entry is not None \
-                            and entry[1] in ("word", "integer") \
-                            and sentry is not None \
-                            and sentry[1] in ("word", "integer"):
-                        if is_imm:
-                            value = arg
-                            if entry[1] == "integer" and value >= 0x8000:
-                                value -= 0x10000
-                            rendered = (entry[0],
-                                        f"{sentry[0]} {op} {value}", length)
-                        else:
-                            aentry = var_names.get(arg)
-                            # Mixed word/integer pairs widen to 32-bit
-                            # under TPC (probe ARTOP3); only same-kind
-                            # pairs reproduce these bytes.
-                            if aentry is not None and aentry[1] in (
-                                    "word", "integer") \
-                                    and aentry[1] == sentry[1]:
-                                rendered = (entry[0],
-                                            f"{sentry[0]} {op} "
-                                            f"{aentry[0]}", length)
-            if rendered is None:
-                continue
-            _, _, length = rendered
-            taken = [first]
-            cost = len(split.body[n].raw)
-            m = n + 1
-            while cost < length and m < len(split.body):
-                taken.append(split.body[m].addr)
-                cost += len(split.body[m].raw)
-                m += 1
-            if cost != length or any(addr in labels for addr in taken[1:]):
-                continue
-            arith_sites[first] = rendered
-            consumed.update(taken)
-    # Byte stores and self-arithmetic (see byte_const_assign and
-    # friends): same arith_sites rendering through the shared
-    # byte-cell model, so the main block handles exactly what
-    # the unit spans handle.
+        rows.append(("arith", attempt_arith))
     if var_names is not None:
-        for n in range(len(split.body)):
-            first = split.body[n].addr
-            if first in consumed:
-                continue
-            rendered: Optional[Tuple[str, str, int]] = None
-            bhit = byte_const_assign(split.body[n])
-            if bhit is not None:
-                entry = var_names.get(bhit[0])
-                if entry is not None and entry[1] == "byte":
-                    rendered = (entry[0], str(bhit[1]), 5)
-            if rendered is None:
-                bs = byte_self_arith(split.body, n)
-                if bs is not None:
-                    off, oper, arg, blen = bs
-                    entry = var_names.get(off)
-                    if entry is not None and entry[1] == "byte":
-                        rendered = (entry[0],
-                                    f"ShortInt({entry[0]}) {oper} {arg}",
-                                    blen)
-            if rendered is None:
-                bw = byte_add_word(split.body, n)
-                if bw is not None:
-                    soff, woff, boff, blen = bw
-                    entry = var_names.get(woff)
-                    stored = var_names.get(soff)
-                    bentry = var_names.get(boff)
-                    if entry is not None \
-                            and entry[1] in ("word", "integer") \
-                            and stored is not None \
-                            and stored[1] in ("word", "integer") \
-                            and bentry is not None \
-                            and bentry[1] == "byte":
-                        rendered = (stored[0],
-                                    f"{entry[0]} + ShortInt({bentry[0]})",
-                                    blen)
-            if rendered is None:
-                continue
-            _, _, length = rendered
-            taken = [first]
-            cost = len(split.body[n].raw)
-            m = n + 1
-            while cost < length and m < len(split.body):
-                taken.append(split.body[m].addr)
-                cost += len(split.body[m].raw)
-                m += 1
-            if cost != length or any(addr in labels for addr in taken[1:]):
-                continue
-            arith_sites[first] = rendered
-            consumed.update(taken)
+        rows.append(("byte", attempt_byte))
+    _drive_scan(len(split.body), rows,
+                skip=lambda pos: split.body[pos].addr in consumed)
     # Then-only numeric ifs (see num_cond): headers with a join past
     # the header, rendered `if A rel B then` with the body running
     # to the join. Jumps never leave a body (no else, break, or
