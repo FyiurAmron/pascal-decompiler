@@ -2438,6 +2438,34 @@ def _drop_dead_plabels(group: List[_Line]) -> None:
                     f"L{target:04X}" in names for target in line.defs))]
 
 
+def _is_dead_asm_label(line: _Line, live: Set[int]) -> bool:
+    """A pure `@L` definition line no jump in its block references.
+
+    The definition's jump dissolved into data when the reference
+    crossed the block (see _data_fallback) or every user
+    converted away; the splitter keeps no other edge to it
+    (dead definitions carry no refs, so _first_crossed never
+    sees them). Labels are zero-width, so dropping the line
+    never moves bytes.
+    """
+    if line.insn is not None or line.stmt or line.call_to is not None \
+            or line.is_comment or line.plabel or line.cont:
+        return False
+    if not line.defs:
+        return False
+    if re.fullmatch(r"\s*@L[0-9A-Fa-f]+\s*:", line.text) is None:
+        return False
+    return not (set(line.defs) & live)
+
+
+def _is_db_line(line: _Line) -> bool:
+    """A `db ...` data line (metric-bearing, non-comment, non-code)."""
+    return line.nbytes > 0 and line.insn is None and not line.stmt \
+        and line.call_to is None and not line.is_comment \
+        and not line.defs and not line.plabel and not line.cont \
+        and re.match(r"\s*db\s", line.text) is not None
+
+
 def _asm_block(lines: List[_Line], indent: str = "  ") -> List[str]:
     """Emit `lines` as asm, breaking the block around Pascal statements.
 
@@ -2450,21 +2478,47 @@ def _asm_block(lines: List[_Line], indent: str = "  ") -> List[str]:
     itself, however, is procedure-scoped, so a BASM jump may target
     one across statements (see _try_pascal_label). Empty input
     emits no block.
+    A pure `@L` definition line whose address no jump in the
+    same block references (see _is_dead_asm_label) is dropped.
+    A run left with no code, data, or label lines (stray
+    notes only) emits unwrapped; a run left with no lines at
+    all emits nothing.
     """
     out: List[str] = []
     open_block = False
+    run: List[_Line] = []
+
+    def flush() -> None:
+        nonlocal open_block
+        if not run:
+            return
+        live = {target for line in run if line.insn is not None
+                for target in (line.refs or ())}
+        kept = [line for line in run
+                if not _is_dead_asm_label(line, live)]
+        del run[:]
+        if not kept:
+            return
+        if not any(line.insn is not None or line.defs
+                   or _is_db_line(line) for line in kept):
+            out.extend(line.text for line in kept)
+            return
+        if not open_block:
+            out.append(f"{indent}asm")
+            open_block = True
+        out.extend(line.text for line in kept)
+
     for line in lines:
         if line.call_to is not None or line.stmt or line.plabel \
                 or line.cont:
+            flush()
             if open_block:
                 out.append(f"{indent}end;")
                 open_block = False
             out.append(line.text)
         else:
-            if not open_block:
-                out.append(f"{indent}asm")
-                open_block = True
-            out.append(line.text)
+            run.append(line)
+    flush()
     if open_block:
         out.append(f"{indent}end;")
     return out

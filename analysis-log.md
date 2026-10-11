@@ -3401,3 +3401,16 @@ and (25, 0) throughout and are omitted.
   differently than the shim-based bundle (265 vs
   264 `G0564 = '` conditions); both compile and
   the bundle gate stays byte-exact.
+
+- Dead asm labels 2026-10-11: conversion work
+  strands `@L` definitions (their jump dissolved
+  into data at a part cut, or every user converted
+  away) - 384 of 607 in BOMBKI.PAS, including two
+  the Write conversion added and whole `asm` blocks
+  holding nothing but an orphaned label. `_asm_block`
+  now drops a pure `@L` definition no jump in the
+  same block references (every live reference was
+  verified to resolve in-block first) and emits no
+  wrapper for runs left empty or holding notes only.
+  BOMBKI.PAS 9906 -> 8940 lines at zero byte cost
+  (labels are zero-width; the gate stays byte-exact).
