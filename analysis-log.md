@@ -3555,6 +3555,25 @@ and (25, 0) throughout and are omitted.
   Stage 7 done; stages 8-11 (family convergence, single
   driver, pre-entry) remain.
 
+- Unification stage 8 2026-10-11: Write recognition
+  converged - the main-body narrow-first cascade
+  (writeln_call, write_mixed_call) is redundant with the
+  shared compositional write_stmt both units commit
+  through (every narrow hit on the corpus is a
+  write_stmt hit with identical length and groups:
+  230 + 29 in BOMBKI, none elsewhere), so
+  _body_write_sites runs one shared scan. Read/call
+  recognizers were already shared; guards, rendering,
+  and metric stay backend-specific by design
+  (splitter labels/taken-ranges vs run pools). Pinned
+  by test_narrow_write_shapes_are_write_stmt_subset;
+  BOMBKI bundle byte-identical, gate passes. Main
+  far-calls to unit entries (92 asm sites; units spell
+  near-calls Pascal) stay open as stage 9 - probe
+  FARCALL in build/tmp/ shows both spellings emit the
+  identical far transfer, so conversion needs only
+  scan/commit/emit plus metric, gate-verified.
+
 - Unification stage 6 verdict 2026-10-11: multi-test
   repeats have no main-level sites - there is nothing to
   converge. BOMBKI main holds zero near-form repeat

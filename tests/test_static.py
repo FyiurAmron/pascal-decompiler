@@ -1023,6 +1023,48 @@ def test_body_word_stores_become_pascal_statements(bombki_text, bombki_analysis)
     assert sum(1 for name, _ in words if name == "G01D6") == 90
 
 
+def test_narrow_write_shapes_are_write_stmt_subset(bombki_analysis):
+    """Stage 8 convergence: narrow scanners match a strict subset.
+
+    Every writeln_call/write_mixed_call hit on the body is a
+    write_stmt hit with identical length, groups, and
+    writeln flag, so the main-body cascade runs one shared
+    scan (units already do). Pre-entry keeps its own
+    scanners until stage 11.
+    """
+    from tpdecomp.disasm import write_stmt
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = bombki_analysis
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    body = split.body
+    narrow = mixed = 0
+    for n in range(len(body)):
+        if body[n].reloc:
+            continue
+        got = writeln_call(body, n, helpers)
+        if got is not None:
+            narrow += 1
+            file_off, literal, length = got
+            shared = write_stmt(body, n, helpers)
+            assert shared is not None and shared[3] == length
+            assert tuple((g[0], g[2]) for g in shared[1]) == (("str", literal),)
+            assert shared[2] is True
+        got = write_mixed_call(body, n, helpers)
+        if got is not None:
+            mixed += 1
+            file_off, long1, lit, long2, char, length = got
+            shared = write_stmt(body, n, helpers)
+            assert shared is not None and shared[3] == length
+            assert tuple((g[0], g[2] if g[0] == "str" else g[1])
+                         for g in shared[1]) == (
+                             ("long", long1), ("str", lit),
+                             ("long", long2), ("char", char))
+            assert shared[2] is False
+    assert (narrow, mixed) == (230, 29)
+
+
 def test_writeln_call_shape_recognised(bombki_analysis):
     """`WriteLn(Text, 'literal')` sites: 230 in BOMBKI, 28 bytes each.
 

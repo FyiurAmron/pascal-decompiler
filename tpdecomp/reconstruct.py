@@ -740,9 +740,11 @@ def _body_write_sites(
     """Convertible body Write/WriteLn sites and their droppable records.
 
     Item 4: the main block lowers Write/WriteLn exactly the way the
-    pre-entry pieces do (see writeln_call, write_mixed_call,
-    write_stmt; probes WL, W5, W678 in build/tmp/), so the same
-    statements convert here. A site converts when its file names a
+    pre-entry pieces do, through the shared compositional
+    write_stmt grammar both units use (probes WL, W5, W678 in
+    build/tmp/) - the narrow writeln_call/write_mixed_call
+    shapes are strict subsets of it, so a single scan
+    suffices here. A site converts when its file names a
     Text variable, every string group's literal names a known
     pre-entry record, every long group names an Integer (a Word
     operand widens with `xor dx, dx`, not `cdq` - probe W5), and no
@@ -789,27 +791,18 @@ def _body_write_sites(
     for n, first in enumerate(body):
         if first.reloc:
             continue
-        got = writeln_call(body, n, helpers)
-        if got is not None:
-            file_off, literal, length = got
-            groups: Tuple[Tuple[str, int], ...] = (("str", literal),)
-            is_writeln = True
-        else:
-            got = write_mixed_call(body, n, helpers)
-            if got is not None:
-                (file_off, long1, literal, long2,
-                 char, length) = got
-                groups = (("long", long1), ("str", literal),
-                          ("long", long2), ("char", char))
-                is_writeln = False
-            else:
-                got = write_stmt(body, n, helpers)
-                if got is None:
-                    continue
-                file_off, raw_groups, is_writeln, length = got
-                groups = tuple(
-                    (g[0], g[2] if g[0] == "str" else g[1])
-                    for g in raw_groups)
+        # One shared scan: the narrow writeln_call and
+        # write_mixed_call shapes match a strict subset of
+        # write_stmt (verified on the corpus - every narrow
+        # hit is a write_stmt hit with identical groups and
+        # length), the same grammar units commit through.
+        got = write_stmt(body, n, helpers)
+        if got is None:
+            continue
+        file_off, raw_groups, is_writeln, length = got
+        groups = tuple(
+            (g[0], g[2] if g[0] == "str" else g[1])
+            for g in raw_groups)
         taken = taken_from(n, length)
         if taken is None or file_off not in text_names:
             continue

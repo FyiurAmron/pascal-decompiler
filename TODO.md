@@ -15,10 +15,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    (units), and chunk pinning (pre-entry) stay
    backend-specific permanently. Analysis through located
    spans/pieces/entries is out of scope.
-   Remaining stages: (8)-(9) Write/Read/call-family
-   convergence (pools stay backend-specific, probe-first
-   per shape); (10) single driver function with backend
-   hooks; (11) pre-entry convergence last.
+   Remaining stages: (9) call-family convergence: main
+   far-calls to unit entries (92 sites) spell Pascal -
+   probe FARCALL shows both spellings emit identical
+   far transfers; needs scan/commit/emit plus splitter
+   metric, gate-verified; (10) single driver function
+   with backend hooks; (11) pre-entry convergence last.
 
 2. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal
