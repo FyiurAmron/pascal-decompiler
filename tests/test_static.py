@@ -1065,6 +1065,44 @@ def test_narrow_write_shapes_are_write_stmt_subset(bombki_analysis):
     assert (narrow, mixed) == (230, 29)
 
 
+def test_pre_entry_narrow_writes_are_write_stmt_subset(bombki_analysis):
+    """Stage 11: pre-entry narrow shapes match the shared grammar.
+
+    The pre-entry scan/commit core stays backend-specific
+    (gaps plus literal records and hoisting are its layout),
+    but its narrow scanners recognize nothing the shared
+    write_stmt grammar does not cover, so future pattern
+    work meets one shape catalog, not three dialects.
+    """
+    from tpdecomp.disasm import write_stmt
+    from tpdecomp.reconstruct import _pre_entry_segments
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = bombki_analysis
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    segments, gaps, code_insns = _pre_entry_segments(split.pre_entry,
+                                                     pre_relocs)
+    narrow = mixed = missed = 0
+    for start, insns in sorted(code_insns.items()):
+        if gaps[start][1] != "code":
+            continue
+        for n in range(len(insns)):
+            got = writeln_call(insns, n, helpers)
+            if got is not None:
+                narrow += 1
+                shared = write_stmt(insns, n, helpers)
+                if shared is None or shared[3] != got[2]:
+                    missed += 1
+            got = write_mixed_call(insns, n, helpers)
+            if got is not None:
+                mixed += 1
+                shared = write_stmt(insns, n, helpers)
+                if shared is None or shared[3] != got[5]:
+                    missed += 1
+    assert (narrow, mixed, missed) == (230, 16, 0)
+
+
 def test_writeln_call_shape_recognised(bombki_analysis):
     """`WriteLn(Text, 'literal')` sites: 230 in BOMBKI, 28 bytes each.
 

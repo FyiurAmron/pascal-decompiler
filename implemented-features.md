@@ -779,3 +779,25 @@ part crosses 32759 and TPC rejects it. Each helper call
 moves its fixup from the original System segment to
 TPC's (+931 sites), dropping phantom TPDR1C71 demand
 1618 -> 687; the bundle gate stays byte-exact.
+
+## Unified statement engine
+
+One scan/commit/emit core serves main-block, unit, and
+pre-entry statements (11 stages, each gate-verified;
+pure-refactor stages output-identical). Shared: the
+disasm.py shape catalog, commit_cond, consider-style
+validators, the then-goto peephole, the write_stmt
+grammar (main body and units commit through it; the
+pre-entry narrow shapes match a strict subset of it),
+trivial_call, goto/or/repeat recognizers, _label_decl,
+and the position-major `_drive_scan` loop (units drive
+26 shape rows through it, main 9 scan rows). Main
+far-calls to unit entries spell Pascal (92 sites).
+Permanently backend-specific: Error-124 splitter plus
+far-goto feedback (main), span/procedure layout plus
+literal runs (units), chunk pinning with gaps, records,
+and hoisting (pre-entry); the analysis phase (located
+spans/pieces/entries) feeds all three. Pre-entry keeps
+its own scan/commit core for the same reason: its
+domain is gaps plus literal records, not a flat body.
+The per-stage record lives in analysis-log.md.

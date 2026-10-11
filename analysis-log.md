@@ -3610,3 +3610,20 @@ and (25, 0) throughout and are omitted.
   see. Pure refactor, identical on the corpus (no
   cross-family byte competition; BOMBKI and OTCHLAN
   bundles byte-identical, full suite green).
+
+- Unification stage 11 verdict 2026-10-11: the
+  pre-entry scan/commit core stays backend-specific -
+  the program is complete. Its domain (gap groups with
+  literal records and hoisting, no consumed set) shares
+  no executable scan structure with the flat-body
+  drivers, and its layout (chunks, pools, db listings,
+  RET trimming) was already permanently backend-
+  specific; porting its scans to rows would buy nominal
+  uniformity at real hoisting risk with zero behavioral
+  gain. What does converge is already shared
+  (recognizers, peephole, write_stmt subset proven on
+  pre-entry gaps: 230 + 16 narrow hits, 0 missed -
+  pinned by
+  test_pre_entry_narrow_writes_are_write_stmt_subset).
+  All 11 stages resolved: capabilities in 1/3/5/9,
+  refactors in 2/8/10, verdicts in 4/6/7/11.

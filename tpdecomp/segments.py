@@ -196,7 +196,7 @@ class UnitAnalysis:
 def analyse_unit(data: bytes, paragraph: int) -> UnitAnalysis:
     """Entry handling for one unit segment: init, spans, chunk fallback.
 
-    The spec for per-unit analysis entry (TODO item 3): the unit's
+    The spec for per-unit analysis entry (TODO item 2): the unit's
     init offset comes from `unit_init_entries` (init-less units get
     none and need no entry handling); framed procedures come from
     the same prologue-to-epilogue locator the main segment uses;

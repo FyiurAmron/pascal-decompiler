@@ -5,21 +5,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 ## Remaining work
 
-1. Unified statement engine: one scan/commit/emit core for
-   main-block, unit, and pre-entry statements with layout
-   (Error-124 splitting, span recursion, chunk pinning) as a
-   parameter (the compiler lowers every module identically).
-   Each stage gate-verified; pure-refactor stages stay
-   output-identical, no flag days. Splitter plus far-goto
-   feedback (main), span/procedure layout plus literal runs
-   (units), and chunk pinning (pre-entry) stay
-   backend-specific permanently. Analysis through located
-   spans/pieces/entries is out of scope.
-   Remaining stages: (11) pre-entry convergence last.
-
-2. BOMBKI whole-image byte-perfection.
+1. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal
-     (driven by item 5).
+     (driven by item 4).
    - Main segment (original 62928 bytes): keep the fewest
      trial-linked parts (currently two) via the calibrated
      Error-124 split plus far-goto feedback - a single
@@ -46,14 +34,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      pipeline must learn the build recipe - unit inits link,
      relocations land exact, System keeps its own segment).
 
-3. Short-string recognition beyond pre-entry tables.
+2. Short-string recognition beyond pre-entry tables.
    Keep ambiguous bytes hexadecimal rather than guessing at
    code or other data.
    - Resolve overlapping entry regions into non-overlapping
      source layouts for frameless units with shared code
      (blocked: needs OTCHLAN-class demand).
 
-4. OTCHLAN round trip as far as stock TPC 7.x allows.
+3. OTCHLAN round trip as far as stock TPC 7.x allows.
    - Reconstruct the 65280 image bytes beyond the code segment.
    - Rebase OTCHLAN 1B4Ch entries (its video-detect region
      carries a game patch, so entry rebasing is unproven
@@ -62,7 +50,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      0530 is stock, not a toolchain blocker (see
      analysis-log 2026-10-11).
 
-5. Statement patterns to native Pascal with probe-verified
+4. Statement patterns to native Pascal with probe-verified
    codegen, one pattern family at a time. Each pattern needs
    a TPC probe proving byte-match plus anchored tests; every
    converted group trial-links through the bundle gate, which
@@ -84,8 +72,8 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      else-capable lowering proven by probe, then per-site
      triage.
 
-6. Calls and units.
-   - OTCHLAN entry rebasing (blocked on item 4's
+5. Calls and units.
+   - OTCHLAN entry rebasing (blocked on item 3's
      remaining image/entry work above).
    - Multi-argument call shapes when a 2+-push site appears
      (none observed; BGI-style coverage).
