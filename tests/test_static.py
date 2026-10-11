@@ -3714,6 +3714,17 @@ def test_cli_project_dir_writes_bundle(tmp_path, bombki_bundle):
             assert on_disk[filename] == contents.replace("\r\n", "\n")
 
 
+def test_strongly_connected_groups_cycles():
+    """Uses-graph partition for the bundle emitter: mutual callers group."""
+    from tpdecomp.project import _strongly_connected
+    assert _strongly_connected({1: {2}, 2: set(), 3: set()}) == [[1], [2], [3]]
+    assert _strongly_connected({1: {2}, 2: {1}, 3: {2}}) == [[1, 2], [3]]
+    assert _strongly_connected({1: {2}, 2: {3}, 3: set()}) == [[1], [2], [3]]
+    assert _strongly_connected({1: {1}}) == [[1]]
+    assert _strongly_connected({}) == []
+
+
+@pytest.mark.slow
 def test_otchlan_bundle_merges_cyclic_units(otchlan_bundle):
     """Mutually calling segments emit as one unit, not a circular uses.
 

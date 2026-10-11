@@ -425,165 +425,174 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 return False
         return True
 
-    pos = 0
-    while pos < len(instructions):
-        if pos in consumed:
-            pos += 1
-            continue
+    def attempt_write(pos):
         first = instructions[pos]
         hit = write_stmt(instructions, pos, ctx.helpers)
-        if hit is not None:
-            file_off, groups, is_writeln, byte_length = hit
-            stop = take(pos, byte_length)
-            statement = _render_write(ctx, file_off, groups, is_writeln) \
-                if stop is not None else None
-            if statement is None:
-                return None
-            for group in groups:
-                if group[0] == "str" and group[1] == "cs" \
-                        and not note_literal(group[2]):
-                    return None
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, statement)
-            pos = stop
-            continue
+        if hit is None:
+            return "next"
+        file_off, groups, is_writeln, byte_length = hit
+        stop = take(pos, byte_length)
+        statement = _render_write(ctx, file_off, groups, is_writeln) \
+            if stop is not None else None
+        if statement is None:
+            return "abort"
+        for group in groups:
+            if group[0] == "str" and group[1] == "cs" \
+                    and not note_literal(group[2]):
+                return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, statement)
+        return ("commit", stop)
+
+    def attempt_or(pos):
+        first = instructions[pos]
         try:
             chain = or_chain(instructions, pos, ctx.helpers)
         except Exception:
             chain = None
-        if chain is not None:
-            disjuncts, head, target, byte_length = chain
-            stop = take(pos, byte_length)
-            if stop is None:
-                return None
-            parts: List[str] = []
-            for var_off, literal in disjuncts:
-                variable = ctx.variables.get(var_off)
-                if variable is None or variable[1] != "string" \
-                        or not note_literal(literal):
-                    return None
-                parts.append(f"({ctx.prefix}{variable[0]} = "
-                             f"{_pas_string_literal(ctx.record_text[literal])})")
-            header = _fold_call("  if ", parts, " then", " or")
-            if any(len(line) > _STATEMENT_CAP for line in header):
-                return None
-            header_stop = instructions[stop - 1].end
-            # The join runs forward to an instruction start (or the
-            # epilogue for a trailing chain); anything else stays
-            # unconverted.
-            if target != ctx.body_end and target not in by_addr:
-                return None
-            consumed.update(range(pos, stop))
-            found.ors[first.addr] = (head, target, header)
-            pos = stop
-            continue
+        if chain is None:
+            return "next"
+        disjuncts, head, target, byte_length = chain
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        parts: List[str] = []
+        for var_off, literal in disjuncts:
+            variable = ctx.variables.get(var_off)
+            if variable is None or variable[1] != "string" \
+                    or not note_literal(literal):
+                return "abort"
+            parts.append(f"({ctx.prefix}{variable[0]} = "
+                         f"{_pas_string_literal(ctx.record_text[literal])})")
+        header = _fold_call("  if ", parts, " then", " or")
+        if any(len(line) > _STATEMENT_CAP for line in header):
+            return "abort"
+        header_stop = instructions[stop - 1].end
+        # The join runs forward to an instruction start (or the
+        # epilogue for a trailing chain); anything else stays
+        # unconverted.
+        if target != ctx.body_end and target not in by_addr:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.ors[first.addr] = (head, target, header)
+        return ("commit", stop)
+
+    def attempt_num_or(pos):
+        first = instructions[pos]
         try:
             nchain = num_or_chain(instructions, pos)
         except Exception:
             nchain = None
-        if nchain is not None:
-            disjuncts, body, join, byte_length = nchain
-            stop = take(pos, byte_length)
-            parts: List[str] = []
-            if stop is not None:
-                for num, got in enumerate(disjuncts):
-                    form, a, b, is_imm, width, jcc, target, length = got
-                    if num < len(disjuncts) - 1:
-                        # A je-rung tests equality into the body,
-                        # which is the skip-meaning of jne; the
-                        # terminal renders through its own jump.
-                        got = (form, a, b, is_imm, width,
-                               "jne", target, length)
-                    text = if_cond_text(got, ctx.variables, ctx.prefix)
-                    if text is None:
-                        break
-                    parts.append(f"({text})")
-            # A weak shape (each rung also matches a lone if):
-            # anything failing the rules falls through to the
-            # single-condition shapes below instead of failing
-            # the span.
-            ok = stop is not None and len(parts) == len(disjuncts)
-            header_stop = instructions[stop - 1].end if ok else None
-            if ok:
-                if body < header_stop or join <= header_stop \
-                        or body not in by_addr \
-                        or (join != ctx.body_end and join not in by_addr):
+        if nchain is None:
+            return "next"
+        disjuncts, body, join, byte_length = nchain
+        stop = take(pos, byte_length)
+        parts: List[str] = []
+        if stop is not None:
+            for num, got in enumerate(disjuncts):
+                form, a, b, is_imm, width, jcc, target, length = got
+                if num < len(disjuncts) - 1:
+                    # A je-rung tests equality into the body,
+                    # which is the skip-meaning of jne; the
+                    # terminal renders through its own jump.
+                    got = (form, a, b, is_imm, width,
+                           "jne", target, length)
+                text = if_cond_text(got, ctx.variables, ctx.prefix)
+                if text is None:
+                    break
+                parts.append(f"({text})")
+        # A weak shape (each rung also matches a lone if):
+        # anything failing the rules falls through to the
+        # single-condition shapes below instead of failing
+        # the span.
+        ok = stop is not None and len(parts) == len(disjuncts)
+        header_stop = instructions[stop - 1].end if ok else None
+        if ok:
+            if body < header_stop or join <= header_stop \
+                    or body not in by_addr \
+                    or (join != ctx.body_end and join not in by_addr):
+                ok = False
+        if ok:
+            header = _fold_call("  if ", parts, " then", " or")
+            if any(len(line) > _STATEMENT_CAP for line in header):
+                ok = False
+        if ok:
+            taken = [instructions[k].addr
+                     for k in range(pos, stop)]
+            if any(addr in jumpers for addr in taken[1:]):
+                ok = False
+        if ok:
+            for m in range(stop, by_addr.get(join, len(instructions))):
+                if m >= len(instructions) \
+                        or instructions[m].addr >= join:
+                    break
+                ins = instructions[m]
+                if ins.branch_target is not None \
+                        and ins.mnemonic != "call" \
+                        and not header_stop <= ins.branch_target \
+                        <= join:
                     ok = False
-            if ok:
-                header = _fold_call("  if ", parts, " then", " or")
-                if any(len(line) > _STATEMENT_CAP for line in header):
-                    ok = False
-            if ok:
-                taken = [instructions[k].addr
-                         for k in range(pos, stop)]
-                if any(addr in jumpers for addr in taken[1:]):
-                    ok = False
-            if ok:
-                for m in range(stop, by_addr.get(join, len(instructions))):
-                    if m >= len(instructions) \
-                            or instructions[m].addr >= join:
-                        break
-                    ins = instructions[m]
-                    if ins.branch_target is not None \
-                            and ins.mnemonic != "call" \
-                            and not header_stop <= ins.branch_target \
-                            <= join:
-                        ok = False
-                        break
-                    if ins.addr in jumpers:
-                        for origin in jumpers[ins.addr]:
-                            if origin < first.addr or origin >= join:
-                                ok = False
-                                break
-                        if not ok:
+                    break
+                if ins.addr in jumpers:
+                    for origin in jumpers[ins.addr]:
+                        if origin < first.addr or origin >= join:
+                            ok = False
                             break
-            if ok:
-                # Committed ranges that strictly cross the new
-                # chain fail it too (shared with loop_ok).
-                spans = [(addr, stop) for addr, (stop, _)
-                         in found.flats.items()]
-                spans += [(addr, t) for addr, (t, _, _)
-                          in found.conds.items()]
-                spans += [(addr, t) for addr, (_, t, _)
-                          in found.ors.items()]
-                spans += [(t2, s2) for _, (t2, s2, _)
-                          in found.repeats.items()]
-                for lo, hi in spans:
-                    if first.addr < lo < join < hi \
-                            or lo < first.addr < hi < join:
-                        ok = False
+                    if not ok:
                         break
-            if ok:
-                consumed.update(range(pos, stop))
-                found.ors[first.addr] = (body, join, header)
-                pos = stop
-                continue
+        if ok:
+            # Committed ranges that strictly cross the new
+            # chain fail it too (shared with loop_ok).
+            spans = [(addr, stop) for addr, (stop, _)
+                     in found.flats.items()]
+            spans += [(addr, t) for addr, (t, _, _)
+                      in found.conds.items()]
+            spans += [(addr, t) for addr, (_, t, _)
+                      in found.ors.items()]
+            spans += [(t2, s2) for _, (t2, s2, _)
+                      in found.repeats.items()]
+            for lo, hi in spans:
+                if first.addr < lo < join < hi \
+                        or lo < first.addr < hi < join:
+                    ok = False
+                    break
+        if ok:
+            consumed.update(range(pos, stop))
+            found.ors[first.addr] = (body, join, header)
+            return ("commit", stop)
+        return "next"
+
+    def attempt_str_eq(pos):
+        first = instructions[pos]
         try:
             cond = str_eq_cmp(instructions, pos, ctx.helpers)
         except Exception:
             cond = None
-        if cond is not None:
-            var_off, literal, target, byte_length, text = cond
-            stop = take(pos, byte_length)
-            variable = ctx.variables.get(var_off)
-            if stop is None or variable is None or variable[1] != "string" \
-                    or not note_literal(literal):
-                return None
-            header_stop = instructions[stop - 1].end
-            # The body runs forward to an instruction start (or the
-            # epilogue for a trailing condition); anything else -
-            # including an empty body - stays unconverted.
-            if target <= header_stop \
-                    or (target != ctx.body_end and target not in by_addr):
-                return None
-            statement = (f"  if {ctx.prefix}{variable[0]} {text} "
-                         f"{_pas_string_literal(ctx.record_text[literal])} then")
-            if len(statement) > _STATEMENT_CAP:
-                return None
-            consumed.update(range(pos, stop))
-            found.conds[first.addr] = (target, statement, header_stop)
-            pos = stop
-            continue
+        if cond is None:
+            return "next"
+        var_off, literal, target, byte_length, text = cond
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(var_off)
+        if stop is None or variable is None or variable[1] != "string" \
+                or not note_literal(literal):
+            return "abort"
+        header_stop = instructions[stop - 1].end
+        # The body runs forward to an instruction start (or the
+        # epilogue for a trailing condition); anything else -
+        # including an empty body - stays unconverted.
+        if target <= header_stop \
+                or (target != ctx.body_end and target not in by_addr):
+            return "abort"
+        statement = (f"  if {ctx.prefix}{variable[0]} {text} "
+                     f"{_pas_string_literal(ctx.record_text[literal])} then")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.conds[first.addr] = (target, statement, header_stop)
+        return ("commit", stop)
+
+    def attempt_num_if(pos):
+        first = instructions[pos]
         try:
             numif = num_cond(instructions, pos)
         except Exception:
@@ -593,18 +602,24 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
         # shapes (a repeat exit below) instead of failing
         # the span.
         stop = commit_cond(numif, pos)
-        if stop is not None:
-            pos = stop
-            continue
+        if stop is None:
+            return "next"
+        return ("commit", stop)
+
+    def attempt_bytefed_if(pos):
+        first = instructions[pos]
         try:
             bfed = bytefed_cond(instructions, pos)
         except Exception:
             bfed = None
         # Weak like the numeric if above.
         stop = commit_cond(bfed, pos)
-        if stop is not None:
-            pos = stop
-            continue
+        if stop is None:
+            return "next"
+        return ("commit", stop)
+
+    def attempt_len_if(pos):
+        first = instructions[pos]
         try:
             lenc = len_cond(instructions, pos)
         except Exception:
@@ -612,202 +627,232 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
         # Length-byte header (`cmp byte [S], N ; jcc`, probes
         # LENNE/LENEQ): same rules again, weak like the rest.
         stop = commit_cond(lenc, pos)
-        if stop is not None:
-            pos = stop
-            continue
+        if stop is None:
+            return "next"
+        return ("commit", stop)
+
+    def attempt_str_assign(pos):
+        first = instructions[pos]
         try:
             assign = str_const_assign(instructions, pos, ctx.helpers)
         except Exception:
             assign = None
-        if assign is not None:
-            var_off, literal, byte_length = assign
-            stop = take(pos, byte_length)
-            variable = ctx.variables.get(var_off)
-            # Only plain strings assign with the 0xFF maxlen shape.
-            if stop is None or variable is None or variable[1] != "string" \
-                    or not note_literal(literal):
-                return None
-            statement = (f"  {ctx.prefix}{variable[0]} := "
-                         f"{_pas_string_literal(ctx.record_text[literal])};")
-            if len(statement) > _STATEMENT_CAP:
-                return None
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
-            pos = stop
-            continue
+        if assign is None:
+            return "next"
+        var_off, literal, byte_length = assign
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(var_off)
+        # Only plain strings assign with the 0xFF maxlen shape.
+        if stop is None or variable is None or variable[1] != "string" \
+                or not note_literal(literal):
+            return "abort"
+        statement = (f"  {ctx.prefix}{variable[0]} := "
+                     f"{_pas_string_literal(ctx.record_text[literal])};")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_random(pos):
+        first = instructions[pos]
         hit = random_call(instructions, pos, ctx.helpers)
-        if hit is not None:
-            var_off, limit, is_var, addend, byte_length = hit
-            stop = take(pos, byte_length)
-            if stop is None:
-                return None
-            entry = ctx.variables.get(var_off)
-            if entry is not None and entry[1] in ("word", "integer"):
-                target = f"{ctx.prefix}{entry[0]}"
-            else:
-                # Byte-array members render indexed (probe
-                # ARRSTORE); unnameable destinations fail the span
-                # as before.
-                element = _array_element(ctx.arrays, var_off)
-                if element is None:
-                    return None
-                ename, index = element
-                target = f"{ename}[{index}]"
-            if is_var:
-                lentry = ctx.variables.get(limit)
-                if lentry is None or lentry[1] not in ("word", "integer"):
-                    return None
-                limit_text = ctx.prefix + lentry[0]
-            else:
-                limit_text = str(limit)
-            plus = f" + {addend}" if addend else ""
-            statement = f"  {target} := Random({limit_text}){plus};"
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
-            pos = stop
-            continue
+        if hit is None:
+            return "next"
+        var_off, limit, is_var, addend, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        entry = ctx.variables.get(var_off)
+        if entry is not None and entry[1] in ("word", "integer"):
+            target = f"{ctx.prefix}{entry[0]}"
+        else:
+            # Byte-array members render indexed (probe
+            # ARRSTORE); unnameable destinations fail the span
+            # as before.
+            element = _array_element(ctx.arrays, var_off)
+            if element is None:
+                return "abort"
+            ename, index = element
+            target = f"{ename}[{index}]"
+        if is_var:
+            lentry = ctx.variables.get(limit)
+            if lentry is None or lentry[1] not in ("word", "integer"):
+                return "abort"
+            limit_text = ctx.prefix + lentry[0]
+        else:
+            limit_text = str(limit)
+        plus = f" + {addend}" if addend else ""
+        statement = f"  {target} := Random({limit_text}){plus};"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_readln(pos):
+        first = instructions[pos]
         hit = readln_call(instructions, pos, ctx.helpers)
-        if hit is not None:
-            file_off, str_off, maxlen, byte_length = hit
-            stop = take(pos, byte_length)
-            variable = ctx.variables.get(file_off)
-            target = ctx.variables.get(str_off)
-            if stop is None or maxlen != 0xFF or variable is None \
-                    or variable[1] != "text" or target is None \
-                    or target[1] != "string":
-                return None
-            statement = (f"  ReadLn({_file_argument(ctx.prefix + variable[0], file_off)}"
-                         f"{ctx.prefix}{target[0]});")
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
-            pos = stop
-            continue
+        if hit is None:
+            return "next"
+        file_off, str_off, maxlen, byte_length = hit
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(file_off)
+        target = ctx.variables.get(str_off)
+        if stop is None or maxlen != 0xFF or variable is None \
+                or variable[1] != "text" or target is None \
+                or target[1] != "string":
+            return "abort"
+        statement = (f"  ReadLn({_file_argument(ctx.prefix + variable[0], file_off)}"
+                     f"{ctx.prefix}{target[0]});")
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_read_int(pos):
+        first = instructions[pos]
         hit = read_int_call(instructions, pos, ctx.helpers)
-        if hit is not None:
-            file_off, dest, terminator, byte_length = hit
-            stop = take(pos, byte_length)
-            variable = ctx.variables.get(file_off)
-            if stop is None or variable is None \
-                    or variable[1] != "text":
-                return None
-            if dest[0] == "word":
-                entry = ctx.variables.get(dest[1])
-                if entry is None or entry[1] not in ("word", "integer"):
-                    return None
-            elif dest[0] == "long":
-                entry = ctx.variables.get(dest[1])
-                if entry is None or entry[1] != "longint":
-                    return None
-            else:
-                # Byte stores have no modeled kind; like the main
-                # program, units leave them as BASM.
-                return None
-            name = "ReadLn" if terminator else "Read"
-            statement = (f"  {name}("
-                         f"{_file_argument(ctx.prefix + variable[0], file_off)}"
-                         f"{ctx.prefix}{entry[0]});")
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
-            pos = stop
-            continue
+        if hit is None:
+            return "next"
+        file_off, dest, terminator, byte_length = hit
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(file_off)
+        if stop is None or variable is None \
+                or variable[1] != "text":
+            return "abort"
+        if dest[0] == "word":
+            entry = ctx.variables.get(dest[1])
+            if entry is None or entry[1] not in ("word", "integer"):
+                return "abort"
+        elif dest[0] == "long":
+            entry = ctx.variables.get(dest[1])
+            if entry is None or entry[1] != "longint":
+                return "abort"
+        else:
+            # Byte stores have no modeled kind; like the main
+            # program, units leave them as BASM.
+            return "abort"
+        name = "ReadLn" if terminator else "Read"
+        statement = (f"  {name}("
+                     f"{_file_argument(ctx.prefix + variable[0], file_off)}"
+                     f"{ctx.prefix}{entry[0]});")
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_close(pos):
+        first = instructions[pos]
         hit = close_call(instructions, pos, ctx.helpers)
-        if hit is not None:
-            file_off, byte_length = hit
-            stop = take(pos, byte_length)
-            variable = ctx.variables.get(file_off)
-            if stop is None or variable is None \
-                    or variable[1] != "text" \
-                    or file_off in (STANDARD_INPUT, STANDARD_OUTPUT):
-                return None
-            # Close always names its file; the standard pair stays
-            # implicit-only and is never closed in application code.
-            statement = f"  Close({ctx.prefix}{variable[0]});"
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
-            pos = stop
-            continue
+        if hit is None:
+            return "next"
+        file_off, byte_length = hit
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(file_off)
+        if stop is None or variable is None \
+                or variable[1] != "text" \
+                or file_off in (STANDARD_INPUT, STANDARD_OUTPUT):
+            return "abort"
+        # Close always names its file; the standard pair stays
+        # implicit-only and is never closed in application code.
+        statement = f"  Close({ctx.prefix}{variable[0]});"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_repeat_bool_far(pos):
+        first = instructions[pos]
         got = repeat_bool_far_end(instructions, pos)
-        if got is not None:
-            seg, off, top, byte_length = got
-            stop = take(pos, byte_length)
-            # A far boolean repeat exit (`repeat body until
-            # <bool>`, probe REPEATFAR in
-            # build/tmp/repeatfar_probe.py): the boolean name
-            # resolves from the call address (never matched by
-            # name) - anything else falls through to the plain
-            # call below.
-            name = boolean_call(ctx.sigs, seg, off)
-            if stop is not None and name is not None \
-                    and loop_ok(top, pos,
-                                instructions[stop - 1].end):
-                statement = f"  until {name};"
-                consumed.update(range(pos, stop))
-                found.repeats[first.addr] = (
-                    top, instructions[stop - 1].end, statement)
-                pos = stop
-                continue
+        if got is None:
+            return "next"
+        seg, off, top, byte_length = got
+        stop = take(pos, byte_length)
+        # A far boolean repeat exit (`repeat body until
+        # <bool>`, probe REPEATFAR in
+        # build/tmp/repeatfar_probe.py): the boolean name
+        # resolves from the call address (never matched by
+        # name) - anything else falls through to the plain
+        # call below.
+        name = boolean_call(ctx.sigs, seg, off)
+        if stop is not None and name is not None \
+                and loop_ok(top, pos,
+                            instructions[stop - 1].end):
+            statement = f"  until {name};"
+            consumed.update(range(pos, stop))
+            found.repeats[first.addr] = (
+                top, instructions[stop - 1].end, statement)
+            return ("commit", stop)
+        return "next"
+
+    def attempt_repeat_cond(pos):
+        first = instructions[pos]
         got = repeat_cond_end(instructions, pos)
-        if got is not None:
-            _, a, b, width, jcc, top, exit, endlen = got
-            stop = take(pos, endlen)
-            # A numeric repeat exit (`repeat body until A <> N`,
-            # probe REP1 in build/tmp/rep1_probe.py): the same
-            # exit shape the main block converts (see R2), with
-            # the same taken-meaning and signedness rules (see
-            # repeat_cond_text). A shortenable back-jump would
-            # re-emit short, so only the true far form converts.
-            back = instructions[stop - 1] if stop is not None \
-                else None
-            cond = repeat_cond_text(ctx.variables.get(a), width,
-                                    b, jcc, ctx.prefix)
-            if stop is not None and cond is not None \
-                    and back is not None and not shortenable_jump(back) \
-                    and (exit == ctx.body_end or exit in by_addr) \
-                    and loop_ok(top, pos,
-                                instructions[stop - 1].end):
-                statement = f"  until {cond};"
-                consumed.update(range(pos, stop))
-                found.repeats[first.addr] = (
-                    top, instructions[stop - 1].end, statement)
-                pos = stop
-                continue
+        if got is None:
+            return "next"
+        _, a, b, width, jcc, top, exit, endlen = got
+        stop = take(pos, endlen)
+        # A numeric repeat exit (`repeat body until A <> N`,
+        # probe REP1 in build/tmp/rep1_probe.py): the same
+        # exit shape the main block converts (see R2), with
+        # the same taken-meaning and signedness rules (see
+        # repeat_cond_text). A shortenable back-jump would
+        # re-emit short, so only the true far form converts.
+        back = instructions[stop - 1] if stop is not None \
+            else None
+        cond = repeat_cond_text(ctx.variables.get(a), width,
+                                b, jcc, ctx.prefix)
+        if stop is not None and cond is not None \
+                and back is not None and not shortenable_jump(back) \
+                and (exit == ctx.body_end or exit in by_addr) \
+                and loop_ok(top, pos,
+                            instructions[stop - 1].end):
+            statement = f"  until {cond};"
+            consumed.update(range(pos, stop))
+            found.repeats[first.addr] = (
+                top, instructions[stop - 1].end, statement)
+            return ("commit", stop)
+        return "next"
+
+    def attempt_repeat_near(pos):
+        first = instructions[pos]
         got = repeat_cond_near_end(instructions, pos)
-        if got is not None:
-            tests, top, byte_length = got
-            stop = take(pos, byte_length)
-            conds: List[str] = []
-            if stop is not None:
-                for (form, a, b, is_imm, width, jcc, _, _) in tests:
-                    text = if_cond_text((form, a, b, is_imm, width, jcc,
-                                         top, 0), ctx.variables,
-                                        ctx.prefix)
-                    if text is None:
-                        break
-                    conds.append(text)
-            # A weak shape (each test also matches lone shapes):
-            # anything failing the rules falls through to later
-            # shapes instead of failing the span.
-            ok = stop is not None and len(conds) == len(tests)
-            statement = ""
-            if ok:
-                if len(conds) == 1:
-                    statement = f"  until {conds[0]};"
+        if got is None:
+            return "next"
+        tests, top, byte_length = got
+        stop = take(pos, byte_length)
+        conds: List[str] = []
+        if stop is not None:
+            for (form, a, b, is_imm, width, jcc, _, _) in tests:
+                text = if_cond_text((form, a, b, is_imm, width, jcc,
+                                     top, 0), ctx.variables,
+                                    ctx.prefix)
+                if text is None:
+                    break
+                conds.append(text)
+        # A weak shape (each test also matches lone shapes):
+        # anything failing the rules falls through to later
+        # shapes instead of failing the span.
+        ok = stop is not None and len(conds) == len(tests)
+        statement = ""
+        if ok:
+            if len(conds) == 1:
+                statement = f"  until {conds[0]};"
+            else:
+                header = _fold_call("  until ",
+                                    [f"({text})" for text in conds],
+                                    ";", " and")
+                if any(len(line) > _STATEMENT_CAP for line in header):
+                    ok = False
                 else:
-                    header = _fold_call("  until ",
-                                        [f"({text})" for text in conds],
-                                        ";", " and")
-                    if any(len(line) > _STATEMENT_CAP for line in header):
-                        ok = False
-                    else:
-                        statement = "\n".join(header)
-            if ok and not loop_ok(top, pos, instructions[stop - 1].end):
-                ok = False
-            if ok:
-                consumed.update(range(pos, stop))
-                found.repeats[first.addr] = (
-                    top, instructions[stop - 1].end, statement)
-                pos = stop
-                continue
+                    statement = "\n".join(header)
+        if ok and not loop_ok(top, pos, instructions[stop - 1].end):
+            ok = False
+        if ok:
+            consumed.update(range(pos, stop))
+            found.repeats[first.addr] = (
+                top, instructions[stop - 1].end, statement)
+            return ("commit", stop)
+        return "next"
+
+    def attempt_goto(pos):
+        first = instructions[pos]
         try:
             goif = goto_cond(instructions, pos)
         except Exception:
@@ -819,288 +864,361 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                 fwd = True
             except Exception:
                 goif = None
-        if goif is not None:
-            # `if C then goto L` (probe WG): the repeat exits
-            # above claim loop-structured matches first (their
-            # 3-insn far form is identical), so only non-loop
-            # leftovers land here. Backward targets resolve to
-            # converted starts immediately; forward targets
-            # resolve after the scan (see the fixup below).
-            # A weak shape like the conds: failures fall
-            # through to later shapes.
-            form, a, b, is_imm, width, jcc, target, length = goif
-            stop = take(pos, length)
-            cond = if_cond_text(goif, ctx.variables, ctx.prefix) \
-                if stop is not None else None
-            header_stop = instructions[stop - 1].end \
-                if stop is not None else None
-            ok = stop is not None and cond is not None
-            if ok:
-                if target not in by_addr or target == ctx.body_end:
-                    ok = False
-                elif not fwd and target >= first.addr:
-                    ok = False
-                elif fwd and target <= first.addr:
-                    ok = False
-            if ok and not fwd:
-                starts = set(found.flats) | set(found.conds) \
-                    | set(found.ors)
-                if target not in starts:
-                    # The goto needs a label definition, which
-                    # only converted statement starts render.
-                    ok = False
-            if ok:
-                statement = f"  if {cond} then goto L{target:04X};"
-                if len(statement) > _STATEMENT_CAP:
-                    ok = False
-            if ok:
-                jmp = instructions[stop - 1]
-                disp = target - jmp.end
-                if abs(disp) <= 127:
-                    # The consumed transfer fits a short jump:
-                    # TPC emits EB for the goto statement where
-                    # the input has E9 (129D @573D disp +126),
-                    # shifting every later byte. Mirror rule in
-                    # _asm_block's shortenable bypass.
-                    ok = False
-            if ok:
-                taken = [instructions[k].addr
-                         for k in range(pos, stop)]
-                if any(addr in jumpers for addr in taken[1:]):
-                    ok = False
-            if ok:
-                consumed.update(range(pos, stop))
-                found.gotos[first.addr] = (
-                    target, statement, header_stop)
-                pos = stop
-                continue
+        if goif is None:
+            return "next"
+        # `if C then goto L` (probe WG): the repeat exits
+        # above claim loop-structured matches first (their
+        # 3-insn far form is identical), so only non-loop
+        # leftovers land here. Backward targets resolve to
+        # converted starts immediately; forward targets
+        # resolve after the scan (see the fixup below).
+        # A weak shape like the conds: failures fall
+        # through to later shapes.
+        form, a, b, is_imm, width, jcc, target, length = goif
+        stop = take(pos, length)
+        cond = if_cond_text(goif, ctx.variables, ctx.prefix) \
+            if stop is not None else None
+        header_stop = instructions[stop - 1].end \
+            if stop is not None else None
+        ok = stop is not None and cond is not None
+        if ok:
+            if target not in by_addr or target == ctx.body_end:
+                ok = False
+            elif not fwd and target >= first.addr:
+                ok = False
+            elif fwd and target <= first.addr:
+                ok = False
+        if ok and not fwd:
+            starts = set(found.flats) | set(found.conds) \
+                | set(found.ors)
+            if target not in starts:
+                # The goto needs a label definition, which
+                # only converted statement starts render.
+                ok = False
+        if ok:
+            statement = f"  if {cond} then goto L{target:04X};"
+            if len(statement) > _STATEMENT_CAP:
+                ok = False
+        if ok:
+            jmp = instructions[stop - 1]
+            disp = target - jmp.end
+            if abs(disp) <= 127:
+                # The consumed transfer fits a short jump:
+                # TPC emits EB for the goto statement where
+                # the input has E9 (129D @573D disp +126),
+                # shifting every later byte. Mirror rule in
+                # _asm_block's shortenable bypass.
+                ok = False
+        if ok:
+            taken = [instructions[k].addr
+                     for k in range(pos, stop)]
+            if any(addr in jumpers for addr in taken[1:]):
+                ok = False
+        if ok:
+            consumed.update(range(pos, stop))
+            found.gotos[first.addr] = (
+                target, statement, header_stop)
+            return ("commit", stop)
+        return "next"
+
+    def attempt_trivial(pos):
+        first = instructions[pos]
         hit = trivial_call(instructions, pos, ctx.entries, ctx.sigs,
-                       custom=True)
-        if hit is not None:
-            name, args, byte_length = hit
-            stop = take(pos, byte_length)
-            if stop is None:
-                return None
-            if not args:
-                text = f"  {name};"
-            elif args[0][0] == "imm":
-                text = f"  {name}({args[0][1]});"
-            else:
-                variable = ctx.variables.get(args[0][1])
-                if variable is None or variable[1] not in ("word", "integer"):
-                    return None
-                text = f"  {name}({ctx.prefix}{variable[0]});"
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, [text])
-            pos = stop
-            continue
-        hit = long_arith_assign(instructions, pos)
-        if hit is not None:
-            lo, src, op, arg, is_imm, sext, byte_length = hit
-            stop = take(pos, byte_length)
-            if stop is None:
-                return None
-            entry = ctx.variables.get(lo)
-            if entry is None or entry[1] != "longint":
-                # No literal or entry rides an arithmetic shape, so
-                # an unnameable operand stays BASM exactly as before
-                # instead of failing the span.
-                pos += 1
-                continue
-            if op == "=":
-                rhs = "0"
-            elif is_imm and arg is not None:
-                rhs = f"{ctx.prefix}{entry[0]} {op} {arg}"
-            elif not is_imm:
-                ventry = ctx.variables.get(src)
-                if ventry is None or ventry[1] != (sext or ""):
-                    pos += 1
-                    continue
-                rhs = f"{ctx.prefix}{entry[0]} + {ctx.prefix}{ventry[0]}"
-            else:
-                return None
-            statement = f"  {ctx.prefix}{entry[0]} := {rhs};"
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
-            pos = stop
-            continue
-        hit = word_zero_assign(instructions, pos)
-        if hit is not None:
-            offset, byte_length = hit
-            stop = take(pos, byte_length)
-            variable = ctx.variables.get(offset)
-            if stop is None:
-                return None
-            if variable is None \
-                    or variable[1] not in ("word", "integer"):
-                # Unnameable operands stay BASM (see long_arith_assign).
-                pos += 1
-                continue
-            statement = f"  {ctx.prefix}{variable[0]} := 0;"
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
-            pos = stop
-            continue
-        hit = word_arith_assign(instructions, pos)
-        if hit is not None:
-            dst, src, op, arg, is_imm, byte_length = hit
-            stop = take(pos, byte_length)
-            if stop is None:
-                return None
-            entry = ctx.variables.get(dst)
-            sentry = ctx.variables.get(src)
-            if entry is None \
-                    or entry[1] not in ("word", "integer") \
-                    or sentry is None \
-                    or sentry[1] not in ("word", "integer"):
-                # Unnameable operands stay BASM (see long_arith_assign).
-                pos += 1
-                continue
-            if is_imm:
-                value = arg
-                if entry[1] == "integer" and value >= 0x8000:
-                    value -= 0x10000
-                rhs = f"{ctx.prefix}{sentry[0]} {op} {value}"
-            else:
-                aentry = ctx.variables.get(arg)
-                if aentry is None or aentry[1] not in ("word", "integer"):
-                    # Unnameable operands stay BASM (see long_arith_assign).
-                    pos += 1
-                    continue
-                if aentry[1] != sentry[1]:
-                    # Mixed word/integer pairs widen to 32-bit under
-                    # TPC (probe ARTOP3), so only same-kind pairs
-                    # reproduce these bytes; the rest stay BASM.
-                    pos += 1
-                    continue
-                rhs = f"{ctx.prefix}{sentry[0]} {op} {ctx.prefix}{aentry[0]}"
-            statement = f"  {ctx.prefix}{entry[0]} := {rhs};"
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
-            pos = stop
-            continue
-        hit = word_const_assign(first)
-        if hit is not None:
-            offset, value = hit
-            variable = ctx.variables.get(offset)
+                           custom=True)
+        if hit is None:
+            return "next"
+        name, args, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        if not args:
+            text = f"  {name};"
+        elif args[0][0] == "imm":
+            text = f"  {name}({args[0][1]});"
+        else:
+            variable = ctx.variables.get(args[0][1])
             if variable is None or variable[1] not in ("word", "integer"):
-                return None
-            if variable[1] == "integer" and value >= 0x8000:
+                return "abort"
+            text = f"  {name}({ctx.prefix}{variable[0]});"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [text])
+        return ("commit", stop)
+
+    def attempt_long_arith(pos):
+        first = instructions[pos]
+        hit = long_arith_assign(instructions, pos)
+        if hit is None:
+            return "next"
+        lo, src, op, arg, is_imm, sext, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        entry = ctx.variables.get(lo)
+        if entry is None or entry[1] != "longint":
+            # No literal or entry rides an arithmetic shape, so
+            # an unnameable operand stays BASM exactly as before
+            # instead of failing the span.
+            return "skip"
+        if op == "=":
+            rhs = "0"
+        elif is_imm and arg is not None:
+            rhs = f"{ctx.prefix}{entry[0]} {op} {arg}"
+        elif not is_imm:
+            ventry = ctx.variables.get(src)
+            if ventry is None or ventry[1] != (sext or ""):
+                return "skip"
+            rhs = f"{ctx.prefix}{entry[0]} + {ctx.prefix}{ventry[0]}"
+        else:
+            return "abort"
+        statement = f"  {ctx.prefix}{entry[0]} := {rhs};"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_word_zero(pos):
+        first = instructions[pos]
+        hit = word_zero_assign(instructions, pos)
+        if hit is None:
+            return "next"
+        offset, byte_length = hit
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(offset)
+        if stop is None:
+            return "abort"
+        if variable is None \
+                or variable[1] not in ("word", "integer"):
+            # Unnameable operands stay BASM (see long_arith_assign).
+            return "skip"
+        statement = f"  {ctx.prefix}{variable[0]} := 0;"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_word_arith(pos):
+        first = instructions[pos]
+        hit = word_arith_assign(instructions, pos)
+        if hit is None:
+            return "next"
+        dst, src, op, arg, is_imm, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        entry = ctx.variables.get(dst)
+        sentry = ctx.variables.get(src)
+        if entry is None \
+                or entry[1] not in ("word", "integer") \
+                or sentry is None \
+                or sentry[1] not in ("word", "integer"):
+            # Unnameable operands stay BASM (see long_arith_assign).
+            return "skip"
+        if is_imm:
+            value = arg
+            if entry[1] == "integer" and value >= 0x8000:
                 value -= 0x10000
-            found.flats[first.addr] = (
-                first.end, [f"  {ctx.prefix}{variable[0]} := {value};"])
-            consumed.add(pos)
-            pos += 1
-            continue
+            rhs = f"{ctx.prefix}{sentry[0]} {op} {value}"
+        else:
+            aentry = ctx.variables.get(arg)
+            if aentry is None or aentry[1] not in ("word", "integer"):
+                # Unnameable operands stay BASM (see long_arith_assign).
+                return "skip"
+            if aentry[1] != sentry[1]:
+                # Mixed word/integer pairs widen to 32-bit under
+                # TPC (probe ARTOP3), so only same-kind pairs
+                # reproduce these bytes; the rest stay BASM.
+                return "skip"
+            rhs = f"{ctx.prefix}{sentry[0]} {op} {ctx.prefix}{aentry[0]}"
+        statement = f"  {ctx.prefix}{entry[0]} := {rhs};"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_word_const(pos):
+        first = instructions[pos]
+        hit = word_const_assign(first)
+        if hit is None:
+            return "next"
+        offset, value = hit
+        variable = ctx.variables.get(offset)
+        if variable is None or variable[1] not in ("word", "integer"):
+            return "abort"
+        if variable[1] == "integer" and value >= 0x8000:
+            value -= 0x10000
+        found.flats[first.addr] = (
+            first.end, [f"  {ctx.prefix}{variable[0]} := {value};"])
+        consumed.add(pos)
+        return ("commit", pos + 1)
+
+    def attempt_byte_const(pos):
+        first = instructions[pos]
         try:
             bhit = byte_const_assign(first)
         except Exception:
             bhit = None
-        if bhit is not None:
-            offset, value = bhit
-            variable = ctx.variables.get(offset)
-            if value == 0 and variable is not None \
-                    and variable[1] == "string":
-                # Empty-string assignment zeroes the length
-                # byte (probe SEMP).
-                found.flats[first.addr] = (
-                    first.end,
-                    [f"  {ctx.prefix}{variable[0]} := '';"])
-                consumed.add(pos)
-                pos += 1
-                continue
-            element = _array_element(ctx.arrays, offset)
-            if element is None:
-                # Unnameable destinations stay BASM (see
-                # long_arith_assign).
-                pos += 1
-                continue
-            ename, index = element
+        if bhit is None:
+            return "next"
+        offset, value = bhit
+        variable = ctx.variables.get(offset)
+        if value == 0 and variable is not None \
+                and variable[1] == "string":
+            # Empty-string assignment zeroes the length
+            # byte (probe SEMP).
             found.flats[first.addr] = (
-                first.end, [f"  {ename}[{index}] := {value};"])
+                first.end,
+                [f"  {ctx.prefix}{variable[0]} := '';"])
             consumed.add(pos)
-            pos += 1
-            continue
+            return ("commit", pos + 1)
+        element = _array_element(ctx.arrays, offset)
+        if element is None:
+            # Unnameable destinations stay BASM (see
+            # long_arith_assign).
+            return "skip"
+        ename, index = element
+        found.flats[first.addr] = (
+            first.end, [f"  {ename}[{index}] := {value};"])
+        consumed.add(pos)
+        return ("commit", pos + 1)
+
+    def attempt_byte_self_arith(pos):
+        first = instructions[pos]
         try:
             bahit = byte_self_arith(instructions, pos)
         except Exception:
             bahit = None
-        if bahit is not None:
-            offset, oper, arg, byte_length = bahit
-            stop = take(pos, byte_length)
-            element = _array_element(ctx.arrays, offset) \
-                if stop is not None else None
-            if stop is None or element is None:
-                pos += 1
-                continue
-            ename, index = element
-            found.flats[first.addr] = (
-                instructions[stop - 1].end,
-                [f"  {ename}[{index}] := "
-                 f"ShortInt({ename}[{index}]) {oper} {arg};"])
-            consumed.update(range(pos, stop))
-            pos = stop
-            continue
+        if bahit is None:
+            return "next"
+        offset, oper, arg, byte_length = bahit
+        stop = take(pos, byte_length)
+        element = _array_element(ctx.arrays, offset) \
+            if stop is not None else None
+        if stop is None or element is None:
+            return "skip"
+        ename, index = element
+        found.flats[first.addr] = (
+            instructions[stop - 1].end,
+            [f"  {ename}[{index}] := "
+             f"ShortInt({ename}[{index}]) {oper} {arg};"])
+        consumed.update(range(pos, stop))
+        return ("commit", stop)
+
+    def attempt_byte_add_word(pos):
+        first = instructions[pos]
         try:
             bshit = byte_add_word(instructions, pos)
         except Exception:
             bshit = None
-        if bshit is not None:
-            store_addr, word_addr, byte_addr, byte_length = bshit
-            stop = take(pos, byte_length)
-            variable = ctx.variables.get(word_addr) \
-                if stop is not None else None
-            stored = ctx.variables.get(store_addr) \
-                if stop is not None else None
-            element = _array_element(ctx.arrays, byte_addr) \
-                if stop is not None else None
-            if stop is None or element is None or variable is None \
-                    or variable[1] not in ("word", "integer") \
-                    or stored is None \
-                    or stored[1] not in ("word", "integer"):
-                pos += 1
-                continue
-            ename, index = element
-            found.flats[first.addr] = (
-                instructions[stop - 1].end,
-                [f"  {ctx.prefix}{stored[0]} := "
-                 f"{ctx.prefix}{variable[0]} + "
-                 f"ShortInt({ename}[{index}]);"])
-            consumed.update(range(pos, stop))
-            pos = stop
-            continue
+        if bshit is None:
+            return "next"
+        store_addr, word_addr, byte_addr, byte_length = bshit
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(word_addr) \
+            if stop is not None else None
+        stored = ctx.variables.get(store_addr) \
+            if stop is not None else None
+        element = _array_element(ctx.arrays, byte_addr) \
+            if stop is not None else None
+        if stop is None or element is None or variable is None \
+                or variable[1] not in ("word", "integer") \
+                or stored is None \
+                or stored[1] not in ("word", "integer"):
+            return "skip"
+        ename, index = element
+        found.flats[first.addr] = (
+            instructions[stop - 1].end,
+            [f"  {ctx.prefix}{stored[0]} := "
+             f"{ctx.prefix}{variable[0]} + "
+             f"ShortInt({ename}[{index}]);"])
+        consumed.update(range(pos, stop))
+        return ("commit", stop)
+
+    def attempt_word_copy(pos):
+        first = instructions[pos]
         hit = word_copy(instructions, pos)
-        if hit is not None:
-            dst, src, _ = hit
-            dst_var = ctx.variables.get(dst)
-            src_var = ctx.variables.get(src)
-            if dst_var is None or dst_var[1] not in ("word", "integer") \
-                    or src_var is None \
-                    or src_var[1] not in ("word", "integer"):
-                return None
-            found.flats[first.addr] = (
-                instructions[pos + 1].end,
-                [f"  {ctx.prefix}{dst_var[0]} := {ctx.prefix}{src_var[0]};"])
-            consumed.update((pos, pos + 1))
-            pos += 2
-            continue
+        if hit is None:
+            return "next"
+        dst, src, _ = hit
+        dst_var = ctx.variables.get(dst)
+        src_var = ctx.variables.get(src)
+        if dst_var is None or dst_var[1] not in ("word", "integer") \
+                or src_var is None \
+                or src_var[1] not in ("word", "integer"):
+            return "abort"
+        found.flats[first.addr] = (
+            instructions[pos + 1].end,
+            [f"  {ctx.prefix}{dst_var[0]} := {ctx.prefix}{src_var[0]};"])
+        consumed.update((pos, pos + 1))
+        return ("commit", pos + 2)
+
+    def attempt_near_call(pos):
+        first = instructions[pos]
         hit = near_call_pair(instructions, pos, set(ctx.spans))
-        if hit is not None:
-            target, byte_length = hit
-            stop = take(pos, byte_length)
-            if stop is None:
-                return None
-            # An observed entry is interface-declared (visible
-            # everywhere); a private span must already be defined.
-            observed = ctx.entries.get(ctx.paragraph, {})
-            if target not in observed and target >= ctx.body_start - 3:
-                return None
-            statement = f"  P{target:04X};"
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end, [statement])
-            pos = stop
+        if hit is None:
+            return "next"
+        target, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        # An observed entry is interface-declared (visible
+        # everywhere); a private span must already be defined.
+        observed = ctx.entries.get(ctx.paragraph, {})
+        if target not in observed and target >= ctx.body_start - 3:
+            return "abort"
+        statement = f"  P{target:04X};"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    # Shape attempts in scan order. Rows that commit return the
+    # stop position; "next" falls through to the next row,
+    # "skip" advances one instruction, "abort" fails the span.
+    # Order matters: repeat exits claim loop-structured matches
+    # before the goto row sees them, and weak shapes (or-chains,
+    # lone ifs) fall through to later rows instead of failing.
+    table = [
+        ("write", attempt_write),
+        ("or", attempt_or),
+        ("num_or", attempt_num_or),
+        ("str_eq", attempt_str_eq),
+        ("num_if", attempt_num_if),
+        ("bytefed_if", attempt_bytefed_if),
+        ("len_if", attempt_len_if),
+        ("str_assign", attempt_str_assign),
+        ("random", attempt_random),
+        ("readln", attempt_readln),
+        ("read_int", attempt_read_int),
+        ("close", attempt_close),
+        ("repeat_bool_far", attempt_repeat_bool_far),
+        ("repeat_cond", attempt_repeat_cond),
+        ("repeat_near", attempt_repeat_near),
+        ("goto", attempt_goto),
+        ("trivial", attempt_trivial),
+        ("long_arith", attempt_long_arith),
+        ("word_zero", attempt_word_zero),
+        ("word_arith", attempt_word_arith),
+        ("word_const", attempt_word_const),
+        ("byte_const", attempt_byte_const),
+        ("byte_self_arith", attempt_byte_self_arith),
+        ("byte_add_word", attempt_byte_add_word),
+        ("word_copy", attempt_word_copy),
+        ("near_call", attempt_near_call),
+    ]
+    pos = 0
+    while pos < len(instructions):
+        if pos in consumed:
+            pos += 1
             continue
-        pos += 1
+        for _, attempt in table:
+            verdict = attempt(pos)
+            if verdict == "next":
+                continue
+            if verdict == "skip":
+                pos += 1
+            elif verdict == "abort":
+                return None
+            else:
+                pos = verdict[1]
+            break
+        else:
+            pos += 1
     starts = set(found.flats) | set(found.conds) | set(found.ors)
     for addr in list(found.gotos):
         # Forward-goto fixup: labels resolve after the scan,

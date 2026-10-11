@@ -3505,3 +3505,14 @@ and (25, 0) throughout and are omitted.
   emits 16 files and links under stock TPC 7.01
   (test_otchlan_bundle_links_merged_units); layout drift
   and the dropped 1B4C init call stay item-3 work.
+
+- Unification stage 2 2026-10-11: the unit span scanner
+  (`_span_shapes`) is table-driven. Its 26 shape branches
+  are now nested attempt closures under a verdict protocol
+  (commit/next/skip/abort) run by a generic loop over an
+  explicit ordered table; recognizer exception policies,
+  weak/soft/hard fallthrough, the goto forward retry, and
+  the post-scan fixups are transcribed verbatim. Pure
+  refactor: BOMBKI's 8-file bundle is byte-identical
+  before/after (including the decoded 0F5D/129D units),
+  and the full suite passes unchanged.
