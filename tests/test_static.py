@@ -3693,6 +3693,26 @@ def test_bundle_progress_callback_reports_kinds(bombki_bundle):
                            if line.startswith("bundle: "))
 
 
+def test_no_bare_gotos_in_reconstruction(
+        bombki_bundle, bombki_text, otchlan_text):
+    """Unconditional jumps stay assembler in every backend (stage 4).
+
+    Neither backend converts a lone transfer to Pascal: main
+    keeps bare jumps as asm (or dissolves cross-part ones to
+    data) and units keep theirs the same way, so no emitted
+    source holds a bare `goto L` statement (conditional
+    `then goto` is separate machinery, stages 1/3).
+    """
+    import re
+    sources = [text for name, text in bombki_bundle.items()
+               if name.endswith(".PAS")]
+    sources += [bombki_text, otchlan_text]
+    bare = [line.strip() for text in sources
+            for line in text.splitlines()
+            if re.match(r"^goto L[0-9A-F]+\s*;", line.strip())]
+    assert bare == []
+
+
 @pytest.mark.slow
 def test_cli_project_dir_writes_bundle(tmp_path, bombki_bundle):
     """`de.py --project-dir` writes the same bundle the API returns."""

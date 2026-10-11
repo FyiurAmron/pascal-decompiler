@@ -15,8 +15,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    (units), and chunk pinning (pre-entry) stay
    backend-specific permanently. Analysis through located
    spans/pieces/entries is out of scope.
-   Remaining stages: (4) unconditional goto plus lone
-   transfers; (5) then-goto peephole remainder; (6)
+   Remaining stages: (5) then-goto peephole remainder; (6)
    multi-test repeats in main; (7) remaining triage;
    (8)-(9) Write/Read/call-family convergence (pools stay
    backend-specific, probe-first per shape); (10) single

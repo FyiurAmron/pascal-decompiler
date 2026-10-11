@@ -3516,3 +3516,18 @@ and (25, 0) throughout and are omitted.
   refactor: BOMBKI's 8-file bundle is byte-identical
   before/after (including the decoded 0F5D/129D units),
   and the full suite passes unchanged.
+
+- Unification stage 4 verdict 2026-10-11: unconditional
+  gotos and lone transfers stay bytes in both backends -
+  there is nothing to unify. No emitted source holds a
+  bare `goto L` (pinned by
+  test_no_bare_gotos_in_reconstruction): BOMBKI main
+  keeps 69 asm jumps to Pascal labels (all sharing
+  blocks, plus 4 @L and 89 dissolved) and zero solo
+  ones, units keep 7 mixed and zero solo; the only 5
+  solo-jump blocks sit in pre-entry chunks (stage 11).
+  A lone jump converts only inside a converted shape
+  (the goto-if/goto-dispatch families, stages 1/3) - no
+  single-transfer converter exists in either backend,
+  and Pascal gotos risk the EB shortening the mirror
+  rule guards, so even the shared-block jumps stay asm.
