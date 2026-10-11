@@ -3556,6 +3556,36 @@ and (25, 0) throughout and are omitted.
   driver, pre-entry) remain.
 
 - Unification stage 8 2026-10-11: Write recognition
+  converged. Main's narrow-first cascade
+  (writeln_call, write_mixed_call) matches a strict
+  subset of the shared compositional write_stmt both
+  units commit through (all 259 narrow hits on the
+  corpus agree on length and groups), so
+  _body_write_sites runs one shared scan; pre-entry
+  keeps its narrow scanners until stage 11. Read/call
+  recognizers were already shared; guards, rendering,
+  and metric stay backend-specific by design. Pinned
+  by test_narrow_write_shapes_are_write_stmt_subset;
+  BOMBKI bundle byte-identical, gate passes.
+
+- Unification stage 9 2026-10-11: main far-calls to
+  unit entries spell Pascal (`call Pxxxx` to `Pxxxx;`,
+  92 sites). Probe FARCALL shows both spellings emit
+  the identical far transfer; the generic statement
+  model holds the parts (no custom calibration, no
+  Error 124), so the gate passes first try. Guards
+  mirror trivial_call (consumed, repeat-bool exits);
+  System, demoted, and undeclared targets keep their
+  forms (the 1 remaining asm Crt call stays), and
+  single-file/OTCHLAN outputs are untouched (no units
+  / no var model). One far-goto crosser dissolves from
+  the moved boundaries (89 -> 90 db-notes, nothing
+  un-dissolved). Pinned by
+  test_body_unit_calls_become_pascal_statements
+  (92 statements, each interface-declared). Stage 9
+  done; stages 10-11 remain.
+
+- Unification stage 8 2026-10-11: Write recognition
   converged - the main-body narrow-first cascade
   (writeln_call, write_mixed_call) is redundant with the
   shared compositional write_stmt both units commit

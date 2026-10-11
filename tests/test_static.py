@@ -667,7 +667,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1815, 6746)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1867, 6496)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -3806,6 +3806,31 @@ def test_no_multi_test_until_in_main(
     assert untils == []
 
 
+def test_body_unit_calls_become_pascal_statements(bombki_bundle):
+    """Call-family convergence (stage 9): main far-calls to unit
+    entries spell Pascal.
+
+    Bare far calls to interface-declared unit entries lower to
+    `Pxxxx;` (probe FARCALL in build/tmp/: identical far
+    transfer either way). System, demoted, and undeclared
+    targets keep their existing forms.
+    """
+    import re
+    mainsrc = bombki_bundle["BOMBKI.PAS"]
+    stmts = [line.strip() for line in mainsrc.splitlines()
+             if re.match(r"^P[0-9A-F]{4};$", line.strip())]
+    assert len(stmts) == 92
+    declared = set()
+    for unit in ("TPD0F5D.PAS", "TPD129D.PAS"):
+        declared.update(
+            m.group(1) for m in re.finditer(
+                r"^procedure (P[0-9A-F]{4});$",
+                bombki_bundle[unit], re.M))
+    for stmt in stmts:
+        assert stmt[:-1] in declared
+    assert "    call ClrScr" in mainsrc.splitlines()
+
+
 @pytest.mark.slow
 def test_cli_project_dir_writes_bundle(tmp_path, bombki_bundle):
     """`de.py --project-dir` writes the same bundle the API returns."""
@@ -3905,7 +3930,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["1815", "6746", "21.2"]
+    assert rows["BOMBKI.PAS"][:3] == ["1867", "6496", "22.3"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -4210,9 +4235,10 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # (most cross the new part boundaries as data; the last
     # stays a plain intra-part jump); the six reverted sites
     # keep it (their jumps still cross the statement parts
-    # as data). The body-Write conversion moves the part
-    # boundaries, so three more crossers fall to data.
-    assert main.count("label in another asm statement") == 89
+    # as data). Conversions move the part boundaries, so
+    # more crossers fall to data (three from body Writes,
+    # one from unit-call statements).
+    assert main.count("label in another asm statement") == 90
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()

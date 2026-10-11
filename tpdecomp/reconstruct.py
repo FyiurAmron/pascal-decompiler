@@ -3437,6 +3437,33 @@ def _body_items(split: Split, labels: Dict[int, str],
                 continue
             trivial_sites[first] = (name, arg_text, length)
             consumed.update(taken)
+    call_sites: Dict[int, Tuple[str, int]] = {}
+    if unit_entries is not None and var_names is not None \
+            and code_units is not None:
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            ins = split.body[n]
+            if ins.mnemonic != "lcall" or ins.far_call is None:
+                continue
+            seg, off = ins.far_call
+            if seg == system_seg or seg not in code_units:
+                continue
+            if code_units[seg][0].startswith("_"):
+                # Demoted stock units keep the trivial path:
+                # their P-numbered entries name nothing linkable.
+                continue
+            name = (unit_entries.get(seg) or {}).get(off)
+            if name is None:
+                continue
+            if repeat_bool_end(split.body, n) is not None \
+                    or repeat_bool_far_end(split.body, n) is not None:
+                # Same guard as trivial_sites above: a bare call
+                # opening a boolean loop exit belongs to the loop.
+                continue
+            call_sites[first] = (name, len(ins.raw))
+            consumed.add(first)
     readint_sites: Dict[int, Tuple[int, str, str, bool, int]] = {}
     close_sites: Dict[int, Tuple[int, str, int]] = {}
     randomize_sites: Dict[int, int] = {}
@@ -4089,6 +4116,7 @@ def _body_items(split: Split, labels: Dict[int, str],
         if i.addr in consumed and i.addr not in random_sites \
                 and i.addr not in readln_sites \
                 and i.addr not in trivial_sites \
+                and i.addr not in call_sites \
                 and i.addr not in readint_sites \
                 and i.addr not in close_sites \
                 and i.addr not in randomize_sites \
@@ -4138,6 +4166,12 @@ def _body_items(split: Split, labels: Dict[int, str],
             items.append(_Line(f"  {name}({arg_text});" if arg_text
                                else f"  {name};",
                                nbytes=length, stmt=True))
+            continue
+        if i.addr in call_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            name, length = call_sites[i.addr]
+            items.append(_Line(f"  {name};", nbytes=length, stmt=True))
             continue
         if i.addr in readint_sites:
             if i.addr in labels:
