@@ -1570,6 +1570,33 @@ def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
     assert _visible_file_io([], [[_Line("  Writeln(T, S);", stmt=True)]])
 
 
+def test_packed_pushes_withdraw_instead_of_failing_model(otchlan_analysis):
+    """Conflicting 256-byte claims withdraw; the model survives.
+
+    OTCHLAN pushes 62 distinct pointer addresses, many one byte
+    apart (short strings and byte variables, not isolated
+    256-byte blocks): the old all-or-nothing layout returned
+    None on the first inner reference, starving every converter
+    (main sat at 46 Pascal lines). Withdrawn claims stay
+    modeled through their word/byte refs; isolated blocks keep
+    their kinds, and chained pair-pushes sharing bytes never
+    become longints (0x58AA stays a word; the adjacent 0x5884
+    pair stands).
+    """
+    from tpdecomp.reconstruct import _var_items
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    _, split, _, _, pre_relocs = otchlan_analysis
+    items = _var_items(data, split, pre_relocs)
+    assert items is not None
+    assert len(items) == 131
+    model = {off: kind for kind, off, _ in items}
+    assert model[0x5A02] == "string"
+    assert model[0x01AE] == "word"
+    assert model[0x1256] == "longint"
+    assert model[0x58AA] == "word"
+    assert model[0x5884] == "longint"
+
+
 def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
     """Common-size gaps use frequent scalar spellings, not inferred semantics."""
     from tpdecomp.data_layout import gap_filler_type
@@ -4275,8 +4302,12 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # keep it (their jumps still cross the statement parts
     # as data). Conversions move the part boundaries, so
     # more crossers fall to data (three from body Writes,
-    # one from unit-call statements).
-    assert main.count("label in another asm statement") == 90
+    # one from unit-call statements); severed-pair promotion
+    # carries four more on existing Pascal labels (two to
+    # LD6C0, two to LF2D9), leaving 86.
+    assert main.count("label in another asm statement") == 86
+    assert "        jmp LD6C0" in main.splitlines()
+    assert "      jmp LF2D9" in main.splitlines()
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()

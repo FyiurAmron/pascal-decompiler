@@ -1994,6 +1994,19 @@ def _try_pascal_label(items: List[_Line], idx: int,
                     and other.span is not None \
                     and other.span[0] == target:
                 tpos = pos
+    if any(other.plabel and target in (other.defs or ())
+           for other in items):
+        # The definition already exists (emitted ahead of the
+        # splitter, e.g. forward-goto targets): render against
+        # it instead of defining twice (Error 81).
+        for pos in users:
+            items[pos].text = items[pos].text.replace(token, name)
+        items[:] = [other for other in items
+                    if not (other.insn is None and not other.stmt
+                            and other.call_to is None and not other.is_comment
+                            and not other.plabel and other.defs == (target,))]
+        converted.add(target)
+        return True
     if tpos is None:
         return False
     for pos in users:
@@ -2087,6 +2100,15 @@ def _split_statements(items: List[_Line],
         _, crossed = _first_crossed(items, marks, def_index, converted)
         if crossed:
             for idx in sorted(crossed, reverse=True):
+                if not _try_pascal_label(items, idx, converted):
+                    emit_db(idx)
+            continue
+        # A plabel the promotions above inserted fragments the
+        # surrounding asm run at emission; an asm-local pair it
+        # splits apart needs the same carrying, to fixpoint.
+        severed = _severed_asm_pairs(items, converted)
+        if severed:
+            for idx in sorted(severed, reverse=True):
                 if not _try_pascal_label(items, idx, converted):
                     emit_db(idx)
             continue
@@ -2228,6 +2250,57 @@ def _first_crossed(items: List[_Line], marks: List[int],
         return None, set()
     first = min(by_mark)
     return first, by_mark[first]
+
+
+def _severed_asm_pairs(items: List[_Line],
+                        converted: Set[int]) -> List[int]:
+    """Indices of jumps an inserted Pascal label splits from their definition.
+
+    A plabel fragments the surrounding `asm` run at emission (see
+    _asm_block), so an asm-local `@L` use/def pair with the plabel
+    strictly between them would leave the use referencing a
+    definition the dead-label drop removes from the other
+    fragment (Error 82: `@L` is statement-local, unlike the
+    Pascal label that caused the split). New conversions insert
+    the first plabels a procedure ever had, exposing pairs that
+    previously shared one run. Callers promote each severed
+    jump through _try_pascal_label (or dissolve the use to
+    data) the same way as mark-crossers; severed near calls
+    cannot take a Pascal label, so they always dissolve -
+    byte-exact (relative displacement, no relocation), just
+    no longer spelled as a call.
+    """
+    cuts = [idx for idx, line in enumerate(items) if line.plabel]
+    if not cuts:
+        return []
+    defpos: Dict[int, int] = {}
+    for idx, line in enumerate(items):
+        if line.plabel or line.insn is not None or line.stmt \
+                or line.call_to is not None or line.is_comment \
+                or line.cont or not line.defs:
+            continue
+        if re.fullmatch(r"\s*@L[0-9A-Fa-f]+\s*:",
+                        line.text) is None:
+            continue
+        for target in line.defs:
+            defpos.setdefault(target, idx)
+    severed: List[int] = []
+    for idx, line in enumerate(items):
+        ins = line.insn
+        if ins is None or ins.branch_target is None:
+            continue
+        target = ins.branch_target
+        if target in converted:
+            continue
+        if f"@L{target:04X}" not in line.text:
+            continue
+        other = defpos.get(target)
+        if other is None or other == idx:
+            continue
+        lo, hi = min(idx, other), max(idx, other)
+        if any(lo < cut < hi for cut in cuts):
+            severed.append(idx)
+    return severed
 
 
 def _convert_crossed(items: List[_Line], cut: int, def_index: Dict[int, int]) -> Set[int]:
@@ -4960,32 +5033,45 @@ def _var_layout(base: int, data_size: int,
                 strings: Set[int],
                 integers: Set[int]):
     """Ordered (kind, offset, size) declarations, or None
-    when the references do not fit the variable model."""
+    when the references do not fit the variable model.
+
+    A 256-byte claim stands only when no other data
+    reference falls inside its 256 bytes: packed
+    programs push addresses of short strings and byte
+    variables one byte apart, and none of those is an
+    isolated 256-byte block. Conflicting claims are
+    withdrawn - their addresses stay modeled through
+    the word/byte refs - instead of failing the whole
+    model, so one dense cluster cannot starve every
+    converter. Programs with isolated blocks (no
+    conflicts) model exactly as before."""
     vars_: Dict[int, Tuple[str, int]] = {}
+    refs = word_refs | byte_refs | push_offs
     for off in push_offs:
         if not base <= off < data_size \
                 or off + 256 > data_size:
-            return None
+            continue                # not an isolated block;
+        if any(off < ref < off + 256 for ref in refs):
+            continue                # packed small variables
         vars_[off] = ("string" if off in strings
                       else "text", 256)
     for lo, _ in longints:
         if not base <= lo < data_size \
                 or lo + 4 > data_size:
-            return None
+            continue
+        if any(lo < ref < lo + 4 and ref != lo + 2
+               for ref in refs):
+            continue
+        if any(lo2 < lo + 4 and lo < lo2 + 4
+               for lo2, _ in longints if lo2 != lo):
+            continue                # chained pair pushes share
+                                    # bytes (multi-word args, not
+                                    # 32-bit values); adjacent
+                                    # pairs do not intersect
         vars_[lo] = ("longint", 4)
     covered: Set[int] = set()
     for off, (_, size) in vars_.items():
         covered.update(range(off, off + size))
-    refs = word_refs | byte_refs | push_offs
-    for off in push_offs:            # a 256-byte variable
-        for ref in refs:             # holds no other
-            if off < ref < off + 256:
-                return None
-    for lo, _ in longints:           # nor a longint its
-        for ref in refs:             # neighbour's bytes
-            if lo < ref < lo + 4 \
-                    and ref != lo + 2:
-                return None
     cand = [off for off in word_refs
             if base <= off < data_size
             and off not in covered]

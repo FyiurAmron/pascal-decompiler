@@ -3627,3 +3627,37 @@ and (25, 0) throughout and are omitted.
   test_pre_entry_narrow_writes_are_write_stmt_subset).
   All 11 stages resolved: capabilities in 1/3/5/9,
   refactors in 2/8/10, verdicts in 4/6/7/11.
+
+- OTCHLAN var model 2026-10-11: the main-block
+  converters starved on OTCHLAN because _var_layout
+  returned None on the first conflicting reference -
+  and OTCHLAN pushes 62 distinct pointer addresses,
+  many one byte apart (short strings and byte
+  variables, not isolated 256-byte blocks), while
+  BOMBKI pushes 5 isolated ones. The shape
+  recognizers were never the problem (31 str_eq, 21
+  numeric-cond, 28 byte-const raw hits in 600 body
+  instructions). The layout now withdraws
+  conflicting 256-byte and chained-longint claims
+  instead of failing (packed addresses stay modeled
+  through their word/byte refs; chained pair-pushes
+  sharing bytes stay words, adjacent pairs stand),
+  yielding a 131-item model where none existed.
+  Main output rises 46 -> 322 Pascal lines with the
+  bundle still linking under stock 7.01. Two latent
+  label defects surfaced with the first real
+  promotions and are fixed program-agnostically: a
+  plabel inserted strictly between an asm-local
+  use/def pair severs it (re-promoted transitively
+  via _severed_asm_pairs; severed near calls dissolve
+  to byte-exact db), and _try_pascal_label no longer
+  double-defines targets the goto machinery labeled
+  ahead of the split. Side effect on BOMBKI: four
+  jumps previously dissolved to db now ride their
+  Pascal labels (90 -> 86 db-notes, gate byte-exact).
+  Pinned by
+  test_packed_pushes_withdraw_instead_of_failing_model
+  and the 86-count plus `jmp LD6C0` / `jmp LF2D9`
+  asserts. OTCHLAN's remaining bulk is genuinely
+  uncovered families (dispatch chains, multi-arg/Crt
+  calls, indexed stores - items 4/5), not overtuning.
