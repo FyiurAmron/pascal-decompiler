@@ -5323,10 +5323,16 @@ def _splice_pre_entry_unit_spans(
             continue
         lo = min(start for start, _ in ranges)
         hi = max(end for _, end in ranges)
-        # One wrapper must own precisely this literal run and this one
-        # cuttable near span.  _span_pieces removes its final C3, so the
-        # visible end is either the whole span or one byte before it.
-        if lo != candidate.run_start or hi not in (candidate.end - 1,
+        # The wrapper must own this literal run and this one
+        # cuttable near span.  _span_pieces removes its final
+        # C3, so the visible end is either the whole span or
+        # one byte before it.  The main path may already have
+        # folded leading run records into its own statements,
+        # so the first spanned line can sit past run_start;
+        # the unit renderer re-pools the whole run either way.
+        # A piece that starts before the run would be borrowing
+        # a neighbour's bytes, which is the only hard stop.
+        if lo < candidate.run_start or hi not in (candidate.end - 1,
                                                     candidate.end):
             continue
         if any(start != candidate.start

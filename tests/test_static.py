@@ -1,4 +1,5 @@
 """No-emulator tests over checked-in compiler outputs in tests/fixtures/{tp70,tp55}."""
+import os
 from pathlib import Path
 
 import pytest
@@ -17,9 +18,11 @@ from tpdecomp.reconstruct import (_BlockedByFarGoto, _Line, _asm_groups,
                                   _byte_arrays, _byte_cell_names,
                                   _chunk_bounds, _convert_cross_chunk,
                                   _direct_references, _group_metric,
-                                  _pascal_string_runs, _pre_entry_items,
+                                  _pascal_string_runs, _piece_entries,
+                                  _pre_entry_items,
                                   _pre_entry_listing, _pre_entry_segments,
-                                  _procedure_spans, _split_chunks,
+                                  _procedure_spans, _splice_pre_entry_unit_spans,
+                                  _split_chunks,
                                   _var_items, _var_name_map, analyse,
                                   frame_of, normalized_body)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
@@ -1203,6 +1206,74 @@ def test_pre_entry_unit_scan_pins(name, hinted, converted,
         tally[reason] = tally.get(reason, 0) + 1
     assert set(tally.items()) == rejected
     assert len(scan.rejected) == hinted - len(converted)
+
+
+def _splice_applied(data, analysis):
+    """The pseudo-unit splice's applied set, driven exactly as the
+    gated bundle driver drives it: the flag-off pieces (post-plain,
+    pre-splice) supply the wrapper groups and their entry map, the
+    scan supplies the candidates, and _splice_pre_entry_unit_spans
+    returns the span starts it rewrote.  Plain spans keep no entry
+    once _mark_plain dropped their frames, but the splice declines
+    them anyway (their epilogue is gone), so the post-plain entry
+    map yields the same applied set as the driver's pre-plain one.
+    """
+    _, split, system_seg, _, relocs = analysis
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    referenced = set()
+    for segment, offset in mz.relocs:
+        site = segment * 16 + offset
+        if site + 2 <= len(mz.image):
+            target = mz.word(site)
+            if site >= 3 and mz.image[site - 3] == 0x9A:
+                referenced.add(target)
+            elif target > mz.cs:
+                referenced.add(target)
+    code_units = {}
+    for start_para, _ in bounds.items():
+        if start_para == mz.cs or start_para not in referenced:
+            continue
+        code_units[start_para] = (f"TPD{start_para:04X}",
+                                      f"TPDR{start_para:04X}")
+    var_items = _var_items(data, split, relocs)
+    var_names = _var_name_map(var_items, None)
+    var_names.update({offset: name for offset, name
+                      in _byte_cell_names(var_items).items()
+                      if offset not in var_names})
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    os.environ.pop("TPDECOMP_PREENTRY_UNIT", None)
+    pre_groups, _ = _asm_groups(
+        data, code_units, None, var_names, None, None, None,
+        _byte_arrays(var_items, ""))
+    entries, _ = _piece_entries(pre_groups)
+    scan = scan_pre_entry_spans(
+        split.pre_entry, relocs, helpers, var_names,
+        _byte_arrays(var_items, ""), system_seg, split.body,
+        code_units=code_units,
+        unit_entries={para: {} for para in code_units},
+        protected_literals=_direct_references(split.body))
+    return _splice_pre_entry_unit_spans(
+        split.pre_entry, pre_groups, entries, scan.spans)
+
+
+def test_pre_entry_splice_applies_boundary_relaxed_spans(
+        bombki_analysis):
+    """The splice boundary check tolerates a folded run head.
+
+    BOMBKI's 16EF and 5C36 both have their literal-run head
+    already consumed by the main path's own statements (16EF's
+    WriteLn eats records 1406-144F; 5C36's piece starts at
+    5B37 against run start 5A8D), so an exact-ownership check
+    declined them.  Rejecting only a piece that starts before
+    its run lets both through alongside the zero-record 1C2A
+    and 43A5.  All four link byte-safe through the bundle
+    gate (diffs 34342 -> 34066, match 0.7297 -> 0.7311);
+    this pins the applied set, the gate pins the bytes."""
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    assert _splice_applied(data, bombki_analysis) == {
+        0x16EF, 0x1C2A, 0x43A5, 0x5C36}
 
 
 def test_writeln_call_shape_recognised(bombki_analysis):
