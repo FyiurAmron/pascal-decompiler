@@ -1,8 +1,9 @@
 #!/bin/sh
 # Enforces the project text rules on staged files (AGENTS.md):
 # LF-only (no CR bytes), no trailing whitespace, newline at EOF.
+# Binary files (NUL-detected by git itself) are skipped.
 set -e
-for f in $(git diff --cached --name-only --diff-filter=ACM); do
+for f in $(git diff --cached --numstat | awk '$1 != "-" {print $NF}'); do
     [ -f "$f" ] || continue
     if LC_ALL=C grep -q "$(printf '\r')" "$f"; then
         echo "pre-commit: CR byte in $f (files must be LF-only)" >&2
