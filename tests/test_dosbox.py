@@ -892,11 +892,11 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert sources["BOMBKI"].count(
         "  Write(TPD1BC4.G019C, '%.',"
         " TPD1BC4.G01D4, '>');") == 45
-    assert sum(line.count("TPD1BC4.G0564 = '") for line in if_lines) == 264
+    assert sum(line.count("TPD1BC4.G0564 = '") for line in if_lines) == 277
     # 23 far-goto exits dissolve back to assembler bytes: a
     # converted jump cannot cross a statement part, so pinning
     # heads yield through far-goto feedback until parts link.
-    assert sum(line.count("TPD1BC4.G0564 <> '") for line in if_lines) == 6
+    assert sum(line.count("TPD1BC4.G0564 <> '") for line in if_lines) == 37
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     # Dropped StackCheck prologues (source units compile checked
@@ -1445,8 +1445,18 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # (see _BlockedByFarGoto): the `=` total keeps only plain
     # then-block compares, each consuming the same one-call shape
     # and moving the same single equality-call fixup.
-    assert strif_converted == 158
+    assert strif_converted == 202
     converted += strif_converted
+    # Chunk string-compare goto-ifs on other string variables
+    # (item 4, _qualify_chunk_cond_sites - the tallies above
+    # count G0564 only): each moves the same single
+    # equality-call fixup.
+    other_strif = sum(
+        1 for line in sources["BOMBKI"].splitlines()
+        if re.match(r"\s*if TPD1BC4\.G0264 (<>|=) '.*' "
+                    r"then goto L[0-9A-F]+;", line))
+    assert other_strif == 4
+    converted += other_strif
     # The single body string assignment (see str_const_assign):
     # the setup carries no fixups, so it moves only its
     # bounded-copy call to TPC's System segment, mirroring

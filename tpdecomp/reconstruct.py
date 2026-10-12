@@ -803,6 +803,58 @@ def _owned_chunk_literals(chunk_write_stmts: Dict[int, Tuple[str, int, tuple]],
     return owned
 
 
+def _qualify_chunk_cond_sites(
+        cond_sites: Dict[int, Tuple[int, int, int, int, str]],
+        string_names: Dict[int, str], literals: Dict[int, bytes],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[str, int]]:
+    """String-compare goto-ifs safe to convert in chunks.
+
+    Item 4: pre-entry `if S = '<lit>' then goto L` over the
+    shared str_eq_cmp shape (probe EQB in
+    build/tmp/eqpolar_probe.py pins the polarity; the GOTOP
+    probe in build/tmp/goto_probe.py plus two linked
+    instances prove the goto lowering regenerates). A site
+    converts when its variable names a string, its literal
+    names a known record, no jump lands inside the shape, the
+    shape sits within one procedure span, and the rendered
+    line fits TPC's 127-column limit (probe LL). The jump
+    condition inverts the if-then polarity (`jne` skips the
+    body on mismatch, so the goto fires on `<>`). Plain
+    pieces keep their structured-if path, so callers filter
+    to chunk addresses (like chunk_writes); the target label
+    stays referenced, so no else machinery is needed
+    whatever follows. Literals never hoist here (body conds
+    double freely - see the doubled LISTA records).
+    Returns {addr: (statement, byte length, jump target)}.
+    """
+    qualified: Dict[int, Tuple[str, int, int]] = {}
+    for addr, (var_off, literal, target, length, cond) in \
+            cond_sites.items():
+        if any(addr < t < addr + length for t in targets):
+            continue
+        if not any(s0 <= addr and addr + length <= s1
+                   for s0, s1 in spans):
+            continue
+        if not any(s0 <= addr and target < s1 for s0, s1 in spans):
+            # Procedure-local gotos only (see _pascal_label_name):
+            # the splitter keeps label edges together, but a
+            # cross-procedure edge has no legal spelling at all.
+            continue
+        if var_off not in string_names:
+            continue
+        if literal not in literals:
+            continue
+        line = (f"  if {string_names[var_off]} "
+                f"{'<>' if cond == '=' else '='} "
+                f"{_pas_string_literal(literals[literal])} then "
+                f"goto {_pascal_label_name(target)};")
+        if len(line) > 127:
+            continue
+        qualified[addr] = (line, length, target)
+    return qualified
+
+
 def _qualify_chunk_write_stmts(
         sites: Dict[int, Tuple[int, tuple, bool, int]],
         text_names: Dict[int, str], literals: Dict[int, bytes],
@@ -1642,7 +1694,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      randoms: Optional[Dict[int, Tuple[int, int, bool, int, int]]] = None,
                      arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                      chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None,
-                     chunk_stmts: Optional[Dict[int, Tuple[str, int, tuple]]] = None
+                     chunk_stmts: Optional[Dict[int, Tuple[str, int, tuple]]] = None,
+                     chunk_conds: Optional[Dict[int, Tuple[str, int, int]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -1732,6 +1785,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
               and _label_placeable(segments, gaps, code_insns, t)}
     lines: List[_Line] = []
     placed_done: set = set()
+    cond_labeled: set = set()
+    cond_targets = {target for _, _, target in (chunk_conds or {}).values()}
 
     def put_label(pos: int) -> None:
         if pos in placed and pos not in placed_done:
@@ -1786,6 +1841,16 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
         def emit_one(idx):
             """Emit insns[idx]; returns the next index. Appends to lines."""
             i = insns[idx]
+            if i.addr in cond_targets and i.addr not in cond_labeled:
+                # A converted chunk goto's target gains its Pascal
+                # label definition here, ahead of whatever line
+                # starts it (mirrors body num_goto_targets): the
+                # asm-local @L definition still fires below for
+                # surviving jumps (stacked labels are legal).
+                lines.append(_Line(f"{indent}L{i.addr:04X}:",
+                                   defs=(i.addr,), refs=(i.addr,),
+                                   plabel=True))
+                cond_labeled.add(i.addr)
             put_label(i.addr)
             # A statement can only live in a plain procedure, and only a
             # plain procedure's records are hoisted; every other piece
@@ -1876,6 +1941,22 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 statement, length, _ = wstmt
                 lines.append(_Line(statement, nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    return advance
+            wcond = chunk_conds.get(i.addr) if chunk_conds else None
+            if wcond is not None:
+                # String-compare goto-ifs in chunks (item 4): the
+                # statement pre-rendered at qualify time; the jump
+                # target stays referenced, so no else machinery is
+                # needed whatever follows.
+                statement, length, target = wcond
+                lines.append(_Line(statement, nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length),
+                                   refs=(target,)))
                 advance, total = idx, 0
                 while advance < len(insns) and total < length:
                     total += len(insns[advance].raw)
@@ -3058,6 +3139,16 @@ def _asm_groups_once(data: bytes,
             for lit in _owned_chunk_literals(
                     chunk_write_stmts, pre_insns, hoisted, write_hoisted):
                 write_hoisted.add(lit)
+            # Chunk string-compare goto-ifs convert through the
+            # shared str_eq_cmp shape (item 4); plain pieces keep
+            # their structured-if path, so only chunk sites land
+            # here. Literals never hoist (body conds double freely).
+            chunk_conds = {
+                addr: site for addr, site in _qualify_chunk_cond_sites(
+                    cond_sites, string_names, literals,
+                    targets, spans).items()
+                if not any(s0 <= addr < s1
+                           for s0, s1 in plain_ranges)}
             # Numeric Reads qualify the same way (modeled Word
             # destination, Text file), and the LongInt div-assign
             # needs a modeled LongInt destination and Integer
@@ -3104,7 +3195,8 @@ def _asm_groups_once(data: bytes,
             files=file_sites, readints=readint_sites,
             longdivs=longdiv_sites, long_names=long_names,
             randoms=random_pre_sites, arrays=arrays,
-            chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts)
+            chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
+            chunk_conds=chunk_conds)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -3136,7 +3228,8 @@ def _asm_groups_once(data: bytes,
         readints=readint_sites, longdivs=longdiv_sites,
         long_names=long_names, arrays=arrays,
         randoms=random_pre_sites, chunk_writes=chunk_writes,
-        chunk_stmts=chunk_write_stmts) if split.pre_entry else []
+        chunk_stmts=chunk_write_stmts,
+        chunk_conds=chunk_conds) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     # Entries map before _mark_plain drops plain frames: the frame lines

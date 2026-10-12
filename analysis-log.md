@@ -3953,3 +3953,44 @@ and (25, 0) throughout and are omitted.
   wrong-encoding declines, live `G024A - 150` and
   `G01AC * 4` asserts, and the fixup tally (+8); full suite
   290 passed, 2 skipped; BOMBKI links; smoke 3.2s.
+
+- Chunk string-compare goto-ifs convert 2026-10-12 (TODO 1):
+  demand 318 -> 270 (-48), BOMBKI.PAS (2065, 4504). All 79
+  raw str_eq sites are jcc shapes; the slice renders
+  `if S <>/= 'lit' then goto L` in chunks (no else/body
+  analysis, no literal hoisting - body conds double freely):
+  48 convert (44 G0564 + 4 G0264), 31 plain-declined stay
+  raw. Two load-bearing findings: chunk procedures are
+  regular procedures with `label` sections (not
+  assembler-directive), so bare-L gotos match; and every
+  converted target needs its own Pascal label definition
+  (mirroring body num_goto_targets, stacked over the @L
+  def which surviving jumps still need) plus a same-span
+  gate - without both, OTCHLAN links fail Error 3 (its 3
+  sites now link) and BOMBKI fails at the first goto.
+  Polarity from str_eq_cmp inverted (jne skips on
+  mismatch); no new probe (GOTOP + two linked instances
+  cover the lowering, gate trial-links). Pinned by family,
+  fixup-tally (+48 incl. 4 non-G0564), and updated pins
+  (129D 12C9 -> 12ED as chunk groups flip to regular
+  procedures); full suite 291 passed, 2 skipped; BOMBKI
+  and OTCHLAN link; smoke 3.2s.
+
+- Chunk string-compare goto-ifs convert 2026-10-12 (TODO 1):
+  demand 270 (-48), BOMBKI.PAS (2065, 4504). All 79 raw
+  str_eq sites are jcc shapes (272 already convert via body
+  goto-if/structured machinery); the slice renders
+  `if S <>/= 'lit' then goto L` in chunks with no else/body
+  analysis, no literal hoisting (body conds double freely).
+  Two load-bearing findings, both via link failures: chunk
+  procedures are regular procedures with `label` sections
+  (bare-L gotos match), and every converted target needs
+  its own Pascal label definition (mirroring body
+  num_goto_targets, stacked over the @L def survivors still
+  need) plus a same-span gate - without both, OTCHLAN
+  fails Error 3 on all 3 of its sites and BOMBKI at the
+  first goto. Polarity inverted from str_eq_cmp; no new
+  probe (GOTOP + linked instances cover the lowering, gate
+  trial-links). Pinned by family test, fixup tally (+48
+  incl. 4 non-G0564), and updated pins; full suite 291
+  passed, 2 skipped; BOMBKI and OTCHLAN link; smoke 2.6s.

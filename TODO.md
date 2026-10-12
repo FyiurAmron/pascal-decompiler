@@ -18,10 +18,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      linker provides System implicitly in every build, so
      convert every raw `call TPDR1C71 + xxxx` site to the
      Pascal statement lowering to that helper (demand
-     ledger in test_phantom_system_demand_ledger: 318
+     ledger in test_phantom_system_demand_ledger: 270
      sites - long* value zoo (imul-cx, 3-operand combos,
-     cbw bytes, wrong-encoding imm16s) plus
-     equality/checks/reads/long-mul/str-insert;
+     cbw bytes, wrong-encoding imm16s), 31 str_eq with
+     cross-part label edges (far-goto interplay), plus
+     checks/reads/long-mul/str-insert;
      never grows; at zero demand
      `_demote_unreferenced_system` strips uses entries).
      No BASM/Pascal spelling names implicit System
@@ -88,8 +89,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      exits landed): residues are labeled entry (needs
      unit-gotoif machinery), byte chains (no byte kind),
      computed compares, and one bool-helper alias (doctrine).
-   - Dispatch chains via goto/if-else (str_eq `<>` tails,
-     numeric and case dispatch nests - 54 tails in main):
+   - Dispatch chains via goto/if-else: single-shape
+     str_eq edges convert as chunk goto-ifs (48, own Pascal
+     label per target plus same-span gate); left are
+     else-bearing tails and numeric/case dispatch nests -
      no else/case machinery exists in any output; needs
      else-capable lowering proven by probe, then per-site
      triage.

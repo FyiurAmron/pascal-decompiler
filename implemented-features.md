@@ -796,8 +796,8 @@ WLCOST..WLCOST4 in build/tmp/, ten shapes, residuals
 within +/-0.19); without the per-argument extra the
 part crosses 32759 and TPC rejects it. Each helper call
 moves its fixup from the original System segment to
-TPC's (+1300 sites), dropping phantom TPDR1C71 demand
-1618 -> 318; the bundle gate stays byte-exact.
+TPC's (+1348 sites), dropping phantom TPDR1C71 demand
+1618 -> 270; the bundle gate stays byte-exact.
 
 ## Unified statement engine
 

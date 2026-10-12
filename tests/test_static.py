@@ -689,7 +689,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1992, 4867)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2065, 4504)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -1630,8 +1630,8 @@ def test_plain_span16_converts_ifs(bombki_text):
     # occurrences in non-or `if` lines, not line heads.
     if_lines = [line for line in text.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
-    assert sum(line.count("G0564 = '") for line in if_lines) == 265
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 6
+    assert sum(line.count("G0564 = '") for line in if_lines) == 278
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 37
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -3068,8 +3068,8 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
     assert all(lit in records for _, lit, _, _, _ in sites)
     text = bombki_text
     # Fused `and` headers keep every condition text once, so the
-    # tally counts occurrences in non-or `if` lines (271 = 265
-    # `=` plus 6 `<>`); line-head matching would miss fused
+    # tally counts occurrences in non-or `if` lines (315 = 278
+    # `=` plus 37 `<>`); line-head matching would miss fused
     # second conjuncts. The single-file path keeps unconverted
     # sites as asm chains (no TPD1C71 shim), so its part
     # boundaries meter one `WYJSCIE` site differently than the
@@ -3079,7 +3079,7 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
     assert (sum(line.count("G0564 = '") for line in if_lines)
-            + sum(line.count("G0564 <> '") for line in if_lines)) == 265 + 6
+            + sum(line.count("G0564 <> '") for line in if_lines)) == 278 + 37
     assert "if G0564 = 'KUP PACZEK' then begin" in found
     assert "if G0564 <> 'LISTA' then begin" in found
     # Or-chain disjuncts never convert alone (their terminal jump
@@ -3767,7 +3767,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 318
+    assert len(calls) == 270
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -3794,7 +3794,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 demand[match.group(1)] += 1
     assert dict(demand) == {
         "0291": 54, "0701": 63, "05DD": 48, "0789": 50,
-        "09D7": 79, "067B": 4, "05FE": 1,
+        "09D7": 31, "067B": 4, "05FE": 1,
         "0BE4": 7, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
@@ -4389,14 +4389,14 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
     assert rows["TPD129D.PAS"][:3] == ["2407", "237", "91.0"]
-    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12C9", "0",
+    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12ED", "0",
                                        "1288/1288"]
     assert rows["TPD0F5D.PAS"][:3] == ["600", "127", "82.5"]
     assert rows["TPD1BC4.PAS"][:3] == ["200", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["1992", "4867", "29.0"]
+    assert rows["BOMBKI.PAS"][:3] == ["2065", "4504", "31.4"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -4615,6 +4615,63 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     assert "{ code-referenced Pascal short string at 0397h }" in main
     assert "TPD1BC4.G024A - 150" in main
     assert "TPD1BC4.G01AC * 4" in main
+
+
+def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
+    """Pre-entry string-compare goto-ifs convert in chunks.
+
+    Item 4 over the shared str_eq_cmp shape: `if S = '<lit>'
+    then goto L` (probe EQB pins the polarity, GOTOP plus
+    linked instances prove the lowering regenerates). A site
+    converts when its variable names a string, its literal
+    names a known record, no jump lands inside, the shape
+    sits within one span, and the line fits 127 columns; the
+    target label stays referenced, so no else machinery is
+    needed whatever follows, and literals never hoist (body
+    conds double freely). Plain pieces keep their
+    structured-if path - 48 chunk sites, demand-pinned.
+    """
+    from tpdecomp.reconstruct import _cond_sites, _pre_entry_segments, \
+        _procedure_spans, _qualify_chunk_cond_sites, _var_items, \
+        _var_name_map, _writeln_sites
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.helpers import shape_offsets
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = bombki_analysis
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    cond_sites, cond_lits = _cond_sites(split.pre_entry, pre_relocs,
+                                        helpers)
+    assert len(cond_sites) == 160
+    var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
+    string_names = {o: n for o, (n, k) in var_names.items()
+                    if k == "string"}
+    w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
+    spans = _procedure_spans(split.pre_entry)
+    targets = {i.branch_target for i in split.body
+               if i.branch_target is not None}
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
+    for insns in pre_insns.values():
+        for i in insns:
+            if i.branch_target is not None:
+                targets.add(i.branch_target)
+    qualified = _qualify_chunk_cond_sites(
+        cond_sites, string_names, {**lits, **cond_lits}, targets, spans)
+    assert len(qualified) == 160
+    by_addr = {}
+    for addr, (line, _, target) in qualified.items():
+        by_addr[addr] = line
+    jne = [a for a, (line, _, _) in qualified.items()
+           if " <> '" in line]
+    je = [a for a, (line, _, _) in qualified.items() if " = '" in line
+          and " <> '" not in line]
+    assert jne and je
+    sample = by_addr[0x0CC2] if 0x0CC2 in by_addr else None
+    assert sample is not None and sample.startswith("  if G0264 <> 'SYF'")
+    assert sample.endswith(" then goto L0CEF;")
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "TPD1BC4.G0564 <> 'CZLOWIEK' then goto L176C;" in main
 
 
 def test_ledger_uses_tpu_row():
