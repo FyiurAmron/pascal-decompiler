@@ -10,8 +10,8 @@ from typing import Dict, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 
-__all__ = ["ROOT", "compile_all", "compiler_dir", "compiler_units_dir",
-           "dosbox_cmd"]
+__all__ = ["ROOT", "compile_all", "compile_make", "compiler_dir",
+           "compiler_units_dir", "dosbox_cmd"]
 
 
 def compiler_dir(version: str) -> Optional[Path]:
@@ -104,4 +104,65 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
                 log = work / f"{name.upper()}.LOG"
             if not produced and log.exists():
                 out[f"{name}.LOG"] = log.read_bytes()
+        return out
+
+
+def compile_make(version: str, sources: Dict[str, str], main: str,
+                 timeout: int = 180,
+                 objects: Optional[Dict[str, bytes]] = None) -> Dict[str, bytes]:
+    """Build `main` with `tpc /M`, letting TPC order circular units itself.
+
+    Single-pass `compile_all` cannot build interface/implementation
+    cycles (neither member's TPU exists first); make mode compiles
+    whatever is missing in dependency order. Returns the same
+    {OUTPUT_FILE_NAME: bytes} shape (EXE/TPU/MAP, else NAME.LOG).
+    With `objects`, units link /GD so the linker MAP is produced.
+    """
+    tp = compiler_dir(version)
+    cmd = dosbox_cmd()
+    if tp is None or cmd is None:
+        raise FileNotFoundError("DOSBox-X or the Turbo Pascal compiler is not available")
+    from tpdecomp.toolchain import check_recorded
+    for required in ("TPC.EXE", "TURBO.TPL"):
+        candidate = tp / required
+        if candidate.exists():
+            check_recorded(candidate)
+    with tempfile.TemporaryDirectory() as td:
+        work = Path(td)
+        for f in tp.iterdir():
+            if f.is_file():
+                shutil.copy(f, work / f.name)
+        for filename, contents in (objects or {}).items():
+            (work / filename).write_bytes(contents)
+        units = compiler_units_dir(version)
+        if units:
+            for f in units.glob("*.TPU"):
+                shutil.copy(f, work / f.name)
+        for name, text in sources.items():
+            (work / f"{name}.PAS").write_bytes(text.replace("\n", "\r\n").encode("latin1"))
+        flag = " /GD" if objects else ""
+        conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n" \
+               f"mount c {work}\nc:\ntpc /M{flag} {main}.PAS > {main}.LOG\nexit\n"
+        (work / "run.conf").write_text(conf)
+        env = dict(os.environ, SDL_VIDEODRIVER="dummy")
+        subprocess.run(cmd + ["-conf", str(work / "run.conf"), "-nogui", "-silent", "-exit"],
+                       env=env, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        out: Dict[str, bytes] = {}
+        for name in sources:
+            for ext in (".TPU",):
+                for cand in (f"{name}{ext}", f"{name.upper()}{ext}"):
+                    p = work / cand
+                    if p.exists():
+                        out[f"{name}{ext}"] = p.read_bytes()
+                        break
+        for ext in (".EXE", ".MAP"):
+            for cand in (f"{main}{ext}", f"{main.upper()}{ext}"):
+                p = work / cand
+                if p.exists():
+                    out[f"{main}{ext}"] = p.read_bytes()
+                    break
+        if not any(name.endswith(".EXE") for name in out):
+            for p in work.iterdir():
+                if p.suffix.upper() == ".LOG":
+                    out[p.name] = p.read_bytes()
         return out

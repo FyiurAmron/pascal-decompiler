@@ -170,7 +170,7 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
     errors). Never raises for link problems; files are already
     written by the time this runs.
     """
-    from .dosbox import compile_all, compiler_dir, dosbox_cmd
+    from .dosbox import compile_make, compiler_dir, dosbox_cmd
     from .mapfile import parse_map
     from .project import link_objects
     version = next((v for v in _TOOLCHAINS if compiler_dir(v) is not None),
@@ -179,13 +179,15 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
         return (None, None, "no Turbo Pascal toolchain or DOSBox-X")
     sources = {fn[:-4]: contents for fn, contents in bundle.items()
                if fn.endswith(".PAS") and isinstance(contents, str)}
-    try:
-        out = compile_all(version, sources,
-                          objects=link_objects(bundle), timeout=600)
-    except FileNotFoundError:
-        return (None, None, "no Turbo Pascal toolchain or DOSBox-X")
     stems = [fn[:-4] for fn in bundle
              if fn.endswith(".PAS") and not _UNIT_FILE.match(fn)]
+    if not stems:
+        return (None, version, "link produced no EXE")
+    try:
+        out = compile_make(version, sources, stems[0],
+                           objects=link_objects(bundle), timeout=600)
+    except FileNotFoundError:
+        return (None, None, "no Turbo Pascal toolchain or DOSBox-X")
     exe = next((out[stem + ".EXE"] for stem in stems
                 if stem + ".EXE" in out), None)
     if exe is None:

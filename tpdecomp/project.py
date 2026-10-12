@@ -113,8 +113,15 @@ def _demote_unreferenced_system(
         files: Dict[str, Union[str, bytes]],
         code_units: Dict[int, Tuple[str, str]],
         kinds: Dict[int, str],
-        extra_publics: Dict[int, Dict[str, int]]) -> Dict[str, Union[str, bytes]]:
+        extra_publics: Dict[int, Dict[str, int]],
+        pinned: Set[str] = frozenset(),
+        ) -> Dict[str, Union[str, bytes]]:
     """Demote the System unit no emitted source references to doc-only.
+
+    Units in `pinned` survive regardless of text demand: their
+    publics are referenced from linked OBJs' OMF externals,
+    which no conversion can spell away (a uses-only edge with
+    no converted reference still needs the link).
 
     The system kind is the System segment: the segment holding
     the main program's System far-call target, or a TPL-verified
@@ -162,6 +169,8 @@ def _demote_unreferenced_system(
     demote: Dict[str, str] = {}
     for para in candidates:
         unit_name, _ = code_units[para]
+        if unit_name in pinned:
+            continue
         own = unit_name + ".PAS"
         if any(name in text
                for fn, text in others.items() if fn != own
@@ -269,6 +278,97 @@ def _init_tail(paragraphs: List[int], inits: Dict[int, int],
                     "regenerate that call }\n"
                     f"begin\n  {call};\nend.\n")
     return "end.\n"
+
+
+def _cycle_impl_edges(members: List[int],
+                      edges: Dict[int, Set[int]]) -> Dict[int, Set[int]]:
+    """Member -> partners demoted to implementation-uses, deterministically.
+
+    Each returned edge leaves the member's interface uses for its
+    implementation uses; the kept interface edges must be acyclic
+    (a bare circular interface-uses is uncompilable). For a
+    2-cycle the lower-para member takes implementation-uses:
+    probes UA/UB + UC/UD in build/tmp/cycprobe show the impl-user
+    links first independent of main uses order, reproducing
+    image order. Larger SCCs take minimal feedback-arc sets
+    (fewest impl edges), lexicographic tie-break; the
+    trial-link gate validates the layout.
+    """
+    inner = sorted((source, target)
+                   for source in members
+                   for target in edges.get(source, ())
+                   if target in members and target != source)
+    scope = set(members)
+
+    def acyclic(removed: Set[Tuple[int, int]]) -> bool:
+        seen: Dict[int, int] = {}
+        order = 0
+
+        def visit(node: int, stack: Set[int]) -> bool:
+            if node in stack:
+                return False
+            if node in seen:
+                return True
+            stack.add(node)
+            for target in sorted(edges.get(node, ())):
+                if target not in scope or (node, target) in removed:
+                    continue
+                if not visit(target, stack):
+                    return False
+            stack.discard(node)
+            seen[node] = order
+            return True
+
+        return all(visit(node, set()) for node in sorted(scope))
+
+    from itertools import combinations
+    for size in range(len(inner) + 1):
+        for combo in combinations(inner, size):
+            if acyclic(set(combo)):
+                out: Dict[int, Set[int]] = {}
+                for source, target in combo:
+                    out.setdefault(source, set()).add(target)
+                return out
+    raise ValueError("no implementation-uses split acyclicizes the cycle")
+
+
+def _entry_renames(paragraphs: List[int],
+                   unit_entries: Dict[int, Dict[int, str]]
+                   ) -> Dict[Tuple[int, str], str]:
+    """(para, base name) -> link-unique entry name.
+
+    OMF publics share one link namespace, so two linked units
+    cannot define the same P-numbered entry (the minimal cyclic
+    pair has P0000 twice). The lowest-para unit keeps the base
+    name, the rest gain a unit suffix. Deterministic;
+    uncollided names map to themselves (DAG inputs unaffected).
+    """
+    owners: Dict[str, List[int]] = {}
+    for para in paragraphs:
+        for name in set(unit_entries.get(para, {}).values()):
+            owners.setdefault(name, []).append(para)
+    renames: Dict[Tuple[int, str], str] = {}
+    for name, paras in owners.items():
+        for para in sorted(paras)[1:]:
+            renames[(para, name)] = f"{name}_U{para:04X}"
+    return renames
+
+
+def _uses_clause(code_units: Dict[int, Tuple[str, str]],
+                  deps: Set[int], impl: Set[int], interface: bool) -> str:
+    """One side of the interface/implementation uses split.
+
+    `deps` are partner paragraphs, `impl` the subset referenced
+    from the implementation section. interface=True renders the
+    rest for the interface section and vice versa; an empty side
+    renders "" (no clause). Non-cycle members keep every edge
+    in the implementation clause exactly as before.
+    """
+    side = sorted(set(deps) - set(impl)) if interface else sorted(impl)
+    if not side:
+        return ""
+    return "uses " + ", ".join(dict.fromkeys(
+        code_units[target][0] for target in side)) + ";\n"
 
 
 def _strongly_connected(dependencies: Dict[int, Set[int]]) -> List[List[int]]:
@@ -467,6 +567,27 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         unit_name, symbol = code_units[paragraph]
         code_units[paragraph] = ("_" + unit_name, symbol)
 
+    # OMF publics share one link namespace: rename colliding
+    # P-numbered entries link-unique (see _entry_renames) before
+    # anything consumes them. Demoted units never link, so only
+    # linked unit/system segments participate.
+    linked = [para for para in code_units
+              if kinds.get(para) in ("unit", "system")
+              and para not in demoted]
+    renames = _entry_renames(linked, unit_entries)
+    if renames:
+        for para in linked:
+            entries = unit_entries.get(para)
+            if entries:
+                unit_entries[para] = {
+                    off: renames.get((para, name), name)
+                    for off, name in entries.items()}
+            extras = extra_publics.get(para)
+            if extras:
+                extra_publics[para] = {
+                    renames.get((para, name), name): off
+                    for name, off in extras.items()}
+
     # Per-segment extracted signatures, keyed like unit_entries:
     # matchers resolve arity and return types from call addresses
     # through these, never from name catalogues.
@@ -494,38 +615,28 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if dep != source_segment and dep in code_units:
                 dependencies[source_segment].add(dep)
 
-    # Segments that call each other directly cannot be separate
-    # TP units (a circular uses clause is uncompilable): they
-    # are one unit the relocation heuristic over-split. Each
-    # multi-node strongly connected group therefore decodes
-    # never (half-Pascal would orphan the other half's bytes)
-    # and emits as a single PAS linking every member OBJ;
-    # cross-member fixups stay ordinary OMF externals. Groups
-    # joined by backward references merge the same way below.
-    # DAG inputs collapse to singletons and behave exactly as
-    # before. Groups with a demoted or non-unit member,
-    # non-adjacent members, or a twice-claimed public name
-    # keep the historical ValueError below.
-    groups = _strongly_connected(dependencies)
-    # Backward references join their ends into one group: under
-    # TPC's verified order (probes ORD/ORDEXT in
-    # build/tmp/ordprobe: init in uses order deps-first, link in
-    # reverse init order, and an OBJ external never resolves
-    # without a uses edge) a unit links strictly before the
-    # units it uses, so a reference pointing backward in image
-    # order proves its ends cannot be separate units - keeping
-    # the edge misorders them (17C6 would link before D57
-    # against the original layout), dropping it fails the
-    # compile (Error 46). Union-find absorbs such callers into
-    # the callee's group; forward edges stay uses edges below.
+    # True cycles (mutual reachability) split into separate units
+    # below via interface/implementation uses (see
+    # _cycle_impl_edges): a bare circular interface-uses is
+    # uncompilable, but one direction in the implementation
+    # section is legal Pascal. References touching a true cycle
+    # stay honest uses edges of separate units (callers link
+    # before cycle members, callees after). DAG inputs collapse
+    # to singletons and behave exactly as before.
+    scc_groups = _strongly_connected(dependencies)
+    cycles = [sorted(group) for group in scc_groups if len(group) > 1]
+    in_cycle = {para for group in cycles for para in group}
+    # Backward references between non-cycle members join their
+    # ends into one group (union-find): under TPC's verified
+    # order (probes ORD/ORDEXT in build/tmp/ordprobe: init in
+    # uses order deps-first, link in reverse init order, and an
+    # OBJ external never resolves without a uses edge) a unit
+    # links strictly before the units it uses, so such ends
+    # cannot be separate units - keeping the edge misorders
+    # them, dropping it fails the compile (Error 46).
     # Intra-group OMF externals resolve in the merged unit's own
     # scope, so no uses edge is needed for them.
-    rep_of: Dict[int, int] = {}
-    for group in groups:
-        rep = min(group)
-        for para in group:
-            rep_of[para] = rep
-    parent = {para: rep_of[para] for para in code_units}
+    parent = {para: para for para in code_units}
 
     def find(paragraph: int) -> int:
         while parent[paragraph] != paragraph:
@@ -534,43 +645,66 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         return paragraph
 
     for source, targets in dependencies.items():
+        if source in in_cycle:
+            continue
         for target in targets:
-            if target < source:
+            if target < source and target not in in_cycle:
                 other, here = find(target), find(source)
                 parent[max(other, here)] = min(other, here)
     joined: Dict[int, List[int]] = {}
     for para in code_units:
-        joined.setdefault(find(para), []).append(para)
+        if para not in in_cycle:
+            joined.setdefault(find(para), []).append(para)
     groups = [sorted(members) for members in joined.values()]
-    rep_of = {}
+    rep_of: Dict[int, int] = {}
     for group in groups:
         rep = min(group)
         for para in group:
             rep_of[para] = rep
-    # Forward references become uses edges below; backward ones
-    # were absorbed above, so none remain across groups (kept as
-    # a filter for safety, and to retire intra-group edges that
-    # never reach a uses clause).
+    for para in in_cycle:
+        rep_of[para] = para
+    # Which cycle partners each member references from its
+    # implementation section (the rest stays interface):
+    # deterministic per _cycle_impl_edges, validated by the
+    # trial-link gate.
+    impl_partners: Dict[int, Set[int]] = {}
+    for members in cycles:
+        inner = {member: {target for target in dependencies[member]
+                          if target in members}
+                 for member in members}
+        for source, partners in _cycle_impl_edges(members, inner).items():
+            impl_partners.setdefault(source, set()).update(partners)
+    # References within one merged group never reach a uses
+    # clause (same unit scope); everything else does, with
+    # cycle partners partitioned into interface and
+    # implementation uses at emission.
     dependencies = {
         source: {target for target in targets
-                 if rep_of[target] >= rep_of[source]}
+                 if rep_of[target] != rep_of[source]}
         for source, targets in dependencies.items()
     }
+    for members in cycles:
+        if any(para in demoted for para in members):
+            raise ValueError(
+                "cyclic references involving a demoted stock unit")
+        if any(kinds.get(para) != "unit" for para in members):
+            raise ValueError(
+                "cyclic references involving a non-unit segment")
     merged_members: Set[int] = set()
     for group in groups:
         if len(group) < 2:
             continue
         if any(para in demoted for para in group):
             raise ValueError(
-                "cyclic references involving a demoted stock unit")
+                "merged segment group involving a demoted stock unit")
         if any(kinds.get(para) != "unit" for para in group):
             raise ValueError(
-                "cyclic references involving a non-unit segment")
+                "merged segment group involving a non-unit segment")
         members_sorted = sorted(group)
         for index, para in enumerate(members_sorted[:-1]):
             if segment_bounds[para][1] != segment_bounds[members_sorted[index + 1]][0]:
                 raise ValueError(
-                    "cyclic references between non-adjacent segments")
+                    "merged segment group spanning non-adjacent segments")
         merged_name = code_units[min(group)][0]
         seen: Set[str] = set()
         for para in members_sorted:
@@ -578,11 +712,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     extra_publics.get(para, ())):
                 if public in seen:
                     raise ValueError(
-                        "cyclic references with a shared public name")
+                        "merged segment group with a shared public name")
                 seen.add(public)
         if merged_name in seen:
             raise ValueError(
-                "cyclic references with a shared public name")
+                "merged segment group with a shared public name")
         for para in group:
             code_units[para] = (merged_name, code_units[para][1])
         merged_members.update(group)
@@ -688,13 +822,25 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             deps = list(dict.fromkeys(
                 demoted.get(target, code_units[target][0])
                 for target in sorted(dependencies[paragraph])))
+            ideps: List[str] = []
+            impl = impl_partners.get(paragraph, set())
+            if impl:
+                # Split cycle member: implementation partners
+                # resolve lazily, the rest stays interface.
+                ideps = list(dict.fromkeys(
+                    demoted.get(target, code_units[target][0])
+                    for target in sorted(dependencies[paragraph])
+                    if target not in impl))
+                deps = list(dict.fromkeys(
+                    demoted.get(target, code_units[target][0])
+                    for target in sorted(impl)))
             if host_name is not None and host_name not in deps:
                 deps = deps + [host_name]
             emission = reconstruct_linked_unit(
                 data, paragraph, code_units[paragraph][0], deps,
                 code_units, unit_entries, refined_items,
                 globals_host=host_name, sigs=seg_sigs,
-                skip_vars=skip_vars)
+                skip_vars=skip_vars, interface_deps=ideps)
             if emission is not None:
                 decoded_units[paragraph] = emission
                 if host_name is None:
@@ -709,15 +855,21 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # TPC resolves OMF external names while compiling a unit, so dependencies
     # must appear earlier in the bundle's source order. Order by
     # collapsed group (members of one group compile as a single
-    # unit below); DAG inputs order exactly as before.
+    # unit below, split cycle members as their own); interface
+    # edges only - implementation partners resolve lazily, which
+    # is what breaks the cycle for the compiler too. DAG inputs
+    # order exactly as before.
     members_of: Dict[int, List[int]] = {}
     for group in groups:
         members_of[min(group)] = sorted(group)
+    for para in in_cycle:
+        members_of[para] = [para]
     collapsed: Dict[int, Set[int]] = {}
     for rep, members in members_of.items():
         eds: Set[int] = set()
         for para in members:
-            eds.update(rep_of[d] for d in dependencies[para])
+            eds.update(rep_of[d] for d in dependencies[para]
+                       if d not in impl_partners.get(para, ()))
         eds.discard(rep)
         collapsed[rep] = eds
     remaining = set(collapsed)
@@ -853,14 +1005,22 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                    if start_para in demoted else "")
                 + stock_note
                 + "interface\n"
-                f"procedure {symbol};\n"
+                + (_uses_clause(code_units, dependencies[start_para],
+                                impl_partners.get(start_para, ()),
+                                interface=True)
+                   if start_para in in_cycle else "")
+                + f"procedure {symbol};\n"
                 + declarations
                 + f"{{$L {object_name}}}\n"
                 "implementation\n"
-                + ("uses " + ", ".join(dict.fromkeys(
-                    code_units[target][0]
-                    for target in sorted(dependencies[start_para]))) + ";\n"
-                   if dependencies[start_para] else "")
+                + (_uses_clause(code_units, dependencies[start_para],
+                                impl_partners.get(start_para, ()),
+                                interface=False)
+                   if start_para in in_cycle
+                   else ("uses " + ", ".join(dict.fromkeys(
+                       code_units[target][0]
+                       for target in sorted(dependencies[start_para]))) + ";\n"
+                         if dependencies[start_para] else ""))
                 + f"procedure {symbol}; external;\n"
                 + external_declarations
                 + _init_tail([start_para], inits, unit_entries, kinds,
@@ -886,8 +1046,27 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         _pascal_ident(name).upper() + ".PAS": main_source,
         **objects,
     }
+    # System-kind units referenced from linked OBJs' OMF externals
+    # can never demote (verbatim bytes no conversion spells away):
+    # pin their names for the demand pass below. Demoted OBJs
+    # never link, so their references pin nothing.
+    owner_of: Dict[str, int] = {}
+    for para, (_, symbol) in code_units.items():
+        owner_of.setdefault(symbol, para)
+        for public in extra_publics.get(para, ()):
+            owner_of.setdefault(public, para)
+    pinned: Set[str] = set()
+    for para, relocs in segment_relocations.items():
+        if para in demoted:
+            continue
+        for symbol in relocs.values():
+            if symbol is None:
+                continue
+            owner = owner_of.get(symbol)
+            if owner is not None and kinds.get(owner) == "system":
+                pinned.add(code_units[owner][0])
     files = _demote_unreferenced_system(files, code_units, kinds,
-                                         extra_publics)
+                                         extra_publics, pinned)
     if progress is not None:
         kind_names = sorted({kinds.get(para, "?") for para in segment_bounds})
         progress(f"bundle: {len(code_units)} units "

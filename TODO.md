@@ -42,10 +42,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      (blocked: needs OTCHLAN-class demand).
 
 3. OTCHLAN round trip as far as stock TPC 7.x allows.
-   - Units link in original relative order (backward
-     references absorbed into the callee group; 1B4C init
-     regenerates from its init section - see analysis-log
-     2026-10-12). Remaining: exact paragraphs (entry
+   - Cycle members emit as separate units (D57 impl-uses
+     13ED, 13ED interface-uses D57; 17C6 separate with
+     honest uses, displaced before D57 - proven unavoidable,
+     see analysis-log 2026-10-12). Every unit segment is
+     byte-exact; remaining: exact paragraphs (entry
      rebasing) and the 65280 image bytes beyond the code
      segment.
    - Rebase OTCHLAN 1B4Ch entries (its video-detect region

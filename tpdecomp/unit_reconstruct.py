@@ -1604,6 +1604,7 @@ def reconstruct_linked_unit(
         globals_host: Optional[str] = None,
         sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
         skip_vars: FrozenSet[int] = frozenset(),
+        interface_deps: Sequence[str] = (),
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -1773,6 +1774,10 @@ def reconstruct_linked_unit(
     lines: List[str] = []
     lines.append(f"unit {unit_name};")
     lines.append("interface")
+    if interface_deps:
+        # Split cycle member: these partners stay visible to the
+        # interface while the rest resolves lazily below.
+        lines.append("uses " + ", ".join(interface_deps) + ";")
     if host == unit_name:
         # Plain vars, visible to guests and main through standard
         # qualification: one holder keeps the shared data-segment

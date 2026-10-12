@@ -272,15 +272,63 @@ def test_dos_unit_bundle_annotates_code_match():
         new.image[linked * 16:linked * 16 + 128]
 
 
-def test_otchlan_bundle_links_merged_units():
+def test_cyclic_pair_roundtrip():
+    """A 2-cycle relinks as separate units with identical code bytes.
+
+    Turbo Pascal spells mutual references with one direction in
+    an implementation uses clause (probes ORD/ORDEXT in
+    build/tmp/ordprobe: the impl-user links first; an OBJ
+    external never resolves without a uses edge, Error 46).
+    The bundle keeps UA and UB separate with that spelling
+    instead of collapsing them, so `tpc /M` relinks both
+    unit segments byte-identical.
+    """
+    _require_toolchain("7.01")
+    sources = {
+        "UA": ("unit UA;\ninterface\nprocedure PA(n: integer);\n"
+               "implementation\nuses UB;\n"
+               "procedure PA(n: integer);\nbegin\n"
+               "  if n > 0 then PB(n - 1);\nend;\nend.\n"),
+        "UB": ("unit UB;\ninterface\nuses UA;\nprocedure PB(n: integer);\n"
+               "implementation\nprocedure PB(n: integer);\nbegin\n"
+               "  if n > 0 then PA(n - 1);\nend;\nend.\n"),
+        "MAINP": ("program MainP;\nuses UA, UB;\nbegin\n"
+                  "  PA(3);\nend.\n"),
+    }
+    built = dosbox.compile_make("7.01", sources, "MAINP")
+    assert "MAINP.EXE" in built, built.get("MAINP.LOG", b"").decode("latin1")
+    original = built["MAINP.EXE"]
+    bundle = reconstruct_bundle(original, "MAINP.EXE")
+    names = sorted(bundle)
+    assert "TPD0002.PAS" in names and "TPD0004.PAS" in names
+    relinked = dosbox.compile_make(
+        "7.01", {fn[:-4]: c for fn, c in bundle.items()
+                 if fn.endswith(".PAS")},
+        "MAINP", objects=link_objects(bundle))
+    assert "MAINP.EXE" in relinked, \
+        relinked.get("MAINP.LOG", b"").decode("latin1")
+    from tpdecomp.mz import parse_mz
+    old_mz, new_mz = parse_mz(original), parse_mz(relinked["MAINP.EXE"])
+    old_ranges = old_mz.relocation_segment_ranges()
+    new_ranges = new_mz.relocation_segment_ranges()
+    assert [hi - lo for lo, hi in old_ranges[1:3]] == \
+        [hi - lo for lo, hi in new_ranges[1:3]]
+    for (lo, hi), (nlo, nhi) in zip(old_ranges[1:3], new_ranges[1:3]):
+        assert old_mz.image[lo * 16:hi * 16] == \
+            new_mz.image[nlo * 16:nhi * 16]
+
+
+def test_otchlan_bundle_links_split_units():
     """The OTCHLAN bundle compiles and links under stock TPC 7.01.
 
-    Its 0xD57 and 0x13ED segments call each other, and 0x17C6
-    calls into both while linking after them, so the bundle
-    merges all three into one TPD0D57 unit linking three OBJs;
-    TPC accepts the merged unit (no circular uses) and links
-    every cross-OBJ fixup. The linked units land in original
-    relative order, and the startup regenerates both init calls
+    Its 0xD57 and 0x13ED segments call each other, so the bundle
+    keeps them as separate units with the interface/
+    implementation split (lower-para member takes
+    implementation-uses); 0x17C6 stays separate with honest
+    uses edges. The build needs `tpc /M` (single-pass
+    compilation cannot order the cycle), links every
+    cross-OBJ fixup, lands the cycle pair in original
+    relative order, and regenerates both startup init calls
     (System's plus the 1B4C unit init from its init section).
     """
     _require_toolchain("7.01")
@@ -288,14 +336,16 @@ def test_otchlan_bundle_links_merged_units():
     bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
-    rebuilt = dosbox.compile_all("7.01", sources,
-                                 objects=link_objects(bundle))
+    rebuilt = dosbox.compile_make("7.01", sources, "OTCHLAN",
+                                  objects=link_objects(bundle))
     assert "OTCHLAN.EXE" in rebuilt, rebuilt.get("OTCHLAN.LOG", b"").decode("latin1")
     assert "TPD0D57.TPU" in rebuilt
+    assert "TPD13ED.TPU" in rebuilt
     order = [name for _, name in sorted(
         parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1")).segments.items())]
-    assert order == ["Otchlan", "TPD0CFB", "TPD0D57", "TPD1B44",
-                     "TPD1B4C", "TPD1BAE", "TPD1CDD", "System"]
+    assert order == ["Otchlan", "TPD0CFB", "TPD17C6", "TPD0D57",
+                     "TPD13ED", "TPD1B44", "TPD1B4C", "TPD1BAE",
+                     "TPD1CDD", "System"]
     mz = parse_mz(rebuilt["OTCHLAN.EXE"])
     seg = mz.image[mz.cs * 16:]
     head = disassemble(bytes(seg[mz.ip:mz.ip + 32]), mz.ip, set())

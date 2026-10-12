@@ -3662,6 +3662,68 @@ and (25, 0) throughout and are omitted.
   uncovered families (dispatch chains, multi-arg/Crt
   calls, indexed stores - items 4/5), not overtuning.
 
+- Cyclic units as separate units 2026-10-12: the bundle
+  collapsed every strongly connected group into one
+  OBJ-backed pseudo-unit (with comments claiming no pair
+  of units can spell a cycle), which is wrong - Turbo
+  Pascal spells mutual references with one direction in
+  an implementation uses clause. Six probes in
+  build/tmp/ordprobe + build/tmp/cycprobe (7.0 and 7.01
+  agree) establish the rules: init runs in uses order
+  deps-first and link runs in reverse init order (user
+  links before its deps, main uses order irrelevant);
+  the 2-cycle links impl-user first either way round
+  (UA/UB and UC/UD pairs); an OBJ external never
+  resolves without a uses edge (Error 46), even with a
+  visible `external` declaration and even from the
+  implementation section's own OBJs - while OBJ externals
+  DO resolve through implementation-uses. Consequences:
+  17C6's 39 direct far calls into D57/13ED force honest
+  uses edges, so 17C6 links before D57 under any
+  stock-TPC spelling; "17C6 undisplaced at 0x17C6" is
+  unattainable (original was not stock-TPC-linkable as
+  honest sources) and the bundle documents this instead
+  of faking it (a fabricated unused uses edge would
+  order it right but lie about structure).
+  Implementation (tpdecomp/project.py): true cycles
+  split into separate units with deterministic
+  orientation (lower-para member takes
+  implementation-uses; larger SCCs take minimal
+  feedback-arc sets, lexicographic; pure functions
+  `_cycle_impl_edges`, `_entry_renames`, fast-tested);
+  backward absorption survives only between non-cycle
+  members; colliding P-names rename link-unique
+  (P0000 vs P0000_U0004 - OMF publics share one link
+  namespace); System units referenced only from linked
+  OBJs survive demand via OMF pins (bare uses mentions
+  still do not count, preserving the 687-to-zero
+  ratchet); cyclic bundles build with new `tpc /M`
+  `compile_make` (single-pass cannot order a cycle),
+  also used by the link ledger. Members stay OBJ-backed
+  where decode candidacy does not complete (their spans
+  call signature-less OBJ entries; non-span chunks
+  outside the span emitter).
+  Numbers: minimal pair (UA impl-uses UB, UB
+  interface-uses UA) builds via /M, bundles, relinks
+  with both unit segments byte-identical;
+  test_cyclic_pair_roundtrip pins it. OTCHLAN links 9
+  separate units plus System with the pair in original
+  relative order ([CFB, 17C6, D57, 13ED, ...] per MAP);
+  every unit row is byte-exact (merged row's 30064
+  diffs gone; main/1B4C residues pre-existing); image
+  120672 -> 120704 (zero-sum split; growth is implicit
+  System duplication plus main scaffolding, separate
+  items); files 15 -> 17. BOMBKI bundle byte-identical
+  (gate). Full suite 277 passed, 2 skipped
+  (pre-existing); bundles deterministic across runs;
+  smoke `de.py --only-main` BOMBKI 3.1s (baseline
+  ~3.0s). Pinned by test_cyclic_pair_roundtrip, the
+  split/link-test rewrites (MAP order, startup calls),
+  _cycle_impl_edges/_entry_renames/demote-pin unit
+  tests. Supersedes the 2026-10-12 merge entry above
+  (absorption was the honest maximum before the
+  interface/implementation spelling was probed).
+
 - OTCHLAN unit order + init call 2026-10-12: the bundle
   linked units as CFB, 17C6, D57 against the original
   CFB, D57, 13ED, 17C6, and dropped the `lcall 1B4C:000D`

@@ -372,7 +372,7 @@ paragraphs (BOMBKI union_diff 57 runs at merge time: 32
 P1-family re-encodings plus 25 body runs; the span-owned
 bytes fix later moved it to 127 with newly decoded code).
 The standalone single-file listing is unchanged:
-without `--project-dir` the far calls stay as db
+`--only-main` output keeps the far calls as db
 data exactly as before. The System unit (the system kind's
 only member observed; pristine stock Crt provably stays
 unit) demotes to underscore doc-only once no other
@@ -801,3 +801,27 @@ spans/pieces/entries) feeds all three. Pre-entry keeps
 its own scan/commit core for the same reason: its
 domain is gaps plus literal records, not a flat body.
 The per-stage record lives in analysis-log.md.
+
+## Cyclic unit references (TP 7.0)
+
+Mutually calling segments emit as separate units instead
+of one merged pseudo-unit. A bare circular interface-uses
+is uncompilable, but one direction in the implementation
+section is legal Pascal; the lower-para member takes
+implementation-uses because probes show the impl-user
+links first independent of main uses order (probes ORD/
+ORDEXT/UA/UB in build/tmp/), reproducing image order.
+The trial-link gate validates the layout. Larger SCCs
+take minimal feedback-arc sets, lexicographic tie-break.
+Backward references between non-cycle members still merge
+(their ends cannot be separate units: keeping the edge
+misorders them, dropping it fails Error 46), while
+references touching a true cycle stay honest uses edges.
+OMF publics share one link namespace, so colliding
+P-numbered entries rename link-unique (lowest para keeps
+the base, e.g. P0000 vs P0000_U0004). System units
+referenced only from linked OBJs survive demand via OMF
+pins (a uses-only edge with no converted reference still
+needs the link). Cyclic bundles build with `tpc /M`
+(`compile_make`), since single-pass compilation cannot
+order the cycle; the link ledger uses the same flow.

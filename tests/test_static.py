@@ -3759,6 +3759,34 @@ def test_demote_unreferenced_system():
     assert "_TPD1C71.OBJ" not in link_objects(out)
 
 
+def test_demote_pinned_system_survives_without_text_demand():
+    """OMF-pinned System units survive zero text demand.
+
+    A uses-only edge with no converted reference still needs
+    the link when a linked OBJ names the unit's publics in
+    its OMF externals (the minimal cyclic pair's System has
+    no TPDR text anywhere); `pinned` carries those names from
+    the relocation table. Unpinned behavior is unchanged.
+    """
+    from tpdecomp.project import _demote_unreferenced_system
+    units = {0x1C71: ("TPD1C71", "TPDR1C71"),
+             0x0F5D: ("TPD0F5D", "TPDR0F5D")}
+    kinds = {0x1C71: "system", 0x0F5D: "unit"}
+    extras = {0x1C71: {}, 0x0F5D: {}}
+    stub = ("unit TPD1C71;\ninterface\nprocedure TPDR1C71;\n"
+            "{$L TPD1C71.OBJ}\nimplementation\n"
+            "procedure TPDR1C71; external;\nend.\n")
+    files = {"BOMBKI.PAS": "unit BOMBKI;\ninterface\nuses TPD0F5D;\n"
+                           "implementation\nend.\n",
+             "TPD0F5D.PAS": "unit TPD0F5D;\ninterface\nuses TPD1C71;\n"
+                            "implementation\nend.\n",
+             "TPD1C71.PAS": stub, "TPD1C71.OBJ": b"obj"}
+    out = _demote_unreferenced_system(files, units, kinds, extras,
+                                      pinned={"TPD1C71"})
+    assert "TPD1C71.PAS" in out and "TPD1C71.OBJ" in out
+    assert "uses TPD1C71;" in out["TPD0F5D.PAS"]
+
+
 def test_stock_entries_promote_to_real_names(bombki_bundle, bombki_segments):
     """Observed entries inside stock-matched blocks use TPU proc names."""
     from tpdecomp.mz import parse_mz
@@ -3949,35 +3977,35 @@ def test_strongly_connected_groups_cycles():
 
 
 @pytest.mark.slow
-def test_otchlan_bundle_merges_cyclic_units(otchlan_bundle):
-    """Unorderable segments emit as one unit, not a circular uses.
+def test_otchlan_bundle_splits_cyclic_units(otchlan_bundle):
+    """Cycle members emit as separate units, not one merged pseudo-unit.
 
-    OTCHLAN's 0xD57 and 0x13ED segments call each other directly,
-    which no pair of TP units can spell (a circular uses clause
-    is uncompilable); 0x17C6 calls into both while linking after
-    them, which no uses edge can spell either (TPC links a unit
-    strictly before the units it uses, so the edge would flip
-    their order). The bundle merges all three into TPD0D57, one
-    PAS linking three OBJs in original paragraph order with the
-    union of external edges.
+    OTCHLAN's 0xD57 and 0x13ED segments call each other directly:
+    the bundle keeps them separate with the interface/
+    implementation split (lower-para member takes
+    implementation-uses, linking first per probe R-b), so each
+    keeps its own PAS, OBJ, and entry namespace. 0x17C6 calls
+    into both while linking after them, so it stays a separate
+    unit with honest uses edges (displaced before them - no
+    stock-TPC spelling puts it at 0x17C6, see analysis-log).
     """
     import re
     bundle = otchlan_bundle
     assert "TPD0D57.PAS" in bundle
-    assert "TPD13ED.PAS" not in bundle
+    assert "TPD13ED.PAS" in bundle
+    assert "TPD17C6.PAS" in bundle
+    assert "TPD0D57.OBJ" in bundle
     assert "TPD13ED.OBJ" in bundle
-    assert "TPD17C6.PAS" not in bundle
     assert "TPD17C6.OBJ" in bundle
-    merged = bundle["TPD0D57.PAS"]
-    assert "{$L TPD0D57.OBJ}" in merged
-    assert "{$L TPD13ED.OBJ}" in merged
-    assert "{$L TPD17C6.OBJ}" in merged
-    assert "procedure TPDR0D57;" in merged
-    assert "procedure TPDR13ED;" in merged
-    assert "procedure TPDR17C6;" in merged
-    assert "uses TPD1B44, TPD1B4C, TPD1BAE;" in merged
-    # Every uses clause names each unit once: no circular (or
-    # duplicate) edge survives for TPC to reject.
+    impl_user = bundle["TPD0D57.PAS"]
+    assert "uses TPD13ED;" in impl_user.split("implementation")[1]
+    assert "uses TPD13ED;" not in impl_user.split("implementation")[0]
+    iface_user = bundle["TPD13ED.PAS"]
+    assert "uses TPD0D57" in iface_user.split("implementation")[0]
+    follower = bundle["TPD17C6.PAS"]
+    assert "uses TPD0D57, TPD13ED, TPD1B4C, TPD1BAE;" in follower
+    # Every uses clause names each unit once: no circular
+    # interface-uses survives for TPC to reject.
     for filename, contents in bundle.items():
         if not filename.endswith(".PAS"):
             continue
@@ -3990,8 +4018,6 @@ def test_otchlan_bundle_merges_cyclic_units(otchlan_bundle):
              and not name.startswith("TPD") and not name.startswith("_TPD")]
     assert mains == ["OTCHLAN.PAS"]
     assert "TPD0D57" in bundle["OTCHLAN.PAS"]
-    assert "TPD13ED.PAS" not in bundle["OTCHLAN.PAS"]
-    assert "TPD17C6" not in bundle["OTCHLAN.PAS"]
 
 
 def test_otchlan_wrapper_init_section_regenerates_startup_call(otchlan_bundle):
@@ -4008,6 +4034,44 @@ def test_otchlan_wrapper_init_section_regenerates_startup_call(otchlan_bundle):
     assert "begin\n  P000D;\nend." in init_unit
     assert otchlan_bundle["TPD0D57.PAS"].rstrip().endswith("end.")
     assert otchlan_bundle["TPD0CFB.PAS"].rstrip().endswith("end.")
+
+
+def test_cycle_impl_edges_prefers_lower_para_impl_user():
+    """2-cycle orientation is forced by image order (probe R-b).
+
+    The impl-user links first, so the lower-para member takes
+    implementation-uses regardless of member order; larger
+    cycles take minimal feedback-arc sets, lexicographic
+    tie-break; acyclic input needs nothing. All deterministic.
+    """
+    from tpdecomp.project import _cycle_impl_edges
+    assert _cycle_impl_edges([0xD57, 0x13ED],
+                             {0xD57: {0x13ED}, 0x13ED: {0xD57}}) == \
+        {0xD57: {0x13ED}}
+    assert _cycle_impl_edges([0x13ED, 0xD57],
+                             {0xD57: {0x13ED}, 0x13ED: {0xD57}}) == \
+        {0xD57: {0x13ED}}
+    assert _cycle_impl_edges([2, 4], {2: {4}, 4: {2}}) == {2: {4}}
+    assert _cycle_impl_edges([1, 2, 3],
+                             {1: {2}, 2: {3}, 3: {1}}) == {1: {2}}
+    assert _cycle_impl_edges([1, 2], {1: {2}, 2: set()}) == {}
+    assert _cycle_impl_edges([1], {1: set()}) == {}
+
+
+def test_entry_renames_unique_link_wide():
+    """Colliding P-names gain a unit suffix, lowest para keeps the base.
+
+    OMF publics share one link namespace (the minimal pair has
+    P0000 twice); uncollided names map to themselves, so DAG
+    inputs are unaffected.
+    """
+    from tpdecomp.project import _entry_renames
+    assert _entry_renames([2, 4], {2: {0: "P0000"}, 4: {0: "P0000"}}) == \
+        {(4, "P0000"): "P0000_U0004"}
+    assert _entry_renames([4, 2], {2: {0: "P0000"}, 4: {0: "P0000"}}) == \
+        {(4, "P0000"): "P0000_U0004"}
+    assert _entry_renames([2, 4], {2: {0: "P0000"},
+                                   4: {1: "P0001"}}) == {}
 
 
 @pytest.mark.slow
