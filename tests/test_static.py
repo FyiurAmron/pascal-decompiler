@@ -689,7 +689,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2067, 4504)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2285, 4241)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -4396,7 +4396,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2067", "4504", "31.5"]
+    assert rows["BOMBKI.PAS"][:3] == ["2285", "4241", "35.0"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -4684,6 +4684,53 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     assert "TPD1BC4.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 
+def test_chunk_numeric_if_family(bombki_bundle, bombki_analysis):
+    """Pre-entry numeric-compare ifs convert in chunks.
+
+    Item 4 over the shared num_cond shape (`cmp,
+    conditional jmp after, block, :after`), rendered through
+    the shared if_cond_text (probes COND1/COND2 map every
+    row; the polarity is already the body-executed one, so
+    no inversion). A site converts when its operands render
+    (word/integer kinds with matching jump signedness,
+    ShortInt casts), no jump lands inside, the shape sits
+    within one span, and the header fits 127 columns;
+    straight-line bodies are verified at emission (jump
+    bodies stay raw - no numeric goto-form exists here).
+    Plain pieces have no numeric family yet (future work).
+    """
+    from tpdecomp.reconstruct import _byte_cell_names, \
+        _num_cond_sites, _qualify_chunk_num_conds, _var_items, \
+        _var_name_map
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.helpers import shape_offsets
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = bombki_analysis
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    sw = _num_cond_sites(split.pre_entry, pre_relocs, helpers)
+    assert len(sw) == 310
+    var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
+    for off, entry in _byte_cell_names(
+            _var_items(data, split, pre_relocs), "").items():
+        var_names.setdefault(off, entry)
+    spans = _procedure_spans(split.pre_entry)
+    targets = {i.branch_target for i in split.body
+               if i.branch_target is not None}
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
+    for insns in pre_insns.values():
+        for i in insns:
+            if i.branch_target is not None:
+                targets.add(i.branch_target)
+    qualified = _qualify_chunk_num_conds(sw, var_names, targets, spans)
+    assert len(qualified) == 274
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "  if TPD1BC4.G0060 = 0 then begin\n" \
+        "    WriteLn('NIE MASZ ZADNEJ OCHRONY');\n" \
+        "  end;" in main
+
+
 def test_ledger_uses_tpu_row():
     """Minted unit TPUs carry the ledger row; wrappers stay silent.
 
@@ -4929,8 +4976,8 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
                              r"TPD1BC4\.G[0-9A-F]{4}", line))
               for line in if_lines)
-    assert const == 93
-    assert var == 10
+    assert const == 172
+    assert var == 29
     assert "  if TPD1BC4.G005A = 14 then" in main
     assert "  if TPD1BC4.G019C > 0 then" in main
     assert "  if TPD1BC4.G019E < 7 then" in main
@@ -4998,7 +5045,7 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
         "{ call 0x4f53 -- label in another asm statement, "
         "emitted as data }") == 8
     assert "{ jmp 0x5650 -- label in another asm statement, " in main
-    assert len(re.findall(r"^label ", main, re.M)) == 18
+    assert len(re.findall(r"^label ", main, re.M)) == 19
 
 
 def test_split_statements_convert_cross_mark_jump():

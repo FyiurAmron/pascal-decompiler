@@ -4006,3 +4006,18 @@ and (25, 0) throughout and are omitted.
   Pinned by rewritten family asserts (exact GARNITUR block,
   38 cond gotos) and updated occurrence pins (polarity
   flips conserve totals); full suite green; both EXEs link.
+
+- Chunk numeric-compare ifs convert 2026-10-12 (TODO 1):
+  BOMBKI.PAS (2285, 4241); demand unchanged (cmp/jcc carry
+  no helper calls). The user's `cmp/jne/block/:after` rule:
+  310 num_cond hits (284 mem + 26 reg, no far lowerings),
+  274 qualify (byte cells enable ~35), 191 chunk, ~98 emit
+  (79 const + 19 var-var; the rest have jump bodies and stay
+  raw - no numeric goto-form exists). Straight-line bodies
+  verified at emission (jump/reachability walk, else fall
+  through); same-span gate; no literal hoisting; header
+  carries no refs (plain-csite parity). OTCHLAN Crt1 moves
+  1B4E -> 1B50 (+32B its own new ifs). Pinned by scanner
+  (310/forms), qualify (274), family test with the exact
+  user-case block, and occurrence pins; full suite green;
+  both EXEs link; smoke 2.7s.

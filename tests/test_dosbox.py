@@ -402,7 +402,7 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     End to end on the real bundle: the returned files carry
     Crt1.TPU with _Crt1.PAS/_Crt1.OBJ audit beside it (no
     Crt1.PAS/Crt1.OBJ), exactly one row names the Crt1
-    segment (keyed on the TPU, paired at 0x1B4E), and the
+    segment (keyed on the TPU, paired at 0x1B50), and the
     linked EXE matches the direct PAS+OBJ build byte for byte.
     """
     _require_toolchain("7.01")
@@ -421,7 +421,7 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     assert "Crt1.TPU" in names and "Crt1.PAS" not in names
     assert "_Crt1.PAS" not in names
     row = next(row for row in rows or [] if row.filename == "Crt1.TPU")
-    assert row.linked_para == 0x1B4E
+    assert row.linked_para == 0x1B50
     assert row.orig_size == 1568 and row.linked_size == 1584
     sources = {fn[:-4]: c for fn, c in bundle.items()
                if fn.endswith(".PAS")}

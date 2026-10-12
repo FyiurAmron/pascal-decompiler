@@ -855,6 +855,74 @@ def _qualify_chunk_cond_sites(
     return qualified
 
 
+def _num_cond_sites(data: bytes, relocs: Set[int],
+                      helpers: Dict[int, HelperShape]
+                      ) -> Dict[int, tuple]:
+    """Numeric compare-and-skip sites of a pre-entry.
+
+    Returns {addr: num_cond hit} for the mem/reg short forms
+    (see disasm.num_cond); je-over far lowerings stay out
+    (dispatch/far machinery owns them). Callers qualify and
+    filter like the other site maps.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, tuple] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            if group[n].reloc:
+                continue
+            got = num_cond(group, n)
+            if got is None or got[0] not in ("mem", "reg"):
+                continue
+            sites[group[n].addr] = got
+    return sites
+
+
+def _qualify_chunk_num_conds(
+        sites: Dict[int, tuple],
+        var_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[str, int, int]]:
+    """Numeric compare ifs safe to convert in chunks.
+
+    Item 4: pre-entry `if A rel B then begin ... end;` over
+    the shared num_cond shape (`cmp, conditional jmp after,
+    block, :after`), rendered through the shared
+    if_cond_text (probes COND1/COND2 map every row; the
+    polarity is already the body-executed one, so no
+    inversion). A site converts when its operands render
+    (word/integer kinds with matching jump signedness,
+    immediates, ShortInt casts), no jump lands inside the
+    shape, the shape sits within one procedure span, and the
+    header fits TPC's 127-column limit (probe LL). Plain
+    pieces keep their own (nonexistent - future work) path,
+    so callers filter to chunk addresses; straight-line
+    bodies are verified at emission (jump bodies stay raw).
+    Returns {addr: (header, byte length, jump target)}.
+    """
+    qualified: Dict[int, Tuple[str, int, int]] = {}
+    for addr, got in sites.items():
+        form, a, b, is_imm, width, jcc, target, length = got
+        if any(addr < t < addr + length for t in targets):
+            continue
+        if not any(s0 <= addr and addr + length <= s1
+                   for s0, s1 in spans):
+            continue
+        if not any(s0 <= addr and target < s1 for s0, s1 in spans):
+            # Procedure-local bodies only: the emitter walks
+            # the body to the target, which must stay in one
+            # span (piece).
+            continue
+        text = if_cond_text(got, var_names, "")
+        if text is None:
+            continue
+        line = f"  if {text} then"
+        if len(line) > 127:
+            continue
+        qualified[addr] = (line, length, target)
+    return qualified
+
+
 def _qualify_chunk_write_stmts(
         sites: Dict[int, Tuple[int, tuple, bool, int]],
         text_names: Dict[int, str], literals: Dict[int, bytes],
@@ -1695,7 +1763,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                      chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      chunk_stmts: Optional[Dict[int, Tuple[str, int, tuple]]] = None,
-                     chunk_conds: Optional[Dict[int, Tuple[str, int, int]]] = None
+                     chunk_conds: Optional[Dict[int, Tuple[str, int, int]]] = None,
+                     chunk_nums: Optional[Dict[int, Tuple[str, int, int]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -1995,6 +2064,42 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     advance += 1
                 if total == length:
                     return advance
+            wnum = chunk_nums.get(i.addr) if chunk_nums else None
+            if wnum is not None:
+                # Numeric-compare ifs in chunks (item 4): bodies
+                # without jumps render structured (`if A rel B
+                # then begin ... end;`); bodies carrying jumps
+                # stay raw (no numeric goto-form exists here).
+                header, length, target = wnum
+                sub = idx
+                total = 0
+                while sub < len(insns) and total < length:
+                    total += len(insns[sub].raw)
+                    sub += 1
+                if total == length:
+                    first = sub
+                    straight = True
+                    while sub < len(insns) \
+                            and insns[sub].addr < target:
+                        ins = insns[sub]
+                        if (ins.branch_target is not None
+                                and ins.mnemonic not in
+                                ("call", "lcall")) \
+                                or ins.mnemonic in \
+                                ("ret", "retf", "lret", "iret"):
+                            straight = False
+                            break
+                        sub += 1
+                    if straight and sub < len(insns) \
+                            and insns[sub].addr == target:
+                        lines.append(_Line(
+                            header, nbytes=length, stmt=True,
+                            span=(i.addr, i.addr + length)))
+                        lines.append(_Line("  begin", stmt=True))
+                        while first < sub:
+                            first = emit_one(first)
+                        lines.append(_Line("  end;", stmt=True))
+                        return sub
             wsite = chunk_writes.get(i.addr) if chunk_writes else None
             if wsite is not None and wsite[0] in text_names \
                     and wsite[1] in literals:
@@ -3171,6 +3276,19 @@ def _asm_groups_once(data: bytes,
             for lit in _owned_chunk_literals(
                     chunk_write_stmts, pre_insns, hoisted, write_hoisted):
                 write_hoisted.add(lit)
+            # Chunk numeric-compare ifs convert through the shared
+            # num_cond shape (item 4); plain pieces have no numeric
+            # family yet (future work), so only chunk sites land
+            # here. Straight-line bodies are verified at emission;
+            # bodies with jumps stay raw (no numeric goto-form in
+            # chunks).
+            chunk_num_conds = {
+                addr: site for addr, site in _qualify_chunk_num_conds(
+                    _num_cond_sites(split.pre_entry, pre_entry_relocs,
+                                    helpers),
+                    var_names or {}, targets, spans).items()
+                if not any(s0 <= addr < s1
+                           for s0, s1 in plain_ranges)}
             # Chunk string-compare goto-ifs convert through the
             # shared str_eq_cmp shape (item 4); plain pieces keep
             # their structured-if path, so only chunk sites land
@@ -3228,7 +3346,7 @@ def _asm_groups_once(data: bytes,
             longdivs=longdiv_sites, long_names=long_names,
             randoms=random_pre_sites, arrays=arrays,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
-            chunk_conds=chunk_conds)
+            chunk_conds=chunk_conds, chunk_nums=chunk_num_conds)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -3261,7 +3379,8 @@ def _asm_groups_once(data: bytes,
         long_names=long_names, arrays=arrays,
         randoms=random_pre_sites, chunk_writes=chunk_writes,
         chunk_stmts=chunk_write_stmts,
-        chunk_conds=chunk_conds) if split.pre_entry else []
+        chunk_conds=chunk_conds,
+        chunk_nums=chunk_num_conds) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     # Entries map before _mark_plain drops plain frames: the frame lines

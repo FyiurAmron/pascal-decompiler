@@ -92,8 +92,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - Dispatch chains via goto/if-else: single-shape
      str_eq edges convert in chunks (48 - straight-line
      bodies structured non-inverted, jump bodies keep
-     goto-form); left are else-bearing tails and
-     numeric/case dispatch nests -
+     goto-form); numeric compares convert the same way
+     (191 chunk sites, ~98 emit); left are else-bearing
+     tails and numeric/case dispatch nests -
      no else/case machinery exists in any output; needs
      else-capable lowering proven by probe, then per-site
      triage.

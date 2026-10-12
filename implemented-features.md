@@ -168,7 +168,11 @@ const-operand, 9 var-var): `cmp` plus skip jump with the body
 running to the join, rendered `if A rel B then` with
 `begin`/`end` (probes COND1/COND2 map every row: equality is
 kind-free, relationals skip unsigned for Word and signed for
-Integer, far thens lower as je-over-jmp). Bodies mix assembly
+Integer, far thens lower as je-over-jmp). Pre-entry chunks
+convert the same way through the shared num_cond shape
+(79 const plus 19 var-var emit; straight-line bodies only,
+verified at emission - jump bodies stay raw, and plain
+pieces keep their future family). Bodies mix assembly
 and Pascal sequentially, so nesting needs no special case;
 mixed word/integer pairs and byte compares stay bytes, as do
 headers reaching past their outer. The join rides the `if`
