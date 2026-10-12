@@ -22,10 +22,11 @@ from tpdecomp.reconstruct import (
     _body_write_sites, _byte_arrays, _cond_sites, _file_sites,
     _longdiv_sites, _plain_spans,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
+    _qualify_chunk_write_stmts,
     _qualify_file_sites, _qualify_longdiv_sites, _qualify_random_sites,
     _qualify_read_sites, _qualify_writeln_sites, _random_sites,
     _readint_sites, _readln_sites, _strassign_sites, _var_items,
-    _var_name_map, _writemix_sites, _writeln_sites, analyse, body_bytes,
+    _var_name_map, _write_stmt_sites, _writemix_sites, _writeln_sites, analyse, body_bytes,
     normalized_body, render_data_inline,
 )
 from tpdecomp.disasm import (close_call, disassemble, random_call,
@@ -839,7 +840,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # Writes, and 112 string-compare conditions. The main
     # block's own Write/WriteLn statements convert the same
     # way (item 4, _body_write_sites), taking the source
-    # tallies to 468 WriteLn and 44 mixed-arity Writes;
+    # tallies to 565 WriteLn and 45 mixed-arity Writes (one
+    # through the chunk multi-write path);
     # every helper call moves its fixup to TPC's System
     # segment. TPC uses its own System helpers (WriteStr
     # 0701h matching the original's in this link; bounded
@@ -879,7 +881,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 472
+                          sources["BOMBKI"], re.M)) == 565
     # Fused `and` headers keep every condition text once, so
     # condition tallies count occurrences in non-or `if` lines
     # (game literals never hold ` or ` or ` and `, verified;
@@ -889,7 +891,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert "  TPD1BC4.G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
     assert sources["BOMBKI"].count(
         "  Write(TPD1BC4.G019C, '%.',"
-        " TPD1BC4.G01D4, '>');") == 44
+        " TPD1BC4.G01D4, '>');") == 45
     assert sum(line.count("TPD1BC4.G0564 = '") for line in if_lines) == 264
     # 23 far-goto exits dissolve back to assembler bytes: a
     # converted jump cannot cross a statement part, so pinning
@@ -1110,6 +1112,20 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
             file_targets, file_spans).items()
         if not in_plain_span(addr)}
     assert len(chunk_writes) == 81
+    # Chunk multi-group Write/WriteLn converts through the shared
+    # write_stmt grammar (item 4): each value group plus the
+    # closer/terminator and IOResult moves one helper fixup to
+    # TPC's System segment, tallied below like the narrow ones.
+    stmt_write_sites, stmt_write_literals = _write_stmt_sites(
+        split.pre_entry, pre_relocs, helpers)
+    chunk_write_stmts = {
+        addr: site for addr, site in _qualify_chunk_write_stmts(
+            stmt_write_sites, text_names,
+            {**w_literals, **a_literals, **m_literals, **c_literals,
+             **file_literals, **stmt_write_literals},
+            var_names, file_targets, file_spans).items()
+        if not in_plain_span(addr)}
+    assert len(chunk_write_stmts) == 94
     for address, (file_off, _, _) in sorted(write_sites.items()):
         if not in_plain_span(address) and address not in chunk_writes:
             continue
@@ -1328,6 +1344,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # six per mixed Write, one per compare.
     converted = 3 * sum(1 for address in write_sites if in_plain_span(address))
     converted += 3 * len(chunk_writes)
+    converted += sum(len(stmt_write_sites[address][1]) + 2
+                     for address in chunk_write_stmts)
     converted += sum(1 for address in assign_sites if in_plain_span(address))
     converted += 6 * sum(1 for address in mixed_sites if in_plain_span(address))
     converted += sum(1 for address in cond_sites if in_plain_span(address))

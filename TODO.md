@@ -18,8 +18,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      linker provides System implicitly in every build, so
      convert every raw `call TPDR1C71 + xxxx` site to the
      Pascal statement lowering to that helper (demand
-     ledger in test_phantom_system_demand_ledger: 667
-     sites - pre-entry-chunk write widths plus
+     ledger in test_phantom_system_demand_ledger: 326
+     sites - long* value zoo (add/sub-mem/imm, shl x2,
+     imul-cx, inc-pair, 3-operand combos, cbw bytes) plus
      equality/checks/reads/long-mul/str-insert;
      never grows; at zero demand
      `_demote_unreferenced_system` strips uses entries).
@@ -75,9 +76,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - Body `Write`/`WriteLn` residue: sub/mul/shl values
      and explicit widths convert (4 computed statements;
      the `cbw` byte site regenerates under neither toolchain
-     and stays raw). Left: the 7 explicit-width statements
-     in pre-entry chunks (dispatch cascade - needs the
-     chunk commit path, not the body grammar).
+     and stays raw). Chunk multi-group writes convert too
+     (94 statements, owned drops only). Left: the gap
+     long* zoo - add/sub-mem/imm, shl x2, imul-cx, inc-pair
+     and 3-operand combos each need a WWIDE-style probe,
+     then the same gates.
    - Longint/shift/mul/div: no coherent family (body sites
      are blocked-write argument promotions; unit residue is
      singletons). Queued behind demand.

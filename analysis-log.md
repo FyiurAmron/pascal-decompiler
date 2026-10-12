@@ -3911,3 +3911,27 @@ and (25, 0) throughout and are omitted.
   asserts, and updated pins (ratio, WriteLn 468 -> 472
   single-file and dosbox, demand dict); full suite 289
   passed, 2 skipped; BOMBKI links; smoke 3.1s.
+
+- Chunk multi-group writes convert 2026-10-12 (TODO 1):
+  demand 667 -> 326 (-341), BOMBKI.PAS (1989, 4907). The 7
+  explicit-width sites live in pre-entry chunks (dispatch
+  cascade), so the body grammar alone could never reach
+  them; the fix is chunk commit machinery for the shared
+  write_stmt grammar (_write_stmt_sites scanner, 148
+  multi-only sites with 1-arg shapes excluded so the maps
+  stay disjoint, _qualify_chunk_write_stmts with the body
+  gates, emitter block ahead of the 1-arg chunk path).
+  94 chunk statements convert (6 widths, 3 subs, 85 plain
+  multi incl. eleven identical 5-arg mixed twins of 0x5CAC);
+  hoisting drops only fully-owned literals via the shared
+  _owned_chunk_literals helper (0397h names eleven raw
+  long* sites and stays listed; 0x5B34 `%.` co-converts
+  through the chunk map). 129D shifts 12C7 -> 12CC (+80B
+  pooled literals in main, row byte-identical). The gap
+  long* zoo catalogued for next probes: add-mem/imm,
+  sub-imm, shl x2, imul-cx, inc-pair, 3-operand combos,
+  cbw bytes. Pinned by scanner/qualify/ownership tests,
+  extended disjointness + no-raw-namers, demand dict, and
+  the fixup tally (94 stmts move groups+2 = 341 fixups);
+  full suite 290 passed, 2 skipped; BOMBKI links; smoke
+  3.1s.

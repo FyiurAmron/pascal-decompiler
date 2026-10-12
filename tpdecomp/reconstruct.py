@@ -443,6 +443,43 @@ def _writemix_sites(data: bytes, relocs: Set[int],
     return sites, {off: value for off, value in literals.items() if value}
 
 
+def _write_stmt_sites(data: bytes, relocs: Set[int],
+                      helpers: Dict[int, HelperShape]
+                      ) -> Tuple[Dict[int, Tuple[int, tuple, bool, int]],
+                                 Dict[int, bytes]]:
+    """Compositional Write/WriteLn sites of a pre-entry, and records they hoist.
+
+    Returns (sites, literals): `sites` maps a site's first address to
+    its (file offset, groups, is-writeln, byte length) per the shared
+    disasm.write_stmt grammar (the same shapes the body commits
+    through _body_write_sites); `literals` holds the record text of
+    every string-group offset that names an actual string record,
+    exactly as for the other site maps so all merge.
+    """
+    segments, _, insns = _pre_entry_segments(data, relocs)
+    text = {s: bytes(t) for kind, s, _, t in segments if kind == "string"}
+    sites: Dict[int, Tuple[int, tuple, bool, int]] = {}
+    literals: Dict[int, bytes] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            if group[n].reloc:
+                continue
+            got = write_stmt(group, n, helpers)
+            if got is None:
+                continue
+            file_off, groups, is_writeln, length = got
+            if len(groups) == 1 and groups[0][0] == "str" and is_writeln:
+                # The 1-arg WriteLn shape belongs to the narrow
+                # path (writeln_call/chunk_writes); this family
+                # is multi-group only, so the maps stay disjoint.
+                continue
+            sites[group[n].addr] = (file_off, groups, is_writeln, length)
+            for part in groups:
+                if part[0] == "str":
+                    literals.setdefault(part[2], text.get(part[2], b""))
+    return sites, {off: value for off, value in literals.items() if value}
+
+
 def _cond_sites(data: bytes, relocs: Set[int],
                 helpers: Dict[int, HelperShape]
                 ) -> Tuple[Dict[int, Tuple[int, int, int, int, str]],
@@ -727,6 +764,112 @@ def _qualify_writeln_sites(
         if len(line) > 127:
             continue
         qualified[addr] = (file_off, literal, length)
+    return qualified
+
+
+def _owned_chunk_literals(chunk_write_stmts: Dict[int, Tuple[str, int, tuple]],
+                            pre_insns, hoisted: Set[int],
+                            write_hoisted: Set[int]) -> Set[int]:
+    """Chunk multi-write literals safe to hoist (drop their db).
+
+    A literal drops only with every `mov di` + `push cs` namer
+    inside a converted statement range; anything already
+    hoisted stays out of the way. A staying record doubles the
+    TPC-pooled copy - safe, like body drops. Shared by the
+    bundle build and the no-raw-namers test.
+    """
+    refs: Dict[int, List[int]] = {}
+    for group in pre_insns.values():
+        for pos, ins in enumerate(group):
+            if ins.mnemonic == "mov" and ins.raw[:1] == b"\xbf" \
+                    and len(ins.raw) == 3 \
+                    and pos + 1 < len(group) \
+                    and group[pos + 1].raw == b"\x0e":
+                refs.setdefault(
+                    int.from_bytes(ins.raw[1:3], "little"), []).append(
+                        ins.addr)
+    ranges = [(addr, addr + length)
+              for addr, (_, length, _) in chunk_write_stmts.items()]
+    owned: Set[int] = set()
+    for _, (_, _, lits) in chunk_write_stmts.items():
+        for lit in lits:
+            if lit in hoisted or lit in write_hoisted or lit in owned:
+                continue
+            positions = refs.get(lit, [])
+            if positions and all(
+                    any(s <= p < e for s, e in ranges)
+                    for p in positions):
+                owned.add(lit)
+    return owned
+
+
+def _qualify_chunk_write_stmts(
+        sites: Dict[int, Tuple[int, tuple, bool, int]],
+        text_names: Dict[int, str], literals: Dict[int, bytes],
+        var_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[str, int, tuple]]:
+    """Multi-group Write/WriteLn sites safe to convert in chunks.
+
+    Item 4: the chunk analogue of _body_write_sites over the
+    shared write_stmt grammar (explicit widths and sub/mul/shl
+    values, probes WWIDE/W5 in build/tmp/). A site converts
+    when its file names a Text variable, every string group
+    names a known record, every long names an Integer, every
+    computed group renders through _computed_text, no jump
+    lands inside the shape, the shape sits within one
+    procedure span, and the rendered line fits TPC's
+    127-column limit (probe LL). Plain pieces keep their own
+    families, so callers filter to chunk addresses (like
+    chunk_writes); hoisting drops only fully-owned literals
+    at the call site, never here.
+    Returns {addr: (statement, byte length, str literals)}.
+    """
+    qualified: Dict[int, Tuple[str, int, tuple]] = {}
+    for addr, (file_off, groups, is_writeln, length) in \
+            _qualify_shape_sites(sites, targets, spans).items():
+        if file_off not in text_names:
+            continue
+        parts: List[str] = []
+        lits: List[int] = []
+        for part in groups:
+            kind = part[0]
+            if kind == "str":
+                if part[1] != "cs":
+                    parts = []
+                    break
+                text = literals.get(part[2])
+                if text is None:
+                    parts = []
+                    break
+                parts.append(_pas_string_literal(text))
+                lits.append(part[2])
+            elif kind == "long":
+                entry = var_names.get(part[1])
+                if entry is None or entry[1] != "integer":
+                    parts = []
+                    break
+                width = part[2] if len(part) > 2 else 0
+                parts.append(entry[0] + (f":{width}" if width else ""))
+            elif kind in ("sub", "mul", "shl"):
+                rendered = _computed_text(part, var_names)
+                if rendered is None:
+                    parts = []
+                    break
+                parts.append(rendered[0])
+            elif kind == "char":
+                parts.append(_pas_string_literal(bytes([part[1]])))
+            else:
+                parts = []
+                break
+        if not parts:
+            continue
+        line = (f"  {'WriteLn' if is_writeln else 'Write'}("
+                f"{_file_argument(text_names[file_off], file_off)}"
+                f"{', '.join(parts)});")
+        if len(line) > 127:
+            continue
+        qualified[addr] = (line, length, tuple(lits))
     return qualified
 
 
@@ -1473,7 +1616,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      long_names: Optional[Dict[int, str]] = None,
                      randoms: Optional[Dict[int, Tuple[int, int, bool, int, int]]] = None,
                      arrays: Optional[Dict[int, Tuple[str, int]]] = None,
-                     chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None
+                     chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None,
+                     chunk_stmts: Optional[Dict[int, Tuple[str, int, tuple]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -1698,6 +1842,21 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 # The 11 instructions of the shape are consumed here.
                 return idx + 11
+            wstmt = chunk_stmts.get(i.addr) if chunk_stmts else None
+            if wstmt is not None:
+                # Multi-group Write/WriteLn in chunks (item 4): the
+                # statement pre-rendered at qualify time, consumed
+                # ahead of the 1-arg chunk path below so a full
+                # shape always wins over any sub-shape.
+                statement, length, _ = wstmt
+                lines.append(_Line(statement, nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    return advance
             wsite = chunk_writes.get(i.addr) if chunk_writes else None
             if wsite is not None and wsite[0] in text_names \
                     and wsite[1] in literals:
@@ -2797,6 +2956,8 @@ def _asm_groups_once(data: bytes,
                 split.pre_entry, pre_entry_relocs, helpers)
             mixed_sites, mixed_literals = _writemix_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
+            stmt_write_sites, stmt_write_literals = _write_stmt_sites(
+                split.pre_entry, pre_entry_relocs, helpers)
             cond_sites, cond_literals = _cond_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
             readln_sites = _readln_sites(
@@ -2855,6 +3016,23 @@ def _asm_groups_once(data: bytes,
                            for s0, s1 in plain_ranges)}
             write_hoisted = {literal for _, literal, _
                              in chunk_writes.values()}
+            # Multi-group Write/WriteLn converts in chunks too, through
+            # the shared write_stmt grammar (item 4: explicit widths
+            # and sub/mul/shl values). Plain pieces keep their own
+            # families, so only chunk sites land here, like above.
+            # Hoisting drops only fully-owned literals (see
+            # _owned_chunk_literals): 0397h names eleven raw long*
+            # sites besides two converting subs, so it stays listed.
+            chunk_write_stmts = {
+                addr: site for addr, site in _qualify_chunk_write_stmts(
+                    stmt_write_sites, text_names,
+                    {**literals, **stmt_write_literals}, var_names or {},
+                    targets, spans).items()
+                if not any(s0 <= addr < s1
+                           for s0, s1 in plain_ranges)}
+            for lit in _owned_chunk_literals(
+                    chunk_write_stmts, pre_insns, hoisted, write_hoisted):
+                write_hoisted.add(lit)
             # Numeric Reads qualify the same way (modeled Word
             # destination, Text file), and the LongInt div-assign
             # needs a modeled LongInt destination and Integer
@@ -2901,7 +3079,7 @@ def _asm_groups_once(data: bytes,
             files=file_sites, readints=readint_sites,
             longdivs=longdiv_sites, long_names=long_names,
             randoms=random_pre_sites, arrays=arrays,
-            chunk_writes=chunk_writes)
+            chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -2932,7 +3110,8 @@ def _asm_groups_once(data: bytes,
         readln=readln_sites, files=file_sites,
         readints=readint_sites, longdivs=longdiv_sites,
         long_names=long_names, arrays=arrays,
-        randoms=random_pre_sites, chunk_writes=chunk_writes) if split.pre_entry else []
+        randoms=random_pre_sites, chunk_writes=chunk_writes,
+        chunk_stmts=chunk_write_stmts) if split.pre_entry else []
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh)
     # Entries map before _mark_plain drops plain frames: the frame lines

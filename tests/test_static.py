@@ -689,7 +689,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1871, 6388)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1989, 4907)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -1599,7 +1599,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 472
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 565
     # 106 pre-entry plus 158 body then-block compares; the 23
     # far-goto exits dissolve back to assembler bytes through
     # far-goto feedback (test_body_string_ifs_emit pins the
@@ -1611,7 +1611,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     assert sum(line.count("G0564 = '") for line in if_lines) == 265
     assert sum(line.count("G0564 <> '") for line in if_lines) == 6
     assert text.count(
-        "  Write(G019C, '%.', G01D4, '>');") == 44
+        "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
 
@@ -1629,7 +1629,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 472
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 565
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
@@ -3745,7 +3745,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 667
+    assert len(calls) == 326
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -3771,8 +3771,8 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 150, "0701": 111, "05DD": 143, "0789": 155,
-        "09D7": 79, "067B": 8, "05FE": 2,
+        "0291": 56, "0701": 65, "05DD": 50, "0789": 52,
+        "09D7": 79, "067B": 4, "05FE": 1,
         "0BE4": 7, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
@@ -4367,14 +4367,14 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
     assert rows["TPD129D.PAS"][:3] == ["2407", "237", "91.0"]
-    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12C7", "0",
+    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12CC", "0",
                                        "1288/1288"]
     assert rows["TPD0F5D.PAS"][:3] == ["600", "127", "82.5"]
     assert rows["TPD1BC4.PAS"][:3] == ["200", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["1871", "6388", "22.7"]
+    assert rows["BOMBKI.PAS"][:3] == ["1989", "4907", "28.8"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -4541,6 +4541,56 @@ def test_bundle_tpu_wins_by_exclusion():
     # Idempotent on re-application (harvest twice harmless).
     assert apply_minted_tpus(applied, {"Crt1.TPU": b"tpu2"})["_Crt1.PAS"] \
         == side
+
+
+def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
+    """Pre-entry multi-group Write/WriteLn converts in chunks.
+
+    Item 4 through the shared write_stmt grammar: explicit
+    `:10` widths and imm-minus-variable subs render against
+    Integer variables (probes WWIDE/W5), each statement hoists
+    its own literals, and the shared-helper ownership rule
+    keeps 0397h listed (eleven raw long* namers) while owned
+    records drop. The nine known sites spell their exact
+    statements; the demand ratchet pins the totals.
+    """
+    from tpdecomp.reconstruct import _pre_entry_segments, \
+        _procedure_spans, _qualify_chunk_write_stmts, _var_items, \
+        _var_name_map, _writeln_sites, _write_stmt_sites
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = bombki_analysis
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    sw, swl = _write_stmt_sites(split.pre_entry, pre_relocs, helpers)
+    assert len(sw) == 148
+    assert all(not (len(groups) == 1 and groups[0][0] == "str" and ln)
+               for _, groups, ln, _ in sw.values())
+    var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
+    text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
+    spans = _procedure_spans(split.pre_entry)
+    targets = {i.branch_target for i in split.body
+               if i.branch_target is not None}
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
+    for insns in pre_insns.values():
+        for i in insns:
+            if i.branch_target is not None:
+                targets.add(i.branch_target)
+    w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
+    multi = _qualify_chunk_write_stmts(
+        sw, text_names, {**lits, **swl}, var_names, targets, spans)
+    assert len(multi) == 109
+    want = {
+        0x0883: "  WriteLn('SMACZNY POLANY LIKIEREM PACZEK', G01A0:10);",
+        0x0DCB: "  WriteLn('JESTES NA PIERWSZYM LEVELU A DO NASTEPNEGO "
+                "BRAKUJE CI ', 700 - G01D4, ' KUNSZTU');",
+    }
+    for addr, line in want.items():
+        assert multi[addr][0] == line
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "TPD1BC4.G01A0:10" in main
+    assert "700 - TPD1BC4.G01D4" in main
+    assert "{ code-referenced Pascal short string at 0397h }" in main
 
 
 def test_ledger_uses_tpu_row():
@@ -5237,6 +5287,40 @@ def test_chunk_writeln_demand_and_disjointness(bombki_analysis):
     others = ({s[1] for s in a.values()} | {s[2] for s in m.values()}
               | {s[1] for s in c.values()})
     assert not (chunk_lits & others)
+    # Multi-group chunk writes (item 4, shared write_stmt grammar):
+    # multi-group only (no 1-arg duplicates of the narrow path),
+    # disjoint from the hoisted and other-family sets; the one
+    # shared literal (0397h, also named by raw long* sites) is
+    # covered by the ownership test below, not here.
+    from tpdecomp.reconstruct import _qualify_chunk_write_stmts, \
+        _write_stmt_sites
+    sw, swl = _write_stmt_sites(split.pre_entry, pre_relocs, helpers)
+    assert all(not (len(groups) == 1 and groups[0][0] == "str" and ln)
+               for _, groups, ln, _ in sw.values())
+    multi = _qualify_chunk_write_stmts(
+        sw, text_names, {**lits, **swl}, var_names, targets, spans)
+    multi_chunk = {a: s for a, s in multi.items()
+                   if not any(s0 <= a < s1 for s0, s1 in plain_ranges)}
+    multi_lits = {lit for _, _, lits in multi_chunk.values()
+                  for lit in lits}
+    assert not (multi_lits & hoisted)
+    # One literal is shared with another family: 0x5B34 (`%.`)
+    # also feeds the mixed site at 0x5CAC, which sits in the
+    # multi chunk map itself and converts through it (chunk
+    # mixed never fires outside plain pieces).
+    assert multi_lits & others == {0x5B34}
+    assert 0x5B34 in {lit for _, _, lits in multi_chunk.values()
+                      for lit in lits}
+    assert 0x5CAC in multi_chunk
+    assert not (set(multi_chunk) & set(chunk))
+    # Ownership through the shared helper: 0397h keeps eleven
+    # raw long* namers and stays listed, fully-owned records
+    # drop (0397h's db note survives in the bundle below).
+    from tpdecomp.reconstruct import _owned_chunk_literals
+    owned = _owned_chunk_literals(multi_chunk, pre_insns, hoisted,
+                                  chunk_lits)
+    assert 0x0397 not in owned
+    assert 0x0060 in owned and 0x0360 in owned and 0x5B34 in owned
 
 
 def test_no_raw_namers_of_dropped_records(bombki_bundle, bombki_analysis):
@@ -5291,6 +5375,21 @@ def test_no_raw_namers_of_dropped_records(bombki_bundle, bombki_analysis):
     chunk_lits = {lit for addr, (_, lit, _) in qualified.items()
                   if not any(s0 <= addr < s1 for s0, s1 in plain_ranges)}
     dropped = hoisted | chunk_lits
+    # Multi-group chunk writes (item 4) drop only fully-owned
+    # literals through the same helper the bundle build uses:
+    # 0397h keeps eleven raw long* namers and stays listed.
+    from tpdecomp.reconstruct import _owned_chunk_literals, \
+        _qualify_chunk_write_stmts, _write_stmt_sites
+    sw, swl = _write_stmt_sites(split.pre_entry, pre_relocs, helpers)
+    multi = _qualify_chunk_write_stmts(
+        sw, text_names, {**lits, **swl}, var_names, targets, spans)
+    multi_chunk = {addr: site for addr, site in multi.items()
+                   if not any(s0 <= addr < s1 for s0, s1 in plain_ranges)}
+    owned = _owned_chunk_literals(multi_chunk, pre_insns, hoisted,
+                                  set(chunk_lits))
+    assert 0x0397 not in owned
+    assert 0x0060 in owned and 0x0360 in owned
+    dropped |= owned
     dangling = []
     for i, line in enumerate(main):
         if "call TPDR1C71" not in line:
