@@ -984,12 +984,18 @@ def _qualify_chunk_write_stmts(
                 break
         if not parts:
             continue
-        line = (f"  {'WriteLn' if is_writeln else 'Write'}("
-                f"{_file_argument(text_names[file_off], file_off)}"
-                f"{', '.join(parts)});")
-        if len(line) > 127:
+        from .unit_reconstruct import _fold_call
+        name = "WriteLn" if is_writeln else "Write"
+        opener = f"  {name}({_file_argument(text_names[file_off], file_off)}"
+        folded = _fold_call(opener, parts, ");", single_cap=116)
+        # The listing wraps at 120 columns (see
+        # _emit_db_lines), stricter than TPC's 127; the
+        # 116 cap leaves room for reindent (which only ever
+        # adds indentation). Over-long single items fail
+        # the site.
+        if any(len(line) > 120 for line in folded):
             continue
-        qualified[addr] = (line, length, tuple(lits))
+        qualified[addr] = (tuple(folded), length, tuple(lits))
     return qualified
 
 
@@ -2006,10 +2012,14 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # Multi-group Write/WriteLn in chunks (item 4): the
                 # statement pre-rendered at qualify time, consumed
                 # ahead of the 1-arg chunk path below so a full
-                # shape always wins over any sub-shape.
-                statement, length, _ = wstmt
-                lines.append(_Line(statement, nbytes=length, stmt=True,
+                # shape always wins over any sub-shape. Long
+                # statements fold (see _fold_call); continuations
+                # ride along.
+                statements, length, _ = wstmt
+                lines.append(_Line(statements[0], nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
+                lines.extend(_Line(line, cont=True)
+                             for line in statements[1:])
                 advance, total = idx, 0
                 while advance < len(insns) and total < length:
                     total += len(insns[advance].raw)
@@ -2019,23 +2029,22 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             wcond = chunk_conds.get(i.addr) if chunk_conds else None
             if wcond is not None:
                 # String-compare ifs in chunks (item 4): bodies
-                # without jumps render structured (`if nat then
-                # begin ... end;`); bodies carrying jumps keep the
-                # goto form (the target stays referenced either
-                # way, so no else machinery is needed).
+                # without procedure ends render structured (`if
+                # nat then begin ... end;`); the bytes decide the
+                # rest (nested and else-carrying bodies compose -
+                # the bundle gate fails loudly on any mismatch).
+                # Bodies carrying jumps keep the goto form only
+                # when unstructured rendering declines below.
                 _, length, target = wcond
                 sub = idx + 8
-                straight = True
+                procedural = True
                 while sub < len(insns) and insns[sub].addr < target:
-                    if (insns[sub].branch_target is not None
-                            and insns[sub].mnemonic not in
-                            ("call", "lcall")) \
-                            or insns[sub].mnemonic in \
+                    if insns[sub].mnemonic in \
                             ("ret", "retf", "lret", "iret"):
-                        straight = False
+                        procedural = False
                         break
                     sub += 1
-                if straight and sub < len(insns) \
+                if procedural and sub < len(insns) \
                         and insns[sub].addr == target:
                     entry = conds.get(i.addr) if conds else None
                     if entry is not None and entry[0] in string_names \
@@ -3649,14 +3658,15 @@ def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
         return None
     oend = iend + 1
     parts = outer_parts + inner_parts
-    # TPC Error 11 caps source lines at 127 columns; the later
-    # `then begin` fusion may append ` begin`, so the fused
-    # header alone must already fit (units veto the same way).
+    # The listing wraps at 120 columns (see _emit_db_lines),
+    # stricter than TPC's 127; the later `then begin`
+    # fusion may append ` begin`, so the fused header alone
+    # must already fit (units veto the same way).
     indent = items[idx].text[:len(items[idx].text)
                              - len(items[idx].text.lstrip())]
     merged = indent + "if " + " and ".join(f"({part})" for part in parts) \
         + " then"
-    if len(merged) > 127:
+    if len(merged) > 120:
         return None
     doomed = [idx + 2, idx + 3, iend]
     refs: Tuple[int, ...] = outer.refs

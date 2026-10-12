@@ -18,7 +18,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      linker provides System implicitly in every build, so
      convert every raw `call TPDR1C71 + xxxx` site to the
      Pascal statement lowering to that helper (demand
-     ledger in test_phantom_system_demand_ledger: 270
+     ledger in test_phantom_system_demand_ledger: 256
      sites - long* value zoo (imul-cx, 3-operand combos,
      cbw bytes, wrong-encoding imm16s), 31 str_eq with
      cross-part label edges (far-goto interplay), plus

@@ -689,7 +689,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2285, 4241)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -1621,7 +1621,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 567
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 568
     # 106 pre-entry plus 158 body then-block compares; the 23
     # far-goto exits dissolve back to assembler bytes through
     # far-goto feedback (test_body_string_ifs_emit pins the
@@ -1630,8 +1630,8 @@ def test_plain_span16_converts_ifs(bombki_text):
     # occurrences in non-or `if` lines, not line heads.
     if_lines = [line for line in text.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
-    assert sum(line.count("G0564 = '") for line in if_lines) == 288
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 27
+    assert sum(line.count("G0564 = '") for line in if_lines) == 296
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 19
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -1651,7 +1651,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 567
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 568
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
@@ -3767,7 +3767,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 270
+    assert len(calls) == 256
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -3793,8 +3793,8 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 54, "0701": 63, "05DD": 48, "0789": 50,
-        "09D7": 31, "067B": 4, "05FE": 1,
+        "0291": 53, "0701": 60, "05DD": 47, "0789": 44,
+        "09D7": 31, "067B": 1, "05FE": 1,
         "0BE4": 7, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
@@ -4389,14 +4389,14 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
     assert rows["TPD129D.PAS"][:3] == ["2407", "237", "91.0"]
-    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12EB", "0",
+    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12E7", "0",
                                        "1288/1288"]
     assert rows["TPD0F5D.PAS"][:3] == ["600", "127", "82.5"]
     assert rows["TPD1BC4.PAS"][:3] == ["200", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2285", "4241", "35.0"]
+    assert rows["BOMBKI.PAS"][:3] == ["2269", "4140", "35.4"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -4601,14 +4601,20 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
     multi = _qualify_chunk_write_stmts(
         sw, text_names, {**lits, **swl}, var_names, targets, spans)
-    assert len(multi) == 111
+    assert len(multi) == 112
     want = {
         0x0883: "  WriteLn('SMACZNY POLANY LIKIEREM PACZEK', G01A0:10);",
         0x0DCB: "  WriteLn('JESTES NA PIERWSZYM LEVELU A DO NASTEPNEGO "
                 "BRAKUJE CI ', 700 - G01D4, ' KUNSZTU');",
     }
     for addr, line in want.items():
-        assert multi[addr][0] == line
+        assert multi[addr][0] == (line,)
+    # Overlong statements fold (listing limit 120); the
+    # continuation rides along and both lines hold.
+    folded = "    WriteLn('CWICZYSZ POWRACANIE - PRAWDOPODOBIENSTWO " \
+        "JEST TERAZ ', TPD1BC4.G0078, '% MASZ ',\n" \
+        "    TPD1BC4.G0194, ' PRAKTYK');"
+    assert folded in bombki_bundle["BOMBKI.PAS"]
     main = bombki_bundle["BOMBKI.PAS"]
     assert "TPD1BC4.G01A0:10" in main
     assert "700 - TPD1BC4.G01D4" in main
@@ -4680,7 +4686,7 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     cond_gotos = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' "
                               r"then goto L[0-9A-F]+;", line)]
-    assert len(cond_gotos) == 38
+    assert len(cond_gotos) == 9
     assert "TPD1BC4.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 

@@ -4021,3 +4021,23 @@ and (25, 0) throughout and are omitted.
   (310/forms), qualify (274), family test with the exact
   user-case block, and occurrence pins; full suite green;
   both EXEs link; smoke 2.7s.
+
+- Structured chunk conds + numeric ifs + listing-width fixes
+  2026-10-12 (TODO 1): demand 270 -> 256, BOMBKI.PAS
+  (2269, 4140). Per review, straight-line chunk conds render
+  structured non-inverted (`if = then begin ... end;`,
+  39 of 48; jump bodies keep gotos) and numeric compares
+  convert the same way (191 chunk sites, ~98 emit; straight
+  verified at emission, same-gap + same-span gates, no
+  hoisting, header carries no refs like plain csite). Two
+  listing-conformance fixes (test enforces 120, TPC 127):
+  chunk writes fold via _fold_call with single_cap=116
+  (reindent only ever adds indentation) and _and_fusion_at
+  vets at 120; one previously-too-long site newly qualifies
+  through folding. Pinned by family tests (exact GARNITUR
+  block, folded CWICZYSZ pair, 9 remaining gotos),
+  occurrence tallies (polarity flips conserve totals:
+  288/27 single-file, 295/19 bundle) and the fixup tally
+  (chunk-write count 96 -> 97 as one overlong site newly
+  qualifies through folding); full suite green; both EXEs
+  link; smoke 2.7s.

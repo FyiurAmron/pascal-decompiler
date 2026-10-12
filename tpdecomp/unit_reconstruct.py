@@ -225,18 +225,21 @@ _STATEMENT_CAP = 127
 
 
 def _fold_call(opener: str, items: List[str], closer: str = ");",
-               trail: str = ",", limit: int = 100) -> List[str]:
+               trail: str = ",", limit: int = 100,
+               single_cap: int = _STATEMENT_CAP) -> List[str]:
     """One call-like statement as source lines, folding past the cap.
 
-    A single line stands while it fits the statement cap (existing
+    A single line stands while it fits the single cap (existing
     output is byte- and text-stable); longer lists fold after the
     trailing separator with indented continuations. Folding is
     byte-transparent (probes FLD in build/tmp/fold_probe.py and the
     OR arm of build/tmp/bool_probe.py), and every emitted line stays
     under the cap, so over-long single items still fail the caller.
+    Callers whose listing wraps below TPC's limit pass a lower
+    single cap (the reindent pass only ever adds indentation).
     """
     single = opener + (trail + " ").join(items) + closer
-    if len(single) <= _STATEMENT_CAP:
+    if len(single) <= single_cap:
         return [single]
     lines: List[str] = []
     current = opener

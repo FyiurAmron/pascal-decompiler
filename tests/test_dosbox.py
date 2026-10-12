@@ -881,7 +881,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 567
+                          sources["BOMBKI"], re.M)) == 568
     # Fused `and` headers keep every condition text once, so
     # condition tallies count occurrences in non-or `if` lines
     # (game literals never hold ` or ` or ` and `, verified;
@@ -892,11 +892,11 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert sources["BOMBKI"].count(
         "  Write(TPD1BC4.G019C, '%.',"
         " TPD1BC4.G01D4, '>');") == 45
-    assert sum(line.count("TPD1BC4.G0564 = '") for line in if_lines) == 287
+    assert sum(line.count("TPD1BC4.G0564 = '") for line in if_lines) == 295
     # 23 far-goto exits dissolve back to assembler bytes: a
     # converted jump cannot cross a statement part, so pinning
     # heads yield through far-goto feedback until parts link.
-    assert sum(line.count("TPD1BC4.G0564 <> '") for line in if_lines) == 27
+    assert sum(line.count("TPD1BC4.G0564 <> '") for line in if_lines) == 19
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     # Dropped StackCheck prologues (source units compile checked
@@ -1125,7 +1125,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
              **file_literals, **stmt_write_literals},
             var_names, file_targets, file_spans).items()
         if not in_plain_span(addr)}
-    assert len(chunk_write_stmts) == 96
+    assert len(chunk_write_stmts) == 97
     for address, (file_off, _, _) in sorted(write_sites.items()):
         if not in_plain_span(address) and address not in chunk_writes:
             continue
@@ -1452,9 +1452,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # count G0564 only): each moves the same single
     # equality-call fixup.
     other_strif = sum(
-        1 for line in sources["BOMBKI"].splitlines()
-        if re.match(r"\s*if TPD1BC4\.G0264 (<>|=) '.*' "
-                    r"then (goto L[0-9A-F]+;|begin)$", line))
+        line.count("TPD1BC4.G0264 <> '") + line.count("TPD1BC4.G0264 = '")
+        for line in if_lines)
     assert other_strif == 4
     converted += other_strif
     # The single body string assignment (see str_const_assign):
