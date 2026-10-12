@@ -830,3 +830,26 @@ pins (a uses-only edge with no converted reference still
 needs the link). Cyclic bundles build with `tpc /M`
 (`compile_make`), since single-pass compilation cannot
 order the cycle; the link ledger uses the same flow.
+
+## Patch-tolerant stock matching (TP 7.0)
+
+Whole-block matching goes blind on a single patched span,
+losing every entry name in the block. Entry-bounded windows
+(`match_stock_windows`: placement given by init/block
+anchors, masks and relocated words wildcarded as in
+whole-block matching) name each passing procedure through
+the same builds-agreement rule, while failing windows record
+minimal diff runs as patch spans (masked bytes start
+nothing). OTCHLAN 1B4C names all 20 Crt bodies this way
+with 6 spans (35 bytes); main's calls spell real
+names with zero P-numbers left. Spans block demotion (no
+link effect yet - reverting to stock would silently drop
+the patch). Detections surface patch records on demand
+(`de.py -p ... -y`): tools/tpXYZ.patches/<unit>.tpu.patch.N
+(minimal INI: unit, builds, source TPL + sha, TPU/block
+offsets, per-span offset/original/patched hex) plus
+<unit>.tpu.N (stock TPU slice with spans substituted,
+re-parse-validated; `recreate_patched_tpu` roundtrips
+exactly). `-n`/non-TTY refuses with a note; the default
+asks interactively. Provenance stays unknown (recorded in
+the file header); BPL 1.6 was not compared.

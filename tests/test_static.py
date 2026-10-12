@@ -4051,7 +4051,97 @@ def test_otchlan_demotes_stock_dos_unit(otchlan_bundle):
                      for part in line[len("uses "):-1].split(",")]
 
 
-def test_stock_unit_name_prefers_newest_spelling():
+def test_stock_patch_roundtrip(tmp_path):
+    """Patch file + recreated TPU verify each other exactly.
+
+    Needs the 7.01 toolchain (skipped without it): the Crt
+    patch spans substitute into the stock TPU slice and the
+    result re-parses; writing twice is idempotent, new content
+    takes the next index.
+    """
+    if not Path("tools/tp701/TURBO.TPL").exists():
+        pytest.skip("no 7.01 toolchain installed")
+    from tpdecomp.stockunits import (parse_patch_file,
+                                     recreate_patched_tpu,
+                                     scan_stock_windows,
+                                     stock_tpu_image,
+                                     write_stock_patch)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    scans = [s for s in scan_stock_windows(data) if s.spans]
+    assert len(scans) == 1 and scans[0].paragraph == 0x1B4C
+    scan = scans[0]
+    stock, source, sha256, tpu_offset = stock_tpu_image(
+        scan.unit, scan.builds[0])
+    first = write_stock_patch(tmp_path, scan, stock, source,
+                               sha256, tpu_offset)
+    assert first[2] is True
+    again = write_stock_patch(tmp_path, scan, stock, source,
+                               sha256, tpu_offset)
+    assert again == (first[0], first[1], False)
+    assert sorted(p.name for p in tmp_path.iterdir()) == \
+        sorted([first[0], first[1]])
+    patch = parse_patch_file((tmp_path / first[0]).read_text())
+    assert patch.unit == "Crt" and len(patch.spans) == 6
+    assert recreate_patched_tpu(stock, patch) == \
+        (tmp_path / first[1]).read_bytes()
+    with pytest.raises(ValueError):
+        parse_patch_file("[patch]\nunit = Crt\n")
+
+
+def test_patch_cli_flags_and_refusal(tmp_path, capsys, monkeypatch):
+    """--yes/--no conflict errors; non-TTY refuses without hanging.
+
+    The offer helper is driven directly (no DOSBox): --yes
+    writes patch files under a tmp root, --no and non-TTY
+    refuse with a note. Interactive accept answers y.
+    Needs the 7.01 toolchain for detection (skipped without).
+    """
+    if not Path("tools/tp701/TURBO.TPL").exists():
+        pytest.skip("no 7.01 toolchain installed")
+    import io
+    import sys
+    from tpdecomp import cli as _cli
+    from tpdecomp import stockunits as _su
+    from tpdecomp.stockunits import scan_stock_windows
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    scans = [s for s in scan_stock_windows(data) if s.spans]
+    assert len(scans) == 1
+    monkeypatch.setattr(_su, "stock_patches_dir",
+                        lambda version, root=None: tmp_path)
+    real_image = _su.stock_tpu_image
+    monkeypatch.setattr(_su, "stock_tpu_image",
+                        lambda unit, build: real_image(unit, build))
+    _cli._offer_stock_patches(data, True)
+    assert (tmp_path / "crt.tpu.patch.1").exists()
+    assert (tmp_path / "crt.tpu.1").exists()
+    _cli._offer_stock_patches(data, False)
+    assert "patch available" in capsys.readouterr().err
+    assert sorted(p.name for p in tmp_path.iterdir()) == \
+        ["crt.tpu.1", "crt.tpu.patch.1"]
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    _cli._offer_stock_patches(data, None)
+    assert "-y records it" in capsys.readouterr().err
+
+    class _Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    for answer in ("y", "YES"):
+        for name in ("crt.tpu.patch.1", "crt.tpu.1"):
+            (tmp_path / name).unlink()
+        monkeypatch.setattr(sys, "stdin", _Tty(answer + "\n"))
+        _cli._offer_stock_patches(data, None)
+        assert (tmp_path / "crt.tpu.patch.1").exists()
+    monkeypatch.setattr(sys, "stdin", _Tty("n\n"))
+    capsys.readouterr()
+    _cli._offer_stock_patches(data, None)
+    assert "patch available" not in capsys.readouterr().err
+
+    p = tmp_path / "x.exe"
+    p.write_bytes((Path(__file__).parent / "BOMBKI.EXE").read_bytes())
+    with pytest.raises(SystemExit):
+        _cli.main([str(p), "-p", str(tmp_path / "b"),
+                   "--yes", "--no"])
     """`Dos` (7.x) wins over `DOS` (5.5), deterministically."""
     from tpdecomp.project import _stock_unit_name
     assert _stock_unit_name(["Dos", "Dos", "DOS"],
@@ -4059,6 +4149,38 @@ def test_stock_unit_name_prefers_newest_spelling():
     assert _stock_unit_name(["DOS", "Dos"],
                             ["5.5", "7.0"]) == "Dos"
     assert _stock_unit_name(["Crt"], ["7.01"]) == "Crt"
+
+
+def test_window_match_names_patched_crt_procedures(otchlan_analysis):
+    """Per-procedure windows name all 20 Crt bodies in patched 1B4C.
+
+    Entry-bounded windows (masked/relocated words wildcarded)
+    match every exported procedure; the 6 failing runs are the
+    patch spans. BOMBKI's fully stock Crt needs no windows.
+    """
+    from tpdecomp.stockunits import (scan_stock_windows,
+                                     window_entry_names)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    scans = [s for s in scan_stock_windows(data) if s.paragraph == 0x1B4C]
+    assert len(scans) == 1
+    scan = scans[0]
+    assert (scan.unit, scan.block, scan.base) == ("Crt", 2, 0x3B)
+    names = window_entry_names([(o, n, b) for o, n, b in scan.names])
+    assert names == {0x177: "TextMode", 0x18C: "Window",
+                     0x1CC: "ClrScr", 0x1E6: "ClrEol",
+                     0x1FA: "InsLine", 0x1FF: "DelLine",
+                     0x21F: "GotoXY", 0x24B: "WhereX",
+                     0x257: "WhereY", 0x263: "TextColor",
+                     0x27D: "TextBackground", 0x295: "LowVideo",
+                     0x29B: "HighVideo", 0x2A1: "NormVideo",
+                     0x2A8: "Delay", 0x2D4: "Sound",
+                     0x301: "NoSound", 0x308: "KeyPressed",
+                     0x31A: "ReadKey", 0x33C: "AssignCrt"}
+    assert [(o, l) for o, l, _, _ in scan.spans] == [
+        (0x29, 1), (0x2C, 1), (0x2F, 1), (0x32, 2), (0x36, 2),
+        (0x3A, 28)]
+    bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    assert scan_stock_windows(bombki) == []
 
 
 def test_otchlan_wrapper_init_section_regenerates_startup_call(otchlan_bundle):

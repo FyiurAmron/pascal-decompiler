@@ -3788,3 +3788,31 @@ and (25, 0) throughout and are omitted.
   demotion bundle test, `_stock_unit_name` and demote-pin
   unit tests, the rewritten Dos roundtrip test, and MAP
   GetTime-offset asserts. BOMBKI byte-identical (gate).
+- Patch-tolerant stock matching 2026-10-12: per-procedure
+  windows (`match_stock_windows`: entry-bounded, placement
+  given, masks/relocs wildcarded as in whole-block matching)
+  name all 20 Crt bodies in patched 1B4C (agreed 7.0/7.01
+  via `window_entry_names`) while the 6 failing runs become
+  the patch spans. Anchored placements only (after matched
+  inits/blocks; evidence-restricted units; >=24 passing
+  bytes) - BOMBKI scans empty, behavior unchanged there.
+  Reproduction of the task spec: 0 diffs BOMBKI, 35
+  OTCHLAN in runs at block 0x29/0x2C/0x2F/0x32/0x36/0x3A+28
+  (probe build/tmp/crt_block_repro.py). Units with spans
+  never demote (no link effect yet - demoting would revert
+  the patch silently); main's 70 calls into 1B4C spell
+  real names (69 references, zero P-numbers left).
+  Detection surfaces patch records on demand:
+  tools/tp701.patches/crt.tpu.patch.1 (minimal INI) plus
+  crt.tpu.1 (stock TPU slice with spans substituted,
+  re-parse-validated; `recreate_patched_tpu` roundtrips
+  exactly). CLI: -y/--yes accept, -n/--no refuse,
+  default asks on a TTY and refuses with a note otherwise
+  (tests/pipes never hang). Demotion needs no changes
+  beyond the spans block (1B44 Dos path untouched).
+  KNOWN LIMITS: patch provenance unknown (TPL/TPU edit
+  versus post-link EXE patch); the calibration rewrite is
+  only partly decoded; BPL 1.6 Crt was not compared
+  (not in the minimal repo). Pinned by window/patch/
+  CLI tests; slow OTCHLAN link green with renamed calls;
+  full suite 282 passed, 2 skipped.

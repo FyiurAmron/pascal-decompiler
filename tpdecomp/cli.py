@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import time
+from typing import Optional
 from pathlib import Path
 
 from .detect import detect
@@ -231,6 +232,59 @@ def _object_marker(files, filename: str) -> str:
     return ""
 
 
+def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> None:
+    """Record detected stock-unit patches (see scan_stock_windows).
+
+    `accept` True/False forces creation/refusal; None asks
+    interactively (refuses without a TTY, so tests and pipes
+    never hang). Records land under tools/tpXYZ.patches/ as
+    <unit>.tpu.patch.N + <unit>.tpu.N. Never raises: patch
+    recording is auxiliary to the decompilation itself.
+    """
+    from .stockunits import (scan_stock_windows, stock_patches_dir,
+                             stock_tpu_image, write_stock_patch)
+    scans = [s for s in scan_stock_windows(data) if s.spans]
+    if not scans:
+        return
+    for scan in scans:
+        total = sum(len(new) for _, _, _, new in scan.spans)
+        try:
+            stock_tpu, source, sha256, tpu_offset = stock_tpu_image(
+                scan.unit, scan.builds[0])
+        except ValueError as err:
+            print(f"  patch skipped ({scan.unit}: {err})",
+                  file=sys.stderr)
+            continue
+        directory = stock_patches_dir(scan.builds[0])
+        question = (f"Stock patch detected: {scan.unit} block "
+                    f"{scan.block}, {len(scan.spans)} spans "
+                    f"({total} bytes) at {scan.paragraph:04X}h. "
+                    f"Create patch entry? [y/N] ")
+        if accept is False:
+            print(f"  patch available: {scan.unit} block {scan.block} "
+                  f"({total} bytes); -y records it", file=sys.stderr)
+            continue
+        if accept is None:
+            if not sys.stdin.isatty():
+                print(f"  patch available: {scan.unit} block "
+                      f"{scan.block} ({total} bytes); -y records it",
+                      file=sys.stderr)
+                continue
+            print(f"  {question}", end="", file=sys.stderr, flush=True)
+            if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+                continue
+        try:
+            patch_name, tpu_name, created = write_stock_patch(
+                directory, scan, stock_tpu, source, sha256, tpu_offset)
+        except ValueError as err:
+            print(f"  patch skipped ({scan.unit}: {err})",
+                  file=sys.stderr)
+            continue
+        state = "recorded" if created else "already recorded"
+        print(f"  patch {state}: {directory.name}/{patch_name} + "
+              f"{tpu_name}", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="tpdecomp", description=__doc__)
     ap.add_argument("input", help="EXE or TPU file produced by Turbo Pascal 5.5 / 7.0")
@@ -252,6 +306,10 @@ def main(argv=None) -> int:
                     help="re-extract library signatures instead of reusing the build cache")
     ap.add_argument("--no-ledger", action="store_true",
                     help="skip the link-and-compare ledger (bundle mode only)")
+    ap.add_argument("-y", "--yes", action="store_true",
+                    help="record detected stock-unit patches without asking")
+    ap.add_argument("-n", "--no", action="store_true",
+                    help="refuse detected stock-unit patches without asking")
     a = ap.parse_args(argv)
     data = open(a.input, "rb").read()
     if a.detect:
@@ -262,6 +320,8 @@ def main(argv=None) -> int:
         ap.error("--only-main and --project-dir cannot be combined")
     if a.only_main and a.no_ledger:
         ap.error("--no-ledger needs bundle mode (it is the default)")
+    if a.yes and a.no:
+        ap.error("--yes and --no cannot be combined")
     if not a.only_main and not a.project_dir:
         ap.error("--project-dir is required (the bundle is the default; "
                  "--only-main for single-file output)")
@@ -311,6 +371,10 @@ def main(argv=None) -> int:
                     path.write_bytes(contents)
                 else:
                     path.write_text(contents, newline="\n")
+            if a.verbose:
+                log("stock patches: scanning for patched units")
+            _offer_stock_patches(
+                data, True if a.yes else False if a.no else None)
             if a.no_ledger:
                 rows, version, note = None, None, None
             else:

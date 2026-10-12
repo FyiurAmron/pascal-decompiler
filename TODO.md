@@ -48,9 +48,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      see analysis-log 2026-10-12). Every unit segment is
      byte-exact; 1B44 demotes to stock Dos (GetTime at
      +0x36, MAP-pinned; 1B4C stays OBJ-backed - patched
-     Crt, see log). Remaining: exact paragraphs (entry
-     rebasing) and the 65280 image bytes beyond the code
-     segment.
+     Crt, see log). Per-procedure stock windows name all 20
+     Crt bodies in 1B4C; its 35-byte patch is recorded on
+     demand under tools/tp701.patches (see log). Remaining:
+     exact paragraphs (entry rebasing), the 65280 image
+     bytes beyond the code segment, and linking recreated
+     patched TPUs (consume tools/tpXYZ.patches).
    - Rebase OTCHLAN 1B4Ch entries (its video-detect region
      carries a game patch, so entry rebasing is unproven
      there). Its System segment matches the in-repo

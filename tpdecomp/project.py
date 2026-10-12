@@ -14,7 +14,9 @@ from .reconstruct import (_pascal_ident, _undeclared_data, _var_items, analyse,
                           reconstruct)
 from .segments import (analyse_unit, proc_name, qualify_segments,
                        unit_init_entries)
-from .stockunits import identify_stock_unit, match_stock_code, stock_entry_names
+from .stockunits import (identify_stock_unit, match_stock_code,
+                           scan_stock_windows, stock_entry_names,
+                           whole_code_hits, window_entry_names)
 from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
                                 refine_global_items, unit_var_evidence)
 
@@ -567,24 +569,27 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # procedure names. A code hit places a whole stock block, so its TPU
     # entries rebase to linked offsets (e.g. a Crt block 2 at 003Bh:
     # ClrScr at 01CCh, Delay at 02A8h, ...; a Dos block 1 at
-    # zero: GetTime at 0036h). Patched bodies match nothing and keep
+    # zero: GetTime at 0036h). Patched bodies match nothing whole-block
+    # (see scan_stock_windows for per-procedure naming) and keep
     # P-numbers; a name claimed by two units stays anonymous as well.
-    code_hits: Dict[int, List["StockCodeHit"]] = {}
+    code_hits = whole_code_hits(data, [p for p in code_units])
     proposed: Dict[int, Dict[int, str]] = {}
     for paragraph in code_units:
-        if kinds.get(paragraph) not in ("unit", "system"):
-            continue
-        start, end = segment_bounds[paragraph]
-        hits = match_stock_code(
-            mz.image[start:end],
-            {offset for holder, offset in mz.relocs
-             if holder == paragraph})
-        code_hits[paragraph] = hits
         if kinds.get(paragraph) != "unit":
             continue
+        hits = code_hits.get(paragraph, [])
         if hits and paragraph in unit_entries:
             proposed[paragraph] = stock_entry_names(hits)
     claimed: Dict[str, int] = {}
+    window_spans: Dict[int, List[Tuple[int, int]]] = {}
+    for scan in scan_stock_windows(data, code_hits):
+        agreed = window_entry_names([(off, name, build)
+                                     for off, name, build in scan.names])
+        if agreed and scan.paragraph in unit_entries:
+            proposed.setdefault(scan.paragraph, {}).update(agreed)
+        if scan.spans:
+            window_spans.setdefault(scan.paragraph, []).extend(
+                (off, length) for off, length, _, _ in scan.spans)
     for paragraph, names in proposed.items():
         for offset, proc in names.items():
             if offset in unit_entries[paragraph]:
@@ -607,9 +612,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # No library is listed: system segments never enter
     # demotion candidacy (their entries name segment bases for
     # raw call sites, not routines, so no stock name can
-    # resolve them), and a patched body matches nothing at
-    # its offsets, so both stay linked as extracted OMF by
-    # the same rule that lets a clean unit through.
+    # resolve them). A patched body keeps its unit OBJ-backed
+    # while its spans have no link effect (see scan_stock_windows
+    # and stock patch entries): demoting would silently revert
+    # the patch to stock bytes.
     inits = unit_init_entries(data)
     provisional: List[int] = []
     for paragraph in code_units:
@@ -619,6 +625,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # Pascal identifiers are case-insensitive: the same
         # unit is spelled `Dos` in 7.x TPUs and `DOS` in 5.5.
         if len({unit.lower() for unit in units}) != 1:
+            continue
+        if window_spans.get(paragraph):
             continue
         entries = unit_entries.get(paragraph, {})
         init_off = inits.get(paragraph)

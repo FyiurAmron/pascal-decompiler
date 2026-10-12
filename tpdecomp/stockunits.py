@@ -316,6 +316,221 @@ def match_stock_code(code: bytes, relocs: Set[int],
     return hits
 
 
+def match_stock_windows(code: bytes, relocs: Set[int],
+                        entry: StockCode, base: int
+                        ) -> Tuple[Dict[int, List[Tuple[str, str]]],
+                                   List[Tuple[int, int, bytes, bytes]]]:
+    """Per-procedure names and patch spans for one placed stock block.
+
+    `base` is the block's segment offset. Windows run between
+    consecutive procedure offsets ([0, first) is the prologue);
+    each window compares with masks/relocs wildcarded as in
+    match_stock_code (placement is given, so no search key is
+    needed). Returns ({segment offset: [(name, build)]},
+    [(segment offset, length, original, patched)] failing spans
+    with minimal diff runs (masked bytes start nothing).
+    """
+    bounds = sorted({off for _, off in entry.procs} | {0, len(entry.code)})
+    names: Dict[int, List[Tuple[str, str]]] = {}
+    spans: List[Tuple[int, int, bytes, bytes]] = []
+    for lo, hi in zip(bounds, bounds[1:]):
+        if hi <= lo:
+            continue
+        masked = set(entry.masked)
+        for offset in relocs:
+            for pos in (offset - base, offset - base + 1):
+                if lo <= pos < hi:
+                    masked.add(pos)
+        if base + hi > len(code):
+            spans.append((base + lo, hi - lo, b"", b""))
+            continue
+        if all(entry.code[pos] == code[base + pos]
+               for pos in range(lo, hi) if pos not in masked):
+            for name, off in entry.procs:
+                if off == lo:
+                    names.setdefault(base + lo, []).append(
+                        (name, entry.build))
+            continue
+        # Failing windows record minimal diff runs, not the
+        # whole window: masked bytes neither start nor extend
+        # a run (the linker owns them).
+        run = None
+        for pos in range(lo, hi):
+            if pos not in masked and entry.code[pos] != code[base + pos]:
+                if run is None:
+                    run = [pos, pos + 1]
+                else:
+                    run[1] = pos + 1
+            elif run is not None:
+                spans.append((base + run[0], run[1] - run[0],
+                              bytes(entry.code[run[0]:run[1]]),
+                              bytes(code[base + run[0]:
+                                         base + run[1]])))
+                run = None
+        if run is not None:
+            spans.append((base + run[0], run[1] - run[0],
+                          bytes(entry.code[run[0]:run[1]]),
+                          bytes(code[base + run[0]:base + run[1]])))
+    return names, spans
+
+
+def window_entry_names(results: List[Tuple[int, str, str]],
+                       builds: Tuple[str, ...] = ("7.01", "7.0")
+                       ) -> Dict[int, str]:
+    """Linked-offset to procedure name for window matches.
+
+    Same agreement rule as stock_entry_names: an offset is
+    named only when every considered build agrees on one name.
+    """
+    claimed: Dict[int, Dict[str, str]] = {}
+    for offset, name, build in results:
+        if build not in builds:
+            continue
+        claimed.setdefault(offset, {})[build] = name
+    return {offset: next(iter(names.values()))
+            for offset, names in claimed.items()
+            if len(set(names.values())) == 1}
+
+
+@dataclass(frozen=True)
+class WindowScan:
+    """Anchored per-procedure stock match for one placed block."""
+    paragraph: int
+    unit: str
+    builds: Tuple[str, ...]
+    block: int
+    base: int
+    names: Tuple[Tuple[int, str, str], ...]  # (seg_off, name, build)
+    spans: Tuple[Tuple[int, int, bytes, bytes], ...]  # (blk_off, len, orig, new)
+
+
+def whole_code_hits(data: bytes, paragraphs=None
+                    ) -> Dict[int, List[StockCodeHit]]:
+    """Whole-block stock hits per unit/system segment, deterministic."""
+    from .segments import qualify_segments
+    mz = parse_mz(data)
+    bounds = {lo: (lo * 16, min(hi * 16, len(mz.image)))
+              for lo, hi in mz.relocation_segment_ranges()}
+    kinds = {seg.paragraph: seg.kind for seg in qualify_segments(data)}
+    out: Dict[int, List[StockCodeHit]] = {}
+    for para in sorted(paragraphs) if paragraphs is not None else sorted(bounds):
+        if kinds.get(para) not in ("unit", "system"):
+            continue
+        start, end = bounds[para]
+        out[para] = match_stock_code(
+            bytes(mz.image[start:end]),
+            {offset for holder, offset in mz.relocs
+             if holder == para})
+    return out
+
+
+def scan_stock_windows(data: bytes, code_hits=None,
+                       builds: Tuple[str, ...] = ("7.01", "7.0"),
+                       key_min: int = 24) -> List[WindowScan]:
+    """Anchored per-procedure stock matches with patch spans.
+
+    For unit-kind segments: anchor placements after matched
+    inits and whole-matched blocks, compare each candidate
+    stock block's windows there (see match_stock_windows),
+    and keep placements with at least `key_min` passing bytes
+    (tiny bodies cannot coincide by chance - same scale as
+    match_stock_code's search key). Blocks with a whole-block
+    hit are skipped (their names come from stock_entry_names).
+    Deterministic; segments and blocks that never anchor are
+    skipped (no guessing). `code_hits` (paragraph -> whole
+    hits) may be passed to avoid rescanning.
+    """
+    from .segments import qualify_segments, unit_init_entries
+    mz = parse_mz(data)
+    bounds = {lo: (lo * 16, min(hi * 16, len(mz.image)))
+              for lo, hi in mz.relocation_segment_ranges()}
+    kinds = {seg.paragraph: seg.kind for seg in qualify_segments(data)}
+    if code_hits is None:
+        code_hits = whole_code_hits(data)
+    try:
+        inits = unit_init_entries(data)
+    except ValueError:
+        inits = {}
+    registry = stock_unit_code()
+    out: List[WindowScan] = []
+    for para in sorted(bounds):
+        if kinds.get(para) != "unit":
+            continue
+        start, end = bounds[para]
+        seg = bytes(mz.image[start:end])
+        relocs = {offset for holder, offset in mz.relocs
+                  if holder == para}
+        whole = {(hit.unit.lower(), hit.block)
+                 for hit in code_hits.get(para, [])}
+        anchors = set()
+        if para in inits:
+            for init in identify_stock_unit(data, para):
+                if init.build in builds:
+                    anchors.add(inits[para] + len(init.code))
+        for hit in code_hits.get(para, []):
+            for entry in registry:
+                if (entry.unit, entry.build, entry.block) == \
+                        (hit.unit, hit.build, hit.block):
+                    anchors.add(hit.offset + len(entry.code))
+                    break
+        grouped: Dict[Tuple[str, int], list] = {}
+        evidenced = set()
+        for init in identify_stock_unit(data, para):
+            if init.build in builds:
+                evidenced.add(init.unit.lower())
+        for hit in code_hits.get(para, []):
+            evidenced.add(hit.unit.lower())
+        for entry in registry:
+            if entry.build in builds \
+                    and entry.unit.lower() in evidenced:
+                grouped.setdefault(
+                    (entry.unit.lower(), entry.block), []).append(entry)
+        for (unit_lower, block) in sorted(grouped):
+            if (unit_lower, block) in whole:
+                continue
+            per_build = []
+            for entry in sorted(
+                    grouped[(unit_lower, block)],
+                    key=lambda e: builds.index(e.build)):
+                best = None
+                for base in sorted(anchors):
+                    if base < 0 or base + len(entry.code) > len(seg):
+                        continue
+                    names, spans = match_stock_windows(
+                        seg, relocs, entry, base)
+                    passing = sum(
+                        1 for pos in range(len(entry.code))
+                        if pos not in entry.masked
+                        and not any(
+                            s <= base + pos < s + 2
+                            for s in relocs
+                            if base <= s < base + len(entry.code))
+                        and entry.code[pos] == seg[base + pos])
+                    if passing < key_min:
+                        continue
+                    if best is None or (-passing, base) < best[0]:
+                        best = ((-passing, base), names, spans, base)
+                if best is not None:
+                    _, names, spans, base = best
+                    per_build.append((entry, names, spans, base))
+            if not per_build:
+                continue
+            flat = [(off, name, build)
+                    for _, names, _, _ in per_build
+                    for off, lst in names.items()
+                    for name, build in lst]
+            _, _, pref_spans, pref_base = per_build[0]
+            out.append(WindowScan(
+                paragraph=para, unit=per_build[0][0].unit,
+                builds=tuple(entry.build for entry, _, _, _ in per_build),
+                block=block, base=pref_base,
+                names=tuple(flat),
+                spans=tuple(
+                    (off - pref_base, length, orig, new)
+                    for off, length, orig, new in pref_spans)))
+    return out
+
+
 def stock_entry_names(hits: List[StockCodeHit],
                       builds: Tuple[str, ...] = ("7.01", "7.0")
                       ) -> Dict[int, str]:
@@ -338,3 +553,195 @@ def stock_entry_names(hits: List[StockCodeHit],
     return {offset: next(iter(names.values()))
             for offset, names in claimed.items()
             if len(set(names.values())) == 1}
+
+
+def stock_tpu_image(unit: str, build: str
+                    ) -> Tuple[bytes, str, str, int]:
+    """(TPU bytes, repo-relative source, sha256, file offset).
+
+    Slices the unit image out of its provider TPL (adjacent TPU
+    magics delimit extents) and re-parses it for validation.
+    Deterministic: first provider in registry order holding it.
+    """
+    import hashlib
+    for root, root_build in _toolchain_roots():
+        if root_build != build:
+            continue
+        for filename in ("TURBO.TPL", "TPP.TPL", "TPW.TPL", "MATH.TPU"):
+            path = root / filename
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            offs = sorted(off for off, u in _iter_tpus(data)
+                          if u.name.lower() == unit.lower())
+            if not offs:
+                continue
+            all_offs = sorted(off for off, _ in _iter_tpus(data))
+            for off in offs:
+                idx = all_offs.index(off)
+                end = all_offs[idx + 1] if idx + 1 < len(all_offs) \
+                    else len(data)
+                try:
+                    from . import tpu as _tpu
+                    reparsed = _tpu.parse_tpu(data[off:end])
+                except Exception:
+                    continue
+                if reparsed.name.lower() == unit.lower():
+                    try:
+                        repo_relative = str(
+                            path.relative_to(repo_root()))
+                    except ValueError:
+                        repo_relative = str(path)
+                    return (bytes(data[off:end]), repo_relative,
+                            hashlib.sha256(data).hexdigest(), off)
+    raise ValueError(f"no stock TPU image for {unit} ({build})")
+
+
+def stock_patches_dir(version: str, root=None) -> Path:
+    """Directory holding stock-unit patch records for one build."""
+    from .toolchain import repo_root
+    tag = "".join(ch for ch in version if ch.isdigit())
+    base = Path(root) if root is not None else repo_root()
+    return base / f"tools/tp{tag}.patches"
+
+
+@dataclass(frozen=True)
+class StockPatch:
+    """A recorded stock-unit patch (one unit block, minimal spans)."""
+    unit: str
+    builds: Tuple[str, ...]
+    source: str
+    source_sha256: str
+    tpu_offset: int
+    block: int
+    block_tpu_offset: int
+    base: int
+    spans: Tuple[Tuple[int, bytes, bytes], ...]  # (blk_off, orig, new)
+
+
+def render_patch_file(patch: StockPatch) -> str:
+    """Deterministic text form of a patch record (no timestamps)."""
+    lines = ["# Stock-unit patch record. Provenance unknown: TPL/TPU",
+             "# edit versus post-link EXE patch. Review before use.",
+             "[patch]",
+             f"unit = {patch.unit}",
+             f"builds = {', '.join(patch.builds)}",
+             f"source = {patch.source}",
+             f"source_sha256 = {patch.source_sha256}",
+             f"tpu_offset = 0x{patch.tpu_offset:X}",
+             f"block = {patch.block}",
+             f"block_tpu_offset = 0x{patch.block_tpu_offset:X}",
+             f"base = 0x{patch.base:X}"]
+    for pos, (offset, original, new) in enumerate(patch.spans, 1):
+        assert len(original) == len(new) and original != new
+        lines.append(f"[span.{pos}]")
+        lines.append(f"offset = 0x{offset:X}")
+        lines.append(f"original = {original.hex()}")
+        lines.append(f"patched = {new.hex()}")
+    return "\n".join(lines) + "\n"
+
+
+def parse_patch_file(text: str) -> StockPatch:
+    """Inverse of render_patch_file; fails loud on any mismatch."""
+    import configparser
+    parser = configparser.ConfigParser()
+    try:
+        parser.read_string(text)
+        patch = parser["patch"]
+        spans = []
+        pos = 1
+        while f"span.{pos}" in parser:
+            section = parser[f"span.{pos}"]
+            original = bytes.fromhex(section["original"])
+            new = bytes.fromhex(section["patched"])
+            if len(original) != len(new) or original == new:
+                raise ValueError(f"span.{pos} is not a minimal patch span")
+            spans.append((int(section["offset"], 16), original, new))
+            pos += 1
+        if not spans:
+            raise ValueError("patch record holds no spans")
+        return StockPatch(
+            unit=patch["unit"], builds=tuple(
+                part.strip() for part in patch["builds"].split(",")),
+            source=patch["source"],
+            source_sha256=patch["source_sha256"],
+            tpu_offset=int(patch["tpu_offset"], 16),
+            block=int(patch["block"]),
+            block_tpu_offset=int(patch["block_tpu_offset"], 16),
+            base=int(patch["base"], 16),
+            spans=tuple(spans))
+    except (KeyError, configparser.Error) as err:
+        raise ValueError(f"malformed patch record: {err}")
+
+
+def recreate_patched_tpu(stock_tpu: bytes, patch: StockPatch) -> bytes:
+    """Stock TPU bytes with the patch spans substituted, validated.
+
+    Verifies every original span byte first (a stock TPU that
+    drifted fails loud instead of producing a hybrid), then
+    re-parses the result (a broken image fails loud too).
+    """
+    from . import tpu as _tpu
+    out = bytearray(stock_tpu)
+    for offset, original, new in patch.spans:
+        at = patch.block_tpu_offset + offset
+        if bytes(out[at:at + len(original)]) != original:
+            raise ValueError(
+                f"stock TPU drifted at block offset 0x{offset:X}")
+        out[at:at + len(original)] = new
+    _tpu.parse_tpu(bytes(out))
+    return bytes(out)
+
+
+def write_stock_patch(directory, scan: WindowScan, stock_tpu: bytes,
+                      source: str, source_sha256: str, tpu_offset: int
+                      ) -> Tuple[str, str, bool]:
+    """Write <unit>.tpu.patch.N + <unit>.tpu.N under directory.
+
+    Returns (patch filename, tpu filename, created): identical
+    content reuses the existing index (no-op); anything else
+    takes max existing index + 1. The block's TPU offset is
+    located by unique search (ambiguous placement fails loud).
+    """
+    directory = Path(directory)
+    stem = scan.unit.lower()
+    block_code = None
+    for entry in stock_unit_code():
+        if entry.unit.lower() == stem and entry.block == scan.block \
+                and entry.build == scan.builds[0]:
+            block_code = bytes(entry.code)
+            break
+    if block_code is None:
+        raise ValueError(f"no stock block for {scan.unit} block {scan.block}")
+    hits = [pos for pos in range(len(stock_tpu) - len(block_code) + 1)
+            if stock_tpu[pos:pos + len(block_code)] == block_code]
+    if len(hits) != 1:
+        raise ValueError(
+            f"stock block placed {len(hits)}x, want exactly once")
+    block_tpu_offset = hits[0]
+    patch = StockPatch(
+        unit=scan.unit, builds=tuple(sorted(
+            {b for _, _, b in scan.names},
+            key=lambda b: (scan.builds.index(b)
+                           if b in scan.builds else 99))),
+        source=source, source_sha256=source_sha256,
+        tpu_offset=tpu_offset, block=scan.block,
+        block_tpu_offset=block_tpu_offset, base=scan.base,
+        spans=tuple((off, orig, new)
+                    for off, _, orig, new in scan.spans))
+    text = render_patch_file(patch)
+    tpu_bytes = recreate_patched_tpu(stock_tpu, patch)
+    index = 1
+    while True:
+        patch_name = f"{stem}.tpu.patch.{index}"
+        tpu_name = f"{stem}.tpu.{index}"
+        if not (directory / patch_name).exists():
+            break
+        if (directory / patch_name).read_text() == text:
+            return patch_name, tpu_name, False
+        index += 1
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / patch_name).write_text(text)
+    (directory / tpu_name).write_bytes(tpu_bytes)
+    return patch_name, tpu_name, True
