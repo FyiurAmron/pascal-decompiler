@@ -825,6 +825,41 @@ its own scan/commit core for the same reason: its
 domain is gaps plus literal records, not a flat body.
 The per-stage record lives in analysis-log.md.
 
+## Pseudo-unit pre-entry bridge (TP 7.0, experimental)
+
+The unit statement backend can decode main-segment
+pre-entry procedure bodies, behind the
+TPDECOMP_PREENTRY_UNIT flag (off by default; verdict
+PARTIAL, see analysis-log 2026-10-12).
+scan_pre_entry_spans builds a near-procedure view of
+the pre-entry region - framed spans from
+_procedure_spans, entry hints from direct near
+calls, per-span literal runs, a pseudo paragraph -
+and runs the unmodified unit scanner/renderer over
+it (no duplicated recognizers). _splice_pre_entry_
+unit_spans replaces an eligible piece's body with
+the rendered statements inside its main-side
+wrapper: the near frame and final pop bp stay BASM,
+the fully-tiled literal run drops (TPC re-pools it
+from the statements), and span-less label
+definitions survive the splice so
+_convert_cross_chunk keeps folding cross-piece near
+calls to `call TPD_CODE_PREFIX_NN + offh`. A
+conservative all-or-nothing boundary check declines
+pieces whose run ownership or span overlaps the
+main path's. Far calls into bundled units inside
+converted spans lower to `Pxxxx;` statements (valid
+through the uses clause, same far-call bytes). Pins:
+BOMBKI 19 hinted / 14 converted / 5 rejected,
+OTCHLAN 39 / 1 / 38 (test_pre_entry_unit_scan_pins);
+the two spliced BOMBKI spans (1C2A, 43A5) link
+byte-safe through the bundle gate (shift-tolerant
+match 0.7297 -> 0.7295, diffs 49880 -> 49497,
+%pascal 35.4% -> 37.3%). Ten of the fourteen
+BOMBKI conversions are already plain-converted by
+the main path through the same shared recognizers,
+so the bridge is an increment, not a replacement.
+
 ## Cyclic unit references (TP 7.0)
 
 Mutually calling segments emit as separate units instead

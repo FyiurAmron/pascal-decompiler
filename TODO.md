@@ -105,6 +105,24 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - Multi-argument call shapes when a 2+-push site appears
      (none observed; BGI-style coverage).
 
+6. Pseudo-unit pre-entry bridge (experimental, off by
+   default behind TPDECOMP_PREENTRY_UNIT; verdict
+   PARTIAL, see analysis-log 2026-10-12). Grows only if
+   the unit decoder extends to the near-procedure domain
+   the pre-entry region actually occupies:
+   - Near parameters (`ret N` pops), frame parameters and
+     static-link [bp+...] accesses: 21 + 22 of 39 OTCHLAN
+     pre-entry spans - the reason its scan converts 1 of
+     39, against BOMBKI's 14 of 19 (zero-parameter spans).
+   - Run ownership aligned with _span_pieces (BOMBKI 16EF
+     declines on records the main path assigns to the
+     previous piece) and overlapping-span tolerance in the
+     splice boundary check (BOMBKI 5C36).
+   - _Line-level emission from the unit renderer, so the
+     splice preserves the main path's identity passes
+     (cross-piece near-call folding, Error-124 splitting)
+     without the span-less label-line workaround.
+
 ## Future goals
 
 1. Multi-pass refinement loop (pngcrush-style): keep the

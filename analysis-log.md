@@ -3619,12 +3619,20 @@ and (25, 0) throughout and are omitted.
   drivers, and its layout (chunks, pools, db listings,
   RET trimming) was already permanently backend-
   specific; porting its scans to rows would buy nominal
-  uniformity at real hoisting risk with zero behavioral
-  gain. What does converge is already shared
-  (recognizers, peephole, write_stmt subset proven on
-  pre-entry gaps: 230 + 16 narrow hits, 0 missed -
-  pinned by
+  uniformity at real hoisting risk with no gain
+  measured at that point (only the Write recognizer
+  was shared then; the pre-entry narrow-write subset
+  was pinned, not a behavioral change). What does
+  converge is already shared (recognizers, peephole,
+  write_stmt subset proven on pre-entry gaps: 230 + 16
+  narrow hits, 0 missed - pinned by
   test_pre_entry_narrow_writes_are_write_stmt_subset).
+  The 2026-10-12 pseudo-unit experiment later measured
+  what the unit backend's richer scanner buys the
+  pre-entry region: a real but marginal increment (2 of
+  19 BOMBKI spans splice byte-safe - see that entry),
+  not the zero this verdict assumed, but not enough to
+  revisit it.
   All 11 stages resolved: capabilities in 1/3/5/9,
   refactors in 2/8/10, verdicts in 4/6/7/11.
 
@@ -4041,3 +4049,86 @@ and (25, 0) throughout and are omitted.
   (chunk-write count 96 -> 97 as one overlong site newly
   qualifies through folding); full suite green; both EXEs
   link; smoke 2.7s.
+
+- Pseudo-unit pre-entry bridge, verdict PARTIAL
+  2026-10-12 (experiment): can the unit backend decode
+  the main segment's pre-entry region as a pseudo-unit
+  instead of the main path's pre-entry scan/commit core?
+  Protocol: fresh baselines re-measured (single-file
+  BOMBKI 7542 lines, 2321 pascal / 4457 asm, 34.2%;
+  OTCHLAN 23305, 469 / 19199, 2.4%; bundle BOMBKI.PAS
+  2269/4140, 49880 diffs, shift-tolerant match 0.7297;
+  OTCHLAN.PAS 520/19170, 38249 diffs, 0.9912); a
+  bridge reusing the unit scanner/renderer as-is
+  (scan_pre_entry_spans adapts only the physical layout:
+  near frames, a pseudo paragraph, per-span literal
+  runs; no duplicated recognizers), gated behind
+  TPDECOMP_PREENTRY_UNIT; trial-link gate via the
+  bundle ledger plus the shift-tolerant relocation-
+  masked match. Entry discovery is not the obstacle:
+  direct near calls (from pre-entry code and the main
+  body) hit every recovered span start in both programs
+  (BOMBKI 19/19 spans, 34 calls, 22 from the body;
+  OTCHLAN 39/39, 85 calls, 6 from the body). The
+  mismatch is the domain: linked units are far
+  procedures (55 89 E5 ... 5D CB, zero parameters and
+  locals), while pre-entry procedures are near
+  (55 89 E5 ... 5D C3, many with `ret N` argument
+  pops, frame parameters, or static-link [bp+...]
+  accesses). Scan results (pinned by
+  test_pre_entry_unit_scan_pins): BOMBKI 19 hinted, 14
+  convert (16EF 1C2A 36F4 39BE 3E8E 43A5 4ADD 4F53
+  51C3 548A 571E 5923 5C36 68BC), 5 rejected (3
+  unit-scan-declined, 1 literal-run-owned-elsewhere, 1
+  literal-run-not-tiled); OTCHLAN 39 hinted, 1 converts
+  (3EED), 38 rejected (21 not-plain-near-frame - the
+  ret-N/param/static-link spans, 13 unit-scan-declined,
+  2 literal-run-not-tiled, 2 no-native-shape). Of
+  BOMBKI's 14, ten are already plain-converted by the
+  main path through the same shared recognizers, so the
+  incremental set is four: 1C2A and 43A5 splice (the
+  splice keeps the near frame and final pop bp as BASM
+  in a main-side wrapper and drops the fully-tiled
+  literal run, which TPC re-pools from the statements);
+  16EF declines (the scan attributes records 1406-144E
+  to the span, _span_pieces assigns them to the previous
+  piece) and 5C36 declines (a detected span 5A1C-66E6
+  overlaps it) - both by the conservative all-or-nothing
+  boundary check. Gate: the bundle links clean. The
+  first splice attempt failed Error 82 - the splice
+  dropped the span-start Pascal-label definition that
+  _convert_cross_chunk maps cross-piece near calls by,
+  regressing `call TPD_CODE_PREFIX_02 + 16Ch` to an
+  undefined `call @L1C2A`; keeping span-less label
+  lines in the spliced head fixes it. BOMBKI.PAS
+  2269/4140 -> 2323/3907 (35.4% -> 37.3% pascal),
+  diffs 49880 -> 49497, shift-tolerant match 0.7297 ->
+  0.7295 (held), per-span byte coverage 92% (1C2A) and
+  96% (43A5) against a 73% plain-span reference. Far
+  calls into bundled units inside converted spans lower
+  to `Pxxxx;` statements (valid through the uses
+  clause, the same far-call bytes); near calls between
+  spans stay BASM `call TPD_CODE_PREFIX_NN + offh`
+  through the main path's own cross-chunk machinery
+  (a bare `call imm16` is TPC Error 155, probed -
+  CALLABS). OTCHLAN's single converter is a plain span,
+  so nothing splices there (ledger byte-identical to
+  baseline). Verdict PARTIAL: the unit backend's richer
+  shape catalog (word/byte/long arithmetic, repeats,
+  goto-form) does decode pre-entry bodies the main path
+  leaves as BASM, and the splice links byte-safe - but
+  the increment is marginal (2 of 19 spans on one
+  program, zero on the other, ten of fourteen redundant
+  with the plain machinery), and OTCHLAN's domain is
+  structurally out of the zero-parameter unit decoder's
+  reach. Follow-ups with demand evidence: unit-decoder
+  support for near parameters (`ret N` pops), frame
+  parameters and static links (21 + 22 of 39 OTCHLAN
+  spans), run ownership aligned with _span_pieces
+  (BOMBKI 16EF), overlapping-span tolerance in the
+  boundary check (BOMBKI 5C36), and _Line-level emission
+  from the unit renderer (the text-level splice needs
+  the label-line fix to preserve the main path's
+  identity passes). The bridge stays behind the flag,
+  off by default; the pre-entry core stays
+  main-path-owned.
