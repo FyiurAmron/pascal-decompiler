@@ -68,6 +68,42 @@ _SEGMENT_SYMBOL = re.compile(r"^TPDR[0-9A-F]{4}$")
 _PATCH_TAG = re.compile(r"\{\s*patch\s+([A-Za-z_]\w*)\.(\d+)\s*\}")
 
 
+def tpu_shadowed(filename: str, bundle) -> bool:
+    """Whether a PAS is a TPU-shadowed side artifact.
+
+    `_Stem.PAS` alongside `Stem.TPU` documents the minted
+    unit (see project.apply_minted_tpus) but never links;
+    ledger and table skip it while the TPU row carries the
+    comparison - like .OBJ files, which never have rows.
+    """
+    if not filename.endswith(".PAS") or not filename.startswith("_"):
+        return False
+    stem = filename[1:-4].lower()
+    return any(fn[:-4].lower() == stem and fn.endswith(".TPU")
+               for fn in bundle)
+
+
+def tpu_side_text(bundle, stem: str) -> str:
+    """Audit text behind a minted unit TPU (patch tag, origin note).
+
+    The underscore side artifact carries both; a same-stem
+    PAS is the pre-rename fallback. Anything else is "".
+    """
+    for candidate in ("_" + stem + ".PAS", stem + ".PAS"):
+        text = bundle.get(candidate, "")
+        if isinstance(text, str) and text:
+            return text
+    return ""
+
+
+def patch_tag_name(contents: str) -> Optional[str]:
+    """`Base.N` from a `{ patch Base.N }` tag, else None."""
+    match = _PATCH_TAG.search(contents)
+    if not match:
+        return None
+    return f"{match.group(1)}.{match.group(2)}"
+
+
 def stock_evidence_units(contents: str) -> List[str]:
     """Stock unit names claimed by match notes, deterministic order.
 
@@ -170,9 +206,10 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
     Pairing is by link name, case-insensitively: bundle unit
     names, doc-only real names from the stub note, and the main
     program file stem against the MAP's CODE segment names.
-    Prebuilt unit TPUs (e.g. Crt1.TPU) get no row of their own:
-    their PAS counterpart carries the row (marker, pairing),
-    and the TPU is the build product TPC consumes.
+    A minted unit TPU (e.g. Crt1.TPU) carries the row for its
+    segment - origin paragraph and patch tag read off its
+    side-artifact wrapper - while the underscore PAS beside
+    it is skipped like .OBJ files (audit only, never a row).
     """
     orig_mz = parse_mz(data)
     new_mz = parse_mz(exe)
@@ -239,6 +276,10 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
                            and not _UNIT_FILE.match(fn)
                            and not (isinstance(bundle[fn], str)
                                     and is_program(bundle[fn]))):
+        if tpu_shadowed(filename, bundle):
+            # TPU-shadowed side artifact (see apply_minted_tpus):
+            # the TPU row below carries the comparison.
+            continue
         # Renamed linked units (Crt1.PAS): no paragraph in the
         # name, so the `{ original paragraph XXXXh }` note pairs
         # the original segment.
@@ -246,6 +287,17 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
         text = contents if isinstance(contents, str) else ""
         para = origin_paragraph(text)
         match = by_name.get(filename[:-4].lower())
+        pair(para if para in orig_ranges else None, match, filename)
+    for filename in sorted(fn for fn in bundle
+                           if fn.endswith(".TPU")
+                           and not fn.startswith("_")
+                           and isinstance(bundle[fn], bytes)):
+        # Minted linked units (Crt1.TPU): the file stem names
+        # the MAP segment; origin paragraph and patch tag live
+        # on the side-artifact wrapper beside it.
+        stem = filename[:-4]
+        para = origin_paragraph(tpu_side_text(bundle, stem))
+        match = by_name.get(stem.lower())
         pair(para if para in orig_ranges else None, match, filename)
     for para in sorted(by_name.values()):
         if para not in seen_link and para in new_ranges:
@@ -270,45 +322,49 @@ def _link_sources(bundle: Dict[str, Union[str, bytes]]
     units, e.g. Crt1) compiles from the TPU: its PAS stays in
     the bundle as documentation and ledger pairing, but never
     reaches TPC, so no timestamp race decides the build. The
+    same holds for underscore side artifacts (`_Stem.PAS`
+    beside `Stem.TPU`, see project.apply_minted_tpus). The
     main program never has a TPU (programs link to EXE).
     """
     backed = {fn[:-4].lower() for fn in bundle if fn.endswith(".TPU")}
     return {fn[:-4]: contents for fn, contents in bundle.items()
             if fn.endswith(".PAS") and isinstance(contents, str)
-            and fn[:-4].lower() not in backed}
+            and fn[:-4].lower().lstrip("_") not in backed}
 
 
 def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
                 ) -> Tuple[Optional[List[LedgerRow]], Optional[str],
-                           Optional[str], Dict[str, bytes]]:
+                           Optional[str], Dict[str, Union[str, bytes]]]:
     """Compile the bundle and compare its linked segments.
 
-    Returns (rows, toolchain version, skip reason, tpus): the
+    Returns (rows, toolchain version, skip reason, files): the
     per-file segment rows on success, else None rows with the
     reason no link happened (no toolchain, no DOSBox, TPC
-    errors); `tpus` maps minted patched-unit TPUs
-    (e.g. Crt1.TPU) harvested from the build for the project
-    dir, empty when nothing minted. Never raises for link
-    problems; files are already written by the time this runs.
+    errors); `files` is the bundle with minted patched-unit
+    TPUs applied (wrappers underscored - see
+    project.apply_minted_tpus), identical to the input when
+    nothing minted. Rows are built from the applied files, so
+    the ledger uses the TPU once it enters. Never raises for
+    link problems.
     """
     from .dosbox import compile_make, compiler_dir, dosbox_cmd
     from .mapfile import parse_map
-    from .project import link_objects
+    from .project import apply_minted_tpus, link_objects
     version = next((v for v in _TOOLCHAINS if compiler_dir(v) is not None),
                    None)
     if version is None or dosbox_cmd() is None:
-        return (None, None, "no Turbo Pascal toolchain or DOSBox-X", {})
+        return (None, None, "no Turbo Pascal toolchain or DOSBox-X", bundle)
     sources = _link_sources(bundle)
     stems = [fn[:-4] for fn in bundle
              if fn.endswith(".PAS") and isinstance(bundle[fn], str)
              and is_program(bundle[fn])]
     if not stems:
-        return (None, version, "link produced no EXE", {})
+        return (None, version, "link produced no EXE", bundle)
     try:
         out = compile_make(version, sources, stems[0],
                            objects=link_objects(bundle), timeout=600)
     except FileNotFoundError:
-        return (None, None, "no Turbo Pascal toolchain or DOSBox-X", {})
+        return (None, None, "no Turbo Pascal toolchain or DOSBox-X", bundle)
     exe = next((out[stem + ".EXE"] for stem in stems
                 if stem + ".EXE" in out), None)
     if exe is None:
@@ -318,11 +374,11 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
             errors.extend(line.strip() for line in log.splitlines()
                           if "Error" in line or "Fatal" in line)
         detail = "; ".join(errors[:3]) if errors else "link produced no EXE"
-        return (None, version, detail, {})
+        return (None, version, detail, bundle)
     mmap = next((out[stem + ".MAP"] for stem in stems
                  if stem + ".MAP" in out), None)
     if mmap is None:
-        return (None, version, "link produced no MAP", {})
+        return (None, version, "link produced no MAP", bundle)
     tpus: Dict[str, bytes] = {}
     for filename, contents in bundle.items():
         if not filename.endswith(".PAS") or not isinstance(contents, str):
@@ -332,5 +388,6 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
         tpu_name = filename[:-4] + ".TPU"
         if tpu_name in out:
             tpus[tpu_name] = out[tpu_name]
-    return (build_ledger(data, bundle, exe, parse_map(mmap)), version, None,
-            tpus)
+    applied = apply_minted_tpus(bundle, tpus)
+    return (build_ledger(data, applied, exe, parse_map(mmap)), version, None,
+            applied)

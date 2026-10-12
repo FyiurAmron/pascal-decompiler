@@ -27,6 +27,42 @@ if TYPE_CHECKING:
     from .tpu import SystemSymbols
 
 
+def apply_minted_tpus(files: Dict[str, Union[str, bytes]],
+                      tpus: Dict[str, bytes]) -> Dict[str, Union[str, bytes]]:
+    """Bundle with minted patched-unit TPUs applied.
+
+    Each `Stem.TPU` joins the files while its `Stem.PAS` /
+    `Stem.OBJ` wrapper drops to underscore-prefixed side
+    artifacts (`_Stem.PAS` / `_Stem.OBJ`): still shipped for
+    audit, never linked (see link_objects). The side PAS is
+    retargeted at its own filename (`unit _Stem;`,
+    `{$L _Stem.OBJ}`) so it stays compilable standalone -
+    a stale `unit Stem;` inside `_Stem.PAS` would be TPC
+    Error 69 if anything ever compiled it. Patch tag and
+    origin-paragraph note survive untouched for ledger
+    pairing and grading.
+    """
+    out = dict(files)
+    for tpu_name, tpu_bytes in tpus.items():
+        if not tpu_name.endswith(".TPU"):
+            continue
+        stem = tpu_name[:-4]
+        pas_name, obj_name = stem + ".PAS", stem + ".OBJ"
+        text = out.get(pas_name)
+        if isinstance(text, str):
+            del out[pas_name]
+            retargeted = text.replace(f"unit {stem};", f"unit _{stem};", 1)
+            retargeted = retargeted.replace("{$L " + stem + ".OBJ}",
+                                            "{$L _" + stem + ".OBJ}")
+            out["_" + pas_name] = retargeted
+            blob = out.get(obj_name)
+            if isinstance(blob, bytes):
+                del out[obj_name]
+                out["_" + obj_name] = blob
+        out[tpu_name] = tpu_bytes
+    return out
+
+
 def link_objects(files: Dict[str, Union[str, bytes]]) -> Dict[str, bytes]:
     """Bundle objects actually linked: documentation-only units excluded.
 
@@ -716,7 +752,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # under the new name while uses name it (no TPU surgery,
     # no precedence gamble - TPL wins over project-local
     # TPUs and file/unit mismatch is Error 69, both probed).
-    # No doc-only stub (nothing leaves the bundle), no OMF
+    # This static phase still emits the PAS+OBJ wrapper; the
+    # ledger link then harvests the TPC-minted Stem.TPU and
+    # apply_minted_tpus drops the wrapper to underscore side
+    # artifacts, so the TPU is what finally links. No OMF
     # gate (symbols and offsets stay - nothing vanishes), and
     # no decode (recompiling would translate the patch away).
     renamed: Dict[int, str] = {}

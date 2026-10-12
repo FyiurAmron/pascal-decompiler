@@ -4095,8 +4095,10 @@ def test_patch_cli_flags_and_refusal(tmp_path, capsys, monkeypatch):
 
     The offer helper is driven directly (no DOSBox): --yes
     writes patch files under a tmp root, --no and non-TTY
-    refuse with a note. Interactive accept answers y.
-    Needs the 7.01 toolchain for detection (skipped without).
+    refuse with a note. Interactive accept answers y. An
+    identical already-recorded patch is skipped silently in
+    every mode - never asked for twice. Needs the 7.01
+    toolchain for detection (skipped without).
     """
     if not Path("tools/tp701/TURBO.TPL").exists():
         pytest.skip("no 7.01 toolchain installed")
@@ -4113,16 +4115,13 @@ def test_patch_cli_flags_and_refusal(tmp_path, capsys, monkeypatch):
     real_image = _su.stock_tpu_image
     monkeypatch.setattr(_su, "stock_tpu_image",
                         lambda unit, build: real_image(unit, build))
-    _cli._offer_stock_patches(data, True)
-    assert (tmp_path / "crt.tpu.patch.1").exists()
-    assert (tmp_path / "crt.tpu.1").exists()
     _cli._offer_stock_patches(data, False)
     assert "patch available" in capsys.readouterr().err
-    assert sorted(p.name for p in tmp_path.iterdir()) == \
-        ["crt.tpu.1", "crt.tpu.patch.1"]
+    assert list(tmp_path.iterdir()) == []
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     _cli._offer_stock_patches(data, None)
     assert "-y records it" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
 
     class _Tty(io.StringIO):
         def isatty(self):
@@ -4130,12 +4129,16 @@ def test_patch_cli_flags_and_refusal(tmp_path, capsys, monkeypatch):
 
     for answer in ("y", "YES"):
         for name in ("crt.tpu.patch.1", "crt.tpu.1"):
-            (tmp_path / name).unlink()
+            p = tmp_path / name
+            if p.exists():
+                p.unlink()
         monkeypatch.setattr(sys, "stdin", _Tty(answer + "\n"))
         _cli._offer_stock_patches(data, None)
         assert (tmp_path / "crt.tpu.patch.1").exists()
     monkeypatch.setattr(sys, "stdin", _Tty("n\n"))
     capsys.readouterr()
+    for name in ("crt.tpu.patch.1", "crt.tpu.1"):
+        (tmp_path / name).unlink()
     _cli._offer_stock_patches(data, None)
     assert "patch available" not in capsys.readouterr().err
 
@@ -4143,11 +4146,18 @@ def test_patch_cli_flags_and_refusal(tmp_path, capsys, monkeypatch):
     ticks = iter([100.0, 105.0])
     monkeypatch.setattr(_time, "monotonic", lambda: next(ticks))
     monkeypatch.setattr(sys, "stdin", _Tty("y\n"))
-    for name in ("crt.tpu.patch.1", "crt.tpu.1"):
-        (tmp_path / name).unlink()
     waited = _cli._offer_stock_patches(data, None)
     assert waited == 5.0
     assert (tmp_path / "crt.tpu.patch.1").exists()
+    # Already recorded: every mode stays silent from here on.
+    capsys.readouterr()
+    _cli._offer_stock_patches(data, True)
+    _cli._offer_stock_patches(data, False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    _cli._offer_stock_patches(data, None)
+    assert capsys.readouterr().err == ""
+    assert sorted(p.name for p in tmp_path.iterdir()) == \
+        ["crt.tpu.1", "crt.tpu.patch.1"]
 
     p = tmp_path / "x.exe"
     p.write_bytes((Path(__file__).parent / "BOMBKI.EXE").read_bytes())
@@ -4400,23 +4410,25 @@ def test_ledger_program_detection_and_origin_notes():
 def test_bundle_tpu_wins_by_exclusion():
     """Prebuilt TPUs travel to the linker; their PAS never reaches TPC.
 
-    `link_objects` carries non-doc .TPU files alongside .OBJs,
-    `_link_sources` drops PAS stems backed by a TPU (no
-    timestamp race decides the build), and the ledger gives
-    TPUs no row of their own (the PAS counterpart carries
-    marker and pairing). Pure static checks, no toolchain.
+    `link_objects` carries non-doc .TPU files alongside .OBJs
+    (underscored side artifacts stay out), `_link_sources`
+    drops both same-stem and underscore-shadowed PAS (no
+    timestamp race decides the build), and `apply_minted_tpus`
+    performs the rename with the wrapper retargeted at its
+    own filename. Pure static checks, no toolchain.
     """
-    from tpdecomp.ledger import _link_sources
-    from tpdecomp.project import link_objects
+    from tpdecomp.ledger import _link_sources, patch_tag_name, tpu_shadowed, \
+        tpu_side_text
+    from tpdecomp.project import apply_minted_tpus, link_objects
+    wrapper = ("unit Crt1;\n{ patch Crt.1 }\n"
+               "{ original paragraph 1B4Ch }\ninterface\n"
+               "procedure ClrScr; far;\n{$L Crt1.OBJ}\n"
+               "implementation\nprocedure ClrScr; external;\n"
+               "begin\n  P000D;\nend.\n")
     files = {
         "OTCHLAN.PAS": "program Otchlan;\nuses Crt1;\nbegin\nend.\n",
-        "Crt1.PAS": "unit Crt1;\n{ patch Crt.1 }\n"
-                    "{ original paragraph 1B4Ch }\ninterface\n"
-                    "procedure ClrScr; far;\n{$L Crt1.OBJ}\n"
-                    "implementation\nprocedure ClrScr; external;\n"
-                    "begin\n  P000D;\nend.\n",
+        "Crt1.PAS": wrapper,
         "Crt1.OBJ": b"obj",
-        "Crt1.TPU": b"tpu",
         "TPD0CFB.PAS": "unit TPD0CFB;\ninterface\nprocedure TPDR0CFB;\n"
                        "{$L TPD0CFB.OBJ}\nimplementation\n"
                        "procedure TPDR0CFB; external;\nend.\n",
@@ -4425,11 +4437,70 @@ def test_bundle_tpu_wins_by_exclusion():
                        "equivalent, never linked }\ninterface\nend.\n",
         "_TPD1B44.OBJ": b"obj",
     }
-    assert link_objects(files) == {
-        "Crt1.OBJ": b"obj", "Crt1.TPU": b"tpu", "TPD0CFB.OBJ": b"obj"}
-    sources = _link_sources(files)
+    applied = apply_minted_tpus(files, {"Crt1.TPU": b"tpu"})
+    assert applied["Crt1.TPU"] == b"tpu"
+    assert "Crt1.PAS" not in applied and "Crt1.OBJ" not in applied
+    side = applied["_Crt1.PAS"]
+    assert side.startswith("unit _Crt1;\n")
+    assert "{$L _Crt1.OBJ}" in side
+    assert "{ patch Crt.1 }" in side
+    assert "{ original paragraph 1B4Ch }" in side
+    assert applied["_Crt1.OBJ"] == b"obj"
+    assert tpu_shadowed("_Crt1.PAS", applied)
+    assert not tpu_shadowed("_TPD1B44.PAS", applied)
+    assert not tpu_shadowed("TPD0CFB.PAS", applied)
+    assert tpu_side_text(applied, "Crt1") == side
+    assert patch_tag_name(side) == "Crt.1"
+    assert patch_tag_name("unit X;\n") is None
+    assert link_objects(applied) == {
+        "Crt1.TPU": b"tpu", "TPD0CFB.OBJ": b"obj"}
+    sources = _link_sources(applied)
     assert set(sources) == {"OTCHLAN", "TPD0CFB", "_TPD1B44"}
-    assert "Crt1" not in sources
+    assert "Crt1" not in sources and "_Crt1" not in sources
+    # Idempotent on re-application (harvest twice harmless).
+    assert apply_minted_tpus(applied, {"Crt1.TPU": b"tpu2"})["_Crt1.PAS"] \
+        == side
+
+
+def test_ledger_uses_tpu_row():
+    """Minted unit TPUs carry the ledger row; wrappers stay silent.
+
+    build_ledger pairs Crt1.TPU by stem (link) and wrapper
+    note (origin), skips the shadowed _Crt1.PAS, and the
+    table lists the TPU with a [TPU == ...] marker while
+    hiding the audit wrapper. No toolchain: hand-made bundle
+    with a stub MAP over the real OTCHLAN image.
+    """
+    from tpdecomp.cli import _bundle_table, _object_marker
+    from tpdecomp.ledger import build_ledger, tpu_shadowed
+    from tpdecomp.mapfile import LinkMap
+    from tpdecomp.mz import parse_mz
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    side = ("unit _Crt1;\n{ patch Crt.1 }\n"
+            "{ original paragraph 1B4Ch }\ninterface\n"
+            "procedure ClrScr; far;\n{$L _Crt1.OBJ}\n"
+            "implementation\nprocedure ClrScr; external;\n"
+            "begin\n  P000D;\nend.\n")
+    bundle = {
+        "OTCHLAN.PAS": "program Otchlan;\nuses Crt1;\nbegin\nend.\n",
+        "_Crt1.PAS": side,
+        "_Crt1.OBJ": b"obj",
+        "Crt1.TPU": b"tpu",
+    }
+    assert tpu_shadowed("_Crt1.PAS", bundle)
+    link_map = LinkMap(segments={mz.cs: "Otchlan", 0x1B4C: "Crt1"},
+                       publics={})
+    rows = build_ledger(data, bundle, data, link_map)
+    by_name = {row.filename: row for row in rows}
+    assert set(by_name) == {"OTCHLAN.PAS", "Crt1.TPU"}
+    tpu_row = by_name["Crt1.TPU"]
+    assert tpu_row.linked_para == 0x1B4C
+    assert tpu_row.orig_size == tpu_row.linked_size == 1568
+    assert tpu_row.content_diffs == 0
+    assert _object_marker(bundle, "Crt1.TPU") == "[TPU == Crt.1 patch]"
+    assert _object_marker(bundle, "OTCHLAN.PAS") == ""
+    _bundle_table(bundle, rows, color=False)
 
 
 def test_bundle_table_cells_and_markers(capsys):

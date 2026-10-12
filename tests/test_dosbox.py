@@ -395,6 +395,45 @@ def test_otchlan_minted_tpu_links_standalone():
     assert again["OTCHLAN.EXE"] == ref["OTCHLAN.EXE"]
 
 
+def test_otchlan_link_ledger_applies_tpu_bundle():
+    """link_ledger harvests the TPU, underscores the wrapper, rows the TPU.
+
+    End to end on the real bundle: the returned files carry
+    Crt1.TPU with _Crt1.PAS/_Crt1.OBJ audit beside it (no
+    Crt1.PAS/Crt1.OBJ), exactly one row names the Crt1
+    segment (keyed on the TPU, paired at 0x1B4E), and the
+    linked EXE matches the direct PAS+OBJ build byte for byte.
+    """
+    _require_toolchain("7.01")
+    from tpdecomp.ledger import link_ledger
+    original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
+    rows, version, note, files = link_ledger(original_data, bundle)
+    assert note is None, note
+    assert version == "7.01"
+    assert "Crt1.TPU" in files
+    assert "Crt1.PAS" not in files and "Crt1.OBJ" not in files
+    assert files["_Crt1.PAS"].startswith("unit _Crt1;\n")
+    assert "{$L _Crt1.OBJ}" in files["_Crt1.PAS"]
+    assert "{ patch Crt.1 }" in files["_Crt1.PAS"]
+    names = sorted(row.filename for row in rows or [])
+    assert "Crt1.TPU" in names and "Crt1.PAS" not in names
+    assert "_Crt1.PAS" not in names
+    row = next(row for row in rows or [] if row.filename == "Crt1.TPU")
+    assert row.linked_para == 0x1B4E
+    assert row.orig_size == 1568 and row.linked_size == 1584
+    sources = {fn[:-4]: c for fn, c in bundle.items()
+               if fn.endswith(".PAS")}
+    ref = dosbox.compile_make("7.01", sources, "OTCHLAN",
+                              objects=link_objects(bundle))
+    from tpdecomp.ledger import _link_sources
+    sources2 = _link_sources(files)
+    assert "Crt1" not in sources2 and "_Crt1" not in sources2
+    again = dosbox.compile_make("7.01", sources2, "OTCHLAN",
+                                objects=link_objects(files))
+    assert again["OTCHLAN.EXE"] == ref["OTCHLAN.EXE"]
+
+
 def _run_exe(exe: bytes, name: str, stdin_text: bytes, timeout: int = 90):
     """Run an EXE under DOSBox-X with piped stdin, capturing stdout.
 

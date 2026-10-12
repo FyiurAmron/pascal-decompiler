@@ -869,10 +869,13 @@ re-parse-validated; `recreate_patched_tpu` roundtrips
 exactly). `-n`/non-TTY refuses with a note; the default
 asks interactively, and prompt waiting stays out of
 elapsed time. The ledger link harvests the TPC-minted
-patched-unit TPU into the project dir (Crt1.TPU alongside
-the PAS+OBJ wrapper, TPU mtime forced newer so later TPC
-runs consume it - the unit kind the original build used,
-produced here by compilation, not binary surgery; a
+patched-unit TPU into the project dir: Crt1.TPU links while
+the wrapper drops to underscore side artifacts (_Crt1.PAS /
+_Crt1.OBJ, retargeted at their own filenames so they stay
+compilable, audit only), and the ledger row moves to the
+TPU (`[TPU == Crt.1 patch]`, dashed Pascal shares). A
+recorded identical patch is never asked for twice (silent
+skip in every mode). A
 project-dir rebuild links the identical EXE). Minted TPUs
 carry one build-stamped byte while the EXE stays
 deterministic. Provenance stays unknown (recorded in

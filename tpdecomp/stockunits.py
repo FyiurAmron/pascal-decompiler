@@ -701,17 +701,18 @@ def recreate_patched_tpu(stock_tpu: bytes, patch: StockPatch) -> bytes:
     return bytes(out)
 
 
-def write_stock_patch(directory, scan: WindowScan, stock_tpu: bytes,
-                      source: str, source_sha256: str, tpu_offset: int
-                      ) -> Tuple[str, str, bool]:
-    """Write <unit>.tpu.patch.N + <unit>.tpu.N under directory.
+def build_patch_record(scan: WindowScan, stock_tpu: bytes,
+                       source: str, source_sha256: str, tpu_offset: int
+                       ) -> Tuple[StockPatch, str, bytes]:
+    """(record, text, patched-TPU bytes) for a window scan.
 
-    Returns (patch filename, tpu filename, created): identical
-    content reuses the existing index (no-op); anything else
-    takes max existing index + 1. The block's TPU offset is
-    located by unique search (ambiguous placement fails loud).
+    Locates the block's TPU offset by unique search (ambiguous
+    placement fails loud), renders the deterministic record
+    text and substitutes the spans into a re-parse-validated
+    TPU image (drifted stock fails loud). Shared by the
+    record writer and the already-recorded pre-check, so the
+    offer prompt and the file on disk can never disagree.
     """
-    directory = Path(directory)
     stem = scan.unit.lower()
     block_code = None
     for entry in stock_unit_code():
@@ -738,16 +739,49 @@ def write_stock_patch(directory, scan: WindowScan, stock_tpu: bytes,
         spans=tuple((off, orig, new)
                     for off, _, orig, new in scan.spans))
     text = render_patch_file(patch)
-    tpu_bytes = recreate_patched_tpu(stock_tpu, patch)
+    return patch, text, recreate_patched_tpu(stock_tpu, patch)
+
+
+def find_matching_record(directory, stem: str, text: str
+                         ) -> Optional[Tuple[str, str]]:
+    """(patch filename, tpu filename) of an identical record, else None.
+
+    Scans <stem>.tpu.patch.N from 1 upward; a byte-identical
+    record reuses its index, anything else keeps looking.
+    Missing directories simply hold nothing.
+    """
+    directory = Path(directory)
     index = 1
     while True:
         patch_name = f"{stem}.tpu.patch.{index}"
-        tpu_name = f"{stem}.tpu.{index}"
         if not (directory / patch_name).exists():
-            break
+            return None
         if (directory / patch_name).read_text() == text:
-            return patch_name, tpu_name, False
+            return patch_name, f"{stem}.tpu.{index}"
         index += 1
+
+
+def write_stock_patch(directory, scan: WindowScan, stock_tpu: bytes,
+                      source: str, source_sha256: str, tpu_offset: int
+                      ) -> Tuple[str, str, bool]:
+    """Write <unit>.tpu.patch.N + <unit>.tpu.N under directory.
+
+    Returns (patch filename, tpu filename, created): identical
+    content reuses the existing index (no-op); anything else
+    takes max existing index + 1. See build_patch_record for
+    the placement and validation rules.
+    """
+    directory = Path(directory)
+    stem = scan.unit.lower()
+    _, text, tpu_bytes = build_patch_record(
+        scan, stock_tpu, source, source_sha256, tpu_offset)
+    found = find_matching_record(directory, stem, text)
+    if found is not None:
+        return found[0], found[1], False
+    index = 1
+    while (directory / f"{stem}.tpu.patch.{index}").exists():
+        index += 1
+    patch_name, tpu_name = f"{stem}.tpu.patch.{index}", f"{stem}.tpu.{index}"
     directory.mkdir(parents=True, exist_ok=True)
     (directory / patch_name).write_text(text)
     (directory / tpu_name).write_bytes(tpu_bytes)

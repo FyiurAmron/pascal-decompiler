@@ -148,14 +148,21 @@ def _bundle_table(files, rows, color: bool = False) -> None:
     ledger rows always describe the same bundle. Columns align
     on dynamic widths (numbers right, filenames left); filenames
     whiten and numbers yellow exactly like _report_ratio.
+    Minted unit TPUs list with dashed Pascal shares (binary,
+    not source); TPU-shadowed underscore wrappers stay audit
+    files and are skipped like .OBJ files.
     """
-    names = sorted(fn for fn in files if fn.endswith(".PAS"))
+    from .ledger import tpu_shadowed
+    names = sorted(fn for fn in files
+                   if (fn.endswith(".PAS") and not tpu_shadowed(fn, files))
+                   or (fn.endswith(".TPU") and not fn.startswith("_")
+                       and isinstance(files[fn], bytes)))
     by_row = {row.filename: row for row in rows or []}
     extra = [row for row in rows or [] if row.filename not in files]
     body = []
     for filename in names + [row.filename for row in extra]:
         row = by_row.get(filename)
-        if filename in files:
+        if filename in files and isinstance(files[filename], str):
             pascal, asm = code_ratio(files[filename])
         else:
             pascal, asm = None, None
@@ -218,12 +225,20 @@ def _cell(value) -> str:
 
 
 def _object_marker(files, filename: str) -> str:
-    """The binary-object note for a bundle PAS, else empty.
+    """The binary-object note for a bundle file, else empty.
 
     Demoted stubs name their stock equivalent exactly;
     linked stubs grade stock resemblance (`!!` identified
     but pinned, `??` partial - see ledger.unit_stock_marker).
+    Minted unit TPUs grade their recorded patch instead
+    (`[TPU == Base.N patch]` from the side-artifact tag).
     """
+    from .ledger import patch_tag_name, tpu_side_text
+    if filename.endswith(".TPU") and isinstance(files.get(filename), bytes):
+        tag = patch_tag_name(tpu_side_text(files, filename[:-4]))
+        if tag is not None:
+            return f"[TPU == {tag} patch]"
+        return "[TPU]"
     if filename.endswith(".PAS") and filename[:-4] + ".OBJ" in files:
         name = doc_only_name(files[filename])
         if name is not None:
@@ -238,12 +253,15 @@ def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> float:
     `accept` True/False forces creation/refusal; None asks
     interactively (refuses without a TTY, so tests and pipes
     never hang). Records land under tools/tpXYZ.patches/ as
-    <unit>.tpu.patch.N + <unit>.tpu.N. Never raises: patch
-    recording is auxiliary to the decompilation itself.
+    <unit>.tpu.patch.N + <unit>.tpu.N. A scan whose record
+    already exists is skipped silently in every mode - an
+    identical patch is never asked for twice. Never raises:
+    patch recording is auxiliary to the decompilation itself.
     Returns seconds spent waiting on the prompt (callers
     exclude it from elapsed time).
     """
-    from .stockunits import (scan_stock_windows, stock_patches_dir,
+    from .stockunits import (build_patch_record, find_matching_record,
+                             scan_stock_windows, stock_patches_dir,
                              stock_tpu_image, write_stock_patch)
     scans = [s for s in scan_stock_windows(data) if s.spans]
     if not scans:
@@ -259,6 +277,16 @@ def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> float:
                   file=sys.stderr)
             continue
         directory = stock_patches_dir(scan.builds[0])
+        try:
+            _, text, _ = build_patch_record(
+                scan, stock_tpu, source, sha256, tpu_offset)
+        except ValueError as err:
+            print(f"  patch skipped ({scan.unit}: {err})",
+                  file=sys.stderr)
+            continue
+        if find_matching_record(directory, scan.unit.lower(),
+                                text) is not None:
+            continue
         question = (f"Stock patch detected: {scan.unit} block "
                     f"{scan.block}, {len(scan.spans)} spans "
                     f"({total} bytes) at {scan.paragraph:04X}h. "
@@ -280,14 +308,13 @@ def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> float:
             if answer not in ("y", "yes"):
                 continue
         try:
-            patch_name, tpu_name, created = write_stock_patch(
+            patch_name, tpu_name, _ = write_stock_patch(
                 directory, scan, stock_tpu, source, sha256, tpu_offset)
         except ValueError as err:
             print(f"  patch skipped ({scan.unit}: {err})",
                   file=sys.stderr)
             continue
-        state = "recorded" if created else "already recorded"
-        print(f"  patch {state}: {directory.name}/{patch_name} + "
+        print(f"  patch recorded: {directory.name}/{patch_name} + "
               f"{tpu_name}", file=sys.stderr)
     return waited
 
@@ -380,38 +407,19 @@ def main(argv=None) -> int:
             else:
                 if a.verbose:
                     log("ledger: linking bundle (minting patched TPUs)")
-                rows, version, note, tpus = link_ledger(data, files)
-                # Minted patched TPUs (e.g. Crt1.TPU) join the
-                # project as the linked artifact TPC consumes -
-                # the artifact kind the original build used -
-                # while the PAS+OBJ wrapper stays as
-                # reconstruction source and audit.
-                files.update(tpus)
+                rows, version, note, files = link_ledger(data, files)
+                # `files` now carries minted patched TPUs with
+                # their wrappers underscored (see
+                # project.apply_minted_tpus): the TPU is the
+                # linked artifact, the wrapper pure audit.
             directory = Path(a.project_dir)
             directory.mkdir(parents=True, exist_ok=True)
             for filename, contents in files.items():
-                if filename.endswith(".TPU"):
-                    continue
                 path = directory / filename
                 if isinstance(contents, bytes):
                     path.write_bytes(contents)
                 else:
                     path.write_text(contents, newline="\n")
-            for filename, contents in files.items():
-                if not filename.endswith(".TPU"):
-                    continue
-                path = directory / filename
-                path.write_bytes(contents)
-                # Newer than its PAS source, so a later TPC run
-                # consumes the TPU instead of recompiling (the
-                # same choice the ledger link made by exclusion).
-                pas = directory / (filename[:-4] + ".PAS")
-                try:
-                    base = pas.stat().st_mtime if pas.exists() else 0.0
-                    newer = max(base + 5.0, path.stat().st_mtime)
-                    os.utime(path, (newer, newer))
-                except OSError:
-                    pass
             elapsed = f"{time.monotonic() - start:.1f}"
             done(f"{white(name)}: {yellow(len(files))} bundle files in "
                  f"{white(directory)} in {yellow(elapsed)}s")

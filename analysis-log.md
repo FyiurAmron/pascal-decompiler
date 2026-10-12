@@ -3868,3 +3868,22 @@ and (25, 0) throughout and are omitted.
   race in the workdir). Pinned by mint-standalone,
   rebuild-equivalence and exclusion unit tests; full suite
   285 passed, 2 skipped.
+
+- Underscore side artifacts, TPU-led ledger, silent patch skip 2026-10-12:
+  as soon as the minted TPU enters, the wrapper drops to
+  _Crt1.PAS/_Crt1.OBJ (retargeted `unit _Crt1;` +
+  `{$L _Crt1.OBJ}`, tags intact) and the ledger row moves
+  to Crt1.TPU (`[TPU == Crt.1 patch]`, dashed shares);
+  shadowed wrappers are skipped like OBJs. link_ledger now
+  returns the applied files (rows built from them), so the
+  ledger uses the TPU by construction; _link_sources drops
+  shadowed stems (no timestamp race anywhere - no same-stem
+  PAS competes, project dir needs no mtime hack). Standalone
+  wrapper compile fails (uses deps, Error 15) which is why
+  the side PAS must never reach TPC. Patch offer pre-checks
+  build_patch_record/find_matching_record before prompting:
+  identical records skip silently in all modes. Pinned by
+  apply/ledger-TPU unit tests, restructured refusal test,
+  and a link_ledger end-to-end (rename, TPU row at 1B4E,
+  EXE equals direct build); project-dir rebuild identical
+  (139664). Full suite 287 passed, 2 skipped.
