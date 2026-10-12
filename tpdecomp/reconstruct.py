@@ -730,6 +730,50 @@ def _qualify_writeln_sites(
     return qualified
 
 
+def _computed_text(group, var_names
+                   ) -> Optional[Tuple[str, int]]:
+    """(Pascal text, metric anchor) for a computed long group.
+
+    Item 4: sub/mul/shl shapes from the shared write_stmt
+    grammar (probes WWIDE in build/tmp/). Memorands must name
+    Integer variables - the `cdq` tail promotes signed (a Word
+    takes `xor dx, dx`, probe W5) - while immediates render
+    signed like Integer stores. Anything unnamed declines.
+    The anchor meters the group as one plain long (see
+    _write_extra_cost); the bundle gate trial-links every
+    converted statement, which has the last word.
+    """
+    def operand(op):
+        tag, val = op
+        if tag == "imm":
+            return (str(val - 0x10000 if val >= 0x8000 else val), None)
+        entry = var_names.get(val)
+        if entry is None or entry[1] != "integer":
+            return None
+        return (entry[0], val)
+
+    kind = group[0]
+    width = group[-1]
+    suffix = f":{width}" if width else ""
+    if kind == "shl":
+        entry = var_names.get(group[1])
+        if entry is None or entry[1] != "integer":
+            return None
+        return f"{entry[0]} * 2{suffix}", group[1]
+    if kind in ("sub", "mul"):
+        left = operand(group[1])
+        right = operand(group[2])
+        if left is None or right is None:
+            return None
+        (left_text, left_anchor), (right_text, right_anchor) = left, right
+        anchor = left_anchor if left_anchor is not None else right_anchor
+        base = f"{left_text} - {right_text}"
+        if kind == "mul":
+            return f"({base}) * {group[3]}{suffix}", anchor
+        return f"{base}{suffix}", anchor
+    return None
+
+
 def _body_write_sites(
         split: Split, helpers: Dict[int, HelperShape],
         var_names: Dict[int, Tuple[str, str]],
@@ -747,9 +791,10 @@ def _body_write_sites(
     suffices here. A site converts when its file names a
     Text variable, every string group's literal names a known
     pre-entry record, every long group names an Integer (a Word
-    operand widens with `xor dx, dx`, not `cdq` - probe W5), and no
-    computed long group rides the shape (probe W678: no rendering
-    yet). The taken range must span the shape's exact byte length
+    operand widens with `xor dx, dx`, not `cdq` - probe W5),
+    and every computed group renders through _computed_text
+    (sub/mul/shl shapes, probe WWIDE; anything else stays an
+    opaque long* that never converts). The taken range must span the shape's exact byte length
     with no label inside (a branch into the middle would lose its
     target) and the rendered line must fit TPC's 127-column limit
     (probe LL).
@@ -800,33 +845,45 @@ def _body_write_sites(
         if got is None:
             continue
         file_off, raw_groups, is_writeln, length = got
-        groups = tuple(
-            (g[0], g[2] if g[0] == "str" else g[1])
-            for g in raw_groups)
         taken = taken_from(n, length)
         if taken is None or file_off not in text_names:
             continue
         parts: List[str] = []
-        for kind, value in groups:
+        metric: List[Tuple[str, int]] = []
+        for group in raw_groups:
+            kind = group[0]
             if kind == "str":
-                text = literals.get(value)
+                text = literals.get(group[2])
                 if text is None:
                     parts = []
                     break
                 parts.append(_pas_string_literal(text))
+                metric.append(("str", group[2]))
             elif kind == "long":
-                entry = var_names.get(value)
+                entry = var_names.get(group[1])
                 if entry is None or entry[1] != "integer":
                     parts = []
                     break
-                parts.append(entry[0])
+                width = group[2] if len(group) > 2 else 0
+                parts.append(entry[0] + (f":{width}" if width else ""))
+                metric.append(("long", group[1]))
+            elif kind in ("sub", "mul", "shl"):
+                rendered = _computed_text(group, var_names)
+                if rendered is None:
+                    parts = []
+                    break
+                text, anchor = rendered
+                parts.append(text)
+                metric.append(("long", anchor))
             elif kind == "char":
-                parts.append(_pas_string_literal(bytes([value])))
+                parts.append(_pas_string_literal(bytes([group[1]])))
+                metric.append(("char", group[1]))
             else:
                 parts = []      # a computed long (probe W678)
                 break
         if not parts:
             continue
+        groups = tuple(metric)
         statement = (f"  {'WriteLn' if is_writeln else 'Write'}("
                      f"{_file_argument(text_names[file_off], file_off)}"
                      f"{', '.join(parts)});")

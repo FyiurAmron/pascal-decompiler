@@ -276,15 +276,20 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                 return None
             args.append(ctx.prefix + var[0])
         elif kind == "long":
+            if len(group) > 2 and group[2]:
+                # Explicit field widths render only in the main
+                # block (see _body_write_sites); units carry none.
+                return None
             var = ctx.variables.get(group[1])
             # `cdq` promotes signed: only an Integer regenerates it
             # (a Word takes `xor dx, dx`).
             if var is None or var[1] != "integer":
                 return None
             args.append(ctx.prefix + var[0])
-        elif kind == "long*":
+        elif kind in ("long*", "sub", "mul", "shl"):
             # Computed longs live only in body/pre-entry code; units
-            # carry none, and there is no rendering for them yet.
+            # carry none, and expression rendering lives in
+            # _body_write_sites, not here.
             return None
         elif kind == "char":
             args.append(_pas_string_literal(bytes([group[1]])))

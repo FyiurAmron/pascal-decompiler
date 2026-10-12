@@ -18,9 +18,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      linker provides System implicitly in every build, so
      convert every raw `call TPDR1C71 + xxxx` site to the
      Pascal statement lowering to that helper (demand
-     ledger in test_phantom_system_demand_ledger: 687
-     sites - mixed-chunk and dissolved-block write
-     residues plus equality/checks/reads/long-mul/str-insert;
+     ledger in test_phantom_system_demand_ledger: 667
+     sites - pre-entry-chunk write widths plus
+     equality/checks/reads/long-mul/str-insert;
      never grows; at zero demand
      `_demote_unreferenced_system` strips uses entries).
      No BASM/Pascal spelling names implicit System
@@ -72,9 +72,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    converted group trial-links through the bundle gate, which
    has the last word over the Error-124 estimate.
    Runtime-helper entry shapes live in `tpdecomp/helpers.py`.
-   - Body `Write`/`WriteLn` residue: convert mixed-chunk
-     and dissolved-block sites plus the 5 computed-long*
-     stayers.
+   - Body `Write`/`WriteLn` residue: sub/mul/shl values
+     and explicit widths convert (4 computed statements;
+     the `cbw` byte site regenerates under neither toolchain
+     and stays raw). Left: the 7 explicit-width statements
+     in pre-entry chunks (dispatch cascade - needs the
+     chunk commit path, not the body grammar).
    - Longint/shift/mul/div: no coherent family (body sites
      are blocked-write argument promotions; unit residue is
      singletons). Queued behind demand.

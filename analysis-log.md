@@ -3887,3 +3887,27 @@ and (25, 0) throughout and are omitted.
   and a link_ledger end-to-end (rename, TPU row at 1B4E,
   EXE equals direct build); project-dir rebuild identical
   (139664). Full suite 287 passed, 2 skipped.
+
+- Write widths + computed longs convert 2026-10-12 (TODO 1):
+  demand 687 -> 667 (-20), BOMBKI.PAS (1871, 6388). Classified
+  every body write_stmt hit by gate: 273 convertible, 5
+  computed-long, zero misses elsewhere. One WWIDE probe build
+  (build/tmp/wwide_probe.py) answered all six codegen questions:
+  `25 - I` -> mov/sub/cdq, `I * 2` -> shl/cdq, `I - J` ->
+  mov/sub/cdq, `(I - J) * 10` -> mov/sub/mov-dx/mul/cdq
+  (quirk included: TPC keeps cdq after mul), `I:10` ->
+  mov-ax-width, ShortInt -> cwde/cdq and Byte ->
+  xor-dx (both differ from BOMBKI F4B8's cbw, which neither
+  7.0 nor 7.01 regenerates - stays raw, version-blocked).
+  Grammar carries widths on long groups and structured
+  sub/mul/shl subgroups (unprobed spellings fall back to
+  long*); rendering gates memorands on Integer kind and
+  meters computed as plain longs, bundle gate trial-links.
+  The 7 explicit-width sites live in pre-entry chunks
+  (dispatch cascade, not body) - separate commit. B180's
+  `sub ax,[62]` is a standalone `I := I - (X-Y)*10`
+  assignment, a future family, not a Write arg. Pinned by
+  width/computed grammar tests, 4 rendered-statement
+  asserts, and updated pins (ratio, WriteLn 468 -> 472
+  single-file and dosbox, demand dict); full suite 289
+  passed, 2 skipped; BOMBKI links; smoke 3.1s.

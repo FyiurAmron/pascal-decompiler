@@ -2168,6 +2168,80 @@ def readln_call(insns: List[Insn], index: int,
     return file_off, str_off, maxlen, length
 
 
+def _width_at(insns: List[Insn], pos: int, total: int
+              ) -> Optional[Tuple[int, int]]:
+    """(field width, next position) for a Write value group, else None.
+
+    Item 4 statement catalog. An omitted width compiles to the
+    default zero word (`xor ax, ax ; push ax`); an explicit
+    width to `mov ax, imm16 ; push ax` (probe WWIDE in
+    build/tmp/wwide_probe.py: `Write(f, I:10)`). The immediate
+    is returned raw; every instruction must be reloc-free.
+    """
+    if pos + 2 > total:
+        return None
+    first, second = insns[pos], insns[pos + 1]
+    if second.mnemonic != "push" or second.raw != b"\x50" \
+            or second.reloc:
+        return None
+    if first.mnemonic == "xor" and first.raw == b"\x31\xc0" \
+            and not first.reloc:
+        return 0, pos + 2
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+            and len(first.raw) == 3 and not first.reloc:
+        return int.from_bytes(first.raw[1:3], "little"), pos + 2
+    return None
+
+
+def _value_operand(raw: bytes) -> Optional[Tuple[str, int]]:
+    """("mem", offset) or ("imm", value) for a mov-ax load, else None."""
+    if len(raw) == 3 and raw[:1] in (b"\xa1", b"\xb8"):
+        return (("mem" if raw[:1] == b"\xa1" else "imm"),
+                int.from_bytes(raw[1:3], "little"))
+    return None
+
+
+def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
+    """Structured long value for Integer arithmetic, else None.
+
+    Item 4 statement catalog. Straight-line shapes the WWIDE
+    probe (build/tmp/wwide_probe.py) proves byte-identical:
+    `A - B` (`mov ax` mem-or-imm, `sub ax` direct-mem),
+    `(A - B) * N` (plus `mov dx, imm16 ; mul dx`, quirk
+    included: TPC keeps the `cdq` tail after the multiply),
+    `A * 2` (`mov ax, mem ; shl ax, 1`). Operands return as
+    ("mem", offset) or ("imm", value). Every instruction must
+    be reloc-, call- and branch-free; anything else falls
+    back to the opaque long* form at the call site.
+    """
+    for ins in expr:
+        if ins.reloc or ins.far_call is not None \
+                or ins.branch_target is not None:
+            return None
+    raws = [ins.raw for ins in expr]
+    if len(raws) == 2:
+        first, second = raws
+        if first[:1] == b"\xa1" and len(first) == 3 \
+                and second == b"\xd1\xe0":
+            return ("shl", int.from_bytes(first[1:3], "little"))
+        left = _value_operand(first)
+        if left is not None and len(second) == 4 \
+                and second[:2] == b"\x2b\x06":
+            return ("sub", left,
+                    ("mem", int.from_bytes(second[2:4], "little")))
+        return None
+    if len(raws) == 4:
+        left = _value_operand(raws[0])
+        if left is not None and len(raws[1]) == 4 \
+                and raws[1][:2] == b"\x2b\x06" \
+                and raws[2][:1] == b"\xba" and len(raws[2]) == 3 \
+                and raws[3] == b"\xf7\xe2":
+            return ("mul", left,
+                    ("mem", int.from_bytes(raws[1][2:4], "little")),
+                    int.from_bytes(raws[2][1:3], "little"))
+    return None
+
+
 def write_stmt(insns: List[Insn], index: int,
                helpers: Dict[int, HelperShape]
                ) -> Optional[Tuple[int, Tuple[Tuple, ...], bool, int]]:
@@ -2180,11 +2254,14 @@ def write_stmt(insns: List[Insn], index: int,
         FileSetup := mov di, F ; push ds ; push di
         StrGroup  := mov di, L ; push cs|ds ; push di ; xor ax, ax ;
                      push ax ; call WriteStr
-        LongGroup := <value> ; cdq ; push dx ; push ax ; xor ax, ax ;
-                     push ax ; call WriteLong, where <value> is one
+        LongGroup := <value> ; cdq ; push dx ; push ax ; <width> ;
+                     call WriteLong, where <value> is one
                      `mov ax, [w]` (variable) or straight-line
                      arithmetic with no calls, branches, relocations,
-                     or file-setup opcodes (computed)
+                     or file-setup opcodes (computed), and <width> is
+                     `xor ax, ax ; push ax` (default zero) or
+                     `mov ax, imm16 ; push ax` (explicit field width,
+                     probe WWIDE)
         CharGroup := mov al, c ; push ax ; xor ax, ax ; push ax ;
                      call WriteChar
         Tail      := call WriteClose ; call IOResult            (Write)
@@ -2193,14 +2270,17 @@ def write_stmt(insns: List[Insn], index: int,
     A length-1 literal is a Char (`mov al, imm8`), never a string
     (probe W0). A bare `WriteLn;` (no groups) is not evidenced and
     does not match. Groups return as ("str", seg, off) with seg in
-    {"cs", "ds"}, ("long", off), ("long*", expr-raws), ("char",
-    byte). Helpers match by fingerprint, not offset; the three far
+    {"cs", "ds"}, ("long", off, width), ("long*", expr-raws),
+    ("sub", left, right), ("mul", left, right, factor),
+    ("shl", off), ("char", byte): computed subgroups carry
+    ("mem", offset) or ("imm", value) operands, and widths
+    are 0 for default. Helpers match by fingerprint, not offset; the three far
     calls carry relocated segment words but every setup
     instruction must be reloc-free. Every probe covers its group
     kind (W5 long/char, W678 bare-long, true string pair, string
-    variable); multi-group combinations reuse the same codegen
-    additively. Computed longs have no rendering yet, so they
-    identify but do not convert.
+    variable, WWIDE sub/mul/shl/width); multi-group combinations reuse the same codegen
+    additively. Unrecognized computed longs keep the opaque
+    long* form, which identifies but does not convert.
     """
     if index + 3 > len(insns):
         return None
@@ -2264,28 +2344,32 @@ def write_stmt(insns: List[Insn], index: int,
                     pos += 5
                     continue
         # Long group: simple variable first, computed scan after.
+        # The value may carry a default or explicit field width
+        # (see _width_at); strings and chars keep default widths.
         if pos + 7 <= total:
-            window = insns[pos:pos + 7]
+            window = insns[pos:pos + 5]
             if all(ins.mnemonic == want and not ins.reloc
                    and ins.raw.startswith(opcode) and len(ins.raw) == size
                    for ins, (want, opcode, size) in zip(
                        window, (("mov", b"\xa1", 3),
                                 ("cdq", b"\x99", 1),
                                 ("push", b"\x52", 1),
-                                ("push", b"\x50", 1),
-                                ("xor", b"\x31\xc0", 2),
                                 ("push", b"\x50", 1)))):
-                call = insns[pos + 6]
-                found = helpers.get(call.far_call[1]) \
-                    if call.far_call is not None else None
-                if call.mnemonic == "lcall" and found is not None \
-                        and found.name == "text_write_long":
-                    groups.append(("long", int.from_bytes(
-                        window[0].raw[1:3], "little")))
-                    used.extend(window[:6])
-                    used.append(call)
-                    pos += 7
-                    continue
+                width_at = _width_at(insns, pos + 4, total)
+                if width_at is not None:
+                    width, _ = width_at
+                    call = insns[pos + 6]
+                    found = helpers.get(call.far_call[1]) \
+                        if call.far_call is not None else None
+                    if call.mnemonic == "lcall" and found is not None \
+                            and found.name == "text_write_long":
+                        groups.append(("long", int.from_bytes(
+                            window[0].raw[1:3], "little"), width))
+                        used.extend(window[:4])
+                        used.extend(insns[pos + 4:pos + 6])
+                        used.append(call)
+                        pos += 7
+                        continue
         matched = False
         for stop in range(pos, min(pos + 10, total - 5)):
             ins = insns[stop]
@@ -2293,24 +2377,31 @@ def write_stmt(insns: List[Insn], index: int,
                     or ins.branch_target is not None \
                     or (ins.raw[:1] == b"\xbf" and len(ins.raw) == 3):
                 break
-            tail = insns[stop:stop + 6]
+            tail = insns[stop:stop + 4]
             if all(part.mnemonic == want and not part.reloc
                    and part.raw.startswith(opcode) and len(part.raw) == size
                    for part, (want, opcode, size) in zip(
                        tail, (("cdq", b"\x99", 1),
                               ("push", b"\x52", 1),
-                              ("push", b"\x50", 1),
-                              ("xor", b"\x31\xc0", 2),
                               ("push", b"\x50", 1)))):
+                width_at = _width_at(insns, stop + 3, total)
+                if width_at is None:
+                    continue
+                width, _ = width_at
                 call = insns[stop + 5]
                 found = helpers.get(call.far_call[1]) \
                     if call.far_call is not None else None
                 if call.mnemonic == "lcall" and found is not None \
                         and found.name == "text_write_long":
-                    groups.append(("long*", tuple(
-                        part.raw.hex() for part in insns[pos:stop])))
+                    value = _computed_value(insns[pos:stop])
+                    if value is None:
+                        value = ("long*", tuple(
+                            part.raw.hex() for part in insns[pos:stop]))
+                        groups.append(value)
+                    else:
+                        groups.append(value + (width,))
                     used.extend(insns[pos:stop])
-                    used.extend(tail[:5])
+                    used.extend(insns[stop:stop + 5])
                     used.append(call)
                     pos = stop + 6
                     matched = True

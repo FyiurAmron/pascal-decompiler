@@ -689,7 +689,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1867, 6496)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1871, 6388)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -1083,6 +1083,7 @@ def test_narrow_write_shapes_are_write_stmt_subset(bombki_analysis):
                          for g in shared[1]) == (
                              ("long", long1), ("str", lit),
                              ("long", long2), ("char", char))
+            assert all(g[2] == 0 for g in shared[1] if g[0] == "long")
             assert shared[2] is False
     assert (narrow, mixed) == (230, 29)
 
@@ -1270,6 +1271,86 @@ def test_write_stmt_general_shapes(bombki_analysis):
                                        0, set())), 0, shapes) is None
     assert write_stmt(list(disassemble(base + call(0x701) + call(0x5FE),
                                        0, set())), 0, shapes) is None
+
+
+def test_write_stmt_width_and_computed_shapes(bombki_analysis):
+    """Explicit widths and Integer-arithmetic long values.
+
+    Probes WWIDE (build/tmp/wwide_probe.py) prove each shape:
+    `Write(f, I:10)` keeps `mov ax, imm16` for the width,
+    `A - B` is mov/sub, `(A - B) * N` adds `mov dx, N ; mul
+    dx` under the same `cdq` tail, and `A * 2` is `shl ax, 1`.
+    Unprobed spellings (`shl ax, 2`, register subtractands)
+    fall back to the opaque long* form. BOMBKI carries all
+    four probed shapes live (one sub, one mul, one shl, one
+    const-sub); the `cbw` byte site matches nothing under
+    either toolchain (both emit `cwde`) and stays raw.
+    """
+    from tpdecomp.disasm import write_stmt
+    from tpdecomp.helpers import HelperShape
+    shapes = {0x789: HelperShape("text_write_long", 6, True, ""),
+              0x5DD: HelperShape("text_writeln", 4, True, ""),
+              0x5FE: HelperShape("text_write_close", 4, True, ""),
+              0x291: HelperShape("io_check", 0, False, "")}
+    call = lambda off: b"\x9a" + off.to_bytes(2, "little") + b"\x71\x1c"  # noqa: E731
+    setup = bytes.fromhex("bfa2071e57")
+    tail = call(0x789) + call(0x5FE) + call(0x291)
+
+    def run(hexs):
+        insns = list(disassemble(setup + bytes.fromhex(hexs) + tail,
+                                 0, set()))
+        return write_stmt(insns, 0, shapes)
+
+    # Explicit width flows through; default stays zero.
+    assert run("a11a02" "995250" "b80a0050")[1] == \
+        (("long", 0x21A, 10),)
+    assert run("a11a02" "995250" "31c050")[1] == (("long", 0x21A, 0),)
+    # Sub with each probed operand side; register form falls back.
+    assert run("a18201" "2b066200" "99525031c050")[1] == \
+        (("sub", ("mem", 0x182), ("mem", 0x62), 0),)
+    assert run("b81900" "2b069001" "99525031c050")[1] == \
+        (("sub", ("imm", 0x19), ("mem", 0x190), 0),)
+    assert run("a18201" "2bc8" "99525031c050")[1][0][0] == "long*"
+    # Mul wraps the sub pair; shl is times-two only.
+    assert run("a18201" "2b066200" "ba0a00f7e2" "99525031c050")[1] == \
+        (("mul", ("mem", 0x182), ("mem", 0x62), 10, 0),)
+    assert run("a18c01" "d1e0" "99525031c050")[1] == \
+        (("shl", 0x18C, 0),)
+    assert run("a18c01" "c1e002" "99525031c050")[1][0][0] == "long*"
+    # Live BOMBKI sites hit with identical structure.
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.helpers import shape_offsets
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, _ = bombki_analysis
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    body = list(split.body)
+    by_addr = {}
+    for n in range(len(body)):
+        got = write_stmt(body, n, helpers)
+        if got is not None:
+            by_addr[body[n].addr] = got[1]
+    assert [g[0] for g in by_addr[0xB102]] == ["str", "sub", "str"]
+    assert [g[0] for g in by_addr[0xB13D]] == ["str", "mul", "str"]
+    assert [g[0] for g in by_addr[0xCE50]] == ["str", "sub", "char"]
+    assert [g[0] for g in by_addr[0xF03E]] == ["str", "shl", "str"]
+
+
+def test_body_computed_writes_render_expressions(bombki_bundle):
+    """The four computed statements spell their arithmetic.
+
+    Each renders the WWIDE-probed spelling (sub, mul with the
+    cdq quirk, shl times-two, const-minus-variable) against
+    Integer variables, so the 20 raw helper lines drop while
+    the bundle gate holds the bytes.
+    """
+    bundle = bombki_bundle
+    main = bundle["BOMBKI.PAS"]
+    assert "TPD1BC4.G0182 - TPD1BC4.G0062, ' ZA DUZO" in main
+    assert "(TPD1BC4.G0182 - TPD1BC4.G0062) * 10, '% ENERGI" in main
+    assert "25 - TPD1BC4.G0190" in main
+    assert "TPD1BC4.G018C * 2" in main
 
 
 def test_str_const_assign_shape_recognised(bombki_text, bombki_analysis):
@@ -1518,7 +1599,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 468
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 472
     # 106 pre-entry plus 158 body then-block compares; the 23
     # far-goto exits dissolve back to assembler bytes through
     # far-goto feedback (test_body_string_ifs_emit pins the
@@ -1548,7 +1629,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 468
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 472
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
@@ -3664,7 +3745,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 687
+    assert len(calls) == 667
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -3690,8 +3771,8 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 154, "0701": 118, "05DD": 147, "0789": 159,
-        "09D7": 79, "067B": 9, "05FE": 2,
+        "0291": 150, "0701": 111, "05DD": 143, "0789": 155,
+        "09D7": 79, "067B": 8, "05FE": 2,
         "0BE4": 7, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
@@ -4293,7 +4374,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["1867", "6496", "22.3"]
+    assert rows["BOMBKI.PAS"][:3] == ["1871", "6388", "22.7"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).

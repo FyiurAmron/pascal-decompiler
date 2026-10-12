@@ -775,10 +775,13 @@ so only the segment word moves with a real reloc.
 
 ## Body Write/WriteLn statements (TP 7.0)
 
-The main block's 273 Write/WriteLn statements lower to
+The main block's 277 Write/WriteLn statements lower to
 native Pascal through `_body_write_sites` (230
-writeln_call, 29 write_mixed_call, 14 write_stmt); the 5
-computed-long* sites stay as bytes. Same shape
+writeln_call, 29 write_mixed_call, 18 write_stmt); the 1
+remaining computed-long* site stays as bytes (F4B8: `cbw`,
+which neither 7.0 nor 7.01 regenerates - both emit `cwde`).
+Sub/mul/shl values and explicit `:N` widths render from the
+WWIDE-probed shapes (unprobed spellings keep long*). Same shape
 machinery as the pre-entry pieces, drop+hoist: the
 write-owned literal records drop from the pre-entry db
 listing while TPC's pool regenerates them at the part
@@ -789,8 +792,8 @@ WLCOST..WLCOST4 in build/tmp/, ten shapes, residuals
 within +/-0.19); without the per-argument extra the
 part crosses 32759 and TPC rejects it. Each helper call
 moves its fixup from the original System segment to
-TPC's (+931 sites), dropping phantom TPDR1C71 demand
-1618 -> 687; the bundle gate stays byte-exact.
+TPC's (+951 sites), dropping phantom TPDR1C71 demand
+1618 -> 667; the bundle gate stays byte-exact.
 
 ## Unified statement engine
 
