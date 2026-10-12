@@ -4397,7 +4397,43 @@ def test_ledger_program_detection_and_origin_notes():
     assert origin_paragraph("{ original paragraph ZZQh }\n") is None
 
 
+def test_bundle_tpu_wins_by_exclusion():
+    """Prebuilt TPUs travel to the linker; their PAS never reaches TPC.
+
+    `link_objects` carries non-doc .TPU files alongside .OBJs,
+    `_link_sources` drops PAS stems backed by a TPU (no
+    timestamp race decides the build), and the ledger gives
+    TPUs no row of their own (the PAS counterpart carries
+    marker and pairing). Pure static checks, no toolchain.
+    """
+    from tpdecomp.ledger import _link_sources
+    from tpdecomp.project import link_objects
+    files = {
+        "OTCHLAN.PAS": "program Otchlan;\nuses Crt1;\nbegin\nend.\n",
+        "Crt1.PAS": "unit Crt1;\n{ patch Crt.1 }\n"
+                    "{ original paragraph 1B4Ch }\ninterface\n"
+                    "procedure ClrScr; far;\n{$L Crt1.OBJ}\n"
+                    "implementation\nprocedure ClrScr; external;\n"
+                    "begin\n  P000D;\nend.\n",
+        "Crt1.OBJ": b"obj",
+        "Crt1.TPU": b"tpu",
+        "TPD0CFB.PAS": "unit TPD0CFB;\ninterface\nprocedure TPDR0CFB;\n"
+                       "{$L TPD0CFB.OBJ}\nimplementation\n"
+                       "procedure TPDR0CFB; external;\nend.\n",
+        "TPD0CFB.OBJ": b"obj",
+        "_TPD1B44.PAS": "unit _TPD1B44;\n{ documentation only: stdlib Dos "
+                       "equivalent, never linked }\ninterface\nend.\n",
+        "_TPD1B44.OBJ": b"obj",
+    }
+    assert link_objects(files) == {
+        "Crt1.OBJ": b"obj", "Crt1.TPU": b"tpu", "TPD0CFB.OBJ": b"obj"}
+    sources = _link_sources(files)
+    assert set(sources) == {"OTCHLAN", "TPD0CFB", "_TPD1B44"}
+    assert "Crt1" not in sources
+
+
 def test_bundle_table_cells_and_markers(capsys):
+
     """Table cells align, markers dangle, link-only rows join."""
     from tpdecomp.cli import _bundle_table
     from tpdecomp.ledger import LedgerRow

@@ -49,7 +49,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      byte-exact; 1B44 demotes to stock Dos (GetTime at
      +0x36, MAP-pinned); 1B4C renamed to Crt1 linking
      verbatim patched bytes (recorded patch
-     tools/tp701.patches/crt.tpu.patch.1, see log).
+     tools/tp701.patches/crt.tpu.patch.1, see log;
+     the TPC-minted Crt1.TPU ships in the project dir
+     and a project-dir rebuild links the identical EXE).
      Per-procedure stock windows name all 20
      Crt bodies in 1B4C. Remaining:
      exact paragraphs (entry rebasing - includes literal

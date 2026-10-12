@@ -370,14 +370,6 @@ def main(argv=None) -> int:
         if not a.only_main:
             files = reconstruct_bundle(data, a.input, far_names=symbols,
                                        progress=log)
-            directory = Path(a.project_dir)
-            directory.mkdir(parents=True, exist_ok=True)
-            for filename, contents in files.items():
-                path = directory / filename
-                if isinstance(contents, bytes):
-                    path.write_bytes(contents)
-                else:
-                    path.write_text(contents, newline="\n")
             if a.verbose:
                 log("stock patches: scanning for patched units")
             # Prompt waiting never counts toward elapsed time.
@@ -387,8 +379,39 @@ def main(argv=None) -> int:
                 rows, version, note = None, None, None
             else:
                 if a.verbose:
-                    log("ledger: linking bundle")
-                rows, version, note = link_ledger(data, files)
+                    log("ledger: linking bundle (minting patched TPUs)")
+                rows, version, note, tpus = link_ledger(data, files)
+                # Minted patched TPUs (e.g. Crt1.TPU) join the
+                # project as the linked artifact TPC consumes -
+                # the artifact kind the original build used -
+                # while the PAS+OBJ wrapper stays as
+                # reconstruction source and audit.
+                files.update(tpus)
+            directory = Path(a.project_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            for filename, contents in files.items():
+                if filename.endswith(".TPU"):
+                    continue
+                path = directory / filename
+                if isinstance(contents, bytes):
+                    path.write_bytes(contents)
+                else:
+                    path.write_text(contents, newline="\n")
+            for filename, contents in files.items():
+                if not filename.endswith(".TPU"):
+                    continue
+                path = directory / filename
+                path.write_bytes(contents)
+                # Newer than its PAS source, so a later TPC run
+                # consumes the TPU instead of recompiling (the
+                # same choice the ledger link made by exclusion).
+                pas = directory / (filename[:-4] + ".PAS")
+                try:
+                    base = pas.stat().st_mtime if pas.exists() else 0.0
+                    newer = max(base + 5.0, path.stat().st_mtime)
+                    os.utime(path, (newer, newer))
+                except OSError:
+                    pass
             elapsed = f"{time.monotonic() - start:.1f}"
             done(f"{white(name)}: {yellow(len(files))} bundle files in "
                  f"{white(directory)} in {yellow(elapsed)}s")

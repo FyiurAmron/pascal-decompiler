@@ -3848,3 +3848,23 @@ and (25, 0) throughout and are omitted.
   marker, MAP-order/startup, stems and timing tests;
   BOMBKI byte-identical (gate); full suite 283 passed, 2
   skipped.
+
+- Provide Crt1.TPU to the project 2026-10-12:
+  the ledger link harvests TPC-minted patched-unit TPUs
+  into the project dir (18 files now, Crt1.TPU alongside
+  the PAS+OBJ wrapper, TPU mtime forced newer so later
+  TPC runs consume it). Probed: standalone unit compile
+  fails on wrapper dependencies (uses TPD1BAE, TPD1CDD -
+  Error 15), so the TPU comes from the full /M build, not
+  a separate step; the mint parses as unit Crt1 and links
+  without any Crt1 source (byte-identical EXE, 139664).
+  Minted TPUs carry one build-stamped byte (src-name area
+  +0x325, varies per build) while the linked EXE stays
+  deterministic - so TPU bytes are not pinned, EXE bytes
+  are. A project-dir rebuild (TPC timestamp choice) links
+  the identical EXE. Ledger unchanged (PAS row carries
+  marker and pairing; TPUs get no row; TPU-backed PAS
+  never reaches TPC - wins by exclusion, no timestamp
+  race in the workdir). Pinned by mint-standalone,
+  rebuild-equivalence and exclusion unit tests; full suite
+  285 passed, 2 skipped.

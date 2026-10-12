@@ -170,6 +170,9 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
     Pairing is by link name, case-insensitively: bundle unit
     names, doc-only real names from the stub note, and the main
     program file stem against the MAP's CODE segment names.
+    Prebuilt unit TPUs (e.g. Crt1.TPU) get no row of their own:
+    their PAS counterpart carries the row (marker, pairing),
+    and the TPU is the build product TPC consumes.
     """
     orig_mz = parse_mz(data)
     new_mz = parse_mz(exe)
@@ -259,16 +262,34 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
 _TOOLCHAINS = ("7.01", "7.0")
 
 
+def _link_sources(bundle: Dict[str, Union[str, bytes]]
+                ) -> Dict[str, str]:
+    """Unit PAS sources for the link, minus TPU-backed units.
+
+    A stem with a prebuilt TPU in the bundle (minted patched
+    units, e.g. Crt1) compiles from the TPU: its PAS stays in
+    the bundle as documentation and ledger pairing, but never
+    reaches TPC, so no timestamp race decides the build. The
+    main program never has a TPU (programs link to EXE).
+    """
+    backed = {fn[:-4].lower() for fn in bundle if fn.endswith(".TPU")}
+    return {fn[:-4]: contents for fn, contents in bundle.items()
+            if fn.endswith(".PAS") and isinstance(contents, str)
+            and fn[:-4].lower() not in backed}
+
+
 def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
                 ) -> Tuple[Optional[List[LedgerRow]], Optional[str],
-                           Optional[str]]:
+                           Optional[str], Dict[str, bytes]]:
     """Compile the bundle and compare its linked segments.
 
-    Returns (rows, toolchain version, skip reason): the
+    Returns (rows, toolchain version, skip reason, tpus): the
     per-file segment rows on success, else None rows with the
     reason no link happened (no toolchain, no DOSBox, TPC
-    errors). Never raises for link problems; files are already
-    written by the time this runs.
+    errors); `tpus` maps minted patched-unit TPUs
+    (e.g. Crt1.TPU) harvested from the build for the project
+    dir, empty when nothing minted. Never raises for link
+    problems; files are already written by the time this runs.
     """
     from .dosbox import compile_make, compiler_dir, dosbox_cmd
     from .mapfile import parse_map
@@ -276,19 +297,18 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
     version = next((v for v in _TOOLCHAINS if compiler_dir(v) is not None),
                    None)
     if version is None or dosbox_cmd() is None:
-        return (None, None, "no Turbo Pascal toolchain or DOSBox-X")
-    sources = {fn[:-4]: contents for fn, contents in bundle.items()
-               if fn.endswith(".PAS") and isinstance(contents, str)}
+        return (None, None, "no Turbo Pascal toolchain or DOSBox-X", {})
+    sources = _link_sources(bundle)
     stems = [fn[:-4] for fn in bundle
              if fn.endswith(".PAS") and isinstance(bundle[fn], str)
              and is_program(bundle[fn])]
     if not stems:
-        return (None, version, "link produced no EXE")
+        return (None, version, "link produced no EXE", {})
     try:
         out = compile_make(version, sources, stems[0],
                            objects=link_objects(bundle), timeout=600)
     except FileNotFoundError:
-        return (None, None, "no Turbo Pascal toolchain or DOSBox-X")
+        return (None, None, "no Turbo Pascal toolchain or DOSBox-X", {})
     exe = next((out[stem + ".EXE"] for stem in stems
                 if stem + ".EXE" in out), None)
     if exe is None:
@@ -298,9 +318,19 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
             errors.extend(line.strip() for line in log.splitlines()
                           if "Error" in line or "Fatal" in line)
         detail = "; ".join(errors[:3]) if errors else "link produced no EXE"
-        return (None, version, detail)
+        return (None, version, detail, {})
     mmap = next((out[stem + ".MAP"] for stem in stems
                  if stem + ".MAP" in out), None)
     if mmap is None:
-        return (None, version, "link produced no MAP")
-    return (build_ledger(data, bundle, exe, parse_map(mmap)), version, None)
+        return (None, version, "link produced no MAP", {})
+    tpus: Dict[str, bytes] = {}
+    for filename, contents in bundle.items():
+        if not filename.endswith(".PAS") or not isinstance(contents, str):
+            continue
+        if _PATCH_TAG.search(contents) is None:
+            continue
+        tpu_name = filename[:-4] + ".TPU"
+        if tpu_name in out:
+            tpus[tpu_name] = out[tpu_name]
+    return (build_ledger(data, bundle, exe, parse_map(mmap)), version, None,
+            tpus)

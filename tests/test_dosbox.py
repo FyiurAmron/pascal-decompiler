@@ -363,6 +363,38 @@ def test_otchlan_bundle_links_split_units():
     assert lm.resolve(dos_seg, 0x36) == ("Dos", "GetTime")
 
 
+def test_otchlan_minted_tpu_links_standalone():
+    """A TPC-minted Crt1.TPU links without its PAS+OBJ sources.
+
+    The full build absorbs the verbatim OBJ into the unit TPU;
+    relinking with only the TPU preplaced (no Crt1.PAS, no
+    Crt1.OBJ) yields a byte-identical EXE. That is the artifact
+    the project dir provides: the unit kind the original build
+    consumed, produced here by compilation, not binary surgery.
+    Minted TPUs carry one build-stamped byte (src-name area),
+    so cross-build TPU equality is not pinned - EXE equality is.
+    """
+    _require_toolchain("7.01")
+    original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
+    sources = {filename[:-4]: contents for filename, contents in bundle.items()
+               if filename.endswith(".PAS")}
+    ref = dosbox.compile_make("7.01", sources, "OTCHLAN",
+                              objects=link_objects(bundle))
+    assert "OTCHLAN.EXE" in ref, ref.get("OTCHLAN.LOG", b"").decode("latin1")
+    assert "Crt1.TPU" in ref
+    tpu = ref["Crt1.TPU"]
+    from tpdecomp import tpu as _tpu
+    assert _tpu.parse_tpu(tpu).name == "Crt1"
+    src2 = {stem: text for stem, text in sources.items() if stem != "Crt1"}
+    obj2 = {fn: blob for fn, blob in link_objects(bundle).items()
+            if fn != "Crt1.OBJ"}
+    obj2["Crt1.TPU"] = tpu
+    again = dosbox.compile_make("7.01", src2, "OTCHLAN", objects=obj2)
+    assert "OTCHLAN.EXE" in again, again.get("OTCHLAN.LOG", b"").decode("latin1")
+    assert again["OTCHLAN.EXE"] == ref["OTCHLAN.EXE"]
+
+
 def _run_exe(exe: bytes, name: str, stdin_text: bytes, timeout: int = 90):
     """Run an EXE under DOSBox-X with piped stdin, capturing stdout.
 

@@ -868,5 +868,12 @@ offsets, per-span offset/original/patched hex) plus
 re-parse-validated; `recreate_patched_tpu` roundtrips
 exactly). `-n`/non-TTY refuses with a note; the default
 asks interactively, and prompt waiting stays out of
-elapsed time. Provenance stays unknown (recorded in
+elapsed time. The ledger link harvests the TPC-minted
+patched-unit TPU into the project dir (Crt1.TPU alongside
+the PAS+OBJ wrapper, TPU mtime forced newer so later TPC
+runs consume it - the unit kind the original build used,
+produced here by compilation, not binary surgery; a
+project-dir rebuild links the identical EXE). Minted TPUs
+carry one build-stamped byte while the EXE stays
+deterministic. Provenance stays unknown (recorded in
 the file header); BPL 1.6 was not compared.

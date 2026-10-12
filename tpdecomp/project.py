@@ -28,14 +28,18 @@ if TYPE_CHECKING:
 
 
 def link_objects(files: Dict[str, Union[str, bytes]]) -> Dict[str, bytes]:
-    """Bundle OBJs actually linked: documentation-only units excluded.
+    """Bundle objects actually linked: documentation-only units excluded.
 
     Units renamed with a leading underscore document an extracted
     segment (currently stock standard-library equivalents) instead
     of contributing code, so their objects never reach the linker.
+    Prebuilt unit TPUs (minted patched units, e.g. Crt1.TPU)
+    travel alongside their PAS sources and are preplaced in the
+    workdir so TPC consumes them instead of recompiling.
     """
     return {filename: contents for filename, contents in files.items()
-            if filename.endswith(".OBJ") and not filename.startswith("_")
+            if filename.endswith((".OBJ", ".TPU"))
+            and not filename.startswith("_")
             and isinstance(contents, bytes)}
 
 
