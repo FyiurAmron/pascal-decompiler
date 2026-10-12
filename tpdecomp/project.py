@@ -14,7 +14,8 @@ from .reconstruct import (_pascal_ident, _undeclared_data, _var_items, analyse,
                           reconstruct)
 from .segments import (analyse_unit, proc_name, qualify_segments,
                        unit_init_entries)
-from .stockunits import (identify_stock_unit, match_stock_code,
+from .stockunits import (PatchedUnit, identify_stock_unit,
+                           match_stock_code, patched_unit_code,
                            scan_stock_windows, stock_entry_names,
                            whole_code_hits, window_entry_names)
 from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
@@ -335,7 +336,8 @@ def _cycle_impl_edges(members: List[int],
 
 
 def _entry_renames(paragraphs: List[int],
-                   unit_entries: Dict[int, Dict[int, str]]
+                   unit_entries: Dict[int, Dict[int, str]],
+                   keep: Optional[Set[int]] = None
                    ) -> Dict[Tuple[int, str], str]:
     """(para, base name) -> link-unique entry name.
 
@@ -344,14 +346,23 @@ def _entry_renames(paragraphs: List[int],
     pair has P0000 twice). The lowest-para unit keeps the base
     name, the rest gain a unit suffix. Deterministic;
     uncollided names map to themselves (DAG inputs unaffected).
+    Units in `keep` (renamed patched units, whose stock names
+    are authoritative) own their names but are never suffixed;
+    collisions resolve against the others instead.
     """
+    keep = keep or set()
     owners: Dict[str, List[int]] = {}
     for para in paragraphs:
         for name in set(unit_entries.get(para, {}).values()):
             owners.setdefault(name, []).append(para)
     renames: Dict[Tuple[int, str], str] = {}
     for name, paras in owners.items():
-        for para in sorted(paras)[1:]:
+        if any(para in keep for para in paras):
+            losers = [para for para in sorted(paras)
+                      if para not in keep]
+        else:
+            losers = sorted(paras)[1:]
+        for para in losers:
             renames[(para, name)] = f"{name}_U{para:04X}"
     return renames
 
@@ -467,6 +478,7 @@ def _strongly_connected(dependencies: Dict[int, Set[int]]) -> List[List[int]]:
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
+                       patch_dirs=None,
                       ) -> Dict[str, Union[str, bytes]]:
     """Return a compilable multi-file TP 7.0 project with linked code segments.
 
@@ -582,14 +594,43 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             proposed[paragraph] = stock_entry_names(hits)
     claimed: Dict[str, int] = {}
     window_spans: Dict[int, List[Tuple[int, int]]] = {}
+    live_names: Dict[int, Dict[int, str]] = {}
     for scan in scan_stock_windows(data, code_hits):
         agreed = window_entry_names([(off, name, build)
                                      for off, name, build in scan.names])
         if agreed and scan.paragraph in unit_entries:
             proposed.setdefault(scan.paragraph, {}).update(agreed)
+            live_names[scan.paragraph] = agreed
         if scan.spans:
             window_spans.setdefault(scan.paragraph, []).extend(
                 (off, length) for off, length, _, _ in scan.spans)
+    # Recorded patched TPUs match like stock (see patched_unit_code):
+    # a whole-block hit demotes to the renamed unit (Crt1), whose
+    # verbatim OBJ links while uses name the new unit. Patched
+    # names apply where live windows agree or are silent (a
+    # contradiction keeps the P-number instead); stock paths
+    # above never see patched hits.
+    patched_units = patched_unit_code(patch_dirs)
+    patched_by_unit: Dict[str, PatchedUnit] = {}
+    for pu in patched_units:
+        patched_by_unit.setdefault(pu.unit.lower(), pu)
+    patched_hits: Dict[int, list] = {}
+    patched_codes = [code for pu in patched_units for code in pu.codes]
+    if patched_codes:
+        patched_hits = whole_code_hits(
+            data, [p for p in code_units], registry=patched_codes)
+    for paragraph, hits in patched_hits.items():
+        if kinds.get(paragraph) != "unit":
+            continue
+        live = live_names.get(paragraph, {})
+        for hit in hits:
+            for entry_name, block_off in hit.entries:
+                off = hit.offset + block_off
+                if off not in unit_entries.get(paragraph, {}):
+                    continue
+                if live.get(off, entry_name) != entry_name:
+                    continue
+                proposed.setdefault(paragraph, {})[off] = entry_name
     for paragraph, names in proposed.items():
         for offset, proc in names.items():
             if offset in unit_entries[paragraph]:
@@ -665,14 +706,52 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         unit_name, symbol = code_units[paragraph]
         code_units[paragraph] = ("_" + unit_name, symbol)
 
+    # Recorded patches demote to renamed units (Crt1): a
+    # whole-block patched hit proves the bytes, the entries
+    # above carry stock names, and the verbatim OBJ links
+    # under the new name while uses name it (no TPU surgery,
+    # no precedence gamble - TPL wins over project-local
+    # TPUs and file/unit mismatch is Error 69, both probed).
+    # No doc-only stub (nothing leaves the bundle), no OMF
+    # gate (symbols and offsets stay - nothing vanishes), and
+    # no decode (recompiling would translate the patch away).
+    renamed: Dict[int, str] = {}
+    renamed_patch: Dict[int, Tuple[str, int]] = {}
+    for paragraph in code_units:
+        if kinds.get(paragraph) != "unit":
+            continue
+        if paragraph in demoted:
+            continue
+        hits = patched_hits.get(paragraph, [])
+        if not hits:
+            continue
+        units = {hit.unit for hit in hits}
+        if len({unit.lower() for unit in units}) != 1:
+            continue
+        entries = unit_entries.get(paragraph, {})
+        init_off = inits.get(paragraph)
+        if any(off != init_off and name == proc_name(off)
+               for off, name in entries.items()):
+            continue
+        pu = patched_by_unit.get(next(iter(units)).lower())
+        if pu is None:
+            continue
+        renamed[paragraph] = pu.unit
+        renamed_patch[paragraph] = (pu.base, pu.index)
+        _, symbol = code_units[paragraph]
+        code_units[paragraph] = (pu.unit, symbol)
+
     # OMF publics share one link namespace: rename colliding
     # P-numbered entries link-unique (see _entry_renames) before
     # anything consumes them. Demoted units never link, so only
-    # linked unit/system segments participate.
+    # linked unit/system segments participate. Renamed patched
+    # units own their stock names (never suffixed) while still
+    # anchoring collisions against the others.
     linked = [para for para in code_units
               if kinds.get(para) in ("unit", "system")
               and para not in demoted]
-    renames = _entry_renames(linked, unit_entries)
+    renames = _entry_renames(linked, unit_entries,
+                             keep=set(renamed))
     if renames:
         for para in linked:
             entries = unit_entries.get(para)
@@ -840,6 +919,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         candidates = []
         for paragraph, entries in unit_entries.items():
             if paragraph in demoted:
+                continue
+            if paragraph in renamed:
+                # Verbatim bytes carry the recorded patch;
+                # decoding would recompile it away.
                 continue
             if kinds.get(paragraph) != "unit":
                 continue
@@ -1105,6 +1188,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                                 by_unit.values())) + " }\n")
             unit_sources[unit_name + ".PAS"] = (
                 f"unit {unit_name};\n"
+                + (f"{{ patch {renamed_patch[start_para][0]}."
+                   f"{renamed_patch[start_para][1]} }}\n"
+                   if start_para in renamed_patch else "")
+                + (f"{{ original paragraph {start_para:04X}h }}\n"
+                   if start_para in renamed_patch else "")
                 + ("{ System unit segment: binary object kept "
                    "for linking, never decoded }\n"
                    if kinds.get(start_para) == "system" else "")

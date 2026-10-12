@@ -1,0 +1,35 @@
+# Stock-unit patch record. Provenance unknown: TPL/TPU
+# edit versus post-link EXE patch. Review before use.
+[patch]
+unit = Crt
+builds = 7.01, 7.0
+source = tools/tp701/TURBO.TPL
+source_sha256 = 025cf348b34b737f7db84e98b77041d25c7d62e6210e2c410e660f5149c05896
+tpu_offset = 0x9210
+block = 2
+block_tpu_offset = 0x7DB
+base = 0x3B
+[span.1]
+offset = 0x29
+original = a2
+patched = a3
+[span.2]
+offset = 0x2C
+original = a2
+patched = 40
+[span.3]
+offset = 0x2F
+original = a2
+patched = 58
+[span.4]
+offset = 0x32
+original = 40a2
+patched = ca00
+[span.5]
+offset = 0x36
+original = 8e06
+patched = 0026
+[span.6]
+offset = 0x3A
+original = bf6c00268a1d263a1d74fb268a1db8e4ff99e83c02f7d0f7d2b93700
+patched = 263b1d74fb43f7d099e84502f7d0f7d2b937003bd17205b8ffffeb02

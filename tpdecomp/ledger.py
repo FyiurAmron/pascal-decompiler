@@ -23,6 +23,27 @@ from .mz import parse_mz
 
 #: Bundle unit files: TPD1C71.PAS or _TPD1C71.PAS.
 _UNIT_FILE = re.compile(r"^_?TPD([0-9A-F]{4})\.PAS$")
+#: Program declaration line (units declare `unit X;` instead).
+_PROGRAM_DECL = re.compile(r"^\s*program\s+\w+\s*;", re.M)
+#: Original-paragraph comment on renamed units (Crt1.PAS keeps no
+#: paragraph in its name, unlike TPD1B4C.PAS).
+_ORIGIN_PARAGRAPH = re.compile(r"\{\s*original paragraph ([0-9A-F]{4})h\s*\}")
+
+
+def is_program(contents: str) -> bool:
+    """Whether PAS text declares a program (not a unit)."""
+    return _PROGRAM_DECL.search(contents) is not None
+
+
+def origin_paragraph(contents: str) -> Optional[int]:
+    """Segment paragraph from an `{ original paragraph XXXXh }` note."""
+    match = _ORIGIN_PARAGRAPH.search(contents)
+    if not match:
+        return None
+    try:
+        return int(match.group(1), 16)
+    except ValueError:
+        return None
 #: Doc-only note naming a standard-library equivalent (Crt path).
 _STDLIB_EQUIV = re.compile(r"documentation only: stdlib (\w+) equivalent")
 #: Doc-only note for the System unit (the system kind's only member).
@@ -41,6 +62,10 @@ _PROC_DECL = re.compile(r"^\s*procedure\s+(\w+)\s*[;(]", re.M)
 _ANON_ENTRY = re.compile(r"^P[0-9A-F]{4}(?:_U[0-9A-F]{4})?$")
 #: Segment-base publics are structural, not entries.
 _SEGMENT_SYMBOL = re.compile(r"^TPDR[0-9A-F]{4}$")
+
+
+#: Patch tag on renamed patched units: `{ patch Crt.1 }`.
+_PATCH_TAG = re.compile(r"\{\s*patch\s+([A-Za-z_]\w*)\.(\d+)\s*\}")
 
 
 def stock_evidence_units(contents: str) -> List[str]:
@@ -64,13 +89,18 @@ def stock_evidence_units(contents: str) -> List[str]:
 def unit_stock_marker(contents: str) -> str:
     """Grading marker for a linked unit stub's stock resemblance.
 
-    `!!` names a clearly identified unit that cannot demote:
-    System-kind stubs (demand keeps them linked) or stubs
-    whose every entry already carries a stock name (only
-    unrepointable references block them). `??` names partial
-    evidence - an init or code match with anonymous entries
-    left, like a patched Crt. No evidence renders plain.
+    A `{ patch Base.N }` tag demotes to the renamed patched
+    unit and renders first. Otherwise `!!` names a clearly
+    identified unit that cannot demote: System-kind stubs
+    (demand keeps them linked) or stubs whose every entry
+    already carries a stock name (only unrepointable
+    references block them). `??` names partial evidence - an
+    init or code match with anonymous entries left, like a
+    patched Crt. No evidence renders plain.
     """
+    tag = _PATCH_TAG.search(contents)
+    if tag:
+        return f"[PAS+OBJ == {tag.group(1)}.{tag.group(2)} patch]"
     if _SYSTEM_KEPT in contents:
         return "[PAS+OBJ !! System equiv]"
     units = stock_evidence_units(contents)
@@ -183,7 +213,8 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
 
     main_file = next((fn for fn in bundle
                       if fn.endswith(".PAS")
-                      and not _UNIT_FILE.match(fn)), None)
+                      and isinstance(bundle[fn], str)
+                      and is_program(bundle[fn])), None)
     mains = ([main_file] if main_file is not None else [])
     for filename in mains:
         stem = filename[:-4]
@@ -200,6 +231,19 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
         else:
             match = by_name.get(filename[:-4].lower())
             pair(para if para in orig_ranges else None, match, filename)
+    for filename in sorted(fn for fn in bundle
+                           if fn.endswith(".PAS")
+                           and not _UNIT_FILE.match(fn)
+                           and not (isinstance(bundle[fn], str)
+                                    and is_program(bundle[fn]))):
+        # Renamed linked units (Crt1.PAS): no paragraph in the
+        # name, so the `{ original paragraph XXXXh }` note pairs
+        # the original segment.
+        contents = bundle[filename]
+        text = contents if isinstance(contents, str) else ""
+        para = origin_paragraph(text)
+        match = by_name.get(filename[:-4].lower())
+        pair(para if para in orig_ranges else None, match, filename)
     for para in sorted(by_name.values()):
         if para not in seen_link and para in new_ranges:
             size = (new_ranges[para] - para) * 16
@@ -236,7 +280,8 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
     sources = {fn[:-4]: contents for fn, contents in bundle.items()
                if fn.endswith(".PAS") and isinstance(contents, str)}
     stems = [fn[:-4] for fn in bundle
-             if fn.endswith(".PAS") and not _UNIT_FILE.match(fn)]
+             if fn.endswith(".PAS") and isinstance(bundle[fn], str)
+             and is_program(bundle[fn])]
     if not stems:
         return (None, version, "link produced no EXE")
     try:

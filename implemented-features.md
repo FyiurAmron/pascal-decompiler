@@ -624,12 +624,13 @@ stock TPU that has one (Crt/Printer across 7.0, 7.01, 5.5, and BPL;
 WinCrt/WinPrn; System, Overlay, Dos and the rest have none) and matches
 a linked unit's init bytes with loader-relocated words wildcarded on
 both sides. Unit inits always link whole, so a match names what the
-EXE uses: BOMBKI 1C0Fh and OTCHLAN 1B4C are stock Crt code (1130/1130
-non-relocated bytes identical; only AssignCrt's installed driver word
-differs), while game units match nothing. OMF-backed unit stubs carry
-the match as a comment. Observed far-call entries still keep
-P{offset} names; promoting them to real Crt procedure names from the
-TPU entry table is open.
+EXE uses: BOMBKI 1C0Fh and OTCHLAN 1B4C run stock Crt
+init code (1130/1130 non-relocated bytes identical; only
+AssignCrt's installed driver word differs), while game
+units match nothing. OMF-backed unit stubs carry
+the match as a comment. Observed far-call entries take
+real Crt procedure names from per-procedure window
+matches (see below).
 
 Stock code blocks (`StockCode`/`match_stock_code`) cover every code
 block of all stock TPUs with the same literal discipline, so init-less
@@ -641,12 +642,18 @@ case-insensitive): uses clauses name Dos through the demoted
 mapping, linked-OBJ calls repoint at the stock entry public
 (GetTime stays at +0x36, MAP-pinned), and System units
 referenced only from linked OBJs survive demand via OMF pins.
-A patched body correctly matches nothing (OTCHLAN 1B4Ch stays
-init-identified as Crt while its video-detect region carries the game
-patch). Observed entries inside matched blocks promote to real
+A patched body matches stock nowhere whole-block
+(OTCHLAN 1B4Ch stays init-identified as Crt while its
+video-detect region carries the game patch); per-procedure
+windows name its intact bodies anyway (all 20 Crt names),
+and recorded patches demote to renamed units (Crt1):
+verbatim OBJ links under the new unit name while uses
+name it, with `{ patch Crt.1 }` and
+`{ original paragraph 1B4Ch }` notes pairing the ledger.
+Observed entries inside matched blocks promote to real
 TPU procedure names where 7.0/7.01 agree (BOMBKI 1C0Fh: ClrScr,
 Delay, KeyPressed, NoSound, ReadKey, Sound, TextBackground,
-TextColor; Dos GetTime); the patched 1B4Ch keeps P-numbers.
+TextColor; Dos GetTime).
 
 ## Emitted source reindentation
 
@@ -842,14 +849,24 @@ the same builds-agreement rule, while failing windows record
 minimal diff runs as patch spans (masked bytes start
 nothing). OTCHLAN 1B4C names all 20 Crt bodies this way
 with 6 spans (35 bytes); main's calls spell real
-names with zero P-numbers left. Spans block demotion (no
-link effect yet - reverting to stock would silently drop
-the patch). Detections surface patch records on demand
+names with zero P-numbers left. Recorded patches demote
+to renamed units: a whole-block patched hit proves the
+bytes, entries apply where live windows agree or are
+silent, and the verbatim OBJ links under the new unit
+name (Crt1) while uses name it - no TPU surgery (reparse
+fails on shifted offsets), no precedence gamble (TPL wins
+over project-local TPUs, file/unit mismatch is Error 69,
+all probed). No doc-only stub (nothing leaves), no OMF
+repointing (symbols and offsets stay), no decode (would
+recompile the patch away). Ledger rows grade
+`[PAS+OBJ == Crt.1 patch]` via a `{ patch Crt.1 }` tag.
+Detections surface patch records on demand
 (`de.py -p ... -y`): tools/tpXYZ.patches/<unit>.tpu.patch.N
 (minimal INI: unit, builds, source TPL + sha, TPU/block
 offsets, per-span offset/original/patched hex) plus
 <unit>.tpu.N (stock TPU slice with spans substituted,
 re-parse-validated; `recreate_patched_tpu` roundtrips
 exactly). `-n`/non-TTY refuses with a note; the default
-asks interactively. Provenance stays unknown (recorded in
+asks interactively, and prompt waiting stays out of
+elapsed time. Provenance stays unknown (recorded in
 the file header); BPL 1.6 was not compared.

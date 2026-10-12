@@ -346,10 +346,11 @@ def test_otchlan_bundle_links_split_units():
     assert "OTCHLAN.EXE" in rebuilt, rebuilt.get("OTCHLAN.LOG", b"").decode("latin1")
     assert "TPD0D57.TPU" in rebuilt
     assert "TPD13ED.TPU" in rebuilt
+    assert "Crt1.TPU" in rebuilt
     order = [name for _, name in sorted(
         parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1")).segments.items())]
     assert order == ["Otchlan", "TPD0CFB", "TPD17C6", "TPD0D57",
-                     "TPD13ED", "Dos", "TPD1B4C", "TPD1BAE",
+                     "TPD13ED", "Dos", "Crt1", "TPD1BAE",
                      "TPD1CDD", "System"]
     mz = parse_mz(rebuilt["OTCHLAN.EXE"])
     seg = mz.image[mz.cs * 16:]

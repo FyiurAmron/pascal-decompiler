@@ -232,7 +232,7 @@ def _object_marker(files, filename: str) -> str:
     return ""
 
 
-def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> None:
+def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> float:
     """Record detected stock-unit patches (see scan_stock_windows).
 
     `accept` True/False forces creation/refusal; None asks
@@ -240,12 +240,15 @@ def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> None:
     never hang). Records land under tools/tpXYZ.patches/ as
     <unit>.tpu.patch.N + <unit>.tpu.N. Never raises: patch
     recording is auxiliary to the decompilation itself.
+    Returns seconds spent waiting on the prompt (callers
+    exclude it from elapsed time).
     """
     from .stockunits import (scan_stock_windows, stock_patches_dir,
                              stock_tpu_image, write_stock_patch)
     scans = [s for s in scan_stock_windows(data) if s.spans]
     if not scans:
-        return
+        return 0.0
+    waited = 0.0
     for scan in scans:
         total = sum(len(new) for _, _, _, new in scan.spans)
         try:
@@ -271,7 +274,10 @@ def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> None:
                       file=sys.stderr)
                 continue
             print(f"  {question}", end="", file=sys.stderr, flush=True)
-            if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            asked = time.monotonic()
+            answer = sys.stdin.readline().strip().lower()
+            waited += time.monotonic() - asked
+            if answer not in ("y", "yes"):
                 continue
         try:
             patch_name, tpu_name, created = write_stock_patch(
@@ -283,6 +289,7 @@ def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> None:
         state = "recorded" if created else "already recorded"
         print(f"  patch {state}: {directory.name}/{patch_name} + "
               f"{tpu_name}", file=sys.stderr)
+    return waited
 
 
 def main(argv=None) -> int:
@@ -373,7 +380,8 @@ def main(argv=None) -> int:
                     path.write_text(contents, newline="\n")
             if a.verbose:
                 log("stock patches: scanning for patched units")
-            _offer_stock_patches(
+            # Prompt waiting never counts toward elapsed time.
+            start += _offer_stock_patches(
                 data, True if a.yes else False if a.no else None)
             if a.no_ledger:
                 rows, version, note = None, None, None

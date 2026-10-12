@@ -404,14 +404,20 @@ class WindowScan:
     spans: Tuple[Tuple[int, int, bytes, bytes], ...]  # (blk_off, len, orig, new)
 
 
-def whole_code_hits(data: bytes, paragraphs=None
+def whole_code_hits(data: bytes, paragraphs=None, registry=None
                     ) -> Dict[int, List[StockCodeHit]]:
-    """Whole-block stock hits per unit/system segment, deterministic."""
+    """Whole-block stock hits per unit/system segment, deterministic.
+
+    `registry` defaults to the installed stock blocks; patched
+    records pass their own entries (same matching discipline).
+    """
     from .segments import qualify_segments
     mz = parse_mz(data)
     bounds = {lo: (lo * 16, min(hi * 16, len(mz.image)))
               for lo, hi in mz.relocation_segment_ranges()}
     kinds = {seg.paragraph: seg.kind for seg in qualify_segments(data)}
+    if registry is None:
+        registry = stock_unit_code()
     out: Dict[int, List[StockCodeHit]] = {}
     for para in sorted(paragraphs) if paragraphs is not None else sorted(bounds):
         if kinds.get(para) not in ("unit", "system"):
@@ -420,7 +426,8 @@ def whole_code_hits(data: bytes, paragraphs=None
         out[para] = match_stock_code(
             bytes(mz.image[start:end]),
             {offset for holder, offset in mz.relocs
-             if holder == para})
+             if holder == para},
+            registry=registry)
     return out
 
 
@@ -745,3 +752,90 @@ def write_stock_patch(directory, scan: WindowScan, stock_tpu: bytes,
     (directory / patch_name).write_text(text)
     (directory / tpu_name).write_bytes(tpu_bytes)
     return patch_name, tpu_name, True
+
+
+@dataclass(frozen=True)
+class PatchedUnit:
+    """A recorded patched TPU with its bundle identity."""
+    unit: str          # bundle name, e.g. "Crt1" (base + record index)
+    base: str          # TPU-declared name, e.g. "Crt"
+    index: int         # record sequence number
+    source: str        # repo-relative .tpu.N path
+    codes: Tuple[StockCode, ...]
+
+
+def default_patches_dirs() -> List[Path]:
+    """Repo tools/tpXYZ.patches directories that exist, sorted."""
+    from .toolchain import repo_root
+    tools = repo_root() / "tools"
+    if not tools.is_dir():
+        return []
+    return sorted(p for p in tools.iterdir()
+                  if p.is_dir() and p.name.endswith(".patches"))
+
+
+def _patch_record_index(path: Path) -> Optional[int]:
+    """Sequence number from <unit>.tpu.patch.N, else None."""
+    match = re.fullmatch(r"(.+)\.tpu\.patch\.(\d+)", path.name)
+    if not match:
+        return None
+    return int(match.group(2))
+
+
+def patched_unit_code(directories=None) -> Tuple[PatchedUnit, ...]:
+    """StockCode entries from recorded patched TPUs, deterministic.
+
+    Each <unit>.tpu.patch.N with a valid sibling <unit>.tpu.N
+    contributes its code blocks under the bundle name
+    f"{base}{index}" (e.g. Crt1); orphans, malformed records
+    and unparseable TPUs are skipped. `directories` defaults
+    to the repo tools/tpXYZ.patches set; tests inject tmp dirs.
+    """
+    from . import tpu as _tpu
+    if directories is None:
+        directories = default_patches_dirs()
+    out: List[PatchedUnit] = []
+    for directory in sorted(Path(d) for d in directories):
+        try:
+            files = sorted(directory.iterdir())
+        except OSError:
+            continue
+        for path in files:
+            index = _patch_record_index(path)
+            if index is None:
+                continue
+            try:
+                patch = parse_patch_file(path.read_text())
+            except (OSError, ValueError):
+                continue
+            tpu_path = path.with_name(
+                f"{path.name[: -len(f'.patch.{index}')]}.{index}")
+            try:
+                data = tpu_path.read_bytes()
+                unit = _tpu.parse_tpu(data)
+            except (OSError, ValueError):
+                continue
+            if unit.name.lower() != patch.unit.lower():
+                continue
+            entries: Dict[int, List[Tuple[str, int]]] = {}
+            for proc in unit.procs:
+                for entry in unit.entries:
+                    if entry.index == proc.entry and entry.block is not None:
+                        entries.setdefault(entry.block, []).append(
+                            (proc.name, entry.offset))
+            codes = []
+            for block in unit.blocks:
+                code = bytes(block.code)
+                if not code:
+                    continue
+                codes.append(StockCode(
+                    unit=f"{patch.unit}{index}", build="patch",
+                    source=str(tpu_path), sha256="",
+                    block=block.index, code=code,
+                    masked=_mask_positions(
+                        code, [(r.offset, r.rtype) for r in block.relocs]),
+                    procs=tuple(sorted(entries.get(block.index, ())))))
+            out.append(PatchedUnit(
+                unit=f"{patch.unit}{index}", base=patch.unit,
+                index=index, source=str(tpu_path), codes=tuple(codes)))
+    return tuple(out)

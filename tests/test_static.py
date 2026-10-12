@@ -11,6 +11,7 @@ from tpdecomp.disasm import (Insn, db_note, disassemble, or_chain,
                              str_const_assign, str_eq_cmp, word_const_assign,
                              word_copy, writeln_call, write_mixed_call)
 from tpdecomp.helpers import HelperShape, shape_offsets
+from tpdecomp.ledger import is_program
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import (_BlockedByFarGoto, _Line, _asm_groups,
                                   _chunk_bounds, _convert_cross_chunk,
@@ -4003,7 +4004,7 @@ def test_otchlan_bundle_splits_cyclic_units(otchlan_bundle):
     iface_user = bundle["TPD13ED.PAS"]
     assert "uses TPD0D57" in iface_user.split("implementation")[0]
     follower = bundle["TPD17C6.PAS"]
-    assert "uses TPD0D57, TPD13ED, TPD1B4C, TPD1BAE;" in follower
+    assert "uses TPD0D57, TPD13ED, Crt1, TPD1BAE;" in follower
     # Every uses clause names each unit once: no circular
     # interface-uses survives for TPC to reject.
     for filename, contents in bundle.items():
@@ -4015,7 +4016,7 @@ def test_otchlan_bundle_splits_cyclic_units(otchlan_bundle):
                 names = [part.strip() for part in match.group(1).split(",")]
                 assert len(names) == len(set(names)), (filename, line)
     mains = [name for name in bundle if name.endswith(".PAS")
-             and not name.startswith("TPD") and not name.startswith("_TPD")]
+             and is_program(bundle[name])]
     assert mains == ["OTCHLAN.PAS"]
     assert "TPD0D57" in bundle["OTCHLAN.PAS"]
 
@@ -4040,7 +4041,8 @@ def test_otchlan_demotes_stock_dos_unit(otchlan_bundle):
     assert "TPD1B44.OBJ" not in bundle
     assert "_TPD1B44.OBJ" in bundle
     assert "_TPD1B44.OBJ" not in link_objects(bundle)
-    assert "TPD1B4C.PAS" in bundle
+    assert "TPD1B4C.PAS" not in bundle
+    assert "Crt1.PAS" in bundle and "Crt1.OBJ" in bundle
     main = bundle["OTCHLAN.PAS"]
     assert "Dos" in [part.strip() for line in main.splitlines()
                      if line.startswith("uses ")
@@ -4137,6 +4139,16 @@ def test_patch_cli_flags_and_refusal(tmp_path, capsys, monkeypatch):
     _cli._offer_stock_patches(data, None)
     assert "patch available" not in capsys.readouterr().err
 
+    import time as _time
+    ticks = iter([100.0, 105.0])
+    monkeypatch.setattr(_time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(sys, "stdin", _Tty("y\n"))
+    for name in ("crt.tpu.patch.1", "crt.tpu.1"):
+        (tmp_path / name).unlink()
+    waited = _cli._offer_stock_patches(data, None)
+    assert waited == 5.0
+    assert (tmp_path / "crt.tpu.patch.1").exists()
+
     p = tmp_path / "x.exe"
     p.write_bytes((Path(__file__).parent / "BOMBKI.EXE").read_bytes())
     with pytest.raises(SystemExit):
@@ -4188,13 +4200,16 @@ def test_otchlan_wrapper_init_section_regenerates_startup_call(otchlan_bundle):
 
     The original startup calls 1B4C:000D directly after System's
     init; TPC regenerates that call only from an init section,
-    so TPD1B4C runs its declared entry there. System-kind and
-    demoted units stay init-less (TPC's own System, the linked
-    stock unit).
+    so the renamed Crt1 unit runs its declared entry there
+    (verbatim patched bytes, init included). System-kind and
+    stock-demoted units stay init-less (TPC's own System, the
+    linked stock unit).
     """
-    init_unit = otchlan_bundle["TPD1B4C.PAS"]
+    init_unit = otchlan_bundle["Crt1.PAS"]
     assert "procedure P000D; far;" in init_unit
     assert "begin\n  P000D;\nend." in init_unit
+    assert "{ patch Crt.1 }" in init_unit
+    assert "{ original paragraph 1B4Ch }" in init_unit
     assert otchlan_bundle["TPD0D57.PAS"].rstrip().endswith("end.")
     assert otchlan_bundle["TPD0CFB.PAS"].rstrip().endswith("end.")
 
@@ -4355,6 +4370,31 @@ def test_stock_markers_grade_partial_vs_pinned():
              "{$L X.OBJ}\nimplementation\nend.\n")
     assert stock_evidence_units(multi) == ["Crt", "Dos"]
     assert unit_stock_marker(multi) == "[PAS+OBJ ?? Crt/Dos equiv]"
+    patched = ("unit Crt1;\n{ patch Crt.1 }\n"
+               "{ original paragraph 1B4Ch }\ninterface\n"
+               "procedure TPDR1B4C;\nprocedure ClrScr; far;\n"
+               "{$L Crt1.OBJ}\nimplementation\n"
+               "procedure ClrScr; external;\n"
+               "begin\n  P000D;\nend.\n")
+    assert unit_stock_marker(patched) == "[PAS+OBJ == Crt.1 patch]"
+
+
+def test_ledger_program_detection_and_origin_notes():
+    """Programs detect by declaration; renamed units pair by note.
+
+    `program X;` (not filename shape) selects the main file,
+    so real-named units like Crt1.PAS never pose as programs;
+    their `{ original paragraph XXXXh }` note pairs the
+    original segment. Pure text, no toolchain.
+    """
+    from tpdecomp.ledger import is_program, origin_paragraph
+    assert is_program("program Otchlan;\nbegin\nend.\n")
+    assert is_program("  program Foo ;\n")
+    assert not is_program("unit Crt1;\ninterface\nend.\n")
+    assert not is_program("begin\nend.\n")
+    assert origin_paragraph("{ original paragraph 1B4Ch }\n") == 0x1B4C
+    assert origin_paragraph("unit Crt1;\n") is None
+    assert origin_paragraph("{ original paragraph ZZQh }\n") is None
 
 
 def test_bundle_table_cells_and_markers(capsys):

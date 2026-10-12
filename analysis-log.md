@@ -3816,3 +3816,35 @@ and (25, 0) throughout and are omitted.
   (not in the minimal repo). Pinned by window/patch/
   CLI tests; slow OTCHLAN link green with renamed calls;
   full suite 282 passed, 2 skipped.
+
+- Demote to patched TPUs via renamed wrappers 2026-10-12:
+  recorded patches demote to Crt1 (not stock Crt): the
+  whole-matched patched block proves the bytes, entries
+  apply where live windows agree or are silent, and the
+  verbatim OBJ links under the new unit name while uses
+  name it. Two negative probes shaped this (both retained
+  as evidence): project-local CRT.TPU does NOT shadow the
+  TPL (TPL wins - a same-named patched TPU would link
+  stock silently), and TPC rejects file/unit name mismatch
+  (Error 69), so the artifact must declare Crt1 - but
+  binary TPU rename shifts absolute offsets (reparse
+  fails: code block sizes disagree with header), ruling
+  out TPU surgery without a full rewriter. Hence text
+  rename only (Crt1.PAS/OBJ, verbatim bytes, real entry
+  names, init section kept so startup still calls P000D);
+  no doc-only stub (nothing leaves), no OMF repointing
+  (symbols and offsets stay - TPDR1B4C resolves, entry
+  offsets are layout-identical), no decode (would
+  recompile the patch away). Ledger rows grade
+  `[PAS+OBJ == Crt.1 patch]` via a `{ patch Crt.1 }` tag;
+  program detection is content-based now (`program X;`,
+  so Crt1.PAS never poses as main) with `{ original
+  paragraph XXXXh }` pairing. Prompt waiting is excluded
+  from elapsed time (start += waited). MAP: Crt1 at 0x1B4E
+  with init working (stub calls relocated P000D); literal
+  far-call offsets into init-section units stay
+  entry-rebasing work (item 3, pre-existing - the old
+  wrapper shifted identically). Pinned by bundle-shape,
+  marker, MAP-order/startup, stems and timing tests;
+  BOMBKI byte-identical (gate); full suite 283 passed, 2
+  skipped.

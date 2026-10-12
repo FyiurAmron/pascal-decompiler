@@ -47,11 +47,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      honest uses, displaced before D57 - proven unavoidable,
      see analysis-log 2026-10-12). Every unit segment is
      byte-exact; 1B44 demotes to stock Dos (GetTime at
-     +0x36, MAP-pinned; 1B4C stays OBJ-backed - patched
-     Crt, see log). Per-procedure stock windows name all 20
-     Crt bodies in 1B4C; its 35-byte patch is recorded on
-     demand under tools/tp701.patches (see log). Remaining:
-     exact paragraphs (entry rebasing), the 65280 image
+     +0x36, MAP-pinned); 1B4C renamed to Crt1 linking
+     verbatim patched bytes (recorded patch
+     tools/tp701.patches/crt.tpu.patch.1, see log).
+     Per-procedure stock windows name all 20
+     Crt bodies in 1B4C. Remaining:
+     exact paragraphs (entry rebasing - includes literal
+     far-call offsets into init-section units, whose +stub
+     shift predates this work), the 65280 image
      bytes beyond the code segment, and linking recreated
      patched TPUs (consume tools/tpXYZ.patches).
    - Rebase OTCHLAN 1B4Ch entries (its video-detect region
