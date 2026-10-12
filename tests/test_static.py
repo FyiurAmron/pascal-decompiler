@@ -689,7 +689,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2065, 4504)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2067, 4504)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -1630,8 +1630,8 @@ def test_plain_span16_converts_ifs(bombki_text):
     # occurrences in non-or `if` lines, not line heads.
     if_lines = [line for line in text.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
-    assert sum(line.count("G0564 = '") for line in if_lines) == 278
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 37
+    assert sum(line.count("G0564 = '") for line in if_lines) == 288
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 27
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -3079,7 +3079,7 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
     assert (sum(line.count("G0564 = '") for line in if_lines)
-            + sum(line.count("G0564 <> '") for line in if_lines)) == 278 + 37
+            + sum(line.count("G0564 <> '") for line in if_lines)) == 288 + 27
     assert "if G0564 = 'KUP PACZEK' then begin" in found
     assert "if G0564 <> 'LISTA' then begin" in found
     # Or-chain disjuncts never convert alone (their terminal jump
@@ -4389,14 +4389,14 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
     assert rows["TPD129D.PAS"][:3] == ["2407", "237", "91.0"]
-    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12ED", "0",
+    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12EB", "0",
                                        "1288/1288"]
     assert rows["TPD0F5D.PAS"][:3] == ["600", "127", "82.5"]
     assert rows["TPD1BC4.PAS"][:3] == ["200", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2065", "4504", "31.4"]
+    assert rows["BOMBKI.PAS"][:3] == ["2067", "4504", "31.5"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -4671,7 +4671,17 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     assert sample is not None and sample.startswith("  if G0264 <> 'SYF'")
     assert sample.endswith(" then goto L0CEF;")
     main = bombki_bundle["BOMBKI.PAS"]
-    assert "TPD1BC4.G0564 <> 'CZLOWIEK' then goto L176C;" in main
+    # Straight-line bodies render structured (non-inverted).
+    import re
+    assert "  if TPD1BC4.G0264 = 'GARNITUR' then begin\n" \
+        "    WriteLn('MASZ NA SOBIE GRANITUR Z KOLCAMI ');\n" \
+        "  end;" in main
+    assert "  if TPD1BC4.G0264 = 'SYF' then begin" in main
+    cond_gotos = [line for line in main.splitlines()
+                  if re.match(r"\s*if .*G0564 (<>|=) '.*' "
+                              r"then goto L[0-9A-F]+;", line)]
+    assert len(cond_gotos) == 38
+    assert "TPD1BC4.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 
 def test_ledger_uses_tpu_row():

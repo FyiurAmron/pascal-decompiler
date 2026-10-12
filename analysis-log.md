@@ -3994,3 +3994,15 @@ and (25, 0) throughout and are omitted.
   trial-links). Pinned by family test, fixup tally (+48
   incl. 4 non-G0564), and updated pins; full suite 291
   passed, 2 skipped; BOMBKI and OTCHLAN link; smoke 2.6s.
+
+- Structured chunk conds 2026-10-12 (TODO 1): straight-line
+  bodies render `if nat then begin ... end;` (non-inverted)
+  instead of goto-form; bodies carrying jumps keep gotos
+  (10 structured, 38 goto of 48 chunk conds; demand
+  unchanged at 270, fixups unchanged). Quietly load-bearing
+  detail: the emitter recurses into emit_one for the body,
+  so nested converts compose; the header carries no refs
+  (like plain csite) and dead Pascal defs self-drop.
+  Pinned by rewritten family asserts (exact GARNITUR block,
+  38 cond gotos) and updated occurrence pins (polarity
+  flips conserve totals); full suite green; both EXEs link.

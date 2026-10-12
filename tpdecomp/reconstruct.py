@@ -1949,10 +1949,42 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     return advance
             wcond = chunk_conds.get(i.addr) if chunk_conds else None
             if wcond is not None:
-                # String-compare goto-ifs in chunks (item 4): the
-                # statement pre-rendered at qualify time; the jump
-                # target stays referenced, so no else machinery is
-                # needed whatever follows.
+                # String-compare ifs in chunks (item 4): bodies
+                # without jumps render structured (`if nat then
+                # begin ... end;`); bodies carrying jumps keep the
+                # goto form (the target stays referenced either
+                # way, so no else machinery is needed).
+                _, length, target = wcond
+                sub = idx + 8
+                straight = True
+                while sub < len(insns) and insns[sub].addr < target:
+                    if (insns[sub].branch_target is not None
+                            and insns[sub].mnemonic not in
+                            ("call", "lcall")) \
+                            or insns[sub].mnemonic in \
+                            ("ret", "retf", "lret", "iret"):
+                        straight = False
+                        break
+                    sub += 1
+                if straight and sub < len(insns) \
+                        and insns[sub].addr == target:
+                    entry = conds.get(i.addr) if conds else None
+                    if entry is not None and entry[0] in string_names \
+                            and entry[1] in literals:
+                        var_off, literal, _, _, cond = entry
+                        lines.append(_Line(
+                            f"  if {string_names[var_off]} {cond} "
+                            f"{_pas_string_literal(literals[literal])} "
+                            f"then",
+                            nbytes=length, stmt=True,
+                            span=(i.addr, i.addr + length)))
+                        lines.append(_Line("  begin", stmt=True))
+                        sub = idx + 8
+                        while sub < len(insns) \
+                                and insns[sub].addr < target:
+                            sub = emit_one(sub)
+                        lines.append(_Line("  end;", stmt=True))
+                        return sub
                 statement, length, target = wcond
                 lines.append(_Line(statement, nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length),

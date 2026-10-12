@@ -90,9 +90,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      unit-gotoif machinery), byte chains (no byte kind),
      computed compares, and one bool-helper alias (doctrine).
    - Dispatch chains via goto/if-else: single-shape
-     str_eq edges convert as chunk goto-ifs (48, own Pascal
-     label per target plus same-span gate); left are
-     else-bearing tails and numeric/case dispatch nests -
+     str_eq edges convert in chunks (48 - straight-line
+     bodies structured non-inverted, jump bodies keep
+     goto-form); left are else-bearing tails and
+     numeric/case dispatch nests -
      no else/case machinery exists in any output; needs
      else-capable lowering proven by probe, then per-site
      triage.
