@@ -355,20 +355,79 @@ def _entry_renames(paragraphs: List[int],
 
 
 def _uses_clause(code_units: Dict[int, Tuple[str, str]],
-                  deps: Set[int], impl: Set[int], interface: bool) -> str:
+                  deps: Set[int], impl: Set[int], interface: bool,
+                  demoted: Dict[int, str]) -> str:
     """One side of the interface/implementation uses split.
 
     `deps` are partner paragraphs, `impl` the subset referenced
     from the implementation section. interface=True renders the
     rest for the interface section and vice versa; an empty side
-    renders "" (no clause). Non-cycle members keep every edge
+    renders "" (no clause). Partners naming demoted stock units
+    use the real unit name. Non-cycle members keep every edge
     in the implementation clause exactly as before.
     """
     side = sorted(set(deps) - set(impl)) if interface else sorted(impl)
     if not side:
         return ""
     return "uses " + ", ".join(dict.fromkeys(
-        code_units[target][0] for target in side)) + ";\n"
+        demoted.get(target, code_units[target][0])
+        for target in side)) + ";\n"
+
+
+#: Preferred stock build order when several toolchains spell one
+#: unit's name differently (Pascal is case-insensitive: `Dos`
+#: in 7.x TPUs, `DOS` in 5.5). Anything else ranks last,
+#: lexicographic tie-break - deterministic either way.
+_STOCK_BUILD_PREFERENCE = ("7.01", "7.0", "5.5")
+
+
+def _stock_unit_name(units: List[str], builds: List[str]) -> str:
+    """Deterministic demoted name for one stock unit's spellings."""
+    ranked = sorted(
+        {( _STOCK_BUILD_PREFERENCE.index(build)
+           if build in _STOCK_BUILD_PREFERENCE else 99, unit)
+         for unit, build in zip(units, builds)})
+    return ranked[0][1]
+
+
+def _demotable_refs(data: bytes, mz, paragraph: int,
+                    code_units: Dict[int, Tuple[str, str]],
+                    kinds: Dict[int, str], vanishing: Set[int],
+                    unit_entries: Dict[int, Dict[int, str]]
+                    ) -> Optional[Dict[Tuple[int, int], str]]:
+    """Repoints for OMF references into a demotion candidate, or None.
+
+    Each linked OBJ naming the candidate's segment must be a far
+    call or jump (opcodes 9Ah/0EAh three bytes before the segment
+    word) into a stock-named entry: its fixup repoints at the
+    entry public (same linked offset - the stock blocks place
+    whole), while data words and anonymous entries cannot, and
+    block the demotion. References from vanishing OBJs (never
+    linked) and from the main program (Pascal-level, renamed
+    through uses) need nothing. Keys are (holder paragraph,
+    absolute site).
+    """
+    image = mz.image
+    entries = unit_entries.get(paragraph, {})
+    repoints: Dict[Tuple[int, int], str] = {}
+    for holder_seg, offset in mz.relocs:
+        site = holder_seg * 16 + offset
+        if site + 2 > len(image) or mz.word(site) != paragraph:
+            continue
+        if holder_seg == paragraph or holder_seg not in code_units:
+            continue
+        if holder_seg in vanishing:
+            continue
+        if kinds.get(holder_seg) not in ("unit", "system"):
+            continue
+        if offset < 3 or image[site - 3] not in (0x9A, 0xEA):
+            return None
+        target = int.from_bytes(image[site - 2:site], "little")
+        name = entries.get(target)
+        if name is None or name == proc_name(target):
+            return None
+        repoints[(holder_seg, site)] = name
+    return repoints
 
 
 def _strongly_connected(dependencies: Dict[int, Set[int]]) -> List[List[int]]:
@@ -552,18 +611,49 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # its offsets, so both stay linked as extracted OMF by
     # the same rule that lets a clean unit through.
     inits = unit_init_entries(data)
+    provisional: List[int] = []
     for paragraph in code_units:
         if kinds.get(paragraph) != "unit":
             continue
         units = {hit.unit for hit in code_hits.get(paragraph, [])}
-        if len(units) != 1:
+        # Pascal identifiers are case-insensitive: the same
+        # unit is spelled `Dos` in 7.x TPUs and `DOS` in 5.5.
+        if len({unit.lower() for unit in units}) != 1:
             continue
         entries = unit_entries.get(paragraph, {})
         init_off = inits.get(paragraph)
         if any(off != init_off and name == proc_name(off)
                for off, name in entries.items()):
             continue
-        demoted[paragraph] = next(iter(units))
+        provisional.append(paragraph)
+    # OMF references from linked OBJs into a demotion candidate
+    # must repoint at stock entry publics (see _demotable_refs):
+    # the candidate's segment symbol vanishes with its OBJ.
+    # Anything unrepointable keeps its unit OBJ-backed. Holders
+    # that stay linked count their references, so blocking runs
+    # to a fixpoint (references only grow as fewer OBJs vanish).
+    vanishing = set(provisional)
+    found: Dict[int, Dict[Tuple[int, int], str]] = {}
+    while True:
+        blocked = set()
+        for paragraph in vanishing:
+            refs = _demotable_refs(data, mz, paragraph, code_units,
+                                   kinds, vanishing, unit_entries)
+            if refs is None:
+                blocked.add(paragraph)
+            else:
+                found[paragraph] = refs
+        if not blocked:
+            break
+        vanishing -= blocked
+        for paragraph in blocked:
+            found.pop(paragraph, None)
+    repoints: Dict[Tuple[int, int], str] = {}
+    for paragraph in vanishing:
+        repoints.update(found[paragraph])
+        demoted[paragraph] = _stock_unit_name(
+            [hit.unit for hit in code_hits.get(paragraph, [])],
+            [hit.build for hit in code_hits.get(paragraph, [])])
         unit_name, symbol = code_units[paragraph]
         code_units[paragraph] = ("_" + unit_name, symbol)
 
@@ -614,6 +704,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             dep = host_of.get(target_segment, target_segment)
             if dep != source_segment and dep in code_units:
                 dependencies[source_segment].add(dep)
+
+    # Fixups into demoted units repoint at stock entry publics
+    # (see _demotable_refs): the segment symbol vanishes with
+    # the unlinked OBJ, while the entry keeps its linked
+    # offset - the stock blocks place whole.
+    for (holder, site), entry_name in repoints.items():
+        start, _ = segment_bounds[holder]
+        if site - start in segment_relocations.get(holder, {}):
+            segment_relocations[holder][site - start] = entry_name
 
     # True cycles (mutual reachability) split into separate units
     # below via interface/implementation uses (see
@@ -931,7 +1030,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     else f"procedure {extra};\n"
                     for extra in member_extras))
                 for target in sorted(dependencies[member]):
-                    target_name = code_units[target][0]
+                    target_name = demoted.get(target,
+                                              code_units[target][0])
                     if target_name != unit_name \
                             and target_name not in uses_names:
                         uses_names.append(target_name)
@@ -1007,7 +1107,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 + "interface\n"
                 + (_uses_clause(code_units, dependencies[start_para],
                                 impl_partners.get(start_para, ()),
-                                interface=True)
+                                interface=True, demoted=demoted)
                    if start_para in in_cycle else "")
                 + f"procedure {symbol};\n"
                 + declarations
@@ -1015,10 +1115,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 "implementation\n"
                 + (_uses_clause(code_units, dependencies[start_para],
                                 impl_partners.get(start_para, ()),
-                                interface=False)
+                                interface=False, demoted=demoted)
                    if start_para in in_cycle
                    else ("uses " + ", ".join(dict.fromkeys(
-                       code_units[target][0]
+                       demoted.get(target, code_units[target][0])
                        for target in sorted(dependencies[start_para]))) + ";\n"
                          if dependencies[start_para] else ""))
                 + f"procedure {symbol}; external;\n"

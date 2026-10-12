@@ -229,13 +229,14 @@ def test_units_round_trip(tp):
 
 
 def test_dos_unit_bundle_annotates_code_match():
-    """A `uses Dos` program links the date/time block with its note.
+    """A `uses Dos` program demotes the date/time block to stock Dos.
 
     The Dos unit segment carries no init, so only the code matcher
-    fires; the stub stays an opaque OMF object whose bytes rebuild
-    exactly, and the comment names the match. The observed GetTime
-    entry uses its real name in the stub and in the main program,
-    which the rebuild links.
+    fires; the fully renamed entry set demotes the wrapper to
+    doc-only (never linked - stock Dos links from the TPL), the
+    stub comment names the match, and the observed GetTime entry
+    uses its real name in the stub and in the main program,
+    which the rebuild links with the block byte-identical.
     """
     _require_toolchain("7.01")
     output = dosbox.compile_all("7.01", {"DU": (
@@ -244,18 +245,22 @@ def test_dos_unit_bundle_annotates_code_match():
     assert "DU.EXE" in output, output.get("DU.LOG", b"").decode("latin1")
     original_data = output["DU.EXE"]
     bundle = reconstruct_bundle(original_data, "DU.EXE")
-    stubs = [name for name in bundle if name.startswith("TPD")
+    stubs = [name for name in bundle if name.startswith("_TPD")
              and name.endswith(".PAS")]
     dos_stubs = [name for name in stubs
                  if "{ stock code match: Dos (" in bundle[name]]
     assert len(dos_stubs) == 1
     unit = dos_stubs[0]
-    assert "procedure GetTime; far;" in bundle[unit]
+    assert "procedure GetTime;" in bundle[unit] \
+        or "procedure GetTime(var" in bundle[unit]
     assert "procedure P0036" not in bundle[unit]
+    assert unit.replace("_TPD", "TPD").replace(".PAS", ".OBJ") \
+        not in link_objects(bundle)
     mains = [name for name in bundle if name.endswith(".PAS")
              and not name.startswith("TPD") and not name.startswith("_TPD")]
     assert len(mains) == 1
     assert "GetTime" in bundle[mains[0]]
+    assert ", Dos;" in bundle[mains[0]] or "uses Dos;" in bundle[mains[0]]
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
     objects = link_objects(bundle)
@@ -267,7 +272,7 @@ def test_dos_unit_bundle_annotates_code_match():
                if seg.kind == "unit"]
     link_map = parse_map(rebuilt["DU.MAP"].decode("latin1"))
     linked = next(segment for segment, name in link_map.segments.items()
-                  if name == unit[:-4])
+                  if name == "Dos")
     assert original.image[para * 16:para * 16 + 128] == \
         new.image[linked * 16:linked * 16 + 128]
 
@@ -344,13 +349,17 @@ def test_otchlan_bundle_links_split_units():
     order = [name for _, name in sorted(
         parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1")).segments.items())]
     assert order == ["Otchlan", "TPD0CFB", "TPD17C6", "TPD0D57",
-                     "TPD13ED", "TPD1B44", "TPD1B4C", "TPD1BAE",
+                     "TPD13ED", "Dos", "TPD1B4C", "TPD1BAE",
                      "TPD1CDD", "System"]
     mz = parse_mz(rebuilt["OTCHLAN.EXE"])
     seg = mz.image[mz.cs * 16:]
     head = disassemble(bytes(seg[mz.ip:mz.ip + 32]), mz.ip, set())
     assert head[0].mnemonic == "lcall" and head[0].far_call[1] == 0
     assert head[1].mnemonic == "lcall" and head[1].far_call[1] == 0
+    lm = parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1"))
+    dos_seg = next(seg for seg, name in lm.segments.items()
+                   if name == "Dos")
+    assert lm.resolve(dos_seg, 0x36) == ("Dos", "GetTime")
 
 
 def _run_exe(exe: bytes, name: str, stdin_text: bytes, timeout: int = 90):

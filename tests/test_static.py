@@ -4020,6 +4020,47 @@ def test_otchlan_bundle_splits_cyclic_units(otchlan_bundle):
     assert "TPD0D57" in bundle["OTCHLAN.PAS"]
 
 
+def test_otchlan_demotes_stock_dos_unit(otchlan_bundle):
+    """1B44 links stock Dos instead of an OBJ-backed wrapper.
+
+    The 128-byte segment is one Dos code block verbatim
+    (GetDate/GetTime/SetDate/SetTime in 7.0, 7.01 and 5.5
+    spellings - Pascal is case-insensitive, so `Dos` vs
+    `DOS` is one unit, not two). Its single entry renamed
+    to GetTime, demotion replaces the wrapper with `uses
+    Dos`; the one linked-OBJ call into it repoints at the
+    stock entry public (pinned by MAP offset in the link
+    test). The patched Crt in 1B4C stays OBJ-backed - its
+    video-detect body matches no stock layout.
+    """
+    from tpdecomp.project import link_objects
+    bundle = otchlan_bundle
+    assert "TPD1B44.PAS" not in bundle
+    assert "_TPD1B44.PAS" in bundle
+    assert "TPD1B44.OBJ" not in bundle
+    assert "_TPD1B44.OBJ" in bundle
+    assert "_TPD1B44.OBJ" not in link_objects(bundle)
+    assert "TPD1B4C.PAS" in bundle
+    main = bundle["OTCHLAN.PAS"]
+    assert "Dos" in [part.strip() for line in main.splitlines()
+                     if line.startswith("uses ")
+                     for part in line[len("uses "):-1].split(",")]
+    d57 = bundle["TPD0D57.PAS"]
+    assert "Dos" in [part.strip() for line in d57.splitlines()
+                     if line.startswith("uses ")
+                     for part in line[len("uses "):-1].split(",")]
+
+
+def test_stock_unit_name_prefers_newest_spelling():
+    """`Dos` (7.x) wins over `DOS` (5.5), deterministically."""
+    from tpdecomp.project import _stock_unit_name
+    assert _stock_unit_name(["Dos", "Dos", "DOS"],
+                            ["7.0", "7.01", "5.5"]) == "Dos"
+    assert _stock_unit_name(["DOS", "Dos"],
+                            ["5.5", "7.0"]) == "Dos"
+    assert _stock_unit_name(["Crt"], ["7.01"]) == "Crt"
+
+
 def test_otchlan_wrapper_init_section_regenerates_startup_call(otchlan_bundle):
     """A startup-called app-unit init gains a `begin...end.` section.
 

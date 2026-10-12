@@ -3752,3 +3752,39 @@ and (25, 0) throughout and are omitted.
   merge test, the init-section test, and MAP-order plus
   startup-call asserts in the link test. Exact paragraphs
   still await entry rebasing (item 3).
+
+- OTCHLAN stock units demote 2026-10-12: every OTCHLAN unit
+  emitted [PAS+OBJ] although 1B44 is stock Dos and 1B4C runs
+  a Crt init. Per-segment evidence: match_stock_code over
+  all segments finds only 1B44 (Dos block 1, 3 hits: 7.0,
+  7.01 `Dos` + 5.5 `DOS`, GetDate/GetTime/SetDate/SetTime
+  at block offsets 0/54/34/91, placed whole at segment
+  offset zero) and System 1BAE (35 hits); everything else
+  is custom game code. Two distinct causes, two verdicts:
+  (1) 1B44 failed demotion only on the single-unit gate -
+  `Dos` vs `DOS` is one unit (Pascal is
+  case-insensitive), so the gate folds case and picks the
+  newest spelling deterministically (`_stock_unit_name`).
+  Demoting then needed three companion fixes, each
+  gate-verified: wrapper uses clauses map demoted names
+  (previously only decoded units and main did - latent,
+  BOMBKI never hit it), linked-OBJ calls into the demoted
+  segment repoint at the stock entry public (D57's GetTime
+  call keeps offset 0x36 - the stock blocks place whole;
+  data words and anonymous entries still block demotion
+  via `_demotable_refs` fixpoint), and System units
+  referenced only from linked OBJs survive demand via OMF
+  pins (bare uses mentions still do not count, preserving
+  the 687-to-zero ratchet). Dos lands at 0x1B46 with
+  GetTime at +0x36 (MAP resolve-pinned), segment size
+  identical (128B). (2) 1B4C stays OBJ-backed, correctly:
+  its init matches Crt but its body is a different source
+  - 193 non-link bytes differ including word stores plus
+  a div-probe video-detect loop where stock stores bytes
+  (no linker produces different opcodes), and no 5.5/7.x
+  registry block matches. Demoting it would silently
+  change hardware behavior; a future toolchain holding
+  the exact Crt demotes automatically. Pinned by the Dos
+  demotion bundle test, `_stock_unit_name` and demote-pin
+  unit tests, the rewritten Dos roundtrip test, and MAP
+  GetTime-offset asserts. BOMBKI byte-identical (gate).

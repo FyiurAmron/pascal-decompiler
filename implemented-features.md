@@ -634,9 +634,14 @@ TPU entry table is open.
 Stock code blocks (`StockCode`/`match_stock_code`) cover every code
 block of all stock TPUs with the same literal discipline, so init-less
 units are still found: OTCHLAN 1B44h is stock Dos block 1
-(GetDate/SetDate/GetTime/SetTime) placed whole at offset zero, and the
-bundle stub carries it as a `{ stock code match: ... }` comment. A
-patched body correctly matches nothing (OTCHLAN 1B4Ch stays
+(GetDate/SetDate/GetTime/SetTime) placed whole at offset zero.
+Fully renamed matches demote to the real unit (`Dos` vs `DOS`
+5.5 spelling is one unit - Pascal identifiers are
+case-insensitive): uses clauses name Dos through the demoted
+mapping, linked-OBJ calls repoint at the stock entry public
+(GetTime stays at +0x36, MAP-pinned), and System units
+referenced only from linked OBJs survive demand via OMF pins.
+A patched body correctly matches nothing (OTCHLAN 1B4Ch stays
 init-identified as Crt while its video-detect region carries the game
 patch). Observed entries inside matched blocks promote to real
 TPU procedure names where 7.0/7.01 agree (BOMBKI 1C0Fh: ClrScr,

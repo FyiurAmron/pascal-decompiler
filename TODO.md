@@ -46,7 +46,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      13ED, 13ED interface-uses D57; 17C6 separate with
      honest uses, displaced before D57 - proven unavoidable,
      see analysis-log 2026-10-12). Every unit segment is
-     byte-exact; remaining: exact paragraphs (entry
+     byte-exact; 1B44 demotes to stock Dos (GetTime at
+     +0x36, MAP-pinned; 1B4C stays OBJ-backed - patched
+     Crt, see log). Remaining: exact paragraphs (entry
      rebasing) and the 65280 image bytes beyond the code
      segment.
    - Rebase OTCHLAN 1B4Ch entries (its video-detect region
