@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
-from .ledger import doc_only_name, link_ledger
+from .ledger import doc_only_name, link_ledger, unit_stock_marker
 from .project import reconstruct_bundle
 from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
@@ -217,14 +217,17 @@ def _cell(value) -> str:
 
 
 def _object_marker(files, filename: str) -> str:
-    """The binary-object note for a bundle PAS, else empty."""
+    """The binary-object note for a bundle PAS, else empty.
+
+    Demoted stubs name their stock equivalent exactly;
+    linked stubs grade stock resemblance (`!!` identified
+    but pinned, `??` partial - see ledger.unit_stock_marker).
+    """
     if filename.endswith(".PAS") and filename[:-4] + ".OBJ" in files:
         name = doc_only_name(files[filename])
-        if name == "System":
-            return "[PAS+OBJ == System equiv]"
         if name is not None:
             return f"[PAS+OBJ == {name} equiv]"
-        return "[PAS+OBJ]"
+        return unit_stock_marker(files[filename])
     return ""
 
 

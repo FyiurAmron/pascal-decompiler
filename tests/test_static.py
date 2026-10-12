@@ -4196,6 +4196,45 @@ def test_bundle_table_paints_clean_files_green(capsys):
     assert "\x1b[97mBOMBKI.PAS" in err
 
 
+def test_stock_markers_grade_partial_vs_pinned():
+    """Linked stubs grade stock resemblance: `??` partial, `!!` pinned.
+
+    An init/code match with anonymous P-entries left is partial
+    (a patched Crt); System-kind stubs and fully renamed stubs
+    are identified but pinned by demand. Demoted `==` and plain
+    markers are unchanged. Pure text grading, no toolchain.
+    """
+    from tpdecomp.ledger import stock_evidence_units, unit_stock_marker
+    crt = ("unit TPD1B4C;\n{ stock init match: Crt (7.0, 7.01) }\n"
+           "interface\nprocedure TPDR1B4C;\nprocedure P000D; far;\n"
+           "{$L TPD1B4C.OBJ}\nimplementation\n"
+           "procedure P000D; external;\nend.\n")
+    assert stock_evidence_units(crt) == ["Crt"]
+    assert unit_stock_marker(crt) == "[PAS+OBJ ?? Crt equiv]"
+    dos = ("unit TPD1B44;\n{ stock code match: Dos (5.5, 7.0, 7.01) }\n"
+           "interface\nprocedure TPDR1B44;\n"
+           "procedure GetTime(var A: Word); far;\n"
+           "{$L TPD1B44.OBJ}\nimplementation\n"
+           "procedure GetTime(var A: Word); external;\nend.\n")
+    assert stock_evidence_units(dos) == ["Dos"]
+    assert unit_stock_marker(dos) == "[PAS+OBJ !! Dos equiv]"
+    system = ("unit TPD1C71;\n{ System unit segment: binary object "
+              "kept for linking, never decoded }\ninterface\n"
+              "procedure TPDR1C71;\n{$L TPD1C71.OBJ}\n"
+              "implementation\nprocedure TPDR1C71; external;\nend.\n")
+    assert stock_evidence_units(system) == []
+    assert unit_stock_marker(system) == "[PAS+OBJ !! System equiv]"
+    plain = ("unit TPD0CFB;\ninterface\nprocedure TPDR0CFB;\n"
+             "procedure P0004; far;\n{$L TPD0CFB.OBJ}\nimplementation\n"
+             "procedure P0004; external;\nend.\n")
+    assert unit_stock_marker(plain) == "[PAS+OBJ]"
+    multi = ("unit X;\n{ stock code match: Crt (7.0), Dos (7.0) }\n"
+             "interface\nprocedure TPDR0001;\nprocedure P0002; far;\n"
+             "{$L X.OBJ}\nimplementation\nend.\n")
+    assert stock_evidence_units(multi) == ["Crt", "Dos"]
+    assert unit_stock_marker(multi) == "[PAS+OBJ ?? Crt/Dos equiv]"
+
+
 def test_bundle_table_cells_and_markers(capsys):
     """Table cells align, markers dangle, link-only rows join."""
     from tpdecomp.cli import _bundle_table

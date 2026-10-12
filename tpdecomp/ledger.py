@@ -27,6 +27,62 @@ _UNIT_FILE = re.compile(r"^_?TPD([0-9A-F]{4})\.PAS$")
 _STDLIB_EQUIV = re.compile(r"documentation only: stdlib (\w+) equivalent")
 #: Doc-only note for the System unit (the system kind's only member).
 _SYSTEM_EQUIV = "documentation only: System unit equivalent"
+#: Linked System-kind note: kept verbatim, never decoded.
+_SYSTEM_KEPT = ("System unit segment: binary object "
+               "kept for linking, never decoded")
+#: Stock match notes on linked stubs (init match names one unit;
+#: code match lists `UNIT (builds)` groups).
+_STOCK_INIT_MATCH = re.compile(r"\{ stock init match: ([A-Za-z0-9_, ]+) \(")
+_STOCK_CODE_NOTE = re.compile(r"\{ stock code match: ([^\n]+?) \}")
+_STOCK_CODE_UNIT = re.compile(r"([A-Za-z_]\w*) \([^()]*\)")
+#: Interface/implementation procedure declarations.
+_PROC_DECL = re.compile(r"^\s*procedure\s+(\w+)\s*[;(]", re.M)
+#: Anonymous P-numbered entries (plus unit-suffixed renames).
+_ANON_ENTRY = re.compile(r"^P[0-9A-F]{4}(?:_U[0-9A-F]{4})?$")
+#: Segment-base publics are structural, not entries.
+_SEGMENT_SYMBOL = re.compile(r"^TPDR[0-9A-F]{4}$")
+
+
+def stock_evidence_units(contents: str) -> List[str]:
+    """Stock unit names claimed by match notes, deterministic order.
+
+    Init and code notes list alphabetically; case-insensitive
+    duplicates (`Dos` vs `DOS`) keep first spelling.
+    """
+    seen: Dict[str, str] = {}
+    for match in _STOCK_INIT_MATCH.finditer(contents):
+        for part in match.group(1).split(","):
+            name = part.strip()
+            if name:
+                seen.setdefault(name.lower(), name)
+    for span in _STOCK_CODE_NOTE.finditer(contents):
+        for name in _STOCK_CODE_UNIT.findall(span.group(1)):
+            seen.setdefault(name.lower(), name)
+    return [seen[key] for key in sorted(seen)]
+
+
+def unit_stock_marker(contents: str) -> str:
+    """Grading marker for a linked unit stub's stock resemblance.
+
+    `!!` names a clearly identified unit that cannot demote:
+    System-kind stubs (demand keeps them linked) or stubs
+    whose every entry already carries a stock name (only
+    unrepointable references block them). `??` names partial
+    evidence - an init or code match with anonymous entries
+    left, like a patched Crt. No evidence renders plain.
+    """
+    if _SYSTEM_KEPT in contents:
+        return "[PAS+OBJ !! System equiv]"
+    units = stock_evidence_units(contents)
+    if len(units) != 1:
+        if not units:
+            return "[PAS+OBJ]"
+        return "[PAS+OBJ ?? " + "/".join(units) + " equiv]"
+    declared = {name for name in _PROC_DECL.findall(contents)
+                if not _SEGMENT_SYMBOL.match(name)}
+    if declared and all(not _ANON_ENTRY.match(name) for name in declared):
+        return f"[PAS+OBJ !! {units[0]} equiv]"
+    return f"[PAS+OBJ ?? {units[0]} equiv]"
 
 
 def doc_only_name(contents: str) -> Optional[str]:
