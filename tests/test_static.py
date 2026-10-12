@@ -689,7 +689,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (1989, 4907)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (1992, 4867)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
@@ -1317,6 +1317,28 @@ def test_write_stmt_width_and_computed_shapes(bombki_analysis):
     assert run("a18c01" "d1e0" "99525031c050")[1] == \
         (("shl", 0x18C, 0),)
     assert run("a18c01" "c1e002" "99525031c050")[1][0][0] == "long*"
+    # Additive values (probe WWIDE2): mem-plus-mem, immediates in
+    # TPC's own encoding (imm8 only for signed-byte range),
+    # times-four, plus-two, and the add-then-shift combo.
+    assert run("a19c01" "03069c01" "99525031c050")[1] == \
+        (("add", ("mem", 0x19C), ("mem", 0x19C), 0),)
+    assert run("a15201" "83c00c" "99525031c050")[1] == \
+        (("add", ("mem", 0x152), ("imm", 12), 0),)
+    assert run("a15201" "2d9600" "99525031c050")[1] == \
+        (("sub", ("mem", 0x152), ("imm", 150), 0),)
+    assert run("a18e01" "83e818" "99525031c050")[1] == \
+        (("sub", ("mem", 0x18E), ("imm", 24), 0),)
+    assert run("a1ac01" "d1e0d1e0" "99525031c050")[1] == \
+        (("shl4", 0x1AC, 0),)
+    assert run("a18c01" "4040" "99525031c050")[1] == \
+        (("inc2", 0x18C, 0),)
+    assert run("a19c01" "050028" "d1e0d1e0" "99525031c050")[1] == \
+        (("add4", ("mem", 0x19C), ("imm", 0x2800), 0),)
+    # Wrong-encoding immediates fall back (BOMBKI carries both):
+    # `add ax, 000Ch` and `sub ax, 0018h` are imm16 forms TPC
+    # would emit as imm8.
+    assert run("a19001" "050c00" "99525031c050")[1][0][0] == "long*"
+    assert run("a18e01" "2d1800" "99525031c050")[1][0][0] == "long*"
     # Live BOMBKI sites hit with identical structure.
     from tpdecomp.mz import parse_mz
     from tpdecomp.helpers import shape_offsets
@@ -1599,7 +1621,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 565
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 567
     # 106 pre-entry plus 158 body then-block compares; the 23
     # far-goto exits dissolve back to assembler bytes through
     # far-goto feedback (test_body_string_ifs_emit pins the
@@ -1629,7 +1651,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 565
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 567
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
@@ -3745,7 +3767,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 326
+    assert len(calls) == 318
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -3771,7 +3793,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 56, "0701": 65, "05DD": 50, "0789": 52,
+        "0291": 54, "0701": 63, "05DD": 48, "0789": 50,
         "09D7": 79, "067B": 4, "05FE": 1,
         "0BE4": 7, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
     }
@@ -4367,14 +4389,14 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
     assert rows["TPD129D.PAS"][:3] == ["2407", "237", "91.0"]
-    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12CC", "0",
+    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12C9", "0",
                                        "1288/1288"]
     assert rows["TPD0F5D.PAS"][:3] == ["600", "127", "82.5"]
     assert rows["TPD1BC4.PAS"][:3] == ["200", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["1989", "4907", "28.8"]
+    assert rows["BOMBKI.PAS"][:3] == ["1992", "4867", "29.0"]
     assert len(rows["BOMBKI.PAS"]) == 8
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -4579,7 +4601,7 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
     multi = _qualify_chunk_write_stmts(
         sw, text_names, {**lits, **swl}, var_names, targets, spans)
-    assert len(multi) == 109
+    assert len(multi) == 111
     want = {
         0x0883: "  WriteLn('SMACZNY POLANY LIKIEREM PACZEK', G01A0:10);",
         0x0DCB: "  WriteLn('JESTES NA PIERWSZYM LEVELU A DO NASTEPNEGO "
@@ -4591,6 +4613,8 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     assert "TPD1BC4.G01A0:10" in main
     assert "700 - TPD1BC4.G01D4" in main
     assert "{ code-referenced Pascal short string at 0397h }" in main
+    assert "TPD1BC4.G024A - 150" in main
+    assert "TPD1BC4.G01AC * 4" in main
 
 
 def test_ledger_uses_tpu_row():

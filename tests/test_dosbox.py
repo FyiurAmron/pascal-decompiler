@@ -881,7 +881,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 565
+                          sources["BOMBKI"], re.M)) == 567
     # Fused `and` headers keep every condition text once, so
     # condition tallies count occurrences in non-or `if` lines
     # (game literals never hold ` or ` or ` and `, verified;
@@ -1125,7 +1125,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
              **file_literals, **stmt_write_literals},
             var_names, file_targets, file_spans).items()
         if not in_plain_span(addr)}
-    assert len(chunk_write_stmts) == 94
+    assert len(chunk_write_stmts) == 96
     for address, (file_off, _, _) in sorted(write_sites.items()):
         if not in_plain_span(address) and address not in chunk_writes:
             continue

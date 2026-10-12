@@ -286,7 +286,7 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             if var is None or var[1] != "integer":
                 return None
             args.append(ctx.prefix + var[0])
-        elif kind in ("long*", "sub", "mul", "shl"):
+        elif kind in ("long*", "sub", "mul", "shl", "add", "add4", "shl4", "inc2"):
             # Computed longs live only in body/pre-entry code; units
             # carry none, and expression rendering lives in
             # _body_write_sites, not here.

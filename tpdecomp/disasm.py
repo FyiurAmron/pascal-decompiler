@@ -2201,18 +2201,51 @@ def _value_operand(raw: bytes) -> Optional[Tuple[str, int]]:
     return None
 
 
+def _arith_operand(raw: bytes, op: str) -> Optional[Tuple[str, int]]:
+    """("mem", offset) or ("imm", value) for an add/sub operand.
+
+    Item 4 statement catalog. `op` selects the polarity:
+    direct-memory operands plus immediates whose encoding TPC
+    would itself emit: the imm8 forms (`83 C0` / `83 E8`)
+    only for values fitting a signed byte, the imm16 forms
+    (`05` / `2D`) otherwise (probes WWIDE/WWIDE2 in
+    build/tmp/). A short encoding carrying an out-of-range
+    value, or vice versa (BOMBKI's `add ax, 000Ch`),
+    declines - TPC would regenerate different bytes. Imm8
+    values return signed; imm16 return raw (the renderer
+    signed-formats).
+    """
+    mem, imm16, imm8 = {"add": (b"\x03\x06", b"\x05", b"\x83\xc0"),
+                        "sub": (b"\x2b\x06", b"\x2d", b"\x83\xe8")}[op]
+    if len(raw) == 4 and raw[:2] == mem:
+        return ("mem", int.from_bytes(raw[2:4], "little"))
+    if len(raw) == 3 and raw[:2] == imm8:
+        byte = raw[2]
+        return ("imm", byte - 0x100 if byte >= 0x80 else byte)
+    if len(raw) == 3 and raw[:1] == imm16:
+        val = int.from_bytes(raw[1:3], "little")
+        if 127 < val < 0xFF80:
+            return ("imm", val)
+    return None
+
+
 def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
     """Structured long value for Integer arithmetic, else None.
 
     Item 4 statement catalog. Straight-line shapes the WWIDE
-    probe (build/tmp/wwide_probe.py) proves byte-identical:
-    `A - B` (`mov ax` mem-or-imm, `sub ax` direct-mem),
-    `(A - B) * N` (plus `mov dx, imm16 ; mul dx`, quirk
-    included: TPC keeps the `cdq` tail after the multiply),
-    `A * 2` (`mov ax, mem ; shl ax, 1`). Operands return as
-    ("mem", offset) or ("imm", value). Every instruction must
-    be reloc-, call- and branch-free; anything else falls
-    back to the opaque long* form at the call site.
+    probes (build/tmp/wwide_probe.py, wwide2_probe.py) prove
+    byte-identical: `A - B` and `A + B` (mov, plus the
+    operator), `(A - B) * N` (plus `mov dx, imm16 ;
+    mul dx`, quirk included: TPC keeps the `cdq` tail after
+    the multiply), `(A + B) * 4` (plus two `shl ax, 1`),
+    `A * 2` and `A * 4` (one and two shifts), `A + 2` (two
+    `inc ax`). The mov side is mem-or-imm for sub, mem-only
+    for add (imm-left addition is unprobed); operator
+    immediates must use TPC's own encoding (see
+    _arith_operand). Operands return as ("mem", offset) or
+    ("imm", value). Every instruction must be reloc-, call-
+    and branch-free; anything else falls back to the opaque
+    long* form at the call site.
     """
     for ins in expr:
         if ins.reloc or ins.far_call is not None \
@@ -2221,24 +2254,43 @@ def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
     raws = [ins.raw for ins in expr]
     if len(raws) == 2:
         first, second = raws
-        if first[:1] == b"\xa1" and len(first) == 3 \
-                and second == b"\xd1\xe0":
-            return ("shl", int.from_bytes(first[1:3], "little"))
+        if first[:1] == b"\xa1" and len(first) == 3:
+            if second == b"\xd1\xe0":
+                return ("shl", int.from_bytes(first[1:3], "little"))
         left = _value_operand(first)
-        if left is not None and len(second) == 4 \
-                and second[:2] == b"\x2b\x06":
-            return ("sub", left,
-                    ("mem", int.from_bytes(second[2:4], "little")))
+        if left is not None:
+            right = _arith_operand(second, "sub")
+            if right is not None:
+                return ("sub", left, right)
+            right = _arith_operand(second, "add")
+            if right is not None and left[0] == "mem":
+                return ("add", left, right)
+        return None
+    if len(raws) == 3:
+        first, second, third = raws
+        if first[:1] == b"\xa1" and len(first) == 3:
+            if second == b"\xd1\xe0" and third == b"\xd1\xe0":
+                return ("shl4", int.from_bytes(first[1:3], "little"))
+            if second == b"\x40" and third == b"\x40":
+                return ("inc2", int.from_bytes(first[1:3], "little"))
         return None
     if len(raws) == 4:
-        left = _value_operand(raws[0])
-        if left is not None and len(raws[1]) == 4 \
-                and raws[1][:2] == b"\x2b\x06" \
-                and raws[2][:1] == b"\xba" and len(raws[2]) == 3 \
-                and raws[3] == b"\xf7\xe2":
+        first, second, third, fourth = raws
+        left = _value_operand(first)
+        if left is not None and len(second) == 4 \
+                and second[:2] == b"\x2b\x06" \
+                and third[:1] == b"\xba" and len(third) == 3 \
+                and fourth == b"\xf7\xe2":
             return ("mul", left,
-                    ("mem", int.from_bytes(raws[1][2:4], "little")),
-                    int.from_bytes(raws[2][1:3], "little"))
+                    ("mem", int.from_bytes(second[2:4], "little")),
+                    int.from_bytes(third[1:3], "little"))
+        if first[:1] == b"\xa1" and len(first) == 3 \
+                and third == b"\xd1\xe0" and fourth == b"\xd1\xe0":
+            middle = _arith_operand(second, "add")
+            if middle is not None:
+                return ("add4", ("mem", int.from_bytes(first[1:3],
+                                                       "little")),
+                        middle)
     return None
 
 
@@ -2271,14 +2323,15 @@ def write_stmt(insns: List[Insn], index: int,
     (probe W0). A bare `WriteLn;` (no groups) is not evidenced and
     does not match. Groups return as ("str", seg, off) with seg in
     {"cs", "ds"}, ("long", off, width), ("long*", expr-raws),
-    ("sub", left, right), ("mul", left, right, factor),
-    ("shl", off), ("char", byte): computed subgroups carry
-    ("mem", offset) or ("imm", value) operands, and widths
-    are 0 for default. Helpers match by fingerprint, not offset; the three far
+    ("sub", left, right), ("add", left, right), ("mul", left,
+    right, factor), ("add4", left, right), ("shl", off),
+    ("shl4", off), ("inc2", off), ("char", byte): computed
+    subgroups carry ("mem", offset) or ("imm", value)
+    operands, and widths are 0 for default. Helpers match by fingerprint, not offset; the three far
     calls carry relocated segment words but every setup
     instruction must be reloc-free. Every probe covers its group
     kind (W5 long/char, W678 bare-long, true string pair, string
-    variable, WWIDE sub/mul/shl/width); multi-group combinations reuse the same codegen
+    variable, WWIDE/WWIDE2 sub/add/mul/shl/inc/width); multi-group combinations reuse the same codegen
     additively. Unrecognized computed longs keep the opaque
     long* form, which identifies but does not convert.
     """

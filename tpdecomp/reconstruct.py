@@ -851,7 +851,7 @@ def _qualify_chunk_write_stmts(
                     break
                 width = part[2] if len(part) > 2 else 0
                 parts.append(entry[0] + (f":{width}" if width else ""))
-            elif kind in ("sub", "mul", "shl"):
+            elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2"):
                 rendered = _computed_text(part, var_names)
                 if rendered is None:
                     parts = []
@@ -877,14 +877,15 @@ def _computed_text(group, var_names
                    ) -> Optional[Tuple[str, int]]:
     """(Pascal text, metric anchor) for a computed long group.
 
-    Item 4: sub/mul/shl shapes from the shared write_stmt
-    grammar (probes WWIDE in build/tmp/). Memorands must name
-    Integer variables - the `cdq` tail promotes signed (a Word
-    takes `xor dx, dx`, probe W5) - while immediates render
-    signed like Integer stores. Anything unnamed declines.
-    The anchor meters the group as one plain long (see
-    _write_extra_cost); the bundle gate trial-links every
-    converted statement, which has the last word.
+    Item 4: sub/add/mul/shl shapes from the shared write_stmt
+    grammar (probes WWIDE/WWIDE2 in build/tmp/). Memorands
+    must name Integer variables - the `cdq` tail promotes
+    signed (a Word takes `xor dx, dx`, probe W5) - while
+    immediates render signed like Integer stores. Anything
+    unnamed declines. The anchor meters the group as one
+    plain long (see _write_extra_cost); the bundle gate
+    trial-links every converted statement, which has the
+    last word.
     """
     def operand(op):
         tag, val = op
@@ -895,6 +896,15 @@ def _computed_text(group, var_names
             return None
         return (entry[0], val)
 
+    def binary(left_op, right_op, operator):
+        left = operand(left_op)
+        right = operand(right_op)
+        if left is None or right is None:
+            return None
+        (left_text, left_anchor), (right_text, right_anchor) = left, right
+        anchor = left_anchor if left_anchor is not None else right_anchor
+        return f"{left_text} {operator} {right_text}", anchor
+
     kind = group[0]
     width = group[-1]
     suffix = f":{width}" if width else ""
@@ -903,16 +913,31 @@ def _computed_text(group, var_names
         if entry is None or entry[1] != "integer":
             return None
         return f"{entry[0]} * 2{suffix}", group[1]
-    if kind in ("sub", "mul"):
-        left = operand(group[1])
-        right = operand(group[2])
-        if left is None or right is None:
+    if kind == "shl4":
+        entry = var_names.get(group[1])
+        if entry is None or entry[1] != "integer":
             return None
-        (left_text, left_anchor), (right_text, right_anchor) = left, right
-        anchor = left_anchor if left_anchor is not None else right_anchor
-        base = f"{left_text} - {right_text}"
+        return f"{entry[0]} * 4{suffix}", group[1]
+    if kind == "inc2":
+        entry = var_names.get(group[1])
+        if entry is None or entry[1] != "integer":
+            return None
+        return f"{entry[0]} + 2{suffix}", group[1]
+    if kind in ("sub", "mul"):
+        pair = binary(group[1], group[2], "-")
+        if pair is None:
+            return None
+        base, anchor = pair
         if kind == "mul":
             return f"({base}) * {group[3]}{suffix}", anchor
+        return f"{base}{suffix}", anchor
+    if kind in ("add", "add4"):
+        pair = binary(group[1], group[2], "+")
+        if pair is None:
+            return None
+        base, anchor = pair
+        if kind == "add4":
+            return f"({base}) * 4{suffix}", anchor
         return f"{base}{suffix}", anchor
     return None
 
@@ -1010,7 +1035,7 @@ def _body_write_sites(
                 width = group[2] if len(group) > 2 else 0
                 parts.append(entry[0] + (f":{width}" if width else ""))
                 metric.append(("long", group[1]))
-            elif kind in ("sub", "mul", "shl"):
+            elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2"):
                 rendered = _computed_text(group, var_names)
                 if rendered is None:
                     parts = []

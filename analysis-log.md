@@ -3935,3 +3935,21 @@ and (25, 0) throughout and are omitted.
   the fixup tally (94 stmts move groups+2 = 341 fixups);
   full suite 290 passed, 2 skipped; BOMBKI links; smoke
   3.1s.
+
+- Additive Integer Write args 2026-10-12 (TODO 1):
+  demand 318 (-8), two statements. One WWIDE2 probe build
+  (build/tmp/wwide2_probe.py) proved `I + J`, `I + 12`
+  (imm8), `I - 150` (imm16), `I - 24` (imm8), `I * 4`
+  (shl pair), `I + 2` (inc pair), `(I + J) * 4` and plain
+  `I * 10` (mov-ax/mul-mem). Operator immediates must use
+  TPC's own encoding (imm8 iff signed-byte range, else
+  imm16), validated per site: BOMBKI's `add ax, 000Ch`,
+  `add ax, 0028h` and `sub ax, 0018h` imm16 forms decline
+  (7.01 emits imm8), as does the `imul cx` site (7.01 gives
+  mov-ax/mul-mem for `I * 10`) - a 7.0-codegen pocket with
+  cbw, all version-blocked under the 7.01 gate. New kinds
+  add/add4/shl4/inc2 render with precedence parens and
+  meter as plain longs. Pinned by template tests incl.
+  wrong-encoding declines, live `G024A - 150` and
+  `G01AC * 4` asserts, and the fixup tally (+8); full suite
+  290 passed, 2 skipped; BOMBKI links; smoke 3.2s.

@@ -777,7 +777,7 @@ so only the segment word moves with a real reloc.
 
 The main block's 277 Write/WriteLn statements lower to
 native Pascal through `_body_write_sites` (230
-writeln_call, 29 write_mixed_call, 18 write_stmt), and 94
+writeln_call, 29 write_mixed_call, 18 write_stmt), and 96
 more convert in pre-entry chunks through the same grammar
 (_write_stmt_sites, multi-group only so the maps stay
 disjoint from the 81 1-arg chunk sites); the 1
@@ -796,8 +796,8 @@ WLCOST..WLCOST4 in build/tmp/, ten shapes, residuals
 within +/-0.19); without the per-argument extra the
 part crosses 32759 and TPC rejects it. Each helper call
 moves its fixup from the original System segment to
-TPC's (+1292 sites), dropping phantom TPDR1C71 demand
-1618 -> 326; the bundle gate stays byte-exact.
+TPC's (+1300 sites), dropping phantom TPDR1C71 demand
+1618 -> 318; the bundle gate stays byte-exact.
 
 ## Unified statement engine
 
