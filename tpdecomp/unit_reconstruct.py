@@ -51,6 +51,40 @@ class UnitSource:
     global_size: int
 
 
+@dataclass(frozen=True)
+class PreEntrySpan:
+    """One native-statement candidate in a main segment's pre-entry code.
+
+    A main code segment is not a physical TP unit: its procedures return
+    near, and its direct near calls are the entry evidence.  The statement
+    scanner and renderer are nevertheless the unit backend's, so this
+    record only adapts the surrounding code layout.  `run_start` through
+    `start` is a fully owned literal run which the native source statements
+    regenerate in first-use order.
+    """
+    start: int
+    end: int
+    run_start: int
+    records: Tuple[int, ...]
+    lines: Tuple[str, ...]
+    labels: Tuple[Tuple[int, str], ...]
+
+
+@dataclass(frozen=True)
+class PreEntryScan:
+    """Pseudo-unit scan result for one main pre-entry region.
+
+    `entries` is deliberately evidence rather than a guessed list: only a
+    direct near call whose target is a recovered frame start supplies one.
+    `rejected` keeps a small structural reason for every remaining span, so
+    callers and probes can distinguish an absent entry, an unowned literal
+    pool, and a scanner/rendering decline.
+    """
+    entries: Tuple[int, ...]
+    spans: Tuple[PreEntrySpan, ...]
+    rejected: Tuple[Tuple[int, str], ...]
+
+
 def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                    skip: FrozenSet[int] = frozenset()
                    ) -> Optional[Tuple[List[str], Dict[int, Tuple[str, str]], int]]:
@@ -1415,6 +1449,163 @@ def _previous_span_end(start: int,
             break
         previous = span_end
     return previous
+
+
+def scan_pre_entry_spans(
+        pre_entry: bytes, relocs: Set[int], helpers: dict,
+        variables: Dict[int, Tuple[str, str]],
+        arrays: Dict[int, Tuple[str, int]], system_seg: Optional[int],
+        main_body: Sequence[Insn],
+        code_units: Optional[Dict[int, Tuple[str, str]]] = None,
+        unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
+        sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
+        protected_literals: Set[int] = frozenset(),
+        ) -> PreEntryScan:
+    """Run the unit statement backend over near pre-entry procedures.
+
+    This is the deliberately narrow bridge between the two code-layout
+    domains.  It does *not* pretend the pre-entry bytes are a linked unit:
+    every candidate keeps its original near frame and epilogue in the main
+    emitter.  The bridge supplies the unit scanner with only the facts it
+    actually needs - frame spans, record runs, globals, and entry evidence -
+    then returns source lines for an owning main-side wrapper to splice in.
+
+    A direct ``call near`` into a framed span, whether from another pre-entry
+    procedure or the main body, is the sole entry hint.  This is stronger
+    than simply treating every prologue as public and keeps dead/embedded
+    byte patterns out of the experiment.  Literal runs must tile exactly and
+    cannot also be owned by main-body source, because TPC's pooled literals
+    have one source owner.
+    """
+    # These live in reconstruct.py because the main's pre-entry classifier
+    # owns the byte-domain facts.  The scanner and renderer themselves stay
+    # here; importing lazily avoids the module cycle.
+    from .reconstruct import _pre_entry_segments, _procedure_spans
+
+    located = []
+    for start, end in _procedure_spans(pre_entry):
+        # A prologue pattern inside an already recovered span is code, not a
+        # second top-level procedure.  This mirrors _span_pieces.
+        if not located or start >= located[-1][1]:
+            located.append((start, end))
+    starts = {start for start, _ in located}
+
+    def near_targets(instructions: Sequence[Insn]) -> Set[int]:
+        return {ins.branch_target for ins in instructions
+                if ins.mnemonic == "call" and ins.raw[:1] == b"\xE8"
+                and not ins.reloc and ins.branch_target in starts}
+
+    span_insns: Dict[int, List[Insn]] = {}
+    entries = set(near_targets(main_body))
+    for start, end in located:
+        full = disassemble(pre_entry[start:end], start, relocs)
+        span_insns[start] = full
+        entries.update(near_targets(full))
+
+    segments, _, _ = _pre_entry_segments(pre_entry, relocs)
+    records = [(start, bytes(text)) for kind, start, _, text in segments
+               if kind == "string"]
+    record_text = dict(records)
+    run_ranges: List[Tuple[int, int]] = []
+    previous = 0
+    for start, end in located:
+        run_ranges.append((previous, start))
+        previous = end
+
+    # The fake paragraph exists only so the existing scanner can identify
+    # observed same-segment entries.  It is not exposed to BASM or the
+    # linker: direct near calls remain in the raw runs unless a future
+    # near-call source lowering proves their encoding.
+    pseudo_para = -1
+    entry_maps = dict(unit_entries or {})
+    entry_maps[pseudo_para] = {start: f"P{start:04X}"
+                               for start in sorted(entries)}
+    all_starts = tuple(start for start, _ in located)
+    out: List[PreEntrySpan] = []
+    rejected: List[Tuple[int, str]] = []
+    previous = 0
+    for start, end in located:
+        run_start = previous
+        full = span_insns[start]
+        if start not in entries:
+            rejected.append((start, "no-entry-hint"))
+            previous = end
+            continue
+        if len(full) < 4 or full[0].raw != b"\x55" \
+                or full[1].raw != b"\x89\xE5" \
+                or full[-2].raw != b"\x5D" \
+                or full[-1].raw != b"\xC3":
+            rejected.append((start, "not-plain-near-frame"))
+            previous = end
+            continue
+        cursor = previous
+        run: List[int] = []
+        tiled = True
+        for offset, text in records:
+            if not previous <= offset < start:
+                continue
+            if offset != cursor:
+                tiled = False
+                break
+            run.append(offset)
+            cursor += len(text) + 1
+        previous = end
+        if not tiled or cursor != start:
+            rejected.append((start, "literal-run-not-tiled"))
+            continue
+        if any(offset in protected_literals for offset in run):
+            rejected.append((start, "literal-run-owned-elsewhere"))
+            continue
+        instructions = full[2:-2]
+        body_start = instructions[0].addr if instructions else full[1].end
+        body_end = full[-2].addr
+        # Same link-safety guards as reconstruct_linked_unit: a
+        # relocated data word or a far transfer the emission cannot
+        # name (target segment not bundled, or not an observed entry
+        # of this segment) must stay raw - basm only *annotates* such
+        # transfers as "not assemblable as-is", which would not
+        # regenerate the original bytes.
+        linkable = True
+        for ins in instructions:
+            if ins.reloc and ins.far_call is None:
+                linkable = False
+                break
+            if ins.far_call is not None:
+                target_segment, target_offset = ins.far_call
+                if target_segment not in (code_units or {}):
+                    linkable = False
+                    break
+                if target_segment == pseudo_para \
+                        and target_offset not in entries:
+                    linkable = False
+                    break
+        if not linkable:
+            rejected.append((start, "far-target-unnamed"))
+            previous = end
+            continue
+        ctx = _SpanCtx(
+            helpers, variables, "", {offset: record_text[offset]
+                                      for offset in run}, tuple(run),
+            tuple(run_ranges), all_starts, entry_maps, entry_maps,
+            code_units or {}, system_seg, pseudo_para, body_start, body_end,
+            sigs or {}, arrays)
+        shapes = _span_shapes(instructions, ctx)
+        if shapes is None:
+            rejected.append((start, "unit-scan-declined"))
+            continue
+        if not (shapes.flats or shapes.conds or shapes.ors
+                or shapes.repeats or shapes.gotos):
+            rejected.append((start, "no-native-shape"))
+            continue
+        emitted = _emit_span(instructions, shapes, ctx)
+        if emitted is None:
+            rejected.append((start, "unit-render-declined"))
+            continue
+        lines, labels = emitted
+        out.append(PreEntrySpan(start, end, run_start,
+                                 tuple(run), tuple(lines),
+                                 tuple(sorted(labels.items()))))
+    return PreEntryScan(tuple(sorted(entries)), tuple(out), tuple(rejected))
 
 
 def unit_var_evidence(data: bytes, paragraph: int

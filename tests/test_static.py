@@ -14,13 +14,16 @@ from tpdecomp.helpers import HelperShape, shape_offsets
 from tpdecomp.ledger import is_program
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import (_BlockedByFarGoto, _Line, _asm_groups,
+                                  _byte_arrays, _byte_cell_names,
                                   _chunk_bounds, _convert_cross_chunk,
                                   _direct_references, _group_metric,
                                   _pascal_string_runs, _pre_entry_items,
                                   _pre_entry_listing, _pre_entry_segments,
-                                  _procedure_spans, _split_chunks, analyse,
+                                  _procedure_spans, _split_chunks,
+                                  _var_items, _var_name_map, analyse,
                                   frame_of, normalized_body)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
+from tpdecomp.unit_reconstruct import scan_pre_entry_spans
 
 VERS = [("tp70", "7.0"), ("tp55", "5.5")]
 FIX = Path(__file__).parent / "fixtures"
@@ -1124,6 +1127,82 @@ def test_pre_entry_narrow_writes_are_write_stmt_subset(bombki_analysis):
                 if shared is None or shared[3] != got[5]:
                     missed += 1
     assert (narrow, mixed, missed) == (230, 16, 0)
+
+
+def _pre_entry_unit_scan(data, analysis):
+    """The pseudo-unit pre-entry scan, driven exactly as the
+    gated bundle driver drives it (relocation-delimited
+    code_units, main-body literals protected from bridge
+    ownership).  Returns the PreEntryScan."""
+    _, split, system_seg, _, relocs = analysis
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    referenced = set()
+    for segment, offset in mz.relocs:
+        site = segment * 16 + offset
+        if site + 2 <= len(mz.image):
+            target = mz.word(site)
+            if site >= 3 and mz.image[site - 3] == 0x9A:
+                referenced.add(target)
+            elif target > mz.cs:
+                referenced.add(target)
+    code_units = {}
+    for start_para, _ in bounds.items():
+        if start_para == mz.cs or start_para not in referenced:
+            continue
+        code_units[start_para] = (f"TPD{start_para:04X}",
+                                  f"TPDR{start_para:04X}")
+    var_items = _var_items(data, split, relocs)
+    var_names = _var_name_map(var_items, None)
+    var_names.update({offset: name for offset, name
+                      in _byte_cell_names(var_items).items()
+                      if offset not in var_names})
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    return scan_pre_entry_spans(
+        split.pre_entry, relocs, helpers, var_names,
+        _byte_arrays(var_items, ""), system_seg, split.body,
+        code_units=code_units,
+        unit_entries={para: {} for para in code_units},
+        protected_literals=_direct_references(split.body))
+
+
+@pytest.mark.parametrize("name,hinted,converted,rejected", [
+    ("BOMBKI.EXE", 19,
+     [0x16EF, 0x1C2A, 0x36F4, 0x39BE, 0x3E8E, 0x43A5, 0x4ADD,
+      0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36, 0x68BC],
+     {("unit-scan-declined", 3), ("literal-run-owned-elsewhere", 1),
+      ("literal-run-not-tiled", 1)}),
+    ("OTCHLAN.EXE", 39, [0x3EED],
+     {("not-plain-near-frame", 21), ("unit-scan-declined", 13),
+      ("literal-run-not-tiled", 2), ("no-native-shape", 2)}),
+])
+def test_pre_entry_unit_scan_pins(name, hinted, converted,
+                                  rejected, bombki_analysis,
+                                  otchlan_analysis):
+    """Pseudo-unit scan coverage of the pre-entry region.
+
+    The unit scanner/renderer, run over a near-procedure
+    view of the pre-entry region (the experimental bridge
+    behind TPDECOMP_PREENTRY_UNIT): entry hints are direct
+    near calls into framed spans; ten of BOMBKI's fourteen
+    converted spans are already plain-converted by the main
+    path through the same shared recognizers, and OTCHLAN's
+    pre-entry is near procedures with arguments and static
+    links, which the zero-parameter unit decoder declines.
+    Pins the experiment's Step 2/3 measurement.
+    """
+    data = (Path(__file__).parent / name).read_bytes()
+    analysis = (bombki_analysis if name == "BOMBKI.EXE"
+                else otchlan_analysis)
+    scan = _pre_entry_unit_scan(data, analysis)
+    assert len(scan.entries) == hinted
+    assert [span.start for span in scan.spans] == converted
+    tally = {}
+    for _, reason in scan.rejected:
+        tally[reason] = tally.get(reason, 0) + 1
+    assert set(tally.items()) == rejected
+    assert len(scan.rejected) == hinted - len(converted)
 
 
 def test_writeln_call_shape_recognised(bombki_analysis):

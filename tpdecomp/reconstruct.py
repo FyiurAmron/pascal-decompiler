@@ -3398,6 +3398,24 @@ def _asm_groups_once(data: bytes,
     # miss, gain `begin` calls, and move every later segment.
     entries, starts = _piece_entries(pre_groups)
     _mark_plain(split.pre_entry, pre_groups, plain_spans)
+    if split.pre_entry and os.environ.get("TPDECOMP_PREENTRY_UNIT"):
+        # Experimental pseudo-unit route (build/tmp/preentry_scan_api.py
+        # pins the scan; gated by env var until the trial-link verdict).
+        from .unit_reconstruct import scan_pre_entry_spans
+        scan = scan_pre_entry_spans(
+            split.pre_entry, pre_entry_relocs, helpers,
+            var_names or {}, arrays or {}, system_seg,
+            split.body, code_units=code_units,
+            unit_entries=unit_entries, sigs=sigs,
+            protected_literals=referenced)
+        applied = _splice_pre_entry_unit_spans(
+            split.pre_entry, pre_groups, entries, scan.spans)
+        if applied:
+            _mark_plain(split.pre_entry, pre_groups, plain_spans)
+        if progress is not None:
+            progress(f"  pre-entry unit: {len(applied)} of "
+                     f"{len(scan.entries)} hinted spans "
+                     f"({len(scan.spans)} converted)")
     # The body is built after the pieces so its calls to a piece's
     # entry can become real calls with the piece's const-run offset
     # (see _piece_entries).
@@ -5273,6 +5291,96 @@ def _span_pieces(data: bytes, relocs: Set[int],
         else:
             out.extend(_fit_range(data, code, part, lo, hi))
     return [part for part in out if part]
+
+
+def _splice_pre_entry_unit_spans(
+        data: bytes, groups: List[List[_Line]], entries: Dict[int, int],
+        spans,
+        ) -> Set[int]:
+    """Replace eligible raw near-span bodies with unit-backend output.
+
+    `spans` comes from ``unit_reconstruct.scan_pre_entry_spans``.  The
+    main-side wrapper deliberately keeps the original near frame and final
+    ``pop bp`` as BASM: unlike a physical unit procedure, it can have locals
+    or arguments which this experimental bridge has not declared.  The unit
+    renderer supplies only the body and owns its immediately preceding,
+    fully-tiled literal run.  A conservative group-boundary check makes the
+    splice all-or-nothing - a ret-N neighbour or a trailing data run leaves
+    the established pre-entry path untouched.
+    """
+    located = []
+    for start, end in _procedure_spans(data):
+        if not located or start >= located[-1][1]:
+            located.append((start, end))
+    applied: Set[int] = set()
+    for candidate in spans:
+        index = entries.get(candidate.start)
+        if index is None or not 0 <= index < len(groups):
+            continue
+        group = groups[index]
+        ranges = [line.span for line in group if line.span is not None]
+        if not ranges:
+            continue
+        lo = min(start for start, _ in ranges)
+        hi = max(end for _, end in ranges)
+        # One wrapper must own precisely this literal run and this one
+        # cuttable near span.  _span_pieces removes its final C3, so the
+        # visible end is either the whole span or one byte before it.
+        if lo != candidate.run_start or hi not in (candidate.end - 1,
+                                                    candidate.end):
+            continue
+        if any(start != candidate.start
+               and any(not (line_end <= start or line_start >= end)
+                       for line_start, line_end in ranges)
+               for start, end in located):
+            continue
+        head = []
+        for line in group:
+            if line.span is not None:
+                if line.span[0] < candidate.start:
+                    # A const-run record: the unit statements
+                    # name those literals, so TPC pools them
+                    # itself (see _plain_spans) and a db copy
+                    # here would double the bytes.
+                    continue
+                if line.span[0] >= candidate.start + 3:
+                    break
+            # span-less lines are the piece's notes and the
+            # span-start label definition; the label line
+            # carries the defs _convert_cross_chunk maps
+            # cross-piece near calls by, so it must survive
+            # the splice even though the emitter drops it as
+            # dead once those calls fold to `call ... + offh`.
+            head.append(line)
+        # The wrapper supplies the final near RET itself.  Normally
+        # _trim_piece already removed it; discard it defensively if a
+        # reference made the raw line survive.
+        tail = [line for line in group if line.span is not None
+                and candidate.end - 2 <= line.span[0] < candidate.end - 1]
+        if not head or not tail:
+            continue
+        label_at = dict(candidate.labels)
+        replacement = list(head)
+        for text in candidate.lines:
+            match = re.fullmatch(r"\s*L([0-9A-F]{4}):\s*", text)
+            if match is not None:
+                target = int(match.group(1), 16)
+                if label_at.get(target) != f"L{target:04X}":
+                    replacement = []
+                    break
+                replacement.append(_Line(text, stmt=True, plabel=True,
+                                         defs=(target,)))
+            else:
+                # The renderer already contains its own `asm` delimiters,
+                # so make each line visible to the surrounding wrapper
+                # rather than asking _asm_block to wrap it again.
+                replacement.append(_Line(text, stmt=True))
+        if not replacement:
+            continue
+        replacement.extend(tail)
+        groups[index][:] = replacement
+        applied.add(candidate.start)
+    return applied
 
 
 # ---------------------------------------------------------------------------
