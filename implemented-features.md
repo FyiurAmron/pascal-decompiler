@@ -844,21 +844,33 @@ the fully-tiled literal run drops (TPC re-pools it
 from the statements), and span-less label
 definitions survive the splice so
 _convert_cross_chunk keeps folding cross-piece near
-calls to `call TPD_CODE_PREFIX_NN + offh`. A
-conservative all-or-nothing boundary check declines
-pieces whose run ownership or span overlaps the
-main path's. Far calls into bundled units inside
+calls to `call TPD_CODE_PREFIX_NN + offh`. The
+boundary check rejects a piece that starts before
+its literal run but tolerates one whose leading run
+records the main path already folded into its own
+statements (the renderer re-pools the whole run).
+Far calls into bundled units inside
 converted spans lower to `Pxxxx;` statements (valid
 through the uses clause, same far-call bytes). Pins:
 BOMBKI 19 hinted / 14 converted / 5 rejected,
 OTCHLAN 39 / 1 / 38 (test_pre_entry_unit_scan_pins);
-the two spliced BOMBKI spans (1C2A, 43A5) link
+four BOMBKI spans (16EF 1C2A 43A5 5C36) link
 byte-safe through the bundle gate (shift-tolerant
-match 0.7297 -> 0.7295, diffs 49880 -> 49497,
-%pascal 35.4% -> 37.3%). Ten of the fourteen
-BOMBKI conversions are already plain-converted by
-the main path through the same shared recognizers,
-so the bridge is an increment, not a replacement.
+match 0.7297 -> 0.7311, diffs 34342 -> 34066).
+Ten of the fourteen BOMBKI conversions are already
+plain-converted by the main path through the same
+shared recognizers, so the bridge is an increment,
+not a replacement. The 21 OTCHLAN not-plain-near-
+frame spans are callee-cleaned (`ret N` pops the
+parameters; TPC's Pascal convention is caller-
+cleaned with a plain appended RET) and so
+unconvertible byte-faithfully; the 13 unit-scan-
+declined OTCHLAN spans read and write locals
+through [bp-N], which needs a frame-relative
+variable model, bp-relative shape patterns, a
+param/local declaration in the spliced header, and
+a caller-side multi-argument near-call row - a
+major cross-backend feature still to build.
 
 ## Cyclic unit references (TP 7.0)
 

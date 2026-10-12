@@ -107,21 +107,44 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 6. Pseudo-unit pre-entry bridge (experimental, off by
    default behind TPDECOMP_PREENTRY_UNIT; verdict
-   PARTIAL, see analysis-log 2026-10-12). Grows only if
-   the unit decoder extends to the near-procedure domain
-   the pre-entry region actually occupies:
-   - Near parameters (`ret N` pops), frame parameters and
-     static-link [bp+...] accesses: 21 + 22 of 39 OTCHLAN
-     pre-entry spans - the reason its scan converts 1 of
-     39, against BOMBKI's 14 of 19 (zero-parameter spans).
-   - Run ownership aligned with _span_pieces (BOMBKI 16EF
-     declines on records the main path assigns to the
-     previous piece) and overlapping-span tolerance in the
-     splice boundary check (BOMBKI 5C36).
+   PARTIAL, see analysis-log 2026-10-12 and its
+   2026-10-13 follow-up). The splice boundary check
+   now tolerates a main path that folded leading run
+   records into its own statements: rejecting only a
+   piece that starts before its run lets 16EF and 5C36
+   through, so BOMBKI splices 4 of 19 spans (16EF 1C2A
+   43A5 5C36; trial-link gate links clean, diffs 34342 ->
+   34066, shift-tolerant match 0.7297 -> 0.7311). The
+   earlier "5A1C-66E6 overlap" on 5C36 was a debug-script
+   coordinate artifact; the shipped splice already used
+   pre-entry offsets. Remaining, in demand order:
+   - Frame-relative locals and parameters ([bp-N] and
+     [bp+...]): 13 OTCHLAN unit-scan-declined spans
+     (standard frames, plain ret, caller-cleaned, so
+     convertible in principle) whose bodies touch locals
+     through [bp-N]. Needs a frame-relative variable
+     model with type inference (Word/Integer/Byte/string
+     buffer), bp-relative shape patterns (the shared
+     shapes match only the ds-relative [imm16]
+     encodings), a param/local declaration in the spliced
+     procedure header (the splice replaces only the body
+     today), and a caller-side multi-argument near-call
+     row (push args; call; add sp, N -> proc(args);) that
+     neither backend has. Major cross-backend feature;
+     BOMBKI (all zero-parameter spans) gains nothing
+     from it.
    - _Line-level emission from the unit renderer, so the
      splice preserves the main path's identity passes
      (cross-piece near-call folding, Error-124 splitting)
-     without the span-less label-line workaround.
+     without the span-less label-line workaround; cleaner
+     to build together with the frame-relative extension
+     it enables.
+   - Closed: the 21 OTCHLAN ret-N spans are callee-cleaned
+     (verified 54 calls, zero caller add sp) and TPC's
+     Pascal convention is caller-cleaned with a plain
+     appended RET, so they are unconvertible byte-
+     faithfully - not a decoder gap. The "21 + 22 of 39"
+     demand evidence overcounted them.
 
 ## Future goals
 

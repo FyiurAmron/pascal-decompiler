@@ -4132,3 +4132,76 @@ and (25, 0) throughout and are omitted.
   identity passes). The bridge stays behind the flag,
   off by default; the pre-entry core stays
   main-path-owned.
+
+- Pseudo-unit pre-entry bridge, TODO 6 follow-up
+  2026-10-13: the splice boundary check, not the
+  domain, was what kept 16EF and 5C36 out. The
+  check demanded the piece's first spanned line sit
+  exactly at the span's literal-run start, but the
+  main path may already have folded leading run
+  records into its own statements (BOMBKI 16EF's
+  WriteLn consumes records 1406-144F; 5C36's piece
+  starts at 5B37 against run start 5A8D). Relaxing
+  the check to reject only a piece that starts
+  before its run (the unit renderer re-pools the
+  whole run either way, and a converted span owns
+  no body-referenced record, so the leading records
+  are the main path's own statements, which the
+  splice replaces) lets both spans through. The
+  "5A1C-66E6 overlap" reported for 5C36 was a
+  debug-script artifact: the experiment's probe
+  built its span list from _procedure_spans(data)
+  (file offsets) while the shipped splice receives
+  split.pre_entry (pre-entry offsets) as its data
+  argument, so it never had the coordinate mismatch
+  - 5C36 was always declined by the boundary check,
+  same as 16EF. Result: BOMBKI splices 4 of 19
+  spans (16EF 1C2A 43A5 5C36); the trial-link gate
+  links clean, diffs 34342 -> 34066, shift-tolerant
+  match 0.7297 -> 0.7311, matching blocks 493 ->
+  494, matching bytes 45683 -> 45760. The committed
+  2-span splice (1C2A 43A5) was itself slightly
+  net-negative on the match ratio (0.7295 < 0.7297);
+  adding 16EF and 5C36 flips the flag-on path to a
+  strict win on every measure. OTCHLAN is unchanged
+  (its sole converted span 3EED is plain, so the
+  wrapper's tail check still declines it: 0 splices,
+  ledger byte-identical). Default output is byte-
+  identical (the flag stays off). Two findings bound
+  the remaining demand. First, the 21 OTCHLAN
+  not-plain-near-frame spans are callee-cleaned
+  procedures: `ret N` pops the parameters, verified
+  54 calls to ret-N spans with zero caller `add sp`
+  cleanup, and TPC's Pascal convention is caller-
+  cleaned (push args; call; add sp, N) with a plain
+  appended RET, so a `ret N` epilogue cannot be
+  reproduced byte-faithfully by any TPC procedure
+  form (an assembler procedure gets a plain appended
+  RET; a regular procedure gets TPC's own epilogue).
+  Those spans are unconvertible, not a decoder gap,
+  so the earlier "21 + 22 of 39" demand evidence
+  overcounted. Second, the 13 OTCHLAN unit-scan-
+  declined spans have standard frames (plain ret,
+  caller-cleaned, convertible in principle) but
+  their bodies read and write locals through [bp-N]
+  (lea di, [bp-0x224] for local string buffers, mov
+  word ptr [bp-0x5a], ax for scalars). Converting
+  them needs a frame-relative variable model with
+  type inference (Word/Integer/Byte/string buffer),
+  bp-relative shape patterns (the shared shapes match
+  only the ds-relative [imm16] encodings), a
+  param/local declaration in the spliced procedure
+  header (the splice replaces only the body today),
+  and a caller-side multi-argument near-call row
+  (push args; call; add sp, N -> proc(args);) that
+  neither backend has. That is a major cross-backend
+  feature - extending the decoder to parameterized
+  procedures with locals - whose payoff is OTCHLAN
+  1 -> ~14 spans while BOMBKI (all zero-parameter
+  spans) gains nothing from it. _Line-level emission
+  from the unit renderer stays the prerequisite that
+  would let the splice preserve the main path's
+  identity passes without the span-less label-line
+  workaround, and is cleaner to build together with
+  the frame-relative extension it enables. The
+  bridge stays behind the flag, off by default.
