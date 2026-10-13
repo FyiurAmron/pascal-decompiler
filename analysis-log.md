@@ -4478,6 +4478,30 @@ and (25, 0) throughout and are omitted.
   needing its own homology, probe, and gate before rows
   can use it. Untouched this round by design.
 
+- str_copy_fn fingerprinted: 0AA8 reads dest/src/index/
+  count with index-count clamps matching Copy semantics,
+  writes the result through a hidden pointer pushed first
+  (stock SYSS2 probe: `S := Copy(T, 2, 3)` pushes result,
+  src, index, count), byte-identical stock 7.01 (0x4D7)
+  vs OTCHLAN (0xAA8) over the full body, BOMBKI carries
+  it at 0x924. `retf 8` pops the user args; the frame
+  teardown reclaims the result, extending the FS2 rule
+  to frameless cores. Recovery byte-identical everywhere,
+  fast suite 216 green, flag-off gate unchanged. Process
+  note: the first cut fingerprinted 17 bytes against the
+  16-byte window and silently never matched - recognition
+  tests are load-bearing for every catalog entry, no
+  exceptions.
+
+- 10A3-group identified as float wrappers (LongInt to
+  Real normalize core at 0x100F with bias/sign handling,
+  Real operator cores, error 205/207 raiser at 0x10F;
+  call sites pass dx:ax with no pushes) and deliberately
+  NOT fingerprinted: no Real statement row exists in
+  either decoder, so names alone would change nothing
+  observable. They wait until a converting span needs
+  float rendering.
+
 - Stock str_copy/str_append fingerprinted: the assign
   worker (dest := src full copy) and the append worker
   (dest += src, 255-capped) are byte-identical between

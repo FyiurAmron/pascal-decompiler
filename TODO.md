@@ -226,10 +226,21 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      byte-identical, gates unchanged; no chain rows follow
      - stock Pascal cannot spell maxlen-less lowering, so
      the chains stay BASM, already byte-exact). NEXT:
-     10A3/108F/109F entry wrappers (reg-based, need inner-
-     core IDs), 0AA8 (12-byte insert-ish core), 124E/1A17 -
-     each needs homology plus its own probe and gate
-     before rows can use it.
+     10A3/108F/109F entry wrappers (reg-based: LongInt
+     to Real conversion plus float operator cores -
+     no Real statement rows exist, so fingerprints alone
+     would change nothing observable; deferred until a
+     converting span needs them), 0AA8 DONE below,
+     124E/1A17 - each needs homology plus its own probe
+     and gate before rows can use it.
+     DONE: str_copy_fn (Copy(s, index, count) function
+     core, byte-identical stock 7.01 vs OTCHLAN;
+     result-ptr-first with retf 8, FS2 rule for the
+     reclaimed result; recovery byte-identical, gates
+     unchanged). Caught en route: a 17-byte fingerprint
+     never matches the 16-byte window - the recognition
+     test is what caught it, so every catalog entry lands
+     with one.
 
 ## Future goals
 

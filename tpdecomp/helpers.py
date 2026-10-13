@@ -88,6 +88,14 @@ _SHAPES: List[tuple] = [
      " OTCHLAN at 0AE9h). Same frameless chaining"
      " convention as str_copy: dest rides beneath the"
      " caller's own args until the chain's final core."),
+    ("fc8bdc8cda36c47f0c36c577088a0432", "str_copy_fn", 8, False,
+     "Copy(s, index, count) string-function core: result"
+     " through a hidden pointer pushed first (probe SYSS2"
+     " on stock 7.01, same bytes in OTCHLAN at 0AA8h), src"
+     " plus index/count after it; `retf 8` pops the user"
+     " args while the frame teardown reclaims the result"
+     " (the FS2 rule in recover_params). Index clamps"
+     " below to 1, count below to 0, overruns to empty."),
 ]
 
 # (16-byte core at entry + 3, name, pops, framed, note) for helpers

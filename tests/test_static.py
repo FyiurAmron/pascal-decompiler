@@ -5335,7 +5335,7 @@ def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
 
 
 def test_helper_shapes_bombki_system():
-    """Entry-shape catalog: 19 runtime helpers by body fingerprint.
+    """Entry-shape catalog: 20 runtime helpers by body fingerprint.
 
     Offsets move per program (block linking) but bodies do not;
     5 of the original 7 verify byte-identically in small tp70 fixtures
@@ -5359,6 +5359,7 @@ def test_helper_shapes_bombki_system():
     found = shape_offsets(system)
     assert {s.name for s in found.values()} == {
         "str_eq", "str_insert", "str_copy", "str_append",
+        "str_copy_fn",
         "file_assign", "file_open_reset",
         "file_open_rewrite",
         "text_write_str", "text_writeln", "io_check",
@@ -5484,6 +5485,30 @@ def test_stock_string_copy_append_cores(otchlan_analysis):
         assert found[append_off].name == "str_append"
         assert found[append_off].pops == 4 \
             and not found[append_off].framed
+
+
+def test_stock_copy_function_core():
+    """Copy(s, index, count) resolves in both EXEs.
+
+    `str_copy_fn` writes through a hidden result pointer
+    pushed first (probe SYSS2 on stock 7.01: same bytes as
+    OTCHLAN at 0xAA8; BOMBKI's 7.0 build carries it at
+    0x924), src plus index/count after it; `retf 8` pops
+    the user args while the frame teardown reclaims the
+    result. Index clamps below to 1, count below to 0.
+    """
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse
+    for name, off in (("OTCHLAN.EXE", 0xAA8), ("BOMBKI.EXE", 0x924)):
+        data = (Path(__file__).parent / name).read_bytes()
+        art, _, system_seg, _, _ = analyse(data)
+        mz = parse_mz(data)
+        bounds = dict(mz.relocation_segment_ranges())
+        found = shape_offsets(
+            mz.image[system_seg * 16:bounds[system_seg] * 16])
+        assert found[off].name == "str_copy_fn"
+        assert found[off].pops == 8 and not found[off].framed
 
 
 def test_tpc_rejected_spellings_become_data():
