@@ -4387,3 +4387,23 @@ and (25, 0) throughout and are omitted.
   test_param_call_renders_pushed_literal; fast suite 209
   green with both trial-link gates standing by
   construction (no emission change).
+
+- Param body triage (temporary env-gated abort/decline
+  tracer, reverted after use): of the 15 unit-scan-
+  declined param spans, 11 commit zero shapes - their
+  helper-call sequences match no existing row (the
+  write/file/str shapes want modeled Text/string/long
+  variables and exact helper spellings; e.g. 2440/30E2/
+  40B0/4919 name nothing at all) - while 30E2 aborts in
+  word_const on `mov word ptr [0x5884], 1` (0x5884's
+  longint pair half 0x5886 is unmodeled), 4CBD aborts in
+  str_assign, and A803 aborts in str_eq on 0xDC (the
+  known live-byte-var overlap, declined permanently
+  with 6B23/9029). Absolute-reference coverage is
+  otherwise complete (at most 0x5886 missing). So the
+  remaining body work is row coverage for the spans'
+  helper-call idioms (Crt/file/str-insert spellings
+  around Text 0x5A02 and friends) plus the 0x5884/0x5886
+  longint evidence - per-span shape work, not parameter
+  work. Splice headers, ret-N piece cuts, and
+  main-decoder call sites follow once bodies convert.
