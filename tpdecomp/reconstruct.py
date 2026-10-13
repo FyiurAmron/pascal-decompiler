@@ -26,6 +26,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      repeat_cond_end, repeat_cond_text,
                      reset_rewrite_call, shortenable_jump,
                      str_const_assign, str_eq_cmp, sweep_until,
+                     trivial_arg_text,
                      word_arith_assign, word_const_assign, word_zero_assign,
                      writeln_call,
                      write_mixed_call, write_stmt)
@@ -630,6 +631,44 @@ def _random_sites(data: bytes, relocs: Set[int],
             if got is None:
                 continue
             sites[group[n].addr] = got
+    return sites
+
+
+def _trivial_pre_sites(data: bytes, relocs: Set[int],
+                       unit_entries: Optional[Dict[int, Dict[int, str]]],
+                       sigs: Optional[Dict[int, Dict[int, "Signature"]]],
+                       word_names: Dict[int, Tuple[str, str]],
+                       ) -> Dict[int, Tuple[str, str, int]]:
+    """Trivial far-call sites of a pre-entry: (name, arg, length).
+
+    Returns `sites` mapping a site's first address to its
+    (procedure name, argument text, byte length) per
+    disasm.trivial_call: bare far calls plus one pushed
+    word/byte argument (`mov ax, N`, `mov al, c`, direct
+    pushes) to a signature-backed unit entry. Shape first,
+    name second - the name resolves from unit entries and
+    the arity from extracted signatures, so a custom unit's
+    same-shaped call stays out (the main block converts
+    only signature-backed entries, like _body_items'
+    attempt_trivial). Variable arguments render through
+    word_names exactly as there (Word/Integer globals
+    only); anything unnameable never records, so every
+    site here renders and no literal hoisting applies.
+    """
+    if not unit_entries:
+        return {}
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple[str, str, int]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = trivial_call(group, n, unit_entries, sigs or {})
+            if got is None:
+                continue
+            name, args, length = got
+            arg_text = trivial_arg_text(args, word_names)
+            if arg_text is None:
+                continue
+            sites[group[n].addr] = (name, arg_text, length)
     return sites
 
 
@@ -2487,6 +2526,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      longdivs: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      long_names: Optional[Dict[int, str]] = None,
                      randoms: Optional[Dict[int, Tuple[int, int, bool, int, int]]] = None,
+                     trivial: Optional[Dict[int, Tuple[str, str, int]]] = None,
                      arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                      chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      chunk_stmts: Optional[Dict[int, Tuple[str, int, tuple]]] = None,
@@ -2928,6 +2968,26 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             if i.mnemonic == "db":
                 run_db(i.addr, i.end, byte_items)
                 return idx + 1
+            tsite = trivial.get(i.addr) if (in_plain and trivial) else None
+            if tsite is not None:
+                # Trivial far calls to signature-backed unit
+                # entries: the shape plus signatures above
+                # already proved the name and arity, so the
+                # statement spells itself. Established families
+                # run first, so any shared head keeps their
+                # longer shape; lengths vary (5/8/9), hence the
+                # measured advance like the chunk rows.
+                name, arg_text, length = tsite
+                statement = f"  {name}({arg_text});" if arg_text \
+                    else f"  {name};"
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    lines.append(_Line(statement, nbytes=length, stmt=True,
+                                       span=(i.addr, i.addr + length)))
+                    return advance
             if i.far_call is not None and code_units \
                     and i.far_call[0] in code_units:
                 # A relocated far transfer into a bundled segment
@@ -3950,6 +4010,7 @@ def _asm_groups_once(data: bytes,
     readint_sites: Dict[int, Tuple[int, Tuple[str, int], bool, int]] = {}
     longdiv_sites: Dict[int, Tuple[int, int, int]] = {}
     random_pre_sites: Dict[int, Tuple[int, int, bool, int, int]] = {}
+    trivial_pre_sites: Dict[int, Tuple[str, str, int]] = {}
     file_sites: Dict[int, Tuple[str, int, int, int]] = {}
     file_hoisted: Set[int] = set()
     chunk_writes: Dict[int, Tuple[int, int, int]] = {}
@@ -4096,6 +4157,17 @@ def _asm_groups_once(data: bytes,
                 _random_sites(split.pre_entry, pre_entry_relocs,
                               helpers),
                 word_names, targets, spans)
+            # Trivial far calls convert in pre-entry pieces too
+            # (the plain families never included one): bare and
+            # single-argument calls to signature-backed unit
+            # entries (`TextColor(6);`, `Delay(500);`) through
+            # the shared shape-plus-signature rule. The shared
+            # span/jump qualifier keeps every shape inside one
+            # span with no labelable middle, like all families.
+            trivial_pre_sites = _qualify_shape_sites(
+                _trivial_pre_sites(split.pre_entry, pre_entry_relocs,
+                                   unit_entries, sigs, word_names),
+                targets, spans)
     # Body Write/WriteLn sites (item 4): the main block
     # lowers the same shapes the pre-entry pieces convert
     # (see _body_write_sites). Computed before any listing
@@ -4122,6 +4194,7 @@ def _asm_groups_once(data: bytes,
             files=file_sites, readints=readint_sites,
             longdivs=longdiv_sites, long_names=long_names,
             randoms=random_pre_sites, arrays=arrays,
+            trivial=trivial_pre_sites,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
             chunk_conds=chunk_conds, chunk_nums=chunk_num_conds)
     body_items = _body_items(split, labels, system_seg, code_units,
@@ -4155,6 +4228,7 @@ def _asm_groups_once(data: bytes,
         readints=readint_sites, longdivs=longdiv_sites,
         long_names=long_names, arrays=arrays,
         randoms=random_pre_sites, chunk_writes=chunk_writes,
+        trivial=trivial_pre_sites,
         chunk_stmts=chunk_write_stmts,
         chunk_conds=chunk_conds,
         chunk_nums=chunk_num_conds) if split.pre_entry else []
@@ -4903,15 +4977,9 @@ def _body_items(split: Split, labels: Dict[int, str],
             # result-discarding statement would break the
             # loop shape. Shape-based, not name-based.
             return "next"
-        if not args:
-            arg_text = ""
-        elif args[0][0] == "imm":
-            arg_text = str(args[0][1])
-        else:
-            entry = var_names.get(args[0][1])
-            if entry is None or entry[1] not in ("word", "integer"):
-                return "next"
-            arg_text = entry[0]
+        arg_text = trivial_arg_text(args, var_names)
+        if arg_text is None:
+            return "next"
         taken = [first]
         cost = len(split.body[pos].raw)
         m = pos + 1

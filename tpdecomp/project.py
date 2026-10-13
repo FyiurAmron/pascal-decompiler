@@ -810,10 +810,22 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 
     # Per-segment extracted signatures, keyed like unit_entries:
     # matchers resolve arity and return types from call addresses
-    # through these, never from name catalogues.
+    # through these, never from name catalogues. A renamed
+    # patched unit (Crt1) keeps its stock interface, so its
+    # signatures resolve under the TPU-declared base name
+    # (Crt) - the bundle name has no library record, and
+    # without this every stock-named entry of a patched unit
+    # loses backing (the main block converts trivial calls
+    # only signature-backed, so e.g. OTCHLAN's TextColor
+    # sites stay BASM while BOMBKI's identical ones convert).
+    # Corroboration stays shape-first: signatures only confirm
+    # the observed argument count and callee cleanup, and a
+    # patch that changed either would already mismatch them.
     seg_sigs: Dict[int, Dict[int, "Signature"]] = {}
     for paragraph in code_units:
         true_unit = demoted.get(paragraph, code_units[paragraph][0])
+        if paragraph in renamed_patch:
+            true_unit = renamed_patch[paragraph][0]
         seg_sigs[paragraph] = signatures_for_segment(
             true_unit, unit_entries.get(paragraph, {}))
 
@@ -1201,6 +1213,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             extras = sorted(extra_publics[start_para])
             entry_names = set(unit_entries.get(start_para, {}).values())
             true_unit = demoted.get(start_para, unit_name)
+            if start_para in renamed_patch:
+                # Same stock-interface rule as seg_sigs above:
+                # the interface header must declare what the
+                # bundle's call sites push (e.g. Crt1's
+                # TextColor(A: Byte)), or main-code conversions
+                # would not recompile against this unit.
+                true_unit = renamed_patch[start_para][0]
             declarations = "".join(
                 f"procedure {extra}"
                 f"{signature_text(true_unit, extra)}; far;\n"

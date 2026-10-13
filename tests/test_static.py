@@ -3066,6 +3066,82 @@ def test_trivial_call_shapes(bombki_analysis):
     assert trivial_call(moved, 0, shapes, sigs) is None
 
 
+def test_trivial_pre_sites_name_otchlan_textcolor(otchlan_analysis):
+    """Pre-entry trivial-call sites resolve through Crt signatures.
+
+    OTCHLAN's pre-entry holds 44 `mov al, imm ; push ax ;
+    lcall Crt:TextColor` sites (7x18, 15x14, 8x4, 3/6x2,
+    132/10/11/4x1) plus Delay imm, bare ClrScr/KeyPressed/
+    ReadKey forms: _trivial_pre_sites names every one through
+    the shared shape-plus-signature rule (entries name the
+    target, the Crt signature corroborates one argument of
+    two popped bytes - the frameless leaf reads
+    `ss:[bx + 4]` and pops `retf 2`, so frame recovery can
+    never see it). The shared span/jump qualifier keeps all
+    64; unit-less maps record nothing, and a variable
+    argument without a Word/Integer name never records
+    (its site stays BASM like the main block's).
+    """
+    from collections import Counter
+    from tpdecomp.extract_signatures_from_tpus import (
+        signatures_for_segment)
+    from tpdecomp.reconstruct import (_pre_entry_segments,
+                                      _procedure_spans,
+                                      _qualify_shape_sites,
+                                      _trivial_pre_sites)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    _, split, _, _, relocs = otchlan_analysis
+    mz = parse_mz(data)
+    pre_relocs = {r for r in relocs if r < mz.ip}
+    crt = {0x0D: "P000D", 0x1CC: "ClrScr", 0x263: "TextColor",
+           0x27D: "TextBackground", 0x2A8: "Delay",
+           0x308: "KeyPressed", 0x31A: "ReadKey"}
+    entries = {0x1B4C: dict(crt)}
+    sigs = {0x1B4C: signatures_for_segment("Crt", crt)}
+    sites = _trivial_pre_sites(split.pre_entry, pre_relocs,
+                               entries, sigs, {})
+    assert Counter(name for name, _, _ in sites.values()) == {
+        "TextColor": 44, "Delay": 12, "ClrScr": 4,
+        "KeyPressed": 2, "ReadKey": 2}
+    assert Counter(arg for name, arg, _ in sites.values()
+                   if name == "TextColor") == {
+        "7": 18, "15": 14, "8": 4, "3": 2, "6": 2,
+        "132": 1, "10": 1, "11": 1, "4": 1}
+    assert {length for _, _, length in sites.values()} == {5, 8, 9}
+    _, _, groups = _pre_entry_segments(split.pre_entry, pre_relocs)
+    flat = [i for _, group in sorted(groups.items()) for i in group]
+    targets = {i.branch_target for i in flat
+               if i.branch_target is not None}
+    targets |= {i.branch_target for i in split.body
+                if i.branch_target is not None}
+    spans = _procedure_spans(split.pre_entry)
+    assert len(_qualify_shape_sites(sites, targets, spans)) == 64
+    assert _trivial_pre_sites(split.pre_entry, pre_relocs,
+                              {}, {}, {}) == {}
+
+
+def test_trivial_arg_text_renders_shared_forms():
+    """One renderer spells trivial-call arguments everywhere.
+
+    Bare calls take none, immediates spell numerically, and
+    variables resolve through Word/Integer globals only - a
+    byte variable stays unnameable even feeding `mov al,
+    [b]`. The main body and the pre-entry pieces share it,
+    so neither backend can drift from the other.
+    """
+    from tpdecomp.disasm import trivial_arg_text
+    assert trivial_arg_text((), {}) == ""
+    assert trivial_arg_text((("imm", 6),), {}) == "6"
+    assert trivial_arg_text((("imm", 0),), {}) == "0"
+    assert trivial_arg_text((("var", 0x1234),),
+                            {0x1234: ("G1234", "word")}) == "G1234"
+    assert trivial_arg_text((("var", 0x1234),),
+                            {0x1234: ("G1234", "integer")}) == "G1234"
+    assert trivial_arg_text((("var", 0x1234),),
+                            {0x1234: ("G1234", "byte")}) is None
+    assert trivial_arg_text((("var", 0x1234),), {}) is None
+
+
 def test_randomize_call_shape(bombki_analysis):
     """A bare far call to the Randomize core is `Randomize;`.
 
@@ -4532,6 +4608,27 @@ def test_otchlan_wrapper_init_section_regenerates_startup_call(otchlan_bundle):
     assert "{ original paragraph 1B4Ch }" in init_unit
     assert otchlan_bundle["TPD0D57.PAS"].rstrip().endswith("end.")
     assert otchlan_bundle["TPD0CFB.PAS"].rstrip().endswith("end.")
+
+
+def test_otchlan_patched_crt_declares_signature_params(otchlan_bundle):
+    """A renamed patched unit keeps its stock interface headers.
+
+    Crt1's bytes differ from stock (the whole-block hit
+    demoted it), but its stock-named entries keep stock
+    declarations: signatures resolve under the TPU-declared
+    base name (Crt), never the bundle name (Crt1, which has
+    no library record). Without this the headers stay
+    parameterless and main-code `Delay(500);` / `TextColor(6);`
+    statements would not recompile; entries without a
+    library signature (P000D, TPDR1B4C) stay bare.
+    """
+    unit = otchlan_bundle["Crt1.PAS"]
+    assert "procedure TextColor(A: Byte); far;" in unit
+    assert "procedure TextColor(A: Byte); external;" in unit
+    assert "procedure Delay(A: Word); far;" in unit
+    assert "procedure Delay(A: Word); external;" in unit
+    assert "procedure P000D; far;" in unit
+    assert "procedure TPDR1B4C;" in unit
 
 
 def test_cycle_impl_edges_prefers_lower_para_impl_user():

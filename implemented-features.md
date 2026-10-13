@@ -281,7 +281,19 @@ names, since libraries never store parameter names and bare
 entries make TPC reject arguments. Extracted records persist
 to build/signatures.json with a provider-hash manifest and
 reuse while every hash matches (`--force-extract-signatures`
-re-extracts).
+re-extracts). A renamed patched unit (Crt1) keeps its stock
+interface: signatures resolve under the TPU-declared base
+name, so its stock-named entries declare parameters
+(`TextColor(A: Byte)`) and their call sites convert;
+pre-entry pieces convert the same shapes through the shared
+span/jump qualifier wherever statements are allowed
+(OTCHLAN pre-entry holds 44 `TextColor(c);` sites, 12
+`Delay(n);`, bare `ClrScr;`/`KeyPressed;`/`ReadKey;` -
+emission follows the plain-span rule like all families,
+so spans convert as their blockers clear; frameless leaves
+like TextColor read `ss:[bx + 4]` and pop `retf 2`, so
+frame recovery can never see them and only this path
+names them).
 
 Jumps out of a BASM run onto native statement lines assemble
 against declared Pascal labels (`jmp L03C8`); shortenable jumps

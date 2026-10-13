@@ -265,6 +265,19 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      8-byte 55CA chain-residue site declines unanimously.
      Emission still needs the caller-locals model (both
      far args are `[bp-]` locals), so sites stay BASM.
+     DONE second side-quest shape (`mov al, 6 ; push ax ;
+     lcall Crt:TextColor`): frameless RTL leaf (no BP
+     frame, `ss:[bx+4]` arg, `retf 2`) invisible to
+     recovery; fixed sig backing for renamed patched
+     units (stock base name for seg_sigs plus unit
+     headers - Crt1 declares `TextColor(A: Byte)` /
+     `Delay(A: Word)`) and a pre-entry trivial row
+     (`_trivial_pre_sites` plus emit branch, shared
+     qualifier, shared `trivial_arg_text`; 64 sites).
+     Main-body sites convert now; the 44 TextColor sites
+     wait on 4CBD (a `ret 32` span with a 0x930-byte sized
+     frame - params plus sized-frame plus locals-model
+     stage work, already tracked).
      124E (16-byte formatting core, murky convention -
      needs deeper analysis), 1A17 and other unit-side
      targets (entries program, not fingerprints). DONE:

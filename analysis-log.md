@@ -4551,6 +4551,29 @@ and (25, 0) throughout and are omitted.
   span by push validation, as designed. Both far args are
   caller `[bp-]` locals, so emission stays BASM pending
   the caller-locals model; gates unchanged on all flags.
+- Side-quest shape 2 (`mov al, 6 ; push ax ; lcall
+  Crt:TextColor`): a frameless RTL leaf (1B4C:0263 reads its
+  byte at `ss:[bx + 4]`, pops `retf 2` - no BP frame, so
+  recovery never sees it; its code lives in stock-matched
+  blocks, not unit spans). Three gaps stacked: (1) the
+  trivial-call shape already existed (probe crtcall) but
+  OTCHLAN's Crt is patched (Crt1), and seg_sigs plus unit
+  headers resolved signatures under the bundle name (no
+  library record) - now under the TPU-declared base name,
+  so Crt1 declares `TextColor(A: Byte)` / `Delay(A: Word)`
+  and the main block converts signature-backed sites
+  (`TextColor(15);`, `Delay(40);`); (2) the pre-entry piece
+  path had no trivial row at all - new `_trivial_pre_sites`
+  plus an emit_one branch through the shared qualifier
+  (64 sites: 44 TextColor, 12 Delay, 4/2/2 bare
+  ClrScr/KeyPressed/ReadKey; zero mid-shape targets;
+  shared `trivial_arg_text` with the main renderer);
+  (3) the 44 TextColor sites live in 4CBD, a `ret 32`
+  span with a 0x930-byte sized frame - not plain, so no
+  statement row runs there; they convert as 4CBD's own
+  blockers (params, sized frame, locals model) clear.
+  Gates identical on all flags (OTCHLAN off 12080,
+  on 8702; BOMBKI on 33984, off 34342).
 
 - Per-span blocker table for the 21 (scan stage; applied
   stands [095B, 2440, 3EED], 396E declines on dangling

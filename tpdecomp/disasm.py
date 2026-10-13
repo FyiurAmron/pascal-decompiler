@@ -741,6 +741,27 @@ def trivial_call(insns: List[Insn], index: int,
         sum(len(ins.raw) for ins in setup)
 
 
+def trivial_arg_text(args: Tuple[Tuple[str, int], ...],
+                     word_names: Dict[int, Tuple[str, str]]
+                     ) -> Optional[str]:
+    """Pascal argument text for a trivial_call argument, else None.
+
+    Shared by the main body and pre-entry renderers so the two
+    never drift: bare calls take none, immediates spell
+    numerically, and variables resolve through Word/Integer
+    globals only (a byte variable, even feeding `mov al,
+    [b]`, stays unnameable - the call site keeps BASM).
+    """
+    if not args:
+        return ""
+    if args[0][0] == "imm":
+        return str(args[0][1])
+    entry = word_names.get(args[0][1])
+    if entry is None or entry[1] not in ("word", "integer"):
+        return None
+    return entry[0]
+
+
 def word_copy(insns: List[Insn], index: int
               ) -> Optional[Tuple[int, int, int]]:
     """(dst offset, src offset, byte length) for `W := W`, else None.
