@@ -4471,6 +4471,13 @@ and (25, 0) throughout and are omitted.
   also drop OTCHLAN's P0050 pad, natively per the base
   probes.
 
+- Next-family survey: 10A3/108F/109F are tiny wrapper
+  entries (`call; retf` over shared cores, x84/x36/x35)
+  and 0AE9 a frameless stack-arg string worker (x26) -
+  murkier than the framed WriteLn/io_check pair, each
+  needing its own homology, probe, and gate before rows
+  can use it. Untouched this round by design.
+
 - The 5 run-not-tiled param spans (00B1 013A 0399 13E0
   899E) sit behind empty runs whose gaps read as missed
   short-string records (`04 '****'`, `05 'zrob.'`, `04

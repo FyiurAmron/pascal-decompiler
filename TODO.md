@@ -219,7 +219,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      declined on overlapped vars), main-decoder
      call-with-arguments rendering (required before any
      converting span gains a main-body caller - none do
-     today), then the converted-lines report.
+     today), then the converted-lines report. Next helper
+     families queued by frequency: 10A3/108F/109F entry
+     wrappers plus the 0AE9 frameless stack-arg worker
+     (Insert-core family around 40B0), then 0A6A/124E/
+     1A17 - each needs homology plus its own probe and
+     gate before rows can use it.
 
 ## Future goals
 
