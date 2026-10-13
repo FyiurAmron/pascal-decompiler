@@ -4441,3 +4441,13 @@ and (25, 0) throughout and are omitted.
   (native frames/checks/epilogues replace raw bytes):
   this is infrastructure cost, not converted lines -
   applied still stands at [095B, 3EED].
+
+- The 5 run-not-tiled param spans (00B1 013A 0399 13E0
+  899E) sit behind empty runs whose gaps read as missed
+  short-string records (`04 '****'`, `05 'zrob.'`, `04
+  'spr.'`, `03 'dd;'...` chains, `01 ' '`) the detector
+  leaves hexadecimal. That is TODO item 2 demand, not
+  parameter work: strengthening short-string recognition
+  (overlapping regions, weak chains) is its own program
+  with its own false-positive risk, and it gates these 5
+  spans' tiling.
