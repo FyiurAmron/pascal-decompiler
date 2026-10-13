@@ -4205,3 +4205,32 @@ and (25, 0) throughout and are omitted.
   workaround, and is cleaner to build together with
   the frame-relative extension it enables. The
   bridge stays behind the flag, off by default.
+
+- _Line-level emission for the pre-entry splice,
+  2026-10-13 (TODO 6): the unit renderer now emits
+  identity-bearing _Line objects (Approach A: every
+  line rides stmt so the renderer's own asm/end
+  delimiters emit verbatim; statement/instruction
+  lines carry nbytes/span/insn/refs so _line_cost
+  meters them at the real instruction/db rates
+  instead of the bare-statement floor). The splice
+  appends the lines directly, dropping the text-match
+  label workaround. First gate run failed with
+  BOMBKI.PAS Error 5 (nested asm): the newly visible
+  insn refs let _first_crossed flag span-internal
+  jump-to-plabel edges across the stmt marks, and
+  _try_pascal_label dissolved them to db data (no @L
+  token - the renderer spells the Pascal name
+  directly); the non-stmt db lines then wrapped in
+  fresh asm/end blocks. Fix: _try_pascal_label
+  resolves a jump already spelled against its Pascal
+  label when the items hold its plabel definition
+  (marks it converted, no rewrite). Side effect, by
+  design: the exposed StackCheck pair now trips the
+  mixed-piece check/frame drop (TPC regenerates both
+  under {$S+}, probes PFRAME/STACKCHECK) where the
+  old bare wrapping hid it. Gate links clean and
+  wins on every measure (diffs 34066 -> 33980, match
+  0.7311 -> 0.7317, matching bytes 45760 -> 45818).
+  Full suite 295 passed, 2 skipped. Smoke
+  de.py --only-main 2.6s.

@@ -133,12 +133,18 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      neither backend has. Major cross-backend feature;
      BOMBKI (all zero-parameter spans) gains nothing
      from it.
-   - _Line-level emission from the unit renderer, so the
-     splice preserves the main path's identity passes
-     (cross-piece near-call folding, Error-124 splitting)
-     without the span-less label-line workaround; cleaner
-     to build together with the frame-relative extension
-     it enables.
+   - _Line-level emission from the unit renderer is
+     done: the renderer emits identity-bearing _Line
+     objects (statement/instruction lines metered at the
+     real Error-124 rates), the splice appends them
+     directly (no span-less label-line workaround), and
+     _try_pascal_label resolves jumps already spelled
+     against their Pascal label instead of dissolving
+     them to data. Trial-link gate links clean and wins
+     on every measure (diffs 34066 -> 33980, match
+     0.7311 -> 0.7317); the exposed StackCheck pair now
+     drops through the designed mixed-piece path (TPC
+     regenerates frame and check under {$S+}).
    - Closed: the 21 OTCHLAN ret-N spans are callee-cleaned
      (verified 54 calls, zero caller add sp) and TPC's
      Pascal convention is caller-cleaned with a plain

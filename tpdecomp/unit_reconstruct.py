@@ -31,7 +31,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _byte_cell_names, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _byte_cell_names, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged, _Line
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -66,7 +66,7 @@ class PreEntrySpan:
     end: int
     run_start: int
     records: Tuple[int, ...]
-    lines: Tuple[str, ...]
+    lines: Tuple[_Line, ...]
     labels: Tuple[Tuple[int, str], ...]
 
 
@@ -149,13 +149,19 @@ def _raw_db(ins: Insn) -> str:
 def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
                unit_entries: Dict[int, Dict[int, str]], system_seg: Optional[int],
                pascal_labels: Optional[Dict[int, str]] = None
-               ) -> List[str]:
-    """One BASM statement; crossing branches stay raw to keep labels local.
+               ) -> List[_Line]:
+    """One BASM statement as identity-bearing lines.
 
-    `pascal_labels` names jump targets that live outside this run on
-    native Pascal statement lines (see reconstruct_linked_unit): jumps
-    render against them, while label emission stays local-only so no
-    dangling or duplicate label is ever produced.
+    `pascal_labels` names jump targets that live outside this run
+    on native Pascal statement lines (see reconstruct_linked_unit):
+    jumps render against them, while label emission stays local-only
+    so no dangling or duplicate label is ever produced. Every line
+    rides `stmt` so the surrounding wrapper emits the block's own
+    `asm`/`end;` delimiters verbatim (see `_asm_block` in
+    reconstruct); the instruction and `db` lines carry their byte
+    counts, spans, and branch targets so the Error 124 statement
+    metric meters them at the instruction/`db` rates (probes
+    COSTASM/COSTDB) instead of the bare-statement floor.
     """
     if not insns:
         return []
@@ -170,15 +176,26 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
     labels = {target: f"@L{target:04X}" for target in local_targets}
     rendered = dict(labels)
     rendered.update(pascal_labels)
-    lines = ["  asm"]
+    lines: List[_Line] = [_Line("  asm", stmt=True)]
+
+    def rendered_line(ins: Insn) -> _Line:
+        return _Line("    " + basm(ins, rendered, system_seg,
+                                        code_units,
+                                        unit_entries=unit_entries),
+                     stmt=True, nbytes=len(ins.raw), insn=ins,
+                     span=(ins.addr, ins.end),
+                     refs=((ins.branch_target,)
+                           if ins.branch_target in rendered else ()))
+
     for ins in insns:
         if ins.addr in labels:
-            lines.append(f"    {labels[ins.addr]}:")
+            lines.append(_Line(f"    {labels[ins.addr]}:", stmt=True))
         if ins.mnemonic == "db" or (ins.branch_target is not None
                                      and ins.branch_target not in rendered):
-            lines.append(f"    {_raw_db(ins)}")
+            lines.append(_Line(f"    {_raw_db(ins)}", stmt=True,
+                               nbytes=len(ins.raw)))
             continue
-        # A shortenable jump to a resolved label renders as a
+        # A shortener jump to a resolved label renders as a
         # plain jmp - but only when the original displacement
         # never fit a byte: trial link proved TPC 7.01 emits EB
         # where the input has E9 at |disp| <= 127 (129D @573D
@@ -190,19 +207,17 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
             if disp >= 0x8000:
                 disp -= 0x10000
             if abs(disp) > 127:
-                lines.append("    " + basm(ins, rendered, system_seg,
-                                            code_units,
-                                            unit_entries=unit_entries))
+                lines.append(rendered_line(ins))
                 continue
         note = db_note(ins, rendered, system_seg)
         if note is not None and ins.far_call is None:
-            lines.append(f"    {_raw_db(ins)}")
+            lines.append(_Line(f"    {_raw_db(ins)}", stmt=True,
+                               nbytes=len(ins.raw)))
             continue
-        lines.append("    " + basm(ins, rendered, system_seg, code_units,
-                                    unit_entries=unit_entries))
+        lines.append(rendered_line(ins))
     if end in labels:
-        lines.append(f"    {labels[end]}:")
-    lines.append("  end;")
+        lines.append(_Line(f"    {labels[end]}:", stmt=True))
+    lines.append(_Line("  end;", stmt=True))
     return lines
 
 
@@ -1292,13 +1307,20 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
 
 
 def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
-               ctx: _SpanCtx) -> Optional[Tuple[List[str], Dict[int, str]]]:
-    """Source lines for one converted span body, plus its labels.
+               ctx: _SpanCtx) -> Optional[Tuple[List[_Line], Dict[int, str]]]:
+    """Identity-bearing lines for one converted span body.
 
     A label names only a target some emitted jump references:
     the jumps of converted shapes (condition skips, repeat
     exits) are consumed by their statements, so their targets
     stay undeclared unless surviving BASM still jumps there.
+    Every line rides `stmt` so the surrounding wrapper emits
+    it as a Pascal statement (the renderer owns its own
+    `asm`/`end;` delimiters); the statement and instruction
+    lines carry their byte counts, spans, and branch targets
+    so the Error 124 statement metric meters them at the real
+    rates (probes COSTASM/COSTDB) instead of the bare
+    `1.5 + _STMT_EXTRA` floor a bare `_Line` would meter.
     """
     converted_starts = set(shapes.flats) | set(shapes.conds) | set(shapes.ors) \
         | set(shapes.gotos)
@@ -1316,7 +1338,7 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
         if target not in pascal_labels:
             pascal_labels[target] = f"L{target:04X}"
     by_addr = {ins.addr: pos for pos, ins in enumerate(instructions)}
-    source_lines: List[str] = []
+    source_ids: List[_Line] = []
     asm_run: List[Insn] = []
     used: Set[int] = set()
     repeat_tops = {top: (test, stop)
@@ -1330,9 +1352,9 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                         and ins.mnemonic not in ("call", "lcall") \
                         and ins.branch_target in pascal_labels:
                     used.add(ins.branch_target)
-            source_lines.extend(_asm_block(asm_run, ctx.code_units,
-                                           ctx.own_entries, ctx.system_seg,
-                                           pascal_labels))
+            source_ids.extend(_asm_block(asm_run, ctx.code_units,
+                                            ctx.own_entries, ctx.system_seg,
+                                            pascal_labels))
             asm_run.clear()
 
     def emit_range(lo: int, hi: int) -> bool:
@@ -1349,15 +1371,21 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                 if repeat_tops[ins.addr][1] > hi:
                     return False
                 flush()
-                source_lines.append("  repeat")
+                source_ids.append(_Line("  repeat", stmt=True))
             if ins.addr in shapes.flats:
                 stop, lines = shapes.flats[ins.addr]
                 if stop > hi:
                     return False
                 flush()
                 if ins.addr in pascal_labels:
-                    source_lines.append(f"  {pascal_labels[ins.addr]}:")
-                source_lines.extend(lines)
+                    source_ids.append(_Line(
+                        f"  {pascal_labels[ins.addr]}:", plabel=True,
+                        defs=(ins.addr,)))
+                source_ids.append(_Line(
+                    lines[0], stmt=True, nbytes=stop - ins.addr,
+                    span=(ins.addr, stop)))
+                source_ids.extend(_Line(line, stmt=True, cont=True)
+                                  for line in lines[1:])
                 pos = by_addr.get(stop, len(instructions))
                 continue
             if ins.addr in shapes.conds:
@@ -1366,12 +1394,16 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                     return False
                 flush()
                 if ins.addr in pascal_labels:
-                    source_lines.append(f"  {pascal_labels[ins.addr]}:")
-                source_lines.append(statement)
-                source_lines.append("  begin")
+                    source_ids.append(_Line(
+                        f"  {pascal_labels[ins.addr]}:", plabel=True,
+                        defs=(ins.addr,)))
+                source_ids.append(_Line(
+                    statement, stmt=True, nbytes=header_stop - ins.addr,
+                    span=(ins.addr, header_stop)))
+                source_ids.append(_Line("  begin", stmt=True))
                 if not emit_range(header_stop, target):
                     return False
-                source_lines.append("  end;")
+                source_ids.append(_Line("  end;", stmt=True))
                 pos = by_addr.get(target, len(instructions))
                 continue
             if ins.addr in shapes.ors:
@@ -1380,12 +1412,18 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                     return False
                 flush()
                 if ins.addr in pascal_labels:
-                    source_lines.append(f"  {pascal_labels[ins.addr]}:")
-                source_lines.extend(header)
-                source_lines.append("  begin")
+                    source_ids.append(_Line(
+                        f"  {pascal_labels[ins.addr]}:", plabel=True,
+                        defs=(ins.addr,)))
+                source_ids.append(_Line(
+                    header[0], stmt=True, nbytes=head - ins.addr,
+                    span=(ins.addr, head)))
+                source_ids.extend(_Line(line, stmt=True, cont=True)
+                                  for line in header[1:])
+                source_ids.append(_Line("  begin", stmt=True))
                 if not emit_range(head, target):
                     return False
-                source_lines.append("  end;")
+                source_ids.append(_Line("  end;", stmt=True))
                 pos = by_addr.get(target, len(instructions))
                 continue
             if ins.addr in shapes.gotos:
@@ -1394,8 +1432,12 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                     return False
                 flush()
                 if ins.addr in pascal_labels:
-                    source_lines.append(f"  {pascal_labels[ins.addr]}:")
-                source_lines.append(statement)
+                    source_ids.append(_Line(
+                        f"  {pascal_labels[ins.addr]}:", plabel=True,
+                        defs=(ins.addr,)))
+                source_ids.append(_Line(
+                    statement, stmt=True, nbytes=end - ins.addr,
+                    span=(ins.addr, end), refs=(target,)))
                 used.add(target)
                 pos = by_addr.get(end, len(instructions))
                 continue
@@ -1406,8 +1448,12 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                     return False
                 flush()
                 if ins.addr in pascal_labels:
-                    source_lines.append(f"  {pascal_labels[ins.addr]}:")
-                source_lines.append(statement)
+                    source_ids.append(_Line(
+                        f"  {pascal_labels[ins.addr]}:", plabel=True,
+                        defs=(ins.addr,)))
+                source_ids.append(_Line(
+                    statement, stmt=True, nbytes=stop - ins.addr,
+                    span=(ins.addr, stop)))
                 pos = by_addr.get(stop, len(instructions))
                 continue
             asm_run.append(ins)
@@ -1426,18 +1472,23 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                  if addr not in used}
     or_lines = {line for _, _, header in shapes.ors.values()
                 for line in header}
-    _goto_peephole(source_lines, or_lines)
-    _fuse_and_strings(source_lines, or_lines)
-    fused: List[str] = []
-    for line in source_lines:
-        if fused and not fused[-1].lstrip().startswith("{") \
-                and not line.lstrip().startswith("{"):
-            merged = _then_begin_merged(fused[-1], line)
+    texts = [line.text for line in source_ids]
+    _goto_peephole(texts, or_lines, source_ids)
+    _fuse_and_strings(texts, or_lines, source_ids)
+    fused_texts: List[str] = []
+    fused_ids: List[_Line] = []
+    for text, line_id in zip(texts, source_ids):
+        if fused_texts and not fused_texts[-1].lstrip().startswith("{") \
+                and not text.lstrip().startswith("{"):
+            merged = _then_begin_merged(fused_texts[-1], text)
             if merged is not None:
-                fused[-1] = merged
+                fused_texts[-1] = merged
+                fused_ids[-1].text = merged
                 continue
-        fused.append(line)
-    return [line for line in fused if line not in dead_defs], live
+        fused_texts.append(text)
+        fused_ids.append(line_id)
+    return [line for line in fused_ids
+            if line.text not in dead_defs], live
 
 
 def _previous_span_end(start: int,
@@ -1962,7 +2013,13 @@ def reconstruct_linked_unit(
         emitted = _emit_span(instructions, shapes, ctx)
         if emitted is None:
             return None
-        source_lines, pascal_labels = emitted
+        source_ids, pascal_labels = emitted
+        # A physical unit never splits on Error 124, so it
+        # needs only the text; the identity rides the lines
+        # for the pre-entry splice (see _splice_pre_entry_
+        # _unit_spans), which meters them into the main
+        # program's statement parts.
+        source_lines = [line.text for line in source_ids]
         procedures.append(procedure)
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)

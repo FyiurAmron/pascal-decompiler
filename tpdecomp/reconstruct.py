@@ -2420,7 +2420,11 @@ def _try_pascal_label(items: List[_Line], idx: int,
     that line, every live `@L` reference to the target takes the
     Pascal name, and the orphaned asm-local definition is dropped.
     The target line gains the address in its defs so the splitter
-    keeps label and target together.
+    keeps label and target together. A jump the unit renderer
+    already spelled against its Pascal label (no `@L` form ever
+    existed) needs no rewrite: when its definition is already in
+    the items, the edge resolves the same way instead of
+    dissolving to data.
     """
     line = items[idx]
     ins = line.insn
@@ -2440,6 +2444,19 @@ def _try_pascal_label(items: List[_Line], idx: int,
             line.text = line.text.replace(token, name)
         return True
     if token not in line.text:
+        # A span the unit renderer converted names a
+        # cross-statement target directly against its Pascal
+        # label. When the text already references that name
+        # and the items hold its definition, the rendering is
+        # final: resolve the edge instead of dissolving the
+        # jump to data (whose `db` lines would fragment the
+        # renderer's own `asm` block into nested statements).
+        if re.search(r"(?<!@)\b%s\b" % re.escape(name),
+                     line.text) is not None \
+                and any(other.plabel and target in (other.defs or ())
+                        for other in items):
+            converted.add(target)
+            return True
         return False
     # Every live user must be a rewritable jump: calls cannot
     # target labels, and a jump TPC would shorten cannot share
@@ -3705,7 +3722,44 @@ def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
     return (idx, parts, doomed, refs, nbytes, span, removed - base)
 
 
-def _goto_peephole(lines: List[str], excluded: Set[str]) -> None:
+def _goto_merged_id(text: str, head: _Line, jmp: _Line) -> _Line:
+    """Identity of an `if C then goto L;` fused from a header and jmp.
+
+    The fused line covers the header's compare/branch bytes and the
+    jmp's transfer bytes (contiguous: the jmp is the header's sole
+    body), so it meters the header's `if` extra over the sum of both
+    byte counts and carries the goto's target as its only label edge
+    (the header's own skip target folds into the structural `end;`,
+    which names no label).
+    """
+    span = None
+    if head.span is not None and jmp.span is not None:
+        span = (head.span[0], jmp.span[1])
+    return _Line(text, nbytes=head.nbytes + jmp.nbytes,
+                 span=span, refs=jmp.refs, defs=head.defs,
+                 stmt=True)
+
+
+def _and_merged_id(text: str, outer: _Line, inner: _Line) -> _Line:
+    """Identity of an `if (A) and (B) then` fused from two headers.
+
+    The fused line covers the outer header's compare/branch bytes and
+    the inner header's (contiguous: the inner header is the outer
+    body's first instruction), so it meters the outer header's `if`
+    extra over the sum of both byte counts and keeps the outer
+    header's label edges (the inner header's skip target folds into
+    the consumed inner `end;`).
+    """
+    span = None
+    if outer.span is not None and inner.span is not None:
+        span = (outer.span[0], inner.span[1])
+    return _Line(text, nbytes=outer.nbytes + inner.nbytes,
+                 span=span, refs=outer.refs, defs=outer.defs,
+                 stmt=True)
+
+
+def _goto_peephole(lines: List[str], excluded: Set[str],
+                   ids: Optional[List[_Line]] = None) -> None:
     """Collapse then-blocks with a sole labeled jump to `goto`, in place.
 
     `if C then begin asm jmp L end; end;` (or the fused
@@ -3763,12 +3817,21 @@ def _goto_peephole(lines: List[str], excluded: Set[str]) -> None:
         if len(merged) > 127:
             i += 1
             continue
+        if ids is not None:
+            # The fused line is the header's compare/branch plus the
+            # jmp's transfer; the jmp sits at i+chop-3 (the window is
+            # [head, (begin), asm, jmp, aend, oend]).
+            jmp_idx = i + chop - 3
+            ids[i] = _goto_merged_id(merged, ids[i], ids[jmp_idx])
         lines[i] = merged
         del lines[i + 1:i + chop]
+        if ids is not None:
+            del ids[i + 1:i + chop]
         i += 1
 
 
-def _fuse_and_strings(lines: List[str], excluded: Set[str]) -> None:
+def _fuse_and_strings(lines: List[str], excluded: Set[str],
+                      ids: Optional[List[_Line]] = None) -> None:
     """Fuse nested `if...then begin...end` into `and` chains, in place.
 
     Text-only twin of `_fuse_and_ifs` for unit span sources (no
@@ -3802,12 +3865,23 @@ def _fuse_and_strings(lines: List[str], excluded: Set[str]) -> None:
             o_hdr, joint, drop = hit
             indent = lines[o_hdr][:len(lines[o_hdr])
                                   - len(lines[o_hdr].lstrip())]
-            lines[o_hdr] = indent + "if " + " and ".join(
+            merged = indent + "if " + " and ".join(
                 f"({part})" for part in joint) + " then"
+            lines[o_hdr] = merged
             parts[o_hdr] = joint
+            if ids is not None:
+                # The fused line covers the outer header's bytes
+                # plus the inner header's (drop[0]: the inner
+                # header, the first doomed line); the inner
+                # begin/end and the consumed inner `end;` are
+                # structural and carry no bytes.
+                ids[o_hdr] = _and_merged_id(merged, ids[o_hdr],
+                                            ids[drop[0]])
             for pos in sorted(drop, reverse=True):
                 del lines[pos]
                 del parts[pos]
+                if ids is not None:
+                    del ids[pos]
             changed = True
             i = o_hdr - 1
 
@@ -5367,20 +5441,25 @@ def _splice_pre_entry_unit_spans(
             continue
         label_at = dict(candidate.labels)
         replacement = list(head)
-        for text in candidate.lines:
-            match = re.fullmatch(r"\s*L([0-9A-F]{4}):\s*", text)
-            if match is not None:
-                target = int(match.group(1), 16)
+        for line in candidate.lines:
+            if line.plabel:
+                # A Pascal label definition: the scan declared
+                # a name for this address, so validate it before
+                # the line's defs ride into the piece (cross-
+                # piece near calls fold by them).
+                target = line.defs[0]
                 if label_at.get(target) != f"L{target:04X}":
                     replacement = []
                     break
-                replacement.append(_Line(text, stmt=True, plabel=True,
-                                         defs=(target,)))
-            else:
-                # The renderer already contains its own `asm` delimiters,
-                # so make each line visible to the surrounding wrapper
-                # rather than asking _asm_block to wrap it again.
-                replacement.append(_Line(text, stmt=True))
+            # The renderer already contains its own `asm`
+            # delimiters, so each line rides `stmt` and is
+            # visible to the surrounding wrapper rather than
+            # asking _asm_block to wrap it again; the statement
+            # and instruction lines carry their byte counts,
+            # spans, and branch targets so the Error 124
+            # statement metric meters them at the real rates
+            # instead of the bare-statement floor.
+            replacement.append(line)
         if not replacement:
             continue
         replacement.extend(tail)
