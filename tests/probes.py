@@ -190,6 +190,8 @@ function FR: Real;
 begin FR := 8.5; end;
 function FS: string;
 begin FS := 'fs'; end;
+function FS2(x: Word): string;
+begin if x = 0 then FS2 := 'z'; end;
 function FP: Pointer;
 begin FP := nil; end;
 procedure FFar(a: Word; var l: LongInt); far;
@@ -210,7 +212,7 @@ begin GW := Word(u); end;
 begin
  VB(1); VI(-2); VW(3); VL(100000); VR(1.5); VB2(True); VC('z');
  WV(GW); WL(GL); WS(GS); VS('vs'); VS20('vs20');
- PM(1, 2, GL, 'hi'); GB := FB; if FP = nil then GW := 10; GW := FW; GL := FL; GR := FR; GS := FS;
+ PM(1, 2, GL, 'hi'); GB := FB; if FP = nil then GW := 10; GW := FW; GS := FS2(7); GL := FL; GR := FR; GS := FS;
  FFar(4, GL); GL := FFarF(5); LP(6, 7); Outer(8); PC(9);
  PU(GW);
 end.

@@ -2015,15 +2015,17 @@ def test_param_corpus_pins_prologue_epilogue_call_bytes():
     starts = [m.start() for m in
               re.finditer(b"\x55\x89\xe5", code)]
     # 26 routines (nested Inner emitted before Outer) plus main.
-    assert len(starts) == 27, len(starts)
+    assert len(starts) == 28, len(starts)
     spans = []
     for k, s in enumerate(starts):
         e = starts[k + 1] if k + 1 < len(starts) else len(code)
         spans.append((s, e))
+    # TPC emits FS2 before FP (declaration order is FP, FS2;
+    # cause unknown - pinned as observed).
     order = ["VB", "VI", "VW", "VL", "VR", "VB2", "VC", "WV",
              "WL", "WS", "VS", "VS20", "PM", "FB", "FW", "FL",
-             "FR", "FS", "FP", "FFar", "FFarF", "LP", "Inner",
-             "Outer", "PC", "PU", "main"]
+             "FR", "FS", "FS2", "FP", "FFar", "FFarF", "LP",
+             "Inner", "Outer", "PC", "PU", "main"]
     bodies = {}
     for (s, e), name in zip(spans, order):
         chunk = code[s:e]
@@ -2052,7 +2054,8 @@ def test_param_corpus_pins_prologue_epilogue_call_bytes():
         "PM": ("ret", 0xC, 0x100), "FB": ("ret", None, 2),
         "FW": ("ret", None, 2), "FL": ("ret", None, 4),
         "FR": ("ret", None, 6), "FS": ("ret", None, None),
-        "FP": ("ret", None, 4), "FFar": ("retf", 6, None),
+        "FP": ("ret", None, 4), "FS2": ("ret", 2, None),
+        "FFar": ("retf", 6, None),
         "FFarF": ("retf", 2, 4), "LP": ("ret", 4, 4),
         "Inner": ("ret", 4, None), "Outer": ("ret", 2, None),
         "PC": ("ret", 2, None), "PU": ("ret", 4, None),
@@ -2088,6 +2091,11 @@ def test_param_corpus_pins_prologue_epilogue_call_bytes():
     # String function: hidden result pointer at [bp+4], no frame.
     fs = raw("FS")
     assert b"\xc4\x7e\x04" in fs                # les di, [bp+4]
+    # With user params the hidden pointer sits after them
+    # ([bp+6] here); ret covers user bytes only.
+    fs2 = raw("FS2")
+    assert b"\xc4\x7e\x06" in fs2               # les di, [bp+6]
+    assert b"\x83\x7e\x04\x00" in fs2           # cmp word [bp+4], 0
 
     # Far frames shift params by 2 (near ret address 2 bytes plus
     # the caller-pushed cs); same-segment far calls push cs so the
