@@ -1177,8 +1177,8 @@ def _pre_entry_unit_scan(data, analysis):
      {("unit-scan-declined", 3), ("literal-run-owned-elsewhere", 1),
       ("literal-run-not-tiled", 1)}),
     ("OTCHLAN.EXE", 39, [0x095B, 0x3EED],
-     {("not-plain-near-frame", 21), ("unit-scan-declined", 12),
-      ("literal-run-not-tiled", 2), ("no-native-shape", 2)}),
+     {("unit-scan-declined", 27), ("literal-run-not-tiled", 7),
+      ("no-native-shape", 3)}),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
                                   rejected, bombki_analysis,
@@ -1190,10 +1190,14 @@ def test_pre_entry_unit_scan_pins(name, hinted, converted,
     behind TPDECOMP_PREENTRY_UNIT): entry hints are direct
     near calls into framed spans; ten of BOMBKI's fourteen
     converted spans are already plain-converted by the main
-    path through the same shared recognizers, and OTCHLAN's
-    pre-entry is near procedures with arguments and static
-    links, which the zero-parameter unit decoder declines.
-    Pins the experiment's Step 2/3 measurement.
+    path through the same shared recognizers. OTCHLAN's 21
+    ret-N spans admit through shared parameter recovery
+    (recover_pre_entry_params) and meet the same shape path
+    as plain spans - 15 decline in shapes, 5 on run tiling,
+    1 with no native shape - while the splice still declines
+    has_params pending header work, so applied output stands
+    at [0x095B, 0x3EED]. Pins the experiment's Step 2/3
+    measurement.
     """
     data = (Path(__file__).parent / name).read_bytes()
     analysis = (bombki_analysis if name == "BOMBKI.EXE"
@@ -5522,6 +5526,53 @@ def test_call_with_args_matches_push_then_call():
     assert call_with_args(bare, 0, {0x100}, {0x100: 2}) is None
     assert call_with_args(seq, 0, {0x200}, {0x200: 6}) is None
     assert call_with_args(seq, 0, {0x100}, {0x100: 4}) is None
+
+
+def test_param_header_helpers_name_and_declare():
+    """Shared parameter header spellings stay canonical.
+
+    A0 names the first declared slot; static-link and
+    hidden-result slots never declare; string capacities
+    and `var` ride the declaration. Both backends spell
+    through these, so headers and uses cannot drift.
+    """
+    from tpdecomp.reconstruct import (ParamSlot, param_decl_text,
+                                      param_slot_name)
+    assert param_slot_name(0) == "A0"
+    slots = (ParamSlot(6, 2, False, "Word", None, False, False),
+             ParamSlot(4, 4, True, "string", None, False, False))
+    assert param_decl_text(slots) == "(A0: Word; var A1: string)"
+    capped = (ParamSlot(4, 4, False, "string", 20, False, False),)
+    assert param_decl_text(capped) == "(A0: string[20])"
+    hidden = (ParamSlot(4, 2, False, "Word", None, False, False),
+              ParamSlot(6, 2, False, "Word", None, True, False),
+              ParamSlot(8, 4, False, "string", None, False, True))
+    assert param_decl_text(hidden) == "(A0: Word)"
+    assert param_decl_text(()) == ""
+
+
+def test_call_push_total_counts_across_computes():
+    """Shared push counter walks past arg-setup computes.
+
+    A contiguous-push run undercounts real callers (mul
+    chains, cwde, far pointer loads feed pushes), so the
+    count runs back to the previous control-flow break; a
+    far call's synthesizing `push cs` is not an argument.
+    """
+    from tpdecomp.reconstruct import _call_push_total
+    code = [Insn(0, b"\xF7\x26\x00\x00", "mul", "word ptr [di]"),
+            Insn(4, b"\x50", "push", "ax"),
+            Insn(5, b"\xBF\x00\x00", "mov", "di, 0"),
+            Insn(8, b"\x1E", "push", "ds"),
+            Insn(9, b"\x57", "push", "di"),
+            Insn(10, b"\xE8\x00\x00", "call", "t")]
+    assert _call_push_total(code, 5, False) == 6
+    far = [Insn(0, b"\xB8\x04\x00", "mov", "ax, 4"),
+           Insn(3, b"\x50", "push", "ax"),
+           Insn(4, b"\x0E", "push", "cs"),
+           Insn(5, b"\xE8\x00\x00", "call", "t")]
+    assert _call_push_total(far, 3, True) == 2
+    assert _call_push_total(far, 3, False) == 4
 
 
 def test_ledger_masked_diffs():

@@ -4341,3 +4341,27 @@ and (25, 0) throughout and are omitted.
   decline modes. Still unwired: no decoder emits P(args)
   yet, so converted lines stand at zero and the gate at
   1900/0.9822.
+
+- Param wiring, scan half: the 21 ret-N spans now admit
+  through scan_pre_entry_spans via the shared
+  recover_pre_entry_params (reconstruct.py: span start ->
+  slots plus ret bytes, pushes collected from the main
+  body and every sibling span body with the shared
+  _call_push_total counter). Buckets move 21/12/2/2 to
+  27/7/3 (unit-scan-declined/literal-run-not-tiled/
+  no-native-shape; converted stands [095B, 3EED]): 15 of
+  the 21 reach shapes and decline there, 5 fail run
+  tiling (00B1 013A 0399 13E0 899E), 130D shapes empty.
+  Per-span recovery stands as reported (12 single-string;
+  13E0/1AD5 string plus var Word; 899E string plus var
+  string; 2440 Integer; 30E2 Boolean; 35D2/486F var Word;
+  4CBD Byte; 130D 6-param; 40B0 int/int/var-string; 9537
+  string/bool/bool). Shared spellings
+  param_slot_name/param_decl_text (A0-first, links and
+  hidden results never declare) plus the counter are
+  pinned in test_static; the splice still declines
+  has_params, so both trial-link gates stand unchanged.
+  Remaining wiring: param-aware shape rows, per-span
+  variable triage for the aborting bodies, splice headers
+  with ret-N piece cuts (C2 trim), and main-decoder call
+  sites - then the converted-lines report.

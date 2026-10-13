@@ -31,7 +31,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _byte_arrays, _byte_cell_names, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged, _Line
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _byte_arrays, _byte_cell_names, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged, _Line, param_decl_text, param_slot_name, recover_pre_entry_params
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -79,6 +79,10 @@ class PreEntrySpan:
     labels: Tuple[Tuple[int, str], ...]
     sized_frame: bool = False
     has_params: bool = False
+    params: Tuple = ()          # recovered ParamSlot tuple (see
+                                # reconstruct.recover_pre_entry_params);
+                                # kept untyped here (frozen record) so
+                                # this module needs no runtime import
 
 
 @dataclass(frozen=True)
@@ -251,6 +255,9 @@ class _SpanCtx:
     body_end: int
     sigs: Dict[int, Dict[int, "Signature"]] = field(default_factory=dict)
     arrays: Dict[int, Tuple[str, int]] = field(default_factory=dict)
+    params: Dict[int, Tuple] = field(default_factory=dict)
+    # span start -> recovered ParamSlot tuple: shapes render
+    # `[bp+N]` through these names (see param_slot_name).
 
 
 @dataclass
@@ -1563,6 +1570,14 @@ def scan_pre_entry_spans(
         full = disassemble(pre_entry[start:end], start, relocs)
         span_insns[start] = full
         entries.update(near_targets(full))
+    # Parameterized (ret-N) spans recover through the shared
+    # recognizer (see recover_pre_entry_params): a recovered
+    # span flows through the same tiling, linkability and
+    # shape path as a plain one, carrying its slots for the
+    # splice header and the param-aware shapes.
+    recovered = recover_pre_entry_params(
+        pre_entry, relocs, helpers, variables, main_body)
+    param_map = {s: slots for s, (slots, _) in recovered.items()}
 
     segments, _, _ = _pre_entry_segments(pre_entry, relocs)
     records = [(start, bytes(text)) for kind, start, _, text in segments
@@ -1593,10 +1608,22 @@ def scan_pre_entry_spans(
             rejected.append((start, "no-entry-hint"))
             previous = end
             continue
-        if len(full) < 4 or full[0].raw != b"\x55" \
-                or full[1].raw != b"\x89\xE5" \
-                or full[-2].raw != b"\x5D" \
-                or full[-1].raw != b"\xC3":
+        # A plain near frame ends `5D C3`; a recovered
+        # parameterized span ends `5D C2 imm16` (its declared
+        # parameters regenerate the callee-cleaned epilogue).
+        # Anything else declines as before.
+        slots: Tuple = ()
+        if len(full) >= 4 and full[0].raw == b"\x55" \
+                and full[1].raw == b"\x89\xE5" \
+                and full[-2].raw == b"\x5D" \
+                and full[-1].raw[:1] == b"\xC2" \
+                and len(full[-1].raw) == 3 \
+                and start in recovered:
+            slots = recovered[start][0]
+        elif not (len(full) >= 4 and full[0].raw == b"\x55"
+                  and full[1].raw == b"\x89\xE5"
+                  and full[-2].raw == b"\x5D"
+                  and full[-1].raw == b"\xC3"):
             rejected.append((start, "not-plain-near-frame"))
             previous = end
             continue
@@ -1672,7 +1699,7 @@ def scan_pre_entry_spans(
                                       for offset in run}, tuple(run),
             tuple(run_ranges), all_starts, entry_maps, entry_maps,
             code_units or {}, system_seg, pseudo_para, body_start, body_end,
-            sigs or {}, arrays)
+            sigs or {}, arrays, param_map)
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             rejected.append((start, "unit-scan-declined"))
@@ -1689,7 +1716,7 @@ def scan_pre_entry_spans(
         out.append(PreEntrySpan(start, end, run_start,
                                  tuple(run), tuple(lines),
                                  tuple(sorted(labels.items())),
-                                 sized, params))
+                                 sized, params, slots))
     return PreEntryScan(tuple(sorted(entries)), tuple(out), tuple(rejected))
 
 

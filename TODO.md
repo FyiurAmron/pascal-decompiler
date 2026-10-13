@@ -182,8 +182,21 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      54 calls to the 21 spans; the 6 misses are 130D's
      leading bare push and 40B0's mul-computed ints.
      (4) wiring through both decoders via shared recognizers,
-     never raw `ret N`; (5) a per-span converted-lines report
-     on the 21 once wired.
+     never raw `ret N`: DONE in scan (PreEntrySpan.params
+     carries recovered slots through the shared
+     recover_pre_entry_params; the 21 meet the same tiling,
+     linkability and shape path as plain spans - 15 decline
+     in shapes, 5 on run tiling, 1 with no native shape;
+     shared param spellings param_slot_name/param_decl_text
+     plus the _call_push_total counter pinned in
+     test_static). NEXT: param-aware shape rows
+     (call_with_args rendering plus [bp+N] conditions),
+     per-span variable triage for the aborting bodies,
+     splice headers (procedure TPD_CODE_PREFIX_XX(params)),
+     ret-N piece cuts with C2 trimming, and main-decoder
+     call sites; (5) a per-span converted-lines report
+     on the 21 once wired (scan/applied still [095B,
+     3EED]).
 
 ## Future goals
 

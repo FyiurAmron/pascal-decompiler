@@ -2039,6 +2039,131 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
     return tuple(slots), "; ".join(reasons)
 
 
+_FLOW_OPS = frozenset((
+    "call", "lcall", "jmp", "ja", "jae", "jb", "jbe", "jc",
+    "je", "jg", "jge", "jl", "jle", "jna", "jnae", "jnb",
+    "jnbe", "jnc", "jne", "jng", "jnge", "jnl", "jnle",
+    "jno", "jnp", "jns", "jnz", "jo", "jp", "jpe", "jpo",
+    "js", "jz", "loop", "loope", "loopne", "ret", "retf",
+    "lret", "iret",
+))
+
+
+def _call_push_total(code: Sequence[Insn], n: int, far: bool = False) -> int:
+    """Pushed argument bytes feeding the call at `n` (shared counter).
+
+    Counts every `push` since the previous control-flow break
+    (call/jump/loop/return, up to 40 instructions back) - arg
+    setup interleaves computes (mul, cwde, far pointer loads),
+    so a contiguous-push run undercounts (probe PARAM plus
+    OTCHLAN 40B0's three sites). A same-segment far call
+    synthesizes its return address with a `push cs`
+    immediately before the call; that 2 bytes is not an
+    argument and is subtracted (a `push cs` feeding a far
+    pointer argument is always followed by its offset push,
+    never immediately by the call).
+    """
+    total, k, steps = 0, n - 1, 0
+    while k >= 0 and steps < 40:
+        if code[k].mnemonic in _FLOW_OPS:
+            break
+        if code[k].mnemonic == "push":
+            total += 2
+        k -= 1
+        steps += 1
+    if far and n >= 1 and code[n - 1].text == "push cs":
+        total -= 2
+    return total
+
+
+def param_slot_name(index: int) -> str:
+    """Pascal name of the index-th recovered parameter (shared).
+
+    Declaration order is the slots sorted by descending bp
+    offset (the first pushed sits highest): A0 names the
+    first declared, which TPC places highest. Both backends
+    spell the same names so headers and uses agree.
+    """
+    return f"A{index}"
+
+
+def param_decl_text(slots: Tuple[ParamSlot, ...]) -> str:
+    """`(A0: ...; ...)` header for declarable slots, else "".
+
+    Static-link and hidden-result slots never declare (the
+    link is implicit, the result rides the frame teardown);
+    `string[N]` carries its clamped capacity, `var` its
+    prefix. Empty when nothing declares.
+    """
+    items = []
+    for index, slot in enumerate(slots):
+        if slot.is_link or slot.is_result:
+            continue
+        cap = f"[{slot.capacity}]" if slot.capacity else ""
+        pre = "var " if slot.is_var else ""
+        items.append(f"{pre}{param_slot_name(index)}: "
+                     f"{slot.typename}{cap}")
+    return "(" + "; ".join(items) + ")" if items else ""
+
+
+def recover_pre_entry_params(
+        pre_entry: bytes, relocs: Set[int],
+        helpers: Dict[int, HelperShape],
+        variables: Dict[int, Tuple[str, str]],
+        main_body: Sequence[Insn],
+        ) -> Dict[int, Tuple[Tuple[ParamSlot, ...], int]]:
+    """Recovered parameters for near `ret N` pre-entry spans (shared).
+
+    Returns span start -> (slots in declaration order, ret
+    bytes) for every span the frame gate rejects (`55 89 E5
+    ... 5D C2 imm16`) whose accesses tile exactly and whose
+    observed call-site pushes (from the main body and every
+    sibling span body) agree with `ret N`. Far `retf N`
+    spans decline here (no observed pre-entry far params);
+    anything else declines span by span, so callers keep
+    their own reject reasons.
+    """
+    located = []
+    for start, end in _procedure_spans(pre_entry):
+        if not located or start >= located[-1][1]:
+            located.append((start, end))
+    bodies: Dict[int, List[Insn]] = {}
+    tails: Dict[int, Insn] = {}
+    for start, end in located:
+        full = disassemble(pre_entry[start:end], start,
+                           {o for o in relocs if start <= o < end})
+        bodies[start] = full
+        if full:
+            tails[start] = full[-1]
+    push_totals: Dict[int, List[int]] = {}
+    streams: List[Sequence[Insn]] = [main_body] + list(bodies.values())
+    far_of = {s: (t.raw[:1] == b"\xca" and len(t.raw) == 3)
+              for s, t in tails.items() if t is not None}
+    for stream in streams:
+        for n, ins in enumerate(stream):
+            if ins.mnemonic == "call" and ins.branch_target in bodies:
+                push_totals.setdefault(ins.branch_target, []).append(
+                    _call_push_total(stream, n,
+                                     far_of.get(ins.branch_target, False)))
+    recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
+    for start, end in located:
+        full = bodies[start]
+        if len(full) < 4 or full[0].raw != b"\x55" \
+                or full[1].raw != b"\x89\xE5" \
+                or full[-2].raw != b"\x5D" \
+                or full[-1].raw[:1] != b"\xC2" \
+                or len(full[-1].raw) != 3:
+            continue
+        ret_bytes = int.from_bytes(full[-1].raw[1:3], "little")
+        body = [i for i in full[2:] if i.addr < full[-2].addr]
+        slots, _ = recover_params(body, ret_bytes, False,
+                                  push_totals.get(start, []),
+                                  variables, helpers)
+        if slots is not None:
+            recovered[start] = (slots, ret_bytes)
+    return recovered
+
+
 def _emit_db(items: List[str], lines: List[str], indent: str, max_line: int) -> None:
     """Append `db` line(s) for items, wrapping at max_line."""
     line = indent + "db"
