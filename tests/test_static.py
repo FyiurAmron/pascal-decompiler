@@ -865,7 +865,7 @@ def test_large_executable_chunk_procedures_fit_metric(name):
     text = reconstruct(data, name)
     assert "procedure TPD_CODE_PREFIX_00;" in text
     assert "\nassembler;\n" in text
-    pre, body = _asm_groups(data)
+    pre, body, _ = _asm_groups(data)
     assert pre
     for group in pre + body:
         assert _group_metric(group) < 32700
@@ -891,7 +891,7 @@ def test_body_calls_cover_pieces_and_begin_calls_the_rest(name, markers,
     only calls the pieces nothing else reaches.
     """
     data = (Path(__file__).parent / name).read_bytes()
-    pre, body = _asm_groups(data)
+    pre, body, _ = _asm_groups(data)
     called = {line.call_to for group in body for line in group
               if line.call_to is not None}
     # pieces are entered by their own code only: a marker there
@@ -1248,7 +1248,7 @@ def _splice_applied(data, analysis):
     helpers = shape_offsets(
         mz.image[system_seg * 16:bounds[system_seg] * 16])
     os.environ.pop("TPDECOMP_PREENTRY_UNIT", None)
-    pre_groups, _ = _asm_groups(
+    pre_groups, _, _ = _asm_groups(
         data, code_units, None, var_names, None, None, None,
         _byte_arrays(var_items, ""))
     entries, _ = _piece_entries(pre_groups)
@@ -1258,8 +1258,9 @@ def _splice_applied(data, analysis):
         code_units=code_units,
         unit_entries={para: {} for para in code_units},
         protected_literals=_direct_references(split.body))
-    return _splice_pre_entry_unit_spans(
+    applied, _ = _splice_pre_entry_unit_spans(
         split.pre_entry, pre_groups, entries, scan.spans)
+    return applied
 
 
 def test_pre_entry_splice_applies_boundary_relaxed_spans(
@@ -5635,6 +5636,101 @@ def test_param_call_renders_pushed_literal():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert shapes.flats[0x200][1] == ["  P0100(5);"]
+
+
+def test_span_pieces_cut_recovered_ret_n(otchlan_analysis):
+    """Recovered `ret N` spans cut their own pieces.
+
+    With every recovered end passed, OTCHLAN's pre-entry
+    grows from 19 pieces to 40 (19 + 21, one per ret-N
+    span); the default cut set changes nothing. Each cut
+    needs an unreferenced epilogue, like the plain-RET cut.
+    """
+    from tpdecomp.reconstruct import (_pre_entry_items,
+                                      _procedure_spans,
+                                      recover_pre_entry_params,
+                                      _span_pieces)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    _, split, system_seg, _, relocs = otchlan_analysis
+    items = _pre_entry_items(split.pre_entry)
+    assert len(_span_pieces(split.pre_entry, set(relocs),
+                            items)) == 19
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    var_items = _var_items(data, split, relocs)
+    var_names = _var_name_map(var_items, None)
+    var_names.update({offset: name for offset, name
+                      in _byte_cell_names(var_items).items()
+                      if offset not in var_names})
+    recovered = recover_pre_entry_params(
+        split.pre_entry, set(relocs), helpers, var_names,
+        split.body)
+    assert len(recovered) == 21
+    located = []
+    for start, end in _procedure_spans(split.pre_entry):
+        if not located or start >= located[-1][1]:
+            located.append((start, end))
+    ends = frozenset(end for start, end in located
+                     if start in recovered)
+    assert len(ends) == 21
+    assert len(_span_pieces(split.pre_entry, set(relocs), items,
+                            param_ends=ends)) == 40
+
+
+def test_trim_piece_drops_ret_n():
+    """_trim_piece drops a parameterized epilogue like a RET.
+
+    The three `ret N` bytes drop when unreferenced (declared
+    parameters regenerate them); a reference into them keeps
+    the bytes, as for a shared plain epilogue.
+    """
+    from tpdecomp.reconstruct import _Line, _trim_piece
+    data = b"\x90\x90\x90\x5d\xc2\x02\x00\x90"
+    part = [_Line("    ret 2", nbytes=3, span=(4, 7))]
+    _trim_piece(data, set(), part, 7, 8, frozenset({7}))
+    assert part == []
+    part = [_Line("    ret 2", nbytes=3, span=(4, 7))]
+    _trim_piece(data, set(), part, 7, 8, frozenset())
+    assert len(part) == 1
+    part = [_Line("    ret 2", nbytes=3, span=(4, 7))]
+    _trim_piece(data, {5}, part, 7, 8, frozenset({7}))
+    assert len(part) == 1
+
+
+def test_splice_records_param_headers():
+    """The splice returns headers for parameterized spans.
+
+    A sized candidate with recovered slots splices and
+    records its `(params)` text keyed by span start; a
+    candidate with no recovered slots still declines, so
+    zero-parameter wrappers never feed `[bp+N]`.
+    """
+    from tpdecomp.reconstruct import ParamSlot, _Line, _splice_pre_entry_unit_spans
+    from tpdecomp.unit_reconstruct import PreEntrySpan
+    data = (b"\x55\x89\xe5\xb8\x04\x00\x9a\x00\x00\x00\x00"
+            b"\x83\xec\x04\x90\x90\x5d\xc2\x02\x00")
+    end = len(data)
+    body = [_Line("    nop", nbytes=1, span=(3, end - 3), stmt=True)]
+    group = [_Line("{ head }"), _Line("    push bp", nbytes=1,
+                                      span=(0, 1)),
+             _Line("    mov bp, sp", nbytes=2, span=(1, 3))] + body
+    slots = (ParamSlot(4, 2, False, "Word", None, False, False),)
+    candidate = PreEntrySpan(0, end, 0, (), tuple(body), (),
+                             True, True, slots)
+    groups = [group]
+    applied, headers = _splice_pre_entry_unit_spans(
+        data, groups, {0: 0}, [candidate])
+    assert applied == {0}
+    assert headers == {0: "(A0: Word)"}
+    groups = [[_Line("{ head }")] + body]
+    applied, headers = _splice_pre_entry_unit_spans(
+        data, groups, {0: 0},
+        [PreEntrySpan(0, end, 0, (), tuple(body), (), True,
+                      True, ())])
+    assert applied == set()
+    assert headers == {}
 
 
 def test_ledger_masked_diffs():

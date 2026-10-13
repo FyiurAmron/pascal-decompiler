@@ -4410,3 +4410,23 @@ and (25, 0) throughout and are omitted.
   shape work, not parameter work. Splice headers, ret-N
   piece cuts, and main-decoder call sites follow once
   bodies convert.
+
+- Definition-half plumbing lands (no conversion yet):
+  _span_pieces cuts recovered `ret N` ends behind the
+  flag (OTCHLAN 19 to 40 pieces, unreferenced epilogues
+  only; flag-off identical), _trim_piece drops the three
+  `ret N` bytes like a plain RET, _splice_pre_entry_unit_
+  spans allows parameterized candidates with declarable
+  slots (check-pair or sized-frame guard so the raw frame
+  never doubles; whole-or-nothing metric like explicit
+  frames) and returns `(applied, headers)` keyed by span
+  start, and the TPD wrappers carry the `(params)` text
+  (single-span lookup, so merged pieces never claim a
+  header). Threaded through _asm_groups (3-tuple; three
+  early returns fixed after the fast suite caught them)
+  to reconstruct(). Proven at each layer by
+  test_span_pieces_cut_recovered_ret_n,
+  test_trim_piece_drops_ret_n, and
+  test_splice_records_param_headers; fast suite 212
+  green, gates unchanged (applied still empty, headers
+  empty, flag-off bytes untouched).

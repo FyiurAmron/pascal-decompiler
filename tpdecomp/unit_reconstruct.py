@@ -1727,6 +1727,7 @@ def scan_pre_entry_spans(
         unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
         sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
         protected_literals: Set[int] = frozenset(),
+        recovered: Optional[Dict[int, Tuple[Tuple, int]]] = None,
         ) -> PreEntryScan:
     """Run the unit statement backend over near pre-entry procedures.
 
@@ -1772,9 +1773,12 @@ def scan_pre_entry_spans(
     # recognizer (see recover_pre_entry_params): a recovered
     # span flows through the same tiling, linkability and
     # shape path as a plain one, carrying its slots for the
-    # splice header and the param-aware shapes.
-    recovered = recover_pre_entry_params(
-        pre_entry, relocs, helpers, variables, main_body)
+    # splice header and the param-aware shapes. The driver
+    # passes its own recovery (computed before piece cutting);
+    # direct callers recompute here.
+    if recovered is None:
+        recovered = recover_pre_entry_params(
+            pre_entry, relocs, helpers, variables, main_body)
     param_map = {s: slots for s, (slots, _) in recovered.items()}
 
     segments, _, _ = _pre_entry_segments(pre_entry, relocs)

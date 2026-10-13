@@ -3792,8 +3792,9 @@ def _asm_groups(data: bytes,
                 unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                 arrays: Optional[Dict[int, Tuple[str, int]]] = None,
-               ) -> Tuple[List[List[_Line]], List[List[_Line]]]:
-    """(pre-entry chunk groups, body groups) for an asm-dialect program.
+               ) -> Tuple[List[List[_Line]], List[List[_Line]],
+                          Dict[int, str]]:
+    """(pre-entry chunk groups, body groups, param headers).
 
     Empty when there is no code; a single combined body group when
     everything fits into one statement part (the common case) -
@@ -3833,15 +3834,22 @@ def _asm_groups_once(data: bytes,
                      sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                      arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                      goto_skip: Optional[Set[int]] = None,
-                    ) -> Tuple[List[List[_Line]], List[List[_Line]]]:
-    """One _asm_groups attempt; `goto_skip` leaves heads as bytes."""
+                    ) -> Tuple[List[List[_Line]], List[List[_Line]],
+                               Dict[int, str]]:
+    """One _asm_groups attempt; `goto_skip` leaves heads as bytes.
+
+    The third element maps spliced parameterized span starts to
+    their `(params)` declaration text (see
+    _splice_pre_entry_unit_spans); empty off the experimental
+    bridge.
+    """
     art = detect(data)
     if art.kind != "exe" or art.version not in PROFILES \
             or PROFILES[art.version].dialect != "asm":
-        return [], []
+        return [], [], {}
     _, split, system_seg, labels, pre_entry_relocs = analyse(data, progress)
     if not (split.pre_entry or split.body):
-        return [], []
+        return [], [], {}
     # Labels are local to an asm statement (across statements TPC reports
     # Error 82), so the splitter either keeps both sides of a reference
     # together or re-enters the instruction as data.
@@ -4062,7 +4070,7 @@ def _asm_groups_once(data: bytes,
     groups = _split_statements(pre_items + body_items, progress,
                                _BLOCK_EXTRA)
     if len(groups) <= 1:
-        return [], groups
+        return [], groups, {}
     # Multi-part output: rebuild fresh (the probe split above may
     # have re-emitted crossing references as data) and split the
     # pre-entry into span procedures plus body groups.
@@ -4085,14 +4093,33 @@ def _asm_groups_once(data: bytes,
         chunk_stmts=chunk_write_stmts,
         chunk_conds=chunk_conds,
         chunk_nums=chunk_num_conds) if split.pre_entry else []
+    pre_param_ends: FrozenSet[int] = frozenset()
+    pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
+    if split.pre_entry and os.environ.get("TPDECOMP_PREENTRY_UNIT"):
+        # Recovered parameterized spans cut their own pieces
+        # (see _span_pieces): the recovery runs before piece
+        # cutting so each `ret N` span owns its const run and
+        # span exactly. Flag-off builds pass nothing and cut
+        # exactly as before.
+        pre_recovered = recover_pre_entry_params(
+            split.pre_entry, pre_entry_relocs, helpers,
+            var_names or {}, split.body)
+        located_ends = []
+        for start, end in _procedure_spans(split.pre_entry):
+            if not located_ends or start >= located_ends[-1][1]:
+                located_ends.append((start, end))
+        pre_param_ends = frozenset(
+            end for start, end in located_ends if start in pre_recovered)
     pre_groups = _span_pieces(
-        split.pre_entry, pre_entry_relocs, pre_fresh)
+        split.pre_entry, pre_entry_relocs, pre_fresh,
+        param_ends=pre_param_ends)
     # Entries map before _mark_plain drops plain frames: the frame lines
     # still present name each span start, while after the drop the first
     # spanned line sits past it and body calls to span entries would
     # miss, gain `begin` calls, and move every later segment.
     entries, starts = _piece_entries(pre_groups)
     _mark_plain(split.pre_entry, pre_groups, plain_spans)
+    pre_headers: Dict[int, str] = {}
     if split.pre_entry and os.environ.get("TPDECOMP_PREENTRY_UNIT"):
         # Experimental pseudo-unit route (build/tmp/preentry_scan_api.py
         # pins the scan; gated by env var until the trial-link verdict).
@@ -4102,8 +4129,8 @@ def _asm_groups_once(data: bytes,
             var_names or {}, arrays or {}, system_seg,
             split.body, code_units=code_units,
             unit_entries=unit_entries, sigs=sigs,
-            protected_literals=referenced)
-        applied = _splice_pre_entry_unit_spans(
+            protected_literals=referenced, recovered=pre_recovered)
+        applied, pre_headers = _splice_pre_entry_unit_spans(
             split.pre_entry, pre_groups, entries, scan.spans)
         if applied:
             _mark_plain(split.pre_entry, pre_groups, plain_spans)
@@ -4129,7 +4156,7 @@ def _asm_groups_once(data: bytes,
     pre_final = []
     for group in pre_groups:
         pre_final.extend(g for g in _split_statements(group, progress) if g)
-    return pre_final, body_groups
+    return pre_final, body_groups, pre_headers
 def _piece_entries(groups: List[List[_Line]]) -> Tuple[Dict[int, int],
                                                        Dict[int, int]]:
     """Map the addresses that enter a span piece to its index.
@@ -5869,14 +5896,30 @@ def _snap_bounds(bounds: List[Tuple[int, int]],
 
 
 def _trim_piece(data: bytes, refs: Set[int], part: List[_Line],
-                end: int, total: int) -> None:
+                end: int, total: int,
+                param_ends: FrozenSet[int] = frozenset()) -> None:
     """Drop a trailing original RET byte in place: TPC appends
     RET to every `assembler;` procedure, so the appended byte
     replaces the source byte instead of shifting what follows.
     Keeps the byte when it is not a RET or when a kept line
     references it (a shared epilogue), and drops it from a data
-    run that ends on it (a string record can cover the RET)."""
-    if end >= total or not part or data[end - 1] != 0xC3:
+    run that ends on it (a string record can cover the RET).
+    A parameterized piece (see _span_pieces) ends on `ret N`
+    instead: declared parameters regenerate the callee-cleaned
+    epilogue, so the original three bytes drop the same way."""
+    if end >= total or not part:
+        return
+    if end in param_ends and data[end - 3:end - 2] == b"\xC2":
+        if any(b in refs for b in (end - 3, end - 2, end - 1)):
+            return
+        while part and part[-1].span == (end - 3, end):
+            part.pop()
+        if part and part[-1].insn is None and part[-1].span is not None \
+                and part[-1].span[1] == end:
+            last = part[-1]
+            part[-1:] = _data_lines(data, last.span[0], end - 3)
+        return
+    if data[end - 1] != 0xC3:
         return
     if end - 1 in refs:
         return
@@ -6000,7 +6043,9 @@ def _mark_plain(data: bytes, groups: List[List[_Line]],
 
 
 def _span_pieces(data: bytes, relocs: Set[int],
-                 items: List[_Line]) -> List[List[_Line]]:
+                 items: List[_Line],
+                 param_ends: FrozenSet[int] = frozenset()
+                 ) -> List[List[_Line]]:
     """Pre-entry lines as one piece per span end a plain RET can end on.
 
     A piece runs from the previous cut (or from the start) to its own
@@ -6010,11 +6055,15 @@ def _span_pieces(data: bytes, relocs: Set[int],
     so the appended one replaces it instead of shifting the code
     that follows. A span ending in `ret N` cannot be cut, because
     TPC's RET carries no parameter count, so it joins the next
-    cuttable span's piece. The const run after the last span precedes
-    the main block, where the pre-entry ends, so it joins the last
-    piece. A pre-entry with no cuttable span falls back to the
-    RET-aligned chunker (see _chunk_bounds), as does a piece too big
-    for one statement part. Cross-piece label references are left for
+    cuttable span's piece - unless its end is in `param_ends`
+    (recovered parameterized spans, see recover_pre_entry_params):
+    declared parameters regenerate the callee-cleaned epilogue,
+    so it cuts and trims like a plain end. The const run after
+    the last span precedes the main block, where the pre-entry
+    ends, so it joins the last piece. A pre-entry with no
+    cuttable span falls back to the RET-aligned chunker (see
+    _chunk_bounds), as does a piece too big for one statement
+    part. Cross-piece label references are left for
     _convert_cross_chunk, which sees every piece at once."""
     spans: List[Tuple[int, int]] = []
     for start, end in _procedure_spans(data):
@@ -6028,7 +6077,13 @@ def _span_pieces(data: bytes, relocs: Set[int],
     bounds: List[Tuple[int, int]] = []
     previous = 0
     for _, end in spans:
-        if end < len(data) and data[end - 1] == 0xC3 \
+        if end in param_ends and end < len(data) \
+                and data[end - 3:end - 2] == b"\xC2" \
+                and not any(b in refs
+                            for b in (end - 3, end - 2, end - 1)):
+            bounds.append((previous, end))
+            previous = end
+        elif end < len(data) and data[end - 1] == 0xC3 \
                 and (end - 1) not in refs:
             bounds.append((previous, end))
             previous = end
@@ -6037,7 +6092,7 @@ def _span_pieces(data: bytes, relocs: Set[int],
     _split_straddlers(data, bounds, parts)
     out: List[List[_Line]] = []
     for (lo, hi), part in zip(bounds, parts):
-        _trim_piece(data, refs, part, hi, len(data))
+        _trim_piece(data, refs, part, hi, len(data), param_ends)
         if _group_metric(part) <= _STMT_TARGET:
             out.append(part)
         else:
@@ -6048,7 +6103,7 @@ def _span_pieces(data: bytes, relocs: Set[int],
 def _splice_pre_entry_unit_spans(
         data: bytes, groups: List[List[_Line]], entries: Dict[int, int],
         spans,
-        ) -> Set[int]:
+        ) -> Tuple[Set[int], Dict[int, str]]:
     """Replace eligible raw near-span bodies with unit-backend output.
 
     `spans` comes from ``unit_reconstruct.scan_pre_entry_spans``.  The
@@ -6059,12 +6114,21 @@ def _splice_pre_entry_unit_spans(
     fully-tiled literal run.  A conservative group-boundary check makes the
     splice all-or-nothing - a ret-N neighbour or a trailing data run leaves
     the established pre-entry path untouched.
+
+    Returns (applied, headers): `applied` the spliced span starts,
+    `headers` span start -> `(params)` declaration text for spliced
+    parameterized spans (see param_decl_text), whose wrapper
+    procedure carries the recovered parameters so TPC regenerates
+    the callee-cleaned epilogue. A parameterized span without a
+    declarable slot stays unspliced: a header-less wrapper could
+    not feed its `ret N`.
     """
     located = []
     for start, end in _procedure_spans(data):
         if not located or start >= located[-1][1]:
             located.append((start, end))
     applied: Set[int] = set()
+    headers: Dict[int, str] = {}
     for candidate in spans:
         index = entries.get(candidate.start)
         if index is None or not 0 <= index < len(groups):
@@ -6077,26 +6141,49 @@ def _splice_pre_entry_unit_spans(
         hi = max(end for _, end in ranges)
         # The wrapper must own this literal run and this one
         # cuttable near span.  _span_pieces removes its final
-        # C3, so the visible end is either the whole span or
-        # one byte before it.  The main path may already have
-        # folded leading run records into its own statements,
-        # so the first spanned line can sit past run_start;
-        # the unit renderer re-pools the whole run either way.
-        # A piece that starts before the run would be borrowing
-        # a neighbour's bytes, which is the only hard stop.
-        if lo < candidate.run_start or hi not in (candidate.end - 1,
-                                                    candidate.end):
+        # C3 - or its final `ret N` for a parameterized piece -
+        # so the visible end is the whole span, one byte before
+        # it, or (parameterized only) three bytes before it.
+        # The main path may already have folded leading run
+        # records into its own statements, so the first spanned
+        # line can sit past run_start; the unit renderer
+        # re-pools the whole run either way. A piece that
+        # starts before the run would be borrowing a
+        # neighbour's bytes, which is the only hard stop.
+        allowed_ends = (candidate.end - 1, candidate.end)
+        if candidate.params:
+            allowed_ends = (candidate.end - 3, candidate.end - 1,
+                            candidate.end)
+        if lo < candidate.run_start or hi not in allowed_ends:
             continue
         if any(start != candidate.start
                and any(not (line_end <= start or line_start >= end)
                        for line_start, line_end in ranges)
                for start, end in located):
             continue
+        decl = ""
         if candidate.has_params:
-            # A zero-parameter wrapper cannot feed `[bp+N]`
-            # reads (see PreEntrySpan); the caller-side
-            # multi-argument near-call row is future work.
-            continue
+            if not candidate.params:
+                # A zero-parameter wrapper cannot feed `[bp+N]`
+                # reads (see PreEntrySpan).
+                continue
+            decl = param_decl_text(candidate.params)
+            if not decl:
+                # Nothing declarable (link/result slots only):
+                # a header-less wrapper could not feed `ret N`.
+                continue
+            if not candidate.sized_frame \
+                    and not (data[candidate.start + 3:
+                                  candidate.start + 5] == b"\x31\xC0"
+                             and data[candidate.start + 5:
+                                      candidate.start + 6] == b"\x9A"):
+                # The raw frame survives the splice (see head
+                # below) for the emission's checked-pair drop
+                # to remove: without a `xor ax, ax` StackCheck
+                # pair (sized frames carry their own explicit
+                # path) TPC would regenerate the frame on top
+                # of the original bytes.
+                continue
         if candidate.sized_frame and any(
                 line.span is not None
                 and candidate.start <= line.span[0]
@@ -6120,9 +6207,12 @@ def _splice_pre_entry_unit_spans(
                 if candidate.sized_frame:
                     # An explicit frame (see PreEntrySpan):
                     # TPC regenerates the bare frame under
-                    # `$S-`, so the raw frame lines drop;
-                    # the prologue middle and epilogue stay
-                    # explicit in the renderer lines.
+                    # `$S-`, so the raw frame lines drop
+                    # (parameterized wrappers declare their
+                    # parameters alike, so the same drop
+                    # applies); the prologue middle and
+                    # epilogue stay explicit in the renderer
+                    # lines.
                     if line.span[0] < candidate.start + 3:
                         continue
                     break
@@ -6139,11 +6229,16 @@ def _splice_pre_entry_unit_spans(
         # _trim_piece already removed it; discard it defensively if a
         # reference made the raw line survive.  An explicit frame
         # drops the final pop too (TPC appends `pop bp; ret`
-        # itself, probe P1 in build/tmp/epilogue_probe.py).
-        tail = [] if candidate.sized_frame else [
+        # itself, probe P1 in build/tmp/epilogue_probe.py).  A
+        # parameterized wrapper likewise drops the `pop bp; ret N`
+        # tail: declared parameters regenerate the callee-cleaned
+        # epilogue (every PARAM corpus routine ends
+        # `mov sp,bp / pop bp / ret N` from its header alone).
+        whole = candidate.sized_frame or bool(candidate.params)
+        tail = [] if whole else [
             line for line in group if line.span is not None
             and candidate.end - 2 <= line.span[0] < candidate.end - 1]
-        if not head or (not tail and not candidate.sized_frame):
+        if not head or (not tail and not whole):
             continue
         label_at = dict(candidate.labels)
         replacement = list(head)
@@ -6168,16 +6263,21 @@ def _splice_pre_entry_unit_spans(
             replacement.append(line)
         if not replacement:
             continue
-        if not candidate.sized_frame:
+        if not whole:
             replacement.extend(tail)
         elif _group_metric(replacement) > _STMT_TARGET:
             # An explicit frame cannot survive a statement
             # split (a later part's BASM would read another
-            # procedure's frame); decline instead.
+            # procedure's frame); decline instead.  A
+            # parameterized wrapper splits no better (its tail
+            # procedure would carry no header), so the same
+            # whole-or-nothing applies.
             continue
         groups[index][:] = replacement
         applied.add(candidate.start)
-    return applied
+        if decl:
+            headers[candidate.start] = decl
+    return applied, headers
 
 
 # ---------------------------------------------------------------------------
@@ -7041,10 +7141,11 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     f"{global_unit}." if global_unit else "").items():
                 var_names.setdefault(off, entry)
         offsets = far_names.offsets if far_names else None
-        pre_groups, body_groups = _asm_groups(data, code_units, offsets,
-                                              var_names, progress,
-                                              unit_entries, sigs,
-                                              arrays=arrays)
+        pre_groups, body_groups, pre_headers = _asm_groups(
+            data, code_units, offsets,
+            var_names, progress,
+            unit_entries, sigs,
+            arrays=arrays)
         # Statement conversion and chunking orphan labels: drop
         # definitions no emitted line references before anything
         # reads declarations or emits text below.
@@ -7112,7 +7213,11 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # _trim_piece) lets the appended byte replace it instead of shifting
         # the code that follows. A Pascal `const` would need a string-value
         # use to be emitted at all, which would cost code bytes (probe,
-        # analysis-log.md 2026-10-04). Stack checking stays off for the
+        # analysis-log.md 2026-10-04). A spliced parameterized span
+        # instead declares its recovered parameters on the wrapper
+        # (see _splice_pre_entry_unit_spans headers): TPC
+        # regenerates the bare frame and the callee-cleaned
+        # `ret N` epilogue from the header alone. Stack checking stays off for the
         # wrappers, except plain procedures whose prologue pair
         # regenerates under the ambient `{$S+}` (probe NEARCHECK in
         # build/tmp/nearcheck_probe.py): directives are transitions
@@ -7179,12 +7284,24 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     del pre_groups[index][pos]
         # Stack checking is on by default: emit transitions only.
         state = True
+        located_spans: List[Tuple[int, int]] = []
+        for start, end in _procedure_spans(split.pre_entry):
+            if not located_spans or start >= located_spans[-1][1]:
+                located_spans.append((start, end))
         for index, group in enumerate(pre_groups):
             needs = check is not None and index in checked
             if needs != state:
                 out.append("{$S+}" if needs else "{$S-}")
                 state = needs
-            out.append(f"procedure TPD_CODE_PREFIX_{index:02X};")
+            decl = ""
+            if pre_headers:
+                inside = [s for (s, e) in located_spans
+                          if any(line.span is not None
+                                 and s <= line.span[0] < e
+                                 for line in group)]
+                if len(inside) == 1 and inside[0] in pre_headers:
+                    decl = pre_headers[inside[0]]
+            out.append(f"procedure TPD_CODE_PREFIX_{index:02X}{decl};")
             if group and (group[0].plain
                           or any(line.stmt for line in group)):
                 decl = _procedure_labels([group])

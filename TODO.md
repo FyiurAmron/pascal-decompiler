@@ -195,12 +195,17 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      for Pxxxx(args) via the shared call_with_args family
      with literal/global/literal-string arguments; both
      decline to BASM on anything unnameable and stay
-     dormant on param-less spans). NEXT: per-span variable
-     triage for the aborting bodies, splice headers
-     (procedure TPD_CODE_PREFIX_XX(params)), ret-N piece
-     cuts with C2 trimming, and main-decoder call sites;
-     (5) a per-span converted-lines report on the 21 once
-     wired (scan/applied still [095B, 3EED]).
+     dormant on param-less spans) plus the definition-half
+     plumbing (recovered spans cut their own pieces behind
+     the flag - 19 to 40 pieces on OTCHLAN; C2 trim;
+     splice records `(params)` headers keyed by span start
+     and the TPD wrappers carry them; all synthetic-tested,
+     gates unchanged while applied stays empty). NEXT:
+     per-span row coverage for the aborting bodies (11
+     spans commit zero shapes - Crt/file helper idioms need
+     new probe-verified rows; 30E2 needs a long-half store
+     shape; A803/6B23/9029 stay declined on overlapped
+     vars), then the converted-lines report.
 
 ## Future goals
 
