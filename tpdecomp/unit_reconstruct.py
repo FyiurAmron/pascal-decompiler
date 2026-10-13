@@ -31,7 +31,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _byte_arrays, _byte_cell_names, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged, _Line
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _byte_arrays, _byte_cell_names, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged, _Line
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -60,7 +60,16 @@ class PreEntrySpan:
     scanner and renderer are nevertheless the unit backend's, so this
     record only adapts the surrounding code layout.  `run_start` through
     `start` is a fully owned literal run which the native source statements
-    regenerate in first-use order.
+    regenerate in first-use order.  `sized_frame` marks a checked frame
+    with `sub sp, N` after the check: the splice keeps the prologue
+    middle and epilogue explicit under `$S-` (TPC regenerates only the
+    bare frame and `pop bp; ret`, probes P1/P2/P3 in
+    build/tmp/epilogue_probe.py), dropping the raw frame and final
+    pop instead of the `$S+` check-pair drop - so no check-offset
+    agreement is needed and locals stay undeclared.  `has_params`
+    marks `[bp+N]` accesses the zero-parameter wrapper could not
+    feed (a caller-side multi-argument near-call row is future
+    work); the splice declines such spans outright.
     """
     start: int
     end: int
@@ -68,6 +77,8 @@ class PreEntrySpan:
     records: Tuple[int, ...]
     lines: Tuple[_Line, ...]
     labels: Tuple[Tuple[int, str], ...]
+    sized_frame: bool = False
+    has_params: bool = False
 
 
 @dataclass(frozen=True)
@@ -1610,6 +1621,28 @@ def scan_pre_entry_spans(
         instructions = full[2:-2]
         body_start = instructions[0].addr if instructions else full[1].end
         body_end = full[-2].addr
+        # A sized frame (`mov ax, N`, an optional check call,
+        # then `sub sp, N`) keeps its prologue middle and
+        # epilogue explicit under `$S-` (see PreEntrySpan):
+        # only the raw frame and final pop drop at the
+        # splice. Positive `[bp+N]` accesses would read the
+        # wrapper's return address (no caller pushes them),
+        # so such spans never splice.
+        sized = False
+        if len(full) >= 5 and full[2].raw[:1] == b"\xB8" \
+                and len(full[2].raw) == 3:
+            rest = full[3:]
+            if rest and rest[0].mnemonic == "lcall":
+                rest = rest[1:]
+            if rest and ((rest[0].raw[:1] == b"\x83"
+                          and rest[0].raw[1:2] == b"\xEC"
+                          and len(rest[0].raw) == 3)
+                         or (rest[0].raw[:1] == b"\x81"
+                             and rest[0].raw[1:2] == b"\xEC"
+                             and len(rest[0].raw) == 4)):
+                sized = True
+        params = any(((_bp_offset(ins.op_str) or 0) > 0)
+                   for ins in full)
         # Same link-safety guards as reconstruct_linked_unit: a
         # relocated data word or a far transfer the emission cannot
         # name (target segment not bundled, or not an observed entry
@@ -1655,7 +1688,8 @@ def scan_pre_entry_spans(
         lines, labels = emitted
         out.append(PreEntrySpan(start, end, run_start,
                                  tuple(run), tuple(lines),
-                                 tuple(sorted(labels.items()))))
+                                 tuple(sorted(labels.items())),
+                                 sized, params))
     return PreEntryScan(tuple(sorted(entries)), tuple(out), tuple(rejected))
 
 

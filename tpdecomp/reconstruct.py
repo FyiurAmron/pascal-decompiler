@@ -5414,6 +5414,11 @@ def _splice_pre_entry_unit_spans(
                        for line_start, line_end in ranges)
                for start, end in located):
             continue
+        if candidate.has_params:
+            # A zero-parameter wrapper cannot feed `[bp+N]`
+            # reads (see PreEntrySpan); the caller-side
+            # multi-argument near-call row is future work.
+            continue
         head = []
         for line in group:
             if line.span is not None:
@@ -5422,6 +5427,14 @@ def _splice_pre_entry_unit_spans(
                     # name those literals, so TPC pools them
                     # itself (see _plain_spans) and a db copy
                     # here would double the bytes.
+                    continue
+                if candidate.sized_frame:
+                    # An explicit frame (see PreEntrySpan):
+                    # TPC regenerates the bare frame under
+                    # `$S-`, so the raw frame lines drop
+                    # with the run records; the prologue
+                    # middle and epilogue stay explicit in
+                    # the renderer lines.
                     continue
                 if line.span[0] >= candidate.start + 3:
                     break
@@ -5434,10 +5447,13 @@ def _splice_pre_entry_unit_spans(
             head.append(line)
         # The wrapper supplies the final near RET itself.  Normally
         # _trim_piece already removed it; discard it defensively if a
-        # reference made the raw line survive.
-        tail = [line for line in group if line.span is not None
-                and candidate.end - 2 <= line.span[0] < candidate.end - 1]
-        if not head or not tail:
+        # reference made the raw line survive.  An explicit frame
+        # drops the final pop too (TPC appends `pop bp; ret`
+        # itself, probe P1 in build/tmp/epilogue_probe.py).
+        tail = [] if candidate.sized_frame else [
+            line for line in group if line.span is not None
+            and candidate.end - 2 <= line.span[0] < candidate.end - 1]
+        if not head or (not tail and not candidate.sized_frame):
             continue
         label_at = dict(candidate.labels)
         replacement = list(head)
@@ -5462,7 +5478,13 @@ def _splice_pre_entry_unit_spans(
             replacement.append(line)
         if not replacement:
             continue
-        replacement.extend(tail)
+        if not candidate.sized_frame:
+            replacement.extend(tail)
+        elif _group_metric(replacement) > _STMT_TARGET:
+            # An explicit frame cannot survive a statement
+            # split (a later part's BASM would read another
+            # procedure's frame); decline instead.
+            continue
         groups[index][:] = replacement
         applied.add(candidate.start)
     return applied
