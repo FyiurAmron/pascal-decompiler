@@ -4430,3 +4430,14 @@ and (25, 0) throughout and are omitted.
   test_splice_records_param_headers; fast suite 212
   green, gates unchanged (applied still empty, headers
   empty, flag-off bytes untouched).
+
+- Flag-on gate with cuts: links clean, 2228/0.9792 (was
+  1900/0.9822). The delta is the 21 extra TPD wrappers
+  themselves (19 to 40 procedures in OTCHLAN.PAS, +692
+  PAS bytes): each cut piece needs its `call` plus the
+  appended-RET bookkeeping while its span still emits
+  BASM. Trimmed `ret N` ends (-2 bytes each) partly
+  offset it. Conversions pay this back as they land
+  (native frames/checks/epilogues replace raw bytes):
+  this is infrastructure cost, not converted lines -
+  applied still stands at [095B, 3EED].

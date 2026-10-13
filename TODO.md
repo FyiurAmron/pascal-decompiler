@@ -205,7 +205,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      spans commit zero shapes - Crt/file helper idioms need
      new probe-verified rows; 30E2 needs a long-half store
      shape; A803/6B23/9029 stay declined on overlapped
-     vars), then the converted-lines report.
+     vars), then the converted-lines report (scan/applied
+     still [095B, 3EED]; flag-on gate links clean at
+     2228/0.9792 with the 21 extra wrappers, paying back
+     as conversions land).
 
 ## Future goals
 
