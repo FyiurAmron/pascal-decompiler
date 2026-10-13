@@ -807,10 +807,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             assign = None
         if assign is None:
             return "next"
-        var_off, literal, byte_length = assign
+        var_off, literal, maxlen, byte_length = assign
+        if maxlen != 0xFF:
+            # Only plain strings assign with the 0xFF maxlen
+            # shape: anything else is a sized destination
+            # (capacity modeling is future work) or an Insert
+            # through another core (probe MAXLEN). The site
+            # pools to BASM instead of failing the span.
+            return "skip"
         stop = take(pos, byte_length)
         variable = ctx.variables.get(var_off)
-        # Only plain strings assign with the 0xFF maxlen shape.
         if stop is None or variable is None or variable[1] != "string" \
                 or not note_literal(literal):
             return "abort"
@@ -1215,6 +1221,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
             return "next"
         offset, value = hit
         variable = ctx.variables.get(offset)
+        if variable is not None and variable[1] == "longint":
+            # A low half store through a longint variable: only
+            # the pair base names one (a high half has no entry
+            # and still aborts below). `Word(V) := N` regenerates
+            # exactly `mov word ptr [V], N` (probe HALFSTORE:
+            # both the cast store and the absolute-var form
+            # compile to C7 /0); halves hold raw values, so no
+            # Integer sign adjustment applies.
+            found.flats[first.addr] = (
+                first.end, [f"  Word({ctx.prefix}{variable[0]}) := "
+                            f"{value};"])
+            consumed.add(pos)
+            return ("commit", pos + 1)
         if variable is None or variable[1] not in ("word", "integer"):
             return "abort"
         if variable[1] == "integer" and value >= 0x8000:

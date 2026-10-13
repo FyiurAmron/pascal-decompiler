@@ -1554,7 +1554,12 @@ def test_str_const_assign_shape_recognised(bombki_text, bombki_analysis):
                   "lcall", "0x1c71, 0x900", reloc=True,
                   far_call=(0x1C71, 0x900))]
     helpers = {0x900: HelperShape("str_insert", 0, False, "")}
-    assert str_const_assign(shape, 0, helpers) == (0x0564, 0x36EB, 19)
+    assert str_const_assign(shape, 0, helpers) == (0x0564, 0x36EB, 0xFF, 19)
+    # A non-FF maxlen reports back for the callers to decline (probe
+    # MAXLEN: a sized destination or an Insert through another core).
+    narrow = list(shape)
+    narrow[6] = Insn(10, bytes.fromhex("b86400"), "mov", "ax, 0x64")
+    assert str_const_assign(narrow, 0, helpers) == (0x0564, 0x36EB, 0x64, 19)
     # No helper at all, and a wrong helper: not a call site.
     assert str_const_assign(shape, 0, {}) is None
     wrong = {0x900: HelperShape("text_writeln", 0, False, "")}
@@ -1584,9 +1589,9 @@ def test_str_const_assign_shape_recognised(bombki_text, bombki_analysis):
             got = str_const_assign(insns, n, real_helpers)
             if got is not None:
                 sites.append((insns[n].addr,) + got)
-    assert sites == [(0x2BAB, 0x0564, 0x2B75, 19),
-                     (0x381F, 0x0564, 0x36EB, 19)]
-    assert all(lit in records for _, _, lit, _ in sites)
+    assert sites == [(0x2BAB, 0x0564, 0x2B75, 0xFF, 19),
+                     (0x381F, 0x0564, 0x36EB, 0xFF, 19)]
+    assert all(lit in records for _, _, lit, _, _ in sites)
     text = bombki_text
     assert "  G0564: string; { ds:0564h }" in text
 
@@ -3285,7 +3290,7 @@ def test_body_strassign_emit(bombki_text, bombki_analysis):
         got = str_const_assign(body, n, helpers)
         if got is not None:
             sites.append((body[n].addr, got))
-    assert sites == [(0xECA7, (0x564, 0xABC0, 0x13))]
+    assert sites == [(0xECA7, (0x564, 0xABC0, 0xFF, 0x13))]
     text = bombki_text
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
 
@@ -5688,6 +5693,26 @@ def _param_shapes_ctx(slots, spans=(0x100,), entries=None):
         {-1: dict(entries or {})}, {-1: dict(entries or {})},
         {}, None, -1, 0x100, 0x200, {}, {},
         {0x100: tuple(slots)}, tuple(slots))
+
+
+def test_word_const_spells_longint_half():
+    """A const store to a longint base commits Word(V) := N.
+
+    Probe HALFSTORE: `Word(L) := 1` regenerates exactly
+    `mov word ptr [L], 1`, so the row names the pair base
+    instead of aborting; an unmodeled high half still
+    aborts, leaving the bytes for BASM nowhere - the span
+    keeps the OMF path.
+    """
+    from tpdecomp.unit_reconstruct import _span_shapes, _SpanCtx
+    body = [Insn(0x100, bytes.fromhex("c70684000100"), "mov",
+                 "word ptr [0x84], 1")]
+    ctx = _SpanCtx({}, {0x84: ("G0084", "longint")}, "", {}, (),
+                   (), (0x100,), {}, {}, {}, None, -1, 0x100,
+                   0x103, {}, {})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x100][1] == ["  Word(G0084) := 1;"]
 
 
 def test_param_cond_spells_boolean_param():

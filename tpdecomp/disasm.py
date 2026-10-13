@@ -437,8 +437,8 @@ def writeln_call(insns: List[Insn], index: int,
 
 def str_const_assign(insns: List[Insn], index: int,
                      helpers: Dict[int, HelperShape]
-                     ) -> Optional[Tuple[int, int, int]]:
-    """(var offset, literal offset, byte length) for `S := 'literal'`, else None.
+                     ) -> Optional[Tuple[int, int, int, int]]:
+    """(var offset, literal offset, maxlen, byte length) for `S := 'literal'`, else None.
 
     Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is one gap's decoded instructions
     in address order and `index` a position in it; the shape is the
@@ -452,7 +452,10 @@ def str_const_assign(insns: List[Insn], index: int,
 
     The copy helper is matched by fingerprint (see helpers.py), not by
     offset, since System offsets move per program. The `maxlen` word is
-    the destination's declared size (0xFF for `string`); the two `mov
+    the destination's declared size (0xFF for `string`, the capacity
+    for `string[N]`); callers decide what a non-0xFF maxlen means -
+    a sized destination needs its capacity (see the MAXLEN probe),
+    anything else is not this statement. The two `mov
     di` immediates are returned raw: `lit` a code-segment offset that
     must name a hoisted literal in the same procedure's run, `var` a
     data-segment string variable. Unlike `writeln_call` there is no
@@ -480,8 +483,9 @@ def str_const_assign(insns: List[Insn], index: int,
         return None
     literal = int.from_bytes(window[0].raw[1:3], "little")
     variable = int.from_bytes(window[3].raw[1:3], "little")
+    maxlen = int.from_bytes(window[6].raw[1:3], "little")
     length = sum(len(ins.raw) for ins in window) + len(call.raw)
-    return variable, literal, length
+    return variable, literal, maxlen, length
 
 
 def str_eq_cmp(insns: List[Insn], index: int,

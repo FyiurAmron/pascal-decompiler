@@ -4542,3 +4542,24 @@ and (25, 0) throughout and are omitted.
   (overlapping regions, weak chains) is its own program
   with its own false-positive risk, and it gates these 5
   spans' tiling.
+
+- MAXLEN probe fixes a live miscompilation: `S := 'lit'`
+  pushes maxlen FF, `string[N] := 'lit'` pushes N, and
+  `Insert` uses a different core with more pushes - so a
+  bounded-copy site with non-FF maxlen is never a plain
+  assign. Main's C9BA (`G1270 := '0001;1'` over maxlen
+  70) misrendered an Insert; all three assign paths (main
+  strassign, pre-entry plain, unit attempt_str_assign)
+  now decline non-FF sites to BASM, and str_const_assign
+  returns maxlen for them. G0216's [101]-vs-100 stays open:
+  maxlen pushes are exact capacity witnesses, which the
+  var model should consume when it learns capacities.
+  Gates improve slightly on correctness (flag-off
+  12080/0.8871, flag-on 8702/0.9186); fast suite 217.
+
+- HALFSTORE probe: `Word(L) := 1` (and the absolute-var
+  form) both compile to `mov word ptr [L], 1`, so the
+  unit word_const row names longint pair bases instead of
+  aborting (high halves still abort - nothing spells
+  them). 30E2 moves past its abort onto guard declines;
+  its run needs an Insert row plus game-unit entries.

@@ -219,7 +219,7 @@ def _plain_spans(data: bytes, relocs: Set[int],
                  sites: Dict[int, Tuple[int, int, int]],
                  literals: Dict[int, bytes],
                  text_names: Dict[int, str],
-                 assign_sites: Optional[Dict[int, Tuple[int, int, int]]] = None,
+                 assign_sites: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
                  string_names: Optional[Dict[int, str]] = None,
                  mixed_sites: Optional[Dict[int, Tuple[int, int, int, int, int, int]]] = None,
                  int_names: Optional[Dict[int, str]] = None,
@@ -301,7 +301,7 @@ def _plain_spans(data: bytes, relocs: Set[int],
             if addr in sites:
                 length = sites[addr][2]
             elif addr in assign_sites:
-                length = assign_sites[addr][2]
+                length = assign_sites[addr][3]
             elif addr in mixed_sites:
                 length = mixed_sites[addr][5]
             else:
@@ -317,7 +317,7 @@ def _plain_spans(data: bytes, relocs: Set[int],
                 statement = (f"  WriteLn({_file_argument(text_names[file_off], file_off)}"
                              f"{_pas_string_literal(literals[literal])});")
             elif addr in assign_sites:
-                var_off, literal, _ = assign_sites[addr]
+                var_off, literal, _, _ = assign_sites[addr]
                 if literal not in literals or var_off not in string_names:
                     usable = False
                     break
@@ -393,24 +393,28 @@ def _writeln_sites(data: bytes, relocs: Set[int],
 
 def _strassign_sites(data: bytes, relocs: Set[int],
                      helpers: Dict[int, HelperShape]
-                     ) -> Tuple[Dict[int, Tuple[int, int, int]],
+                     ) -> Tuple[Dict[int, Tuple[int, int, int, int]],
                                 Dict[int, bytes]]:
     """String-assignment sites of a pre-entry, and the records they hoist.
 
     Returns (sites, literals): `sites` maps a site's first address to
-    its (variable offset, literal offset, byte length) per
+    its (variable offset, literal offset, maxlen, byte length) per
     disasm.str_const_assign; `literals` holds the record text of every
     literal offset that names an actual string record, exactly as for
-    `_writeln_sites` so the two maps merge.
+    `_writeln_sites` so the two maps merge. Only 0xFF-maxlen sites
+    record: anything else is a sized destination (capacity modeling
+    is future work) or an Insert through a different core (probe
+    MAXLEN) - either way not this statement, so its literal stays
+    listed and its bytes stay BASM.
     """
     segments, _, insns = _pre_entry_segments(data, relocs)
     text = {s: bytes(t) for kind, s, _, t in segments if kind == "string"}
-    sites: Dict[int, Tuple[int, int, int]] = {}
+    sites: Dict[int, Tuple[int, int, int, int]] = {}
     literals: Dict[int, bytes] = {}
     for _, group in sorted(insns.items()):
         for n in range(len(group)):
             got = str_const_assign(group, n, helpers)
-            if got is None:
+            if got is None or got[2] != 0xFF:
                 continue
             sites[group[n].addr] = got
             literals.setdefault(got[1], text.get(got[1], b""))
@@ -2620,8 +2624,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 return idx + 11
             asite = assign.get(i.addr) if in_plain else None
             if asite is not None and asite[0] in string_names \
-                    and asite[1] in literals:
-                var_off, literal, length = asite
+                    and asite[1] in literals and asite[2] == 0xFF:
+                var_off, literal, _, length = asite
                 lines.append(_Line(f"  {string_names[var_off]} := "
                                    f"{_pas_string_literal(literals[literal])};",
                                    nbytes=length, stmt=True,
@@ -3889,7 +3893,7 @@ def _asm_groups_once(data: bytes,
     # Empty when no call site is recognised or the variable model has
     # no Text or string variable.
     writeln_sites: Dict[int, Tuple[int, int, int]] = {}
-    assign_sites: Dict[int, Tuple[int, int, int]] = {}
+    assign_sites: Dict[int, Tuple[int, int, int, int]] = {}
     mixed_sites: Dict[int, Tuple[int, int, int, int, int, int]] = {}
     cond_sites: Dict[int, Tuple[int, int, int, int, str]] = {}
     readln_sites: Dict[int, Tuple[int, int, int, int]] = {}
@@ -5423,7 +5427,13 @@ def _body_items(split: Split, labels: Dict[int, str],
             got = str_const_assign(split.body, n, helpers or {})
             if got is None or n + 9 > len(split.body):
                 continue
-            var_off, literal, length = got
+            var_off, literal, maxlen, length = got
+            if maxlen != 0xFF:
+                # A non-FF maxlen is a sized destination (its
+                # capacity needs modeling) or an Insert through
+                # another core (probe MAXLEN) - either way not
+                # `S := 'lit'`, so the site stays BASM.
+                continue
             taken = [split.body[k].addr for k in range(n, n + 9)]
             cost = sum(len(split.body[k].raw) for k in range(n, n + 9))
             if cost != length \
