@@ -4491,8 +4491,11 @@ and (25, 0) throughout and are omitted.
   Recovery is byte-identical with them named (corpus +
   21 re-verified), both EXEs hit with zero spurious
   offsets, fast suite 215 green, flag-off gate unchanged
-  (12806/0.8803). Chain shapes (`D := S1 + S2...`) come
-  next, needing their own probe plus gate.
+  (12806/0.8803). No chain rows follow by design: stock
+  Pascal only spells maxlen-bearing lowering (SASTR
+  proves the FF push), so OTCHLAN's maxlen-less chains
+  stay BASM - already byte-exact - with fingerprints
+  serving classification alone.
 
 - The 5 run-not-tiled param spans (00B1 013A 0399 13E0
   899E) sit behind empty runs whose gaps read as missed

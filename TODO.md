@@ -223,12 +223,13 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      stock str_copy/str_append workers fingerprinted
      (assign/append pair, byte-identical stock 7.01 vs
      OTCHLAN; chained-pops convention documented; recovery
-     byte-identical, gates unchanged). NEXT: chain shapes
-     for assign/append runs (`D := S1 + S2...` with
-     chain-global pops accounting, probe-verified), then
+     byte-identical, gates unchanged; no chain rows follow
+     - stock Pascal cannot spell maxlen-less lowering, so
+     the chains stay BASM, already byte-exact). NEXT:
      10A3/108F/109F entry wrappers (reg-based, need inner-
-     core IDs), 0AA8/0A6A/124E/1A17 - each needs homology
-     plus its own probe and gate before rows can use it.
+     core IDs), 0AA8 (12-byte insert-ish core), 124E/1A17 -
+     each needs homology plus its own probe and gate
+     before rows can use it.
 
 ## Future goals
 
