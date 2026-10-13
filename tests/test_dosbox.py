@@ -2119,3 +2119,139 @@ def test_param_corpus_pins_prologue_epilogue_call_bytes():
     assert b"\x36\x8b\x45\x04" in inner          # mov ax, ss:[di+4]
     outer = raw("Outer")
     assert b"\xff\x76\x04\x55" in outer     # push [bp+4]; push bp link
+
+
+def test_param_recovery_matches_declared_signatures():
+    """recover_params() reproduces declared params from compiled bytes.
+
+    Each PARAM_SRC routine recovers its declared parameter list
+    (sizes, order, var vs value, string capacity, link and hidden
+    result slots); caller pushes corroborate every `ret N`.
+    Conservative renames stay byte-identical: Integer without
+    signed context recovers as Word, untyped `var u` as
+    var Word, `const` as value - all same slot widths, so TPC
+    regenerates the same callee-cleaned epilogue.
+    """
+    _require_toolchain("7.01")
+    from probes import PARAM_SRC
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse, recover_params
+    from tpdecomp.helpers import shape_offsets
+    out = dosbox.compile_make("7.01", {"PARAM": PARAM_SRC}, "PARAM",
+                              timeout=600)
+    exe = out.get("PARAM.EXE")
+    assert exe is not None, "PARAM did not compile"
+    mz = parse_mz(exe)
+    img = mz.image
+    bounds = dict(mz.relocation_segment_ranges())
+    _, _, system_seg, _, _ = analyse(exe)
+    helpers = shape_offsets(img[system_seg * 16:bounds[system_seg] * 16])
+    code = img[mz.cs * 16:]
+    import re
+    starts = [m.start() for m in
+              re.finditer(b"\x55\x89\xe5", code)]
+    assert len(starts) == 28, len(starts)
+    order = ["VB", "VI", "VW", "VL", "VR", "VB2", "VC", "WV",
+             "WL", "WS", "VS", "VS20", "PM", "FB", "FW", "FL",
+             "FR", "FS", "FS2", "FP", "FFar", "FFarF", "LP",
+             "Inner", "Outer", "PC", "PU", "main"]
+    spans = []
+    for k, s in enumerate(starts):
+        e = starts[k + 1] if k + 1 < len(starts) else len(code)
+        spans.append((s, e))
+    bodies = {}
+    tails = {}
+    for (s, e), name in zip(spans, order):
+        chunk = code[s:e]
+        insns = disassemble(chunk, s, set())
+        kept = []
+        for ins in insns:
+            kept.append(ins)
+            if ins.mnemonic in ("ret", "retf", "lret", "iret"):
+                break
+        bodies[name] = kept
+        tails[name] = kept[-1]
+    variables = {0x52: ("GW", "word"), 0x54: ("GL", "longint"),
+                 0x58: ("GR", "bytes"), 0x5A: ("GB", "bytes")}
+    # (offset, size, is_var, typename, capacity, is_link, is_result).
+    expected = {
+        "VB": [(4, 2, False, "Byte", None, False, False)],
+        "VI": [(4, 2, False, "Word", None, False, False)],
+        "VW": [(4, 2, False, "Word", None, False, False)],
+        "VL": [(4, 4, False, "LongInt", None, False, False)],
+        "VR": [(4, 6, False, "Real", None, False, False)],
+        "VB2": [(4, 2, False, "Boolean", None, False, False)],
+        "VC": [(4, 2, False, "Char", None, False, False)],
+        "WV": [(4, 4, True, "Word", None, False, False)],
+        "WL": [(4, 4, True, "LongInt", None, False, False)],
+        "WS": [(4, 4, True, "string", None, False, False)],
+        "VS": [(4, 4, False, "string", None, False, False)],
+        "VS20": [(4, 4, False, "string", 20, False, False)],
+        "PM": [(14, 2, False, "Word", None, False, False),
+               (12, 2, False, "Word", None, False, False),
+               (8, 4, True, "LongInt", None, False, False),
+               (4, 4, False, "string", None, False, False)],
+        "FB": [], "FW": [], "FL": [], "FR": [], "FP": [],
+        "FS": [(4, 4, False, "string", None, False, True)],
+        "FS2": [(6, 4, False, "string", None, False, True),
+                (4, 2, False, "Word", None, False, False)],
+        "FFar": [(10, 2, False, "Word", None, False, False),
+                 (6, 4, True, "LongInt", None, False, False)],
+        "FFarF": [(6, 2, False, "Integer", None, False, False)],
+        "LP": [(6, 2, False, "Word", None, False, False),
+               (4, 2, False, "Byte", None, False, False)],
+        "Inner": [(6, 2, False, "Word", None, False, False),
+                  (4, 2, False, "Word", None, True, False)],
+        "Outer": [(4, 2, False, "Word", None, False, False)],
+        "PC": [(4, 2, False, "Word", None, False, False)],
+        "PU": [(4, 4, True, "Word", None, False, False)],
+    }
+    mains, maine = spans[-1]
+    main_ins = disassemble(code[mains:maine], mains, set())
+    flow = ("call", "lcall", "jmp", "ja", "jae", "jb", "jbe", "jc",
+            "je", "jg", "jge", "jl", "jle", "jna", "jnae", "jnb",
+            "jnbe", "jnc", "jne", "jng", "jnge", "jnl", "jnle",
+            "jno", "jnp", "jns", "jnz", "jo", "jp", "jpe", "jpo",
+            "js", "jz", "loop", "loope", "loopne", "ret", "retf",
+            "lret", "iret")
+
+    def pushes_to(n, far):
+        total, k, steps = 0, n - 1, 0
+        while k >= 0 and steps < 40:
+            if main_ins[k].mnemonic in flow:
+                break
+            if main_ins[k].mnemonic == "push":
+                total += 2
+            k -= 1
+            steps += 1
+        if far and main_ins[n - 1].text == "push cs":
+            total -= 2
+        return total
+
+    far_of = {}
+    for name in order:
+        if name == "main":
+            continue
+        far_of[name] = tails[name].mnemonic == "retf"
+    calls = {}
+    for n, ins in enumerate(main_ins):
+        if ins.mnemonic == "call" and ins.branch_target is not None:
+            for (s, _), name in zip(spans, order):
+                if s == ins.branch_target and name != "main":
+                    calls.setdefault(name, []).append(
+                        pushes_to(n, far_of[name]))
+    for name, want in expected.items():
+        tail = tails[name]
+        far = tail.mnemonic == "retf"
+        ret_bytes = int.from_bytes(tail.raw[1:3], "little") \
+            if len(tail.raw) == 3 else 0
+        body = [i for i in bodies[name][2:]
+                if i.addr < tail.addr - 1]
+        got, reason = recover_params(body, ret_bytes, far,
+                                     calls.get(name, []),
+                                     variables, helpers)
+        assert got is not None, (name, reason)
+        flat = [(p.offset, p.size, p.is_var, p.typename,
+                 p.capacity, p.is_link, p.is_result) for p in got]
+        assert flat == want, (name, flat, reason)

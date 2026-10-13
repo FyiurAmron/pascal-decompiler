@@ -5468,6 +5468,30 @@ def test_frame_of_reads_otchlan_frames(otchlan_analysis):
     assert all(f.size is None or f.size % 2 == 0 for f in frames)
 
 
+def test_recover_params_word_and_declines():
+    """recover_params() tiles slots exactly and declines with reasons.
+
+    A lone word access recovers; gaps, opaque far slots and
+    caller-pushed totals disagreeing with `ret N` decline -
+    never guessed. Kind mismatches only rename (Word/Integer
+    share a slot), so the failure modes below are about bytes,
+    not names.
+    """
+    from tpdecomp.reconstruct import recover_params
+    word = [Insn(0, b"\x8b\x46\x04", "mov", "ax, word ptr [bp + 4]")]
+    got, reason = recover_params(word, 2, False, [2], {}, {})
+    assert got is not None and len(got) == 1
+    assert (got[0].offset, got[0].size, got[0].typename) == (4, 2, "Word")
+    gap, reason = recover_params([], 2, False, [], {}, {})
+    assert gap is None and reason == "unaccessed slot at +4"
+    opaque = [Insn(0, b"\x8b\x46\x04", "mov",
+                   "ax, dword ptr [bp + 4]")]
+    got, reason = recover_params(opaque, 4, False, [4], {}, {})
+    assert got is None and "opaque" in reason or "far slot" in reason
+    got, reason = recover_params(word, 2, False, [4], {}, {})
+    assert got is None and "pushes 4" in reason
+
+
 def test_ledger_masked_diffs():
     """Relocation-site words never count; size deltas do."""
     from tpdecomp.ledger import masked_diffs

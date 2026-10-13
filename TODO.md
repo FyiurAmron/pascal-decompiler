@@ -160,16 +160,26 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      not-plain-near-frame spans plus any unit spans with
      parameters. TPC's Pascal convention is callee-cleaned
      (push args; call, callee pops N). Needs, in order:
-     (1) a TPC-compiled fixture corpus pinning
-     parameter/frame/call bytes (value/var/string/
-     function-result/near/far/nested/locals forms);
-     (2) parameter recovery from N plus frame accesses
-     (sizes, order, var vs value, string copy idiom,
-     function result) with explicit ambiguity rules;
-     (3) a call-with-arguments recognizer family (push
-     sequences then call -> P(args)); (4) wiring through
-     both decoders via shared recognizers, never raw
-     `ret N`; (5) a per-span report on the 21.
+     (1) DONE: TPC-compiled fixture corpus pinning
+     parameter/frame/call bytes (PARAM_SRC in tests/probes.py:
+     value/var/string/function-result/near/far/nested/locals
+     forms, 28 prologues; test_param_corpus_pins_... plus
+     test_param_recovery_matches_declared_signatures).
+     (2) DONE: parameter recovery from N plus frame accesses
+     (recover_params in tpdecomp/reconstruct.py with explicit
+     ambiguity rules - exact slot tiling, string copy idiom,
+     helper-typed var/file, LongInt/Real pair/triple stores,
+     cdq/signed Integer, Char/Boolean literal evidence,
+     static-link and hidden-result slots; declines gaps,
+     opaque far slots and push mismatches). All 21 OTCHLAN
+     spans recover (12 single-string, 4 string+var/word,
+     130D 6-param, 40B0 int/int/var-string, 9537
+     string/bool/bool, plus Integer/Boolean/Byte singles).
+     (3) NEXT: a call-with-arguments recognizer family (push
+     sequences then call -> P(args)) shared via disasm.py;
+     (4) wiring through both decoders via shared recognizers,
+     never raw `ret N`; (5) a per-span converted-lines report
+     on the 21 once wired.
 
 ## Future goals
 

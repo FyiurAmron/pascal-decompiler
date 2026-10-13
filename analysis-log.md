@@ -4297,3 +4297,33 @@ and (25, 0) throughout and are omitted.
   item 6. The old "caller-cleaned" wording is corrected
   wherever it stood (TODO, implemented-features); the 54
   calls remain valid entry evidence.
+
+- Parameter recovery lands: recover_params() in
+  tpdecomp/reconstruct.py recovers every corpus shape and
+  all 21 OTCHLAN ret-N spans (driver
+  build/tmp/recover_run.py). Corpus PARAM_SRC (28 TPC 7.01
+  prologues) pins prologue/epilogue/call bytes plus the
+  recovery itself (test_param_recovery_matches_declared_
+  signatures): value Byte/Word, LongInt via paired-half
+  consecutive stores, Real via half-triple stores, Boolean
+  via cmp-0/test plus jump, Char via printable-ASCII cmp
+  plus jump, var Word/LongInt via les plus es: stores
+  (dword pair for LongInt), var string via pushed-helper
+  fingerprint (store-throughs excluded), string capacity
+  via length clamp, nested static link via ss: dereference,
+  hidden string result via copy-out past the popped range
+  (rep or str helper). Conservative renames stay
+  byte-identical (Integer-without-signed-context as Word,
+  untyped var as var Word, const as value). Static
+  declines pinned in test_static (gap, opaque far slot,
+  push mismatch). Per-span 21 results (all pushes agree
+  with ret N): 0005/00B1/013A/0399/3255/4919/8BBA/8DE0/
+  9B08/A803 single string; 13E0/1AD5 string plus var Word;
+  899E string plus var string; 2440 Integer; 30E2 Boolean;
+  35D2/486F var Word; 4CBD Byte; 130D 6-param (3 strings
+  plus 3 var Words); 40B0 Integer/Integer/var-string
+  (Insert destination); 9537 string/Boolean/Boolean. Next:
+  the call-with-arguments recognizer family (push sequences
+  then call) shared via disasm.py, then wiring through both
+  decoders - no converted lines yet, so the OTCHLAN gate
+  stands at 1900/0.9822.

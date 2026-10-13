@@ -1486,6 +1486,559 @@ def frame_of(insns: List[Insn]) -> Frame:
     )
 
 
+@dataclass
+class ParamSlot:
+    """One recovered parameter: bp offset, slot size, Pascal kind.
+
+    `is_var` marks `var` parameters (far pointers written through);
+    `capacity` bounds `string[N]` value parameters (None is open
+    `string`); `is_link` marks a nested static-link slot and
+    `is_result` a hidden string-function result pointer - neither
+    is declared, but both occupy stack the `ret N` count covers
+    (link) or the frame teardown reclaims (result).
+    """
+    offset: int
+    size: int
+    is_var: bool
+    typename: str
+    capacity: Optional[int] = None
+    is_link: bool = False
+    is_result: bool = False
+
+
+def _bp_operands(ins: Insn) -> List[Tuple[int, int]]:
+    """(offset, access width) for each plain `[bp +/- n]` operand.
+
+    The width comes from an explicit `byte/word/dword ptr`, else
+    from the other operand's register (8-bit halves read 1,
+    16-bit names read 2); indexed forms (`[bp + di]`) and bare
+    `[bp]` never count. One instruction can yield two entries
+    (`mov ax, word ptr [bp + 4]` reads 2 at +4 and... no -
+    only the bracketed side counts; the register only sizes).
+    """
+    found: List[Tuple[int, int]] = []
+    for piece in ins.op_str.split(","):
+        match = _BP_OPERAND.search(piece)
+        if not match:
+            continue
+        inner = match.group(1)
+        if _BP_INDEX_REG.search(inner):
+            continue
+        num = _BP_NUMBER.search(inner)
+        if not num:
+            continue
+        value = int(num.group(2), 16) \
+            if num.group(2)[:2].lower() == "0x" \
+            else int(num.group(2))
+        off = -value if num.group(1) == "-" else value
+        width = 2
+        if "byte ptr" in piece:
+            width = 1
+        elif "dword ptr" in piece:
+            width = 4
+        elif ins.mnemonic in ("lds", "les", "lss", "lfs", "lgs"):
+            width = 4               # far pointer load
+        elif "word ptr" not in piece:
+            regs = _BP_SIZE_REG.findall(ins.op_str)
+            if any(r[1] in "lhb" for r in regs) \
+                    and not any(r[1] in "xpsi" for r in regs):
+                width = 1
+        found.append((off, width))
+    return found
+
+
+def _loads_frame_ptr(insns: List[Insn], off: int) -> List[int]:
+    """Positions loading `[bp+off]` into si/di (lds/les/mov)."""
+    hits = []
+    for pos, ins in enumerate(insns):
+        if ins.mnemonic in ("lds", "les"):
+            for target, width in _bp_operands(ins):
+                if target == off and width == 4:
+                    hits.append(pos)
+        elif ins.mnemonic == "mov":
+            for target, width in _bp_operands(ins):
+                if target != off:
+                    continue
+                other = [p for p in ins.op_str.split(",")
+                         if "[bp" not in p]
+                if any(re.search(r"\b[sd]i\b", p) for p in other):
+                    hits.append(pos)
+    return hits
+
+
+def _string_copy_at(insns: List[Insn], pos: int, end: int,
+                     helpers: Optional[Dict[int, HelperShape]] = None
+                     ) -> Optional[Tuple[str, Optional[int]]]:
+    """A string-copy idiom opening at `pos`: direction and clamp.
+
+    Returns ("in", cap) for a value-parameter copy (`lds si`
+    from the slot, `rep movsb` to a local), ("out", None) for a
+    hidden-result copy (`les di` of the slot, copy into it via
+    `rep movsb`/`movsb` or a string-copy helper call), else
+    None. `cap` bounds a clamped copy (`cmp al, N`); None is an
+    unclamped full copy. Searches forward to `end`.
+    """
+    loader = insns[pos]
+    if loader.mnemonic not in ("lds", "les"):
+        return None
+    direction = "in" if loader.mnemonic == "lds" else "out"
+    cap: Optional[int] = None
+    for ins in insns[pos + 1:end]:
+        if ins.mnemonic == "rep" or ins.text.startswith("rep "):
+            return direction, cap
+        if ins.mnemonic == "movsb" or ins.mnemonic == "movsw":
+            return direction, cap
+        if direction == "out" and helpers is not None \
+                and ins.mnemonic == "lcall" and ins.far_call is not None:
+            found = helpers.get(ins.far_call[1])
+            if found is not None and (found.name.startswith("str_")
+                                       or found.name in ("str_assign",
+                                                         "str_copy")):
+                return direction, cap
+        match = re.match(r"^cmp al, (0x[0-9a-f]+|\d+)$", ins.text)
+        if match and direction == "in":
+            text = match.group(1)
+            cap = int(text, 16) if text[:2] == "0x" else int(text)
+    return None
+
+
+def _far_slot_helper(body: List[Insn], load_pos: int,
+                     helpers: Dict[int, HelperShape]) -> Optional[str]:
+    """Helper fingerprint consuming a pushed far pointer, else None.
+
+    Follows `les/lds`-loaded seg:off through its pushes to the
+    next far call: the slot must be pushed (seg then off, in
+    either order with the loader's registers) before that call,
+    else the helper belongs to another argument (e.g. a later
+    WriteLn(s) after a `var` store-through). String helpers
+    (str_eq, text_write_*, str_insert, str_assign cores) name
+    strings, file helpers (assign/reset/rewrite/close/io) name
+    Text files.
+    """
+    loader = body[load_pos]
+    regs = set()
+    for piece in loader.op_str.split(","):
+        piece = piece.strip()
+        if re.fullmatch(r"(es|ds)", piece):
+            regs.add(piece)
+        elif re.fullmatch(r"(si|di|bx)", piece):
+            regs.add(piece)
+    pushed_seg = pushed_off = False
+    for ins in body[load_pos + 1:]:
+        if re.search(r"\bes:\[", ins.text):
+            return None           # store-through var, not a helper arg
+        if ins.mnemonic == "push":
+            text = ins.text
+            if re.fullmatch(r"push (es|ds|ss|cs)", text):
+                pushed_seg = True
+            elif re.fullmatch(r"push (si|di|bx)", text):
+                pushed_off = True
+            elif "di" in text or "si" in text:
+                pushed_off = True
+        if ins.mnemonic == "lcall" and ins.far_call is not None:
+            if not (pushed_seg and pushed_off):
+                return None
+            found = helpers.get(ins.far_call[1])
+            if found is None:
+                return None
+            name = found.name
+            if name.startswith(("str_", "text_")) or name in (
+                    "str_assign", "str_copy", "str_insert",
+                    "str_delete", "str_concat", "str_pos"):
+                return "string"
+            if "file" in name or name in (
+                    "file_assign", "file_close", "file_reset",
+                    "file_rewrite", "io_check"):
+                return "Text"
+            return None
+        if ins.mnemonic in ("ret", "retf", "lret", "iret") \
+                or (ins.branch_target is not None
+                    and ins.mnemonic not in ("call", "lcall")):
+            return None
+    return None
+
+
+def _classify_far_slot(body: List[Insn], off: int,
+                       variables: Dict[int, Tuple[str, str]],
+                       helpers: Dict[int, HelperShape],
+                       reasons: List[str]) -> Optional[ParamSlot]:
+    """One 4-byte slot: value string, var, or file."""
+    loads = _loads_frame_ptr(body, off)
+    # A value-string copy reads the slot with `lds` and `rep
+    # movsb`s it into a local.
+    for pos in loads:
+        if body[pos].mnemonic != "lds":
+            continue
+        hit = _string_copy_at(body, pos, len(body))
+        if hit is not None and hit[0] == "in":
+            cap = hit[1]
+            reasons.append(f"string@{off}"
+                           + (f"[{cap}]" if cap is not None else ""))
+            return ParamSlot(off, 4, False, "string", cap,
+                             False, False)
+    # Written through (`les` + `es:` stores) or passed to a
+    # helper: a `var` of the accessed width (string/file by
+    # helper fingerprint; a dword store pair `es:[di]` plus
+    # `es:[di+2]` is a LongInt).
+    for pos in loads:
+        if body[pos].mnemonic != "les":
+            continue
+        helper_kind = _far_slot_helper(body, pos, helpers)
+        if helper_kind == "string":
+            reasons.append(f"var-string@{off}")
+            return ParamSlot(off, 4, True, "string", None,
+                             False, False)
+        if helper_kind == "Text":
+            reasons.append(f"var-text@{off}")
+            return ParamSlot(off, 4, True, "Text", None,
+                             False, False)
+    for pos in loads:
+        if body[pos].mnemonic != "les":
+            continue
+        window = body[pos + 1:pos + 14]
+        stores = [n for n in window if re.search(r"\bes:\[", n.text)]
+        if not stores:
+            continue
+        if any(re.search(r"\bes:\[di \+ 2\]", n.text) for n in stores):
+            reasons.append(f"var-longint@{off}")
+            return ParamSlot(off, 4, True, "LongInt", None,
+                             False, False)
+        reasons.append(f"var-word@{off}")
+        return ParamSlot(off, 4, True, "Word", None,
+                         False, False)
+    # Read-only through `les` with no helper: a var of the
+    # accessed width (const-eligible, but `var` is byte-safe).
+    if loads and any(body[p].mnemonic == "les" for p in loads):
+        reasons.append(f"var-word@{off}")
+        return ParamSlot(off, 4, True, "Word", None, False, False)
+    return None
+
+
+def _classify_long_pair(body: List[Insn], off: int,
+                        variables: Dict[int, Tuple[str, str]]
+                        ) -> Optional[ParamSlot]:
+    """Two adjacent word halves: LongInt with long context."""
+    for pos, ins in enumerate(body):
+        if ins.mnemonic in ("adc", "sbb"):
+            ops = ins.op_str.replace(" ", "")
+            if f"[bp+{off}]" in ops or f"[bp+{off + 2}]" in ops:
+                return ParamSlot(off, 4, False, "LongInt", None,
+                                 False, False)
+        if ins.mnemonic == "push" and pos + 1 < len(body):
+            nxt = body[pos + 1]
+            if nxt.mnemonic == "push" \
+                    and f"[bp + {off}]" in ins.text \
+                    and f"[bp + {off + 2}]" in nxt.text:
+                return ParamSlot(off, 4, False, "LongInt", None,
+                                 False, False)
+    # Halves loaded as a pair (`mov R1, [off]; mov R2,
+    # [off+2]`) and stored to consecutive words travel as one
+    # 32-bit value - either to a longint-typed global or to an
+    # adjacent address pair (a LongInt global's two words, or
+    # any consecutive pair the decoder has not typed).
+    loads: Dict[str, int] = {}
+    for ins in body:
+        if ins.mnemonic != "mov":
+            continue
+        sides = ins.op_str.split(",")
+        if len(sides) != 2:
+            continue
+        dst, src = sides[0].strip(), sides[1].strip()
+        for half in (off, off + 2):
+            if f"[bp + {half}]" in src and re.fullmatch(
+                    r"(ax|bx|cx|dx|si|di)", dst):
+                loads[dst] = half
+    if not any({loads[a], loads[b]} == {off, off + 2}
+               for a in loads for b in loads if a != b):
+        return None
+    stores: Dict[int, str] = {}
+    for ins in body:
+        if ins.mnemonic != "mov":
+            continue
+        sides = ins.op_str.split(",")
+        if len(sides) != 2:
+            continue
+        dst, src = sides[0].strip(), sides[1].strip()
+        match = re.search(r"\[(0x[0-9a-f]+)\]", dst)
+        if not match or src not in loads:
+            continue
+        addr = int(match.group(1), 16)
+        stores[addr] = src
+        if variables.get(addr, ("", ""))[1] == "longint":
+            return ParamSlot(off, 4, False, "LongInt", None,
+                             False, False)
+    addrs = sorted(stores)
+    if any(b - a == 2 and stores[a] in loads and stores[b] in loads
+           and loads[stores[a]] != loads[stores[b]]
+           for a, b in zip(addrs, addrs[1:])):
+        return ParamSlot(off, 4, False, "LongInt", None,
+                         False, False)
+    return None
+
+
+def _classify_real_slot(body: List[Insn], off: int,
+                        variables: Dict[int, Tuple[str, str]],
+                        helpers: Dict[int, HelperShape]
+                        ) -> Optional[ParamSlot]:
+    """A 6-byte slot: Real with real context, else None."""
+    blob = " ".join(ins.text for ins in body)
+    if re.search(r"\b(fld|fstp|fadd|fsub|fmul|fdiv|fcomp)\b", blob):
+        return ParamSlot(off, 6, False, "Real", None, False, False)
+    for ins in body:
+        if ins.mnemonic == "lcall" and ins.far_call is not None:
+            found = helpers.get(ins.far_call[1])
+            if found is not None and "real" in found.name:
+                return ParamSlot(off, 6, False, "Real", None,
+                                 False, False)
+    # Three halves loaded to regs and stored to three
+    # consecutive words travel as one 48-bit Real (TPC has no
+    # typed Real globals in `_var_name_map`, so the address
+    # triple itself is the evidence).
+    loads: Dict[str, int] = {}
+    for ins in body:
+        if ins.mnemonic != "mov":
+            continue
+        sides = ins.op_str.split(",")
+        if len(sides) != 2:
+            continue
+        dst, src = sides[0].strip(), sides[1].strip()
+        for half in (off, off + 2, off + 4):
+            if f"[bp + {half}]" in src and re.fullmatch(
+                    r"(ax|bx|cx|dx|si|di)", dst):
+                loads[dst] = half
+    if len({loads[r] for r in loads}) == 3:
+        stores: Dict[int, str] = {}
+        for ins in body:
+            if ins.mnemonic != "mov":
+                continue
+            sides = ins.op_str.split(",")
+            if len(sides) != 2:
+                continue
+            dst, src = sides[0].strip(), sides[1].strip()
+            match = re.search(r"\[(0x[0-9a-f]+)\]", dst)
+            if match and src in loads:
+                stores[int(match.group(1), 16)] = src
+        addrs = sorted(stores)
+        triples = [addrs[k:k + 3] for k in range(len(addrs) - 2)]
+        if any(b - a == 2 and c - b == 2
+               and len({loads[stores[a]], loads[stores[b]],
+                        loads[stores[c]]}) == 3
+               for a, b, c in triples):
+            return ParamSlot(off, 6, False, "Real", None,
+                             False, False)
+    return None
+
+
+def _classify_scalar_slot(body: List[Insn], off: int,
+                          touched: Dict[int, Tuple[int, List[int]]]
+                          ) -> Optional[Tuple[bool, str]]:
+    """(is_var, typename) for one 2-byte scalar slot."""
+    width, positions = touched[off]
+    refs = [body[p].text for p in positions]
+    joined = " ".join(refs)
+    if width == 1 or off % 2:
+        # A byte in a word slot: Boolean for a `cmp/test ..., 0/1`
+        # feeding a conditional jump, Char for a compare against
+        # a printable ASCII code feeding a jump, else Byte.
+        # (TPC spells character literals as hex immediates, so
+        # quoted characters never appear in disassembly.)
+        for p in positions:
+            ins = body[p]
+            if ins.mnemonic not in ("cmp", "test"):
+                continue
+            match = re.search(r", (0x[0-9a-f]+|\d+)$", ins.text)
+            if not match:
+                continue
+            text = match.group(1)
+            value = int(text, 16) if text[:2] == "0x" else int(text)
+            nxt = body[p + 1] if p + 1 < len(body) else None
+            jumps = nxt is not None and nxt.mnemonic in (
+                "je", "jne", "jl", "jle", "jg", "jge", "ja",
+                "jae", "jb", "jbe")
+            if value in (0, 1) and (jumps or ins.mnemonic == "test"):
+                return False, "Boolean"
+            if 0x20 <= value <= 0x7E and jumps:
+                return False, "Char"
+        if re.search(r"'[^']'", joined):
+            return False, "Char"
+        return False, "Byte"
+    # A full word: Integer with signed evidence (a `cwd`/`cdq`
+    # promotion of the loaded value, or a cmp feeding a signed
+    # jump), else Word.
+    for p in positions:
+        ins = body[p]
+        if ins.raw == b"\x99":
+            prev = body[p - 1] if p > 0 else None
+            if prev is not None and f"[bp + {off}]" in prev.text:
+                return False, "Integer"
+        if ins.mnemonic == "mov" and f"[bp + {off}]" in ins.text:
+            for nxt in body[p + 1:p + 4]:
+                if nxt.raw == b"\x99":
+                    return False, "Integer"
+                if nxt.mnemonic in ("mov", "push", "cmp", "add", "sub",
+                                    "les", "lds", "call", "lcall"):
+                    break
+        if ins.mnemonic == "cmp":
+            nxt = body[p + 1] if p + 1 < len(body) else None
+            if nxt is not None and nxt.mnemonic in (
+                    "jl", "jle", "jg", "jge"):
+                return False, "Integer"
+    return False, "Word"
+
+
+def recover_params(body: List[Insn], ret_bytes: int, far: bool,
+                   pushes: List[int],
+                   variables: Dict[int, Tuple[str, str]],
+                   helpers: Dict[int, HelperShape]
+                   ) -> Tuple[Optional[Tuple[ParamSlot, ...]], str]:
+    """Recover a parameter list from frame accesses and call sites.
+
+    `body` holds the span body (frame and epilogue excluded),
+    `ret_bytes` the callee-popped total, `far` the `retf` form,
+    `pushes` each observed call site's pushed argument bytes,
+    and `variables`/`helpers` name global counterparts and
+    runtime-helper fingerprints for consumer analysis. Returns
+    the slots in declaration order (highest offset first) plus
+    a reason; None with a reason declines.
+
+    Slot tiling is exact: far pointers and longints take 4,
+    reals 6, scalars one 2-byte slot each (a byte lives at the
+    slot's even base, the high byte is padding), and the slots
+    must tile `[base, base + ret_bytes)` with base 4 (near) or
+    6 (far) - plus an optional static link (a `[base]` slot
+    loaded to si/di and dereferenced via ss:, never valued).
+    Kinds come from access patterns: a far slot copied from
+    (`lds` + `rep movsb`) is a value string (capacity from a
+    length clamp, else open); one written through (`les` +
+    `es:` stores, or passed to a string/file helper) is a
+    `var` of the accessed width (string/file by helper, else
+    scalar); paired halves with long context (longint global
+    counterpart, adc/sbb chains, dx:ax pair pushes) are a
+    LongInt, else two words; `cdq` sources and signed-compare
+    feeds are Integer, else Word; bytes default Byte (Char/
+    Boolean only with literal/compare evidence). A far slot
+    outside the `ret` range feeding a copy-out is a hidden
+    string-function result (frame-reclaimed, not popped).
+    Anything else - gaps, overlaps, opaque far slots with no
+    helper-typed consumer, 6-byte slots without real context,
+    accesses past the popped range, caller pushes disagreeing
+    with `ret_bytes` - declines with its reason. Kind
+    mismatches never move bytes (slots do that); they only
+    rename, so defaults stay conservative.
+    """
+    base = 6 if far else 4
+    top = base + ret_bytes
+    # Access inventory: offset -> (max width, positions).
+    touched: Dict[int, Tuple[int, List[int]]] = {}
+    for pos, ins in enumerate(body):
+        for off, width in _bp_operands(ins):
+            if off == 0:
+                continue
+            prev = touched.get(off, (0, []))
+            touched[off] = (max(prev[0], width), prev[1] + [pos])
+    if any(off < 0 for off in touched):
+        # Locals ride the wrapper's own frame; only the
+        # parameter range is recovered here.
+        pass
+    reasons: List[str] = []
+    slots: List[ParamSlot] = []
+    cursor = base
+    # A static link occupies [base] when it is only ever loaded
+    # to frame registers (si/di, never ax/bx/cx/dx), never
+    # pushed, stored, or compared - and dereferenced via ss:.
+    if base in touched:
+        _, positions = touched[base]
+        to_value_reg = any(
+            re.match(r"^mov (ax|bx|cx|dx),", body[p].text)
+            for p in positions)
+        pushed_or_stored = any(
+            body[p].mnemonic == "push"
+            or (body[p].mnemonic == "mov"
+                and body[p].op_str.split(",")[0].strip()
+                .startswith("[bp"))
+            or body[p].mnemonic in ("cmp", "test", "add", "sub")
+            for p in positions)
+        deref = any(
+            re.search(r"\bss:\[", nxt.text)
+            for p in positions
+            for nxt in body[p + 1:p + 6])
+        if deref and not to_value_reg and not pushed_or_stored:
+            slots.append(ParamSlot(base, 2, False, "Word",
+                                   None, True, False))
+            reasons.append(f"link@{base}")
+            cursor += 2
+    while cursor < top:
+        if cursor not in touched:
+            return None, f"unaccessed slot at +{cursor}"
+        width, positions = touched[cursor]
+        if width >= 4 or (cursor + 4 <= top
+                          and cursor + 2 not in touched
+                          and any(cursor < off < cursor + 4
+                                  for off in touched)):
+            # A 4-byte slot: far pointer or longint halves.
+            slot = _classify_far_slot(
+                body, cursor, variables, helpers, reasons)
+            if slot is None:
+                return None, reasons[-1] if reasons else \
+                    f"opaque far slot at +{cursor}"
+            slots.append(slot)
+            cursor += 4
+            continue
+        if width == 2 and cursor + 6 <= top and all(
+                o in touched for o in (cursor, cursor + 2, cursor + 4)):
+            # A possible 6-byte real: needs real context,
+            # else three plain words below.
+            real = _classify_real_slot(
+                body, cursor, variables, helpers)
+            if real is not None:
+                slots.append(real)
+                reasons.append(f"real@{cursor}")
+                cursor += 6
+                continue
+        if width == 2 and cursor + 4 <= top and cursor + 2 in touched \
+                and touched[cursor + 2][0] == 2:
+            # Paired halves: longint with long context, else
+            # two independent words.
+            long = _classify_long_pair(
+                body, cursor, variables)
+            if long is not None:
+                slots.append(long)
+                reasons.append(f"long@{cursor}")
+                cursor += 4
+                continue
+        kind = _classify_scalar_slot(body, cursor, touched)
+        if kind is None:
+            return None, f"unresolved scalar at +{cursor}"
+        slots.append(ParamSlot(cursor, 2, *kind))
+        reasons.append(f"{kind[1]}@{cursor}")
+        cursor += 2
+    if cursor != top:
+        return None, f"slots overshoot +{top}"
+    # Hidden string-function result: a far slot past the popped
+    # range feeding a copy-out. Found before push validation:
+    # its 4 bytes ride every call site outside `ret N`.
+    for off in sorted(touched):
+        if off < top or touched[off][0] < 4:
+            continue
+        _, positions = touched[off]
+        for pos in positions:
+            if body[pos].mnemonic not in ("lds", "les"):
+                continue
+            hit = _string_copy_at(body, pos, len(body), helpers)
+            if hit is not None and hit[0] == "out":
+                slots.append(ParamSlot(off, 4, False, "string",
+                                       None, False, True))
+                reasons.append(f"result@{off}")
+                break
+    for total in pushes:
+        want = ret_bytes + (4 if any(s.is_result for s in slots) else 0)
+        if total != want and total != ret_bytes:
+            return None, \
+                f"caller pushes {total} != ret {ret_bytes}"
+    slots.sort(key=lambda s: -s.offset)
+    return tuple(slots), "; ".join(reasons)
+
+
 def _emit_db(items: List[str], lines: List[str], indent: str, max_line: int) -> None:
     """Append `db` line(s) for items, wrapping at max_line."""
     line = indent + "db"
