@@ -74,6 +74,20 @@ _SHAPES: List[tuple] = [
      " Test8086 check plus 386 path shown, 286 loop follows)"),
     ("803e4c0002722766c1e010660facd010", "long_div", 0, False,
      "LongInt divide core: dx:ax by cx:bx (probe RD701)"),
+    ("fc8bdc8cda36c47f0836c57704acaa8a", "str_copy", 4, False,
+     "Short-string assign worker: dest := src full copy"
+     " (probes SASTR/SYSS on stock 7.01, same bytes in"
+     " OTCHLAN at 0A6Ah). Frameless stack-arg convention:"
+     " dest and src ride [bx+8]/[bx+4] but only `retf 4`"
+     " pops - the dest stays for chained appends, and the"
+     " chain balances through its final core or the frame"
+     " teardown, so pops counts the nominal 4 only"),
+    ("fc8bdc8cda36c47f0836c57704268a0d", "str_append", 4, False,
+     "Short-string append worker: dest += src with 255-cap"
+     " (probes SASTR/SYSS on stock 7.01, same bytes in"
+     " OTCHLAN at 0AE9h). Same frameless chaining"
+     " convention as str_copy: dest rides beneath the"
+     " caller's own args until the chain's final core."),
 ]
 
 # (16-byte core at entry + 3, name, pops, framed, note) for helpers

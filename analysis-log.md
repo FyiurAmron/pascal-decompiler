@@ -4478,6 +4478,22 @@ and (25, 0) throughout and are omitted.
   needing its own homology, probe, and gate before rows
   can use it. Untouched this round by design.
 
+- Stock str_copy/str_append fingerprinted: the assign
+  worker (dest := src full copy) and the append worker
+  (dest += src, 255-capped) are byte-identical between
+  stock 7.01 (0x499/0x518, probes SASTR/SYSS) and OTCHLAN
+  (0xA6A/0xAE9) - never catalogued because no prior
+  program needed them. Chain accounting settled by
+  counting one full chain: intermediate cores pop 4 and
+  leave dest riding beneath, the final core (or frame
+  teardown) balances exactly, so mid-body sp drift is
+  harmless and the catalog records the nominal retf 4.
+  Recovery is byte-identical with them named (corpus +
+  21 re-verified), both EXEs hit with zero spurious
+  offsets, fast suite 215 green, flag-off gate unchanged
+  (12806/0.8803). Chain shapes (`D := S1 + S2...`) come
+  next, needing their own probe plus gate.
+
 - The 5 run-not-tiled param spans (00B1 013A 0399 13E0
   899E) sit behind empty runs whose gaps read as missed
   short-string records (`04 '****'`, `05 'zrob.'`, `04

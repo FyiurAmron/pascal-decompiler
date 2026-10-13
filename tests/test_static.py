@@ -5335,7 +5335,7 @@ def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
 
 
 def test_helper_shapes_bombki_system():
-    """Entry-shape catalog: 17 runtime helpers by body fingerprint.
+    """Entry-shape catalog: 19 runtime helpers by body fingerprint.
 
     Offsets move per program (block linking) but bodies do not;
     5 of the original 7 verify byte-identically in small tp70 fixtures
@@ -5358,7 +5358,8 @@ def test_helper_shapes_bombki_system():
     system = parse_mz(data).image[0x1C71 * 16:0x1D49 * 16]
     found = shape_offsets(system)
     assert {s.name for s in found.values()} == {
-        "str_eq", "str_insert", "file_assign", "file_open_reset",
+        "str_eq", "str_insert", "str_copy", "str_append",
+        "file_assign", "file_open_reset",
         "file_open_rewrite",
         "text_write_str", "text_writeln", "io_check",
         "text_write_long", "text_write_char", "text_write_close",
@@ -5451,6 +5452,38 @@ def test_otchlan_rtl_writeln_iocheck_variants(otchlan_analysis):
             if s.name == "text_writeln"} == {0x5DD}
     assert {o for o, s in bfound.items()
             if s.name == "io_check"} == {0x291}
+
+
+def test_stock_string_copy_append_cores(otchlan_analysis):
+    """Stock assign/append workers resolve in both EXEs.
+
+    `str_copy` (dest := src full copy) and `str_append`
+    (dest += src, 255-capped) are stock 7.01 frameless
+    stack-arg cores (probes SASTR/SYSS: same bytes in a
+    stock link at 0x499/0x518 as in OTCHLAN at
+    0xA6A/0xAE9). Both fire in OTCHLAN and in BOMBKI's
+    7.0 System (0x8E6/0x965) with factual pops/framed
+    facts; the chained-pops convention (dest rides beneath
+    until the chain's final core) lives in the catalog
+    notes for the future chain shapes.
+    """
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse
+    for name, copy_off, append_off in (("OTCHLAN.EXE", 0xA6A, 0xAE9),
+                                       ("BOMBKI.EXE", 0x8E6, 0x965)):
+        data = (Path(__file__).parent / name).read_bytes()
+        art, _, system_seg, _, _ = analyse(data)
+        mz = parse_mz(data)
+        bounds = dict(mz.relocation_segment_ranges())
+        found = shape_offsets(
+            mz.image[system_seg * 16:bounds[system_seg] * 16])
+        assert found[copy_off].name == "str_copy"
+        assert found[copy_off].pops == 4 \
+            and not found[copy_off].framed
+        assert found[append_off].name == "str_append"
+        assert found[append_off].pops == 4 \
+            and not found[append_off].framed
 
 
 def test_tpc_rejected_spellings_become_data():
