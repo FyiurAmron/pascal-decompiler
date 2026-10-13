@@ -5420,7 +5420,7 @@ def test_helper_shapes_survive_small_fixtures():
 
 
 def test_otchlan_rtl_writeln_iocheck_variants(otchlan_analysis):
-    """OTCHLAN's RTL spells WriteLn/io_check with moved data words.
+    """OTCHLAN's RTL spells WriteLn/Write-close/io_check with moved words.
 
     Its System (1BAEh) is a third build variant: identical
     skeletons to stock (text_writeln's `les bx,[bp+6]` plus
@@ -5444,6 +5444,8 @@ def test_otchlan_rtl_writeln_iocheck_variants(otchlan_analysis):
     assert found[0x840].pops == 4 and found[0x840].framed
     assert found[0x4F4].name == "io_check"
     assert found[0x4F4].pops == 0 and not found[0x4F4].framed
+    assert found[0x861].name == "text_write_close"
+    assert found[0x861].pops == 4 and found[0x861].framed
     bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bmz = parse_mz(bombki)
     bbounds = dict(bmz.relocation_segment_ranges())
@@ -5453,6 +5455,8 @@ def test_otchlan_rtl_writeln_iocheck_variants(otchlan_analysis):
             if s.name == "text_writeln"} == {0x5DD}
     assert {o for o, s in bfound.items()
             if s.name == "io_check"} == {0x291}
+    assert {o for o, s in bfound.items()
+            if s.name == "text_write_close"} == {0x5FE}
 
 
 def test_stock_string_copy_append_cores(otchlan_analysis):

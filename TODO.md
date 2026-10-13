@@ -230,9 +230,13 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      to Real conversion plus float operator cores -
      no Real statement rows exist, so fingerprints alone
      would change nothing observable; deferred until a
-     converting span needs them), 0AA8 DONE below,
-     124E/1A17 - each needs homology plus its own probe
-     and gate before rows can use it.
+     converting span needs them), 0AA8 DONE (str_copy_fn),
+     124E (16-byte formatting core, murky convention -
+     needs deeper analysis), 1A17 and other unit-side
+     targets (entries program, not fingerprints). DONE:
+     text_write_close OTCHLAN variant (masked InOutRes
+     word; 29 new Write() statements convert with clean
+     hoisting; both gates improve slightly).
      DONE: str_copy_fn (Copy(s, index, count) function
      core, byte-identical stock 7.01 vs OTCHLAN;
      result-ptr-first with retf 8, FS2 rule for the

@@ -159,6 +159,13 @@ _SHAPES_MASKED = [
     ("833ec200007501cba1c200e90dfc8bf4",
      "ffff0000ffffffff0000ff0000ffffff", "io_check", 0, False,
      "InOutRes check after I/O, OTCHLAN-RTL spelling"),
+    # Linked bytes at 0861h: C2 where stock has 3C (same
+    # InOutRes move); the closer's worker call sits past
+    # the window either way.
+    ("558becc45e0626837f1a00740a833ec2",
+     "ffffffffffffffffffffffffffffff00", "text_write_close", 4, True,
+     "Write(f, ...) closer, OTCHLAN-RTL spelling: pops the"
+     " file pointer"),
 ]
 
 

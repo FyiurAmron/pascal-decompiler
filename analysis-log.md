@@ -4502,6 +4502,18 @@ and (25, 0) throughout and are omitted.
   observable. They wait until a converting span needs
   float rendering.
 
+- text_write_close OTCHLAN variant fingerprinted (masked
+  InOutRes word at 0x861; framed, pops 4, stock-class
+  tail): 29 Write() prompt statements convert with clean
+  hoisting (no db twins - literals drop and repool),
+  fast suite 216 green, both gates improve slightly
+  (flag-off 12122/0.8867, flag-on 8738/0.9183) as moved
+  pools realign. 124E examined and declined for now: a
+  16-byte formatting core (framed, 0x20 locals, min/max
+  clamping) whose call sites push value+width+far+8 does
+  not fit the WriteLong grammar - needs deeper analysis
+  before naming.
+
 - Stock str_copy/str_append fingerprinted: the assign
   worker (dest := src full copy) and the append worker
   (dest += src, 255-capped) are byte-identical between
