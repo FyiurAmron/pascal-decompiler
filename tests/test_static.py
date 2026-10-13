@@ -698,7 +698,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
-    assert code_ratio(bundle["TPD1BC4.PAS"]) == (200, 0)
+    assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
 
@@ -1176,8 +1176,8 @@ def _pre_entry_unit_scan(data, analysis):
       0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36, 0x68BC],
      {("unit-scan-declined", 3), ("literal-run-owned-elsewhere", 1),
       ("literal-run-not-tiled", 1)}),
-    ("OTCHLAN.EXE", 39, [0x3EED],
-     {("not-plain-near-frame", 21), ("unit-scan-declined", 13),
+    ("OTCHLAN.EXE", 39, [0x095B, 0x3EED],
+     {("not-plain-near-frame", 21), ("unit-scan-declined", 12),
       ("literal-run-not-tiled", 2), ("no-native-shape", 2)}),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
@@ -1808,23 +1808,26 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
 
 
 def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
-    """TPC uses ds:0050h with file I/O hidden in asm, ds:0052h with it.
+    """TPC uses ds:0050h with transfers hidden in asm, ds:0052h with them.
 
     The var model claims ds:0052h (true for the original, whose file
-    I/O is visible Pascal). With no visible file call in the emitted
-    statements a 2-byte pad variable opens the section so named
-    references land on their claimed offsets. The plain-procedure
-    pieces make file I/O visible for real (six WriteLn statements in
-    piece 0Bh), so the pad is no longer emitted and the base is
-    native - the same offsets either way. No pad without a section
-    (OTCHLAN).
+    I/O is visible Pascal). With no transfer statement in the
+    emitted code a 2-byte pad variable opens the section so named
+    references land on their claimed offsets; only Read/Write
+    transfers reserve the two bytes (probes
+    build/tmp/base{,2,3}_probe.py - Assign/Reset/Rewrite/Close/
+    Append/Erase/Rename stay at ds:0050h). The plain-procedure
+    pieces make transfers visible for real (six WriteLn statements
+    in piece 0Bh), so the pad is no longer emitted and the base is
+    native - the same offsets either way. OTCHLAN's transfers stay
+    hidden (three Assigns do not count), so its pad stands first.
     """
     from tpdecomp.reconstruct import _Line, _visible_file_io
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert "P0050" not in text              # pad gone: file I/O is visible
+    assert "P0050" not in text              # pad gone: transfers visible
     assert "  G0052: Integer; { ds:0052h }" in text
-    assert "WriteLn('" in text                # the visible file calls
+    assert "WriteLn('" in text                # the visible transfers
     assert text.index("G07A2: Text;") < text.index(
         "procedure TPD_CODE_PREFIX_0B;")
     assert text.count("WriteLn('###################!!!CHECKPOINT!!!"
@@ -1840,9 +1843,13 @@ def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
     assert "code-referenced Pascal short string at 5186h" not in text
     assert max(len(line) for line in text.splitlines()
                if line.startswith("  WriteLn(")) <= 120
-    assert "P0050" not in otchlan_text
+    assert "  P0050: Word;" in otchlan_text
+    assert otchlan_text.index("  P0050: Word;") < otchlan_text.index(
+        "  G00C4: Word;")
     assert not _visible_file_io([], [[_Line("  G01D6 := 11;", stmt=True)]])
     assert _visible_file_io([], [[_Line("  Writeln(T, S);", stmt=True)]])
+    assert not _visible_file_io(
+        [], [[_Line("  Assign(G2D3A, 'book.dat');", stmt=True)]])
 
 
 def test_packed_pushes_withdraw_instead_of_failing_model(otchlan_analysis):
@@ -1856,16 +1863,20 @@ def test_packed_pushes_withdraw_instead_of_failing_model(otchlan_analysis):
     modeled through their word/byte refs; isolated blocks keep
     their kinds, and chained pair-pushes sharing bytes never
     become longints (0x58AA stays a word; the adjacent 0x5884
-    pair stands).
+    pair stands). Compare-evidenced short strings still claim
+    a reference-bounded string (0x216, 0x1B0), and Write-arm
+    evidence keeps files files (0x5A02 is text).
     """
     from tpdecomp.reconstruct import _var_items
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     _, split, _, _, pre_relocs = otchlan_analysis
     items = _var_items(data, split, pre_relocs)
     assert items is not None
-    assert len(items) == 131
+    assert len(items) == 109
     model = {off: kind for kind, off, _ in items}
-    assert model[0x5A02] == "string"
+    assert model[0x5A02] == "text"
+    assert model[0x0216] == "string"
+    assert model[0x01B0] == "string"
     assert model[0x01AE] == "word"
     assert model[0x1256] == "longint"
     assert model[0x58AA] == "word"
@@ -4542,7 +4553,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12E7", "0",
                                        "1288/1288"]
     assert rows["TPD0F5D.PAS"][:3] == ["600", "127", "82.5"]
-    assert rows["TPD1BC4.PAS"][:3] == ["200", "0", "100.0"]
+    assert rows["TPD1BC4.PAS"][:3] == ["199", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]

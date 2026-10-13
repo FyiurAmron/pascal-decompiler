@@ -5419,6 +5419,17 @@ def _splice_pre_entry_unit_spans(
             # reads (see PreEntrySpan); the caller-side
             # multi-argument near-call row is future work.
             continue
+        if candidate.sized_frame and any(
+                line.span is not None
+                and candidate.start <= line.span[0]
+                < candidate.start + 3
+                and (line.stmt or line.call_to is not None)
+                for line in group):
+            # The dropped frame region holds a converted
+            # statement the renderer does not cover; keeping
+            # it would double the bytes, dropping it would
+            # lose them.
+            continue
         head = []
         for line in group:
             if line.span is not None:
@@ -5431,11 +5442,12 @@ def _splice_pre_entry_unit_spans(
                 if candidate.sized_frame:
                     # An explicit frame (see PreEntrySpan):
                     # TPC regenerates the bare frame under
-                    # `$S-`, so the raw frame lines drop
-                    # with the run records; the prologue
-                    # middle and epilogue stay explicit in
-                    # the renderer lines.
-                    continue
+                    # `$S-`, so the raw frame lines drop;
+                    # the prologue middle and epilogue stay
+                    # explicit in the renderer lines.
+                    if line.span[0] < candidate.start + 3:
+                        continue
+                    break
                 if line.span[0] >= candidate.start + 3:
                     break
             # span-less lines are the piece's notes and the
@@ -5722,6 +5734,17 @@ def _site_is_string(code: List[Insn], i: int) -> bool:
         return True               # compare result
     if _is_reg_store(follow):
         return False              # Read/FilePos result
+    if code[k].mnemonic == "lcall" and k - 2 > i + 2 \
+            and code[k - 2].text == "xor ax, ax" \
+            and code[k - 1].text == "push ax" \
+            and any(ins.mnemonic == "push"
+                    for ins in code[i + 3:k - 2]):
+        # A default-width word as the last argument marks a
+        # Write arm (file), not a value statement: Delete and
+        # Insert take no widths, while every text_write_*
+        # arm pushes one (probes W5/WWIDE) after its value
+        # (a cs/ss literal pointer, a char, or a long).
+        return False
     if follow.mnemonic == "lcall":
         return False              # file operation
     if ((follow.mnemonic == "mov"
@@ -5756,12 +5779,49 @@ def _classify_256(code: List[Insn],
     return strings
 
 
+def _shortstring_cmps(code: List[Insn],
+                      sites: List[Tuple[int, int]]) -> Set[int]:
+    """Offsets compared as strings against code literals.
+
+    A pushed ds pointer matched before its call by a pushed cs
+    pointer, consumed by a far call whose result feeds a
+    conditional jump, is a StrEqual comparison (probe scope:
+    the B5B helper takes two far pointers and returns flags
+    consumed by a bare jcc): the ds side names a string even
+    when neighbouring references withdraw its 256-byte claim
+    (see _var_layout). The runtime capacity is unobservable
+    (BSS), so _var_layout bounds it by the next reference.
+    """
+    found: Set[int] = set()
+    n = len(code)
+    for off, i in sites:
+        if i + 7 >= n:
+            continue
+        window = code[i:i + 8]
+        if window[0].mnemonic != "mov" or window[1].text != "push ds" \
+                or window[2].text != "push di" \
+                or window[3].mnemonic != "mov" \
+                or window[4].text != "push cs" \
+                or window[5].text != "push di":
+            continue
+        if any(ins.reloc for ins in window[:6]):
+            continue
+        call, after = window[6], window[7]
+        if call.mnemonic != "lcall" or call.far_call is None:
+            continue
+        if after.text == "jmp" or not after.text.startswith("j"):
+            continue
+        found.add(off)
+    return found
+
+
 def _var_layout(base: int, data_size: int,
                 word_refs: Set[int], byte_refs: Set[int],
                 push_offs: Set[int],
                 longints: Set[Tuple[int, int]],
                 strings: Set[int],
-                integers: Set[int]):
+                integers: Set[int],
+                shortstrings: Set[int] = frozenset()):
     """Ordered (kind, offset, size) declarations, or None
     when the references do not fit the variable model.
 
@@ -5774,7 +5834,13 @@ def _var_layout(base: int, data_size: int,
     the word/byte refs - instead of failing the whole
     model, so one dense cluster cannot starve every
     converter. Programs with isolated blocks (no
-    conflicts) model exactly as before."""
+    conflicts) model exactly as before. A withdrawn
+    address with StrEqual-compare evidence (see
+    _shortstring_cmps) still claims a short string,
+    bounded by the next reference: the runtime capacity
+    is unobservable, and range checks are off, so any
+    fitting bound lays out identically.
+    """
     vars_: Dict[int, Tuple[str, int]] = {}
     refs = word_refs | byte_refs | push_offs
     for off in push_offs:
@@ -5785,6 +5851,18 @@ def _var_layout(base: int, data_size: int,
             continue                # packed small variables
         vars_[off] = ("string" if off in strings
                       else "text", 256)
+    for off in sorted(shortstrings):
+        if off in vars_ or not base <= off < data_size:
+            continue
+        extent = min([ref - off for ref in refs if ref > off]
+                     + [data_size - off, 256])
+        if extent < 2:
+            continue                # a byte overlap owns
+                                    # the address instead
+        if any(lo < off + extent and off < lo + size
+               for lo, (_, size) in vars_.items()):
+            continue                # keep the wider claim
+        vars_[off] = ("string", extent)
     for lo, _ in longints:
         if not base <= lo < data_size \
                 or lo + 4 > data_size:
@@ -5838,6 +5916,51 @@ def _var_layout(base: int, data_size: int,
             items.append(("filler", pos, off - pos))
         items.append((kind, off, size))
         pos = off + size
+    # Merge unreferenced-adjacent byte runs: a filler holding
+    # no reference joins neighbouring byte runs into one maximal
+    # run, so no lone filler byte (which pads under TPC, see the
+    # triple/chain probes in build/tmp/*probe.py) precedes an
+    # array. Multi-byte runs take their exact size anywhere and
+    # 1-byte runs pack, so only alignment of words/strings (even
+    # enforced) and odd-start multi-byte arrays (rebased below)
+    # can still drift the cursor. A run abutting a real variable
+    # keeps its measured size (the shift is accepted, as before).
+    refs = word_refs | byte_refs | push_offs
+    merged: List[Tuple[str, int, int]] = []
+    for kind, off, size in items:
+        if kind == "filler" and merged and merged[-1][0] == "bytes" \
+                and merged[-1][1] + merged[-1][2] == off \
+                and not any(off <= ref < off + size for ref in refs):
+            prev_kind, prev_off, prev_size = merged[-1]
+            merged[-1] = (prev_kind, prev_off, prev_size + size)
+            continue
+        if kind == "bytes" and merged and merged[-1][0] == "bytes" \
+                and merged[-1][1] + merged[-1][2] == off:
+            # Adjacent byte runs join (the filler between them,
+            # if any, already merged above): one run, one base.
+            prev_kind, prev_off, prev_size = merged[-1]
+            merged[-1] = (prev_kind, prev_off, prev_size + size)
+            continue
+        merged.append((kind, off, size))
+    items = merged
+    # An odd-start multi-byte array aligns under TPC (probe
+    # oddarray); rebase it onto its filler neighbour so it
+    # lands even with every offset intact.
+    pos = 0
+    while pos < len(items):
+        kind, off, size = items[pos]
+        if kind == "bytes" and size > 1 and off % 2 \
+                and pos > 0 \
+                and items[pos - 1][0] == "filler" \
+                and items[pos - 1][1] + items[pos - 1][2] == off:
+            _, f_off, f_size = items[pos - 1]
+            items[pos] = (kind, off - 1, size + 1)
+            if f_size > 1:
+                items[pos - 1] = ("filler", f_off, f_size - 1)
+            else:
+                del items[pos - 1]
+                pos -= 1
+        pos += 1
     return items
 
 
@@ -5868,8 +5991,8 @@ def _emit_var_section(
             lines.append("  G%04X: Word; { ds:%04Xh }"
                          % (off, off))
         elif kind == "pad":
-            lines.append("  P%04X: Word; { pads TPC's data base to"
-                         " ds:0052h when no file I/O is visible }"
+            lines.append("  P%04X: Word; { pads TPC's ds:0050h base to"
+                         " ds:0052h when no transfer is visible }"
                          % (off,))
         elif kind == "integer":
             lines.append("  G%04X: Integer; { ds:%04Xh }"
@@ -5878,8 +6001,16 @@ def _emit_var_section(
             lines.append("  G%04X: LongInt; { ds:%04Xh }"
                          % (off, off))
         elif kind == "string":
-            lines.append("  G%04X: string; { ds:%04Xh }"
-                         % (off, off))
+            if size == 256:
+                lines.append("  G%04X: string; { ds:%04Xh }"
+                             % (off, off))
+            else:
+                # Compare-evidenced short string (see
+                # _shortstring_cmps): capacity bounds the
+                # next reference, since the runtime
+                # content is unobservable.
+                lines.append("  G%04X: string[%d]; { ds:%04Xh }"
+                             % (off, size - 1, off))
         elif kind == "text":
             lines.append("  G%04X: Text; { ds:%04Xh }"
                          % (off, off))
@@ -5909,7 +6040,8 @@ def _var_items(data: bytes, split: Split,
     integers = _integer_refs(code)
     return _var_layout(base, data_size, word_refs,
                        byte_refs, push_offs, longints,
-                       strings, integers)
+                       strings, integers,
+                       _shortstring_cmps(code, sites))
 
 
 def _var_name_map(items, global_unit: Optional[str] = None
@@ -6058,17 +6190,20 @@ def _span_insns(data: bytes, mz, paragraph: int) -> List[List[Insn]]:
 
 def _visible_file_io(pre_groups: List[List[_Line]],
                       body_groups: List[List[_Line]]) -> bool:
-    """Do the emitted Pascal statements perform file I/O?
+    """Do the emitted Pascal statements transfer file data?
 
     TPC starts program data at ds:0052h only then; with file I/O
     hidden in asm/db it uses ds:0050h, and every named variable
     resolves 2 bytes low (numeric addresses are unaffected, which
-    is why the all-asm output never noticed). Native WriteLn
-    statements make the file I/O visible, so the pad below is
-    omitted when the converted calls are emitted.
+    is why the all-asm output never noticed). Only the transfer
+    statements (Read/Write) reserve the two bytes (probes in
+    build/tmp/base{,2,3}_probe.py: WriteLn to Output or a file
+    and ReadLn flip the base; Assign/Reset/Rewrite/Close/Append/
+    Erase/Rename and bare declarations do not). Native transfer
+    statements make the base native, so the pad below is omitted
+    when the converted calls are emitted.
     """
-    file_call = re.compile(r"\b(read|readln|write|writeln|assign|"
-                           r"reset|rewrite|append|close|erase|rename)\s*\(",
+    file_call = re.compile(r"\b(read|readln|write|writeln)\s*\(",
                            re.IGNORECASE)
     return any(file_call.search(line.text)
                for group in pre_groups + body_groups
