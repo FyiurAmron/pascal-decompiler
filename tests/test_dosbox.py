@@ -1988,3 +1988,126 @@ def test_bombki_bundle_system_names_keep_bytes(tp):
         output = dosbox.compile_all("7.0", sources, objects=objects)
         exes[tag] = output["BOMBKI.EXE"]
     assert exes["named"] == exes["plain"]
+
+
+def test_param_corpus_pins_prologue_epilogue_call_bytes():
+    """TPC 7.01 parameter/frame/call codegen, byte-pinned per shape.
+
+    PARAM_SRC declares one routine per parameter/result/frame
+    shape; every callee-cleaned epilogue (`ret N`) must equal
+    the pushed argument bytes, call sites carry nothing after
+    the call, and far/nested/string/function forms keep their
+    own prologue, result and static-link spellings. This is the
+    corpus the ret-N parameter recovery targets.
+    """
+    _require_toolchain("7.01")
+    from probes import PARAM_SRC
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.mz import parse_mz
+    out = dosbox.compile_make("7.01", {"PARAM": PARAM_SRC}, "PARAM",
+                              timeout=600)
+    exe = out.get("PARAM.EXE")
+    assert exe is not None, "PARAM did not compile"
+    mz = parse_mz(exe)
+    img = mz.image
+    code = img[mz.cs * 16:]
+    import re
+    starts = [m.start() for m in
+              re.finditer(b"\x55\x89\xe5", code)]
+    # 26 routines (nested Inner emitted before Outer) plus main.
+    assert len(starts) == 27, len(starts)
+    spans = []
+    for k, s in enumerate(starts):
+        e = starts[k + 1] if k + 1 < len(starts) else len(code)
+        spans.append((s, e))
+    order = ["VB", "VI", "VW", "VL", "VR", "VB2", "VC", "WV",
+             "WL", "WS", "VS", "VS20", "PM", "FB", "FW", "FL",
+             "FR", "FS", "FP", "FFar", "FFarF", "LP", "Inner",
+             "Outer", "PC", "PU", "main"]
+    bodies = {}
+    for (s, e), name in zip(spans, order):
+        chunk = code[s:e]
+        insns = disassemble(chunk, s, set())
+        # cut the body at the first procedure-closing return
+        # (a nested callee cannot intervene: emission order
+        # keeps each body contiguous here)
+        kept = []
+        for ins in insns:
+            kept.append(ins)
+            if ins.mnemonic in ("ret", "retf", "lret", "iret"):
+                break
+        bodies[name] = kept
+
+    def raw(name):
+        return b"".join(i.raw for i in bodies[name])
+
+    # (ret mnemonic, ret imm, sub imm or None) per routine.
+    expected = {
+        "VB": ("ret", 2, None), "VI": ("ret", 2, None),
+        "VW": ("ret", 2, None), "VL": ("ret", 4, None),
+        "VR": ("ret", 6, None), "VB2": ("ret", 2, None),
+        "VC": ("ret", 2, None), "WV": ("ret", 4, None),
+        "WL": ("ret", 4, None), "WS": ("ret", 4, None),
+        "VS": ("ret", 4, 0x100), "VS20": ("ret", 4, 0x16),
+        "PM": ("ret", 0xC, 0x100), "FB": ("ret", None, 2),
+        "FW": ("ret", None, 2), "FL": ("ret", None, 4),
+        "FR": ("ret", None, 6), "FS": ("ret", None, None),
+        "FP": ("ret", None, 4), "FFar": ("retf", 6, None),
+        "FFarF": ("retf", 2, 4), "LP": ("ret", 4, 4),
+        "Inner": ("ret", 4, None), "Outer": ("ret", 2, None),
+        "PC": ("ret", 2, None), "PU": ("ret", 4, None),
+    }
+    for name, (mnemonic, imm, sub) in expected.items():
+        insns = bodies[name]
+        tail = insns[-1]
+        assert tail.mnemonic == mnemonic, (name, tail.text)
+        if imm is None:
+            assert tail.raw in (b"\xc3",), (name, tail.raw.hex(" "))
+            assert tail.text == "ret", (name, tail.text)
+        else:
+            want = {"ret": b"\xc2", "retf": b"\xca"}[mnemonic]
+            assert tail.raw[:1] == want, (name, tail.raw.hex(" "))
+            assert int.from_bytes(tail.raw[1:3], "little") == imm, \
+                (name, tail.raw.hex(" "))
+        blob = raw(name)
+        if sub is None:
+            assert b"\x83\xec" not in blob and b"\x81\xec" not in blob, \
+                (name, "unexpected sub sp")
+        else:
+            assert sub.to_bytes(1 if sub < 256 else 2, "little") in blob, \
+                (name, hex(sub))
+
+    # Value string copy prologue: load length, store, rep movsb.
+    vs = raw("VS")
+    assert b"\x8d\xbe\x00\xff" in vs            # lea di, [bp-0x100]
+    assert b"\xc5\x76\x04" in vs                # lds si, [bp+4]
+    assert b"\xac\xaa\x91\x30\xed\xf3\xa4" in vs  # lodsb/stosb/rep movsb
+    vs20 = raw("VS20")
+    assert b"\x3c\x14\x72\x02\xb0\x14" in vs20  # clamp length to 20
+
+    # String function: hidden result pointer at [bp+4], no frame.
+    fs = raw("FS")
+    assert b"\xc4\x7e\x04" in fs                # les di, [bp+4]
+
+    # Far frames shift params by 2 (near ret address 2 bytes plus
+    # the caller-pushed cs); same-segment far calls push cs so the
+    # callee's retf finds a far return address.
+    ffar = raw("FFar")
+    assert b"\x8b\x46\x0a" in ffar              # a: Word at [bp+0xA]
+    assert b"\xc4\x7e\x06" in ffar              # var l at [bp+6]
+    main = raw("main")
+    assert main.count(b"\x0e") >= 2             # push cs before far calls
+    assert b"\x83\xc4" not in main             # never caller-cleaned
+
+    # No caller cleanup anywhere in the program's own code
+    # (the two 83 C4 hits past cs+0x500 are System RTL).
+    prog = code[:starts[-1] + 0x120]
+    assert b"\x83\xc4" not in prog
+
+    # Nested: Inner emitted before Outer; the nested call passes
+    # the parent frame, and Inner reads through ss:.
+    assert bodies["Inner"][0].addr < bodies["Outer"][0].addr
+    inner = raw("Inner")
+    assert b"\x36\x8b\x45\x04" in inner          # mov ax, ss:[di+4]
+    outer = raw("Outer")
+    assert b"\xff\x76\x04\x55" in outer     # push [bp+4]; push bp link
