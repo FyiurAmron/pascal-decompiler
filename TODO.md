@@ -117,22 +117,41 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    34066, shift-tolerant match 0.7297 -> 0.7311). The
    earlier "5A1C-66E6 overlap" on 5C36 was a debug-script
    coordinate artifact; the shipped splice already used
-   pre-entry offsets. Remaining, in demand order:
+   pre-entry offsets. OTCHLAN splices 2 of 39 spans (095B
+   plus the earlier 3EED); the OTCHLAN trial-link gate
+   (build/tmp/gate_otchlan.py) links clean, diffs 2374 ->
+   1900, match 0.9778 -> 0.9822. Remaining, in demand order:
    - Frame-relative locals and parameters ([bp-N] and
-     [bp+...]): 13 OTCHLAN unit-scan-declined spans
+     [bp+...]): 11 OTCHLAN unit-scan-declined spans
      (standard frames, plain ret, caller-cleaned, so
      convertible in principle) whose bodies touch locals
-     through [bp-N]. Needs a frame-relative variable
-     model with type inference (Word/Integer/Byte/string
-     buffer), bp-relative shape patterns (the shared
-     shapes match only the ds-relative [imm16]
-     encodings), a param/local declaration in the spliced
-     procedure header (the splice replaces only the body
-     today), and a caller-side multi-argument near-call
-     row (push args; call; add sp, N -> proc(args);) that
-     neither backend has. Major cross-backend feature;
+     through [bp-N]. 095B (2-byte frame, one byte local)
+     converts with NO local declarations: its bp touches
+     sit in BASM-poolable positions, so an explicit-frame
+     splice ($S-, prologue middle and epilogue explicit,
+     raw frame and final pop dropped, TPC regenerates only
+     the bare frame and `pop bp; ret` - probes P1/P2/P3 in
+     build/tmp/epilogue_probe.py) keeps every byte while
+     the converted statements name the run literals.
+     Needs per span, in demand order: short-string/global
+     vars the shapes name (0x216/0x1B0 modeled from
+     StrEqual-compare evidence; 0x5A02 reclassified Text
+     from Write-arm evidence); Write/Read rows for the
+     file-helper spans (7D85-class, whose bp-fed long args
+     need NAMED locals - the frame-relative variable
+     model with type inference, bp-relative shape
+     patterns, and a var declaration in the spliced
+     header); a caller-side multi-argument near-call row
+     (push args; call; add sp, N -> proc(args);) for the
+     param spans (none converting yet; the splice declines
+     [bp+N] outright). Major cross-backend feature;
      BOMBKI (all zero-parameter spans) gains nothing
-     from it.
+     from it. Permanently declined: 6B23 and 9029 (their
+     StrEqual compares name bytes overlapped by live byte
+     vars - 0xD38/0xDC); the other 10 declined spans (8 bp
+     plus 396E/3D40) wait on naming shapes for their run
+     literals and, for the Write/Read file-helper spans,
+     the named-locals model.
    - _Line-level emission from the unit renderer is
      done: the renderer emits identity-bearing _Line
      objects (statement/instruction lines metered at the

@@ -4234,3 +4234,36 @@ and (25, 0) throughout and are omitted.
   0.7311 -> 0.7317, matching bytes 45760 -> 45818).
   Full suite 295 passed, 2 skipped. Smoke
   de.py --only-main 2.6s.
+
+- Explicit-frame [bp-N] splice and 095B conversion,
+  2026-10-13 (TODO 6): all 13 OTCHLAN declined spans are
+  zero-parameter (params=[], retN=0), so only locals - never
+  a call row - block them. 095B (2-byte frame, one byte
+  local, bp touches all BASM-poolable) converts with NO
+  local declarations: an explicit-frame splice keeps the
+  prologue middle (mov ax, check, sub) and epilogue
+  (mov sp, bp) explicit under $S-, dropping only the raw
+  frame and final pop (TPC regenerates exactly `55 89 E5`
+  and `5D C3`, probes P1/P2/P3 in
+  build/tmp/epilogue_probe.py) - so no check-offset
+  agreement is needed and the 0530 check stays byte-exact.
+  Three var-model gaps closed it: StrEqual-compare
+  shortstrings (0x216/0x1B0, bounded by the next
+  reference), Write-arm file evidence (0x5A02 Text), and
+  the layout going exact - TPC's ds base follows Read/Write
+  statements only (probes base{,2,3}: Assign/Reset/Rewrite/
+  Close/Append/Erase/Rename stay at 0x50), so the pad regex
+  narrowed to transfers and OTCHLAN's pad stands; TPC packs
+  1-byte decls, takes multi-byte arrays exact, and aligns
+  words/strings/arrays to even (probes mapalloc/oddarray/
+  triple/chain/bytepack/...), so byte runs merge
+  unreferenced-adjacent filler and odd multi-arrays rebase.
+  095B verifies byte-exact except its 5 StrEqual calls
+  (0B5B vs stock 058A - OTCHLAN's System build matches
+  neither bundled TPC, an accepted irreducible diff class
+  the baseline already carries 90 of). OTCHLAN gate links
+  clean: diffs 2374 -> 1900, match 0.9778 -> 0.9822.
+  BOMBKI gate unchanged (33980/0.7317). Full suite 295
+  passed, 2 skipped. Smoke de.py --only-main 3.2s.
+  Permanently declined: 6B23/9029 (StrEqual targets
+  overlapped by live byte vars).
