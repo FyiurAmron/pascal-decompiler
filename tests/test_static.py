@@ -5492,6 +5492,38 @@ def test_recover_params_word_and_declines():
     assert got is None and "pushes 4" in reason
 
 
+def test_call_with_args_matches_push_then_call():
+    """call_with_args() parses simple push sequences into arguments.
+
+    A word arg (mov plus push) plus a far arg (setup plus two
+    pushes) then a bare near call recovers target, kinds and
+    byte length; bare computed pushes, unknown targets and
+    push totals disagreeing with `ret N` decline.
+    """
+    from tpdecomp.disasm import call_with_args
+    seq = [
+        Insn(0, b"\xb8\x01\x00", "mov", "ax, 1"),
+        Insn(3, b"\x50", "push", "ax"),
+        Insn(4, b"\xbf\x42\x01", "mov", "di, 0x142"),
+        Insn(7, b"\x1e", "push", "ds"),
+        Insn(8, b"\x57", "push", "di"),
+        Insn(9, b"\xe8\x00\x00", "call", "0x100"),
+    ]
+    seq[-1].branch_target = 0x100
+    got = call_with_args(seq, 0, {0x100}, {0x100: 6})
+    assert got is not None
+    target, args, length = got
+    assert target == 0x100
+    assert [kind for kind, _, _ in args] == ["word", "far"]
+    assert length == sum(len(i.raw) for i in seq)
+    bare = [Insn(0, b"\x50", "push", "ax"),
+            Insn(1, b"\xe8\x00\x00", "call", "0x100")]
+    bare[-1].branch_target = 0x100
+    assert call_with_args(bare, 0, {0x100}, {0x100: 2}) is None
+    assert call_with_args(seq, 0, {0x200}, {0x200: 6}) is None
+    assert call_with_args(seq, 0, {0x100}, {0x100: 4}) is None
+
+
 def test_ledger_masked_diffs():
     """Relocation-site words never count; size deltas do."""
     from tpdecomp.ledger import masked_diffs

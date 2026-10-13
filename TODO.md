@@ -175,8 +175,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      spans recover (12 single-string, 4 string+var/word,
      130D 6-param, 40B0 int/int/var-string, 9537
      string/bool/bool, plus Integer/Boolean/Byte singles).
-     (3) NEXT: a call-with-arguments recognizer family (push
-     sequences then call -> P(args)) shared via disasm.py;
+     (3) DONE: a call-with-arguments recognizer family
+     (call_with_args in tpdecomp/disasm.py: simple word/far
+     shapes then a bare near call, total checked against
+     ret N; bare computed pushes decline). Covers 48 of the
+     54 calls to the 21 spans; the 6 misses are 130D's
+     leading bare push and 40B0's mul-computed ints.
      (4) wiring through both decoders via shared recognizers,
      never raw `ret N`; (5) a per-span converted-lines report
      on the 21 once wired.

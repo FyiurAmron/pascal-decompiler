@@ -1631,6 +1631,97 @@ def near_call_pair(insns: List[Insn], index: int,
     return call.branch_target, len(prefix.raw) + len(call.raw)
 
 
+def call_with_args(insns: List[Insn], index: int,
+                   span_starts: Set[int],
+                   ret_bytes: Dict[int, int],
+                   ) -> Optional[Tuple[int, List[Tuple[str, int, int]], int]]:
+    """(target, args, byte length) for a near call with arguments.
+
+    Item 6 parameter work. The shape is what calling a
+    parameterized near procedure compiles to (TPC Pascal
+    convention, probe PARAM in tests/probes.py): pushed
+    arguments in declaration order, then a bare near call -
+    the callee pops N, so call sites carry nothing after:
+
+        mov ax, 1 ; push ax                     (word arg)
+        mov di, 0x142 ; push ds ; push di       (far arg)
+        lea di, [bp - 0x100] ; push ss ; push di (far arg)
+        call target
+
+    Each argument is one simple shape: a word arg is an
+    optional `mov` setup plus one `push` (or a self-contained
+    `push word ptr [...]`); a far-pointer arg is a
+    `mov`/`lea` setup plus `push seg` plus `push off`. Bare
+    `push reg` with no setup in this window never matches
+    (the value is computed earlier - a renderer cannot name
+    it). The call target must be a located span start, and
+    the pushed total must equal its `ret N` (from
+    `ret_bytes`; far synthesis never appears here - these
+    are near calls). Returns per-arg (kind, push_count,
+    start_offset) with kind "word"/"far", push_count 1/2,
+    and start_offset the setup position - plus the total
+    byte length from the first setup through the call.
+    Anything else (computed pushes, gaps, push totals
+    disagreeing with `ret N`) returns None.
+    """
+    total = len(insns)
+    if index >= total:
+        return None
+    args: List[Tuple[str, int, int]] = []
+    pushed = 0
+    pos = index
+    while pos < total:
+        ins = insns[pos]
+        if ins.reloc:
+            return None
+        # Bare near call ends the sequence.
+        if ins.mnemonic == "call" and ins.raw[:1] == b"\xE8" \
+                and len(ins.raw) == 3:
+            target = ins.branch_target
+            if target is None or target not in span_starts:
+                return None
+            want = ret_bytes.get(target)
+            if want is None or pushed != want or not args:
+                return None
+            length = sum(len(insns[k].raw)
+                         for k in range(index, pos + 1))
+            return target, args, length
+        # Far-pointer arg: setup + push seg + push off.
+        if pos + 2 < total:
+            setup, seg, off = insns[pos], insns[pos + 1], insns[pos + 2]
+            if setup.mnemonic in ("mov", "lea", "les", "lds") \
+                    and not setup.reloc \
+                    and seg.mnemonic == "push" and not seg.reloc \
+                    and re.fullmatch(r"push (ds|ss|cs|es)",
+                                     seg.text) \
+                    and off.mnemonic == "push" and not off.reloc \
+                    and re.fullmatch(r"push (di|si|bx)", off.text):
+                args.append(("far", 2, pos))
+                pushed += 4
+                pos += 3
+                continue
+        # Word arg: setup mov + push reg.
+        if pos + 1 < total:
+            setup, push = insns[pos], insns[pos + 1]
+            if setup.mnemonic == "mov" and not setup.reloc \
+                    and push.mnemonic == "push" and not push.reloc \
+                    and push.raw in (b"\x50", b"\x53", b"\x51",
+                                     b"\x52", b"\x56", b"\x57"):
+                args.append(("word", 1, pos))
+                pushed += 2
+                pos += 2
+                continue
+        # Word arg: self-contained push mem.
+        if ins.mnemonic == "push" and not ins.reloc \
+                and ins.raw[:2] == b"\xff\x36" and len(ins.raw) == 4:
+            args.append(("word", 1, pos))
+            pushed += 2
+            pos += 1
+            continue
+        return None
+    return None
+
+
 def or_chain(insns: List[Insn], index: int,
              helpers: Dict[int, HelperShape]
              ) -> Optional[Tuple[List[Tuple[int, int]], int, int, int]]:

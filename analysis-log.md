@@ -4327,3 +4327,17 @@ and (25, 0) throughout and are omitted.
   then call) shared via disasm.py, then wiring through both
   decoders - no converted lines yet, so the OTCHLAN gate
   stands at 1900/0.9822.
+
+- Call-with-arguments recognizer lands (WORK 3):
+  call_with_args() in tpdecomp/disasm.py matches simple
+  push sequences then a bare near call (word: mov setup
+  plus push or self-contained push mem; far: mov/lea setup
+  plus push seg plus push off), with the pushed total
+  checked against the target's `ret N`. Bare computed
+  pushes decline. Against OTCHLAN's 54 calls to the 21
+  ret-N spans it hits 48; the 6 misses are 130D's leading
+  bare push (4 sites) and 40B0's mul-chain-computed ints
+  (2 sites). Static tests pin match plus the three
+  decline modes. Still unwired: no decoder emits P(args)
+  yet, so converted lines stand at zero and the gate at
+  1900/0.9822.
