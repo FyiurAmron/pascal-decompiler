@@ -1151,9 +1151,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
             bytes([len(text)]) + text
         assert bytes(rebuilt.image[base:base + 28]) == expected_site, \
             f"WriteLn site {address:04X}h"
-    for address, (_, _, _) in sorted(assign_sites.items()):
+    for address, (_, _, maxlen, _) in sorted(assign_sites.items()):
         if not in_plain_span(address):
             continue
+        # Plain-core assigns always carry maxlen FF here (probe
+        # MAXLEN: anything else is a sized destination or an
+        # Insert through another core, never this statement).
+        assert maxlen == 0xFF, f"assign site {address:04X}h"
         expected_assign = bytearray(split.pre_entry[address:address + 19])
         # The literal pointer (shape offset +1, `push cs` pool
         # record) follows TPC's hoisted pool: position discovered,
