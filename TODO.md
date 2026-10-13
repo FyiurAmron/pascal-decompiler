@@ -240,6 +240,19 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      no Real statement rows exist, so fingerprints alone
      would change nothing observable; deferred until a
      converting span needs them), 0AA8 DONE (str_copy_fn),
+     DONE unit-side recovery survey plus shared far path:
+     frame_of reads retf N (near pins untouched), and
+     recover_params covers far frames (0D57 mostly
+     recovers including 1B83 single-string and 66A7 word;
+     13ED including 3CFB byte; 17C6 mostly singles/pairs;
+     pinned without dosbox). Declines left explicit:
+     chain-leftover argument halves (a `push cs` or bare
+     call completing a str_copy/append remnant - needs
+     chain-depth dataflow, not push counting), 4-byte
+     unaccessed holes (could be far pointers), and a few
+     genuine push disagreements. Unused lone 2-byte slots
+     default to Word (slots move bytes, kinds only rename;
+     pushes still validate).
      124E (16-byte formatting core, murky convention -
      needs deeper analysis), 1A17 and other unit-side
      targets (entries program, not fingerprints). DONE:

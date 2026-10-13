@@ -5627,7 +5627,10 @@ def test_recover_params_word_and_declines():
     assert got is not None and len(got) == 1
     assert (got[0].offset, got[0].size, got[0].typename) == (4, 2, "Word")
     gap, reason = recover_params([], 2, False, [], {}, {})
-    assert gap is None and reason == "unaccessed slot at +4"
+    assert gap is not None and [p.typename for p in gap] == ["Word"]
+    assert reason == "unused@4"
+    wide, reason = recover_params([], 4, False, [], {}, {})
+    assert wide is None and reason == "unaccessed slot at +4"
     opaque = [Insn(0, b"\x8b\x46\x04", "mov",
                    "ax, dword ptr [bp + 4]")]
     got, reason = recover_params(opaque, 4, False, [4], {}, {})
@@ -5744,6 +5747,65 @@ def test_word_const_spells_longint_half():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert shapes.flats[0x100][1] == ["  Word(G0084) := 1;"]
+
+
+def test_recover_params_unused_slot_defaults_word():
+    """An unaccessed 2-byte slot recovers as an unused Word.
+
+    The slot tiles exactly with nothing read from it, so its
+    kind is unobservable; Word is the conservative default
+    (slots move bytes, kinds only rename, and pushes still
+    validate). Wider holes stay declined.
+    """
+    from tpdecomp.reconstruct import recover_params
+    body = [Insn(0, b"\x8b\x46\x06", "mov",
+                 "ax, word ptr [bp + 6]")]
+    got, reason = recover_params(body, 4, False, [4], {}, {})
+    assert got is not None, reason
+    assert [(p.offset, p.size, p.typename) for p in got] == \
+        [(6, 2, "Word"), (4, 2, "Word")]
+    assert "unused@4" in reason
+    got, reason = recover_params([], 4, False, [4], {}, {})
+    assert got is None and "unaccessed" in reason
+
+
+def test_recover_unit_far_params(otchlan_analysis):
+    """Shared recovery covers far (retf) unit procedures.
+
+    0D57:1B83 takes one value string (the callee 30E2's
+    run literal feeds), 13ED:3CFB one byte (2440's pushed
+    1); both pop retf N with no caller cleanup, and the
+    frame tail now reads retf as well as ret. Locals ride
+    the wrapper's own frame and never enter the slots.
+    """
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import frame_of, recover_params
+    from tpdecomp.segments import analyse_unit
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    for para, start, pushes, want in (
+            (0x0D57, 0x1B83, [4], [(6, 4, False, "string")]),
+            (0x13ED, 0x3CFB, [2], [(6, 2, False, "Byte")])):
+        analysis = analyse_unit(data, para)
+        base = para * 16
+        seg = mz.image[base:base + analysis.size]
+        relocs = {o for (sg, o) in mz.relocs if sg == para}
+        end = next(e for s, e in analysis.spans if s == start)
+        insns = disassemble(seg[start:end], start,
+                            {o for o in relocs if start <= o < end})
+        frame = frame_of(insns)
+        assert frame.param_bytes > 0
+        tail = insns[-1]
+        assert tail.raw[:1] == b"\xca"
+        ret = int.from_bytes(tail.raw[1:3], "little")
+        body = [i for i in insns[2:] if i.addr < tail.addr - 1]
+        got, reason = recover_params(body, ret, True, pushes,
+                                         {}, {})
+        assert got is not None, (hex(start), reason)
+        assert [(p.offset, p.size, p.is_var, p.typename)
+                for p in got] == \
+            [(o, s, v, t) for (o, s, v, t) in want]
 
 
 def test_param_cond_spells_boolean_param():

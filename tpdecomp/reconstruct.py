@@ -1480,7 +1480,8 @@ def frame_of(insns: List[Insn]) -> Frame:
             size = 0
         elif insns[2].mnemonic == "mov" and insns[2].op_str.startswith("ax, "):
             size = _number(insns[2].op_str.split("ax, ", 1)[1])
-    tail = next((i for i in reversed(insns) if i.mnemonic == "ret"), None)
+    tail = next((i for i in reversed(insns)
+                 if i.mnemonic in ("ret", "retf")), None)
     param_bytes = _number(tail.op_str) if tail else 0
     return Frame(
         params=[(o, params[o]) for o in sorted(params, reverse=True)],
@@ -1973,6 +1974,25 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
             cursor += 2
     while cursor < top:
         if cursor not in touched:
+            # An unaccessed slot is an unused parameter: no
+            # instruction reads it, so its kind is
+            # unobservable. A lone 2-byte hole still tiles
+            # exactly (TPC packs parameters without padding),
+            # and Word is the conservative default (kind
+            # mismatches never move bytes - slots do - and
+            # the caller-push check below still guards the
+            # total). Wider holes, or holes holding odd-offset
+            # accesses, stay declined: their size is ambiguous.
+            following = [off for off in touched if off > cursor]
+            hole = min(following + [top]) - cursor
+            odd_inside = any(off % 2 for off in touched
+                             if cursor <= off < cursor + hole)
+            if hole == 2 and not odd_inside:
+                slots.append(ParamSlot(cursor, 2, False, "Word",
+                                       None, False, False))
+                reasons.append(f"unused@{cursor}")
+                cursor += 2
+                continue
             return None, f"unaccessed slot at +{cursor}"
         width, positions = touched[cursor]
         if width >= 4 or (cursor + 4 <= top

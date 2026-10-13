@@ -4493,6 +4493,27 @@ and (25, 0) throughout and are omitted.
   tests are load-bearing for every catalog entry, no
   exceptions.
 
+- Unit-side recovery surveyed and shared-pathed: 0D57 has
+  43/49 parameterized spans, 13ED 11/15, 17C6 10/11 (plus
+  0CFB's 1) - nearly every unit procedure takes parameters,
+  dominantly single far pointers at +6. frame_of now reads
+  `retf N` (near behavior unchanged by construction), and
+  recover_params recovers far frames through the same
+  tiling/classifier/push-validation path (corpus FFar/FFarF
+  already pinned it; static pins added for 0D57:1B83
+  single-string and 13ED:3CFB byte, the exact callees 30E2
+  and 2440 need). Remaining declines are explicit: (1)
+  chain-leftover argument halves, where a `push cs` or a
+  bare call completes a str_copy/append dest remnant
+  beneath - invisible to push counting, needs chain-depth
+  dataflow (1A17, 47F5's lone site, 0573, and friends);
+  (2) 4-byte unaccessed holes (unused far pointers stay
+  declined); (3) a few genuine push disagreements.
+  Single unaccessed 2-byte holes default to Word. No
+  emission changes: units still decline params at the
+  frame check, so gates and pins hold while headers plus
+  far-call rendering come next.
+
 - Per-span blocker table for the 21 (scan stage; applied
   stands [095B, 2440, 3EED], 396E declines on dangling
   P30E2): converts 2440 (Integer, byte-exact mod helper
