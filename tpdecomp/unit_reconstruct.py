@@ -1416,7 +1416,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
         return ("commit", stop)
 
     def attempt_param_call(pos):
-        # Push sequences then a bare near call to a
+        # Push sequences then a near call, a manual-far `push
+        # cs` plus call, or a same-paragraph `lcall` to a
         # recovered-parameter span (the shared call_with_args
         # family): `Pxxxx(args);` with each argument spelled
         # from its slot. Unnameable arguments (caller locals,
@@ -1431,7 +1432,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
                   for t, slots in ctx.params.items()}
         try:
             hit = call_with_args(instructions, pos, set(ctx.spans),
-                                 ret_of)
+                                 ret_of, ctx.paragraph)
         except Exception:
             hit = None
         if hit is None:

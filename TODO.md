@@ -252,7 +252,19 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      unaccessed holes (could be far pointers), and a few
      genuine push disagreements. Unused lone 2-byte slots
      default to Word (slots move bytes, kinds only rename;
-     pushes still validate).
+     pushes still validate). DONE first side-quest shape
+     (0D57:1F34 far/word-imm/byte-imm/far sites):
+     call_with_args covers manual-far (`push cs` plus near
+     call, intra-unit) and true-far (`lcall`, main code)
+     terminators through the same argument rows (a byte
+     immediate rides a word slot; `push cs` immediately
+     before the call is synthesis, never an argument);
+     1F34 recovers as value string, Word, Byte, `var`
+     string (the +10 case chain at 1..4 leaves the
+     all-immediates Boolean gate for Byte); the lone
+     8-byte 55CA chain-residue site declines unanimously.
+     Emission still needs the caller-locals model (both
+     far args are `[bp-]` locals), so sites stay BASM.
      124E (16-byte formatting core, murky convention -
      needs deeper analysis), 1A17 and other unit-side
      targets (entries program, not fingerprints). DONE:

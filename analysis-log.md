@@ -4531,6 +4531,26 @@ and (25, 0) throughout and are omitted.
   declare its string param without converting all 49
   spans), then headers, far-call rows, and 30E2's
   literal via the reconstructed interface.
+- Side-quest shape 1 (0D57:1F34 far/word-imm/byte-imm/far
+  sites): call_with_args now ends on manual-far (`push cs`
+  plus near call, the intra-unit form e.g. 083E:08EE) and
+  same-paragraph `lcall` (the main-code form e.g. 5B3E)
+  through the unchanged argument rows - a byte immediate
+  (`mov al, 2 ; push ax`) parses as a word arg, matching
+  its 2-byte stack slot, and a `push cs` immediately before
+  the call is return-address synthesis (the shared rule
+  with _call_push_total: a far-arg segment push is always
+  followed by its offset push, never by the call). 1F34
+  recovers as value string, Word, Byte, `var` string under
+  unanimous 12-byte pushes; the +10 slot's case chain
+  (compares against 1, 2, 3, 4) forced the Boolean gate
+  strict (every compared immediate must be 0/1 - one
+  `cmp ..., 1` among wider values no longer claims
+  Boolean). The lone 8-byte site (55CA:57D8, chain
+  residue after a 6912 string-function call) declines the
+  span by push validation, as designed. Both far args are
+  caller `[bp-]` locals, so emission stays BASM pending
+  the caller-locals model; gates unchanged on all flags.
 
 - Per-span blocker table for the 21 (scan stage; applied
   stands [095B, 2440, 3EED], 396E declines on dangling

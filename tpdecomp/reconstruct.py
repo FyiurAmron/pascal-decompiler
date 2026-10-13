@@ -1847,6 +1847,24 @@ def _classify_scalar_slot(body: List[Insn], off: int,
         # a printable ASCII code feeding a jump, else Byte.
         # (TPC spells character literals as hex immediates, so
         # quoted characters never appear in disassembly.)
+        # Boolean needs every compared immediate at 0/1: a slot
+        # tested against 2..N is a Byte case chain (OTCHLAN
+        # 0D57:1F34's +10 compares against 1, 2, 3, 4), never a
+        # Boolean - one `cmp ..., 1` among them must not claim it.
+        seen: Set[int] = set()
+        for p in positions:
+            probe = body[p]
+            if probe.mnemonic not in ("cmp", "test"):
+                continue
+            probe_match = re.search(r", (0x[0-9a-f]+|\d+)$",
+                                    probe.text)
+            if probe_match is None:
+                continue
+            probe_text = probe_match.group(1)
+            seen.add(int(probe_text, 16)
+                     if probe_text[:2] == "0x"
+                     else int(probe_text))
+        boolean_ok = bool(seen) and all(v in (0, 1) for v in seen)
         for p in positions:
             ins = body[p]
             if ins.mnemonic not in ("cmp", "test"):
@@ -1860,7 +1878,8 @@ def _classify_scalar_slot(body: List[Insn], off: int,
             jumps = nxt is not None and nxt.mnemonic in (
                 "je", "jne", "jl", "jle", "jg", "jge", "ja",
                 "jae", "jb", "jbe")
-            if value in (0, 1) and (jumps or ins.mnemonic == "test"):
+            if boolean_ok and value in (0, 1) \
+                    and (jumps or ins.mnemonic == "test"):
                 return False, "Boolean"
             if 0x20 <= value <= 0x7E and jumps:
                 return False, "Char"

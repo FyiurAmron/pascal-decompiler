@@ -5671,6 +5671,61 @@ def test_call_with_args_matches_push_then_call():
     assert call_with_args(seq, 0, {0x100}, {0x100: 4}) is None
 
 
+def test_call_with_args_manual_far_and_lcall():
+    """call_with_args() covers manual-far and true-far calls.
+
+    OTCHLAN 0D57:1F34's sites mix far-pointer locals, a word
+    immediate, and a byte immediate in a word slot (`mov al,
+    2 ; push ax`): intra-unit sites synthesize the far return
+    with `push cs` before a near call, main-code sites spell
+    `lcall`. Both validate pushed bytes against `ret N` (12)
+    and decline push disagreements, unknown targets, and an
+    `lcall` without its paragraph; a `push cs` not immediately
+    before the call is never an argument.
+    """
+    from tpdecomp.disasm import Insn, call_with_args
+    args = [
+        Insn(0, b"\x8d\xbe\xd2\xf8", "lea",
+             "di, [bp - 0x72e]"),
+        Insn(4, b"\x16", "push", "ss"),
+        Insn(5, b"\x57", "push", "di"),
+        Insn(6, b"\xb8\x01\x00", "mov", "ax, 1"),
+        Insn(9, b"\x50", "push", "ax"),
+        Insn(10, b"\xb0\x02", "mov", "al, 2"),
+        Insn(12, b"\x50", "push", "ax"),
+        Insn(13, b"\x8d\xbe\xd2\xf7", "lea",
+             "di, [bp - 0x82e]"),
+        Insn(17, b"\x16", "push", "ss"),
+        Insn(18, b"\x57", "push", "di"),
+    ]
+    spans, rets = {0x1F34}, {0x1F34: 12}
+    synth = args + [Insn(19, b"\x0e", "push", "cs"),
+                    Insn(20, b"\xe8\x00\x00", "call",
+                         "0x1f34")]
+    synth[-1].branch_target = 0x1F34
+    got = call_with_args(synth, 0, spans, rets)
+    assert got is not None
+    target, kinds, length = got[0], [k for k, _, _ in got[1]], got[2]
+    assert target == 0x1F34
+    assert kinds == ["far", "word", "word", "far"]
+    assert length == sum(len(i.raw) for i in synth)
+    far = args + [Insn(19, b"\x9a\x34\x1f\x57\x0d",
+                        "lcall", "0xd57, 0x1f34")]
+    far[-1].far_call = (0x0D57, 0x1F34)
+    got = call_with_args(far, 0, spans, rets, 0x0D57)
+    assert got is not None and got[0] == 0x1F34
+    assert [k for k, _, _ in got[1]] == ["far", "word", "word", "far"]
+    assert got[2] == sum(len(i.raw) for i in far)
+    assert call_with_args(far, 0, spans, rets) is None
+    assert call_with_args(far, 0, spans, rets, 0x13ED) is None
+    assert call_with_args(synth, 0, spans, {0x1F34: 10}) is None
+    assert call_with_args(synth, 0, {0x2000}, rets) is None
+    dangling = args + [Insn(19, b"\x0e", "push", "cs"),
+                       Insn(20, b"\xb8\x03\x00", "mov",
+                            "ax, 3")]
+    assert call_with_args(dangling, 0, spans, rets) is None
+
+
 def test_param_header_helpers_name_and_declare():
     """Shared parameter header spellings stay canonical.
 
@@ -5806,6 +5861,67 @@ def test_recover_unit_far_params(otchlan_analysis):
         assert [(p.offset, p.size, p.is_var, p.typename)
                 for p in got] == \
             [(o, s, v, t) for (o, s, v, t) in want]
+
+
+def test_recover_1f34_mixed_params(otchlan_analysis):
+    """0D57:1F34 recovers far/string/word/byte/var-string.
+
+    The side-quest shape (far local, `mov ax, 1`, `mov al,
+    2`, far local, then `push cs` plus near call intra-unit
+    or `lcall` from main) matches call_with_args as
+    far/word/word/far over 12 pushed bytes, and the body
+    recovers as value string, Word, Byte, `var` string -
+    the +10 slot compares against 1, 2, 3, 4, so the
+    all-immediates Boolean gate leaves it Byte (one
+    `cmp ..., 1` among them must not claim Boolean). A
+    single 8-byte site (55CA's chain residue) declines the
+    span: caller pushes must agree unanimously.
+    """
+    from tpdecomp.disasm import call_with_args, disassemble
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse, frame_of, recover_params
+    from tpdecomp.reconstruct import _var_items, _var_name_map
+    from tpdecomp.segments import analyse_unit
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    _, split, system_seg, _, rel = analyse(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    variables = _var_name_map(_var_items(data, split, rel), None)
+    analysis = analyse_unit(data, 0x0D57)
+    base = 0x0D57 * 16
+    seg = mz.image[base:base + analysis.size]
+    relocs = {o for (sg, o) in mz.relocs if sg == 0x0D57}
+    end = next(e for s, e in analysis.spans if s == 0x1F34)
+    insns = disassemble(seg[0x1F34:end], 0x1F34,
+                        {o for o in relocs if 0x1F34 <= o < end})
+    tail = insns[-1]
+    assert tail.raw == b"\xca\x0c\x00"
+    assert frame_of(insns).param_bytes == 12
+    body = [i for i in insns[2:] if i.addr < tail.addr - 1]
+    got, reason = recover_params(body, 12, True, [12] * 39, variables,
+                                 helpers)
+    assert got is not None, reason
+    assert [(p.offset, p.size, p.is_var, p.typename) for p in got] == [
+        (14, 4, False, "string"), (12, 2, False, "Word"),
+        (10, 2, False, "Byte"), (6, 4, True, "string")]
+    assert "Byte@10" in reason
+    outlier, reason = recover_params(body, 12, True, [12] * 39 + [8],
+                                     variables, helpers)
+    assert outlier is None and "pushes 8" in reason
+    caller = next(e for s, e in analysis.spans if s == 0x083E)
+    site = disassemble(seg[0x083E:caller], 0x083E,
+                       {o for o in relocs if 0x083E <= o < caller})
+    pos = next(k for k, i in enumerate(site) if i.addr == 0x08DA)
+    hit = call_with_args(site, pos,
+                         {s for s, _ in analysis.spans}, {0x1F34: 12})
+    assert hit is not None
+    assert hit[0] == 0x1F34
+    assert [kind for kind, _, _ in hit[1]] == ["far", "word", "word",
+                                              "far"]
+    assert hit[2] == 23
 
 
 def test_param_cond_spells_boolean_param():

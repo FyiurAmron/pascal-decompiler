@@ -1638,6 +1638,7 @@ def near_call_pair(insns: List[Insn], index: int,
 def call_with_args(insns: List[Insn], index: int,
                    span_starts: Set[int],
                    ret_bytes: Dict[int, int],
+                   paragraph: Optional[int] = None,
                    ) -> Optional[Tuple[int, List[Tuple[str, int, int]], int]]:
     """(target, args, byte length) for a near call with arguments.
 
@@ -1652,6 +1653,21 @@ def call_with_args(insns: List[Insn], index: int,
         lea di, [bp - 0x100] ; push ss ; push di (far arg)
         call target
 
+    A byte argument rides a word slot (`mov al, 2 ; push
+    ax` - the high byte is padding, so it parses as a word
+    arg and matches a 2-byte slot); the callee's access
+    width decides Byte versus Word, not the setup register.
+    Two far forms share the argument rows: a same-segment
+    far call synthesizes its return address with a `push cs`
+    immediately before a near call (OTCHLAN 0D57:1F34's
+    intra-unit sites), and a true far call spells `lcall`
+    (the main-code sites) - both validate the pushed
+    argument bytes, excluding the synthesizing `push cs`,
+    against the target's `ret N`. The `lcall` form needs
+    `paragraph` (its segment must equal it, and its offset
+    must be a located span start); without it an `lcall`
+    never matches.
+
     Each argument is one simple shape: a word arg is an
     optional `mov` setup plus one `push` (or a self-contained
     `push word ptr [...]`); a far-pointer arg is a
@@ -1660,13 +1676,13 @@ def call_with_args(insns: List[Insn], index: int,
     (the value is computed earlier - a renderer cannot name
     it). The call target must be a located span start, and
     the pushed total must equal its `ret N` (from
-    `ret_bytes`; far synthesis never appears here - these
-    are near calls). Returns per-arg (kind, push_count,
+    `ret_bytes`). Returns per-arg (kind, push_count,
     start_offset) with kind "word"/"far", push_count 1/2,
     and start_offset the setup position - plus the total
     byte length from the first setup through the call.
     Anything else (computed pushes, gaps, push totals
-    disagreeing with `ret N`) returns None.
+    disagreeing with `ret N`, a `push cs` not immediately
+    before the call) returns None.
     """
     total = len(insns)
     if index >= total:
@@ -1690,6 +1706,43 @@ def call_with_args(insns: List[Insn], index: int,
             length = sum(len(insns[k].raw)
                          for k in range(index, pos + 1))
             return target, args, length
+        # Manual-far synthesis: a `push cs` immediately
+        # before a near call is the caller's return address,
+        # never a far-pointer argument (those always push
+        # the offset after the segment - see _call_push_total
+        # for the shared rule). The pushed argument bytes
+        # exclude it.
+        if ins.mnemonic == "push" and ins.raw == b"\x0E" \
+                and not ins.reloc and pos + 1 < total:
+            nxt = insns[pos + 1]
+            if nxt.mnemonic == "call" and nxt.raw[:1] == b"\xE8" \
+                    and len(nxt.raw) == 3 and not nxt.reloc:
+                target = nxt.branch_target
+                if target is None or target not in span_starts:
+                    return None
+                want = ret_bytes.get(target)
+                if want is None or pushed != want or not args:
+                    return None
+                length = sum(len(insns[k].raw)
+                             for k in range(index, pos + 2))
+                return target, args, length
+            return None
+        # True far call into the same paragraph: the main-code
+        # shape for unit procedures (`lcall seg:off` after the
+        # same pushed arguments). Cross-paragraph targets never
+        # match here (no recovered signatures span paragraphs).
+        if ins.mnemonic == "lcall" and len(ins.raw) == 5 \
+                and not ins.reloc and ins.far_call is not None \
+                and paragraph is not None:
+            seg, off = ins.far_call
+            if seg != paragraph or off not in span_starts:
+                return None
+            want = ret_bytes.get(off)
+            if want is None or pushed != want or not args:
+                return None
+            length = sum(len(insns[k].raw)
+                         for k in range(index, pos + 1))
+            return off, args, length
         # Far-pointer arg: setup + push seg + push off.
         if pos + 2 < total:
             setup, seg, off = insns[pos], insns[pos + 1], insns[pos + 2]
