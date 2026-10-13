@@ -214,12 +214,17 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      of the original runs (verbatim moves, net +32B), which
      converges as bridge pieces become procedures. NEXT:
      per-span row coverage for the remaining bodies (Crt/
-     file helper idioms need new probe-verified rows; the
-     MAXLEN probe fixed a live Insert-misrendered-as-assign
-     (non-FF maxlen now declines everywhere; sized
-     capacities need model work); A803/6B23/9029 stay
-     declined on overlapped vars; a `Word(V) := N` row
-     (probe HALFSTORE) covers longint-half const stores),
+     file helper idioms need new probe-verified rows (far
+     calls already pool harmlessly, so this is entries
+     plus shapes, not linkage); the MAXLEN probe fixed a
+     live Insert-misrendered-as-assign (non-FF maxlen now
+     declines everywhere; sized capacities need model
+     work); A803/6B23/9029 stay declined on overlapped
+     vars; a `Word(V) := N` row (probe HALFSTORE) covers
+     longint-half const stores; 30E2 needs an Insert row
+     plus 0D57:1B83 unit-side params (physical-unit param
+     recovery is its own stage - see per-span table in
+     the log), 4CBD needs its write abort triaged),
      main-decoder
      call-with-arguments rendering (required before any
      converting span gains a main-body caller - none do

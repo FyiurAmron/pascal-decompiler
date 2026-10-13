@@ -4493,6 +4493,21 @@ and (25, 0) throughout and are omitted.
   tests are load-bearing for every catalog entry, no
   exceptions.
 
+- Per-span blocker table for the 21 (scan stage; applied
+  stands [095B, 2440, 3EED], 396E declines on dangling
+  P30E2): converts 2440 (Integer, byte-exact mod helper
+  rel-diffs). Guard-declines for missing rows: 0005, 1AD5,
+  3255, 35D2, 40B0, 486F, 4919, 8BBA, 8DE0, 9537, 9B08
+  commit zero shapes (Crt/file helper idioms - the
+  entries program, since far calls already pool to BASM
+  harmlessly). 4CBD aborts in a write row. 30E2 needs an
+  Insert row plus 0D57:1B83 unit-side params (its far-ptr
+  arg has no row, and the unit declares zero params).
+  130D shapes empty (6-param string/var mix, no rows).
+  00B1/013A/0399/13E0/899E fail run tiling on missed
+  short-string gaps (item 2). A803 stays declined on the
+  0xDC overlap with 6B23/9029 (permanent).
+
 - 10A3-group identified as float wrappers (LongInt to
   Real normalize core at 0x100F with bias/sign handling,
   Real operator cores, error 205/207 raiser at 0x10F;
