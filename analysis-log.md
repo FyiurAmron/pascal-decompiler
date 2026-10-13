@@ -4508,6 +4508,24 @@ and (25, 0) throughout and are omitted.
   short-string gaps (item 2). A803 stays declined on the
   0xDC overlap with 6B23/9029 (permanent).
 
+- P-call resolution lands at the splice: `_resolve_p_line`
+  re-decodes a P-line's span into pushes plus a bare near
+  call, re-emits the pushes as BASM and the call as
+  `call TPD_MM + Kh` (shared `_tpd_piece_call` formatter
+  with cross-chunk) with Kh measured from the original
+  run base - spliced pieces drop their const run, so
+  surviving line spans no longer start there. Guards:
+  contiguous decode, setup-only mnemonics, no branches or
+  far transfers, paired far-pointer construction only
+  (bare word immediates coinciding with run offsets pass),
+  mapped callee piece, non-negative Kh, whole callee
+  piece. Unit-aimed P-lines pass through untouched (zero
+  collisions between unit P-declarations and pre-entry
+  span starts, verified). 396E applies with both P30E2
+  sites resolved (`mov al,1; push ax` +
+  `call TPD_0D + 31h`); unresolvable candidates restore
+  byte-identically. Fast suite 218, flag-on gate holds
+  8702/0.9186 with no dangling P30E2 anywhere.
 - 10A3-group identified as float wrappers (LongInt to
   Real normalize core at 0x100F with bias/sign handling,
   Real operator cores, error 205/207 raiser at 0x10F;

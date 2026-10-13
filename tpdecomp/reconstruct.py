@@ -3580,6 +3580,20 @@ def _split_chunks(lines: List[_Line],
     return pieces
 
 
+def _tpd_piece_call(target: int, offset: int) -> str:
+    """`call TPD_CODE_PREFIX_NN[ + Kh]` text for a piece call.
+
+    Shared by _convert_cross_chunk and the splice P-call
+    resolution: a bare call names the piece entry, otherwise
+    the const-run offset folds in (probes CALLD/CALLF).
+    """
+    if not offset:
+        return f"    call TPD_CODE_PREFIX_{target:02X}"
+    hexs = f"{offset:X}"
+    hexs = "0" + hexs if hexs[0] in "ABCDEF" else hexs
+    return f"    call TPD_CODE_PREFIX_{target:02X} + {hexs}h"
+
+
 def _convert_cross_chunk(pieces: List[List[_Line]],
                          bases: Optional[Dict[int, int]] = None,
                          ) -> None:
@@ -3630,11 +3644,8 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
                         and line.insn.branch_target == line.refs[0] \
                         and line.insn.mnemonic == "call" \
                         and line.insn.raw[:1] == b"\xE8":
-                    hexs = f"{offset:X}"
-                    tail = (f" + {('0' + hexs if hexs[0] in 'ABCDEF' else hexs)}h"
-                            if offset else "")
                     lines[at] = _Line(
-                        f"    call TPD_CODE_PREFIX_{target:02X}{tail}",
+                        _tpd_piece_call(target, offset),
                         nbytes=len(line.insn.raw), insn=line.insn,
                         span=line.span)
                     at += 1
@@ -6123,6 +6134,96 @@ def _span_pieces(data: bytes, relocs: Set[int],
     return [part for part in out if part]
 
 
+def _resolve_p_line(data: bytes, line: _Line, target: int,
+                    entries: Dict[int, int], groups: List[List[_Line]],
+                    applied_runs: Dict[int, int],
+                    run_set: FrozenSet[int],
+                    ) -> Optional[List[_Line]]:
+    """BASM lines for a `Pxxxx(...)`/`Pxxxx;` line to a pre-entry span, else None.
+
+    The bridge never declares P-names (wrappers are
+    TPD_CODE_PREFIX_XX), so a Pascal call into another
+    pre-entry span cannot link as spelled - but its pushes
+    plus a TPD piece call reconstitute the exact bytes (the
+    _convert_cross_chunk form through the callee's own
+    piece). The line's span covers exactly the push sequence
+    plus the call (see _emit_span), so re-decoding it must
+    yield contiguous setup instructions (mov/push/lea/les/
+    lds only, no branches or far transfers) plus one bare
+    near call to `target`; anything else declines. A setup
+    far pointer built from a run literal declines too: the
+    splice drops the const run, and TPC never re-pools a
+    literal from a numeric reference. The callee piece must
+    already be whole (see _STMT_TARGET): a later statement
+    split would move the folded offset. Unit-aimed P-lines
+    never reach here (the caller filters by located starts).
+    """
+    span = line.span
+    if span is None:
+        return None
+    lo, hi = span
+    if not 0 <= lo < hi <= len(data):
+        return None
+    insns = disassemble(data[lo:hi], lo, set())
+    if not insns or any(b.addr != a.end
+                        for a, b in zip(insns, insns[1:])):
+        return None
+    if sum(len(i.raw) for i in insns) != hi - lo:
+        return None
+    *setups, call = insns
+    if call.mnemonic != "call" or call.raw[:1] != b"\xE8" \
+            or len(call.raw) != 3 \
+            or call.branch_target != target \
+            or call.far_call is not None:
+        return None
+    for ins in setups:
+        if ins.mnemonic not in ("mov", "push", "lea", "les", "lds") \
+                or ins.branch_target is not None \
+                or ins.far_call is not None:
+            return None
+    for pos, ins in enumerate(setups):
+        # Only a paired far-pointer construction counts (`mov`
+        # feeding both `push cs` and its offset push); bare
+        # word immediates that merely equal a run offset are
+        # harmless, since no segment push consumes them.
+        match = re.fullmatch(r"mov (di|si|bx), (0x[0-9a-f]+|\d+)",
+                             ins.text)
+        if match is None:
+            continue
+        text = match.group(2)
+        value = int(text, 16) if text[:2] == "0x" else int(text)
+        if value not in run_set:
+            continue
+        rest = [nxt.text for nxt in setups[pos + 1:]]
+        try:
+            seg_at = rest.index("push cs")
+        except ValueError:
+            continue
+        if f"push {match.group(1)}" in rest[seg_at + 1:]:
+            return None
+    pidx = entries.get(target)
+    if pidx is None or not 0 <= pidx < len(groups):
+        return None
+    if target in applied_runs:
+        base = applied_runs[target]
+    else:
+        spans = [ln.span for ln in groups[pidx] if ln.span is not None]
+        if not spans:
+            return None
+        base = min(s0 for s0, _ in spans)
+    if base > target:
+        return None
+    if _group_metric(groups[pidx]) > _STMT_TARGET:
+        return None
+    out = [_Line("    " + basm(ins, {}, None), nbytes=len(ins.raw),
+                 insn=ins, span=(ins.addr, ins.end))
+           for ins in setups]
+    out.append(_Line(_tpd_piece_call(pidx, target - base),
+                     nbytes=len(call.raw), insn=call,
+                     span=(call.addr, call.end)))
+    return out
+
+
 def _splice_pre_entry_unit_spans(
         data: bytes, groups: List[List[_Line]], entries: Dict[int, int],
         spans,
@@ -6309,25 +6410,51 @@ def _splice_pre_entry_unit_spans(
         if decl:
             headers[candidate.start] = decl
         bases[index] = candidate.run_start
+    by_start = {c.start: c for c in spans}
     for start in list(applied):
         # A `Pxxxx(...);`/`Pxxxx;` line naming a located
-        # pre-entry span cannot link: bridge wrappers are
-        # TPD_CODE_PREFIX_XX, so no P-name is ever declared
-        # for one. The same spelling aimed at a unit entry
-        # (see attempt_trivial) resolves through the unit's
-        # interface and links clean, so only pre-entry
-        # targets decline here. Rewriting dangling calls into
-        # push-sequences plus TPD piece calls is future work.
+        # pre-entry span cannot link as spelled: bridge
+        # wrappers are TPD_CODE_PREFIX_XX, so no P-name is
+        # ever declared for one. The same spelling aimed at
+        # a unit entry (see attempt_trivial) resolves
+        # through the unit's interface and links clean, so
+        # only pre-entry targets resolve here - into their
+        # pushes plus a TPD piece call (see _resolve_p_line),
+        # which keeps the exact bytes through the callee's
+        # own piece. Anything unresolvable declines the whole
+        # candidate, restored below.
         index = entries.get(start)
         if index is None:
             continue
-        if any((m := re.match(r"\s*P([0-9A-F]{4})\b", line.text))
-               and int(m.group(1), 16) in located_starts
-               for line in groups[index]):
+        candidate = by_start.get(start)
+        run_set = frozenset(candidate.records) \
+            if candidate is not None else frozenset()
+        resolved: List[_Line] = []
+        ok = True
+        for line in groups[index]:
+            match = re.match(r"\s*P([0-9A-F]{4})\b", line.text)
+            target = int(match.group(1), 16) \
+                if match is not None else None
+            if target is None or target not in located_starts:
+                resolved.append(line)
+                continue
+            fixed = _resolve_p_line(data, line, target, entries,
+                                    groups,
+                                    {s: by_start[s].run_start
+                                     for s in applied
+                                     if s in by_start},
+                                    run_set)
+            if fixed is None:
+                ok = False
+                break
+            resolved.extend(fixed)
+        if not ok:
             groups[index][:] = backup[index]
             applied.discard(start)
             headers.pop(start, None)
             bases.pop(index, None)
+        else:
+            groups[index][:] = resolved
     return applied, headers, bases
 
 

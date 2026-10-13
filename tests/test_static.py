@@ -1,5 +1,6 @@
 """No-emulator tests over checked-in compiler outputs in tests/fixtures/{tp70,tp55}."""
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -1264,6 +1265,36 @@ def _splice_applied(data, analysis):
         split.pre_entry, pre_groups, entries, scan.spans)
     return applied
 
+
+@pytest.mark.slow
+def test_bundle_resolves_p_calls_with_flag():
+    """End-to-end P-call resolution through the bundle driver.
+
+    2440 splices with its `(A0: Integer)` header and 396E
+    splices with both `P30E2` sites resolved (see
+    test_splice_resolves_p_calls_into_tpd_piece_calls):
+    no `P30E2(` reference survives. Slow: full
+    reconstruct_bundle without linking.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    os.environ["TPDECOMP_PREENTRY_UNIT"] = "1"
+    try:
+        data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+        bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
+        text = bundle["OTCHLAN.PAS"]
+        text = text.decode("latin1") if isinstance(text, bytes) else text
+        assert re.search(
+            r"procedure TPD_CODE_PREFIX_[0-9A-F]{2}\(A0: Integer\);",
+            text) is not None
+        assert "P30E2(" not in text
+        # Eight `+ 31h` calls land across the output: 396E's two
+        # splice-resolved sites plus six cross-chunk sites
+        # (30E2's own callers and one unrelated piece whose
+        # run happens to share the size).
+        assert len(re.findall(
+            r"call TPD_CODE_PREFIX_[0-9A-F]{2} \+ 31h", text)) == 8
+    finally:
+        os.environ.pop("TPDECOMP_PREENTRY_UNIT", None)
 
 def test_pre_entry_splice_applies_boundary_relaxed_spans(
         bombki_analysis):
@@ -5861,6 +5892,45 @@ def test_splice_records_param_headers():
     assert applied == set()
     assert headers == {}
     assert bases == {}
+
+
+def test_splice_resolves_p_calls_into_tpd_piece_calls():
+    """P-calls to located spans rewrite to pushes plus TPD calls.
+
+    A `P0023(1);` line over a push-sequence-plus-call span
+    becomes the original pushes as BASM plus
+    `call TPD_CODE_PREFIX_01` (Kh = 0: the callee piece
+    starts at its span): the exact original bytes through
+    the callee's own piece, so the candidate applies with
+    no dangling reference.
+    """
+    from tpdecomp.reconstruct import _Line, _splice_pre_entry_unit_spans
+    from tpdecomp.unit_reconstruct import PreEntrySpan
+    data = bytes(0x10) + bytes.fromhex(
+        "5589e5b8010050e80900"  # frame; mov ax,1; push ax; call +9
+        "5dc3") + bytes(0x07) + bytes.fromhex(
+        "5589e5905dc3")  # callee frame; nop; pop; ret
+    end = 0x1C
+    call_end = 0x1A
+    pline = _Line("  P0023(1);", nbytes=call_end - 0x13,
+                  span=(0x13, call_end), stmt=True)
+    group = [_Line("{ head }"),
+             _Line("    push bp", nbytes=1, span=(0x10, 0x11)),
+             _Line("    mov bp, sp", nbytes=2, span=(0x11, 0x13)),
+             pline,
+             _Line("    pop bp", nbytes=1, span=(0x1A, 0x1B))]
+    callee = [_Line("    nop", nbytes=1, span=(0x23, 0x24))]
+    groups = [group, callee]
+    candidate = PreEntrySpan(0x10, end, 0, (), (pline,), (),
+                             False, False, ())
+    applied, headers, bases = _splice_pre_entry_unit_spans(
+        data, groups, {0x10: 0, 0x23: 1}, [candidate])
+    assert applied == {0x10}
+    assert headers == {} and bases == {0: 0}
+    texts = [line.text for line in groups[0]]
+    assert "  P0023(1);" not in texts
+    assert "    push ax" in texts
+    assert "    call TPD_CODE_PREFIX_01" in texts
 
 
 def test_splice_declines_dangling_p_calls():

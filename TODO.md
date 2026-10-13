@@ -245,7 +245,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      targets (entries program, not fingerprints). DONE:
      text_write_close OTCHLAN variant (masked InOutRes
      word; 29 new Write() statements convert with clean
-     hoisting; both gates improve slightly).
+     hoisting; both gates improve slightly). DONE: P-call
+     resolution at the splice (pushes plus TPD piece call
+     measured from original run bases; 396E applies with
+     both P30E2 sites resolved; dangling-only candidates
+     still decline with full restore).
      DONE: str_copy_fn (Copy(s, index, count) function
      core, byte-identical stock 7.01 vs OTCHLAN;
      result-ptr-first with retf 8, FS2 rule for the
