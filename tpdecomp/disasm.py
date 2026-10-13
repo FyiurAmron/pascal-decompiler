@@ -1660,6 +1660,7 @@ def call_with_args(insns: List[Insn], index: int,
                    span_starts: Set[int],
                    ret_bytes: Dict[int, int],
                    paragraph: Optional[int] = None,
+                   shapes_only: bool = False,
                    ) -> Optional[Tuple[int, List[Tuple[str, int, int]], int]]:
     """(target, args, byte length) for a near call with arguments.
 
@@ -1703,7 +1704,11 @@ def call_with_args(insns: List[Insn], index: int,
     byte length from the first setup through the call.
     Anything else (computed pushes, gaps, push totals
     disagreeing with `ret N`, a `push cs` not immediately
-    before the call) returns None.
+    before the call) returns None. With `shapes_only` (hole
+    sizing in parameter recovery: only push shapes matter,
+    never renderable names), relocated setups count - a
+    loader fixup changes no push bytes, and the target plus
+    total still validate exactly.
     """
     total = len(insns)
     if index >= total:
@@ -1713,7 +1718,7 @@ def call_with_args(insns: List[Insn], index: int,
     pos = index
     while pos < total:
         ins = insns[pos]
-        if ins.reloc:
+        if ins.reloc and not shapes_only:
             return None
         # Bare near call ends the sequence.
         if ins.mnemonic == "call" and ins.raw[:1] == b"\xE8" \
@@ -1734,10 +1739,11 @@ def call_with_args(insns: List[Insn], index: int,
         # for the shared rule). The pushed argument bytes
         # exclude it.
         if ins.mnemonic == "push" and ins.raw == b"\x0E" \
-                and not ins.reloc and pos + 1 < total:
+                and (shapes_only or not ins.reloc) and pos + 1 < total:
             nxt = insns[pos + 1]
             if nxt.mnemonic == "call" and nxt.raw[:1] == b"\xE8" \
-                    and len(nxt.raw) == 3 and not nxt.reloc:
+                    and len(nxt.raw) == 3 \
+                    and (shapes_only or not nxt.reloc):
                 target = nxt.branch_target
                 if target is None or target not in span_starts:
                     return None
@@ -1752,8 +1758,11 @@ def call_with_args(insns: List[Insn], index: int,
         # shape for unit procedures (`lcall seg:off` after the
         # same pushed arguments). Cross-paragraph targets never
         # match here (no recovered signatures span paragraphs).
+        # Relocated (every real far call carries its segment
+        # fixup) - the bytes still decode, and TPC regenerates
+        # the fixup from the unit reference.
         if ins.mnemonic == "lcall" and len(ins.raw) == 5 \
-                and not ins.reloc and ins.far_call is not None \
+                and ins.far_call is not None \
                 and paragraph is not None:
             seg, off = ins.far_call
             if seg != paragraph or off not in span_starts:
@@ -1768,11 +1777,13 @@ def call_with_args(insns: List[Insn], index: int,
         if pos + 2 < total:
             setup, seg, off = insns[pos], insns[pos + 1], insns[pos + 2]
             if setup.mnemonic in ("mov", "lea", "les", "lds") \
-                    and not setup.reloc \
-                    and seg.mnemonic == "push" and not seg.reloc \
+                    and (shapes_only or not setup.reloc) \
+                    and seg.mnemonic == "push" \
+                    and (shapes_only or not seg.reloc) \
                     and re.fullmatch(r"push (ds|ss|cs|es)",
                                      seg.text) \
-                    and off.mnemonic == "push" and not off.reloc \
+                    and off.mnemonic == "push" \
+                    and (shapes_only or not off.reloc) \
                     and re.fullmatch(r"push (di|si|bx)", off.text):
                 args.append(("far", 2, pos))
                 pushed += 4
@@ -1781,8 +1792,10 @@ def call_with_args(insns: List[Insn], index: int,
         # Word arg: setup mov + push reg.
         if pos + 1 < total:
             setup, push = insns[pos], insns[pos + 1]
-            if setup.mnemonic == "mov" and not setup.reloc \
-                    and push.mnemonic == "push" and not push.reloc \
+            if setup.mnemonic == "mov" \
+                    and (shapes_only or not setup.reloc) \
+                    and push.mnemonic == "push" \
+                    and (shapes_only or not push.reloc) \
                     and push.raw in (b"\x50", b"\x53", b"\x51",
                                      b"\x52", b"\x56", b"\x57"):
                 args.append(("word", 1, pos))
@@ -1790,7 +1803,8 @@ def call_with_args(insns: List[Insn], index: int,
                 pos += 2
                 continue
         # Word arg: self-contained push mem.
-        if ins.mnemonic == "push" and not ins.reloc \
+        if ins.mnemonic == "push" \
+                and (shapes_only or not ins.reloc) \
                 and ins.raw[:2] == b"\xff\x36" and len(ins.raw) == 4:
             args.append(("word", 1, pos))
             pushed += 2

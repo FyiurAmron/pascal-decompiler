@@ -680,6 +680,22 @@ def test_reindent_nests_without_touching_bytes():
     assert same == commented and indented == []
 
 
+def test_manual_far_renders_push_cs_plus_near_call(bombki_bundle):
+    """Same-segment calls assemble near by site, never by callee.
+
+    129D's manual-far sites (`push cs` plus a near call into
+    the far `P44A6`) render as BASM `push cs` plus Pascal
+    `P44A6;`: TPC encodes same-segment calls near (E8) by
+    call-site form - the callee's far directive shapes only
+    its own epilogue - so the original bytes reproduce
+    exactly with no `db` workaround (a `db $0E` here would
+    also blind the near-call row and cost Pascal lines).
+    """
+    pas = bombki_bundle["TPD129D.PAS"]
+    assert "\n  P44A6;\n" in pas
+    assert "db $0E" not in pas
+
+
 def test_bundle_code_ratio_pins(bombki_bundle):
     """Per-unit decompiled/asm counts for the BOMBKI bundle.
 
@@ -5821,6 +5837,188 @@ def test_call_with_args_manual_far_and_lcall():
                        Insn(20, b"\xb8\x03\x00", "mov",
                             "ax, 3")]
     assert call_with_args(dangling, 0, spans, rets) is None
+
+
+def test_frame_temp_bytes_pins_frm_probe():
+    """Value-string temporaries size TPC frames (probe FRM).
+
+    An open by-value string reserves 256 bytes, a capped one
+    is unprobed (its alignment rule needs one more case), and
+    `var`/scalar/link/result slots reserve nothing. TPC 7.01
+    builds `sub sp` from declarations deterministically
+    (FRMU.TPU: open 256, string[20] 22, var 0, 9-byte array
+    10, additive), so the fallback header declares a
+    byte-array of `sub sp` minus exactly this.
+    """
+    from tpdecomp.reconstruct import ParamSlot, frame_temp_bytes
+    open_string = ParamSlot(6, 4, False, "string", None, False,
+                            False)
+    assert frame_temp_bytes((open_string,)) == 256
+    assert frame_temp_bytes((open_string, open_string)) == 512
+    capped = ParamSlot(6, 4, False, "string", 20, False, False)
+    assert frame_temp_bytes((capped,)) is None
+    assert frame_temp_bytes((
+        ParamSlot(6, 2, False, "Word", None, False, False),
+        ParamSlot(8, 4, True, "string", None, False, False),
+        ParamSlot(12, 4, False, "LongInt", None, False, False),
+        ParamSlot(16, 2, False, "Word", None, True, False),
+        ParamSlot(18, 4, False, "string", None, False, True),
+    )) == 0
+    assert frame_temp_bytes(()) == 0
+
+
+def test_recover_2c8e_hole_from_caller_pushes(otchlan_analysis):
+    """17C6:2C8E recovers its unaccessed slot from callers.
+
+    The body never touches `[bp+10]` (a 4-byte hole), but its
+    one caller pushes four far pointers unanimously, so the
+    slot is an unused far pointer - spelled Pointer, never
+    string (an unused string would still reserve its 256-byte
+    temporary). Shapes come from the production caller scan
+    (forward search, shapes-only so relocated global setups
+    count); the header, temporaries (two open strings), and
+    the locals array follow by arithmetic.
+    """
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import _verified_code, frame_of
+    from tpdecomp.reconstruct import _var_items, _var_name_map
+    from tpdecomp.reconstruct import frame_temp_bytes, recover_params
+    from tpdecomp.reconstruct import param_decl_text
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import _split_span_shell
+    from tpdecomp.unit_reconstruct import _unit_caller_shapes
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    art, split, system_seg, _, rel = otchlan_analysis
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    variables = _var_name_map(_var_items(data, split, rel), None)
+    analysis = analyse_unit(data, 0x17C6)
+    base = 0x17C6 * 16
+    seg = mz.image[base:base + analysis.size]
+    relocs = {o for (sg, o) in mz.relocs if sg == 0x17C6}
+    bodies = {}
+    for s, e in analysis.spans:
+        bodies[s] = disassemble(seg[s:e], s,
+                                {o for o in relocs if s <= o < e})
+    ret_of, far_of = {}, {}
+    for s, insns in bodies.items():
+        tail = insns[-1]
+        if tail.raw == b"\xCB":
+            ret_of[s], far_of[s] = 0, True
+        else:
+            assert tail.raw[:1] == b"\xCA" and len(tail.raw) == 3
+            ret_of[s] = int.from_bytes(tail.raw[1:3], "little")
+            far_of[s] = True
+    assert ret_of[0x2C8E] == 16
+    pre_relocs = {r for r in rel if r < mz.ip}
+    streams = [("unit", insns) for insns in bodies.values()]
+    streams.append(("main", _verified_code(split, pre_relocs)))
+    caller_map = _unit_caller_shapes(0x17C6, bodies, ret_of,
+                                     far_of, streams)
+    totals, shapes = caller_map[0x2C8E]
+    assert totals == [16]
+    assert shapes == [(("far", 2), ("far", 2), ("far", 2),
+                       ("far", 2))]
+    end = next(e for s, e in analysis.spans if s == 0x2C8E)
+    full = bodies[0x2C8E]
+    assert full[0].addr == 0x2C8E and full[-1].end == end
+    split_shell = _split_span_shell(full, 0x2C8E, end, system_seg)
+    assert split_shell is not None
+    check_end, sub_end, epi_start, check_off, sub_sp, ret, far = \
+        split_shell
+    assert (check_off, sub_sp, ret, far) == (0x530, 1028, 16, True)
+    assert sub_end - check_end == 4 and epi_start - sub_end > 0
+    middle = [i for i in full if sub_end <= i.addr < epi_start]
+    assert frame_of(middle).params == [(18, 4), (14, 4), (6, 4)]
+    got, reason = recover_params(middle, ret, far, totals,
+                                variables, helpers,
+                                push_shapes=shapes)
+    assert got is not None, reason
+    assert [(p.offset, p.size, p.is_var, p.typename)
+            for p in got] == [
+        (18, 4, False, "string"), (14, 4, False, "string"),
+        (10, 4, False, "Pointer"), (6, 4, True, "Word")]
+    assert "unused-ptr@10" in reason
+    assert param_decl_text(got) == \
+        "(A0: string; A1: string; A2: Pointer; var A3: Word)"
+    assert frame_temp_bytes(got) == 512
+    assert sub_sp - frame_temp_bytes(got) == 516
+
+
+def test_split_span_shell_cuts_17c6_shells(otchlan_analysis):
+    """Shell cutting matches every 17C6 prologue/epilogue.
+
+    All eleven spans share one shape (`push bp; mov bp, sp;
+    mov ax, N; check; sub sp, N; ...; mov sp, bp; pop bp;
+    retf M` with unanimous check helper 0x530 and matching
+    `mov`/`sub` sizes): the splitter names every cut point,
+    and declines near tails, frame mismatches, and a `mov`
+    disagreeing with its `sub sp` on synthetic inputs.
+    """
+    from tpdecomp.disasm import disassemble, Insn
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import _split_span_shell
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    _, _, system_seg, _, _ = otchlan_analysis
+    analysis = analyse_unit(data, 0x17C6)
+    base = 0x17C6 * 16
+    seg = mz.image[base:base + analysis.size]
+    relocs = {o for (sg, o) in mz.relocs if sg == 0x17C6}
+    want = {0x0004: 1798, 0x02C6: 516, 0x0386: 260, 0x0721: 2,
+            0x1570: 770, 0x180A: 258, 0x1AD0: 3110, 0x273F: 1640,
+            0x2C8E: 1028, 0x2EF6: 2574, 0x367D: 4}
+    for s, e in analysis.spans:
+        full = disassemble(seg[s:e], s,
+                           {o for o in relocs if s <= o < e})
+        got = _split_span_shell(full, s, e, system_seg)
+        assert got is not None, hex(s)
+        check_end, sub_end, epi_start, check_off, sub_sp, ret, \
+            far = got
+        assert check_off == 0x530, hex(s)
+        assert sub_sp == want[s], hex(s)
+        assert far is True
+        assert check_end - (s + 3) in (7, 8)
+        assert sub_end - check_end in (0, 3, 4)
+        assert epi_start - sub_end >= 0
+    full = disassemble(seg[0x0004:0x02C2], 0x0004,
+                       {o for o in relocs if 0x0004 <= o < 0x02C2})
+    near = [Insn(full[0].addr, b"\x55", "push", "bp"),
+            Insn(full[0].addr + 1, b"\x89\xE5", "mov", "bp, sp"),
+            Insn(full[0].addr + 3, b"\x5D", "pop", "bp"),
+            Insn(full[0].addr + 4, b"\xC3", "ret", "")]
+    assert _split_span_shell(near, 0, 5, system_seg) is None
+    mismatch = list(full)
+    assert _split_span_shell(mismatch, 0x0004, 0x02C2,
+                             system_seg) is not None
+    bad = (mismatch[0], mismatch[1],
+           Insn(mismatch[2].addr, b"\xB8\x00\x00", "mov", "ax, 0"),
+           *mismatch[3:])
+    assert _split_span_shell(list(bad), 0x0004, 0x02C2,
+                             system_seg) is None
+
+
+def test_soften_abort_demotes_vetoes_only():
+    """_soften_abort maps row vetoes to fallthrough, once.
+
+    Commits and skips pass through with a single evaluation
+    (rows commit on first verdict); only the "abort" veto
+    becomes "next" for BASM pooling.
+    """
+    from tpdecomp.unit_reconstruct import _soften_abort
+    calls = []
+    def attempt(pos):
+        calls.append(pos)
+        return "abort" if pos == 0 else ("commit", pos + 1)
+    soft = _soften_abort(attempt)
+    assert soft(0) == "next"
+    assert soft(3) == ("commit", 4)
+    assert calls == [0, 3]
 
 
 def test_param_header_helpers_name_and_declare():

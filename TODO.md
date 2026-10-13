@@ -278,6 +278,16 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      wait on 4CBD (a `ret 32` span with a 0x930-byte sized
      frame - params plus sized-frame plus locals-model
      stage work, already tracked).
+     DONE gradual-unit machinery (zero output change):
+     shell splitter (frame/check/sub/epilogue cuts),
+     caller-shape scan (far-aware totals plus validated
+     parses, main-segment near calls segregated out),
+     hole sizing (unanimous far = Pointer), frame temps
+     (FRM: 256 open, maxlen+1 capped-even, var 0),
+     param headers plus Frame byte-arrays, soft-abort
+     pooling, entries plus forward-private interface.
+     No unit decodes yet (tiling/records/rows first -
+     see log); BOMBKI ratios and all gates pinned.
      124E (16-byte formatting core, murky convention -
      needs deeper analysis), 1A17 and other unit-side
      targets (entries program, not fingerprints). DONE:

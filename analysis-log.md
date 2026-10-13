@@ -4575,6 +4575,51 @@ and (25, 0) throughout and are omitted.
   Gates identical on all flags (OTCHLAN off 12080,
   on 8702; BOMBKI on 33984, off 34342).
 
+- Gradual units (trunk resumed): per-span Pascal-or-BASM
+  fallback instead of whole-unit OMF is implemented
+  (shell splitter, caller-shape scan, hole sizing,
+  headers, soft-abort pooling) with zero output change -
+  no unit decodes yet, and the pilot search bottomed out
+  honestly. Findings, all probe- or reference-backed:
+  (1) TPC encodes same-segment calls near by site, never
+  by callee: 129D's manual-far sites render `push cs` plus
+  Pascal `P44A6;` byte-exact today, so no `db` workaround
+  exists nor is needed (`_asm_block` already DBs
+  outside-span targets; same-segment `lcall` stays fatal,
+  unprobed). The side-quest-1 far-encode fear was wrong;
+  its recognition (push counting, hole shapes) stands.
+  (2) ASMFB negative: `assembler` wraps frame+check+
+  epilogue around manual code (never verbatim), so the
+  fallback is plain Pascal procedures with asm bodies -
+  no `assembler` directive anywhere.
+  (3) FRM frame formula: open-string value temp 256,
+  `string[20]` temp 22 (maxlen+1, even-aligned),
+  var/word 0, value arrays exact, odd rounds up,
+  additive; headers declare a byte-array of `sub sp`
+  minus temps. Inline `string[N]`/`array` params are
+  illegal Pascal (Error 89/54) - capped headers need
+  named types (follow-up; capped temps decline today).
+  (4) Holes size from caller push shapes (unanimous far
+  triple over the hole = Pointer, never string):
+  17C6:2C8E recovers as string/string/Pointer/var-Word
+  (temps 512, array 516). Chain-residue sites abstain;
+  totals still guard.
+  (5) No pilot decodes: 0CFB is chain-entered (01FC pops
+  `retf 0x40` from one 8-byte caller - nested/static-link
+  plus chain dataflow); 0D57 fails run tiling (undetected
+  `05 'pomoc'`-class gaps) with 11 chain declines;
+  13ED fails tiling (667B gap) with 16CF chain-blocked;
+  17C6 fails tiling on two 4B gaps that ARE string
+  records by reference proof (`01 '+' 01 '-'` @0000 via
+  str_eq sites in 0004, `03 'tst'` @02C2 used by 02C6) -
+  reference-backed short detection is TODO item 2 work.
+  17C6's runs otherwise need literal rows per span
+  (02C6's `tst` use is computed table indexing through
+  helper 0xa84 - a new row family, not a small shape).
+  Next: reference-backed short records, literal rows per
+  run, chain dataflow - then the loop rework decodes.
+  Gates identical on all flags; BOMBKI ratios pinned.
+
 - Per-span blocker table for the 21 (scan stage; applied
   stands [095B, 2440, 3EED], 396E declines on dangling
   P30E2): converts 2440 (Integer, byte-exact mod helper

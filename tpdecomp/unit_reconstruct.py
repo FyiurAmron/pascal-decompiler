@@ -33,7 +33,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _byte_arrays, _byte_cell_names, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _then_begin_merged, _Line, param_decl_text, param_slot_name, recover_pre_entry_params
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _byte_arrays, _byte_cell_names, _call_push_total, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _then_begin_merged, _verified_code, _Line, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -464,13 +464,36 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
     return None
 
 
-def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
+def _soften_abort(attempt):
+    """One shape row with vetoes demoted to fallthrough.
+
+    Physical-unit BASM fallback only: a row's "abort" guards
+    its Pascal spelling (an unnameable target, an over-long
+    line), never the underlying bytes, so declining to BASM
+    pooling is byte-exact where failing the span is not
+    required. Single call - rows commit on first verdict, so
+    no double-evaluation.
+    """
+    def attempt_soft(pos):
+        got = attempt(pos)
+        return "next" if got == "abort" else got
+    return attempt_soft
+
+
+def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
+                 soft_abort: bool = False
                  ) -> Optional[_SpanShapes]:
     """Find every convertible statement of one span body, in order.
 
     Shapes resolve in address order with a consumed set, the same way
     the emitter consumes them, so an overlap fails the span instead
     of double-emitting. None means the span keeps the OMF path.
+    With `soft_abort` (physical-unit BASM fallback only), row
+    vetoes fall through to BASM pooling instead of failing the
+    span: every veto guards Pascal naming, never bytes, while
+    the order, stray-literal, and branch gates below still
+    decide - so a vetoed shape renders verbatim where a named
+    one would have guessed.
     """
     from .reconstruct import _pas_string_literal
 
@@ -1509,6 +1532,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
         ("near_call", attempt_near_call),
         ("param_call", attempt_param_call),
     ]
+    if soft_abort:
+        table = [(name, _soften_abort(attempt))
+                 for name, attempt in table]
     if _drive_scan(len(instructions), table,
                    skip=lambda pos: pos in consumed) is None:
         return None
@@ -2143,6 +2169,170 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
     return out
 
 
+def _split_span_shell(insns: List[Insn], start: int, end: int,
+                      system_seg: Optional[int]
+                      ) -> Optional[Tuple[int, int, int, Optional[int], int, int, bool]]:
+    """Shell cut points for one span: (check_end, sub_end, epi_start,
+    check_off, sub_sp, ret, far), else None.
+
+    Cuts the standard TPC frame shell around the convertible
+    middle: `push bp; mov bp, sp` (ends at `check_end` when no
+    check pair follows), an optional StackCheck pair (`xor ax,
+    ax` or `mov ax, N` plus a 5-byte far System call, ending
+    at `check_end` with its helper in `check_off`), an
+    optional `sub sp, N` (`81 EC`/`83 EC`, ending at
+    `sub_end` - a `mov ax, M` disagreeing with it keeps OMF),
+    and the epilogue (an optional `mov sp, bp`, `pop bp`,
+    then a far `ret`/`retf` with optional `N`, starting at
+    `epi_start`). TPC regenerates exactly this shell from a
+    matching header - bare frame, ambient check consensus
+    (the pair drops only then; otherwise it stays in BASM
+    under `$S-`), declared locals sized to the dropped
+    `sub sp` minus string temporaries, declared params sized
+    to the dropped `ret N` (probes FARFR/STACKCHECK/FRM) - so
+    only the middle renders, as Pascal statements or BASM.
+    Anything else (missing frame, gapped sweep, unknown
+    prologue bytes, a nonstandard tail, near forms) keeps
+    the OMF path.
+    """
+    if len(insns) < 3 or insns[0].raw != b"\x55" \
+            or insns[1].raw != b"\x89\xE5":
+        return None
+    if insns[0].addr != start or insns[-1].end != end:
+        return None
+    if any(left.end != right.addr
+           for left, right in zip(insns, insns[1:])):
+        return None
+    pos = 2
+    check_off: Optional[int] = None
+    mov_size: Optional[int] = None
+    if pos + 1 < len(insns):
+        setup, call = insns[pos], insns[pos + 1]
+        if len(call.raw) == 5 and call.far_call is not None \
+                and call.far_call[0] == system_seg:
+            if setup.raw == b"\x31\xC0":
+                mov_size = 0
+            elif setup.raw[:1] == b"\xB8" and len(setup.raw) == 3:
+                mov_size = int.from_bytes(setup.raw[1:3], "little")
+            if mov_size is not None:
+                check_off = call.far_call[1]
+                pos += 2
+    check_end = insns[pos].addr if pos < len(insns) else end
+    sub_sp = 0
+    sub_end = check_end
+    if pos < len(insns) and insns[pos].raw[:2] == b"\x81\xEC" \
+            and len(insns[pos].raw) == 4:
+        sub_sp = int.from_bytes(insns[pos].raw[2:4], "little")
+        pos += 1
+        sub_end = insns[pos].addr if pos < len(insns) else end
+    elif pos < len(insns) and insns[pos].raw[:2] == b"\x83\xEC" \
+            and len(insns[pos].raw) == 3:
+        sub_sp = insns[pos].raw[2]
+        pos += 1
+        sub_end = insns[pos].addr if pos < len(insns) else end
+    if mov_size is not None and mov_size != sub_sp:
+        return None
+    if len(insns) - pos < 2:
+        return None
+    last = insns[-1]
+    if last.raw == b"\xCB":
+        ret, far = 0, True
+    elif len(last.raw) == 3 and last.raw[:1] == b"\xCA":
+        ret = int.from_bytes(last.raw[1:3], "little")
+        far = True
+    else:
+        # Near shells regenerate unprobed - a later probe
+        # extends this; today such spans keep OMF.
+        return None
+    prev = insns[-2]
+    if prev.raw != b"\x5D":
+        return None
+    epi_start = prev.addr
+    has_mov_sp = False
+    if len(insns) >= 3 and pos <= len(insns) - 3 \
+            and insns[-3].raw == b"\x89\xEC":
+        epi_start = insns[-3].addr
+        has_mov_sp = True
+    if bool(has_mov_sp) != bool(sub_sp):
+        # TPC pairs `mov sp, bp` with a sized frame exactly:
+        # a bare epilogue never carries it and a sized one
+        # never drops it. Anything else is not a TPC shell.
+        return None
+    if sub_end > epi_start:
+        return None
+    return check_end, sub_end, epi_start, check_off, sub_sp, ret, far
+
+
+def _unit_caller_shapes(paragraph: int,
+                        bodies: Dict[int, List[Insn]],
+                        ret_of: Dict[int, int],
+                        far_of: Dict[int, bool],
+                        streams: List[Tuple[str, List[Insn]]],
+                        ) -> Dict[int, Tuple[List[int], List[Tuple[Tuple[str, int], ...]]]]:
+    """Per-span caller pushes plus parsed push shapes.
+
+    `bodies` holds every located span's instructions keyed by
+    start, `ret_of`/`far_of` each span's popped bytes and
+    far form, and `streams` the caller streams as (kind,
+    instructions) with kind "unit" (same-segment bodies:
+    near calls plus same-paragraph far calls) or "main"
+    (verified main body and pre-entry code groups: far
+    calls only - a bare near call there can never target
+    this segment, and sharing the number space would
+    misattribute it). Each call site contributes its pushed
+    argument bytes (the shared counter, far-aware per callee
+    for the manual-far synthesis); each fully-parsed push
+    sequence contributes its shapes in push order (found by
+    forward search from arg starts - parsing consumes
+    forward, so the call itself never starts one). Callers
+    the streams miss cannot corrupt - headers derive shell
+    sizes from span tails, never from pushes, so a missed
+    disagreeing site fails the trial link instead of silently
+    renaming.
+    """
+    totals: Dict[int, List[int]] = {}
+    matched: Dict[int, List[Tuple[Tuple[str, int], ...]]] = {}
+    span_set = set(bodies)
+    for kind, stream in streams:
+        for n, ins in enumerate(stream):
+            target: Optional[int] = None
+            if kind == "unit" and ins.mnemonic == "call" \
+                    and ins.branch_target in bodies:
+                target = ins.branch_target
+            elif ins.mnemonic == "lcall" and ins.far_call is not None \
+                    and ins.far_call[0] == paragraph \
+                    and ins.far_call[1] in bodies:
+                target = ins.far_call[1]
+            if target is None:
+                continue
+            totals.setdefault(target, []).append(
+                _call_push_total(stream, n, far_of.get(target, False)))
+        for k, ins in enumerate(stream):
+            if ins.mnemonic not in ("mov", "push", "lea", "les",
+                                    "lds"):
+                continue
+            try:
+                hit = call_with_args(stream, k, span_set, ret_of,
+                                     paragraph, shapes_only=True)
+            except Exception:
+                hit = None
+            if hit is None:
+                continue
+            target, args, length = hit
+            stop = _walk_stop(stream, k, length)
+            if stop is None or stop - 1 < 0:
+                continue
+            call_ins = stream[stop - 1]
+            if kind == "main" and call_ins.mnemonic != "lcall":
+                # A main-segment near call shares the number
+                # space, never the segment: not ours.
+                continue
+            matched.setdefault(target, []).append(
+                tuple((kk, c) for kk, c, _ in args))
+    return {t: (totals.get(t, []), matched.get(t, []))
+            for t in set(totals) | set(matched)}
+
+
 def reconstruct_linked_unit(
         data: bytes, paragraph: int, unit_name: str,
         dependencies: Sequence[str],
@@ -2187,7 +2377,7 @@ def reconstruct_linked_unit(
 
     base = paragraph * 16
     segment = mz.image[base:base + analysis.size]
-    art, _, system_seg, _, _ = analyse(data)
+    art, split, system_seg, _, rel = analyse(data)
     if art.version != "7.0" or system_seg is None:
         return None
     bounds = dict(mz.relocation_segment_ranges())
@@ -2233,55 +2423,95 @@ def reconstruct_linked_unit(
     bodies: List[Tuple[List[str], Dict[int, str]]] = []
     needs_check: List[bool] = []
     span_bodies: List[Tuple[str, int, int, List[Insn],
-                            Optional[int]]] = []
+                            Optional[int], int, int, int, int,
+                            int, bool]] = []
     for start, end in analysis.spans:
         procedure = entries.get(start, f"P{start:04X}")
-        if segment[start:start + 3] != b"\x55\x89\xE5" \
-                or segment[end - 2:end] != b"\x5D\xCB":
+        full = disassemble(segment[start:end], start,
+                           {o for o in relocs if start <= o < end})
+        if not full:
             return None
-        full = disassemble(segment[start + 3:end - 2], start + 3,
-                           {o for o in relocs if start + 3 <= o < end - 2})
-        if not full or full[0].addr != start + 3 \
-                or full[-1].end != end - 2:
+        shell = _split_span_shell(full, start, end, system_seg)
+        if shell is None:
             return None
-        if any(left.end != right.addr
-               for left, right in zip(full, full[1:])):
-            return None
-        # A framed StackCheck pair (`xor ax, ax` plus a far call
-        # into System) at the prologue: every checked span must
-        # agree on the helper, else nothing converts this way.
-        check_off = None
-        if len(full) >= 2 and full[0].raw == b"\x31\xC0" \
-                and len(full[1].raw) == 5 \
-                and full[1].far_call is not None \
-                and full[1].far_call[0] == system_seg:
-            check_off = full[1].far_call[1]
-        span_bodies.append((procedure, start, end, full, check_off))
-    offs = {off for _, _, _, _, off in span_bodies if off is not None}
+        check_end, sub_end, epi_start, check_off, sub_sp, ret, far = shell
+        span_bodies.append((procedure, start, end, full, check_off,
+                            check_end, sub_end, epi_start, sub_sp,
+                            ret, far))
+    offs = {off for _, _, _, _, off, _, _, _, _, _, _ in span_bodies
+            if off is not None}
     check = next(iter(offs)) if len(offs) == 1 else None
-    for procedure, start, end, full, span_off in span_bodies:
-        body_end = end - 2
+    far_of = {}
+    ret_of = {}
+    for _, start, _, _, _, _, _, _, _, ret, far in span_bodies:
+        far_of[start] = far
+        ret_of[start] = ret
+    # Middles, needs, and recovery triage per span: the cut
+    # drops an agreed check (kept in BASM under `$S-`
+    # otherwise), while `sub sp` always drops (TPC rebuilds it
+    # from the declared locals). Recovery runs only where a
+    # frame access or a popped byte count needs it - no
+    # currently-converting span does, so their path is
+    # untouched and BOMBKI 0F5D never pays for the scan.
+    middles: List[Tuple[str, int, int, List[Insn], bool, int, int,
+                        int, int, bool]] = []
+    for procedure, start, end, full, span_off, check_end, sub_end, \
+            epi_start, sub_sp, ret, far in span_bodies:
         if check is not None and span_off == check:
             cut = True
-            instructions, body_start = full[2:], start + 10
             needs = True
+            kept = [i for i in full if sub_end <= i.addr < epi_start]
         else:
             cut = False
-            instructions, body_start = full, start + 3
             needs = False
-        if not instructions:
+            kept = [i for i in full
+                    if start + 3 <= i.addr < check_end
+                    or sub_end <= i.addr < epi_start]
+        if not kept:
             # Only a span that was exactly frame, check and
             # epilogue may stand empty: an empty checked
             # procedure regenerates all three (probe STACKCHECK
             # in build/tmp/stackcheck_probe.py); anything else
             # keeps the OMF path.
-            if not cut or body_start != body_end:
+            if not cut or sub_end != epi_start:
                 return None
-        elif instructions[0].addr != body_start \
-                or instructions[-1].end != body_end:
+            body_start = body_end = sub_end
+        else:
+            body_start, body_end = kept[0].addr, kept[-1].end
+        frame = frame_of(kept)
+        middles.append((procedure, start, end, kept, needs, sub_sp,
+                        ret, body_start, body_end,
+                        bool(frame.params) or bool(ret)))
+    caller_map: Dict[int, Tuple[List[int], List[Tuple[Tuple[str, int], ...]]]] = {}
+    if any(needs_rec for _, _, _, _, _, _, _, _, _, needs_rec
+           in middles):
+        bodies_map = {start: full for _, start, _, full, _, _, _, _,
+                      _, _, _ in span_bodies}
+        streams: List[Tuple[str, List[Insn]]] = [
+            ("unit", insns) for insns in bodies_map.values()]
+        pre_relocs = {r for r in rel if r < mz.ip}
+        streams.append(("main", _verified_code(split, pre_relocs)))
+        caller_map = _unit_caller_shapes(paragraph, bodies_map,
+                                         ret_of, far_of, streams)
+    headers: List[str] = []
+    frame_arrays: List[int] = []
+    for procedure, start, end, instructions, needs, sub_sp, ret, \
+            body_start, body_end, needs_rec in middles:
+        if needs_rec:
+            totals, shapes_ = caller_map.get(start, ([], []))
+            got, _ = recover_params(instructions, ret, far_of[start],
+                                    totals, variables, helper_map,
+                                    push_shapes=shapes_)
+            if got is None:
+                return None
+            slots = got
+        else:
+            slots = ()
+        temps = frame_temp_bytes(slots)
+        if temps is None:
             return None
-        frame = frame_of(instructions)
-        if frame.params or frame.param_bytes:
+        array = sub_sp - temps
+        if array < 0 or array % 2:
             return None
         run = tuple(record.offset for record in records
                     if _previous_span_end(start, analysis.spans)
@@ -2294,10 +2524,22 @@ def reconstruct_linked_unit(
                        arrays)
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
-            return None
+            # BASM fallback: vetoes demoted to pooling. Every
+            # veto guards Pascal naming, never bytes, while the
+            # order, stray-literal, and branch gates inside
+            # still decide - so a vetoed shape renders verbatim
+            # where a named one would have guessed, and an
+            # unhoisted run still keeps OMF.
+            shapes = _span_shapes(instructions, ctx, soft_abort=True)
+            if shapes is None:
+                return None
         # A far relocation must remain an assembler instruction to
         # preserve its segment fixup. Reject any target the current
-        # bundle cannot name safely.
+        # bundle cannot name safely. A far call into this same
+        # segment keeps OMF too: no probed spelling reproduces a
+        # same-segment `lcall` (`call Name` assembles near by
+        # site - byte-exact for the manual-far shape, wrong for
+        # a true far transfer, whose fixup a `db` would drop).
         for ins in instructions:
             if ins.reloc and ins.far_call is None:
                 return None
@@ -2305,8 +2547,7 @@ def reconstruct_linked_unit(
                 target_segment, target_offset = ins.far_call
                 if target_segment not in code_units:
                     return None
-                if target_segment == paragraph \
-                        and target_offset not in entries:
+                if target_segment == paragraph:
                     return None
         emitted = _emit_span(instructions, shapes, ctx)
         if emitted is None:
@@ -2319,6 +2560,8 @@ def reconstruct_linked_unit(
         # program's statement parts.
         source_lines = [line.text for line in source_ids]
         procedures.append(procedure)
+        headers.append(param_decl_text(slots))
+        frame_arrays.append(array)
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)
 
@@ -2338,16 +2581,30 @@ def reconstruct_linked_unit(
         # tiling exact (see analysis-log.md 2026-10-08).
         lines.append("var")
         lines.extend(fields)
-    for start, procedure in zip(starts, procedures):
-        # Only observed entries are interface publics, without a
-        # `far` directive (probe FAR in build/tmp/far_probe.py:
-        # interface procedures compile far implicitly, exactly
-        # like the originals that lack it); private spans stay
-        # implementation-only (probe PV in
-        # build/tmp/farcall_probe.py proves `far` there keeps the far
-        # epilogue and the manual-far call shape).
-        if start in entries:
-            lines.append(f"procedure {procedure};")
+    order_index = {start: pos for pos, (start, _)
+                 in enumerate(analysis.spans)}
+    forward_privates: Set[int] = set()
+    for _, start, _, full, _, _, _, _, _, _, _ in span_bodies:
+        for ins in full:
+            if ins.mnemonic == "call" \
+                    and ins.branch_target in order_index \
+                    and order_index[ins.branch_target] \
+                    > order_index[start] \
+                    and ins.branch_target not in entries:
+                forward_privates.add(ins.branch_target)
+    publics = set(entries) | forward_privates
+    for start, procedure, header in zip(starts, procedures, headers):
+        # Interface publics are the observed entries plus any
+        # private span a same-unit call names before its
+        # definition (TPC is single-pass; backward references
+        # need nothing, and manual-far pairs render through the
+        # same near-call rows, so every same-unit `call`
+        # counts). Units that decoded before list entries only
+        # because every span was observed - the same set
+        # either way.
+        if start not in publics:
+            continue
+        lines.append(f"procedure {procedure}{header};")
     lines.append("implementation")
     if dependencies:
         lines.append("uses " + ", ".join(dependencies) + ";")
@@ -2355,15 +2612,26 @@ def reconstruct_linked_unit(
     # no dead restore (nothing follows the last procedure).
     state = True
     span_procs = list(zip(starts, procedures))
-    for (start, procedure), (source_lines, pascal_labels), needs in zip(
-            span_procs, bodies, needs_check):
+    for (start, procedure), (source_lines, pascal_labels), needs, \
+            header, array in zip(span_procs, bodies, needs_check,
+                                headers, frame_arrays):
         if needs != state:
             lines.append("{$S+}" if needs else "{$S-}")
             state = needs
-        if start in entries:
-            lines.append(f"procedure {procedure};")
+        if start in publics:
+            lines.append(f"procedure {procedure}{header};")
         else:
-            lines.append(f"procedure {procedure}; far;")
+            lines.append(f"procedure {procedure}{header}; far;")
+        if array:
+            # Locals TPC rebuilds from declarations (probe FRM):
+            # one dense byte array sizes the dropped `sub sp`
+            # exactly, whatever the original locals were, while
+            # the BASM body keeps addressing `[bp-N]`
+            # numerically. procedures without params but with
+            # locals (sized bare frames) declare the array the
+            # same way.
+            lines.append("var")
+            lines.append(f"  Frame: array[0..{array - 1}] of Byte;")
         if pascal_labels:
             lines.extend(_label_decl(pascal_labels))
         lines.append("begin")

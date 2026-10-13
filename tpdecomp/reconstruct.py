@@ -11,7 +11,7 @@ import re
 import time
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
@@ -1949,10 +1949,68 @@ def _classify_scalar_slot(body: List[Insn], off: int,
     return False, "Word"
 
 
+def frame_temp_bytes(slots: Sequence[ParamSlot]) -> Optional[int]:
+    """Stack bytes TPC reserves for value-string temporaries.
+
+    A by-value string parameter is copied into a callee-side
+    temporary sized maxlen + 1 (probe FRM in build/tmp/frm_probe.py:
+    open strings take 256, `string[20]` takes 22 - the whole
+    frame stays even); every other slot kind (`var`, scalars,
+    LongInt, hidden results) reserves nothing beyond its own
+    stack slot. Returns None for capacities the probe never
+    covered (only open strings are pinned - a capped string
+    cannot prove its alignment rule) and for hidden string
+    results (their frame share is unprobed): callers decline
+    those spans instead of guessing a frame size.
+    """
+    total = 0
+    for slot in slots:
+        if slot.is_var or slot.is_link or slot.is_result:
+            continue
+        if slot.typename != "string":
+            continue
+        if slot.capacity is not None:
+            return None
+        total += 256
+    return total
+
+
+def _hole_covering_arg(push_shapes: Sequence[Tuple[Tuple[str, int], ...]],
+                         base: int, top: int, cursor: int) -> bool:
+    """Whether callers unanimously push a far pointer over a hole.
+
+    Lays each parsed site's push shapes from the top down
+    (first pushed sits highest) and asks what covers
+    `[cursor, cursor + 4)`: True when exactly one far-pointer
+    argument covers it exactly at every site, with at least
+    one site. Anything else - word pushes, partial cover, or
+    no parsed site at all - is False (absence of evidence is
+    not evidence; the totals check below still guards the
+    span). Callers supply only fully-validated parses (each
+    total already equaled the callee's `ret` when parsed).
+    """
+    seen = False
+    for shapes in push_shapes:
+        hi = top
+        cover = False
+        for kind, count in shapes:
+            lo = hi - count * 2
+            if (lo, hi) == (cursor, cursor + 4) and kind == "far":
+                cover = True
+            elif not (hi <= cursor or lo >= cursor + 4):
+                return False
+            hi = lo
+        if hi != base or not cover:
+            return False
+        seen = True
+    return seen
+
+
 def recover_params(body: List[Insn], ret_bytes: int, far: bool,
                    pushes: List[int],
                    variables: Dict[int, Tuple[str, str]],
-                   helpers: Dict[int, HelperShape]
+                   helpers: Dict[int, HelperShape],
+                   push_shapes: Optional[List[Tuple[Tuple[str, int], ...]]] = None,
                    ) -> Tuple[Optional[Tuple[ParamSlot, ...]], str]:
     """Recover a parameter list from frame accesses and call sites.
 
@@ -1960,7 +2018,11 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
     `ret_bytes` the callee-popped total, `far` the `retf` form,
     `pushes` each observed call site's pushed argument bytes,
     and `variables`/`helpers` name global counterparts and
-    runtime-helper fingerprints for consumer analysis. Returns
+    runtime-helper fingerprints for consumer analysis. An
+    optional `push_shapes` carries each fully-validated
+    call site's parsed push shapes in push order; only a
+    unanimous far-pointer cover sizes a 4-byte hole
+    (spelled Pointer). Returns
     the slots in declaration order (highest offset first) plus
     a reason; None with a reason declines.
 
@@ -1982,10 +2044,12 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
     Boolean only with literal/compare evidence). A far slot
     outside the `ret` range feeding a copy-out is a hidden
     string-function result (frame-reclaimed, not popped).
-    Anything else - gaps, overlaps, opaque far slots with no
-    helper-typed consumer, 6-byte slots without real context,
-    accesses past the popped range, caller pushes disagreeing
-    with `ret_bytes` - declines with its reason. Kind
+    Anything else - gaps (a 4-byte hole with unanimous
+    caller far-push cover excepted), overlaps, opaque far
+    slots with no helper-typed consumer, 6-byte slots without
+    real context, accesses past the popped range, caller
+    pushes disagreeing with `ret_bytes` - declines with its
+    reason. Kind
     mismatches never move bytes (slots do that); they only
     rename, so defaults stay conservative.
     """
@@ -2050,6 +2114,23 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
                                        None, False, False))
                 reasons.append(f"unused@{cursor}")
                 cursor += 2
+                continue
+            if hole == 4 and not odd_inside and push_shapes \
+                    and _hole_covering_arg(push_shapes, base, top,
+                                           cursor):
+                # Caller-sized hole: no instruction reads it,
+                # but every agreeing parsed call site pushes
+                # one far-pointer argument exactly over it.
+                # Spelled Pointer, never string: an unused
+                # string would still reserve its temporary, so
+                # a unanimous far shape is the only claim this
+                # rule makes (TPC packs parameters without
+                # padding, and the caller-push check below
+                # still guards the total).
+                slots.append(ParamSlot(cursor, 4, False, "Pointer",
+                                       None, False, False))
+                reasons.append(f"unused-ptr@{cursor}")
+                cursor += 4
                 continue
             return None, f"unaccessed slot at +{cursor}"
         width, positions = touched[cursor]
