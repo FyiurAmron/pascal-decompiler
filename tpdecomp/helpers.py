@@ -118,6 +118,25 @@ _SHAPES_MASKED = [
     ("b42ccd21890e3e0089164000cb000000",
      "ffffffffffffffffffffffffff000000", "randomize", 0, False,
      "Randomize core: seeds RandSeed from the DOS clock, no args"),
+    # OTCHLAN's RTL (System at 1BAEh) is a third build variant:
+    # identical skeletons with relocated data words (see
+    # analysis-log.md 2026-10-13: its StrEqual sits at 0B5Bh
+    # against stock 058Ah). No stock probe can emit these
+    # bytes; homology plus WriteLn-triple call-site context
+    # (always `WriteStr; WriteLn-term; check`, probes WL1/CC3
+    # for the stock spelling) plus the trial-link gate carry
+    # them. Linked bytes at 0840h: BE D6 00 where stock has
+    # BE 50 00 (the terminator's data word).
+    ("558becc45e06b80200bed6008cdae858",
+     "ffffffffffffffffffff0000ffffffff", "text_writeln", 4, True,
+     "WriteLn terminator, OTCHLAN-RTL spelling: file pointer"
+     " only; the data word moves per link"),
+    # Linked bytes at 04F4h: C2 00 where stock has 3C 00
+    # (InOutRes lives at ds:00C2h in OTCHLAN's layout) and a
+    # relocated error-path displacement.
+    ("833ec200007501cba1c200e90dfc8bf4",
+     "ffff0000ffffffff0000ff0000ffffff", "io_check", 0, False,
+     "InOutRes check after I/O, OTCHLAN-RTL spelling"),
 ]
 
 

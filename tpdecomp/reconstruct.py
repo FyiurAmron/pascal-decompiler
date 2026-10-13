@@ -3576,7 +3576,9 @@ def _split_chunks(lines: List[_Line],
     return pieces
 
 
-def _convert_cross_chunk(pieces: List[List[_Line]]) -> None:
+def _convert_cross_chunk(pieces: List[List[_Line]],
+                         bases: Optional[Dict[int, int]] = None,
+                         ) -> None:
     """Rewrite instructions whose label reference leaves their
     piece as data, in place (see _convert_crossed: a TPC asm
     statement cannot reference another statement's labels,
@@ -3589,8 +3591,12 @@ def _convert_cross_chunk(pieces: List[List[_Line]]) -> None:
     the exact bytes of the data form. The offset is the const run
     the block leads with: the procedure's own entry is the start of
     that run, while the original call enters on the span's first
-    instruction. A later piece is undeclared at that point and
-    stays data, as does a call whose target carries no label.
+    instruction. `bases` maps spliced piece indexes to their
+    original entry bytes (see _splice_pre_entry_unit_spans):
+    spliced pieces drop their const run (the unit statements
+    re-pool it), so the surviving lines no longer start there.
+    A later piece is undeclared at that point and stays data,
+    as does a call whose target carries no label.
     """
     home: Dict[int, int] = {}
     piece_start: Dict[int, int] = {}
@@ -3609,8 +3615,13 @@ def _convert_cross_chunk(pieces: List[List[_Line]]) -> None:
                     home.get(t) is not None and home[t] != idx
                     for t in line.refs):
                 target = home.get(line.refs[0]) if len(line.refs) == 1 else None
-                offset = (line.refs[0] - piece_start[target]
-                          if target in piece_start else -1) if target is not None else -1
+                base = bases.get(target) if bases is not None \
+                    and target is not None else None
+                if base is None:
+                    base = piece_start.get(target, None)
+                offset = (line.refs[0] - base
+                          if target is not None and base is not None
+                          else -1)
                 if target is not None and target < idx and offset >= 0 \
                         and line.insn.branch_target == line.refs[0] \
                         and line.insn.mnemonic == "call" \
@@ -4095,6 +4106,8 @@ def _asm_groups_once(data: bytes,
         chunk_nums=chunk_num_conds) if split.pre_entry else []
     pre_param_ends: FrozenSet[int] = frozenset()
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
+    pre_headers: Dict[int, str] = {}
+    pre_bases: Dict[int, int] = {}
     if split.pre_entry and os.environ.get("TPDECOMP_PREENTRY_UNIT"):
         # Recovered parameterized spans cut their own pieces
         # (see _span_pieces): the recovery runs before piece
@@ -4130,7 +4143,7 @@ def _asm_groups_once(data: bytes,
             split.body, code_units=code_units,
             unit_entries=unit_entries, sigs=sigs,
             protected_literals=referenced, recovered=pre_recovered)
-        applied, pre_headers = _splice_pre_entry_unit_spans(
+        applied, pre_headers, pre_bases = _splice_pre_entry_unit_spans(
             split.pre_entry, pre_groups, entries, scan.spans)
         if applied:
             _mark_plain(split.pre_entry, pre_groups, plain_spans)
@@ -4147,7 +4160,7 @@ def _asm_groups_once(data: bytes,
                              literals=record_text, hoisted=hoisted,
                              sigs=sigs, goto_skip=goto_skip,
                              writes=body_write_sites)
-    _convert_cross_chunk(pre_groups + [body_fresh])
+    _convert_cross_chunk(pre_groups + [body_fresh], pre_bases)
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
                  f"{len(body_fresh)} body lines")
@@ -6103,7 +6116,7 @@ def _span_pieces(data: bytes, relocs: Set[int],
 def _splice_pre_entry_unit_spans(
         data: bytes, groups: List[List[_Line]], entries: Dict[int, int],
         spans,
-        ) -> Tuple[Set[int], Dict[int, str]]:
+        ) -> Tuple[Set[int], Dict[int, str], Dict[int, int]]:
     """Replace eligible raw near-span bodies with unit-backend output.
 
     `spans` comes from ``unit_reconstruct.scan_pre_entry_spans``.  The
@@ -6115,13 +6128,17 @@ def _splice_pre_entry_unit_spans(
     splice all-or-nothing - a ret-N neighbour or a trailing data run leaves
     the established pre-entry path untouched.
 
-    Returns (applied, headers): `applied` the spliced span starts,
-    `headers` span start -> `(params)` declaration text for spliced
-    parameterized spans (see param_decl_text), whose wrapper
-    procedure carries the recovered parameters so TPC regenerates
-    the callee-cleaned epilogue. A parameterized span without a
-    declarable slot stays unspliced: a header-less wrapper could
-    not feed its `ret N`.
+    Returns (applied, headers, bases): `applied` the spliced span
+    starts, `headers` span start -> `(params)` declaration text
+    for spliced parameterized spans (see param_decl_text),
+    whose wrapper procedure carries the recovered parameters
+    so TPC regenerates the callee-cleaned epilogue, and
+    `bases` piece index -> original entry byte for spliced
+    pieces (their const run drops from the lines, so the
+    surviving spans no longer start there; see
+    _convert_cross_chunk). A parameterized span without a
+    declarable slot stays unspliced: a header-less wrapper
+    could not feed its `ret N`.
     """
     located = []
     for start, end in _procedure_spans(data):
@@ -6129,6 +6146,9 @@ def _splice_pre_entry_unit_spans(
             located.append((start, end))
     applied: Set[int] = set()
     headers: Dict[int, str] = {}
+    bases: Dict[int, int] = {}
+    backup: Dict[int, List[_Line]] = {}
+    located_starts = {start for start, _ in located}
     for candidate in spans:
         index = entries.get(candidate.start)
         if index is None or not 0 <= index < len(groups):
@@ -6273,11 +6293,32 @@ def _splice_pre_entry_unit_spans(
             # procedure would carry no header), so the same
             # whole-or-nothing applies.
             continue
+        backup.setdefault(index, list(groups[index]))
         groups[index][:] = replacement
         applied.add(candidate.start)
         if decl:
             headers[candidate.start] = decl
-    return applied, headers
+        bases[index] = candidate.run_start
+    for start in list(applied):
+        # A `Pxxxx(...);`/`Pxxxx;` line naming a located
+        # pre-entry span cannot link: bridge wrappers are
+        # TPD_CODE_PREFIX_XX, so no P-name is ever declared
+        # for one. The same spelling aimed at a unit entry
+        # (see attempt_trivial) resolves through the unit's
+        # interface and links clean, so only pre-entry
+        # targets decline here. Rewriting dangling calls into
+        # push-sequences plus TPD piece calls is future work.
+        index = entries.get(start)
+        if index is None:
+            continue
+        if any((m := re.match(r"\s*P([0-9A-F]{4})\b", line.text))
+               and int(m.group(1), 16) in located_starts
+               for line in groups[index]):
+            groups[index][:] = backup[index]
+            applied.discard(start)
+            headers.pop(start, None)
+            bases.pop(index, None)
+    return applied, headers, bases
 
 
 # ---------------------------------------------------------------------------
@@ -7288,19 +7329,34 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         for start, end in _procedure_spans(split.pre_entry):
             if not located_spans or start >= located_spans[-1][1]:
                 located_spans.append((start, end))
+        # Parameterized wrappers: at most one group per span may
+        # carry the header (a split piece would otherwise declare
+        # the parameters twice); the group holding the span's
+        # smallest offset wins, matching the piece the splice
+        # validated whole.
+        header_of: Dict[int, str] = {}
+        if pre_headers:
+            claimants: Dict[int, List[int]] = {}
+            for index, group in enumerate(pre_groups):
+                inside = {s for (s, e) in located_spans
+                          if any(line.span is not None
+                                 and s <= line.span[0] < e
+                                 for line in group)}
+                if len(inside) == 1:
+                    sole = next(iter(inside))
+                    if sole in pre_headers:
+                        claimants.setdefault(sole, []).append(index)
+            for span, indices in claimants.items():
+                first = min(indices, key=lambda i: min(
+                    line.span[0] for line in pre_groups[i]
+                    if line.span is not None))
+                header_of[first] = pre_headers[span]
         for index, group in enumerate(pre_groups):
             needs = check is not None and index in checked
             if needs != state:
                 out.append("{$S+}" if needs else "{$S-}")
                 state = needs
-            decl = ""
-            if pre_headers:
-                inside = [s for (s, e) in located_spans
-                          if any(line.span is not None
-                                 and s <= line.span[0] < e
-                                 for line in group)]
-                if len(inside) == 1 and inside[0] in pre_headers:
-                    decl = pre_headers[inside[0]]
+            decl = header_of.get(index, "")
             out.append(f"procedure TPD_CODE_PREFIX_{index:02X}{decl};")
             if group and (group[0].plain
                           or any(line.stmt for line in group)):
@@ -7357,6 +7413,14 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         span_starts = [start for start, _ in _procedure_spans(split.pre_entry)]
         for index, group in enumerate(pre_groups):
             if index in called:
+                continue
+            if index in header_of:
+                # A parameterized wrapper takes arguments: its
+                # cross-piece callers name it in BASM (see
+                # _convert_cross_chunk) and Pascal callers carry
+                # the arguments, so either way it stays emitted;
+                # a bare begin call could not compile (Error 88)
+                # for lack of arguments.
                 continue
             spans = [line.span for line in group if line.span is not None]
             if not spans:

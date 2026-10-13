@@ -4442,6 +4442,35 @@ and (25, 0) throughout and are omitted.
   this is infrastructure cost, not converted lines -
   applied still stands at [095B, 3EED].
 
+- First parameterized conversion lands end to end
+  (2440, Integer): OTCHLAN-RTL WriteLn/io_check masked
+  fingerprints convert its Write triples (plus 150 main
+  Writes and scan span 396E); it splices with `procedure
+  TPD_CODE_PREFIX_0B(A0: Integer);`, its 8 callers fold
+  to `call TPD_0B + 89h` from the original run base, and
+  the trial gate links it byte-exact mod accepted helper
+  rel-diffs (no region ops across its run, frame, or
+  body). Found and fixed along the way, each gate-caught:
+  bridge trivial calls convert on shape alone against
+  declarations that disagree (13ED's P3CFB takes none -
+  bridge now requires signature backing like the main
+  block, the rest stays BASM); P-names aimed at located
+  pre-entry spans dangle (bridge never declares them)
+  while unit-aimed ones resolve, so the splice declines
+  only the former (396E correctly declines on P30E2);
+  parameterized begin-calls cannot compile (Error 88),
+  so emission skips them (BASM cross-piece refs keep the
+  procedure); cross-chunk Kh must measure from the
+  original run base, not surviving line spans. Boolean
+  call arguments spell True/False. Gates after: flag-off
+  12806/0.8803, flag-on 8862/0.9172 - newly converted
+  statements' literals repool at our part heads instead
+  of the original runs (verbatim program-order moves,
+  net +32B; the per-part pooling converges as bridge
+  pieces become procedures). The newly visible transfers
+  also drop OTCHLAN's P0050 pad, natively per the base
+  probes.
+
 - The 5 run-not-tiled param spans (00B1 013A 0399 13E0
   899E) sit behind empty runs whose gaps read as missed
   short-string records (`04 '****'`, `05 'zrob.'`, `04

@@ -422,7 +422,14 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                                                  "byte"):
                 return None
             return f"{prefix}{entry[0]}"
-        return str(int(src, 16) if src[:2] == "0x" else int(src))
+        value = int(src, 16) if src[:2] == "0x" else int(src)
+        if slot.typename == "Boolean" and value in (0, 1):
+            # Callers push 0/1 for FALSE/TRUE (TPC has no
+            # Boolean literal setup); spelling the value
+            # numerically would not compile against a
+            # Boolean parameter.
+            return "True" if value else "False"
+        return str(value)
     if slot.size == 4:
         if pos + 2 >= len(instructions):
             return None
@@ -1084,8 +1091,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx
 
     def attempt_trivial(pos):
         first = instructions[pos]
+        # Far calls in the bridge link against other units'
+        # declarations (see _splice_pre_entry_unit_spans): without
+        # a signature the shape alone cannot know the arity
+        # (13ED's P3CFB takes none, yet callers push a word),
+        # so only signature-backed entries convert here - the
+        # rest stay BASM, byte-exact as before. Physical units
+        # keep converting on shape alone (custom=True): their
+        # declarations come from the same emitted interface.
         hit = trivial_call(instructions, pos, ctx.entries, ctx.sigs,
-                           custom=True)
+                           custom=ctx.paragraph != -1)
         if hit is None:
             return "next"
         name, args, byte_length = hit

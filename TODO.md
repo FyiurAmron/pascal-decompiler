@@ -199,16 +199,27 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      plumbing (recovered spans cut their own pieces behind
      the flag - 19 to 40 pieces on OTCHLAN; C2 trim;
      splice records `(params)` headers keyed by span start
-     and the TPD wrappers carry them; all synthetic-tested,
-     gates unchanged while applied stays empty). NEXT:
-     per-span row coverage for the aborting bodies (11
-     spans commit zero shapes - Crt/file helper idioms need
-     new probe-verified rows; 30E2 needs a long-half store
-     shape; A803/6B23/9029 stay declined on overlapped
-     vars), then the converted-lines report (scan/applied
-     still [095B, 3EED]; flag-on gate links clean at
-     2228/0.9792 with the 21 extra wrappers, paying back
-     as conversions land).
+     and the TPD wrappers carry them; cross-chunk folds Kh from
+     the original run base; all synthetic-tested). DONE first
+     end-to-end conversion: OTCHLAN WriteLn/io_check RTL
+     fingerprints (masked windows for relocated data words;
+     probe-verified setup bytes; zero spurious hits) convert
+     150 main Writes plus scan spans 2440 (Integer) and 396E;
+     2440 splices with `procedure TPD_CODE_PREFIX_0B(A0:
+     Integer);` and links byte-exact mod accepted helper
+     rel-diffs; 396E correctly declines (dangling P30E2 -
+     call resolution is future work). Gates: flag-off
+     12806/0.8803, flag-on 8862/0.9172 - newly converted
+     statements' literals repool at our part heads instead
+     of the original runs (verbatim moves, net +32B), which
+     converges as bridge pieces become procedures. NEXT:
+     per-span row coverage for the remaining bodies (Crt/
+     file helper idioms need new probe-verified rows; 30E2
+     needs a long-half store shape; A803/6B23/9029 stay
+     declined on overlapped vars), main-decoder
+     call-with-arguments rendering (required before any
+     converting span gains a main-body caller - none do
+     today), then the converted-lines report.
 
 ## Future goals
 

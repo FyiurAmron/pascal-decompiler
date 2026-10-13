@@ -1176,8 +1176,8 @@ def _pre_entry_unit_scan(data, analysis):
       0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36, 0x68BC],
      {("unit-scan-declined", 3), ("literal-run-owned-elsewhere", 1),
       ("literal-run-not-tiled", 1)}),
-    ("OTCHLAN.EXE", 39, [0x095B, 0x3EED],
-     {("unit-scan-declined", 27), ("literal-run-not-tiled", 7),
+    ("OTCHLAN.EXE", 39, [0x095B, 0x2440, 0x396E, 0x3EED],
+     {("unit-scan-declined", 25), ("literal-run-not-tiled", 7),
       ("no-native-shape", 3)}),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
@@ -1194,9 +1194,11 @@ def test_pre_entry_unit_scan_pins(name, hinted, converted,
     ret-N spans admit through shared parameter recovery
     (recover_pre_entry_params) and meet the same shape path
     as plain spans - 15 decline in shapes, 5 on run tiling,
-    1 with no native shape - while the splice still declines
-    has_params pending header work, so applied output stands
-    at [0x095B, 0x3EED]. Pins the experiment's Step 2/3
+    1 with no native shape; the OTCHLAN-RTL WriteLn/io_check
+    fingerprints convert parameterized 2440 (Integer) plus
+    plain 396E alongside [0x095B, 0x3EED], while applied
+    output still gates on splice headers (see
+    _splice_applied). Pins the experiment's Step 2/3
     measurement.
     """
     data = (Path(__file__).parent / name).read_bytes()
@@ -1258,7 +1260,7 @@ def _splice_applied(data, analysis):
         code_units=code_units,
         unit_entries={para: {} for para in code_units},
         protected_literals=_direct_references(split.body))
-    applied, _ = _splice_pre_entry_unit_spans(
+    applied, _, _ = _splice_pre_entry_unit_spans(
         split.pre_entry, pre_groups, entries, scan.spans)
     return applied
 
@@ -1824,8 +1826,11 @@ def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
     Append/Erase/Rename stay at ds:0050h). The plain-procedure
     pieces make transfers visible for real (six WriteLn statements
     in piece 0Bh), so the pad is no longer emitted and the base is
-    native - the same offsets either way. OTCHLAN's transfers stay
-    hidden (three Assigns do not count), so its pad stands first.
+    native - the same offsets either way. OTCHLAN's transfers
+    used to stay hidden (three Assigns do not count), so its
+    pad stood first; the OTCHLAN-RTL WriteLn/io_check
+    fingerprints make its WriteLn transfers visible,
+    dropping its pad the same way while every offset holds.
     """
     from tpdecomp.reconstruct import _Line, _visible_file_io
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -1848,9 +1853,9 @@ def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
     assert "code-referenced Pascal short string at 5186h" not in text
     assert max(len(line) for line in text.splitlines()
                if line.startswith("  WriteLn(")) <= 120
-    assert "  P0050: Word;" in otchlan_text
-    assert otchlan_text.index("  P0050: Word;") < otchlan_text.index(
-        "  G00C4: Word;")
+    assert "P0050" not in otchlan_text     # pad gone: the OTCHLAN-RTL
+    assert "WriteLn(G5A02" in otchlan_text  # WriteLn/io_check fingerprints
+    assert "  G00C4: Word;" in otchlan_text  # layout unchanged either way
     assert not _visible_file_io([], [[_Line("  G01D6 := 11;", stmt=True)]])
     assert _visible_file_io([], [[_Line("  Writeln(T, S);", stmt=True)]])
     assert not _visible_file_io(
@@ -5412,6 +5417,42 @@ def test_helper_shapes_survive_small_fixtures():
             "text_write_str", "text_writeln", "io_check"} <= names
 
 
+def test_otchlan_rtl_writeln_iocheck_variants(otchlan_analysis):
+    """OTCHLAN's RTL spells WriteLn/io_check with moved data words.
+
+    Its System (1BAEh) is a third build variant: identical
+    skeletons to stock (text_writeln's `les bx,[bp+6]` plus
+    `mov si` plus call; io_check's `cmp [InOutRes],0` plus
+    error jump) with relocated words only. Both fingerprint
+    at their real offsets with stock pops/framed facts, and
+    the masked windows add no hits to BOMBKI's stock System
+    (whose text_writeln/io_check stay exactly at
+    0x5DD/0x291).
+    """
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse
+    otchlan = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    art, _, system_seg, _, _ = analyse(otchlan)
+    mz = parse_mz(otchlan)
+    bounds = dict(mz.relocation_segment_ranges())
+    found = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    assert found[0x840].name == "text_writeln"
+    assert found[0x840].pops == 4 and found[0x840].framed
+    assert found[0x4F4].name == "io_check"
+    assert found[0x4F4].pops == 0 and not found[0x4F4].framed
+    bombki = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    bmz = parse_mz(bombki)
+    bbounds = dict(bmz.relocation_segment_ranges())
+    bfound = shape_offsets(
+        bmz.image[0x1C71 * 16:bbounds[0x1C71] * 16])
+    assert {o for o, s in bfound.items()
+            if s.name == "text_writeln"} == {0x5DD}
+    assert {o for o, s in bfound.items()
+            if s.name == "io_check"} == {0x291}
+
+
 def test_tpc_rejected_spellings_become_data():
     """Capstone spellings TPC rejects: Error 5 for xlatb/int1, Error 155 over 7Fh."""
     from tpdecomp.disasm import basm
@@ -5720,17 +5761,51 @@ def test_splice_records_param_headers():
     candidate = PreEntrySpan(0, end, 0, (), tuple(body), (),
                              True, True, slots)
     groups = [group]
-    applied, headers = _splice_pre_entry_unit_spans(
+    applied, headers, bases = _splice_pre_entry_unit_spans(
         data, groups, {0: 0}, [candidate])
     assert applied == {0}
     assert headers == {0: "(A0: Word)"}
+    assert bases == {0: 0}
     groups = [[_Line("{ head }")] + body]
-    applied, headers = _splice_pre_entry_unit_spans(
+    applied, headers, bases = _splice_pre_entry_unit_spans(
         data, groups, {0: 0},
         [PreEntrySpan(0, end, 0, (), tuple(body), (), True,
                       True, ())])
     assert applied == set()
     assert headers == {}
+    assert bases == {}
+
+
+def test_splice_declines_dangling_p_calls():
+    """Candidates calling unconverted pre-entry spans stay unspliced.
+
+    Bridge wrappers are TPD_CODE_PREFIX_XX: a `Pxxxx(...)`
+    line aimed at a located pre-entry span can never link,
+    while the same spelling aimed at a unit entry resolves
+    through the unit's interface. The group restores
+    byte-identically (the splice is all-or-nothing).
+    """
+    from tpdecomp.reconstruct import ParamSlot, _Line, _splice_pre_entry_unit_spans
+    from tpdecomp.unit_reconstruct import PreEntrySpan
+    data = (b"\x55\x89\xe5\xb8\x04\x00\x9a\x00\x00\x00\x00"
+            b"\x83\xec\x04\x90\x90\x5d\xc2\x02\x00")
+    end = len(data)
+    head = [_Line("{ head }")]
+    body = [_Line("  P0000(1);", nbytes=6, span=(3, 9), stmt=True),
+            _Line("    nop", nbytes=1, span=(9, end - 3), stmt=True)]
+    group = head + [_Line("    push bp", nbytes=1, span=(0, 1)),
+                    _Line("    mov bp, sp", nbytes=2, span=(1, 3))]
+    before = list(group)
+    slots = (ParamSlot(4, 2, False, "Word", None, False, False),)
+    candidate = PreEntrySpan(0, end, 0, (), tuple(body), (),
+                             True, True, slots)
+    groups = [group]
+    applied, headers, bases = _splice_pre_entry_unit_spans(
+        data, groups, {0: 0}, [candidate])
+    assert applied == set()
+    assert headers == {}
+    assert [line.text for line in groups[0]] == \
+        [line.text for line in before]
 
 
 def test_ledger_masked_diffs():
