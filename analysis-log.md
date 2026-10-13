@@ -4365,3 +4365,25 @@ and (25, 0) throughout and are omitted.
   variable triage for the aborting bodies, splice headers
   with ret-N piece cuts (C2 trim), and main-decoder call
   sites - then the converted-lines report.
+
+- Param shape rows land in the unit decoder (wiring
+  half): attempt_param_cond commits `cmp [bp+OFF], IMM ;
+  je/jne` on a recovered slot (Boolean cmp-0 renders
+  `if A0`/`if not`, Char renders quoted, Byte/Word/
+  Integer render `=`/`<>`; only equality jumps; the
+  shared weak-condition path owns join/body/label rules
+  and the cap), and attempt_param_call renders
+  `Pxxxx(args)` through the shared call_with_args family
+  (word immediates, named globals, pushed memory words,
+  global string/text pointers, owned string literals;
+  caller locals, computed values and reals fall through
+  to BASM; the undefined-target guard aborts like
+  near_call). Both rows stay dormant without slots, and
+  production pins do not move (the 21 still decline on
+  their bodies' own aborts: unmodeled variables in the
+  helper/write shapes, the per-span triage that comes
+  next). Proven at the shape layer by
+  test_param_cond_spells_boolean_param and
+  test_param_call_renders_pushed_literal; fast suite 209
+  green with both trial-link gates standing by
+  construction (no emission change).

@@ -189,14 +189,18 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      in shapes, 5 on run tiling, 1 with no native shape;
      shared param spellings param_slot_name/param_decl_text
      plus the _call_push_total counter pinned in
-     test_static). NEXT: param-aware shape rows
-     (call_with_args rendering plus [bp+N] conditions),
-     per-span variable triage for the aborting bodies,
-     splice headers (procedure TPD_CODE_PREFIX_XX(params)),
-     ret-N piece cuts with C2 trimming, and main-decoder
-     call sites; (5) a per-span converted-lines report
-     on the 21 once wired (scan/applied still [095B,
-     3EED]).
+     test_static) plus two param-aware unit rows
+     (attempt_param_cond for cmp-[bp+N]/je-jne headers via
+     the shared weak-condition path, attempt_param_call
+     for Pxxxx(args) via the shared call_with_args family
+     with literal/global/literal-string arguments; both
+     decline to BASM on anything unnameable and stay
+     dormant on param-less spans). NEXT: per-span variable
+     triage for the aborting bodies, splice headers
+     (procedure TPD_CODE_PREFIX_XX(params)), ret-N piece
+     cuts with C2 trimming, and main-decoder call sites;
+     (5) a per-span converted-lines report on the 21 once
+     wired (scan/applied still [095B, 3EED]).
 
 ## Future goals
 

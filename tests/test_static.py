@@ -5575,6 +5575,68 @@ def test_call_push_total_counts_across_computes():
     assert _call_push_total(far, 3, False) == 4
 
 
+def _param_shapes_ctx(slots, spans=(0x100,), entries=None):
+    """Minimal span context with recovered parameter slots."""
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _SpanCtx
+    return _SpanCtx(
+        {}, {}, "", {}, (), (), spans,
+        {-1: dict(entries or {})}, {-1: dict(entries or {})},
+        {}, None, -1, 0x100, 0x200, {}, {},
+        {0x100: tuple(slots)}, tuple(slots))
+
+
+def test_param_cond_spells_boolean_param():
+    """A cmp-0 jump on a Boolean param commits an if header.
+
+    The param-aware condition row fires where the numeric
+    rows cannot (no variable table names `[bp+N]`): `cmp
+    b, 0; je` renders `if A0 then`, `jne` renders `if not`.
+    """
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _span_shapes
+    slots = (ParamSlot(4, 2, False, "Boolean", None, False, False),)
+    body = [Insn(0x100, b"\x80\x7E\x04\x00", "cmp",
+                 "byte ptr [bp + 4], 0"),
+            Insn(0x104, b"\x74\x03", "je", "0x109"),
+            Insn(0x106, b"\xB8\x01\x00", "mov", "ax, 1")]
+    body[1].branch_target = 0x109
+    ctx = _param_shapes_ctx(slots, entries={0x100: "P0100"})
+    ctx = ctx.__class__(**{**ctx.__dict__, "body_start": 0x100,
+                           "body_end": 0x109})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.conds[0x100][1] == "  if A0 then"
+    body[1] = Insn(0x104, b"\x75\x03", "jne", "0x109")
+    body[1].branch_target = 0x109
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.conds[0x100][1] == "  if not A0 then"
+
+
+def test_param_call_renders_pushed_literal():
+    """A push-then-call to a recovered span commits P(args).
+
+    `mov ax, 5; push ax; call` against an Integer slot
+    renders `P0100(5);` through the shared call_with_args
+    family; unnameable arguments leave the site for BASM.
+    """
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _span_shapes
+    slots = (ParamSlot(4, 2, False, "Integer", None, False, False),)
+    body = [Insn(0x200, b"\xB8\x05\x00", "mov", "ax, 5"),
+            Insn(0x203, b"\x50", "push", "ax"),
+            Insn(0x204, b"\xE8\x00\x00", "call", "0x100")]
+    body[2].branch_target = 0x100
+    ctx = _param_shapes_ctx(slots, spans=(0x100, 0x200),
+                            entries={0x100: "P0100"})
+    ctx = ctx.__class__(**{**ctx.__dict__, "body_start": 0x200,
+                           "body_end": 0x207})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x200][1] == ["  P0100(5);"]
+
+
 def test_ledger_masked_diffs():
     """Relocation-site words never count; size deltas do."""
     from tpdecomp.ledger import masked_diffs
