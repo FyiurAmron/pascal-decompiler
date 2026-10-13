@@ -4395,15 +4395,18 @@ and (25, 0) throughout and are omitted.
   write/file/str shapes want modeled Text/string/long
   variables and exact helper spellings; e.g. 2440/30E2/
   40B0/4919 name nothing at all) - while 30E2 aborts in
-  word_const on `mov word ptr [0x5884], 1` (0x5884's
-  longint pair half 0x5886 is unmodeled), 4CBD aborts in
+  word_const on `mov word ptr [0x5884], 1` (0x5884 is a
+  recorded longint with 0x5886, whose covered-but-unnamed
+  half no word shape honors), 4CBD aborts in
   str_assign, and A803 aborts in str_eq on 0xDC (the
   known live-byte-var overlap, declined permanently
   with 6B23/9029). Absolute-reference coverage is
-  otherwise complete (at most 0x5886 missing). So the
+  otherwise complete (only the covered half 0x5886 lacks
+  a name). So the
   remaining body work is row coverage for the spans'
   helper-call idioms (Crt/file/str-insert spellings
-  around Text 0x5A02 and friends) plus the 0x5884/0x5886
-  longint evidence - per-span shape work, not parameter
-  work. Splice headers, ret-N piece cuts, and
-  main-decoder call sites follow once bodies convert.
+  around Text 0x5A02 and friends) plus long-half stores
+  (0x5884-style halves no word shape honors) - per-span
+  shape work, not parameter work. Splice headers, ret-N
+  piece cuts, and main-decoder call sites follow once
+  bodies convert.
