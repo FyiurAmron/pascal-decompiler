@@ -4514,6 +4514,24 @@ and (25, 0) throughout and are omitted.
   frame check, so gates and pins hold while headers plus
   far-call rendering come next.
 
+- FARFR probes close far-epilogue mechanics: TPC 7.01
+  regenerates the bare frame, the check (default $S+),
+  and callee-cleaned `retf N` from declared params for
+  interface (implicit-far) procedures with 0/1/2 params
+  and locals (`5D CB`, `5D CA 02 00`, `mov sp,bp / pop bp
+  / CA 06 00` for word+string+local), and explicit-`far`
+  private procedures with params identically (`5D
+  CA 02 00`, probe FARFR2). No new probe gaps: unit
+  emission can reuse the near-side model (drop
+  frame/check/epilogue, TPC appends) unchanged. Unit
+  demand stands surveyed (0D57 43/49 parameterized spans
+  and friends, dominantly single far pointers at +6).
+  Staged next: gradual units (per-span assembler
+  fallback instead of whole-unit OMF, so 0D57:1B83 can
+  declare its string param without converting all 49
+  spans), then headers, far-call rows, and 30E2's
+  literal via the reconstructed interface.
+
 - Per-span blocker table for the 21 (scan stage; applied
   stands [095B, 2440, 3EED], 396E declines on dangling
   P30E2): converts 2440 (Integer, byte-exact mod helper
