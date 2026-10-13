@@ -524,10 +524,12 @@ analysis-log.md 2026-10-04). A piece runs to the span's own
 final plain RET: TPC appends a plain RET to every
 `assembler;` procedure, and _trim_piece drops the original
 byte so the appended one replaces it instead of shifting the
-code that follows. A span ending in `ret N` cannot be cut
-(TPC's RET carries no parameter count) and joins the next
-cuttable span's piece; the trailing const run joins the last
-piece; a pre-entry with no cuttable span falls back to the
+code that follows. A span ending in `ret N` is a parameterized
+procedure (TPC's convention is callee-cleaned - declared
+parameters make TPC regenerate the epilogue itself); until
+the decoder recovers parameters it joins the next cuttable
+span's piece; the trailing const run joins the last piece;
+a pre-entry with no cuttable span falls back to the
 RET-aligned chunker. Blocks take no frame and no StackCheck
 under both {$S+} and {$S-}.
 
@@ -853,20 +855,22 @@ Far calls into bundled units inside
 converted spans lower to `Pxxxx;` statements (valid
 through the uses clause, same far-call bytes). Pins:
 BOMBKI 19 hinted / 14 converted / 5 rejected,
-OTCHLAN 39 / 1 / 38 (test_pre_entry_unit_scan_pins);
+OTCHLAN 39 / 2 / 37 (test_pre_entry_unit_scan_pins);
 four BOMBKI spans (16EF 1C2A 43A5 5C36) link
 byte-safe through the bundle gate (shift-tolerant
-match 0.7297 -> 0.7311, diffs 34342 -> 34066).
+match 0.7297 -> 0.7317, diffs 34342 -> 33980), and
+OTCHLAN 095B plus 3EED link through the OTCHLAN gate
+(match 0.9778 -> 0.9822, diffs 2374 -> 1900).
 Ten of the fourteen BOMBKI conversions are already
 plain-converted by the main path through the same
 shared recognizers, so the bridge is an increment,
 not a replacement. The 21 OTCHLAN not-plain-near-
-frame spans are callee-cleaned (`ret N` pops the
-parameters; TPC's Pascal convention is caller-
-cleaned with a plain appended RET) and so
-unconvertible byte-faithfully; the 13 unit-scan-
-declined OTCHLAN spans read and write locals
-through [bp-N], which needs a frame-relative
+frame spans are parameterized procedures (`ret N`
+pops the parameters - TPC's Pascal convention is
+callee-cleaned, so declared parameters regenerate it;
+see the 2026-10-13 retraction in analysis-log.md);
+the 13 unit-scan-declined OTCHLAN spans read and write
+locals through [bp-N], which needs a frame-relative
 variable model, bp-relative shape patterns, a
 param/local declaration in the spliced header, and
 a caller-side multi-argument near-call row - a

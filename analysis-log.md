@@ -4267,3 +4267,33 @@ and (25, 0) throughout and are omitted.
   passed, 2 skipped. Smoke de.py --only-main 3.2s.
   Permanently declined: 6B23/9029 (StrEqual targets
   overlapped by live byte vars).
+
+- Retraction: the ret-N "dead end" verdict of 2026-10-13
+  was false, and it is withdrawn in full. The claim said
+  the 21 OTCHLAN not-plain-near-frame spans are
+  unconvertible because TPC's Pascal convention is
+  caller-cleaned (push args; call; add sp, N) while the
+  spans are callee-cleaned (ret N). The first half was
+  correct observation - 54 calls to ret-N spans with zero
+  caller cleanup - and the conclusion contradicted it:
+  callee cleanup IS the Turbo Pascal convention. The
+  falsification that should have preceded the verdict took
+  one small program (build/tmp/retconv_probe.py): TPC 7.01
+  compiles `procedure P(a, b: integer; var c: longint;
+  s: string)` to a body ending `mov sp,bp / pop bp /
+  ret 0Ch`, call sites push the four arguments and carry
+  nothing after the call, and `function F(x: longint)`
+  ends `ret 4` with the result in DX:AX. No cdecl-style
+  `add sp, N` exists in TPC output; frame_of() already
+  knew the real ABI (params pushed in declaration order,
+  last closest to bp at +4, value slots 2 bytes, far
+  pointers 4, locals downward, N from `ret N`) - the
+  verdict was reached by reasoning about the convention
+  from memory instead of compiling the test, and it
+  contradicted evidence already in the repo. The 21 spans
+  are parameterized procedures: a decoder gap (no
+  parameter recovery, no call-with-arguments recognizer,
+  no param/local header in the splice), tracked in TODO
+  item 6. The old "caller-cleaned" wording is corrected
+  wherever it stood (TODO, implemented-features); the 54
+  calls remain valid entry evidence.

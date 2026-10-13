@@ -49,6 +49,15 @@ instead, except when reproducing a direct quotation verbatim.
   out); full verification is `pytest -m ""`.
 - Verify the worktree, then commit and push when the current task is complete.
 
+## Working practices
+
+- A "proven dead end", "cannot be reproduced by TPC" or "unconvertible"
+  verdict requires a falsification attempt against the real compiler: the
+  smallest program that should produce the pattern, compiled with TPC and
+  compared byte-for-byte. Inference from convention, memory or other
+  compilers is not proof. State the premise being relied on and show the
+  compile that tests it.
+
 ## Autonomy
 
 Do not stop after completing an intermediate task. Continue autonomously with

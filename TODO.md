@@ -63,10 +63,13 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      patched TPUs (consume tools/tpXYZ.patches).
    - Rebase OTCHLAN 1B4Ch entries (its video-detect region
      carries a game patch, so entry rebasing is unproven
-     there). Its System segment matches the in-repo
-     TURBO.TPLs byte-for-byte mod fixups - StackCheck at
-     0530 is stock, not a toolchain blocker (see
-     analysis-log 2026-10-11).
+     there). Its System segment does NOT match either
+     bundled toolchain (TPC 7.0 and 7.01 both place
+     StrEqual at 058Ah and StackCheck at 02CDh; OTCHLAN
+     has 0B5Bh/0530h - probe build/tmp/helper70_probe.py),
+     so regenerated helper calls carry a 2-byte offset
+     diff each: accepted as irreducible (the baseline
+     already carries 90), never as layout.
 
 4. Statement patterns to native Pascal with probe-verified
    codegen, one pattern family at a time. Each pattern needs
@@ -102,8 +105,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 5. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 3's
      remaining image/entry work above).
-   - Multi-argument call shapes when a 2+-push site appears
-     (none observed; BGI-style coverage).
+   - Multi-argument call shapes: covered by the
+     parameterized-procedures item under 6 (2+-push sites
+     are observed - the ret-N spans' callers).
 
 6. Pseudo-unit pre-entry bridge (experimental, off by
    default behind TPDECOMP_PREENTRY_UNIT; verdict
@@ -114,7 +118,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    piece that starts before its run lets 16EF and 5C36
    through, so BOMBKI splices 4 of 19 spans (16EF 1C2A
    43A5 5C36; trial-link gate links clean, diffs 34342 ->
-   34066, shift-tolerant match 0.7297 -> 0.7311). The
+   33980, shift-tolerant match 0.7297 -> 0.7317). The
    earlier "5A1C-66E6 overlap" on 5C36 was a debug-script
    coordinate artifact; the shipped splice already used
    pre-entry offsets. OTCHLAN splices 2 of 39 spans (095B
@@ -123,14 +127,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    1900, match 0.9778 -> 0.9822. Remaining, in demand order:
    - Frame-relative locals and parameters ([bp-N] and
      [bp+...]): 11 OTCHLAN unit-scan-declined spans
-     (standard frames, plain ret, caller-cleaned, so
-     convertible in principle) whose bodies touch locals
-     through [bp-N]. 095B (2-byte frame, one byte local)
-     converts with NO local declarations: its bp touches
-     sit in BASM-poolable positions, so an explicit-frame
-     splice ($S-, prologue middle and epilogue explicit,
-     raw frame and final pop dropped, TPC regenerates only
-     the bare frame and `pop bp; ret` - probes P1/P2/P3 in
+     (standard frames, plain ret, so convertible in
+     principle) whose bodies touch locals through [bp-N].
+     095B (2-byte frame, one byte local) converts with NO
+     local declarations: its bp touches sit in
+     BASM-poolable positions, so an explicit-frame splice
+     ($S-, prologue middle and epilogue explicit, raw frame
+     and final pop dropped, TPC regenerates only the bare
+     frame and `pop bp; ret` - probes P1/P2/P3 in
      build/tmp/epilogue_probe.py) keeps every byte while
      the converted statements name the run literals.
      Needs per span, in demand order: short-string/global
@@ -142,34 +146,30 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      model with type inference, bp-relative shape
      patterns, and a var declaration in the spliced
      header); a caller-side multi-argument near-call row
-     (push args; call; add sp, N -> proc(args);) for the
-     param spans (none converting yet; the splice declines
-     [bp+N] outright). Major cross-backend feature;
-     BOMBKI (all zero-parameter spans) gains nothing
-     from it. Permanently declined: 6B23 and 9029 (their
-     StrEqual compares name bytes overlapped by live byte
-     vars - 0xD38/0xDC); the other 10 declined spans (8 bp
-     plus 396E/3D40) wait on naming shapes for their run
-     literals and, for the Write/Read file-helper spans,
-     the named-locals model.
-   - _Line-level emission from the unit renderer is
-     done: the renderer emits identity-bearing _Line
-     objects (statement/instruction lines metered at the
-     real Error-124 rates), the splice appends them
-     directly (no span-less label-line workaround), and
-     _try_pascal_label resolves jumps already spelled
-     against their Pascal label instead of dissolving
-     them to data. Trial-link gate links clean and wins
-     on every measure (diffs 34066 -> 33980, match
-     0.7311 -> 0.7317); the exposed StackCheck pair now
-     drops through the designed mixed-piece path (TPC
-     regenerates frame and check under {$S+}).
-   - Closed: the 21 OTCHLAN ret-N spans are callee-cleaned
-     (verified 54 calls, zero caller add sp) and TPC's
-     Pascal convention is caller-cleaned with a plain
-     appended RET, so they are unconvertible byte-
-     faithfully - not a decoder gap. The "21 + 22 of 39"
-     demand evidence overcounted them.
+     (push args; call, callee cleans -> proc(args);) for
+     the param spans (none converting yet; the splice
+     declines [bp+N] outright). Major cross-backend
+     feature; BOMBKI (all zero-parameter spans) gains
+     nothing from it. Permanently declined: 6B23 and 9029
+     (their StrEqual compares name bytes overlapped by
+     live byte vars - 0xD38/0xDC); the other 10 declined
+     spans (8 bp plus 396E/3D40) wait on naming shapes
+     for their run literals and, for the Write/Read
+     file-helper spans, the named-locals model.
+   - Parameterized procedures (ret N): the 21 OTCHLAN
+     not-plain-near-frame spans plus any unit spans with
+     parameters. TPC's Pascal convention is callee-cleaned
+     (push args; call, callee pops N). Needs, in order:
+     (1) a TPC-compiled fixture corpus pinning
+     parameter/frame/call bytes (value/var/string/
+     function-result/near/far/nested/locals forms);
+     (2) parameter recovery from N plus frame accesses
+     (sizes, order, var vs value, string copy idiom,
+     function result) with explicit ambiguity rules;
+     (3) a call-with-arguments recognizer family (push
+     sequences then call -> P(args)); (4) wiring through
+     both decoders via shared recognizers, never raw
+     `ret N`; (5) a per-span report on the 21.
 
 ## Future goals
 
