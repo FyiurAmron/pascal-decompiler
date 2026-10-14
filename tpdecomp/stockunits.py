@@ -746,18 +746,29 @@ def find_matching_record(directory, stem: str, text: str
                          ) -> Optional[Tuple[str, str]]:
     """(patch filename, tpu filename) of an identical record, else None.
 
-    Scans <stem>.tpu.patch.N from 1 upward; a byte-identical
-    record reuses its index, anything else keeps looking.
-    Missing directories simply hold nothing.
+    Scans <stem>.tpu.patch.N from 1 upward; a record with equal
+    fields reuses its index, anything else keeps looking.
+    Comparison is semantic (parsed fields, so comment-only
+    differences never fork a duplicate). Missing directories
+    simply hold nothing.
     """
     directory = Path(directory)
+    try:
+        want = parse_patch_file(text)
+    except ValueError:
+        return None
     index = 1
     while True:
         patch_name = f"{stem}.tpu.patch.{index}"
-        if not (directory / patch_name).exists():
+        try:
+            body = (directory / patch_name).read_text()
+        except OSError:
             return None
-        if (directory / patch_name).read_text() == text:
-            return patch_name, f"{stem}.tpu.{index}"
+        try:
+            if parse_patch_file(body) == want:
+                return patch_name, f"{stem}.tpu.{index}"
+        except ValueError:
+            pass
         index += 1
 
 

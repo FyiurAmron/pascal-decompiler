@@ -4542,6 +4542,29 @@ def test_stock_patch_roundtrip(tmp_path):
         parse_patch_file("[patch]\nunit = Crt\n")
 
 
+def test_find_matching_record_ignores_comments(tmp_path):
+    """Record identity is semantic, not textual.
+
+    A stored record matches scan text with different comment
+    lines; different spans (or malformed files) never match.
+    Uses shipped record 2 (needs it present, no toolchain).
+    """
+    from tpdecomp.stockunits import find_matching_record
+    body = Path("tools/tp701.patches/crt.tpu.patch.2").read_text()
+    (tmp_path / "crt.tpu.patch.1").write_text(body)
+    stripped = "\n".join(
+        line for line in body.splitlines()
+        if not line.startswith("#")) + "\n"
+    assert stripped != body
+    assert find_matching_record(
+        tmp_path, "crt", stripped) == ("crt.tpu.patch.1", "crt.tpu.1")
+    other = stripped.replace("offset = 0x2C", "offset = 0x2D", 1)
+    assert other != stripped
+    assert find_matching_record(tmp_path, "crt", other) is None
+    (tmp_path / "crt.tpu.patch.1").write_text("not a record\n")
+    assert find_matching_record(tmp_path, "crt", stripped) is None
+
+
 @pytest.mark.parametrize("directory,index,builds,pins", [
     ("tools/tp701.patches", 2, ("7.01", "7.0"), [
         (0x29, "a2", "a3"),
