@@ -96,6 +96,13 @@ _SHAPES: List[tuple] = [
      " args while the frame teardown reclaims the result"
      " (the FS2 rule in recover_params). Index clamps"
      " below to 1, count below to 0, overruns to empty."),
+    ("fc8bdc36c47f06b001aa368a4704aaca", "str_of_char", 2, False,
+     "Char-to-string core: S := c stores [1][byte] through a"
+     " hidden dest pointer (probe CHSTR on stock 7.01, same"
+     " bytes in OTCHLAN at 0B86h and BOMBKI at 0A02h)."
+     " Frameless stack-arg convention like str_copy: `retf 2`"
+     " pops the byte while the dest persists for chains, so"
+     " pops counts the nominal 2 only"),
 ]
 
 # (16-byte core at entry + 3, name, pops, framed, note) for helpers

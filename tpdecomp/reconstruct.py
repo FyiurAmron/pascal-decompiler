@@ -2286,6 +2286,94 @@ def _call_push_total(code: Sequence[Insn], n: int, far: bool = False) -> int:
     return total
 
 
+def _skip_pushed_args(code: Sequence[Insn], j: int, count: int,
+                      pops: Callable[[int], Optional[int]],
+                      budget: List[int]) -> Optional[int]:
+    """Index below `count` pushed bytes, else None.
+
+    Backward helper for chain-aware push counting: skips the
+    pushed arguments a known call consumed (computes between
+    pushes ignored, nested calls skipped by their own pops
+    recursively). Jumps, returns, unknown calls, and the
+    stream start end the walk (None): the bytes below belong
+    to another path or an unmodeled convention. `budget`
+    caps total visited instructions (hang guard, not a
+    semantic limit).
+    """
+    need = count
+    while need > 0:
+        if budget[0] <= 0 or j < 0:
+            return None
+        budget[0] -= 1
+        ins = code[j]
+        if ins.mnemonic == "push":
+            need -= 2
+            j -= 1
+        elif ins.mnemonic in ("call", "lcall"):
+            sub = pops(j)
+            if sub is None:
+                return None
+            inner = _skip_pushed_args(code, j - 1, sub, pops, budget)
+            if inner is None:
+                return None
+            j = inner
+        elif ins.mnemonic in _FLOW_OPS:
+            return None
+        else:
+            j -= 1
+    return j if need == 0 else None
+
+
+def _chain_push_total(code: Sequence[Insn], n: int, ret: int,
+                      far: bool = False,
+                      pops: Optional[Callable[[int], Optional[int]]] = None
+                      ) -> int:
+    """Pushed argument bytes feeding the call at `n`, chain-aware.
+
+    Backward exact-peels `ret` bytes: every `push` counts 2
+    (computes ignored, like `_call_push_total`), and calls
+    with known pops are skipped past their consumed args
+    instead of stopping the walk - a chain-split argument
+    (`push A1`, balanced call, `push A2`) and persisting
+    residue (a callee that pops less than its callers
+    pushed, like the str_append dest or a hidden string
+    result) both resolve exactly, where the flow-break rule
+    undercounts. Unknown calls, jumps, returns, and loops
+    still stop it (today's rule), as does the stream start;
+    anything short of `ret` returns short, and only an exact
+    `ret` validates downstream. Without `pops` every call
+    stops it, exactly like `_call_push_total` except for the
+    wider walk bound (400, hang-guarded - chain residue
+    spans farther than one setup run).
+    """
+    k = n - 1
+    if far and n >= 1 and code[n - 1].text == "push cs":
+        # Manual-far synthesis, not an argument (shared rule
+        # with `_call_push_total`).
+        k = n - 2
+    total = 0
+    budget = [400]
+    while total < ret and k >= 0 and budget[0] > 0:
+        budget[0] -= 1
+        ins = code[k]
+        if ins.mnemonic == "push":
+            total += 2
+            k -= 1
+        elif ins.mnemonic in ("call", "lcall"):
+            sub = pops(k) if pops is not None else None
+            if sub is None:
+                break
+            nxt = _skip_pushed_args(code, k - 1, sub, pops, budget)
+            if nxt is None:
+                break
+            k = nxt
+        elif ins.mnemonic in _FLOW_OPS:
+            break
+        else:
+            k -= 1
+    return total
+
+
 def param_slot_name(index: int) -> str:
     """Pascal name of the index-th recovered parameter (shared).
 

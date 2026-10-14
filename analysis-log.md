@@ -4641,6 +4641,33 @@ and (25, 0) throughout and are omitted.
   Pre-entry gaps (TODO item 2's 00B1 class) keep their own
   turn: same mechanism, needs its own reference proof.
 
+- Chain dataflow (backward exact-peel with skip-known-pops):
+  `_chain_push_total` counts a call's own `ret` bytes
+  backward, skipping each known call's consumed args
+  (nested calls recursively) instead of stopping at the
+  flow break - split chains (`push A1`, balanced call,
+  `push A2`) and persisting residue (str_append dest,
+  hidden string results, manual-far-adjacent leftovers)
+  resolve exactly where push-counting undercounts.
+  Unknown calls, jumps, returns, and loops still stop it;
+  short returns short; only exact totals validate. Pops
+  come from unit tails, pre-entry tails, and fingerprinted
+  System cores; chained-position variants only ever
+  decline here, never corrupt (shells derive from tails).
+  Pre-entry and main paths keep the frozen heuristic.
+  Result: all 142 artifact sites count exactly (was 11
+  push-declines), and 0D57 recovers 43/43 parameterized
+  spans (0573/1A17/1F34/47F5 unanimous, incl. 47F5's
+  Boolean and 55CA riding the char core's dest).
+  `str_of_char` fingerprinted for it (S := c core, probe
+  CHSTR stock-identical, OTCHLAN 0xB86 / BOMBKI 0xA02,
+  zero-spurious both binaries, pops 2 with dest
+  persisting like str_copy). Remaining declines are
+  honest: 55CA needed the fingerprint (done); 16CF has
+  exact counts (102) but two holes without parseable
+  shapes; 01FC counts exact (64) but reads outer frames
+  (nested, plus holes). Gates identical on all flags.
+
 - Per-span blocker table for the 21 (scan stage; applied
   stands [095B, 2440, 3EED], 396E declines on dangling
   P30E2): converts 2440 (Integer, byte-exact mod helper

@@ -5488,7 +5488,7 @@ def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
 
 
 def test_helper_shapes_bombki_system():
-    """Entry-shape catalog: 20 runtime helpers by body fingerprint.
+    """Entry-shape catalog: 21 runtime helpers by body fingerprint.
 
     Offsets move per program (block linking) but bodies do not;
     5 of the original 7 verify byte-identically in small tp70 fixtures
@@ -5512,7 +5512,7 @@ def test_helper_shapes_bombki_system():
     found = shape_offsets(system)
     assert {s.name for s in found.values()} == {
         "str_eq", "str_insert", "str_copy", "str_append",
-        "str_copy_fn",
+        "str_copy_fn", "str_of_char",
         "file_assign", "file_open_reset",
         "file_open_rewrite",
         "text_write_str", "text_writeln", "io_check",
@@ -5666,6 +5666,32 @@ def test_stock_copy_function_core():
             mz.image[system_seg * 16:bounds[system_seg] * 16])
         assert found[off].name == "str_copy_fn"
         assert found[off].pops == 8 and not found[off].framed
+
+
+def test_stock_char_to_string_core():
+    """S := c resolves in both EXEs, exactly once each.
+
+    `str_of_char` stores [1][byte] through a hidden dest
+    pointer (probe CHSTR on stock 7.01: same bytes as
+    OTCHLAN at 0xB86 and BOMBKI at 0xA02); `retf 2` pops
+    the byte while the dest persists for chains, so pops
+    counts 2. The fingerprint hits nowhere else in either
+    System segment (zero-spurious gate).
+    """
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse
+    for name, off in (("OTCHLAN.EXE", 0xB86), ("BOMBKI.EXE", 0xA02)):
+        data = (Path(__file__).parent / name).read_bytes()
+        art, _, system_seg, _, _ = analyse(data)
+        mz = parse_mz(data)
+        bounds = dict(mz.relocation_segment_ranges())
+        found = shape_offsets(
+            mz.image[system_seg * 16:bounds[system_seg] * 16])
+        assert found[off].name == "str_of_char"
+        assert found[off].pops == 2 and not found[off].framed
+        assert [o for o, h in found.items()
+                if h.name == "str_of_char"] == [off]
 
 
 def test_tpc_rejected_spellings_become_data():
@@ -5891,8 +5917,10 @@ def test_recover_2c8e_hole_from_caller_pushes(otchlan_analysis):
     from tpdecomp.reconstruct import frame_temp_bytes, recover_params
     from tpdecomp.reconstruct import param_decl_text
     from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import _pre_entry_ret_map
     from tpdecomp.unit_reconstruct import _split_span_shell
     from tpdecomp.unit_reconstruct import _unit_caller_shapes
+    from tpdecomp.unit_reconstruct import _unit_ret_map
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     mz = parse_mz(data)
     art, split, system_seg, _, rel = otchlan_analysis
@@ -5921,8 +5949,27 @@ def test_recover_2c8e_hole_from_caller_pushes(otchlan_analysis):
     pre_relocs = {r for r in rel if r < mz.ip}
     streams = [("unit", insns) for insns in bodies.values()]
     streams.append(("main", _verified_code(split, pre_relocs)))
+    unit_rets = _unit_ret_map(
+        data, [0x0CFB, 0x0D57, 0x13ED, 0x17C6,
+               0x1B44, 0x1B4C, 0x1CDD])
+    pre_rets = _pre_entry_ret_map(split.pre_entry)
+
+    def pops(kind, ins):
+        if ins.mnemonic == "call" \
+                and ins.branch_target is not None:
+            if kind == "unit":
+                return unit_rets.get((0x17C6, ins.branch_target))
+            return pre_rets.get(ins.branch_target)
+        if ins.mnemonic == "lcall" and ins.far_call is not None:
+            seg_no, off = ins.far_call
+            if seg_no == system_seg:
+                helper = helpers.get(off)
+                return helper.pops if helper is not None else None
+            return unit_rets.get((seg_no, off))
+        return None
+
     caller_map = _unit_caller_shapes(0x17C6, bodies, ret_of,
-                                     far_of, streams)
+                                     far_of, streams, pops)
     totals, shapes = caller_map[0x2C8E]
     assert totals == [16]
     assert shapes == [(("far", 2), ("far", 2), ("far", 2),
@@ -6103,6 +6150,113 @@ def test_anchored_shorts_tile_17c6_gaps(otchlan_analysis):
         assert cursor == hi
 
 
+def test_unit_recovery_chain_counts(otchlan_analysis):
+    """Chain-aware counting recovers every 0D57 push total.
+
+    Eleven spans declined on caller pushes (0/4/6/8/10/16
+    against `ret N`): split chains, persisting residue, and
+    manual-far synthesis combined. Backward exact-peeling
+    with callee pops (unit tails, pre-entry tails,
+    fingerprinted System cores - including the new
+    `str_of_char` char-to-string core) counts all 142
+    artifact sites exactly; 1F34 (40 sites), 1A17 (49),
+    0573, 47F5, and 55CA (whose second argument rides the
+    char core's persisting dest) recover unanimously.
+    """
+    from collections import Counter
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import _verified_code, frame_of
+    from tpdecomp.reconstruct import _var_items, _var_name_map
+    from tpdecomp.reconstruct import recover_params
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import _pre_entry_ret_map
+    from tpdecomp.unit_reconstruct import _split_span_shell
+    from tpdecomp.unit_reconstruct import _unit_caller_shapes
+    from tpdecomp.unit_reconstruct import _unit_ret_map
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    art, split, system_seg, _, rel = otchlan_analysis
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    variables = _var_name_map(_var_items(data, split, rel), None)
+    analysis = analyse_unit(data, 0x0D57)
+    base = 0x0D57 * 16
+    seg = mz.image[base:base + analysis.size]
+    relocs = {o for (sg, o) in mz.relocs if sg == 0x0D57}
+    bodies = {}
+    for s, e in analysis.spans:
+        bodies[s] = disassemble(seg[s:e], s,
+                                {o for o in relocs if s <= o < e})
+    ret_of, far_of = {}, {}
+    for s, insns in bodies.items():
+        tail = insns[-1]
+        if tail.raw == b"\xCB":
+            ret_of[s], far_of[s] = 0, True
+        elif len(tail.raw) == 3 and tail.raw[:1] == b"\xCA":
+            ret_of[s] = int.from_bytes(tail.raw[1:3], "little")
+            far_of[s] = True
+        else:
+            ret_of[s], far_of[s] = 0, False
+    pre_relocs = {r for r in rel if r < mz.ip}
+    streams = [("unit", insns) for insns in bodies.values()]
+    streams.append(("main", _verified_code(split, pre_relocs)))
+    unit_rets = _unit_ret_map(
+        data, [0x0CFB, 0x0D57, 0x13ED, 0x17C6,
+               0x1B44, 0x1B4C, 0x1CDD])
+    pre_rets = _pre_entry_ret_map(split.pre_entry)
+
+    def pops(kind, ins):
+        if ins.mnemonic == "call" \
+                and ins.branch_target is not None:
+            if kind == "unit":
+                return unit_rets.get((0x0D57, ins.branch_target))
+            return pre_rets.get(ins.branch_target)
+        if ins.mnemonic == "lcall" and ins.far_call is not None:
+            seg_no, off = ins.far_call
+            if seg_no == system_seg:
+                helper = helpers.get(off)
+                return helper.pops if helper is not None else None
+            return unit_rets.get((seg_no, off))
+        return None
+
+    caller_map = _unit_caller_shapes(0x0D57, bodies, ret_of,
+                                     far_of, streams, pops)
+    for start, count, slots in (
+            (0x1F34, 40, [(14, 4, False, "string"),
+                          (12, 2, False, "Word"),
+                          (10, 2, False, "Byte"),
+                          (6, 4, True, "string")]),
+            (0x1A17, 49, [(6, 4, False, "string")]),
+            (0x0573, 11, [(14, 4, False, "string"),
+                          (10, 4, False, "string"),
+                          (6, 4, True, "string")]),
+            (0x47F5, 42, [(14, 2, False, "Boolean"),
+                          (10, 4, False, "string"),
+                          (6, 4, True, "string")]),
+            (0x55CA, 2, [(14, 4, False, "string"),
+                         (10, 4, True, "Word"),
+                         (6, 4, True, "Word")])):
+        totals, shapes = caller_map[start]
+        assert set(totals) == {ret_of[start]}, (hex(start), totals)
+        assert len(totals) == count, (hex(start), len(totals))
+        end = next(e for s, e in analysis.spans if s == start)
+        shell = _split_span_shell(bodies[start], start, end,
+                                  system_seg)
+        assert shell is not None
+        _, sub_end, epi_start, _, _, ret, far = shell
+        middle = [i for i in bodies[start]
+                  if sub_end <= i.addr < epi_start]
+        got, reason = recover_params(middle, ret, far, totals,
+                                     variables, helpers,
+                                     push_shapes=shapes)
+        assert got is not None, (hex(start), reason)
+        assert [(p.offset, p.size, p.is_var, p.typename)
+                for p in got] == slots, hex(start)
+
+
 def test_param_header_helpers_name_and_declare():
     """Shared parameter header spellings stay canonical.
 
@@ -6124,6 +6278,68 @@ def test_param_header_helpers_name_and_declare():
               ParamSlot(8, 4, False, "string", None, False, True))
     assert param_decl_text(hidden) == "(A0: Word)"
     assert param_decl_text(()) == ""
+
+
+def test_chain_push_total_peels_chains():
+    """Chain-aware push counting resolves split arguments.
+
+    Backward exact-peel to `ret`: pushes count, computes are
+    skipped, and calls with known pops are skipped past
+    their consumed args (nested calls recursively) instead
+    of stopping the walk - so a chain-split argument and
+    persisting residue count exactly where the flow-break
+    rule undercounts. Unknown calls, jumps, returns, and
+    the stream start still stop it; anything short returns
+    short. Manual-far synthesis subtracts exactly as before.
+    """
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.reconstruct import _chain_push_total
+    # push ax ; push bx ; call (plain site, no pops map)
+    seq = list(disassemble(b"\x50\x53\xe8\x00\x00", 0, set()))
+    seq[-1].branch_target = 0x100
+    assert _chain_push_total(seq, 2, 4) == 4
+    assert _chain_push_total(seq, 2, 6) == 4
+    # push A1 ; call C ; push A2 ; call B: a zero-pop C
+    # leaves A1 for B (chain-split), a popping C consumes
+    # it (balanced) - the pops map decides, the walk does
+    # not guess.
+    split = list(disassemble(b"\x50\xe8\x00\x00\x53\xe8\x00\x00", 0,
+                             set()))
+    split[1].branch_target = 0x50
+    split[3].branch_target = 0x60
+    assert _chain_push_total(split, 3, 2, False, {1: 0}.get) == 2
+    assert _chain_push_total(split, 3, 4, False, {1: 0}.get) == 4
+    assert _chain_push_total(split, 3, 4, False, {1: 2}.get) == 2
+    assert _chain_push_total(split, 1, 2, False, {1: 2}.get) == 2
+    # unknown middle call stops the walk (today's rule)
+    assert _chain_push_total(split, 3, 6, False, {}.get) == 2
+    # jump stops it too
+    jumped = list(disassemble(b"\x50\xeb\x00\x53\xe8\x00\x00", 0,
+                              set()))
+    jumped[-1].branch_target = 0x100
+    assert _chain_push_total(jumped, 3, 4, False, {1: 0}.get) == 2
+    # manual-far synthesis subtracts, residue counts
+    synth = list(disassemble(b"\x50\x0e\xe8\x00\x00", 0, set()))
+    synth[-1].branch_target = 0x100
+    assert _chain_push_total(synth, 2, 2, True, {}.get) == 2
+    assert _chain_push_total(synth, 2, 4, True, {}.get) == 2
+    assert _chain_push_total(synth, 2, 4, False, {}.get) == 4
+
+
+def test_tail_ret_parses_shell_tails():
+    """Raw tails spell their popped bytes (or nothing).
+
+    `CB`/`C3` pop nothing, `CA`/`C2` pop their immediate;
+    shared epilogues and exotic exits stay unknown so the
+    chain walk stops there, as before.
+    """
+    from tpdecomp.unit_reconstruct import _tail_ret
+    assert _tail_ret(b"\x5d\xcb") == 0
+    assert _tail_ret(b"\x5d\xc3") == 0
+    assert _tail_ret(b"\x5d\xca\x0c\x00") == 12
+    assert _tail_ret(b"\x5d\xc2\x04\x00") == 4
+    assert _tail_ret(b"\xe9\x10\x00") is None
+    assert _tail_ret(b"\x5d\xe8\x10\x00") is None
 
 
 def test_call_push_total_counts_across_computes():

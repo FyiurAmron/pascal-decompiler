@@ -296,6 +296,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      now). Pre-entry untouched by construction. NEXT for
      17C6: literal rows per run (02C6's computed table
      indexing is a new row family).
+     DONE chain dataflow (backward exact-peel, skip-known-
+     pops): all 142 artifact sites exact, 0D57 recovers
+     43/43 (incl. str_of_char fingerprint, pops 2).
+     Remaining honest declines: 16CF (exact 102 but two
+     holes sans shapes), 01FC (exact 64, nested outer-
+     frame reads). Pre-entry/main counters frozen.
      124E (16-byte formatting core, murky convention -
      needs deeper analysis), 1A17 and other unit-side
      targets (entries program, not fingerprints). DONE:

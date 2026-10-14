@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
+from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, basm, boolean_call,
@@ -33,7 +33,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _byte_arrays, _byte_cell_names, _call_push_total, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _then_begin_merged, _verified_code, _Line, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -2263,37 +2263,100 @@ def _split_span_shell(insns: List[Insn], start: int, end: int,
     return check_end, sub_end, epi_start, check_off, sub_sp, ret, far
 
 
+def _tail_ret(tail: bytes) -> Optional[int]:
+    """Popped argument bytes of a raw procedure tail, else None.
+
+    `CB`/`C3` pop nothing, `CA`/`C2` pop their immediate;
+    anything else (shared epilogues, conditional returns)
+    stays unknown. Nearness never matters here - only the
+    popped count feeds chain-aware push counting.
+    """
+    if tail[-1:] in (b"\xCB", b"\xC3"):
+        return 0
+    if len(tail) >= 3 and tail[-3:-2] in (b"\xCA", b"\xC2"):
+        return int.from_bytes(tail[-2:], "little")
+    return None
+
+
+def _unit_ret_map(data: bytes, paras: List[int]
+                  ) -> Dict[Tuple[int, int], int]:
+    """(paragraph, offset) -> popped bytes from raw span tails.
+
+    Every located span of every bundled unit contributes its
+    tail count (plain `CB` spans pop nothing); anything
+    unparseable stays absent (unknown calls stop the chain
+    walk, fail-closed). No disassembly - tails are single
+    instructions at known offsets.
+    """
+    mz = parse_mz(data)
+    out: Dict[Tuple[int, int], int] = {}
+    for para in paras:
+        try:
+            analysis = analyse_unit(data, para)
+        except Exception:
+            continue
+        base = para * 16
+        for start, end in analysis.spans:
+            if end - start < 1:
+                continue
+            ret = _tail_ret(mz.image[base + end - 3:base + end])
+            if ret is not None:
+                out[(para, start)] = ret
+    return out
+
+
+def _pre_entry_ret_map(pre_entry: bytes) -> Dict[int, int]:
+    """Offset -> popped bytes from raw pre-entry span tails.
+
+    Near `C3`/`C2` tails only; shared epilogues and exotic
+    exits stay unknown (the chain walk stops there, as
+    before).
+    """
+    out: Dict[int, int] = {}
+    for start, end in _procedure_spans(pre_entry):
+        if end - start < 1:
+            continue
+        ret = _tail_ret(pre_entry[end - 3:end])
+        if ret is not None:
+            out[start] = ret
+    return out
+
+
 def _unit_caller_shapes(paragraph: int,
                         bodies: Dict[int, List[Insn]],
                         ret_of: Dict[int, int],
                         far_of: Dict[int, bool],
                         streams: List[Tuple[str, List[Insn]]],
+                        pops: Callable[[str, Insn], Optional[int]],
                         ) -> Dict[int, Tuple[List[int], List[Tuple[Tuple[str, int], ...]]]]:
     """Per-span caller pushes plus parsed push shapes.
 
     `bodies` holds every located span's instructions keyed by
     start, `ret_of`/`far_of` each span's popped bytes and
-    far form, and `streams` the caller streams as (kind,
+    far form, `streams` the caller streams as (kind,
     instructions) with kind "unit" (same-segment bodies:
     near calls plus same-paragraph far calls) or "main"
     (verified main body and pre-entry code groups: far
     calls only - a bare near call there can never target
     this segment, and sharing the number space would
-    misattribute it). Each call site contributes its pushed
-    argument bytes (the shared counter, far-aware per callee
-    for the manual-far synthesis); each fully-parsed push
-    sequence contributes its shapes in push order (found by
-    forward search from arg starts - parsing consumes
-    forward, so the call itself never starts one). Callers
-    the streams miss cannot corrupt - headers derive shell
-    sizes from span tails, never from pushes, so a missed
-    disagreeing site fails the trial link instead of silently
-    renaming.
+    misattribute it), and `pops` resolves a call insn to
+    its callee-popped bytes (None unknown). Each call site
+    contributes its pushed argument bytes (chain-aware
+    exact-peel to its own `ret`: split chains and persisting
+    residue resolve instead of undercounting); each
+    fully-parsed push sequence contributes its shapes in
+    push order (found by forward search from arg starts -
+    parsing consumes forward, so the call itself never
+    starts one). Callers the streams miss cannot corrupt -
+    headers derive shell sizes from span tails, never from
+    pushes, so a missed disagreeing site fails the trial
+    link instead of silently renaming.
     """
     totals: Dict[int, List[int]] = {}
     matched: Dict[int, List[Tuple[Tuple[str, int], ...]]] = {}
     span_set = set(bodies)
     for kind, stream in streams:
+        resolve = lambda idx, k=kind, s=stream: pops(k, s[idx])
         for n, ins in enumerate(stream):
             target: Optional[int] = None
             if kind == "unit" and ins.mnemonic == "call" \
@@ -2306,7 +2369,8 @@ def _unit_caller_shapes(paragraph: int,
             if target is None:
                 continue
             totals.setdefault(target, []).append(
-                _call_push_total(stream, n, far_of.get(target, False)))
+                _chain_push_total(stream, n, ret_of[target],
+                                  far_of.get(target, False), resolve))
         for k, ins in enumerate(stream):
             if ins.mnemonic not in ("mov", "push", "lea", "les",
                                     "lds"):
@@ -2491,8 +2555,36 @@ def reconstruct_linked_unit(
             ("unit", insns) for insns in bodies_map.values()]
         pre_relocs = {r for r in rel if r < mz.ip}
         streams.append(("main", _verified_code(split, pre_relocs)))
+        # Callee-popped bytes for the chain walk: unit span
+        # tails everywhere (raw, no decode), pre-entry span
+        # tails for main-segment near calls, fingerprinted
+        # System pops for far helpers. Anything else stops
+        # the walk where the flow-break rule would - catalog
+        # pops describe balanced forms, so a chained-position
+        # variant only ever declines here, never corrupts
+        # (shells derive from tails, never from pushes).
+        unit_rets = _unit_ret_map(
+            data, [para for para in code_units])
+        pre_rets = _pre_entry_ret_map(split.pre_entry) \
+            if split.pre_entry else {}
+        def pops(kind: str, ins: Insn) -> Optional[int]:
+            if ins.mnemonic == "call" \
+                    and ins.branch_target is not None:
+                if kind == "unit":
+                    return unit_rets.get((paragraph,
+                                          ins.branch_target))
+                return pre_rets.get(ins.branch_target)
+            if ins.mnemonic == "lcall" and ins.far_call is not None:
+                seg, off = ins.far_call
+                if seg == system_seg:
+                    helper = helper_map.get(off)
+                    return helper.pops if helper is not None \
+                        else None
+                return unit_rets.get((seg, off))
+            return None
         caller_map = _unit_caller_shapes(paragraph, bodies_map,
-                                         ret_of, far_of, streams)
+                                         ret_of, far_of, streams,
+                                         pops)
     headers: List[str] = []
     frame_arrays: List[int] = []
     for procedure, start, end, instructions, needs, sub_sp, ret, \
