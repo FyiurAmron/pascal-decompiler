@@ -331,7 +331,13 @@ top-level plus three nested in their flipped guards) emit
 `repeat...until` with no labels or gotos. The loop_ok
 epilogue-jump exemption takes loops whose bodies exit via
 `then Exit`: their transfers regenerate identically, so the
-veto was pure conservatism.
+veto was pure conservatism. The flip validator additionally
+voids on or-chains crossing the join (an or body headed at
+the join strands the emitter - observed in 129D) and admits
+forward escapes to real instructions (the L14E3 guard flips
+with its tail goto nested, leaving two gotos: the L12A9
+loop, whose test keeps converted referrers, and the bare
+L14E8 tail, a source goto under both toolchains).
 
 Jumps crossing `asm...end` boundaries render against procedure-scoped
 Pascal labels (`jne L6AE6`) instead of db data, wherever a label can

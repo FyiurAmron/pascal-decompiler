@@ -4970,10 +4970,10 @@ and (25, 0) throughout and are omitted.
   claim. Effect with both trial-link gates green (BOMBKI and
   OTCHLAN units all 0 diffs): 0F5D (568, 0) to (567, 0) with
   fourteen repeats (eleven room loops plus three nested),
-  129D (2399, 163) to (2406, 163); OTCHLAN main holds
+  129D (2399, 163) to (2411, 163); OTCHLAN main holds
   (950, 16492). Static suite 255 green; DOSBox suite 80 passed, 2 skipped.
 
-- Residue verdicts: three 0F5D gotos irreducible 2026-10-15.
+- Residue verdicts: two 0F5D gotos irreducible 2026-10-15.
   Retried from scratch against a 0-goto reference claim, with
   two closing probes in build/tmp/orgoto_probe.py. ORFAR
   (`if (A = 1) or (B = 2) then goto LJ`, far join) threads
@@ -4989,23 +4989,23 @@ and (25, 0) throughout and are omitted.
   5-byte else): case adds no new threading, and the skip
   displacement still discriminates (game gap-1 has `75 35`
   onto the tail jmp under both 7.0 and 7.01 - re-verified
-  this turn). Residue proofs, each load-bearing: (1) the
-  L14E3 guard is structurally guard-goto - every dual
-  mismatches (if/else needs `jne`-to-else plus then-first
-  layout; `while`/`repeat` need a back edge; case matches
-  if/else) - and its join carries the else-single, so even
-  a future else row declines it; (2) the L12A9 loop keeps
-  two converted goto referrers plus the bare tail on its
+  this turn). The L14E3 guard additionally flipped after
+  all: its tail escapes past the join, but the tail is a
+  converting bare goto whose target stays labeled, so the
+  flip validator admits forward escapes to real
+  instructions (any breakage fails loudly at link, never
+  silently). Residue proofs, each load-bearing: (1) the
+  L12A9 loop keeps a converted bare-goto referrer on its
   test, so the goto-loop fixup legitimately fires (a repeat
-  `until` takes no label); (3) the bare L14E8 tail is a
-  source goto - TPC emits no other unpaired bare forward
-  jmp (verified gap: `while` back-edges are backward and
-  unobserved in-game; they would render as gotos,
+  `until` takes no label - exempting bare targets was tried
+  and returns asm, strictly worse); (2) the bare L14E8 tail
+  is a source goto - TPC emits no other unpaired bare
+  forward jmp (verified gap: `while` back-edges are backward
+  and unobserved in-game; they would render as gotos,
   byte-stable but style-reducing, if one ever appears).
   Note on scope: byte-identical decompilation keeps these
-  three; a semantic-only pretty mode could spell #1/#9 as
-  if/else (2 bytes off) and #2 as repeat, but that breaks
-  the link gate by construction.
+  two; a semantic-only pretty mode could spell the loop as
+  repeat, but that breaks the link gate by construction.
 - Why the nine were missed (post-mortem for the entry task):
   the six that converted had three independent causes. (a)
   No far-then-single construct existed: over-forms were

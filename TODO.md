@@ -105,7 +105,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      straight-line fall-through block past short range reread
      as the far-then blocks they regenerate (probes TF15 /
      STRFAR / INTFAR - 0F5D room guards fold, unblocking
-     their repeat loops); left are else-bearing tails and
+     their repeat loops; or-chains crossing the join void
+     the flip, forward escapes to real instructions pass);
+     left are else-bearing tails and
      numeric/case dispatch nests - no else/case machinery
      exists in any output; needs else-capable lowering
      proven by probe, then per-site triage.

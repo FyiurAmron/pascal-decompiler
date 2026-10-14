@@ -613,16 +613,53 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if ins.branch_target is not None \
                     and ins.mnemonic not in ("call", "lcall") \
                     and not body_start <= ins.branch_target <= join \
-                    and ins.branch_target != ctx.body_end:
+                    and ins.branch_target != ctx.body_end \
+                    and not (ins.branch_target > join
+                             and ins.branch_target in by_addr):
                 # Jumps must stay inside the new block, except
                 # procedure-exit jumps (converted `Exit`s
                 # regenerate their epilogue transfer
-                # identically wherever they sit).
+                # identically wherever they sit) and forward
+                # escapes to real instructions (nested gotos and
+                # transfers keep their own labels and targets,
+                # so any breakage fails loudly at link time
+                # instead of silently here).
                 return False
             if ins.addr in jumpers:
                 for origin in jumpers[ins.addr]:
                     if origin < first_addr or origin >= join:
                         return False
+        # An or-chain rooted in the body with its head past
+        # the join would strand the emitter (its body range
+        # crosses ours, and `or` emission fails past its
+        # target): void on any or match crossing join.
+        # Observed: a string or-chain headed exactly at a
+        # flipped join in 129D, whose emission dies. Other
+        # shapes crossing join are unobserved; the existing
+        # rows share that exposure, so only ors gate here.
+        end_pos = by_addr.get(join, len(instructions))
+        m = start_pos
+        while m is not None and m < end_pos:
+            if m >= len(instructions) \
+                    or instructions[m].addr >= join:
+                break
+            try:
+                ochain = or_chain(instructions, m, ctx.helpers)
+            except Exception:
+                ochain = None
+            if ochain is not None:
+                _, ohead, otarget, _ = ochain
+                if ohead > join or otarget > join:
+                    return False
+            try:
+                nchain = num_or_chain(instructions, m)
+            except Exception:
+                nchain = None
+            if nchain is not None:
+                _, obody, ojoin, _ = nchain
+                if obody > join or ojoin > join:
+                    return False
+            m += 1
         spans = [(addr, stop) for addr, (stop, _)
                  in found.flats.items()]
         spans += [(addr, t) for addr, (t, _, _)
