@@ -578,6 +578,60 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return stop
         return None
 
+    def far_then_body_ok(first_addr: int, body_start: int,
+                         join: int) -> bool:
+        """Straight-line far body for a guard-to-then flip, else False.
+
+        Shared by the numeric and string goto rows: a lone
+        `if C then goto` with an E9 transfer converts to a
+        then-block only when the fall-through range reads as a
+        body TPC would lower far - straight-line code (calls
+        allowed, nothing else may jump, return, or land from
+        outside the shape), a forward join past short range
+        (a near join would recompile transferless - probes
+        TF8-TF15 in build/tmp/thenfar_probe.py), and no
+        committed range strictly crossing the new block
+        (shared with loop_ok). Callers check the transfer
+        encoding and the taken-meaning text themselves; weak
+        like every if row, so failures keep today's goto.
+        """
+        if not body_start < join:
+            return False
+        if join != ctx.body_end and join not in by_addr:
+            return False
+        start_pos = by_addr.get(body_start)
+        if start_pos is None:
+            return False
+        stop_pos = by_addr.get(join, len(instructions))
+        for m in range(start_pos, stop_pos):
+            if m >= len(instructions) \
+                    or instructions[m].addr >= join:
+                break
+            ins = instructions[m]
+            if ins.mnemonic in ("ret", "retf", "lret", "iret"):
+                return False
+            if ins.branch_target is not None \
+                    and ins.mnemonic not in ("call", "lcall") \
+                    and not body_start <= ins.branch_target <= join:
+                return False
+            if ins.addr in jumpers:
+                for origin in jumpers[ins.addr]:
+                    if origin < first_addr or origin >= join:
+                        return False
+        spans = [(addr, stop) for addr, (stop, _)
+                 in found.flats.items()]
+        spans += [(addr, t) for addr, (t, _, _)
+                  in found.conds.items()]
+        spans += [(addr, t) for addr, (_, t, _)
+                  in found.ors.items()]
+        spans += [(t2, s2) for _, (t2, s2, _)
+                  in found.repeats.items()]
+        for lo, hi in spans:
+            if first_addr < lo < join < hi \
+                    or lo < first_addr < hi < join:
+                return False
+        return True
+
     def note_literal(offset: int) -> bool:
         if offset not in ctx.record_text:
             return False
@@ -920,6 +974,32 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     f"{_pas_string_literal(ctx.record_text[literal])} "
                     f"then {tail}")
                 if len(statement) <= _STATEMENT_CAP:
+                    flipped = None
+                    if gtarget != ctx.body_end:
+                        # Guard-to-then flip, like the numeric
+                        # goto row (probe STRFAR in
+                        # build/tmp/thenfar_probe.py): a string
+                        # guard with an E9 transfer and a
+                        # straight-line block past short range
+                        # is the far-then it regenerates.
+                        jmp = instructions[total - 1]
+                        taken_rel = "=" if text == "<>" else "<>"
+                        header = (
+                            f"  if {ctx.prefix}{variable[0]} "
+                            f"{taken_rel} "
+                            f"{_pas_string_literal(ctx.record_text[literal])} "
+                            f"then")
+                        if jmp.raw[:1] == b"\xe9" \
+                                and gtarget - jmp.addr > 127 \
+                                and len(header) <= _STATEMENT_CAP \
+                                and far_then_body_ok(
+                                    first.addr, jmp.end, gtarget):
+                            flipped = header
+                    if flipped is not None:
+                        consumed.update(range(pos, total))
+                        found.conds[first.addr] = (
+                            gtarget, flipped, jmp.end)
+                        return ("commit", total)
                     consumed.update(range(pos, total))
                     found.gotos[first.addr] = (
                         gtarget, statement, jmp.end)
@@ -1315,6 +1395,34 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                      for k in range(pos, stop)]
             if any(addr in jumpers for addr in taken[1:]):
                 ok = False
+        if ok and fwd and target != ctx.body_end:
+            # Guard-to-then flip: a lone `if C then goto` with
+            # an E9 transfer and a straight-line fall-through
+            # block past short range reads as the far-then
+            # `if TAKEN(C) then begin ... end` it regenerates
+            # (probes TF15/STRFAR/INTFAR in
+            # build/tmp/thenfar_probe.py - near_disp past 127
+            # forces the transfer form, so the flip is exact;
+            # anything failing keeps today's goto below).
+            jmp = instructions[stop - 1]
+            flipped = None
+            if jmp.raw[:1] == b"\xe9" \
+                    and target - jmp.addr > 127:
+                taken_text = or_rung_text(
+                    (form, a, b, is_imm, width, jcc, target,
+                     length),
+                    ctx.variables, ctx.prefix)
+                if taken_text is not None:
+                    header = f"  if {taken_text} then"
+                    if len(header) <= _STATEMENT_CAP \
+                            and far_then_body_ok(
+                                first.addr, jmp.end, target):
+                        flipped = header
+            if flipped is not None:
+                consumed.update(range(pos, stop))
+                found.conds[first.addr] = (
+                    target, flipped, jmp.end)
+                return ("commit", stop)
         if ok:
             consumed.update(range(pos, stop))
             found.gotos[first.addr] = (

@@ -4931,3 +4931,33 @@ and (25, 0) throughout and are omitted.
   (2394, 168) with 5 more `and` headers (243 to 248) and 5
   fewer `if`s (615 to 610). Static suite 254 green; DOSBox
   suite 80 passed, 2 skipped.
+
+- Guard-to-then flips unblock room loops 2026-10-14: the two
+  optimized idioms are a guard clause (`if <> then goto SKIP`
+  over a block reread as `if = then begin...end`) and the
+  repeat-until loop it unblocks (`L: ... if = 1 then goto L`
+  reread as `repeat...until <> 1`). Raw-byte checks first:
+  the L0C89 test is `jne`-skip (not `je`), so both readings
+  stay byte-consistent candidates. Probes TF8-TF15 in
+  build/tmp/thenfar_probe.py pin the near/far then-block
+  boundary (near `jne` through disp 117, far `je + E9` from
+  disp 129 - flip requires near-displacement past 127, where
+  near form is physically unencodable), STRFAR pins string
+  far-then (`je`/`jne` taken-to-BODY plus E9 transfer), and
+  INTFAR pins signed far-then (`jg`/`jle` plus E9). New
+  `far_then_body_ok` validator (straight-line body, forward
+  join, no outside referrers, no crossing ranges) plus flip
+  branches in the numeric and string goto rows; failures keep
+  today's goto. The L0989 loop needs no loop change at all:
+  the repeat row already claims it during the scan, and only
+  the post-scan goto-loop fixup rewrote it because the L115
+  guard-goto targeted its test - flipping the guard removes
+  the only referrer, so the repeat stands label-free. Caught
+  en route: none this time - the byte checks (raw `jne`,
+  E9-always transfers) preceded every claim. Effect with
+  both trial-link gates green (BOMBKI and OTCHLAN units all
+  0 diffs): 0F5D (570, 0) to (568, 0) with all eleven room
+  loops as repeat/until, 129D (2394, 168) to (2399, 163)
+  with 5 more `and` headers (243 to 248) and one more `if`
+  (610 to 611); OTCHLAN main holds (950, 16492). Static
+  suite 255 green; DOSBox suite 80 passed, 2 skipped.

@@ -713,8 +713,8 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (570, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2394, 168)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (568, 0)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2399, 163)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -2332,6 +2332,44 @@ def test_bare_goto_converts_unpaired_transfer():
     assert 0x102 not in shapes.gotos
 
 
+def test_guard_goto_flips_to_far_then():
+    """A lone guard-goto with a far straight body flips to a then-block.
+
+    Probe TF15 in build/tmp/thenfar_probe.py: a then-block
+    past short range lowers far (`cmp; taken BODY; jmp JOIN`
+    with an E9 transfer), so a lone `if C then goto` whose
+    transfer is E9, whose join sits past short range from
+    the transfer, and whose fall-through range is straight
+    code rereads as the far-then block it regenerates. An
+    E9 transfer inside short range stays out (TPC would emit
+    EB there, so the goto reading stands).
+    """
+    from tpdecomp.unit_reconstruct import _span_shapes, _SpanCtx
+    cmp = Insn(0x100, bytes.fromhex("83 3e 52 00 05"), "cmp",
+               "word ptr [0x52], 5")
+    skip = Insn(0x105, bytes.fromhex("75 03"), "jne", "0x10a")
+    skip.branch_target = 0x10A
+    trans = Insn(0x107, bytes.fromhex("e9 f6 00"), "jmp", "0x200")
+    trans.branch_target = 0x200
+    body = [Insn(a, b"\x90", "nop", "nop")
+            for a in range(0x10A, 0x200)]
+    join = Insn(0x200, b"\x90", "nop", "nop")
+    ctx = _SpanCtx({}, {0x52: ("V", "word")}, "", {}, (), (),
+                   (0x100,), {}, {}, {}, None, -1, 0x100, 0x300,
+                   {}, {})
+    shapes = _span_shapes([cmp, skip, trans] + body + [join], ctx)
+    assert shapes is not None
+    assert shapes.conds[0x100][1] == "  if V <> 5 then"
+    assert 0x100 not in shapes.gotos
+    near = Insn(0x107, bytes.fromhex("e9 46 00"), "jmp", "0x150")
+    near.branch_target = 0x150
+    shapes = _span_shapes([cmp, skip, near] + body[:0x46] +
+                          [Insn(0x150, b"\x90", "nop", "nop")], ctx)
+    assert shapes is not None
+    assert 0x100 not in shapes.conds
+    assert 0x100 not in shapes.gotos
+
+
 def test_or_rung_text_taken_meaning():
     """Numeric `or`-rungs keep the jump's taken-meaning.
 
@@ -2360,19 +2398,22 @@ def test_unit_numeric_or_pairs_convert(bombki_bundle):
     exactly TPC's `or`-of-equalities lowering (probes
     JEOR/JEOR3), so all 32 runs (28 pairs, 3 triples, 1 quad)
     convert with the bodies they already had. 0F5D and 1BC4
-    carry no numeric ors, so their paths are untouched.
+    carry no numeric ors, so their paths are untouched. One
+    ladder nests inside a flipped far-then block (a guard-goto
+    to a far join reread as the then-block it regenerates),
+    so the pins compare stripped lines.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     src = bombki_bundle["TPD129D.PAS"]
     # `and`-fused headers also open with `if (` but carry no
     # `or`: only `or` disjuncts pin the ladder count.
-    firsts = [line for line in src.splitlines()
+    firsts = [line.strip() for line in src.splitlines()
               if line.strip().startswith("if (") and " or " in line
               and "'" not in line]
     assert len(firsts) == 32
-    assert "  if (TPD1BC4.G01B2 = 1) or (TPD1BC4.G01B2 = 2) then begin" in firsts
-    assert "  if (TPD1BC4.G01B2 = 3) or (TPD1BC4.G01B2 = 4) then begin" in firsts
+    assert "if (TPD1BC4.G01B2 = 1) or (TPD1BC4.G01B2 = 2) then begin" in firsts
+    assert "if (TPD1BC4.G01B2 = 3) or (TPD1BC4.G01B2 = 4) then begin" in firsts
 
 
 def test_unit_var_evidence_129d(bombki_analysis):
@@ -5535,7 +5576,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 6
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 610
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 611
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
@@ -5604,22 +5645,25 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
     # 21 bare inter-unit calls convert on shape alone (no
     # catalogue: armless far calls into observed entries).
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 21
-    # Nine far-form numeric repeats (`repeat body until G01D6
-    # <> N`) stay structured; three test-skipped loops (their
-    # until-tests take skip jumps) restructure to goto-loop
-    # form (`Ltest: if G01D6 = N then goto Ltop`), which
-    # regenerates the far exit byte-exact. The trio with
-    # epilogue jumps stays bytes (their tops persist as asm
-    # targets), while the three loop-entry transfers convert
-    # to backward goto-ifs naming those tops.
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 9
-    assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 9
+    # Eleven room loops convert to `repeat body until G01D6
+    # <> N`: guard-gotos flipped to far-then blocks unblock the
+    # two whose until-tests took skip jumps (`<> 1`, whose test
+    # took a skip from the flipped L0C89 guard, and `<> 4`),
+    # which regenerate the far exit byte-exact. Three
+    # test-skipped loops (their until-tests take skip jumps)
+    # restructure to goto-loop form (`Ltest: if G01D6 = N then
+    # goto Ltop`), which regenerates the far exit byte-exact.
+    # The trio with epilogue jumps stays bytes (their tops
+    # persist as asm targets), while the three loop-entry
+    # transfers convert to backward goto-ifs naming those tops.
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 11
+    assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 11
     assert "  until TPD1BC4.G01D6 <> 5;" in unit.splitlines()
     for top, num in (("L15ED", 6), ("L1707", 8), ("L1821", 7)):
         assert f"    jmp {top}" not in unit.splitlines()
         assert f"  if TPD1BC4.G01D6 = {num} then goto {top};" \
             in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 128
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 126
     # Fused `and` headers keep every condition text once, so the
     # 93 string conditions tally as occurrences in non-or `if`
     # lines, not line heads.

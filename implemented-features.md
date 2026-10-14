@@ -322,7 +322,12 @@ goto, while paired transfers stay assembler) and a far-body
 `and` chain (probes AFAR/AFAR125 in
 build/tmp/andfar_probe.py - taken-to-NEXT rungs with E9
 transfers fold the quest guard-goto triples into one
-header).
+header). Guard-gotos with E9 transfers and straight-line
+fall-through blocks past short range reread as far-then
+blocks (probes TF15/STRFAR/INTFAR in
+build/tmp/thenfar_probe.py); room-guard flips unblock their
+repeat loops, so all eleven 0F5D room loops emit
+`repeat...until` with no labels or gotos.
 
 Jumps crossing `asm...end` boundaries render against procedure-scoped
 Pascal labels (`jne L6AE6`) instead of db data, wherever a label can
