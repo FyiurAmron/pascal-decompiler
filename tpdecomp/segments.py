@@ -627,6 +627,11 @@ def unit_strings(data: bytes, paragraph: int,
       which is what makes this evidence safe to use here;
     - records the located spans name through a direct operand are
       code-referenced.
+    - short records below the table thresholds join when a
+      `push cs` far-pointer use anchors their start (see
+      `_code_string_uses`): the use proves a code address
+      holds a literal, while the tiling and hoisting gates
+      downstream still reject anything they cannot place.
 
     Pass `unit_reachability` as `reachability` to mark candidate records
     that overlap uniquely reached code or conflicting instruction decodes.
@@ -642,7 +647,8 @@ def unit_strings(data: bytes, paragraph: int,
     Standard-library and filler segments are the caller's to skip
     (unfiltered code reads as tables there).
     """
-    from .reconstruct import (_direct_references, _pascal_string_runs,
+    from .reconstruct import (_code_string_uses, _direct_references,
+                              _pascal_string_runs,
                               _procedure_spans, _string_kind)
 
     art = detect(data)
@@ -674,8 +680,14 @@ def unit_strings(data: bytes, paragraph: int,
     # direct string reference.
     referenced = _direct_references(
         [ins for ins in span_insns if ins.far_call is None])
+    # Short records the table rules miss (`01 '+'`, `03 'tst'`):
+    # only `push cs` far-pointer uses anchor them, never bare
+    # immediates (decimal `mov di, 0` would flood) or data
+    # pointers (`push ds` names variables, not records).
+    uses = _code_string_uses(span_insns)
     out = []
-    for run, records in _pascal_string_runs(seg, blocked, referenced):
+    for run, records in _pascal_string_runs(seg, blocked, referenced,
+                                            anchored_starts=uses):
         for offset, text in records:
             record_offsets = range(offset, offset + len(text) + 1)
             code_overlap = reachability is not None and any(

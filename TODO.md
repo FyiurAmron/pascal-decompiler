@@ -288,6 +288,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      pooling, entries plus forward-private interface.
      No unit decodes yet (tiling/records/rows first -
      see log); BOMBKI ratios and all gates pinned.
+     DONE unit-side short records (reference-backed):
+     `push cs` triples anchor sub-threshold chains/singles
+     in phase two (printable only, chains win overlaps);
+     BOMBKI sets identical, OTCHLAN gains only anchored
+     shorts (17C6 +3 incl. `+`/`-`/`tst`, whose gaps tile
+     now). Pre-entry untouched by construction. NEXT for
+     17C6: literal rows per run (02C6's computed table
+     indexing is a new row family).
      124E (16-byte formatting core, murky convention -
      needs deeper analysis), 1A17 and other unit-side
      targets (entries program, not fingerprints). DONE:

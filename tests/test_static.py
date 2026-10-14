@@ -3563,7 +3563,11 @@ def test_unit_strings_catalogue_unit_literal_pools(bombki_segments, otchlan_segm
     unit's frameless residual: 16 overlap reachable code and 12
     remain unknown. OTCHLAN carries the same unit at 1B4Ch plus
     its 1CDDh keyboard table (`a`..`z` as one-byte records, weak
-    evidence by design).
+    evidence by design). Reference-backed shorts (a `push cs`
+    far-pointer use anchors sub-threshold chains and singles)
+    add only anchored records: 17C6 gains `+`/`-`/`tst`,
+    0D57 twenty menu/config fragments, 13ED seven - BOMBKI
+    gains none.
     """
     from tpdecomp.segments import qualify_segments, unit_strings
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -3581,7 +3585,7 @@ def test_unit_strings_catalogue_unit_literal_pools(bombki_segments, otchlan_segm
     other = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     tallies = {seg.paragraph: len(unit_strings(other, seg.paragraph))
                for seg in otchlan_segments if seg.kind == "unit"}
-    assert tallies == {0xCFB: 15, 0xD57: 172, 0x13ED: 163, 0x17C6: 198,
+    assert tallies == {0xCFB: 15, 0xD57: 192, 0x13ED: 170, 0x17C6: 201,
                        0x1B44: 1, 0x1B4C: 27, 0x1CDD: 48}
     keyboard = unit_strings(other, 0x1CDD)
     assert [bytes(r.text) for r in keyboard[:3]] == [b"a", b"b", b"c"]
@@ -6019,6 +6023,84 @@ def test_soften_abort_demotes_vetoes_only():
     assert soft(0) == "next"
     assert soft(3) == ("commit", 4)
     assert calls == [0, 3]
+
+
+def test_code_string_uses_names_cs_pointer_loads():
+    """Only `push cs` far-pointer triples anchor records.
+
+    A bare-immediate `mov`/`lea` into di/si/bx followed by
+    `push cs` plus the same register names a code-segment
+    literal (decimal and hex both count); `push ds/ss/es`
+    triples name data variables, bracketed `lea` names
+    caller locals, and a setup without its pushes names
+    nothing. Loader fixups change nothing about the use.
+    """
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.reconstruct import _code_string_uses
+    raw = (bytes.fromhex("bf0000") + b"\x0e\x57"
+           + bytes.fromhex("bff302") + b"\x0e\x57"
+           + bytes.fromhex("bffa58") + b"\x1e\x57"
+           + bytes.fromhex("8d7600") + b"\x16\x57"
+           + bytes.fromhex("bf0100") + b"\x0e\x56"
+           + bytes.fromhex("bf0200"))
+    insns = disassemble(raw, 0, set())
+    assert _code_string_uses(insns) == {0, 0x2F3}
+    assert _code_string_uses(insns[:3]) == {0}
+    assert _code_string_uses([]) == set()
+
+
+def test_pascal_string_runs_admits_anchored_shorts():
+    """Reference-backed shorts join without disturbing tables.
+
+    A sub-threshold chain (`01 '+' 01 '-'`) or single
+    (`03 'tst'`) starting at an anchored offset joins;
+    without anchors the same bytes stay out (zero-drift);
+    anchored candidates overlapping a selected chain lose
+    to it, and non-printable payloads never join.
+    """
+    from tpdecomp.reconstruct import _pascal_string_runs
+    blob = bytes.fromhex("012b012d") + bytes(20) + b"\x03tst"
+    assert _pascal_string_runs(blob) == []
+    got = _pascal_string_runs(blob, anchored_starts={0, 24})
+    assert got == [(0, [(0, b"+"), (2, b"-")]),
+                   (24, [(24, b"tst")])]
+    chain = bytes([10]) + b"a" * 10 + bytes([10]) + b"b" * 10
+    assert _pascal_string_runs(chain, anchored_starts={11}) == [
+        (0, [(0, b"a" * 10), (11, b"b" * 10)])]
+    assert _pascal_string_runs(bytes.fromhex("01ff00"),
+                               anchored_starts={0}) == []
+    assert _pascal_string_runs(bytes.fromhex("0100"),
+                               anchored_starts={0}) == []
+    assert _pascal_string_runs(blob, anchored_starts={99}) == []
+
+
+def test_anchored_shorts_tile_17c6_gaps(otchlan_analysis):
+    """17C6's untiled gaps are anchored string records.
+
+    `01 '+' 01 '-'` at segment start and `03 'tst'` at 02C2
+    sit below every table threshold, but `push cs`
+    far-pointer uses name them (`mov di, 0/2` plus str_eq in
+    0004, `mov di, 0x2c2` in 02C6), so unit_strings admits
+    all three - and both 4-byte gaps tile exactly afterward.
+    """
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.segments import analyse_unit, unit_strings
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    recs = {(r.offset, bytes(r.text)) for r in unit_strings(data, 0x17C6)}
+    assert (0, b"+") in recs
+    assert (2, b"-") in recs
+    assert (0x2C2, b"tst") in recs
+    analysis = analyse_unit(data, 0x17C6)
+    base = 0x17C6 * 16
+    seg = mz.image[base:base + analysis.size]
+    by_off = {r.offset: r.text for r in unit_strings(data, 0x17C6)}
+    for lo, hi in ((0x0000, 0x0004), (0x02C2, 0x02C6)):
+        cursor = lo
+        while cursor < hi:
+            assert cursor in by_off, hex(cursor)
+            cursor += len(by_off[cursor]) + 1
+        assert cursor == hi
 
 
 def test_param_header_helpers_name_and_declare():

@@ -1253,20 +1253,29 @@ def _body_write_sites(
 
 
 def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None,
-                        preferred_starts: Optional[Set[int]] = None
+                        preferred_starts: Optional[Set[int]] = None,
+                        anchored_starts: Optional[Set[int]] = None
                         ) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
     """Find likely tables of adjacent Pascal short strings in an opaque data range.
 
     Results cache per input (pure function; see _procedure_spans).
+    `anchored_starts` admits reference-backed short records the
+    table rules miss (a `push cs` far-pointer use proves a code
+    address holds a literal): sub-threshold chains and singles
+    starting there join in a second phase that never disturbs
+    phase-one selection, so unanchored inputs behave exactly
+    as before.
     """
     return _pascal_string_runs_cached(data, _frozen(code_offsets),
-                                      _frozen(preferred_starts))
+                                      _frozen(preferred_starts),
+                                      _frozen(anchored_starts))
 
 
 @lru_cache(maxsize=32)
 def _pascal_string_runs_cached(
         data: bytes, code_offsets: Optional[FrozenSet[int]],
-        preferred_starts: Optional[FrozenSet[int]]
+        preferred_starts: Optional[FrozenSet[int]],
+        anchored_starts: Optional[FrozenSet[int]] = None
         ) -> List[Tuple[int, List[Tuple[int, bytes]]]]:
     """Find likely tables of adjacent Pascal short strings in an opaque data range.
 
@@ -1339,6 +1348,44 @@ def _pascal_string_runs_cached(
         if not any(start < other_end and other_start < end
                    for other_start, other_end, _ in selected):
             selected.append((start, end, count))
+    if anchored_starts:
+        # Reference-backed shorts the table rules miss: a
+        # sub-threshold chain or single starting at a `push
+        # cs` far-pointer use, with printable payload. They
+        # join only leftover space - an overlap with phase
+        # one keeps the stronger chain, and anything the
+        # table already admits is untouched - so the
+        # downstream tiling and hoisting gates, not this
+        # rule, have the final word on false positives.
+        anchored = []
+        for start in sorted(anchored_starts):
+            if not 0 <= start < size or not chain_count[start]:
+                continue
+            count, end = chain_count[start], chain_end[start]
+            length = data[start]
+            if (count >= 2 and end - start >= 20) \
+                    or (count == 1 and length >= 12) \
+                    or (count == 1 and start == 0
+                        and (length >= 4 or end == size)):
+                continue
+            pos, printable = start, True
+            while pos < end:
+                text = data[pos + 1:pos + data[pos] + 1]
+                if any(byte < 0x20 or byte > 0x7E for byte in text):
+                    printable = False
+                    break
+                pos += data[pos] + 1
+            if printable:
+                anchored.append((start, end, count))
+        anchored.sort(key=lambda item: (-preferred_count[item[0]],
+                                        -item[2],
+                                        -(item[1] - item[0]), item[0]))
+        taken = [(start, end) for start, end, _ in selected]
+        for start, end, count in anchored:
+            if not any(start < other_end and other_start < end
+                       for other_start, other_end in taken):
+                selected.append((start, end, count))
+                taken.append((start, end))
     selected.sort(key=lambda item: item[0])
     runs = []
     for start, end, _ in selected:
@@ -2462,6 +2509,35 @@ def _db_lines(items: List[str], indent: str = "    ", max_line: int = 120) -> Li
 
 
 _HEX = r"0x[0-9A-Fa-f]+"
+
+
+def _code_string_uses(insns: List[Insn]) -> Set[int]:
+    """Code-segment addresses loaded as far string pointers.
+
+    `mov`/`lea` of a bare immediate into di/si/bx followed by
+    `push cs` plus the same register's push: the callee-bound
+    far-pointer shape for code-segment literals (probes
+    CRT/CRTU plus every unit str_eq site). Decimal and hex
+    immediates both count (`mov di, 0` addresses record
+    zero); `push ds/ss/es` triples name data-segment
+    variables, bracketed `lea` names caller locals, and
+    `les`/`lds` name pointer variables - none is a code
+    record. Loader fixups change nothing about the use.
+    """
+    out: Set[int] = set()
+    for n, ins in enumerate(insns):
+        if ins.mnemonic not in ("mov", "lea") or n + 2 >= len(insns):
+            continue
+        match = re.fullmatch(r"(di|si|bx), (0x[0-9a-f]+|\d+)",
+                             ins.op_str)
+        if match is None:
+            continue
+        reg, src = match.groups()
+        seg, off = insns[n + 1], insns[n + 2]
+        if seg.text != "push cs" or off.text != f"push {reg}":
+            continue
+        out.add(int(src, 16) if src[:2] == "0x" else int(src))
+    return out
 
 
 def _direct_references(insns: List[Insn]) -> Set[int]:

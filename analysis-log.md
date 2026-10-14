@@ -4620,6 +4620,27 @@ and (25, 0) throughout and are omitted.
   run, chain dataflow - then the loop rework decodes.
   Gates identical on all flags; BOMBKI ratios pinned.
 
+- Reference-backed short records (units): `_code_string_uses`
+  plus anchored phase-two admission in `_pascal_string_runs`.
+  Table rules miss sub-threshold literals (`01 '+' 01 '-'`,
+  `03 'tst'`); a `push cs` far-pointer triple proves a code
+  address holds a literal, so chains/singles starting there
+  join when printable - decimal immediates included (`mov
+  di, 0` addresses record zero; bare `referenced` never sees
+  them). `push ds/ss/es` (data variables) and bracketed
+  `lea` (caller locals) never anchor; anchored candidates
+  lose overlaps to phase-one chains; downstream tiling and
+  hoisting gates keep the final word. Blast radius measured,
+  not argued: BOMBKI record sets identical (12/214, 30/432,
+  1/15, 19/28), OTCHLAN gains only anchored shorts (0D57
+  +20 menu/config fragments incl. `;`-separated letters,
+  13ED +7, 17C6 +3 `+`/`-`/`tst` - every short in all three
+  units triple-verified). 17C6's two 4B gaps tile exactly
+  now; pre-entry passes nothing (2-arg call unchanged) so
+  its ratios cannot move - all four gates identical.
+  Pre-entry gaps (TODO item 2's 00B1 class) keep their own
+  turn: same mechanism, needs its own reference proof.
+
 - Per-span blocker table for the 21 (scan stage; applied
   stands [095B, 2440, 3EED], 396E declines on dangling
   P30E2): converts 2440 (Integer, byte-exact mod helper
