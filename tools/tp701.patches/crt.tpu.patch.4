@@ -1,0 +1,15 @@
+# ctpbpat-div65535: c't CTBPPAT.EXE Delay-unused mode per ctbppat.eng
+# (divisor set to 65535; Delay stops working, unit becomes overflow-safe)
+[patch]
+unit = Crt
+builds = 7.01, 7.0
+source = tools/tp701/TURBO.TPL
+source_sha256 = 025cf348b34b737f7db84e98b77041d25c7d62e6210e2c410e660f5149c05896
+tpu_offset = 0x9210
+block = 2
+block_tpu_offset = 0x7DB
+base = 0x3B
+[span.1]
+offset = 0x53
+original = b93700
+patched = b9ffff

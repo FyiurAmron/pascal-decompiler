@@ -4820,3 +4820,26 @@ and (25, 0) throughout and are omitted.
   aborting (high halves still abort - nothing spells
   them). 30E2 moves past its abort onto guard declines;
   its run needs an Insert row plus game-unit entries.
+
+- RTE200 patch-definition library 2026-10-14: 9 records under
+  tools/tp701.patches (crt.tpu.patch.2-8) and tools/tp16.patches
+  (crt.tpu.patch.1-2), all span-validated (recreate plus
+  re-parse) with pinned tests. TPPATCH guard plus compaction
+  (ENG shape-verified, EXE byte-identical across Garbo/Giobe/
+  TP7CRTPT/Harald dists); c't SAR divisor byte; CTBPPAT
+  divisors 65535/255; RDELAY init NOP-fill; TP7P5FIX/200FIX
+  saturate (same bytes decoded from both COMs); R200FIX
+  TPU/TPP on BPL 1.6 (per .FC, whole unit otherwise
+  identical); CRT300 divisor 55 to 551 (CRT.NEW verified
+  byte-identical to stock except slice 0x82F-0x830).
+  BP7PAT 1.2 proven identical to the SAR byte
+  (DOSBox-X run on a TPC-built EXE). Hand-written records
+  carry only their own comment header (no stock boilerplate).
+  Not encodable in the span format: 32-bit DelayCnt rewrites
+  (T7TplFix, c't source, Henningsgard, VonBerg - all
+  length-changing), whole-unit replacements (Pedt, rpcrt100,
+  JK, NewDelay, RDELAY units, CRT300 wrappers), TSR residency
+  and loaders (TFix), diagnostics (Peelo).
+  Blocked: CTBPPAT routine-insert mode (interactive keyboard
+  input; stdin redirect ineffective under headless DOSBox-X),
+  BP7PATC1/2 sandbox uploads, and the no-download index items.

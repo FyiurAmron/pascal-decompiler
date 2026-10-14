@@ -1,0 +1,23 @@
+# tppatch: Andreas Bauer TPPATCH.EXE calibration guard+compaction
+# (TPPATCH.EXE byte-identical across Garbo/Giobe/TP7CRTPT/Harald dists; shape-verified against TPPATCH.ENG after-listing)
+[patch]
+unit = Crt
+builds = 7.01, 7.0
+source = tools/tp701/TURBO.TPL
+source_sha256 = 025cf348b34b737f7db84e98b77041d25c7d62e6210e2c410e660f5149c05896
+tpu_offset = 0x9210
+block = 2
+block_tpu_offset = 0x7DB
+base = 0x3B
+[span.1]
+offset = 0x29
+original = a2
+patched = a3
+[span.2]
+offset = 0x2C
+original = a205
+patched = 40a3
+[span.3]
+offset = 0x2F
+original = a2060040a200008e060000bf6c00268a1d263a1d74fb268a1db8e4ff99e83c02f7d0f7d2b93700
+patched = 008e060000bf6c00268a1d263a1d74fbb8e4ff99e84502f7d0f7d2b937003bd17205b8ffffeb02

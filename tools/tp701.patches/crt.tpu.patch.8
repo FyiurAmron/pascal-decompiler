@@ -1,0 +1,15 @@
+# crt300: Pawel Keller divisor 55 -> 551 per README.1ST
+# (CRT.NEW verified byte-identical to stock except slice 0x82F-0x830)
+[patch]
+unit = Crt
+builds = 7.01, 7.0
+source = tools/tp701/TURBO.TPL
+source_sha256 = 025cf348b34b737f7db84e98b77041d25c7d62e6210e2c410e660f5149c05896
+tpu_offset = 0x9210
+block = 2
+block_tpu_offset = 0x7DB
+base = 0x3B
+[span.1]
+offset = 0x54
+original = 3700
+patched = 2702

@@ -1,0 +1,15 @@
+# r200fix-tpp: Veit Kannegieser R200FIX replacement CRT.TPP
+# (per CRT_TPP.FC: same countdown-loop change; otherwise byte-identical to BPL 1.6 TPP.TPL Crt)
+[patch]
+unit = Crt
+builds = BPL 1.6
+source = tools/bpo701.all/Addons/BPL 1.6/TPP.TPL
+source_sha256 = 4f5ff97d2be1dfd71568585461b5a5a8c7f0293e0a02f858ee23e89218af36dc
+tpu_offset = 0x8FE0
+block = 2
+block_tpu_offset = 0x7DD
+base = 0x3D
+[span.1]
+offset = 0x2BC
+original = 2d010083da007205263a1d74f3c387db
+patched = e6ed2d010083da007205263a1d74f1c3

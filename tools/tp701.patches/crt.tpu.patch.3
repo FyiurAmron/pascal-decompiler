@@ -1,0 +1,17 @@
+# bppatch-sar: c't SAR one-byte divisor 55 -> 126 per PATCH.BAT
+# (README text proposes 110/0x6E but the shipped BAT uses 126/0x7E;
+#  BP7PAT 1.2 applies the identical byte change - verified by running
+#  it under DOSBox-X on a TPC-7.01-built Crt EXE: 1 byte 0x37->0x7E)
+[patch]
+unit = Crt
+builds = 7.01, 7.0
+source = tools/tp701/TURBO.TPL
+source_sha256 = 025cf348b34b737f7db84e98b77041d25c7d62e6210e2c410e660f5149c05896
+tpu_offset = 0x9210
+block = 2
+block_tpu_offset = 0x7DB
+base = 0x3B
+[span.1]
+offset = 0x53
+original = b93700
+patched = b97e00

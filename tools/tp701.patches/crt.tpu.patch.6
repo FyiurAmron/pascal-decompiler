@@ -1,0 +1,15 @@
+# rdelay-nopfill: RDELAY InitDelay 30B NOP-fill per RDELAY.PAS PatchCrt
+# (1997 RDELAY.PAS and 1998 RDELAY.PAS carry the same InitDelay const; the far-jump vector half is link-dependent, not representable)
+[patch]
+unit = Crt
+builds = 7.01, 7.0
+source = tools/tp701/TURBO.TPL
+source_sha256 = 025cf348b34b737f7db84e98b77041d25c7d62e6210e2c410e660f5149c05896
+tpu_offset = 0x9210
+block = 2
+block_tpu_offset = 0x7DB
+base = 0x3B
+[span.1]
+offset = 0x3A
+original = bf6c00268a1d263a1d74fb268a1db8e4ff99e83c02f7d0f7d2b93700f7f1
+patched = 909090909090909090909090909090909090909090909090909090909090
