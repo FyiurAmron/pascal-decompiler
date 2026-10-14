@@ -4891,3 +4891,43 @@ and (25, 0) throughout and are omitted.
   Pins: 129D (2408, 168) to (2394, 168) with single-line
   `until`s 3 to 6 and `if`s 618 to 615, 0F5D (588, 8) to
   (571, 8). Static suite 252 green; DOSBox suite 80 passed, 2 skipped.
+
+- TPD0F5D to zero asm 2026-10-14: the unit's last 8 asm lines
+  are two unencountered shapes, both probe-proven before any
+  code changed. Gap 1 (`cmp; jne +35h` onto a tail `eb 05`
+  over a labeled 5-byte single) is a then-only if plus an
+  explicit source goto, not an else: probes IE1/IE2 (true
+  else skips `75 37` straight to the else body) versus IE3
+  (then-only plus goto reproduces the skip displacement and
+  the EB tail exactly) in build/tmp/ifelse_probe.py. New
+  `bare_goto` unit row: a jmp with no pairing conditional
+  jump directly above it renders as a source goto (EB always;
+  E9 only past short range, mirroring the goto row), through
+  the shared found.gotos machinery. Gap 2 (four `cmp;
+  taken-short to NEXT/BODY; jmp JOIN(E9)` rungs over
+  `= 3`, `< 1`, `<= -10`, `> 0`) is TPC's far-body `and`
+  threading: probes AFAR/AFAR125 in build/tmp/andfar_probe.py
+  show taken-to-NEXT per rung with the join past short range
+  from every test (skip-displacement 121 stays skip-form,
+  128 switches to transfer-form; nested then-only ifs lower
+  identically), and every compiler-generated transfer
+  observed anywhere is E9 (EB transfers are source gotos) -
+  so the row requires E9, shortenable included (game rung 4
+  is E9 at displacement 125). New `far_and` unit row folds
+  the chain into one `and` header in the shared ors bucket
+  (emitter reuses the or body machinery); 129D folds 5 more
+  guard-goto pairs the same way. Folding is always
+  byte-stable (De Morgan: the body runs exactly when every
+  taken-meaning holds, i.e. when no skip fires), and the row
+  is purely additive - it only fires where lone-goto rows
+  left BASM or where the full chain validates. Caught en
+  route: the post-scan no-branch-inside-converted gate tripped
+  on the chain's own rung-to-NEXT edges and killed whole
+  units; the gate now exempts edges inside one converted
+  range (no behavior change elsewhere - verified by
+  construction: no other row jumps inside its own range).
+  Effect with both trial-link gates green (BOMBKI and OTCHLAN
+  units all 0 diffs): 0F5D (571, 8) to (570, 0), 129D holds
+  (2394, 168) with 5 more `and` headers (243 to 248) and 5
+  fewer `if`s (615 to 610). Static suite 254 green; DOSBox
+  suite 80 passed, 2 skipped.

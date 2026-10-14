@@ -1758,6 +1758,99 @@ def num_or_chain(insns: List[Insn], index: int
         return disjuncts, body, target, nbytes
 
 
+def _and_head(insns: List[Insn], pos: int
+              ) -> Optional[Tuple[Tuple[str, int, int, bool, int, str,
+                                        int, int], int, int]]:
+    """(num-tuple, transfer end, join) for one far-`and` rung, else None.
+
+    One rung is a mem-imm compare plus a short taken jump to the
+    next test (or the body) plus an E9 transfer to the shared
+    join: `cmp [D], C ; jcc NEXT ; jmp JOIN` with the jump
+    landing exactly past the transfer. Only the mem-imm forms
+    (83/81/80, widths 1/2/0) occur; reg-fed and relocated
+    heads stay bytes. The num-tuple keeps the taken jump for
+    the caller, which renders through or_rung_text.
+    """
+    if pos + 3 > len(insns):
+        return None
+    cmp, jcc, tr = insns[pos:pos + 3]
+    if cmp.reloc or cmp.mnemonic != "cmp" \
+            or (len(cmp.raw), cmp.raw[:2]) not in (
+                (5, b"\x83\x3e"), (6, b"\x81\x3e"),
+                (5, b"\x80\x3e")):
+        return None
+    if jcc.reloc or len(jcc.raw) != 2 \
+            or JCC_TAKEN.get(jcc.mnemonic or "") is None \
+            or jcc.branch_target is None:
+        return None
+    if tr.reloc or tr.mnemonic != "jmp" or tr.raw[:1] != b"\xe9" \
+            or len(tr.raw) != 3 or tr.branch_target is None:
+        return None
+    if jcc.branch_target != tr.end:
+        return None
+    width = 1 if cmp.raw[:2] == b"\x83\x3e" \
+        else 2 if cmp.raw[:2] == b"\x81\x3e" else 0
+    dest = int.from_bytes(cmp.raw[2:4], "little")
+    value = cmp.raw[4] if width in (0, 1) \
+        else int.from_bytes(cmp.raw[4:6], "little")
+    nbytes = len(cmp.raw) + len(jcc.raw) + len(tr.raw)
+    return (("mem", dest, value, True, width, jcc.mnemonic or "",
+             tr.end, nbytes), tr.end, tr.branch_target)
+
+
+def and_chain(insns: List[Insn], index: int
+              ) -> Optional[Tuple[List[Tuple[str, int, int, bool, int,
+                                             str, int, int]],
+                                  int, int, int]]:
+    """Disjuncts, body, join, and byte length for a far-body `and` chain.
+
+    Item 4 statement catalog. One or more `cmp` plus
+    taken-jump-to-NEXT rungs and one terminal `cmp` plus
+    taken-jump-to-BODY, every test carrying its own E9
+    transfer to the shared JOIN, with the body starting
+    immediately past the terminal (probes AFAR/AFAR125 in
+    build/tmp/andfar_probe.py: TPC threads an `and` with a
+    far body as taken-to-next per rung - the join stays past
+    short range from every test, so each needs the transfer -
+    and nested then-only ifs lower identically). Each disjunct
+    keeps its num-style tuple; the caller renders every rung
+    and the terminal through or_rung_text (taken-meaning) and
+    validates the body like a numeric `or`. A lone terminal
+    with no rung is not an `and` (a far then-only if owns
+    that shape); a head veering to another join voids the
+    whole chain.
+    """
+    heads: List[Tuple[Tuple[str, int, int, bool, int, str, int, int],
+                        int, int]] = []
+    pos = index
+    join = -1
+    nbytes = 0
+    while pos < len(insns):
+        got = _and_head(insns, pos)
+        if got is None:
+            break
+        num, nxt, jn = got
+        if join < 0:
+            join = jn
+        elif jn != join:
+            return None
+        heads.append(got)
+        nbytes += num[7]
+        pos += 3
+    if len(heads) < 2:
+        return None
+    disjuncts = [num for num, _, _ in heads]
+    for k, (_, nxt, _) in enumerate(heads):
+        want = insns[index + 3 * (k + 1)].addr \
+            if index + 3 * (k + 1) < len(insns) else -1
+        if nxt != want:
+            return None
+    body = heads[-1][1]
+    if join <= insns[index].addr:
+        return None
+    return disjuncts, body, join, nbytes
+
+
 def word_zero_assign(insns: List[Insn], index: int
                      ) -> Optional[Tuple[int, int]]:
     """(dst offset, byte length) for `W := 0`, else None.

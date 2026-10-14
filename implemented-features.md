@@ -314,7 +314,15 @@ segment order, each hoisting its literal run through native statements
 (141 general writes, 93 string-ifs, 15 ReadLns, 4 Randoms, 21 bare
 inter-unit calls, word stores/copies); it names the title unit's
 plain vars qualified and passes the whole-segment byte gate
-with only file/helper substitutions.
+with only file/helper substitutions, reaching zero asm lines:
+the last two gaps are an explicit source goto over a labeled
+single statement (probe IE3 in build/tmp/ifelse_probe.py - a
+bare transfer with no pairing conditional jump renders as a
+goto, while paired transfers stay assembler) and a far-body
+`and` chain (probes AFAR/AFAR125 in
+build/tmp/andfar_probe.py - taken-to-NEXT rungs with E9
+transfers fold the quest guard-goto triples into one
+header).
 
 Jumps crossing `asm...end` boundaries render against procedure-scoped
 Pascal labels (`jne L6AE6`) instead of db data, wherever a label can
@@ -338,6 +346,8 @@ segment order (30 observed entries public, 3 private spans keep `far`
 on their implementation definition), each hoisting its literal run:
 near calls rebuild as manual far calls, string dispatch chains as
 `or` conditions, and six filler gaps refine to word/integer fields.
+Far-body `and` chains fold same-join guard-goto pairs (5 sites;
+taken-to-NEXT rungs render taken-meaning like `or` rungs).
 It passes the whole-segment byte gate with only file/helper
 substitutions.
 

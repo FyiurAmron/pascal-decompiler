@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, JCC_SKIP, _label_decl, basm, boolean_call,
+from .disasm import (Insn, JCC_SKIP, _label_decl, and_chain, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
@@ -767,6 +767,104 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return ("commit", stop)
         return "next"
 
+    def attempt_far_and(pos):
+        first = instructions[pos]
+        try:
+            achain = and_chain(instructions, pos)
+        except Exception:
+            achain = None
+        if achain is None:
+            return "next"
+        disjuncts, body, join, byte_length = achain
+        stop = take(pos, byte_length)
+        parts: List[str] = []
+        if stop is not None:
+            for got in disjuncts:
+                # Every disjunct - rungs and terminal alike -
+                # jumps taken-meaning into the chain (probes
+                # AFAR/AFAR125 in build/tmp/andfar_probe.py),
+                # so all render through or_rung_text.
+                text = or_rung_text(got, ctx.variables,
+                                    ctx.prefix)
+                if text is None:
+                    break
+                parts.append(f"({text})")
+        # A weak shape (each head also matches a lone goto):
+        # anything failing the rules falls through to the
+        # single-condition shapes below instead of failing
+        # the span.
+        ok = stop is not None and len(parts) == len(disjuncts)
+        header_stop = instructions[stop - 1].end if ok else None
+        if ok:
+            if body < header_stop or join <= header_stop \
+                    or body not in by_addr \
+                    or (join != ctx.body_end and join not in by_addr):
+                ok = False
+        if ok:
+            header = _fold_call("  if ", parts, " then", " and")
+            if any(len(line) > _STATEMENT_CAP for line in header):
+                ok = False
+        if ok:
+            # Chain-internal edges (each rung's jump into the
+            # next head) stay invisible; consumed origins (whose
+            # statements vanished) stay invisible like in
+            # loop_ok; anything else landing past the first
+            # instruction voids the chain.
+            own = {instructions[k].addr
+                   for k in range(pos + 1, stop, 3)}
+            taken = [instructions[k].addr
+                     for k in range(pos, stop)]
+            for addr in taken[1:]:
+                for origin in jumpers.get(addr, []):
+                    if origin in own:
+                        continue
+                    if by_addr.get(origin) in consumed:
+                        continue
+                    ok = False
+                    break
+                if not ok:
+                    break
+        if ok:
+            for m in range(stop, by_addr.get(join, len(instructions))):
+                if m >= len(instructions) \
+                        or instructions[m].addr >= join:
+                    break
+                ins = instructions[m]
+                if ins.branch_target is not None \
+                        and ins.mnemonic != "call" \
+                        and not header_stop <= ins.branch_target \
+                        <= join:
+                    ok = False
+                    break
+                if ins.addr in jumpers:
+                    for origin in jumpers[ins.addr]:
+                        if origin < first.addr or origin >= join:
+                            ok = False
+                            break
+                    if not ok:
+                        break
+        if ok:
+            # Committed ranges that strictly cross the new
+            # chain fail it too (shared with loop_ok).
+            spans = [(addr, stop) for addr, (stop, _)
+                     in found.flats.items()]
+            spans += [(addr, t) for addr, (t, _, _)
+                      in found.conds.items()]
+            spans += [(addr, t) for addr, (_, t, _)
+                      in found.ors.items()]
+            spans += [(t2, s2) for _, (t2, s2, _)
+                      in found.repeats.items()]
+            for lo, hi in spans:
+                if first.addr < lo < join < hi \
+                        or lo < first.addr < hi < join:
+                    ok = False
+                    break
+        if ok:
+            consumed.update(range(pos, stop))
+            found.ors[first.addr] = (body, join, header)
+            return ("commit", stop)
+        return "next"
+
     def attempt_str_eq(pos):
         first = instructions[pos]
         try:
@@ -1224,6 +1322,78 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return ("commit", stop)
         return "next"
 
+    def attempt_bare_goto(pos):
+        first = instructions[pos]
+        # A bare transfer with no pairing conditional jump
+        # (probe IE3 in build/tmp/ifelse_probe.py: a then-only
+        # if plus an explicit source goto over a labeled single
+        # statement lowers the skip onto the goto statement
+        # itself, unlike a true else which skips straight to
+        # the else body - probes IE1/IE2). Compiler-generated
+        # transfers always ride directly behind their
+        # conditional jump (skip+transfer, taken+transfer,
+        # repeat exits), so a jmp following any other
+        # instruction is a source-level goto. A weak shape
+        # like the conds: failures fall through to later
+        # shapes.
+        if first.reloc or first.mnemonic != "jmp" \
+                or first.branch_target is None:
+            return "next"
+        if pos > 0:
+            prev = instructions[pos - 1]
+            if not prev.reloc \
+                    and prev.mnemonic not in ("call", "lcall") \
+                    and prev.branch_target is not None:
+                # Paired with the conditional jump above, not
+                # a source goto (covers every generated
+                # transfer family, including the and-chain and
+                # repeat rows above).
+                return "next"
+        target = first.branch_target
+        length = len(first.raw)
+        stop = take(pos, length)
+        fwd = target > first.addr
+        ok = stop is not None
+        if ok:
+            if target != ctx.body_end and target not in by_addr:
+                ok = False
+            elif not fwd and target >= first.addr:
+                ok = False
+            elif fwd and target <= first.addr:
+                ok = False
+        if ok and not fwd:
+            starts = set(found.flats) | set(found.conds) \
+                | set(found.ors)
+            if target not in starts:
+                # The goto needs a label definition, which
+                # only converted statement starts render.
+                ok = False
+        if ok:
+            tail = "Exit;" if target == ctx.body_end \
+                else f"goto L{target:04X};"
+            statement = f"  {tail}"
+            if len(statement) > _STATEMENT_CAP:
+                ok = False
+        if ok:
+            disp = target - first.end
+            if first.raw[:1] == b"\xEB":
+                # A short transfer stays short only inside a
+                # byte: TPC widens beyond it (unprobed room).
+                if abs(disp) > 127:
+                    ok = False
+            elif abs(disp) <= 127:
+                # The consumed transfer fits a short jump:
+                # TPC emits EB for the goto statement where
+                # the input has E9, shifting every later byte.
+                # Mirror rule in _asm_block's shortenable bypass.
+                ok = False
+        if ok:
+            consumed.update(range(pos, stop))
+            found.gotos[first.addr] = (
+                target, statement, first.end)
+            return ("commit", stop)
+        return "next"
+
     def attempt_trivial(pos):
         first = instructions[pos]
         # Far calls in the bridge link against other units'
@@ -1636,6 +1806,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("write", attempt_write),
         ("or", attempt_or),
         ("num_or", attempt_num_or),
+        ("far_and", attempt_far_and),
         ("str_eq", attempt_str_eq),
         ("str_eq_local", attempt_str_eq_local),
         ("param_cond", attempt_param_cond),
@@ -1652,6 +1823,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("repeat_cond", attempt_repeat_cond),
         ("repeat_near", attempt_repeat_near),
         ("goto", attempt_goto),
+        ("bare_goto", attempt_bare_goto),
         ("trivial", attempt_trivial),
         ("long_arith", attempt_long_arith),
         ("word_zero", attempt_word_zero),
@@ -1776,15 +1948,21 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     # No branch may land inside a converted statement: its middle
     # has no source position to label. Repeat ranges stay out:
     # their bodies are full code regions whose jumps and labels
-    # loop_ok already vetted strictly at commit time.
+    # loop_ok already vetted strictly at commit time. Edges
+    # inside one converted range stay invisible too (a far-`and`
+    # chain's rungs land on the next head by construction -
+    # like consumed origins in loop_ok, they need no label).
     converted = [(addr, stop) for addr, (stop, _) in found.flats.items()]
     converted += [(addr, stop) for addr, (_, _, stop) in found.conds.items()]
     converted += [(addr, head) for addr, (head, _, _) in found.ors.items()]
     for ins in instructions:
         target = ins.branch_target
-        if target is not None and any(
-                start < target < stop for start, stop in converted):
-            return None
+        if target is None:
+            continue
+        for start, stop in converted:
+            if start < target < stop \
+                    and not start <= ins.addr < stop:
+                return None
     return found
 
 

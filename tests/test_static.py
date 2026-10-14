@@ -713,7 +713,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (571, 8)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (570, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2394, 168)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
@@ -2239,6 +2239,97 @@ def test_num_or_chain_shape():
     assert hitr is not None and len(hitr[0]) == 2
     assert hitr[1:] == (body, join, 5 + 2 + 5 + 2)
     assert [d[5] for d in hitr[0]] == ["ja", "jbe"]
+
+
+def test_far_and_chain_shape():
+    """Far-body `and` chains: taken-to-NEXT rungs plus E9 transfers.
+
+    Probes AFAR/AFAR125 in build/tmp/andfar_probe.py fix the
+    threading TPC uses when the join stays past short range
+    from every test: each rung jumps taken-meaning into the
+    next test over its own E9 transfer to the shared join,
+    and the terminal jumps taken-meaning into the body the
+    same way. A lone terminal is no chain (a far then-only
+    if owns that shape), a veering join voids the chain, and
+    an EB transfer never threads one.
+    """
+    from tpdecomp.disasm import and_chain
+
+    def cmp8(addr, off, imm):
+        return Insn(addr, bytes([0x83, 0x3E, off & 0xFF, off >> 8, imm]),
+                    "cmp", hex(off))
+
+    def jcc(addr, target, op, name):
+        return Insn(addr, bytes([op, (target - addr - 2) & 0xFF]),
+                    name, hex(target), branch_target=target)
+
+    def jmpn(addr, target):
+        disp = (target - addr - 3) & 0xFFFF
+        return Insn(addr, bytes([0xE9, disp & 0xFF, disp >> 8]),
+                    "jmp", hex(target), branch_target=target)
+
+    def nop(addr):
+        return Insn(addr, b"\x90", "nop", "nop")
+
+    body, join = 0x1E, 0x130
+    chain = [cmp8(0x00, 0x50, 3), jcc(0x05, 0x0A, 0x74, "je"),
+             jmpn(0x07, join),
+             cmp8(0x0A, 0x52, 1), jcc(0x0F, 0x14, 0x7C, "jl"),
+             jmpn(0x11, join),
+             cmp8(0x14, 0x54, 0), jcc(0x19, body, 0x7F, "jg"),
+             jmpn(0x1B, join), nop(body)]
+    hit = and_chain(chain, 0)
+    assert hit is not None
+    disjuncts, rbody, rjoin, nbytes = hit
+    assert len(disjuncts) == 3 and rbody == body and rjoin == join
+    assert [d[5] for d in disjuncts] == ["je", "jl", "jg"]
+    assert nbytes == 3 * (5 + 2 + 3)
+    # A lone terminal is a far then-only if, not an `and`.
+    assert and_chain(chain[6:], 0) is None
+    # A rung veering to another join voids the whole chain.
+    veer = list(chain)
+    veer[2] = jmpn(0x07, 0x140)
+    assert and_chain(veer, 0) is None
+    # An EB transfer never threads an `and` chain.
+    short = list(chain)
+    short[2] = Insn(0x07, b"\xEB\x01", "jmp", "0x0A",
+                    branch_target=0x0A)
+    assert and_chain(short, 0) is None
+    # Overflow jumps never thread one either.
+    assert and_chain(
+        [cmp8(0x00, 0x50, 3),
+         jcc(0x05, 0x0A, 0x70, "jo"), jmpn(0x07, join),
+         cmp8(0x0A, 0x52, 1), jcc(0x0F, 0x14, 0x7C, "jl"),
+         jmpn(0x11, join)], 0) is None
+
+
+def test_bare_goto_converts_unpaired_transfer():
+    """A bare transfer with no pairing jump commits a source goto.
+
+    Probe IE3 in build/tmp/ifelse_probe.py: the transfer
+    follows a converted then-body (no conditional jump above
+    it), targets the procedure end, and regenerates EB there,
+    so the row commits `Exit` through the shared goto
+    machinery; a transfer riding directly behind its
+    conditional jump stays out for the paired rows.
+    """
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = [Insn(0x100, b"\x90", "nop", "nop"),
+            Insn(0x101, b"\xEB\x01", "jmp", "0x104")]
+    body[1].branch_target = 0x104
+    ctx = _param_shapes_ctx(())
+    ctx = ctx.__class__(**{**ctx.__dict__, "body_start": 0x100,
+                           "body_end": 0x104})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.gotos[0x101][:2] == (0x104, "  Exit;")
+    paired = [Insn(0x100, b"\x74\x02", "je", "0x104"),
+              Insn(0x102, b"\xEB\x02", "jmp", "0x106")]
+    paired[0].branch_target = 0x104
+    paired[1].branch_target = 0x106
+    shapes = _span_shapes(paired, ctx)
+    assert shapes is not None
+    assert 0x102 not in shapes.gotos
 
 
 def test_or_rung_text_taken_meaning():
@@ -4388,13 +4479,17 @@ def test_bundle_progress_callback_reports_kinds(bombki_bundle):
 
 def test_no_bare_gotos_in_reconstruction(
         bombki_bundle, bombki_text, otchlan_text):
-    """Unconditional jumps stay assembler in every backend (stage 4).
+    """Unpaired bare transfers convert to source gotos; paired ones stay asm.
 
-    Neither backend converts a lone transfer to Pascal: main
-    keeps bare jumps as asm (or dissolves cross-part ones to
-    data) and units keep theirs the same way, so no emitted
-    source holds a bare `goto L` statement (conditional
-    `then goto` is separate machinery, stages 1/3).
+    A bare jump with no pairing conditional jump directly
+    above it is a source-level goto (probe IE3 in
+    build/tmp/ifelse_probe.py: a then-only if plus an explicit
+    goto over a labeled single lowers the skip onto the goto
+    statement itself). Compiler-generated transfers always
+    ride directly behind their jump, so those stay assembler:
+    main keeps them as asm (or dissolves cross-part ones to
+    data) and units keep paired ones the same way. The only
+    bare `goto L` in any backend is 0F5D's proven site.
     """
     import re
     sources = [text for name, text in bombki_bundle.items()
@@ -4403,7 +4498,7 @@ def test_no_bare_gotos_in_reconstruction(
     bare = [line.strip() for text in sources
             for line in text.splitlines()
             if re.match(r"^goto L[0-9A-F]+\s*;", line.strip())]
-    assert bare == []
+    assert bare == ["goto L14E8;"]
 
 
 def test_then_goto_peephole_collapses_main_guards(bombki_bundle):
@@ -5420,11 +5515,14 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert "{$L TPD129D.OBJ}" not in unit
     assert "TPD129D.OBJ" not in bundle
     # 35 `or` headers plus 196 `and`-fused headers (each fusion
-    # drops its inner header, so `if` lines fall 700 to 490).
+    # drops its inner header, so `if` lines fall 700 to 490)
+    # plus 5 far-body `and`-chain headers (probe AFAR in
+    # build/tmp/andfar_probe.py: taken-to-NEXT rungs with E9
+    # transfers fold guard-goto pairs into one header).
     assert sum(1 for line in unit.splitlines() if " or " in line
                and line.strip().startswith("if ")) == 35
     assert len(re.findall(r"^\s*if \(.*\) and \(.*\) then( begin)?$",
-                          unit, re.M)) == 243
+                          unit, re.M)) == 248
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (`repeat body until G01D6 =
     # 1000`) plus three single-test far-form relational exits
@@ -5437,7 +5535,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 6
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 615
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 610
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
@@ -5521,7 +5619,7 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
         assert f"    jmp {top}" not in unit.splitlines()
         assert f"  if TPD1BC4.G01D6 = {num} then goto {top};" \
             in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 130
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 128
     # Fused `and` headers keep every condition text once, so the
     # 93 string conditions tally as occurrences in non-or `if`
     # lines, not line heads.

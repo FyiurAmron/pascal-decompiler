@@ -96,11 +96,15 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      str_eq edges convert in chunks (48 - straight-line
      bodies structured non-inverted, jump bodies keep
      goto-form); numeric compares convert the same way
-     (191 chunk sites, ~98 emit); left are else-bearing
-     tails and numeric/case dispatch nests -
-     no else/case machinery exists in any output; needs
-     else-capable lowering proven by probe, then per-site
-     triage.
+     (191 chunk sites, ~98 emit); far-body `and` chains
+     convert in units (taken-to-NEXT rungs with E9 transfers,
+     probes AFAR/AFAR125 - 129D folds 5 guard-goto pairs,
+     0F5D quest-3 folds 3); unpaired bare transfers render
+     as source gotos (probe IE3 - 0F5D's last gap); left
+     are else-bearing tails and numeric/case dispatch
+     nests - no else/case machinery exists in any output;
+     needs else-capable lowering proven by probe, then
+     per-site triage.
 
 5. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 3's
