@@ -33,7 +33,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -263,6 +263,10 @@ class _SpanCtx:
     slots: Tuple = ()
     # this span's own recovered ParamSlot tuple (empty for
     # plain spans): param-aware shapes stay dormant without it.
+    frame_locals: Dict[int, Tuple[str, str]] = field(default_factory=dict)
+    # depth -> (name, kind) for named frame locals (see
+    # _partition_frame_locals): local-aware shapes stay
+    # dormant without it.
 
 
 @dataclass
@@ -775,6 +779,42 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or (target != ctx.body_end and target not in by_addr):
             return "abort"
         statement = (f"  if {ctx.prefix}{variable[0]} {text} "
+                     f"{_pas_string_literal(ctx.record_text[literal])} then")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.conds[first.addr] = (target, statement, header_stop)
+        return ("commit", stop)
+
+    def attempt_str_eq_local(pos):
+        # A string compare against a caller-frame local: the
+        # same shape with a `lea` variable side (see
+        # disasm.str_eq_cmp), resolved through frame_locals
+        # instead of the variable table. Dormant without a
+        # locals map (pre-entry and plain spans keep today's
+        # behavior exactly).
+        if not ctx.frame_locals:
+            return "next"
+        first = instructions[pos]
+        try:
+            cond = str_eq_cmp(instructions, pos, ctx.helpers,
+                              local=True)
+        except Exception:
+            cond = None
+        if cond is None:
+            return "next"
+        depth, literal, target, byte_length, text = cond
+        stop = take(pos, byte_length)
+        variable = ctx.frame_locals.get(depth)
+        if stop is None or variable is None \
+                or variable[1] != "string" \
+                or not note_literal(literal):
+            return "abort"
+        header_stop = instructions[stop - 1].end
+        if target <= header_stop \
+                or (target != ctx.body_end and target not in by_addr):
+            return "abort"
+        statement = (f"  if {variable[0]} {text} "
                      f"{_pas_string_literal(ctx.record_text[literal])} then")
         if len(statement) > _STATEMENT_CAP:
             return "abort"
@@ -1507,6 +1547,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("or", attempt_or),
         ("num_or", attempt_num_or),
         ("str_eq", attempt_str_eq),
+        ("str_eq_local", attempt_str_eq_local),
         ("param_cond", attempt_param_cond),
         ("num_if", attempt_num_if),
         ("bytefed_if", attempt_bytefed_if),
@@ -2322,6 +2363,139 @@ def _pre_entry_ret_map(pre_entry: bytes) -> Dict[int, int]:
     return out
 
 
+def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int
+                              ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
+    """(decls, locals_map) partitioning the locals area, else None.
+
+    Item 6 variable model, strings-only v1. String buffers
+    with exact evidence - a length-byte store plus a far
+    `lea` use at the same depth, a clean 256-byte region
+    inside the declared area, no overlaps - become named
+    open strings (`L<depth>: string`); everything else
+    stays pad bytes (`PadN` arrays, single `Byte`s for odd
+    ones). Declarations run depth-ascending (closest to bp
+    first), which TPC packs densely with even-hi multi-byte
+    items and even totals (probes LOC/FRM/TMP/ALN/ALN2) -
+    string temps sit closest to bp undeclared, so named
+    depths must clear them. Returns None only when the
+    books cannot balance (negative locals size); fuzzy
+    strings degrade to pad, never to fatal, and the trial
+    link proves every placed address.
+    """
+    total = sub_sp - temps
+    if total < 0:
+        return None
+    if total == 0:
+        return ([], {})
+    # Length stores: `mov byte [bp-L], imm` hanging a length
+    # byte off a negative offset (C6 /0, disp8 or disp16).
+    stored: Set[int] = set()
+    for ins in body:
+        if ins.mnemonic != "mov" or len(ins.raw) not in (4, 5) \
+                or ins.raw[:1] != b"\xC6":
+            continue
+        modrm = ins.raw[1]
+        if modrm & 0xC7 not in (0x46, 0x86) \
+                or (modrm >> 3) & 7 != 0:
+            continue
+        size = 4 if (modrm & 0xC0) == 0x40 else 5
+        if len(ins.raw) != size:
+            continue
+        disp = int.from_bytes(ins.raw[2:size - 1], "little",
+                              signed=True)
+        if disp < 0:
+            stored.add(-disp)
+    # Far uses: `lea REG, [bp-L]` taking a frame address
+    # (address registers only; `les`/`lds` name pointer
+    # variables, a different kind).
+    used: Set[int] = set()
+    for ins in body:
+        if ins.mnemonic != "lea" or len(ins.raw) not in (3, 4) \
+                or ins.raw[:1] != b"\x8D":
+            continue
+        modrm = ins.raw[1]
+        if modrm & 0xC7 not in (0x46, 0x86):
+            continue
+        if (modrm >> 3) & 7 not in (3, 6, 7):
+            continue
+        disp = int.from_bytes(ins.raw[2:], "little", signed=True)
+        if disp < 0:
+            used.add(-disp)
+    # Candidates: exact open-string evidence with a clean
+    # 256-byte region fully inside the declared area, in
+    # depth order; overlaps degrade to pad.
+    kept: List[int] = []
+    for depth in sorted(stored & used):
+        if depth < 256 or depth % 2 or depth > temps + total \
+                or depth - 255 < temps + 1:
+            continue
+        base = -depth
+        clean = True
+        for pos, ins in enumerate(body):
+            for off, width in _bp_operands(ins):
+                if width < 2 or ins.mnemonic == "lea":
+                    continue
+                if base <= off < base + 256:
+                    clean = False
+                    break
+            if not clean:
+                break
+        if not clean:
+            continue
+        lo, hi = depth - 255, depth
+        if any(lo <= kept_hi and kept_lo <= hi
+               for kept_lo, kept_hi in
+               ((d - 255, d) for d in kept)):
+            continue
+        kept.append(depth)
+    # Declarations in depth order with pads filling the gaps;
+    # even gaps are byte arrays, odd ones a Byte plus an even
+    # array (placement inside the gap moves nothing around
+    # it). The books must balance exactly.
+    decls: List[Tuple[str, str, int]] = []
+    locals_map: Dict[int, Tuple[str, str]] = {}
+    cursor = temps + 1
+    pad_no = 0
+    regions = sorted((depth - 255, depth) for depth in kept)
+
+    def pad_to(end: int) -> None:
+        # Cover [cursor..end]; multi-byte chunks end even
+        # (probes ALN/ALN2), single bytes anywhere. Byte
+        # placement inside the gap moves nothing around it.
+        nonlocal pad_no, cursor
+        parts: List[Tuple[str, int, int]] = []
+        lo, hi = cursor, end
+        if hi % 2 == 1:
+            parts.append(("byte", hi, hi))
+            hi -= 1
+        if lo <= hi:
+            if lo == hi:
+                parts.append(("byte", lo, hi))
+            else:
+                parts.append(("array", lo, hi))
+        for kind, a, b in sorted(parts, key=lambda p: p[1]):
+            pad_no += 1
+            if kind == "byte":
+                decls.append((f"Pad{pad_no}", "Byte", 1))
+            else:
+                decls.append((f"Pad{pad_no}",
+                              f"array[0..{b - a}] of Byte", b - a + 1))
+        cursor = end + 1
+
+    for lo, hi in regions:
+        pad_to(lo - 1)
+        depth = hi
+        name = f"L{depth}"
+        decls.append((name, "string", 256))
+        locals_map[depth] = (name, "string")
+        cursor = hi + 1
+    pad_to(temps + total)
+    if cursor != temps + total + 1 or \
+            sum(size for _, _, size in decls) != total:
+        return None
+    return (decls, locals_map)
+
+
 def _unit_caller_shapes(paragraph: int,
                         bodies: Dict[int, List[Insn]],
                         ret_of: Dict[int, int],
@@ -2586,7 +2760,7 @@ def reconstruct_linked_unit(
                                          ret_of, far_of, streams,
                                          pops)
     headers: List[str] = []
-    frame_arrays: List[int] = []
+    var_sections: List[List[Tuple[str, str, int]]] = []
     for procedure, start, end, instructions, needs, sub_sp, ret, \
             body_start, body_end, needs_rec in middles:
         if needs_rec:
@@ -2605,6 +2779,19 @@ def reconstruct_linked_unit(
         array = sub_sp - temps
         if array < 0 or array % 2:
             return None
+        part = _partition_frame_locals(instructions, sub_sp, temps)
+        if part is None:
+            var_decls: List[Tuple[str, str, int]] = [] if not array else [
+                ("Frame", f"array[0..{array - 1}] of Byte", array)]
+            locals_map: Dict[int, Tuple[str, str]] = {}
+        else:
+            var_decls, locals_map = part
+            if not locals_map:
+                # No named locals: the lone pad is the
+                # historical `Frame` array, byte for byte.
+                var_decls = [] if not array else [
+                    ("Frame", f"array[0..{array - 1}] of Byte",
+                     array)]
         run = tuple(record.offset for record in records
                     if _previous_span_end(start, analysis.spans)
                     <= record.offset < start)
@@ -2613,7 +2800,7 @@ def reconstruct_linked_unit(
                        run_ranges, tuple(starts), unit_entries,
                        unit_entries, code_units, system_seg, paragraph,
                        body_start, body_end, sigs or {},
-                       arrays)
+                       arrays, frame_locals=locals_map)
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             # BASM fallback: vetoes demoted to pooling. Every
@@ -2653,7 +2840,7 @@ def reconstruct_linked_unit(
         source_lines = [line.text for line in source_ids]
         procedures.append(procedure)
         headers.append(param_decl_text(slots))
-        frame_arrays.append(array)
+        var_sections.append(var_decls)
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)
 
@@ -2705,8 +2892,8 @@ def reconstruct_linked_unit(
     state = True
     span_procs = list(zip(starts, procedures))
     for (start, procedure), (source_lines, pascal_labels), needs, \
-            header, array in zip(span_procs, bodies, needs_check,
-                                headers, frame_arrays):
+            header, decls in zip(span_procs, bodies, needs_check,
+                                 headers, var_sections):
         if needs != state:
             lines.append("{$S+}" if needs else "{$S-}")
             state = needs
@@ -2714,16 +2901,16 @@ def reconstruct_linked_unit(
             lines.append(f"procedure {procedure}{header};")
         else:
             lines.append(f"procedure {procedure}{header}; far;")
-        if array:
-            # Locals TPC rebuilds from declarations (probe FRM):
-            # one dense byte array sizes the dropped `sub sp`
-            # exactly, whatever the original locals were, while
+        if decls:
+            # Locals TPC rebuilds from declarations (probes
+            # LOC/FRM/TMP): named string buffers plus pad
+            # bytes size the dropped `sub sp` exactly, while
             # the BASM body keeps addressing `[bp-N]`
-            # numerically. procedures without params but with
-            # locals (sized bare frames) declare the array the
-            # same way.
+            # numerically. A lone pad is the historical
+            # `Frame` array, byte for byte.
             lines.append("var")
-            lines.append(f"  Frame: array[0..{array - 1}] of Byte;")
+            for name, type_text, _ in decls:
+                lines.append(f"  {name}: {type_text};")
         if pascal_labels:
             lines.extend(_label_decl(pascal_labels))
         lines.append("begin")

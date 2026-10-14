@@ -1684,6 +1684,8 @@ def test_str_eq_cmp_shape_recognised(bombki_analysis):
     nojump = list(shape)
     nojump[-1] = Insn(15, b"\x90", "nop", "")
     assert str_eq_cmp(nojump, 0, helpers) is None
+
+
     # BOMBKI-anchored: 160 sites, all followed by their jump; span16
     # holds 68 naming 12 of the 13 records its WriteLn shapes leave
     # uncovered (5FBD '%.' goes through the Write-arity shape with
@@ -1712,6 +1714,50 @@ def test_str_eq_cmp_shape_recognised(bombki_analysis):
     uncovered = {0x5FC0, 0x5FC5, 0x600D, 0x6015, 0x601C,
                  0x6023, 0x602C, 0x6033, 0x6390, 0x6438, 0x653B, 0x664E}
     assert uncovered <= {lit for _, _, lit, _, _, _ in span16}
+
+
+def test_str_eq_cmp_local_lea_form():
+    """Caller-local string compares: `lea` variable side.
+
+    The same equality shape with `lea REG, [bp-N] ; push ss ;
+    push REG` for the variable returns the depth N (positive),
+    never a data offset; disp8 and disp16 both count, other
+    registers (si/bx) count, and anything else declines -
+    global callers pass the default and see nothing new.
+    """
+    from tpdecomp.disasm import Insn, str_eq_cmp
+    helpers = {0x9D7: HelperShape("str_eq", 0, False, "")}
+    local = [
+        Insn(0, bytes.fromhex("8dbefeff"), "lea", "di, [bp - 2]"),
+        Insn(4, b"\x16", "push", "ss"),
+        Insn(5, b"\x57", "push", "di"),
+        Insn(6, bytes.fromhex("bfc05f"), "mov", "di, 0x5fc0"),
+        Insn(9, b"\x0e", "push", "cs"),
+        Insn(10, b"\x57", "push", "di"),
+        Insn(11, b"\x9a" + (0x9D7).to_bytes(2, "little") + b"\x71\x1c",
+             "lcall", "0x1c71, 0x9d7", reloc=True,
+             far_call=(0x1C71, 0x9D7)),
+        Insn(16, b"\x75\x05", "jne", "0x1d", branch_target=0x1D)]
+    assert str_eq_cmp(local, 0, helpers) is None
+    assert str_eq_cmp(local, 0, helpers, local=True) == \
+        (2, 0x5FC0, 0x1D, 18, "=")
+    disp8 = list(local)
+    disp8[0] = Insn(0, bytes.fromhex("8d76f9"), "lea", "si, [bp - 7]")
+    disp8[2] = Insn(5, b"\x56", "push", "si")
+    assert str_eq_cmp(disp8, 0, helpers, local=True)[0] == 7
+    positive = list(local)
+    positive[0] = Insn(0, bytes.fromhex("8d7606"), "lea", "di, [bp + 6]")
+    assert str_eq_cmp(positive, 0, helpers, local=True) is None
+    wrongreg = list(local)
+    wrongreg[0] = Insn(0, bytes.fromhex("8d45f9"), "lea", "ax, [bp - 7]")
+    wrongreg[2] = Insn(5, b"\x50", "push", "ax")
+    assert str_eq_cmp(wrongreg, 0, helpers, local=True) is None
+    mismatch = list(local)
+    mismatch[2] = Insn(5, b"\x56", "push", "si")
+    assert str_eq_cmp(mismatch, 0, helpers, local=True) is None
+    direct = list(local)
+    direct[0] = Insn(0, bytes.fromhex("8d3e3412"), "lea", "di, [0x1234]")
+    assert str_eq_cmp(direct, 0, helpers, local=True) is None
 
 
 def test_write_mixed_call_shape_recognised(bombki_analysis):
@@ -6255,6 +6301,176 @@ def test_unit_recovery_chain_counts(otchlan_analysis):
         assert got is not None, (hex(start), reason)
         assert [(p.offset, p.size, p.is_var, p.typename)
                 for p in got] == slots, hex(start)
+
+
+def test_partition_frame_locals_names_exact_strings(otchlan_analysis):
+    """Frame partition names exact string buffers, pads the rest.
+
+    0004's five 256-byte buffers (length store plus far `lea`
+    at the same depth, clean regions, even highs) become
+    L514/L770/L1282 (A overlaps the param temp, D has no
+    far-use - both degrade to pad); gaps become even arrays
+    and single Bytes in depth order, and the books balance
+    to the locals size exactly. Anything inexact degrades,
+    never fatals - the trial link proves every address.
+    """
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import _verified_code
+    from tpdecomp.reconstruct import _var_items, _var_name_map
+    from tpdecomp.reconstruct import frame_temp_bytes, recover_params
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import _partition_frame_locals
+    from tpdecomp.unit_reconstruct import _split_span_shell
+    from tpdecomp.unit_reconstruct import _unit_caller_shapes
+    from tpdecomp.unit_reconstruct import _unit_ret_map
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    art, split, system_seg, _, rel = otchlan_analysis
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    variables = _var_name_map(_var_items(data, split, rel), None)
+    analysis = analyse_unit(data, 0x17C6)
+    base = 0x17C6 * 16
+    seg = mz.image[base:base + analysis.size]
+    relocs = {o for (sg, o) in mz.relocs if sg == 0x17C6}
+    bodies = {}
+    for s, e in analysis.spans:
+        bodies[s] = disassemble(seg[s:e], s,
+                                {o for o in relocs if s <= o < e})
+    ret_of, far_of = {}, {}
+    for s, insns in bodies.items():
+        tail = insns[-1]
+        if tail.raw == b"\xCB":
+            ret_of[s], far_of[s] = 0, True
+        else:
+            ret_of[s] = int.from_bytes(tail.raw[1:3], "little")
+            far_of[s] = True
+    assert ret_of[0x0004] == 4
+    pre_relocs = {r for r in rel if r < mz.ip}
+    streams = [("unit", insns) for insns in bodies.values()]
+    streams.append(("main", _verified_code(split, pre_relocs)))
+    unit_rets = _unit_ret_map(
+        data, [0x0CFB, 0x0D57, 0x13ED, 0x17C6,
+               0x1B44, 0x1B4C, 0x1CDD])
+    from tpdecomp.unit_reconstruct import _pre_entry_ret_map
+    pre_rets = _pre_entry_ret_map(split.pre_entry)
+
+    def pops(kind, ins):
+        if ins.mnemonic == "call" \
+                and ins.branch_target is not None:
+            if kind == "unit":
+                return unit_rets.get((0x17C6, ins.branch_target))
+            return pre_rets.get(ins.branch_target)
+        if ins.mnemonic == "lcall" and ins.far_call is not None:
+            seg_no, off = ins.far_call
+            if seg_no == system_seg:
+                helper = helpers.get(off)
+                return helper.pops if helper is not None else None
+            return unit_rets.get((seg_no, off))
+        return None
+
+    caller_map = _unit_caller_shapes(0x17C6, bodies, ret_of,
+                                     far_of, streams, pops)
+    end = next(e for s, e in analysis.spans if s == 0x0004)
+    full = bodies[0x0004]
+    assert full[0].addr == 0x0004 and full[-1].end == end
+    split_shell = _split_span_shell(full, 0x0004, end, system_seg)
+    assert split_shell is not None
+    _, sub_end, epi_start, _, sub_sp, ret, far = split_shell
+    assert (sub_sp, ret, far) == (1798, 4, True)
+    middle = [i for i in full if sub_end <= i.addr < epi_start]
+    totals, shapes = caller_map[0x0004]
+    assert set(totals) == {4}
+    slots, reason = recover_params(middle, ret, far, totals,
+                                   variables, helpers,
+                                   push_shapes=shapes)
+    assert slots is not None, reason
+    assert [(p.offset, p.size, p.typename) for p in slots] == [
+        (6, 4, "string")]
+    temps = frame_temp_bytes(slots)
+    assert temps == 256
+    got = _partition_frame_locals(middle, sub_sp, temps)
+    assert got is not None
+    decls, locals_map = got
+    assert [(n, t) for n, t, _ in decls] == [
+        ("Pad1", "array[0..1] of Byte"), ("L514", "string"),
+        ("L770", "string"), ("Pad2", "array[0..255] of Byte"),
+        ("L1282", "string"), ("Pad3", "array[0..515] of Byte")]
+    assert sum(size for _, _, size in decls) == 1542
+    assert locals_map == {514: ("L514", "string"),
+                          770: ("L770", "string"),
+                          1282: ("L1282", "string")}
+    bare = _partition_frame_locals([], 0, 0)
+    assert bare == ([], {})
+    assert _partition_frame_locals([], -2, 0) is None
+
+
+def test_str_eq_local_names_frame_string(otchlan_analysis):
+    """0004's `+`/`-` dispatch converts through a named local.
+
+    Both str_eq sites read 0004's own `[bp-0x502]` (depth
+    1282, partitioned as L1282): the local row spells `if
+    L1282 <> '+' then` / `<> '-'` with the run literals
+    hoisted in order, and everything else pools to BASM.
+    Unmapped depths stay BASM-bound (abort, soft-demoted).
+    """
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import _verified_code
+    from tpdecomp.segments import analyse_unit, unit_strings
+    from tpdecomp.unit_reconstruct import _partition_frame_locals
+    from tpdecomp.unit_reconstruct import _split_span_shell
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    art, split, system_seg, _, rel = otchlan_analysis
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    analysis = analyse_unit(data, 0x17C6)
+    base = 0x17C6 * 16
+    seg = mz.image[base:base + analysis.size]
+    relocs = {o for (sg, o) in mz.relocs if sg == 0x17C6}
+    reclist = unit_strings(data, 0x17C6)
+    record_text = {r.offset: r.text for r in reclist}
+    run_ranges = []
+    previous = 0
+    for s, e in analysis.spans:
+        run_ranges.append((previous, s))
+        previous = e
+    run_ranges = tuple(run_ranges)
+    starts = tuple(s for s, _ in analysis.spans)
+
+    def prev_end(start):
+        ends = [e for s, e in analysis.spans if e <= start]
+        return max(ends) if ends else 0
+
+    end = next(e for s, e in analysis.spans if s == 0x0004)
+    full = disassemble(seg[0x0004:end], 0x0004,
+                       {o for o in relocs if 0x0004 <= o < end})
+    _, sub_end, epi_start, _, sub_sp, _, _ = \
+        _split_span_shell(full, 0x0004, end, system_seg)
+    middle = [i for i in full if sub_end <= i.addr < epi_start]
+    part = _partition_frame_locals(middle, sub_sp, 256)
+    assert part is not None
+    _, locals_map = part
+    run = tuple(r.offset for r in reclist
+                if prev_end(0x0004) <= r.offset < 0x0004)
+    assert [hex(o) for o in run] == ["0x0", "0x2"]
+    ctx = _SpanCtx(helpers, {}, "", {o: record_text[o] for o in run},
+                   run, run_ranges, starts, {}, {}, {}, system_seg,
+                   0x17C6, sub_end, epi_start, {}, {},
+                   frame_locals=locals_map)
+    shapes = _span_shapes(middle, ctx)
+    assert shapes is not None
+    assert {k: v[1] for k, v in shapes.conds.items()} == {
+        0x187: "  if L1282 <> '+' then",
+        0x199: "  if L1282 <> '-' then"}
+    assert shapes.order == [0, 2]
 
 
 def test_param_header_helpers_name_and_declare():

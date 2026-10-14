@@ -489,7 +489,8 @@ def str_const_assign(insns: List[Insn], index: int,
 
 
 def str_eq_cmp(insns: List[Insn], index: int,
-               helpers: Dict[int, HelperShape]
+               helpers: Dict[int, HelperShape],
+               local: bool = False
                ) -> Optional[Tuple[int, int, int, int, str]]:
     """(var, literal, jump target, byte length, condition) for a string compare.
 
@@ -504,6 +505,14 @@ def str_eq_cmp(insns: List[Insn], index: int,
         call far string equality
         je/jne target
 
+    With `local` the variable side is a caller-frame local
+    instead (`lea REG, [bp-N] ; push ss ; push REG`), and the
+    returned var is its depth N (positive), never a data
+    offset - callers resolve it through their frame-locals
+    map, never the variable table. Positive (parameter)
+    displacements decline: parameters render through their
+    own slots, still dormant.
+
     The equality helper is matched by fingerprint (see helpers.py), not
     by offset, since System offsets move per program. The trailing
     conditional jump must directly follow: x86 flags admit no
@@ -512,8 +521,16 @@ def str_eq_cmp(insns: List[Insn], index: int,
     `jne` means `=`, `je` means `<>`.
     """
     # Each entry is (mnemonic, opcode prefix, exact encoded length).
-    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1), ("push", b"\x57", 1),
-            ("mov", b"\xbf", 3), ("push", b"\x0e", 1), ("push", b"\x57", 1))
+    if local:
+        want = (("lea", b"\x8d", 0), ("push", b"\x16", 1),
+                ("push", None, 1),
+                ("mov", b"\xbf", 3), ("push", b"\x0e", 1),
+                ("push", b"\x57", 1))
+    else:
+        want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+                ("push", b"\x57", 1),
+                ("mov", b"\xbf", 3), ("push", b"\x0e", 1),
+                ("push", b"\x57", 1))
     if index + len(want) + 2 > len(insns):
         return None
     window = insns[index:index + len(want)]
@@ -522,8 +539,30 @@ def str_eq_cmp(insns: List[Insn], index: int,
         # loader rewrites it), but the argument setup is plain code, so
         # a relocated instruction here means the bytes are not this shape.
         if ins.mnemonic != mnemonic or ins.reloc \
-                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+                or (opcode is not None
+                    and not ins.raw.startswith(opcode)) \
+                or (size and len(ins.raw) != size):
             return None
+    if local:
+        # The variable side is `lea REG, [bp-N]` (disp8 or
+        # disp16 to a frame slot): ModRM must address
+        # `[bp+disp]`, the register must be an address
+        # register, and the offset push must name it back.
+        # The depth N (positive) identifies the slot; a
+        # positive displacement (a parameter) declines.
+        modrm = window[0].raw[1]
+        if modrm & 0xC7 not in (0x46, 0x86):
+            return None
+        reg = (modrm >> 3) & 7
+        if reg not in (3, 6, 7):
+            return None
+        if window[2].raw != bytes((0x50 + reg,)):
+            return None
+        disp = int.from_bytes(window[0].raw[2:], "little",
+                              signed=True)
+        if disp >= 0:
+            return None
+        variable = -disp
     call = insns[index + len(want)]
     if call.far_call is None or call.mnemonic != "lcall":
         return None
@@ -533,7 +572,8 @@ def str_eq_cmp(insns: List[Insn], index: int,
     jump = insns[index + len(want) + 1]
     if jump.branch_target is None or jump.mnemonic not in ("je", "jne"):
         return None
-    variable = int.from_bytes(window[0].raw[1:3], "little")
+    if not local:
+        variable = int.from_bytes(window[0].raw[1:3], "little")
     literal = int.from_bytes(window[3].raw[1:3], "little")
     length = sum(len(ins.raw) for ins in window) + len(call.raw) + len(jump.raw)
     # Polarity is probe-proven (EQB in build/tmp/eqpolar_probe.py):
