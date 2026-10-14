@@ -4843,3 +4843,17 @@ and (25, 0) throughout and are omitted.
   Blocked: CTBPPAT routine-insert mode (interactive keyboard
   input; stdin redirect ineffective under headless DOSBox-X),
   BP7PATC1/2 sandbox uploads, and the no-download index items.
+
+- BOMBKI 0F5D jumps to Pascal 2026-10-14: TPD0F5D.PAS goes
+  (600, 127) to (588, 8) with the bundle link gate green
+  throughout. Unit rows added: jcc-past over-forms read as
+  `if C then goto` (any short skip, E9/EB transfers, unit
+  spans opt in; main keeps its historical decline),
+  procedure-exit gotos with trailing labels, string
+  sole-jump bodies as gotos, LongInt ifs (`> imm`, `< 0`,
+  `<= -k`, `= 0` over hi:lo pairs, jump_probe P1-P4 plus
+  game-observed `<=`), and goto-loop form for test-skipped
+  repeats. Two fragments stay BASM by proof: the E9-at-+125
+  transfer (TPC shortens it; pins already document this)
+  and the lone EB05 skip (no-bare-goto invariant holds).
+  Full suite 345 green after re-pinning ratios and tallies.

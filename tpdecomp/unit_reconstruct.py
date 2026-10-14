@@ -21,7 +21,7 @@ from .disasm import (Insn, _label_decl, basm, boolean_call,
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
-                      len_cond, long_arith_assign,
+                      len_cond, long_arith_assign, long_cond,
                       near_call_pair, num_cond, num_or_chain, or_chain,
                       random_call, read_int_call,
                       readln_call, repeat_bool_far_end,
@@ -532,6 +532,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         """
         if got is None:
             return None
+        if got[5].endswith("-over"):
+            # Over-forms (a jcc-past fused with its transfer)
+            # belong to the goto row: a then-if would strand
+            # the transfer inside its body.
+            return None
         form, a, b, is_imm, width, jcc, target, length = got
         first = instructions[pos]
         stop = take(pos, length)
@@ -778,6 +783,42 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if target <= header_stop \
                 or (target != ctx.body_end and target not in by_addr):
             return "abort"
+        if stop < len(instructions):
+            # A body that is a sole forward transfer reads as
+            # `if <cond> then goto L`: commit the goto instead
+            # of a then-header, whose body would strand the
+            # transfer in BASM. Polarity rides the shape
+            # (je-past jumps on `<>`, jne-past on `=`).
+            jmp = instructions[stop]
+            gtarget = jmp.branch_target \
+                if jmp.mnemonic == "jmp" and not jmp.reloc else None
+            total = take(pos, byte_length + len(jmp.raw)) \
+                if gtarget is not None else None
+            gok = total is not None and (
+                gtarget == ctx.body_end or gtarget in by_addr)
+            if gok and gtarget is not None and gtarget <= first.addr:
+                gok = False
+            if gok and gtarget is not None:
+                disp = gtarget - jmp.end
+                if jmp.raw[:1] == b"\xEB":
+                    gok = abs(disp) <= 127
+                else:
+                    gok = abs(disp) > 127
+            if gok and gtarget is not None:
+                taken = [instructions[k].addr
+                         for k in range(pos, total)]
+                if any(addr in jumpers for addr in taken[1:]):
+                    gok = False
+            if gok and gtarget is not None:
+                statement = (
+                    f"  if {ctx.prefix}{variable[0]} {text} "
+                    f"{_pas_string_literal(ctx.record_text[literal])} "
+                    f"then goto L{gtarget:04X};")
+                if len(statement) <= _STATEMENT_CAP:
+                    consumed.update(range(pos, total))
+                    found.gotos[first.addr] = (
+                        gtarget, statement, jmp.end)
+                    return ("commit", total)
         statement = (f"  if {ctx.prefix}{variable[0]} {text} "
                      f"{_pas_string_literal(ctx.record_text[literal])} then")
         if len(statement) > _STATEMENT_CAP:
@@ -858,6 +899,18 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # Length-byte header (`cmp byte [S], N ; jcc`, probes
         # LENNE/LENEQ): same rules again, weak like the rest.
         stop = commit_cond(lenc, pos)
+        if stop is None:
+            return "next"
+        return ("commit", stop)
+
+    def attempt_long_if(pos):
+        try:
+            longif = long_cond(instructions, pos)
+        except Exception:
+            longif = None
+        # LongInt relational headers (jump_probe P1-P4 lowerings):
+        # weak like the numeric ifs; failures fall through.
+        stop = commit_cond(longif, pos)
         if stop is None:
             return "next"
         return ("commit", stop)
@@ -1091,13 +1144,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_goto(pos):
         first = instructions[pos]
         try:
-            goif = goto_cond(instructions, pos)
+            goif = goto_cond(instructions, pos, over_ok=True)
         except Exception:
             goif = None
         fwd = False
         if goif is None:
             try:
-                goif = goto_cond(instructions, pos, forward=True)
+                goif = goto_cond(
+                    instructions, pos, forward=True, over_ok=True)
                 fwd = True
             except Exception:
                 goif = None
@@ -1119,7 +1173,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if stop is not None else None
         ok = stop is not None and cond is not None
         if ok:
-            if target not in by_addr or target == ctx.body_end:
+            if target != ctx.body_end and target not in by_addr:
                 ok = False
             elif not fwd and target >= first.addr:
                 ok = False
@@ -1139,12 +1193,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if ok:
             jmp = instructions[stop - 1]
             disp = target - jmp.end
-            if abs(disp) <= 127:
+            if jmp.raw[:1] == b"\xEB":
+                # A short transfer stays short only inside a
+                # byte: TPC widens beyond it (unprobed room).
+                if abs(disp) > 127:
+                    ok = False
+            elif abs(disp) <= 127:
                 # The consumed transfer fits a short jump:
                 # TPC emits EB for the goto statement where
-                # the input has E9 (129D @573D disp +126),
-                # shifting every later byte. Mirror rule in
-                # _asm_block's shortenable bypass.
+                # the input has E9, shifting every later byte.
+                # Mirror rule in _asm_block's shortenable bypass.
                 ok = False
         if ok:
             taken = [instructions[k].addr
@@ -1552,6 +1610,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("num_if", attempt_num_if),
         ("bytefed_if", attempt_bytefed_if),
         ("len_if", attempt_len_if),
+        ("long_if", attempt_long_if),
         ("str_assign", attempt_str_assign),
         ("random", attempt_random),
         ("readln", attempt_readln),
@@ -1580,20 +1639,91 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                    skip=lambda pos: pos in consumed) is None:
         return None
     starts = set(found.flats) | set(found.conds) | set(found.ors)
+    for test_addr, (top, rep_stop, _) in list(found.repeats.items()):
+        # A skip landing on a loop's test forces goto-loop form:
+        # the repeat must yield so the test takes a label (`if
+        # <again> then goto Ltop` regenerates the far repeat
+        # exit byte-exact: cmp, jne-over, jmp top).
+        if not any(t == test_addr for t, _, _
+                   in found.gotos.values()):
+            continue
+        testpos = by_addr.get(test_addr)
+        if testpos is None:
+            continue
+        try:
+            goif = goto_cond(instructions, testpos, over_ok=True)
+        except Exception:
+            goif = None
+        if goif is None:
+            continue
+        form, a, b, is_imm, width, jcc, target, length = goif
+        if target != top or top not in starts:
+            continue
+        # The repeat owns these bytes: free them for the goto
+        # take, restoring on any later failure (the repeat
+        # shape stays valid underneath).
+        stop_pos = by_addr.get(rep_stop, len(instructions))
+        freed = [k for k in range(testpos, stop_pos)
+                 if k in consumed]
+        for k in freed:
+            consumed.discard(k)
+        stop = take(testpos, length)
+        cond = if_cond_text(goif, ctx.variables, ctx.prefix) \
+            if stop is not None else None
+        ok = stop is not None and cond is not None
+        if ok:
+            jmp = instructions[stop - 1]
+            disp = target - jmp.end
+            if jmp.raw[:1] == b"\xEB":
+                ok = abs(disp) <= 127
+            else:
+                ok = abs(disp) > 127
+        if ok:
+            taken = [instructions[k].addr
+                     for k in range(testpos, stop)]
+            if any(addr in jumpers for addr in taken[1:]):
+                ok = False
+        if ok:
+            statement = f"  if {cond} then goto L{target:04X};"
+            if len(statement) > _STATEMENT_CAP:
+                ok = False
+        if not ok:
+            for k in freed:
+                consumed.add(k)
+            continue
+        for k in freed:
+            if k >= stop:
+                consumed.add(k)
+        del found.repeats[test_addr]
+        consumed.update(range(testpos, stop))
+        found.gotos[test_addr] = (
+            target, statement, instructions[stop - 1].end)
     for addr in list(found.gotos):
         # Forward-goto fixup: labels resolve after the scan,
         # so a target that never became a converted statement
         # start drops here (its bytes return to the pool for
         # BASM emission - the shapes hold no literal refs).
+        # The procedure-epilogue target is exempt: it renders
+        # as a trailing label before `end;` (probe WG: TPC
+        # lands the goto's jmp on the epilogue byte-exact).
+        # So is a fellow goto's address (a loop test rewritten
+        # above carries the skips landing on it).
         target = found.gotos[addr][0]
-        if target not in starts:
+        if target != ctx.body_end and target not in starts \
+                and target not in found.gotos:
             end = found.gotos[addr][2]
             pos0 = by_addr.get(addr, len(instructions))
-            k = pos0
-            while k < len(instructions) \
-                    and instructions[k].addr < end:
-                consumed.discard(k)
-                k += 1
+            # Return only the transfer to the pool: the header
+            # stays claimed (its bytes still pool as BASM, and
+            # a string header's literal setup stays owned, so
+            # no stray gate can fire on it).
+            jpos = pos0
+            while jpos < len(instructions) \
+                    and instructions[jpos].addr < end:
+                jpos += 1
+            if jpos > pos0 and instructions[jpos - 1].end == end \
+                    and instructions[jpos - 1].mnemonic == "jmp":
+                consumed.discard(jpos - 1)
             del found.gotos[addr]
     if found.order != list(ctx.run_order):
         return None
@@ -1784,6 +1914,14 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     if not emit_range(ctx.body_start, ctx.body_end):
         return None
     flush()
+    for addr in sorted(used):
+        # A goto to the procedure epilogue (past every body
+        # instruction) defines its label trailing, before
+        # `end;` (probe WG: the label emits no bytes and the
+        # goto's jmp lands on the epilogue byte-exact).
+        if addr >= ctx.body_end and addr in pascal_labels:
+            source_ids.append(_Line(f"  {pascal_labels[addr]}:",
+                                    plabel=True, defs=(addr,)))
     live = {addr: name for addr, name in pascal_labels.items()
             if addr in used}
     dead_defs = {f"  {name}:" for addr, name in pascal_labels.items()

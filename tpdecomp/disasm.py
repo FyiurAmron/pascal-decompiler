@@ -1099,6 +1099,18 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
     main).
     """
     form, a, b, is_imm, width, jcc, target, length = got
+    if form == "long":
+        # LongInt comparisons over a hi:lo pair (jump_probe
+        # P1-P4: `> imm` lowers to jg-body plus jl/jbe-past,
+        # `< 0` to jl-body plus jg/jae-past, `< -k` to
+        # jl-body plus jg/ja-past, `= 0` to mov/or plus
+        # jne-past, bodies inline). Only a modeled LongInt
+        # names the pair.
+        op = {"gt": ">", "lt": "<", "le": "<=", "eq": "="}.get(jcc)
+        entry = variables.get(a)
+        if op is None or entry is None or entry[1] != "longint":
+            return None
+        return f"{prefix}{entry[0]} {op} {b}"
     if jcc == "je-over":
         rel, signed = "=", None
     else:
@@ -1177,7 +1189,7 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
     return f"{prefix}{entry[0]} {rel} {prefix}{bentry[0]}"
 
 
-def num_cond(insns: List[Insn], index: int
+def num_cond(insns: List[Insn], index: int, over_ok: bool = False
              ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
     """(form, a, b, is_imm, width, jcc, target, byte length) for ifs.
 
@@ -1237,17 +1249,28 @@ def num_cond(insns: List[Insn], index: int
     second = insns[index + 1]
     if second.reloc:
         return None
-    if second.mnemonic == "je" and second.raw[:1] == b"\x74" \
-            and len(second.raw) == 2 and index + 3 <= len(insns):
-        third = insns[index + 2]
-        if third.mnemonic == "jmp" and third.raw[:1] == b"\xe9" \
-                and len(third.raw) == 3 and not third.reloc \
-                and third.branch_target is not None \
-                and second.branch_target == third.end:
-            length = len(first.raw) + len(second.raw) + len(third.raw)
-            return "mem", dest, value, True, width, "je-over", \
-                third.branch_target, length
     entry = JCC_SKIP.get(second.mnemonic or "")
+    if entry is not None and len(second.raw) == 2 \
+            and second.branch_target is not None \
+            and index + 3 <= len(insns):
+        # A jcc-past plus transfer (`cmp; je +3; jmp FAR` into
+        # the body, probes WG/BGOTO: the then-only if would
+        # need the body inline, so a past-jump over a transfer
+        # always reads as `if <jcc-cond> then goto`). The
+        # historical je-over-E9 match stays unconditional;
+        # other skips and EB transfers read as over only
+        # where the caller owns the transfer (over_ok).
+        third = insns[index + 2]
+        if third.mnemonic == "jmp" and not third.reloc \
+                and third.branch_target is not None \
+                and second.branch_target == third.end \
+                and ((third.raw[:1] == b"\xe9" and len(third.raw) == 3)
+                     or (over_ok and third.raw[:1] == b"\xeb"
+                         and len(third.raw) == 2)) \
+                and (second.mnemonic == "je" or over_ok):
+            length = len(first.raw) + len(second.raw) + len(third.raw)
+            return "mem", dest, value, True, width, \
+                second.mnemonic + "-over", third.branch_target, length
     if entry is None or len(second.raw) != 2 \
             or second.branch_target is None:
         return None
@@ -1256,7 +1279,124 @@ def num_cond(insns: List[Insn], index: int
         second.branch_target, length
 
 
-def goto_cond(insns: List[Insn], index: int, forward: bool = False
+def _long_imm(raw: bytes, width: int) -> Optional[int]:
+    """Signed immediate of an 83/81-form compare, else None."""
+    if width == 1 and len(raw) == 5:
+        value = raw[4]
+        return value - 0x100 if value >= 0x80 else value
+    if width == 2 and len(raw) == 6:
+        value = int.from_bytes(raw[4:6], "little")
+        return value - 0x10000 if value >= 0x8000 else value
+    return None
+
+
+def _long_cmp(ins: Insn) -> Optional[Tuple[int, int]]:
+    """(var offset, signed imm) for an 83/81 mem-compare, else None."""
+    if ins.reloc or ins.mnemonic != "cmp" or len(ins.raw) not in (5, 6):
+        return None
+    if ins.raw[:2] != b"\x83\x3e" and ins.raw[:2] != b"\x81\x3e":
+        return None
+    width = 1 if ins.raw[:2] == b"\x83\x3e" else 2
+    if (len(ins.raw), width) not in ((5, 1), (6, 2)):
+        return None
+    value = _long_imm(ins.raw, width)
+    if value is None:
+        return None
+    return int.from_bytes(ins.raw[2:4], "little"), value
+
+
+def _long_jcc(ins: Insn, want: str) -> bool:
+    """Whether ins is the wanted short conditional jump."""
+    return ins.mnemonic == want and not ins.reloc \
+        and len(ins.raw) == 2 and ins.branch_target is not None
+
+
+def long_cond(insns: List[Insn], index: int
+              ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
+    """(form, lo-off, value, is_imm, width, op, past, length) for LongInt ifs.
+
+    Item 4 statement catalog. LongInt relational tests over a
+    hi:lo variable pair with inline bodies: `> imm` is
+    `cmp hi,0 ; jg body ; jl past ; cmp lo,imm ; jbe past`
+    (jump_probe P2), `< 0` is `cmp hi,0 ; jl body ; jg past ;
+    cmp lo,0 ; jae past` (jump_probe P1/Q1), `<= -k` is
+    `cmp hi,-1 ; jl body ; jg past ; cmp lo,imm ; ja past`
+    (game-observed, bundle-gate verified), and `= 0` is
+    `mov ax,lo ; or ax,hi ; jne past` (jump_probe P4).
+    right after the header; past joins after the body. All
+    jumps short; hi is lo + 2. The caller renders through
+    if_cond_text with op `gt`/`lt`/`le`/`eq`, which requires
+    a modeled LongInt at lo.
+    """
+    if index >= len(insns):
+        return None
+    first = insns[index]
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xa1" \
+            and len(first.raw) == 3 and not first.reloc \
+            and index + 3 <= len(insns):
+        lo = int.from_bytes(first.raw[1:3], "little")
+        second = insns[index + 1]
+        third = insns[index + 2]
+        if second.mnemonic == "or" and second.raw[:2] == b"\x0b\x06" \
+                and len(second.raw) == 4 and not second.reloc \
+                and int.from_bytes(second.raw[2:4], "little") == lo + 2 \
+                and _long_jcc(third, "jne"):
+            length = len(first.raw) + len(second.raw) + len(third.raw)
+            return ("long", lo, 0, True, 2, "eq",
+                    third.branch_target, length)
+        return None
+    got = _long_cmp(first)
+    if got is None or index + 5 > len(insns):
+        return None
+    hi, hiv = got
+    jcc1, jcc2, cmplo, jcc3 = insns[index + 1:index + 5]
+    if cmplo.mnemonic != "cmp":
+        return None
+    got2 = _long_cmp(cmplo)
+    if got2 is None:
+        return None
+    lo, lov = got2
+    if lo + 2 != hi:
+        return None
+    if hiv == 0 and _long_jcc(jcc1, "jg") \
+            and _long_jcc(jcc2, "jl") \
+            and jcc1.branch_target == jcc3.end \
+            and jcc2.branch_target is not None:
+        past = jcc2.branch_target
+        if not (_long_jcc(jcc3, "jbe")
+                and jcc3.branch_target == past):
+            return None
+        length = sum(len(ins.raw) for ins in insns[index:index + 5])
+        return ("long", lo, lov, True, 2, "gt", past, length)
+    if hiv == 0 and _long_jcc(jcc1, "jl") \
+            and _long_jcc(jcc2, "jg") \
+            and jcc1.branch_target == jcc3.end \
+            and jcc2.branch_target is not None:
+        past = jcc2.branch_target
+        if not (_long_jcc(jcc3, "jae")
+                and jcc3.branch_target == past and lov == 0):
+            return None
+        length = sum(len(ins.raw) for ins in insns[index:index + 5])
+        return ("long", lo, 0, True, 2, "lt", past, length)
+    if hiv == -1 and _long_jcc(jcc1, "jl") \
+            and _long_jcc(jcc2, "jg") \
+            and jcc1.branch_target == jcc3.end \
+            and jcc2.branch_target is not None:
+        past = jcc2.branch_target
+        if not (_long_jcc(jcc3, "ja")
+                and jcc3.branch_target == past):
+            return None
+        value = hiv * 0x10000 + (lov if lov >= 0
+                                 else lov + 0x10000)
+        if value >= 0x80000000:
+            value -= 0x100000000
+        length = sum(len(ins.raw) for ins in insns[index:index + 5])
+        return ("long", lo, value, True, 2, "le", past, length)
+    return None
+
+
+def goto_cond(insns: List[Insn], index: int, forward: bool = False,
+                over_ok: bool = False
               ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
     """(form, a, b, is_imm, width, jcc, goto-target, byte length) for if-goto.
 
@@ -1264,8 +1404,10 @@ def goto_cond(insns: List[Insn], index: int, forward: bool = False
     body lowers as the condition's skip jump past a near
     transfer to L (probes WG in build/tmp/wordgoto_probe.py,
     BGOTO/SGOTO rounds: `cmp; jg fall; jmp L`). The skip must
-    land exactly past the transfer; je-over far blocks carry
-    their own jump and never qualify. Backward targets (the
+    land exactly past the transfer. A jcc-past already fused
+    with its transfer by num_cond (`*-over`: the skip lands
+    past the jmp, whose target is the goto target) qualifies
+    directly with the base jump for the condition text. Backward targets (the
     default) suit retry loops; forward targets suit exits,
     validated by the caller (labels resolve in opposite
     order). The caller renders the condition through
@@ -1273,7 +1415,7 @@ def goto_cond(insns: List[Insn], index: int, forward: bool = False
     then-only if.
     """
     try:
-        got = num_cond(insns, index)
+        got = num_cond(insns, index, over_ok=over_ok)
     except Exception:
         got = None
     if got is None:
@@ -1284,8 +1426,28 @@ def goto_cond(insns: List[Insn], index: int, forward: bool = False
     if got is None:
         return None
     form, a, b, is_imm, width, jcc, target, length = got
-    if form == "over":
+    if jcc.endswith("-over") and not over_ok:
+        # Over-forms read as gotos only where the caller owns
+        # the transfer (unit spans); the main consider() path
+        # keeps its historical decline (its je-over sites keep
+        # their Pascal-label rendering through other rows).
         return None
+    if jcc.endswith("-over"):
+        # The transfer rides inside the shape (num_cond's
+        # over match): it is the last shape instruction.
+        base = jcc[:-len("-over")]
+        step = {"mem": 2, "reg": 3, "breg": 4}[form]
+        if index + step >= len(insns):
+            return None
+        head = insns[index]
+        back = insns[index + step]
+        if back.mnemonic != "jmp" or back.reloc \
+                or back.branch_target is None \
+                or back.end != head.addr + length:
+            return None
+        if forward == (target < back.addr):
+            return None
+        return (form, a, b, is_imm, width, base, target, length)
     step = {"mem": 2, "reg": 3, "breg": 4}[form]
     if index + step >= len(insns):
         return None

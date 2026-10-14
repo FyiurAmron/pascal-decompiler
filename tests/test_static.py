@@ -713,8 +713,8 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (600, 127)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2407, 237)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (588, 8)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2408, 168)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -4884,10 +4884,10 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             rows[tokens[0]] = tokens[1:]
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"][:3] == ["2407", "237", "91.0"]
+    assert rows["TPD129D.PAS"][:3] == ["2408", "168", "93.5"]
     assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12E7", "0",
                                        "1288/1288"]
-    assert rows["TPD0F5D.PAS"][:3] == ["600", "127", "82.5"]
+    assert rows["TPD0F5D.PAS"][:3] == ["588", "8", "98.7"]
     assert rows["TPD1BC4.PAS"][:3] == ["199", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][8:] == [
@@ -4916,7 +4916,7 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
         tokens = line.split()
         if tokens and tokens[0].endswith(".PAS"):
             rows[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"] == ["2407", "237", "91.0", "-", "-",
+    assert rows["TPD129D.PAS"] == ["2408", "168", "93.5", "-", "-",
                                    "-", "-", "-/-"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
@@ -5340,7 +5340,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert sum(1 for line in unit.splitlines() if " or " in line
                and line.strip().startswith("if ")) == 35
     assert len(re.findall(r"^\s*if \(.*\) and \(.*\) then( begin)?$",
-                          unit, re.M)) == 241
+                          unit, re.M)) == 243
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (`repeat body until G01D6 =
     # 1000`) plus one single-test near-form exit (`until G01D2
@@ -5350,7 +5350,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 3
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 609
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 618
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
@@ -5419,18 +5419,22 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
     # 21 bare inter-unit calls convert on shape alone (no
     # catalogue: armless far calls into observed entries).
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 21
-    # Twelve far-form numeric repeats (`repeat body until G01D6
-    # <> N`); the trio with epilogue jumps stays bytes (their
-    # tops persist as asm targets), while the three loop-entry
-    # transfers convert to backward goto-ifs naming those tops.
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 12
-    assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 12
+    # Nine far-form numeric repeats (`repeat body until G01D6
+    # <> N`) stay structured; three test-skipped loops (their
+    # until-tests take skip jumps) restructure to goto-loop
+    # form (`Ltest: if G01D6 = N then goto Ltop`), which
+    # regenerates the far exit byte-exact. The trio with
+    # epilogue jumps stays bytes (their tops persist as asm
+    # targets), while the three loop-entry transfers convert
+    # to backward goto-ifs naming those tops.
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 9
+    assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 9
     assert "  until TPD1BC4.G01D6 <> 5;" in unit.splitlines()
     for top, num in (("L15ED", 6), ("L1707", 8), ("L1821", 7)):
         assert f"    jmp {top}" not in unit.splitlines()
         assert f"  if TPD1BC4.G01D6 = {num} then goto {top};" \
             in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 121
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 130
     # Fused `and` headers keep every condition text once, so the
     # 93 string conditions tally as occurrences in non-or `if`
     # lines, not line heads.
