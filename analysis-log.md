@@ -4668,6 +4668,26 @@ and (25, 0) throughout and are omitted.
   shapes; 01FC counts exact (64) but reads outer frames
   (nested, plus holes). Gates identical on all flags.
 
+- Unit decode blockers, precisely (live-fire spy on the
+  bundle build): 17C6 tiles and runs the new loop, dying
+  at its first span. 0004's `+`/`-` compares read its OWN
+  local (`lea di, [bp-0x502]`), so no row can name them
+  without the variable model; 02C6's `tst` feeds computed
+  table indexing (`base + idx*31`) into the Insert core
+  (needs the array model plus an Insert row); 16CF keeps
+  two holes without parseable shapes; 01FC reads outer
+  frames (nested procedures). Also seen: 0004 calls
+  0D57:1F34 across units - a future unit-call renderer
+  will need 1F34's recovered header plus named args.
+  Staged next, in dependency order: (1) variable model
+  (named locals/caller values with type inference - also
+  unblocks 1B83-class bodies and pre-entry file-helper
+  spans), (2) array-indexing rows plus Insert, (3) nested
+  procedures, (4) main-decoder call rendering, (5) the
+  converted-lines report. 16CF's holes stay honestly
+  declined (residue-inseparable, no shapes); 01FC likewise
+  (nesting, not chains - exact counts already prove it).
+
 - Per-span blocker table for the 21 (scan stage; applied
   stands [095B, 2440, 3EED], 396E declines on dangling
   P30E2): converts 2440 (Integer, byte-exact mod helper

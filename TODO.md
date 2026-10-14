@@ -302,6 +302,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      Remaining honest declines: 16CF (exact 102 but two
      holes sans shapes), 01FC (exact 64, nested outer-
      frame reads). Pre-entry/main counters frozen.
+     NEXT trunk stage: variable model (0004's compares read
+     its own local; unblocks bodies and call args), then
+     array-indexing rows plus Insert (02C6), then nesting.
      124E (16-byte formatting core, murky convention -
      needs deeper analysis), 1A17 and other unit-side
      targets (entries program, not fingerprints). DONE:
