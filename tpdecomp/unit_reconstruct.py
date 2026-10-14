@@ -612,7 +612,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 return False
             if ins.branch_target is not None \
                     and ins.mnemonic not in ("call", "lcall") \
-                    and not body_start <= ins.branch_target <= join:
+                    and not body_start <= ins.branch_target <= join \
+                    and ins.branch_target != ctx.body_end:
+                # Jumps must stay inside the new block, except
+                # procedure-exit jumps (converted `Exit`s
+                # regenerate their epilogue transfer
+                # identically wherever they sit).
                 return False
             if ins.addr in jumpers:
                 for origin in jumpers[ins.addr]:
@@ -644,7 +649,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
         The top must open an already-scanned statement or fresh
         code (never the middle of one); the body takes no jumps
-        out but calls (its end included for the exit fallthrough),
+        out but calls (its end included for the exit fallthrough)
+        except procedure-exit jumps, which regenerate their
+        epilogue transfer identically wherever they sit;
         labels join only from within, and consumed origins (whose
         statements vanished) stay invisible. Committed ranges
         that strictly cross the loop fail it too - the emitter
@@ -659,7 +666,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             ins = instructions[m]
             if ins.branch_target is not None \
                     and ins.mnemonic != "call" \
-                    and not top <= ins.branch_target <= stop_addr:
+                    and not top <= ins.branch_target <= stop_addr \
+                    and ins.branch_target != ctx.body_end:
                 return False
             if ins.addr in jumpers:
                 for origin in jumpers[ins.addr]:

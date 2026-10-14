@@ -713,8 +713,8 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (568, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2399, 163)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (567, 0)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2406, 163)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -5645,25 +5645,21 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
     # 21 bare inter-unit calls convert on shape alone (no
     # catalogue: armless far calls into observed entries).
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 21
-    # Eleven room loops convert to `repeat body until G01D6
+    # Fourteen room loops convert to `repeat body until G01D6
     # <> N`: guard-gotos flipped to far-then blocks unblock the
     # two whose until-tests took skip jumps (`<> 1`, whose test
     # took a skip from the flipped L0C89 guard, and `<> 4`),
-    # which regenerate the far exit byte-exact. Three
-    # test-skipped loops (their until-tests take skip jumps)
-    # restructure to goto-loop form (`Ltest: if G01D6 = N then
-    # goto Ltop`), which regenerates the far exit byte-exact.
-    # The trio with epilogue jumps stays bytes (their tops
-    # persist as asm targets), while the three loop-entry
-    # transfers convert to backward goto-ifs naming those tops.
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 11
-    assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 11
+    # which regenerate the far exit byte-exact, and the
+    # loop_ok epilogue-jump exemption converts the three
+    # mid-procedure loops (`<> 6/8/7`, whose bodies exit via
+    # `then Exit`), which nest as repeats inside their flipped
+    # guards - no `L15ED`/`L1707`/`L1821` labels or gotos remain.
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 14
+    assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 14
     assert "  until TPD1BC4.G01D6 <> 5;" in unit.splitlines()
-    for top, num in (("L15ED", 6), ("L1707", 8), ("L1821", 7)):
-        assert f"    jmp {top}" not in unit.splitlines()
-        assert f"  if TPD1BC4.G01D6 = {num} then goto {top};" \
-            in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 126
+    for num in (6, 8, 7):
+        assert f"    until TPD1BC4.G01D6 <> {num};" in unit.splitlines()
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 123
     # Fused `and` headers keep every condition text once, so the
     # 93 string conditions tally as occurrences in non-or `if`
     # lines, not line heads.

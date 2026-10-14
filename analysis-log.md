@@ -4952,12 +4952,23 @@ and (25, 0) throughout and are omitted.
   the repeat row already claims it during the scan, and only
   the post-scan goto-loop fixup rewrote it because the L115
   guard-goto targeted its test - flipping the guard removes
-  the only referrer, so the repeat stands label-free. Caught
-  en route: none this time - the byte checks (raw `jne`,
-  E9-always transfers) preceded every claim. Effect with
-  both trial-link gates green (BOMBKI and OTCHLAN units all
-  0 diffs): 0F5D (570, 0) to (568, 0) with all eleven room
-  loops as repeat/until, 129D (2394, 168) to (2399, 163)
-  with 5 more `and` headers (243 to 248) and one more `if`
-  (610 to 611); OTCHLAN main holds (950, 16492). Static
-  suite 255 green; DOSBox suite 80 passed, 2 skipped.
+  the only referrer, so the repeat stands label-free. Two
+  narrow follow-up exemptions finish the convertible set:
+  flip bodies and repeat bodies both admit procedure-exit
+  jumps (their epilogue transfers regenerate identically
+  wherever they sit), which converts the three
+  mid-procedure loops (`<> 6` `<> 8` `<> 7`, each with a
+  single `then Exit` out-jump) to repeats nested inside
+  their flipped guards, plus three more 129D flips the same
+  way. Residue, each proven stuck: the L14E3 guard (its join
+  carries the else-single, so only else machinery takes it),
+  the L12A9 loop (two converted gotos still target its test,
+  so the fixup legitimately fires), and the bare L14E8 tail
+  (a source goto under both toolchains - probes IE1/IE2
+  versus IE3). Caught en route: none this time - the byte
+  checks (raw `jne`, E9-always transfers) preceded every
+  claim. Effect with both trial-link gates green (BOMBKI and
+  OTCHLAN units all 0 diffs): 0F5D (568, 0) to (567, 0) with
+  fourteen repeats (eleven room loops plus three nested),
+  129D (2399, 163) to (2406, 163); OTCHLAN main holds
+  (950, 16492). Static suite 255 green; DOSBox suite 80 passed, 2 skipped.

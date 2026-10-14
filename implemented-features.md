@@ -224,17 +224,17 @@ which the short repeat, while-break, and bare-goto lowerings
 all miss. The unit emitter gains `repeats` shapes with the
 main-block loop body rules; the whole-segment gate verifies
 byte-exact. Numeric repeat-until converts in units the same
-way (12 in 0F5D plus 4 in 129D: `repeat body until G01D6
+way (14 in 0F5D plus 4 in 129D: `repeat body until G01D6
 <>/= N` plus the three single-test signed far exits `until
 G01F0/G020A > 32` and `until G0244 < 84`, probes REP1 and
 RPFARSI6): same exit shape, taken-meaning over every common
 idiom, and signedness as the main block via the shared
 repeat_exit_text helper (repeat_cond_text keeps the mem-imm
 spelling), with unit-side top/body rules in a
-shared `loop_ok` closure. The three loops jumping to the
-shared epilogue stay bytes, as does the 129D exit whose top
-label joins from outside (its joiner never converts: mixed
-word/integer operands widen). ReadKey is unobserved in every
+shared `loop_ok` closure, which admits procedure-exit
+jumps. The 129D exit whose top label joins from outside
+stays bytes (its joiner never converts: mixed word/integer
+operands widen). ReadKey is unobserved in every
 segment: nothing to convert.
 
 Repeat loops convert in the main block (29 numeric exits plus
@@ -326,8 +326,12 @@ header). Guard-gotos with E9 transfers and straight-line
 fall-through blocks past short range reread as far-then
 blocks (probes TF15/STRFAR/INTFAR in
 build/tmp/thenfar_probe.py); room-guard flips unblock their
-repeat loops, so all eleven 0F5D room loops emit
-`repeat...until` with no labels or gotos.
+repeat loops, so all fourteen 0F5D room loops (eleven
+top-level plus three nested in their flipped guards) emit
+`repeat...until` with no labels or gotos. The loop_ok
+epilogue-jump exemption takes loops whose bodies exit via
+`then Exit`: their transfers regenerate identically, so the
+veto was pure conservatism.
 
 Jumps crossing `asm...end` boundaries render against procedure-scoped
 Pascal labels (`jne L6AE6`) instead of db data, wherever a label can
