@@ -2315,9 +2315,12 @@ and (25, 0) throughout and are omitted.
   bodies skip forward past the back-jump (always short - it only
   clears the transfer), so the shape is uniform with size. Exit
   relations keep the jump's taken-meaning with no inversion
-  (`jne` exits on not-equal); only mem-imm equality exits occur
-  (byte compares, computed operands, and relational exits stay
-  bytes with no game sites). Program-exit gotos to the body's
+  (`jne` exits on not-equal); mem-imm equality exits occur in
+  the game (29 `jne`, one `je`), while relational, reg-mem and
+  byte far exits take the same skeleton over every taken jump
+  (probes RPFAR6/RPFARSI6/RPFARRM/RPFARBYT/RPFARNOT in
+  build/tmp/repfar_probe.py, landed 2026-10-14). Computed
+  operands stay bytes. Program-exit gotos to the body's
   own end stay legal loop content (GOUT2 compiles an inline
   `asm` jump out of a repeat block; the `if` rules stay strict
   there, unprobed at if-level). Bodies obey the if rules with
@@ -4857,3 +4860,34 @@ and (25, 0) throughout and are omitted.
   transfer (TPC shortens it; pins already document this)
   and the lone EB05 skip (no-bare-goto invariant holds).
   Full suite 345 green after re-pinning ratios and tallies.
+
+- Conditional-jump idiom generalization 2026-10-14: every
+  if-related handler covers all six relations (`= <> > < <=
+  >=`) through the shared skip/taken tables - no handler pins
+  a jump subset anymore. Taken-meaning shapes (far repeat
+  exits, numeric `or` rungs) render through if_cond_text via
+  the taken-to-skip complement, so kind rules stay in one
+  place. New probes: build/tmp/repfar_probe.py (RPFAR6 and
+  RPFARSI6 map all six far relations over Word and Integer,
+  RPFARRM reg-mem far, RPFARBYT byte far, RPFARNOT proves
+  `until not (W = 10)` normalizes to the `<>` exit;
+  RPFARBYT keeps the DOS 8.3 stem limit after RPFARBYTE drew
+  an empty compile), build/tmp/condidiom_probe.py (ORREL
+  relational or-chain threads `ja BODY` rungs with a `jbe
+  JOIN` terminal, LENREL/BYTEREL pin unsigned Length/Byte
+  rows), build/tmp/parrel_probe.py (PARREL/PARREL2 param
+  idioms, PARREL3 negative immediates: imm8 spells `-2` text,
+  imm16 `0xff38` raw). Caught en route: attempt_param_cond
+  spelled Char/Word/Integer equality inverted (`je` rendered
+  `=`); now skip-polarity like every other row. Deliberately
+  out of scope (construct, not idiom): je-over far-then stays
+  je-only, `je` or-terminals stay declined, bytefed/Length
+  signed rows stay bytes. Game effect with both trial-link
+  gates green (BOMBKI and OTCHLAN units all 0 diffs): 129D
+  gains three far `until`s (G01F0/G020A > 32, G0244 < 84 -
+  retry loops fold their last goto into the exit), 0F5D/129D
+  shed dissolved labels under the pre-existing epilogue-Exit
+  work (attribution verified against a clean HEAD worktree).
+  Pins: 129D (2408, 168) to (2394, 168) with single-line
+  `until`s 3 to 6 and `if`s 618 to 615, 0F5D (588, 8) to
+  (571, 8). Static suite 252 green; DOSBox suite 80 passed, 2 skipped.

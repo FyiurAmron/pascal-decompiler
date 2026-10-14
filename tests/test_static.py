@@ -713,8 +713,8 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (588, 8)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2408, 168)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (571, 8)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2394, 168)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -2222,6 +2222,43 @@ def test_num_or_chain_shape():
     over = [cmp8(0x00, 0x50, 1), je(0x05, 0x07), jmpn(0x07, 0x20),
             nop(body)]
     assert num_or_chain(over, 0) is None
+    # Relational rungs (probe ORREL in
+    # build/tmp/condidiom_probe.py): `ja BODY` rungs with a
+    # `jbe JOIN` terminal thread the same way as equality.
+    def ja(addr, target):
+        return Insn(addr, bytes([0x77, (target - addr - 2) & 0xFF]),
+                    "ja", hex(target), branch_target=target)
+
+    def jbe(addr, target):
+        return Insn(addr, bytes([0x76, (target - addr - 2) & 0xFF]),
+                    "jbe", hex(target), branch_target=target)
+
+    rpair = [cmp8(0x00, 0x50, 1), ja(0x05, body),
+             cmp8(0x07, 0x50, 2), jbe(0x0C, join), nop(body)]
+    hitr = num_or_chain(rpair, 0)
+    assert hitr is not None and len(hitr[0]) == 2
+    assert hitr[1:] == (body, join, 5 + 2 + 5 + 2)
+    assert [d[5] for d in hitr[0]] == ["ja", "jbe"]
+
+
+def test_or_rung_text_taken_meaning():
+    """Numeric `or`-rungs keep the jump's taken-meaning.
+
+    A rung jumps to the body when its disjunct holds, so `ja`
+    renders `>` and `je` renders `=` (probe ORREL in
+    build/tmp/condidiom_probe.py); unmapped jumps stay bytes.
+    """
+    from tpdecomp.disasm import or_rung_text
+    assert or_rung_text(("mem", 0, 10, True, 1, "ja", 0, 0),
+                        {0: ("G", "word")}) == "G > 10"
+    assert or_rung_text(("mem", 0, 10, True, 1, "je", 0, 0),
+                        {0: ("G", "word")}) == "G = 10"
+    assert or_rung_text(("mem", 0, 10, True, 1, "jg", 0, 0),
+                        {0: ("G", "integer")}) == "G > 10"
+    assert or_rung_text(("mem", 0, 10, True, 1, "jg", 0, 0),
+                        {0: ("G", "word")}) is None
+    assert or_rung_text(("mem", 0, 10, True, 1, "jo", 0, 0),
+                        {0: ("G", "word")}) is None
 
 
 def test_unit_numeric_or_pairs_convert(bombki_bundle):
@@ -2566,9 +2603,12 @@ def test_repeat_end_shapes(bombki_analysis):
     clears the 3-byte transfer). R1 is a boolean call tested
     inline (`call KeyPressed; or al, al; je`-back, so `until
     KeyPressed`); R2 exits keep the jump's taken-meaning (`jne`
-    exits on not-equal, so `until A <> B`). Only mem-imm
-    equality exits occur (29 `jne`, one `je`); the main loop
-    stays BASM - its range would pin the split.
+    exits on not-equal, so `until A <> B`). Game far exits are
+    mem-imm equality (29 `jne`, one `je`); relational, reg-mem
+    and byte far exits take the same skeleton over every taken
+    jump (probes RPFAR6/RPFARSI6/RPFARRM/RPFARBYT/RPFARNOT in
+    build/tmp/repfar_probe.py). The main loop stays BASM - its
+    range would pin the split.
     """
     from tpdecomp.disasm import disassemble, repeat_bool_end, \
         repeat_cond_end
@@ -2583,6 +2623,29 @@ def test_repeat_end_shapes(bombki_analysis):
     assert repeat_cond_end(end, 0) == \
         ("mem", 0x52, 0x0A, 1, "jne", -0x1F6, 0x0A, 10)
     assert repeat_cond_end(end, 1) is None
+    # Relational far exit: `until W > 10` is cmp plus `ja` exit
+    # plus the back-jump (probe RPFAR6).
+    rel = at("83 3e 52 00 0a 77 03 e9 00 fe")
+    assert repeat_cond_end(rel, 0) == \
+        ("mem", 0x52, 0x0A, 1, "ja", -0x1F6, 0x0A, 10)
+    # Signed relational far exit: `until I <= 10` exits with
+    # `jle` (probe RPFARSI6).
+    srel = at("83 3e 52 00 0a 7e 03 e9 00 fe")
+    assert repeat_cond_end(srel, 0) == \
+        ("mem", 0x52, 0x0A, 1, "jle", -0x1F6, 0x0A, 10)
+    # Reg-mem far exit: `mov ax, [A]` plus `cmp ax, [B]`
+    # (probe RPFARRM).
+    reg = at("a1 52 00 3b 06 54 00 74 03 e9 00 fe")
+    assert repeat_cond_end(reg, 0) == \
+        ("reg", 0x52, 0x54, 0, "je", -0x1F4, 0x0C, 12)
+    assert repeat_cond_end(reg, 1) is None
+    # Byte far exit: `cmp byte` plus exit (probe RPFARBYT).
+    byt = at("80 3e 52 00 05 77 03 e9 00 fe")
+    assert repeat_cond_end(byt, 0) == \
+        ("mem", 0x52, 0x05, 0, "ja", -0x1F6, 0x0A, 10)
+    # Overflow jumps never exit a loop.
+    assert repeat_cond_end(
+        at("83 3e 52 00 0a 70 03 e9 00 fe"), 0) is None
     # Game anchors: E304's exit plus back-jump, EF02's KeyPressed.
     from tpdecomp.reconstruct import analyse
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -2663,14 +2726,18 @@ def test_repeat_cond_near_end_shape():
 
 
 def test_unit_numeric_repeat_exits_convert(bombki_bundle):
-    """129D near-form numeric repeat exits go native.
+    """129D near- and far-form numeric repeat exits go native.
 
     Bottom-tested continue chains (`cmp` plus a backward jump
     per test, exits falling through) are `repeat body until`
     with `and`-chained disjuncts (probes REPCOND/REPROWS); the
     two five-test Integer chains convert whole, as do the two
     five-test byte chains (0484/04F2 - `cmp byte` rungs render
-    through ShortInt, probes BYTECAST/RPT/NEG10).
+    through ShortInt, probes BYTECAST/RPT/NEG10). Far exits
+    (`cmp ; jcc exit ; jmp top`, probe REP1) convert over every
+    common idiom through the taken-meaning table (probes
+    RPFAR6/RPFARSI6 in build/tmp/repfar_probe.py): the three
+    single-test signed exits below plus the two equality ones.
     Conditionally entered loops (01FE/0366, joined from
     outside) and computed compares (5369) stay bytes with
     their principled reasons.
@@ -2686,7 +2753,10 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
         "    (TPD1BC4.G0676 > 19) and (TPD1BC4.G0678 > 19);" in src
     assert "  until TPD1BC4.G01D6 = 1000;" in src
     assert "  until TPD1BC4.G01D2 = 1;" in src
-    assert src.count("  repeat") == 7
+    assert "  until TPD1BC4.G01F0 > 32;" in src
+    assert "  until TPD1BC4.G020A > 32;" in src
+    assert "  until TPD1BC4.G0244 < 84;" in src
+    assert src.count("  repeat") == 10
     assert "until (ShortInt(TPD1BC4.B024C[0]) > 60) and " \
         "(ShortInt(TPD1BC4.B024C[1]) > 60) and\n" \
         "    (ShortInt(TPD1BC4.B024C[2]) > 60) and " \
@@ -3238,7 +3308,12 @@ def test_repeat_cond_text_shared():
 
     R2's signedness rules (a high-bit imm8 spells a negative
     Integer constant only - probe COND2) and taken-meaning exits
-    live in one helper used by the main block and the units.
+    live in one helper used by the main block and the units:
+    every common idiom renders through the taken-to-skip
+    complement (probes RPFAR6/RPFARSI6 in
+    build/tmp/repfar_probe.py), including byte cells, which
+    render plain like the `if` rows (probe BYTEREL in
+    build/tmp/condidiom_probe.py).
     """
     from tpdecomp.disasm import repeat_cond_text
     assert repeat_cond_text(("G", "word"), 2, 5, "jne") == "G <> 5"
@@ -3249,7 +3324,16 @@ def test_repeat_cond_text_shared():
         "G <> -32768"
     assert repeat_cond_text(("G", "word"), 1, 0x80, "jne") is None
     assert repeat_cond_text(None, 2, 5, "jne") is None
-    assert repeat_cond_text(("G", "byte"), 2, 5, "jne") is None
+    assert repeat_cond_text(("G", "byte"), 2, 5, "jne") == "G <> 5"
+    assert repeat_cond_text(("G", "byte"), 1, 5, "jne") == "G <> 5"
+    assert repeat_cond_text(("G", "word"), 1, 10, "ja") == "G > 10"
+    assert repeat_cond_text(("G", "word"), 1, 10, "jbe") == "G <= 10"
+    assert repeat_cond_text(("G", "integer"), 1, 10, "jg") == "G > 10"
+    assert repeat_cond_text(("G", "integer"), 1, 10, "jle") == "G <= 10"
+    assert repeat_cond_text(("G", "word"), 1, 10, "jg") is None
+    assert repeat_cond_text(("G", "integer"), 1, 10, "ja") is None
+    assert repeat_cond_text(("G", "word"), 1, 10, "jo") is None
+    assert repeat_cond_text(("G", "byte"), 0, 5, "ja") == "G > 5"
 
 
 def test_repeat_bool_far_end_shape():
@@ -5343,14 +5427,17 @@ def test_bundle_decodes_second_unit(bombki_bundle):
                           unit, re.M)) == 243
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (`repeat body until G01D6 =
-    # 1000`) plus one single-test near-form exit (`until G01D2
-    # = 1`); the other exit's top label joins from outside.
-    # (Multi-test untils fold past one line - pinned in
+    # 1000`) plus three single-test far-form relational exits
+    # (`until G01F0/G020A > 32`, `until G0244 < 84` - probes
+    # RPFARSI6 in build/tmp/repfar_probe.py) plus one
+    # single-test near-form exit (`until G01D2 = 1`); the other
+    # exit's top label joins from outside. (Multi-test untils
+    # fold past one line - pinned in
     # test_unit_numeric_repeat_exits_convert.)
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 3
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 6
     assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 618
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 615
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
@@ -6889,6 +6976,69 @@ def test_param_cond_spells_boolean_param():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert shapes.conds[0x100][1] == "  if not A0 then"
+
+
+def test_param_cond_spells_all_idioms():
+    """A param cmp/jcc commits every common idiom with skip polarity.
+
+    Probes PARREL/PARREL2/PARREL3 in build/tmp/parrel_probe.py:
+    a Word `> 10` skips with jbe, an Integer `<= 10` with jg, a
+    Char `> 'm'` with jbe, and equality skips with jne for `=`
+    (`if C = 'x'` is `cmp; jne`, never `je`). Negative Integer
+    immediates spell signed (`-2` off the imm8 text, `-200` off
+    the raw imm16 behind a `0xff38` text); a Word with a signed
+    jump stays bytes.
+    """
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _span_shapes
+
+    def shapes_for(slots, cmp_raw, cmp_text, jcc_raw, jcc_name):
+        body = [Insn(0x100, cmp_raw, "cmp", cmp_text),
+                Insn(0x104, jcc_raw, jcc_name, "0x109"),
+                Insn(0x106, b"\xB8\x01\x00", "mov", "ax, 1")]
+        body[1].branch_target = 0x109
+        ctx = _param_shapes_ctx(slots, entries={0x100: "P0100"})
+        ctx = ctx.__class__(**{**ctx.__dict__, "body_start": 0x100,
+                               "body_end": 0x109})
+        shapes = _span_shapes(body, ctx)
+        assert shapes is not None
+        return shapes
+
+    word = (ParamSlot(12, 2, False, "Word", None, False, False),)
+    got = shapes_for(word, b"\x83\x7E\x0C\x0A",
+                     "word ptr [bp + 12], 10", b"\x75\x1A",
+                     "jne")
+    assert got.conds[0x100][1] == "  if A0 = 10 then"
+    got = shapes_for(word, b"\x83\x7E\x0C\x0A",
+                     "word ptr [bp + 12], 10", b"\x74\x1A",
+                     "je")
+    assert got.conds[0x100][1] == "  if A0 <> 10 then"
+    got = shapes_for(word, b"\x83\x7E\x0C\x0A",
+                     "word ptr [bp + 12], 10", b"\x76\x1A",
+                     "jbe")
+    assert got.conds[0x100][1] == "  if A0 > 10 then"
+    got = shapes_for(word, b"\x83\x7E\x0C\x0A",
+                     "word ptr [bp + 12], 10", b"\x7F\x1A",
+                     "jg")
+    assert 0x100 not in got.conds
+    char = (ParamSlot(8, 2, False, "Char", None, False, False),)
+    got = shapes_for(char, b"\x80\x7E\x08\x78",
+                     "byte ptr [bp + 8], 0x78", b"\x75\x1A",
+                     "jne")
+    assert got.conds[0x100][1] == "  if A0 = 'x' then"
+    got = shapes_for(char, b"\x80\x7E\x08\x6D",
+                     "byte ptr [bp + 8], 0x6d", b"\x76\x1A",
+                     "jbe")
+    assert got.conds[0x100][1] == "  if A0 > 'm' then"
+    integer = (ParamSlot(8, 2, False, "Integer", None, False, False),)
+    got = shapes_for(integer, b"\x83\x7E\x08\xFE",
+                     "word ptr [bp + 8], -2", b"\x75\x1A",
+                     "jne")
+    assert got.conds[0x100][1] == "  if A0 = -2 then"
+    got = shapes_for(integer, b"\x81\x7E\x08\x38\xFF",
+                     "word ptr [bp + 8], 0xff38", b"\x7F\x1A",
+                     "jg")
+    assert got.conds[0x100][1] == "  if A0 <= -200 then"
 
 
 def test_param_call_renders_pushed_literal():

@@ -23,7 +23,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      num_cond, or_chain, random_call, randomize_call,
                      read_int_call, readln_call,
                      repeat_bool_end, repeat_bool_far_end,
-                     repeat_cond_end, repeat_cond_text,
+                     repeat_cond_end, repeat_exit_text,
                      reset_rewrite_call, shortenable_jump,
                      str_const_assign, str_eq_cmp, sweep_until,
                      trivial_arg_text,
@@ -5843,15 +5843,14 @@ def _body_items(split: Split, labels: Dict[int, str],
             endlen = 0
             end = repeat_cond_end(split.body, n)
             if end is not None:
-                _, a, b, width, jcc, top, exit, endlen = end
+                _, _, _, _, _, top, exit, endlen = end
                 if exit != body_end and exit not in addr_set:
                     continue
                 if top not in addr_set:
                     continue
                 if exit - top > body_span // 4:
                     continue
-                cond = repeat_cond_text(var_names.get(a), width, b,
-                                        jcc)
+                cond = repeat_exit_text(end, var_names or {})
                 if cond is None:
                     continue
                 until = first
@@ -5899,8 +5898,12 @@ def _body_items(split: Split, labels: Dict[int, str],
                         break
             if not ok:
                 continue
-            taken = [split.body[k].addr for k in range(n, n + 3)]
-            cost = sum(len(split.body[k].raw) for k in range(n, n + 3))
+            taken = []
+            cost, m = 0, n
+            while cost < endlen and m < len(split.body):
+                cost += len(split.body[m].raw)
+                taken.append(split.body[m].addr)
+                m += 1
             if cost != endlen \
                     or any(addr in labels for addr in taken[1:]):
                 continue

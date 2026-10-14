@@ -925,22 +925,76 @@ def repeat_cond_text(entry: Optional[Tuple[str, str]], width: int,
     """`A <> 5` text for a numeric repeat exit, else None.
 
     Item 4 statement catalog shared by the main-block R2 and
-    unit repeat paths: the variable must name a known
-    word/integer global with R2's signedness rules (a high-bit
-    imm8 spells a negative Integer constant only - probe
-    COND2), and the exit keeps the jump's taken-meaning (`jne`
-    exits on not-equal). `prefix` qualifies the name for guest
-    units (empty in the main block).
+    unit repeat paths: the exit keeps the jump's taken-meaning
+    (`jne` exits on not-equal, `ja` on greater - no inversion,
+    unlike the `if` reading whose body runs on the untaken
+    path). Rendering reuses the shared skip-meaning
+    if_cond_text through the taken-to-skip complement, so the
+    kind rules (unsigned jumps for Word, signed for Integer, a
+    high-bit imm8 spelling a negative Integer constant only -
+    probe COND2) stay in one place. `prefix` qualifies the
+    name for guest units (empty in the main block).
     """
-    if entry is None or entry[1] not in ("word", "integer"):
+    if entry is None:
         return None
-    if width == 1 and value >= 0x80 and entry[1] != "integer":
+    return repeat_exit_text(
+        ("mem", 0, value, width, jcc, 0, 0, 0),
+        {0: entry}, prefix)
+
+
+def repeat_exit_text(got: Tuple[str, int, int, int, str, int, int, int],
+                     variables: Dict[int, Tuple[str, str]],
+                     prefix: str = ""
+                     ) -> Optional[str]:
+    """`A rel B` text for a far-form repeat exit, else None.
+
+    Item 4 statement catalog shared by the main-block R2 and
+    the unit repeat path: `got` is a repeat_cond_end hit whose
+    exit jump keeps its taken-meaning. Mem-imm exits render
+    through the shared if_cond_text with the taken-to-skip
+    complement; reg-mem exits (`mov ax, [A]` plus
+    `cmp ax, [B]`, probes RPFARSI/RPFAR2 in
+    build/tmp/repfar_probe.py) render the same way, so
+    same-kind and signedness checks match the `if` rows
+    exactly.
+    """
+    form, a, b, width, jcc, _top, _exit, _length = got
+    comp = _TAKEN_TO_SKIP.get(jcc)
+    if comp is None:
         return None
-    if entry[1] == "integer":
-        value = value - (0x100 if width == 1 and value >= 0x80
-                         else 0x10000 if value >= 0x8000 else 0)
-    rel = "=" if jcc == "je" else "<>"
-    return f"{prefix}{entry[0]} {rel} {value}"
+    if form == "mem":
+        return if_cond_text(
+            ("mem", a, b, True, width, comp, 0, 0),
+            variables, prefix)
+    if form == "reg":
+        return if_cond_text(
+            ("reg", a, b, False, 0, comp, 0, 0),
+            variables, prefix)
+    return None
+
+
+def or_rung_text(got: Tuple[str, int, int, bool, int, str, int, int],
+                 variables: Dict[int, Tuple[str, str]],
+                 prefix: str = ""
+                 ) -> Optional[str]:
+    """`A rel B` text for a numeric `or`-chain rung, else None.
+
+    Item 4 statement catalog shared with the unit or path: a
+    rung jumps to the body when its disjunct holds, so like a
+    far repeat exit it keeps its taken-meaning (`je` runs on
+    equal, `ja` on greater - probe ORREL in
+    build/tmp/condidiom_probe.py). Rendering reuses the shared
+    if_cond_text through the taken-to-skip complement; the
+    terminal keeps its own skip jump and renders through
+    if_cond_text directly.
+    """
+    form, a, b, is_imm, width, jcc, _target, _length = got
+    comp = _TAKEN_TO_SKIP.get(jcc)
+    if comp is None:
+        return None
+    return if_cond_text(
+        (form, a, b, is_imm, width, comp, 0, 0),
+        variables, prefix)
 
 
 def repeat_cond_end(insns: List[Insn], index: int
@@ -955,24 +1009,57 @@ def repeat_cond_end(insns: List[Insn], index: int
 
         cmp [D], C ; jcc exit ; jmp top      (exit past the transfer)
 
-    Observed equality exits are mem-imm only (29 `jne`, one `je`);
-    relational and reg-mem exits stay bytes. The
-    until relation is the jump's own taken-meaning (`jne` exits
-    on not-equal, so `until A <> B` - no inversion, unlike the
-    `if` reading whose body runs on the untaken path). Constant
-    rendering follows the destination kind exactly as in
-    num_cond, which shares the width rules.
+    `form` is "mem" (an 83/81/80-form mem-imm compare, widths
+    1/2/0) or "reg" (`mov ax, [A]` plus `cmp ax, [B]`, probes
+    RPFARSI/RPFAR2 in build/tmp/repfar_probe.py); the exit
+    keeps the jump's taken-meaning over all six relations
+    (probes RPFAR6/RPFARSI/RPFAR2: `until W > 10` exits with
+    `ja`, `until I > 10` with `jg`, `until not (W = 10)`
+    normalizes to the `jne` exit). Constant rendering follows
+    the destination kind exactly as in num_cond, which shares
+    the width rules; the caller renders through
+    repeat_exit_text.
     """
     if index + 3 > len(insns):
         return None
-    cmp, skip, back = insns[index:index + 3]
-    if cmp.reloc or cmp.mnemonic != "cmp" \
-            or cmp.raw[:2] not in (b"\x83\x3e", b"\x81\x3e"):
+    first = insns[index]
+    if first.reloc:
         return None
-    if (len(cmp.raw), cmp.raw[:2]) not in ((5, b"\x83\x3e"),
-                                           (6, b"\x81\x3e")):
-        return None
-    if skip.reloc or skip.mnemonic not in ("je", "jne") \
+    form = ""
+    width = 0
+    dest = value = 0
+    length = 0
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xa1" \
+            and len(first.raw) == 3 and index + 4 <= len(insns):
+        second = insns[index + 1]
+        if second.reloc or second.mnemonic != "cmp" \
+                or second.raw[:2] != b"\x3b\x06" \
+                or len(second.raw) != 4:
+            return None
+        form = "reg"
+        dest = int.from_bytes(first.raw[1:3], "little")
+        value = int.from_bytes(second.raw[2:4], "little")
+        length = len(first.raw) + len(second.raw)
+        skip = insns[index + 2]
+        back = insns[index + 3]
+    else:
+        if first.mnemonic != "cmp" \
+                or first.raw[:2] not in (b"\x83\x3e", b"\x81\x3e",
+                                          b"\x80\x3e"):
+            return None
+        if (len(first.raw), first.raw[:2]) not in ((5, b"\x83\x3e"),
+                                                   (6, b"\x81\x3e"),
+                                                   (5, b"\x80\x3e")):
+            return None
+        form = "mem"
+        width = 1 if first.raw[:2] == b"\x83\x3e" \
+            else 2 if first.raw[:2] == b"\x81\x3e" else 0
+        dest = int.from_bytes(first.raw[2:4], "little")
+        value = first.raw[4] if width in (0, 1) \
+            else int.from_bytes(first.raw[4:6], "little")
+        length = len(first.raw)
+        skip, back = insns[index + 1], insns[index + 2]
+    if skip.reloc or JCC_TAKEN.get(skip.mnemonic or "") is None \
             or len(skip.raw) != 2 or skip.branch_target is None:
         return None
     if back.reloc or back.mnemonic != "jmp" or back.raw[:1] != b"\xe9" \
@@ -986,12 +1073,8 @@ def repeat_cond_end(insns: List[Insn], index: int
     top = back.addr + 3 + back_disp
     if skip.branch_target != back.end:
         return None
-    width = 1 if cmp.raw[:2] == b"\x83\x3e" else 2
-    dest = int.from_bytes(cmp.raw[2:4], "little")
-    value = cmp.raw[4] if width == 1 \
-        else int.from_bytes(cmp.raw[4:6], "little")
-    length = len(cmp.raw) + len(skip.raw) + len(back.raw)
-    return "mem", dest, value, width, skip.mnemonic, top, \
+    length += len(skip.raw) + len(back.raw)
+    return form, dest, value, width, skip.mnemonic, top, \
         skip.branch_target, length
 
 
@@ -1072,12 +1155,43 @@ def repeat_cond_near_end(insns: List[Insn], index: int
 # a far then-block lowers as je-over-jmp (never a near conditional).
 # Overflow/sign/parity jumps have no observed sites and stay bytes.
 JCC_SKIP = {
-    "jo": None, "jno": None, "jb": (">=", "u"), "jae": ("<", "u"),
     "je": ("<>", None), "jne": ("=", None),
-    "jbe": (">", "u"), "ja": ("<=", "u"),
+    "ja": ("<=", "u"), "jae": ("<", "u"),
+    "jb": (">=", "u"), "jbe": (">", "u"),
+    "jg": ("<=", "s"), "jge": ("<", "s"),
+    "jl": (">=", "s"), "jle": (">", "s"),
+    "jo": None, "jno": None,
     "js": None, "jns": None, "jp": None, "jnp": None,
-    "jl": (">=", "s"), "jge": ("<", "s"),
-    "jle": (">", "s"), "jg": ("<=", "s"),
+}
+
+
+# Taken-meaning for `repeat ... until` far exits and numeric `or`
+# rungs, by mnemonic: the exit/rung jumps when the condition holds
+# (no inversion, unlike the if-skip table above). Probes RPFAR6
+# (all six Word relations far), RPFARSI (signed far plus a reg-mem
+# far exit), RPFAR2 (reg-mem relational, byte equality, and
+# `until not (W = 10)` normalizing to the `<>` exit) in
+# build/tmp/repfar_probe.py, and ORREL (a relational or-chain:
+# `ja BODY` rungs with a `jbe JOIN` terminal) in
+# build/tmp/condidiom_probe.py. Overflow/sign/parity jumps have no
+# observed sites and stay bytes.
+JCC_TAKEN = {
+    "je": ("=", None), "jne": ("<>", None),
+    "ja": (">", "u"), "jae": (">=", "u"),
+    "jb": ("<", "u"), "jbe": ("<=", "u"),
+    "jg": (">", "s"), "jge": (">=", "s"),
+    "jl": ("<", "s"), "jle": ("<=", "s"),
+}
+
+
+# Skip jump spelling the same condition as a taken jump: the
+# complement used to render taken-meaning shapes (far repeat exits,
+# or-rungs) through the shared skip-meaning if_cond_text with no
+# duplicated kind rules.
+_TAKEN_TO_SKIP = {
+    "je": "jne", "jne": "je",
+    "ja": "jbe", "jbe": "ja", "jae": "jb", "jb": "jae",
+    "jg": "jle", "jle": "jg", "jge": "jl", "jl": "jge",
 }
 
 
@@ -1093,8 +1207,14 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
     relationals skip unsigned for Word and signed for
     Integer); a high-bit imm8 spells a negative Integer
     constant only, and mixed word/integer pairs widen. Byte
-    cells (kind "byte", width 0) render equality plain and
-    signed relationals through ShortInt (probes BYTECMP/RPT).
+    cells (kind "byte", width 0) render equality and unsigned
+    relationals plain and signed relationals through ShortInt
+    (probes BYTECMP/RPT for the signed rows, BYTEREL in
+    build/tmp/condidiom_probe.py for the unsigned rows).
+    Length tests render equality and unsigned relationals
+    through Length() (probes LENNE/LENEQ plus LENREL in
+    build/tmp/condidiom_probe.py); signed Length jumps have no
+    observed sites and stay bytes.
     `prefix` qualifies the names for guest units (empty in
     main).
     """
@@ -1106,7 +1226,8 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
         # jl-body plus jg/ja-past, `= 0` to mov/or plus
         # jne-past, bodies inline). Only a modeled LongInt
         # names the pair.
-        op = {"gt": ">", "lt": "<", "le": "<=", "eq": "="}.get(jcc)
+        op = {"gt": ">", "lt": "<", "le": "<=", "eq": "=",
+                "ne": "<>", "ge": ">="}.get(jcc)
         entry = variables.get(a)
         if op is None or entry is None or entry[1] != "longint":
             return None
@@ -1122,10 +1243,14 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
         entry = variables.get(a)
         if entry is None:
             return None
-        if entry[1] == "string" and width == 0 and signed is None:
+        if entry[1] == "string" and width == 0 \
+                and signed in (None, "u"):
             # A length byte tested for equality inlines
-            # Length() (probes LENNE/LENEQ); relationals stay
-            # bytes (unsigned-vs-signed unprobed).
+            # Length() (probes LENNE/LENEQ); unsigned
+            # relationals (`Length(S) > 3` skips with jbe,
+            # probe LENREL) render the same way, since a
+            # length is a byte range. Signed Length jumps
+            # have no observed sites and stay bytes.
             return f"Length({prefix}{entry[0]}) {rel} {b}"
         if entry[1] == "byte":
             # Byte cells compare widened to signed Integer:
@@ -1136,9 +1261,10 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
             # cast. A ShortInt holds -128..127, so a raw byte
             # past 0x7F spells a negative constant (probe
             # NEG10: `<= -10` lowers to `80 3E F6` direct, while
-            # `<= 246` widens through cbw). Unsigned rows have
-            # no observed sites and stay bytes.
-            if signed is None:
+            # `<= 246` widens through cbw). Unsigned rows render
+            # plain: a Byte holds 0..255, so `B > 5` skips with
+            # jbe exactly like a Word (probe BYTEREL).
+            if signed is None or signed == "u":
                 return f"{prefix}{entry[0]} {rel} {b}"
             if signed == "s":
                 value = b if b < 0x80 else b - 0x100
@@ -1322,7 +1448,10 @@ def long_cond(insns: List[Insn], index: int
     cmp lo,0 ; jae past` (jump_probe P1/Q1), `<= -k` is
     `cmp hi,-1 ; jl body ; jg past ; cmp lo,imm ; ja past`
     (game-observed, bundle-gate verified), and `= 0` is
-    `mov ax,lo ; or ax,hi ; jne past` (jump_probe P4).
+    `mov ax,lo ; or ax,hi ; jne past` (jump_probe P4), and the
+    mirror images `mov ax,lo ; or ax,hi ; je past` (`<> 0`)
+    and `cmp hi,0 ; jl past ; jg body ; cmp lo,imm ; jb
+    past` (`>= imm`).
     right after the header; past joins after the body. All
     jumps short; hi is lo + 2. The caller renders through
     if_cond_text with op `gt`/`lt`/`le`/`eq`, which requires
@@ -1339,11 +1468,17 @@ def long_cond(insns: List[Insn], index: int
         third = insns[index + 2]
         if second.mnemonic == "or" and second.raw[:2] == b"\x0b\x06" \
                 and len(second.raw) == 4 and not second.reloc \
-                and int.from_bytes(second.raw[2:4], "little") == lo + 2 \
-                and _long_jcc(third, "jne"):
-            length = len(first.raw) + len(second.raw) + len(third.raw)
-            return ("long", lo, 0, True, 2, "eq",
-                    third.branch_target, length)
+                and int.from_bytes(second.raw[2:4], "little") == lo + 2:
+            if _long_jcc(third, "jne"):
+                length = len(first.raw) + len(second.raw) \
+                    + len(third.raw)
+                return ("long", lo, 0, True, 2, "eq",
+                        third.branch_target, length)
+            if _long_jcc(third, "je"):
+                length = len(first.raw) + len(second.raw) \
+                    + len(third.raw)
+                return ("long", lo, 0, True, 2, "ne",
+                        third.branch_target, length)
         return None
     got = _long_cmp(first)
     if got is None or index + 5 > len(insns):
@@ -1363,11 +1498,13 @@ def long_cond(insns: List[Insn], index: int
             and jcc1.branch_target == jcc3.end \
             and jcc2.branch_target is not None:
         past = jcc2.branch_target
-        if not (_long_jcc(jcc3, "jbe")
-                and jcc3.branch_target == past):
-            return None
-        length = sum(len(ins.raw) for ins in insns[index:index + 5])
-        return ("long", lo, lov, True, 2, "gt", past, length)
+        if _long_jcc(jcc3, "jbe") and jcc3.branch_target == past:
+            length = sum(len(ins.raw) for ins in insns[index:index + 5])
+            return ("long", lo, lov, True, 2, "gt", past, length)
+        if _long_jcc(jcc3, "jb") and jcc3.branch_target == past:
+            length = sum(len(ins.raw) for ins in insns[index:index + 5])
+            return ("long", lo, lov, True, 2, "ge", past, length)
+        return None
     if hiv == 0 and _long_jcc(jcc1, "jl") \
             and _long_jcc(jcc2, "jg") \
             and jcc1.branch_target == jcc3.end \
@@ -1541,9 +1678,11 @@ def len_cond(insns: List[Insn], index: int
 
     Item 4 statement catalog. `Length(S)` inlines as a length-byte
     compare (`cmp byte [S], N ; jcc`, probes LENNE/LENEQ in
-    build/tmp/len_probe.py); only equality rows observed, so
-    relationals stay bytes. Form "len" with width 0; the caller
-    renders through if_cond_text like any imm compare.
+    build/tmp/len_probe.py plus LENREL in
+    build/tmp/condidiom_probe.py for the unsigned relational
+    rows); signed relationals have no observed sites and stay
+    bytes. Form "len" with width 0; the caller renders through
+    if_cond_text like any imm compare.
     """
     if index + 2 > len(insns):
         return None
@@ -1566,21 +1705,26 @@ def num_or_chain(insns: List[Insn], index: int
                                      int, int, int]]:
     """Disjuncts, body, join, and byte length for a numeric `or` chain.
 
-    Item 4 statement catalog. (n - 1) `cmp` plus `je BODY` rungs
-    and one terminal `cmp` plus skip jump to JOIN, with the body
-    starting immediately past the terminal (probes JEOR/JEOR3 in
-    build/tmp/jeorfull_probe.py: TPC threads an `or` of
-    equalities as je-to-body per disjunct with a final
-    skip-to-join and no trailing jump). Each disjunct keeps its
-    num_cond tuple; the caller renders je-rungs through the
-    `jne` row (equality into the body) and the terminal through
-    its own jump.
+    Item 4 statement catalog. (n - 1) `cmp` plus taken-jump-to-BODY
+    rungs and one terminal `cmp` plus skip jump to JOIN, with the
+    body starting immediately past the terminal (probes
+    JEOR/JEOR3 in build/tmp/jeorfull_probe.py: TPC threads an
+    `or` of equalities as je-to-body per disjunct with a final
+    skip-to-join and no trailing jump; probe ORREL in
+    build/tmp/condidiom_probe.py proves the relational form:
+    `ja BODY` rungs with a `jbe JOIN` terminal). Each disjunct
+    keeps its num_cond tuple; the caller renders rungs through
+    or_rung_text (taken-meaning into the body) and the terminal
+    through its own jump. Over-forms (a jcc-past fused with its
+    transfer) never open or close a chain: they belong to the
+    goto row.
     """
     try:
         first = num_cond(insns, index)
     except Exception:
         return None
-    if first is None or first[5] != "je":
+    if first is None or first[5].endswith("-over") \
+            or JCC_TAKEN.get(first[5]) is None:
         return None
     body = first[6]
     disjuncts = [first]
@@ -1597,7 +1741,9 @@ def num_or_chain(insns: List[Insn], index: int
             return None
         form, _, _, _, _, jcc, target, length = got
         step = 2 if form == "mem" else 3
-        if jcc == "je" and target == body:
+        if jcc.endswith("-over"):
+            return None
+        if JCC_TAKEN.get(jcc) is not None and target == body:
             disjuncts.append(got)
             nbytes += length
             pos += step

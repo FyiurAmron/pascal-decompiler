@@ -190,8 +190,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      shared param spellings param_slot_name/param_decl_text
      plus the _call_push_total counter pinned in
      test_static) plus two param-aware unit rows
-     (attempt_param_cond for cmp-[bp+N]/je-jne headers via
-     the shared weak-condition path, attempt_param_call
+     (attempt_param_cond for cmp-[bp+N]/jcc headers over
+     every common idiom via the shared skip table, with
+     negative-imm spellings, through the shared
+     weak-condition path, attempt_param_call
      for Pxxxx(args) via the shared call_with_args family
      with literal/global/literal-string arguments; both
      decline to BASM on anything unnameable and stay

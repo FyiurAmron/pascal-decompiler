@@ -224,10 +224,13 @@ which the short repeat, while-break, and bare-goto lowerings
 all miss. The unit emitter gains `repeats` shapes with the
 main-block loop body rules; the whole-segment gate verifies
 byte-exact. Numeric repeat-until converts in units the same
-way (12 in 0F5D plus 1 in 129D as `repeat body until G01D6
-<>/= N`, probe REP1): same exit shape, taken-meaning, and
-signedness as the main block via the shared
-`repeat_cond_text` helper, with unit-side top/body rules in a
+way (12 in 0F5D plus 4 in 129D: `repeat body until G01D6
+<>/= N` plus the three single-test signed far exits `until
+G01F0/G020A > 32` and `until G0244 < 84`, probes REP1 and
+RPFARSI6): same exit shape, taken-meaning over every common
+idiom, and signedness as the main block via the shared
+repeat_exit_text helper (repeat_cond_text keeps the mem-imm
+spelling), with unit-side top/body rules in a
 shared `loop_ok` closure. The three loops jumping to the
 shared epilogue stay bytes, as does the 129D exit whose top
 label joins from outside (its joiner never converts: mixed
@@ -239,8 +242,11 @@ the KeyPressed boolean): `repeat body until cond` with the
 exit test past the back-jump (probes REP1/GOUT2). Near bodies
 test inline with a backward jump; far bodies skip forward past
 the back-jump, which stays short. Exit relations keep the
-jump's taken-meaning (`jne` exits on not-equal); the main loop
-stays BASM (its range would pin the split), as do loops
+jump's taken-meaning over every common idiom (`jne` exits on
+not-equal; relational, reg-mem and byte far exits convert
+through the same taken table with no main-block game sites,
+probes RPFAR6/RPFARSI6/RPFARRM/RPFARBYT/RPFARNOT); the main
+loop stays BASM (its range would pin the split), as do loops
 reaching past their outer. Program-exit gotos stay legal
 inside per GOUT2. Runtime proof: REPRUN checks every numeric
 exit shape (the KeyPressed exit has no headless proof: stdin

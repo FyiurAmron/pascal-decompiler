@@ -16,17 +16,18 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, _label_decl, basm, boolean_call,
+from .disasm import (Insn, JCC_SKIP, _label_decl, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
                       len_cond, long_arith_assign, long_cond,
                       near_call_pair, num_cond, num_or_chain, or_chain,
+                      or_rung_text,
                       random_call, read_int_call,
                       readln_call, repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
-                      repeat_cond_text,
+                      repeat_exit_text,
                       shortenable_jump,
                       str_const_assign,
                       str_eq_cmp, word_arith_assign, word_const_assign,
@@ -692,12 +693,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             for num, got in enumerate(disjuncts):
                 form, a, b, is_imm, width, jcc, target, length = got
                 if num < len(disjuncts) - 1:
-                    # A je-rung tests equality into the body,
-                    # which is the skip-meaning of jne; the
-                    # terminal renders through its own jump.
-                    got = (form, a, b, is_imm, width,
-                           "jne", target, length)
-                text = if_cond_text(got, ctx.variables, ctx.prefix)
+                    # A rung tests its disjunct into the body,
+                    # keeping the jump's taken-meaning (a je-rung
+                    # is equality, a ja-rung is greater - probe
+                    # ORREL); the terminal renders through its
+                    # own skip jump.
+                    text = or_rung_text(got, ctx.variables,
+                                        ctx.prefix)
+                else:
+                    text = if_cond_text(got, ctx.variables,
+                                        ctx.prefix)
                 if text is None:
                     break
                 parts.append(f"({text})")
@@ -810,10 +815,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 if any(addr in jumpers for addr in taken[1:]):
                     gok = False
             if gok and gtarget is not None:
+                tail = "Exit;" if gtarget == ctx.body_end \
+                    else f"goto L{gtarget:04X};"
                 statement = (
                     f"  if {ctx.prefix}{variable[0]} {text} "
                     f"{_pas_string_literal(ctx.record_text[literal])} "
-                    f"then goto L{gtarget:04X};")
+                    f"then {tail}")
                 if len(statement) <= _STATEMENT_CAP:
                     consumed.update(range(pos, total))
                     found.gotos[first.addr] = (
@@ -1076,18 +1083,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         got = repeat_cond_end(instructions, pos)
         if got is None:
             return "next"
-        _, a, b, width, jcc, top, exit, endlen = got
+        _, _, _, _, _, top, exit, endlen = got
         stop = take(pos, endlen)
         # A numeric repeat exit (`repeat body until A <> N`,
         # probe REP1 in build/tmp/rep1_probe.py): the same
         # exit shape the main block converts (see R2), with
         # the same taken-meaning and signedness rules (see
-        # repeat_cond_text). A shortenable back-jump would
+        # repeat_exit_text). A shortenable back-jump would
         # re-emit short, so only the true far form converts.
         back = instructions[stop - 1] if stop is not None \
             else None
-        cond = repeat_cond_text(ctx.variables.get(a), width,
-                                b, jcc, ctx.prefix)
+        cond = repeat_exit_text(got, ctx.variables, ctx.prefix)
         if stop is not None and cond is not None \
                 and back is not None and not shortenable_jump(back) \
                 and (exit == ctx.body_end or exit in by_addr) \
@@ -1187,7 +1193,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 # only converted statement starts render.
                 ok = False
         if ok:
-            statement = f"  if {cond} then goto L{target:04X};"
+            tail = "Exit;" if target == ctx.body_end \
+                else f"goto L{target:04X};"
+            statement = f"  if {cond} then {tail}"
             if len(statement) > _STATEMENT_CAP:
                 ok = False
         if ok:
@@ -1484,26 +1492,37 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         return ("commit", stop)
 
     def attempt_param_cond(pos):
-        # `cmp (byte|word) ptr [bp+OFF], IMM ; je/jne` on a
+        # `cmp (byte|word) ptr [bp+OFF], IMM ; jcc` on a
         # recovered parameter: the shared weak-condition path
         # (same join/body/label rules and cap as the numeric
-        # rows), with the condition spelled from the slot.
-        # Anything else falls through; never aborts.
+        # rows), with the condition spelled from the slot
+        # through the shared skip-meaning table - every common
+        # idiom (`= <> > < <= >=`, probes PARREL/PARREL2 in
+        # build/tmp/parrel_probe.py: a Word `> 10` skips with
+        # jbe, an Integer `<= 10` with jg, a Char `> 'm'` with
+        # jbe). Anything else falls through; never aborts.
         if not ctx.slots or pos + 1 >= len(instructions):
             return "next"
         from .reconstruct import _pas_string_literal
         first, jump = instructions[pos], instructions[pos + 1]
-        if first.mnemonic != "cmp" \
-                or jump.mnemonic not in ("je", "jne"):
+        if first.mnemonic != "cmp" or jump.branch_target is None:
             return "next"
+        if len(jump.raw) != 2:
+            return "next"
+        skip = JCC_SKIP.get(jump.mnemonic or "")
+        if skip is None:
+            return "next"
+        rel, signed = skip
         match = re.match(
             r"^cmp (byte|word) ptr \[bp \+ (0x[0-9a-f]+|\d+)\], "
-            r"(0x[0-9a-f]+|\d+)$", first.text)
-        if match is None or jump.branch_target is None:
+            r"(-)?(0x[0-9a-f]+|\d+)$", first.text)
+        if match is None:
             return "next"
-        width_s, off_s, imm_s = match.groups()
+        width_s, off_s, neg_s, imm_s = match.groups()
         off = int(off_s, 16) if off_s[:2] == "0x" else int(off_s)
         imm = int(imm_s, 16) if imm_s[:2] == "0x" else int(imm_s)
+        if neg_s:
+            imm = -imm
         index = next((k for k, slot in enumerate(ctx.slots)
                       if slot.offset == off and not slot.is_link
                       and not slot.is_result), None)
@@ -1515,16 +1534,29 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         if width_s == "word" and slot.size != 2:
             return "next"
-        if slot.typename == "Boolean" and imm == 0:
+        if slot.typename == "Boolean" and imm == 0 \
+                and signed is None:
             cond = name if jump.mnemonic == "je" else f"not {name}"
-        elif slot.typename == "Char":
-            if imm > 0xFF:
+        elif slot.typename == "Char" and width_s == "byte":
+            if imm > 0xFF or signed == "s":
                 return "next"
             lit = _pas_string_literal(bytes([imm]))
-            rel = "=" if jump.mnemonic == "je" else "<>"
             cond = f"{name} {rel} {lit}"
-        elif slot.typename in ("Byte", "Word", "Integer"):
-            rel = "=" if jump.mnemonic == "je" else "<>"
+        elif slot.typename == "Byte" and width_s == "byte":
+            if signed == "s":
+                return "next"
+            cond = f"{name} {rel} {imm}"
+        elif slot.typename == "Word" and width_s == "word":
+            if signed == "s":
+                return "next"
+            cond = f"{name} {rel} {imm}"
+        elif slot.typename == "Integer" and width_s == "word":
+            if signed == "u":
+                return "next"
+            if len(first.raw) == 4 and imm >= 0x80:
+                imm -= 0x100
+            elif len(first.raw) == 5 and imm >= 0x8000:
+                imm -= 0x10000
             cond = f"{name} {rel} {imm}"
         else:
             return "next"
@@ -1684,7 +1716,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if any(addr in jumpers for addr in taken[1:]):
                 ok = False
         if ok:
-            statement = f"  if {cond} then goto L{target:04X};"
+            tail = "Exit;" if target == ctx.body_end \
+                else f"goto L{target:04X};"
+            statement = f"  if {cond} then {tail}"
             if len(statement) > _STATEMENT_CAP:
                 ok = False
         if not ok:
@@ -1886,7 +1920,8 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                 source_ids.append(_Line(
                     statement, stmt=True, nbytes=end - ins.addr,
                     span=(ins.addr, end), refs=(target,)))
-                used.add(target)
+                if target < ctx.body_end:
+                    used.add(target)
                 pos = by_addr.get(end, len(instructions))
                 continue
             if ins.addr in shapes.repeats:

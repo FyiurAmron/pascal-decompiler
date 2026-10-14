@@ -6,7 +6,7 @@ import struct
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from .detect import detect
-from .disasm import Insn, disassemble
+from .disasm import Insn, JCC_SKIP, disassemble
 from .extract_signatures_from_tpus import signature_text, signatures_for, signatures_for_segment
 from .mz import parse_mz
 from .omf import make_binary_object
@@ -86,12 +86,14 @@ def _propagate_eq_integers(data: bytes, paragraphs: List[int],
                            ) -> Dict[int, str]:
     """Integer kinds through plain same-kind reg-compares, to fixpoint.
 
-    A plain `mov ax, [A]` / `cmp ax, [B]` / short `je`-or-`jne`
+    A plain `mov ax, [A]` / `cmp ax, [B]` / short conditional
     triple with no widening traffic proves same-kindness (probe
     MIXEQ in build/tmp/mixeq_probe.py: mixed Integer/Word
-    equality widens to 32 bits in both orders and relations),
-    so an Integer-known side evidences Integer for the other.
-    Only word/unknown targets upgrade; longint/text/string
+    equality widens to 32 bits in both orders and relations;
+    probes COND1/COND2 map the same reg-mem shape for every
+    common idiom, so all skip jumps count, not just
+    equality), so an Integer-known side evidences Integer for
+    the other. Only word/unknown targets upgrade; longint/text/string
     members and byte arrays never do (their compares stay
     bytes). Main body plus decoded units feed the scan
     (pre-entry keeps its own gates); units the emitter rejects
@@ -113,7 +115,8 @@ def _propagate_eq_integers(data: bytes, paragraphs: List[int],
             if not (cmp.mnemonic == "cmp" and cmp.raw[:2] == b"\x3b\x06"
                     and len(cmp.raw) == 4):
                 continue
-            if len(jcc.raw) != 2 or jcc.mnemonic not in ("je", "jne"):
+            if len(jcc.raw) != 2 \
+                    or JCC_SKIP.get(jcc.mnemonic or "") is None:
                 continue
             out.append((struct.unpack("<H", mov.raw[1:3])[0],
                         struct.unpack("<H", cmp.raw[2:4])[0]))
