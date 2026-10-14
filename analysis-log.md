@@ -4972,3 +4972,53 @@ and (25, 0) throughout and are omitted.
   fourteen repeats (eleven room loops plus three nested),
   129D (2399, 163) to (2406, 163); OTCHLAN main holds
   (950, 16492). Static suite 255 green; DOSBox suite 80 passed, 2 skipped.
+
+- Residue verdicts: three 0F5D gotos irreducible 2026-10-15.
+  Retried from scratch against a 0-goto reference claim, with
+  two closing probes in build/tmp/orgoto_probe.py. ORFAR
+  (`if (A = 1) or (B = 2) then goto LJ`, far join) threads
+  or-of-gotos as rungs taken-meaning into ONE shared
+  transfer (`cmpA; je->XFER; cmpB; jne-past; XFER: jmp LJ`):
+  the game guards pair each rung with its own E9 transfer,
+  so they are independent guard-gotos, not an or-chain -
+  folding them would change bytes (two transfers into one),
+  and no game site shows the shared-transfer threading, so
+  no or-of-goto row follows. CASE1 (`case W of 0: <big>
+  else <single> end`) lowers exactly like if/else (skip
+  straight to the else body, `74 03`; tail `eb 05` over the
+  5-byte else): case adds no new threading, and the skip
+  displacement still discriminates (game gap-1 has `75 35`
+  onto the tail jmp under both 7.0 and 7.01 - re-verified
+  this turn). Residue proofs, each load-bearing: (1) the
+  L14E3 guard is structurally guard-goto - every dual
+  mismatches (if/else needs `jne`-to-else plus then-first
+  layout; `while`/`repeat` need a back edge; case matches
+  if/else) - and its join carries the else-single, so even
+  a future else row declines it; (2) the L12A9 loop keeps
+  two converted goto referrers plus the bare tail on its
+  test, so the goto-loop fixup legitimately fires (a repeat
+  `until` takes no label); (3) the bare L14E8 tail is a
+  source goto - TPC emits no other unpaired bare forward
+  jmp (verified gap: `while` back-edges are backward and
+  unobserved in-game; they would render as gotos,
+  byte-stable but style-reducing, if one ever appears).
+  Note on scope: byte-identical decompilation keeps these
+  three; a semantic-only pretty mode could spell #1/#9 as
+  if/else (2 bytes off) and #2 as repeat, but that breaks
+  the link gate by construction.
+- Why the nine were missed (post-mortem for the entry task):
+  the six that converted had three independent causes. (a)
+  No far-then-single construct existed: over-forms were
+  declined in commit_cond and the goto row rendered
+  skip-meaning only, so the taken/skip ambiguity of
+  identical bytes (De Morgan-dual readings) was never
+  resolved - the flip additionally needed the near_disp >
+  127 proof, without which short bodies miscompile to
+  transferless form. (b) Loops had two independent
+  blockers: the post-scan fixup fired on any goto targeting
+  the test (L0989's case - fixed by removing the referrer,
+  not by loop surgery), and loop_ok vetoed all jumps out
+  of the body (mid-procedure loops always exit via `then
+  Exit`, whose epilogue transfers regenerate identically -
+  pure conservatism, now exempted). (c) The or-ladder
+  nesting fell out of the flips with no extra work.
