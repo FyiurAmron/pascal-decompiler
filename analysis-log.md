@@ -4688,6 +4688,35 @@ and (25, 0) throughout and are omitted.
   declined (residue-inseparable, no shapes); 01FC likewise
   (nesting, not chains - exact counts already prove it).
 
+- Variable model v1 (strings + pads): `_partition_frame_locals`
+  names exact open-string buffers (`L<depth>`) and pads the
+  rest, driven entirely by evidence (length store plus far
+  `lea` at one depth, clean 256B region, even hi, inside
+  declared area past the temps). Layout probes pin the
+  packing: declaration order is depth-ascending, multi-byte
+  items end even, totals even, string temps sit closest to
+  bp undeclared (LOC/FRM/TMP/ALN/ALN2 - the last two kill
+  byte-array-start and string-after-odd theories; ALN2's
+  `var B: Byte; S: string` pads before S, proving hi-even).
+  `str_eq_cmp` gains a lea-form (`local=True`, depth
+  returned, params decline) with a unit-only row through
+  the locals map (dormant without it). 0004 converts in
+  memory (two `if L1282 <>` conds, run hoisted in order);
+  17C6 still OMFs on 02C6 (array model next). Scalars stay
+  pad (packing probed but unrequested); capped strings
+  stay pad (named-type spelling gap). Gates identical.
+- TODO item 2 analyzed, deferred with cause: the five
+  pre-entry gaps ARE anchored shorts (`05 'zrob.'`+`;`,
+  `04 'sprz.'`, the `;`/`u;`/`uu;` family at 13E0,
+  `01 ' '` at 899E - triple uses confirmed for 0132/0138/
+  0394). Wiring anchored admission into pre-entry would
+  REGRESS its plain spans: `_plain_spans` hoists only the
+  writeln/assign/mixed/cond families, and a newly-detected
+  compare-literal no row there names flips its span to
+  assembler. Pre-entry needs str_eq-family hoisting first
+  (same stage as unit literal rows, bigger); units already
+  have it, so no asymmetry remains unexplained.
+
 - Per-span blocker table for the 21 (scan stage; applied
   stands [095B, 2440, 3EED], 396E declines on dangling
   P30E2): converts 2440 (Integer, byte-exact mod helper

@@ -308,6 +308,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      DONE variable model v1 (strings + pads; scalars and
      capped stay pad): 0004 converts in memory, 17C6 still
      OMFs on 02C6 as designed.
+     DONE item-2 analysis (pre-entry gaps ARE anchored
+     shorts) with deferral cause: wiring would regress
+     plain spans until `_plain_spans` gains str_eq-family
+     hoisting; units already have it.
      124E (16-byte formatting core, murky convention -
      needs deeper analysis), 1A17 and other unit-side
      targets (entries program, not fingerprints). DONE:
