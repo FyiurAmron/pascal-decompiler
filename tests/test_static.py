@@ -714,7 +714,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (565, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2404, 79)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2408, 53)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -2239,6 +2239,8 @@ def test_num_or_chain_shape():
     assert hitr is not None and len(hitr[0]) == 2
     assert hitr[1:] == (body, join, 5 + 2 + 5 + 2)
     assert [d[5] for d in hitr[0]] == ["ja", "jbe"]
+
+
     # Distance-driven far forms (probes OR24/ORMIX2 in
     # build/tmp/or24_probe.py and build/tmp/orfar2_probe.py):
     # far rungs thread skip plus transfer to the body, near
@@ -2266,6 +2268,51 @@ def test_num_or_chain_shape():
     assert hitf[1:] == (fbody, fjoin, 4 * 10 + 17 * 7 + 10)
     assert [d[5] for d in hitf[0][:4]] == ["je"] * 4
     assert hitf[0][-1][5] == "je-over"
+def test_arith_test_shapes():
+    """Computed compares: mul and sub prefixes plus short jump.
+
+    Probes MULIF/MULREP/SUBFAR in build/tmp/arith_probe.py:
+    `mov ax, N; mul [V]; cmp ax, [W]; jcc` reads `N * V rel
+    W` and `mov ax, [A]; sub ax, N; cmp ax, [B]; jcc` reads
+    `(A - N) rel B`, each rendered skip-meaning for if-skips
+    like an if-test and taken-meaning for rungs and exits,
+    with the shared word/integer kind rules.
+    """
+    from tpdecomp.disasm import arith_test, arith_cond_text
+
+    def jcc(addr, target, op):
+        return Insn(addr, bytes([op, (target - addr - 2) & 0xFF]),
+                    {0x73: "jae", 0x7D: "jge", 0x7E: "jle",
+                     0x7F: "jg"}[op],
+                    hex(target), branch_target=target)
+
+    wvars = {0x50: ("V", "word"), 0x52: ("W", "word")}
+    ivars = {0x50: ("A", "integer"), 0x52: ("B", "integer")}
+    imul = [Insn(0x00, bytes([0xB8, 10, 0]), "mov", "ax, 0xa"),
+            Insn(0x03, bytes([0xF7, 0x26, 0x50, 0]), "mul", "[V]"),
+            Insn(0x07, bytes([0x3B, 0x06, 0x52, 0]), "cmp", "ax, [W]"),
+            jcc(0x0B, 0x0F, 0x73)]
+    hit = arith_test(imul, 0)
+    assert hit == ("mul", 10, 0x50, 0x52, "jae", 0x0F, 13)
+    assert arith_cond_text(hit, wvars, "") == "10 * V < W"
+    assert arith_cond_text(hit, wvars, "", taken=True) == \
+        "10 * V >= W"
+    assert arith_cond_text(hit, ivars, "") is None
+    isub = [Insn(0x00, bytes([0xA1, 0x50, 0]), "mov", "ax, [A]"),
+            Insn(0x03, bytes([0x2D, 10, 0]), "sub", "ax, 0xa"),
+            Insn(0x06, bytes([0x3B, 0x06, 0x52, 0]), "cmp", "ax, [B]"),
+            jcc(0x0A, 0x0F, 0x7D)]
+    hits = arith_test(isub, 0)
+    assert hits == ("sub", 0x50, 10, 0x52, "jge", 0x0F, 12)
+    assert arith_cond_text(hits, ivars, "") == "(A - 10) < B"
+    assert arith_cond_text(hits, ivars, "", taken=True) == \
+        "(A - 10) >= B"
+    assert arith_cond_text(hits, wvars, "") is None
+    plain = [Insn(0x00, bytes([0x83, 0x3E, 0x50, 0, 10]), "cmp",
+                  "x"),
+             jcc(0x05, 0x0F, 0x7E)]
+    assert arith_test(plain, 0) is None
+    assert arith_test(imul, 1) is None
 
 
 def test_far_and_chain_shape():
@@ -2983,7 +3030,7 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
     assert "  until TPD1BC4.G01F0 > 32;" in src
     assert "  until TPD1BC4.G020A > 32;" in src
     assert "  until TPD1BC4.G0244 < 84;" in src
-    assert src.count("  repeat") == 11
+    assert src.count("  repeat") == 12
     assert "until (ShortInt(TPD1BC4.B024C[0]) > 60) and " \
         "(ShortInt(TPD1BC4.B024C[1]) > 60) and\n" \
         "    (ShortInt(TPD1BC4.B024C[2]) > 60) and " \
@@ -5670,18 +5717,21 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     # (`until G01F0/G020A > 32`, `until G0244 < 84` - probes
     # RPFARSI6 in build/tmp/repfar_probe.py) plus one
     # three-way or-exit (`until (G019C < 1) or (G01B0 < 1) or
-    # (G01D2 = 1)`); the other
+    # (G01D2 = 1)`) plus the multiply-tested exit
+    # (`until 10 * G01C0 > G0224` - probe MULREP in
+    # build/tmp/arith_probe.py); the other
     # exit's top label joins from outside. (Multi-test untils
     # fold past one line - pinned in
     # test_unit_numeric_repeat_exits_convert.)
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 6
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 7
+    assert "        until 10 * TPD1BC4.G01C0 > TPD1BC4.G0224;" in unit.splitlines()
     assert "    until (TPD1BC4.G01D8 = 0) or (TPD1BC4.G01D6 = 1000);" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 604
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 607
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
-    assert len(re.findall(r"TPD1BC4\.B024C\[\d+\]", unit)) == 78
+    assert len(re.findall(r"TPD1BC4\.B024C\[\d+\]", unit)) == 79
     assert "    TPD1BC4.B024C[0] := Random(7) + 60;" in unit.splitlines()
     # Checked prologues regenerate under the ambient {$S+}
     # (probe STACKCHECK): no hand-emitted pair, no directives.

@@ -16,7 +16,8 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, basm, boolean_call,
+from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_cond_text,
+                      arith_test, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
@@ -595,9 +596,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         then-block only when the fall-through range reads as a
         body TPC would lower far - straight-line code (calls
         allowed, nothing else may jump, return, or land from
-        outside the shape), a forward join past short range
-        (a near join would recompile transferless - probes
-        TF8-TF15 in build/tmp/thenfar_probe.py), and no
+        outside the shape), a forward join past 122 (a nearer
+        join recompiles transferless - probes G117/G122 vs
+        G126/G131 in build/tmp/gap_probe.py), and no
         committed range strictly crossing the new block
         (shared with loop_ok). Callers check the transfer
         encoding and the taken-meaning text themselves; weak
@@ -1117,10 +1118,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     if gtarget != ctx.body_end:
                         # Guard-to-then flip, like the numeric
                         # goto row (probe STRFAR in
-                        # build/tmp/thenfar_probe.py): a string
-                        # guard with an E9 transfer and a
-                        # straight-line block past short range
-                        # is the far-then it regenerates.
+                        # build/tmp/thenfar_probe.py, gap probes
+                        # G117/G122/G126 in build/tmp/gap_probe.py):
+                        # a string guard with an E9 transfer past
+                        # 122 and a straight-line block is the
+                        # far-then it regenerates.
                         jmp = instructions[total - 1]
                         taken_rel = "=" if text == "<>" else "<>"
                         header = (
@@ -1129,7 +1131,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                             f"{_pas_string_literal(ctx.record_text[literal])} "
                             f"then")
                         if jmp.raw[:1] == b"\xe9" \
-                                and gtarget - jmp.addr > 127 \
+                                and gtarget - jmp.addr > 122 \
                                 and len(header) <= _STATEMENT_CAP \
                                 and far_then_body_ok(
                                     first.addr, jmp.end, gtarget):
@@ -1186,6 +1188,181 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         consumed.update(range(pos, stop))
         found.conds[first.addr] = (target, statement, header_stop)
         return ("commit", stop)
+
+    def attempt_arith_if(pos):
+        first = instructions[pos]
+        # A computed compare (`10 * V rel W`, `(A - N) rel B`)
+        # with a skip to a near then-block (probes MULIF in
+        # build/tmp/arith_probe.py): then-only, like the
+        # numeric ifs. A weak shape: failures fall through to
+        # later shapes.
+        try:
+            got = arith_test(instructions, pos)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        kind, a, b, c, jcc, target, length = got
+        stop = take(pos, length)
+        cond = arith_cond_text(got, ctx.variables, ctx.prefix) \
+            if stop is not None else None
+        header_stop = instructions[stop - 1].end \
+            if stop is not None else None
+        ok = stop is not None and cond is not None
+        if ok:
+            scoped = check_then_body(instructions, pos, stop - pos,
+                                     target, ctx.body_end, by_addr,
+                                     jumpers, jumpers)
+            ok = scoped is not None
+        if ok:
+            statement = f"  if {cond} then"
+            if len(statement) > _STATEMENT_CAP:
+                ok = False
+        if ok:
+            spans = [(addr, stop) for addr, (stop, _)
+                     in found.flats.items()]
+            spans += [(addr, t) for addr, (t, _, _)
+                      in found.conds.items()]
+            spans += [(addr, t) for addr, (_, t, _)
+                      in found.ors.items()]
+            spans += [(t2, s2) for _, (t2, s2, _)
+                      in found.repeats.items()]
+            for lo, hi in spans:
+                if first.addr < lo < target < hi \
+                        or lo < first.addr < hi < target:
+                    ok = False
+                    break
+        if ok:
+            consumed.update(range(pos, stop))
+            found.conds[first.addr] = (target, statement, header_stop)
+            return ("commit", stop)
+        return "next"
+
+    def attempt_arith_far(pos):
+        first = instructions[pos]
+        # A computed compare with skip-past plus an E9
+        # transfer (probe SUBFAR in build/tmp/arith_probe.py):
+        # taken-first far-then, like the guard-to-then flip,
+        # with an optional then-tail plus single else (game
+        # site 1325). Anything failing keeps the bare
+        # guard-goto below.
+        try:
+            got = arith_test(instructions, pos)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        kind, a, b, c, jcc, target, length = got
+        if pos + 4 >= len(instructions):
+            return "next"
+        tr = instructions[pos + 4]
+        if tr.reloc or tr.mnemonic != "jmp" \
+                or tr.raw[:1] != b"\xe9" or len(tr.raw) != 3 \
+                or tr.branch_target is None:
+            return "next"
+        if target != tr.end:
+            return "next"
+        join = tr.branch_target
+        if join == tr.end or join <= first.addr:
+            return "next"
+        disp = join - tr.end
+        if abs(disp) <= 127:
+            return "next"
+        taken_text = arith_cond_text(got, ctx.variables,
+                                     ctx.prefix, taken=True)
+        if taken_text is None:
+            return "next"
+        header = f"  if {taken_text} then"
+        if len(header) > _STATEMENT_CAP:
+            return "next"
+        if not far_then_body_ok(first.addr, tr.end, join):
+            # Bare guard-goto fallback (E9 transfer past
+            # short range, like the numeric goto row).
+            skip_text = arith_cond_text(got, ctx.variables,
+                                        ctx.prefix)
+            if skip_text is None:
+                return "next"
+            statement = f"  if {skip_text} then goto L{join:04X};"
+            if len(statement) > _STATEMENT_CAP:
+                return "next"
+            if join != ctx.body_end and join not in by_addr:
+                return "next"
+            consumed.update(range(pos, pos + 5))
+            found.gotos[first.addr] = (
+                join, statement, instructions[pos + 4].end)
+            return ("commit", pos + 5)
+        tail = else_tail_ok(first.addr, tr.end, join)
+        final = join
+        if tail is not None:
+            else_start, final, tail_start = tail
+            tpos = by_addr.get(tail_start)
+            if tpos is not None:
+                consumed.add(tpos)
+        consumed.update(range(pos, pos + 5))
+        found.conds[first.addr] = (final, header, tr.end)
+        if tail is not None:
+            found.elses[first.addr] = tail
+        return ("commit", pos + 5)
+
+    def attempt_repeat_arith(pos):
+        first = instructions[pos]
+        # A computed compare with backward continue jumps
+        # (probe MULREP in build/tmp/arith_probe.py):
+        # `repeat body until MUL/SUB-rel` with a near top,
+        # like the near-form numeric exits. A weak shape:
+        # failures fall through to later shapes.
+        tests = []
+        top = -1
+        nbytes = 0
+        p = pos
+        while True:
+            if p + 3 >= len(instructions):
+                break
+            try:
+                got = arith_test(instructions, p)
+            except Exception:
+                got = None
+            if got is None:
+                break
+            kind, a, b, c, jcc, target, length = got
+            jins = instructions[p + 3]
+            if len(jins.raw) != 2 or target >= jins.addr:
+                break
+            if top < 0:
+                top = target
+            elif target != top:
+                break
+            text = arith_cond_text(got, ctx.variables,
+                                   ctx.prefix)
+            if text is None:
+                break
+            tests.append(text)
+            nbytes += length
+            p += 4
+        if not tests:
+            return "next"
+        stop = take(pos, nbytes)
+        ok = stop is not None
+        statement = ""
+        if ok:
+            if len(tests) == 1:
+                statement = f"  until {tests[0]};"
+            else:
+                header = _fold_call("  until ",
+                                    [f"({text})" for text in tests],
+                                    ";", " and")
+                if any(len(line) > _STATEMENT_CAP for line in header):
+                    ok = False
+                else:
+                    statement = "\n".join(header)
+        if ok and not loop_ok(top, pos, instructions[stop - 1].end):
+            ok = False
+        if ok:
+            consumed.update(range(pos, stop))
+            found.repeats[first.addr] = (
+                top, instructions[stop - 1].end, statement)
+            return ("commit", stop)
+        return "next"
 
     def attempt_num_if(pos):
         first = instructions[pos]
@@ -1569,18 +1746,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if ok:
             jmp = instructions[stop - 1]
             disp = target - jmp.end
+            mirror_ok = True
             if jmp.raw[:1] == b"\xEB":
                 # A short transfer stays short only inside a
                 # byte: TPC widens beyond it (unprobed room).
                 if abs(disp) > 127:
-                    ok = False
+                    mirror_ok = False
             elif jmp.raw[:1] == b"\xE9":
                 # The consumed transfer fits a short jump:
                 # TPC emits EB for the goto statement where
                 # the input has E9, shifting every later byte.
                 # Mirror rule in _asm_block's shortenable bypass.
+                # The flip below regenerates through TPC's own
+                # if-lowering instead (E9 persisting past 122 -
+                # probes G126/G131), so it reads shape-ok here.
                 if abs(disp) <= 127:
-                    ok = False
+                    mirror_ok = False
             elif abs(disp) > 127:
                 # A direct conditional jump (70-7F) stays
                 # short only inside a byte: TPC threads near
@@ -1590,7 +1771,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 # build/tmp/orgoto2_probe.py - even a near
                 # or-goto keeps its shared transfer, so bare
                 # taken-chains are independent guard-gotos).
-                ok = False
+                mirror_ok = False
         if ok:
             taken = [instructions[k].addr
                      for k in range(pos, stop)]
@@ -1602,14 +1783,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             # block past short range reads as the far-then
             # `if TAKEN(C) then begin ... end` it regenerates
             # (probes TF15/STRFAR/INTFAR in
-            # build/tmp/thenfar_probe.py - near_disp past 127
-            # forces the transfer form, so the flip is exact;
+            # build/tmp/thenfar_probe.py plus G117/G122/G126
+            # in build/tmp/gap_probe.py - joins past 122
+            # thread taken plus transfer (game E9s at
+            # 129D disp +126 and 0F5D disp +125), skip-only
+            # at or below 122, so the flip is exact past it;
             # anything failing keeps today's goto below).
             jmp = instructions[stop - 1]
             flipped = None
             tail = None
             if jmp.raw[:1] == b"\xe9" \
-                    and target - jmp.addr > 127:
+                    and target - jmp.addr > 122:
                 taken_text = or_rung_text(
                     (form, a, b, is_imm, width, jcc, target,
                      length),
@@ -1636,7 +1820,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 if tail is not None:
                     found.elses[first.addr] = tail
                 return ("commit", stop)
-        if ok:
+        if ok and mirror_ok:
             consumed.update(range(pos, stop))
             found.gotos[first.addr] = (
                 target, statement, header_stop)
@@ -2186,6 +2370,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("num_if", attempt_num_if),
         ("bytefed_if", attempt_bytefed_if),
         ("len_if", attempt_len_if),
+        ("arith_if", attempt_arith_if),
         ("long_if", attempt_long_if),
         ("str_assign", attempt_str_assign),
         ("random", attempt_random),
@@ -2196,7 +2381,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("repeat_cond", attempt_repeat_cond),
         ("repeat_near", attempt_repeat_near),
         ("repeat_or", attempt_repeat_or),
+        ("repeat_arith", attempt_repeat_arith),
         ("goto", attempt_goto),
+        ("arith_far", attempt_arith_far),
         ("if_else_near", attempt_if_else_near),
         ("bare_goto", attempt_bare_goto),
         ("trivial", attempt_trivial),

@@ -5065,3 +5065,18 @@ and (25, 0) throughout and are omitted.
   (game site 1399, `G019E <= G01CE` - the IE3 discriminant
   holds: an else never starts with a jump). Effect with both
   trial-link gates green: 129D (2411, 163) to (2404, 79).
+- Computed compares go native 2026-10-15: probes MULIF/MULREP
+  (mul-compare if/repeat threadings) and SUBFAR
+  (sub-compare taken-first far) in build/tmp/arith_probe.py
+  plus the gap probes G117/G122/G126/G131 (join transfers
+  persist from past 122, skip-only at or below - game E9s at
+  129D disp +126/129 and 0F5D disp +125): new arith_test
+  (`mov ax, N; mul [V]; cmp ax, [W]` and `mov ax, [A];
+  sub ax, N; cmp ax, [B]`) with arith_cond_text (shared
+  word/integer kind rules), plus attempt_arith_if,
+  attempt_arith_far (flip plus then-tail else), and
+  attempt_repeat_arith. The numeric flip no longer hides
+  behind the goto mirror verdict (a shortenable E9 still
+  fails the goto but takes the flip - game site 1453,
+  `ShortInt(B024C[12]) > 0`). Effect with both trial-link
+  gates green: 129D (2404, 79) to (2408, 53).

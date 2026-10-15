@@ -1420,6 +1420,119 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
     return f"{prefix}{entry[0]} {rel} {prefix}{bentry[0]}"
 
 
+def arith_test(insns: List[Insn], index: int
+               ) -> Optional[Tuple[str, int, int, int, str, int, int]]:
+    """(kind, a, b, c, jcc, target, byte length) for computed compares.
+
+    Item 4 statement catalog. `kind` is "mul" (`mov ax, N`
+    plus `mul [V]` plus `cmp ax, [W]`, probes MULIF/MULREP in
+    build/tmp/arith_probe.py: `if 10 * V < W` tests inline
+    with a skip, `repeat until 10 * V > W` continues
+    backward) with (a, b, c) = (N, V offset, W offset), or
+    "sub" (`mov ax, [A]` plus `sub ax, N` plus `cmp ax, [B]`,
+    probe SUBFAR: `if (A - 10) >= B` threads taken-first
+    far) with (a, b, c) = (A offset, N, B offset). Only the
+    exact commodity threadings occur (imm16 multiply, imm16
+    subtract, word register compares); anything else stays
+    bytes. The caller renders through arith_cond_text with
+    the jump's role (skip-meaning for if-skips like an
+    if-test, taken-meaning for rungs and exits).
+    """
+    if index + 3 >= len(insns):
+        return None
+    first, second, third, fourth = insns[index:index + 4]
+    for ins in (first, second, third, fourth):
+        if ins.reloc:
+            return None
+    if len(fourth.raw) != 2 or fourth.branch_target is None:
+        return None
+    jcc = fourth.mnemonic or ""
+    if JCC_SKIP.get(jcc) is None and JCC_TAKEN.get(jcc) is None:
+        return None
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+            and len(first.raw) == 3 \
+            and second.mnemonic == "mul" \
+            and second.raw[:2] == b"\xf7\x26" \
+            and len(second.raw) == 4 \
+            and third.mnemonic == "cmp" \
+            and third.raw[:2] == b"\x3b\x06" \
+            and len(third.raw) == 4:
+        mult = int.from_bytes(first.raw[1:3], "little")
+        voff = int.from_bytes(second.raw[2:4], "little")
+        woff = int.from_bytes(third.raw[2:4], "little")
+        length = len(first.raw) + len(second.raw) \
+            + len(third.raw) + len(fourth.raw)
+        return ("mul", mult, voff, woff, jcc,
+                fourth.branch_target, length)
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xa1" \
+            and len(first.raw) == 3 \
+            and second.mnemonic == "sub" \
+            and second.raw[:1] == b"\x2d" \
+            and len(second.raw) == 3 \
+            and third.mnemonic == "cmp" \
+            and third.raw[:2] == b"\x3b\x06" \
+            and len(third.raw) == 4:
+        aoff = int.from_bytes(first.raw[1:3], "little")
+        sub = int.from_bytes(second.raw[1:3], "little")
+        boff = int.from_bytes(third.raw[2:4], "little")
+        length = len(first.raw) + len(second.raw) \
+            + len(third.raw) + len(fourth.raw)
+        return ("sub", aoff, sub, boff, jcc,
+                fourth.branch_target, length)
+    return None
+
+
+def arith_cond_text(got: Tuple[str, int, int, int, str, int, int],
+                    variables: Dict[int, Tuple[str, str]],
+                    prefix: str = "", taken: bool = False
+                    ) -> Optional[str]:
+    """`N * V rel W` / `(A - N) rel B` text for a computed test.
+
+    Item 4 statement catalog shared by the arith rows: like
+    if_cond_text for plain compares, the relation keeps the
+    jump's taken-meaning for rungs and exits (probe ORREL
+    convention) and its skip-meaning for if-skips, with the
+    same word/integer kind rules (signed jumps need Integer
+    pairs, unsigned Word pairs - probes MULIF/MULREP/SUBFAR
+    in build/tmp/arith_probe.py).
+    """
+    kind, a, b, c, jcc, _target, _length = got
+    table = JCC_TAKEN if taken else JCC_SKIP
+    entry = table.get(jcc, None)
+    if entry is None:
+        return None
+    rel, signed = entry
+    if kind == "mul":
+        mult, voff, woff = a, b, c
+        ventry = variables.get(voff)
+        wentry = variables.get(woff)
+        if ventry is None or wentry is None \
+                or ventry[1] not in ("word", "integer") \
+                or ventry[1] != wentry[1]:
+            return None
+        if signed == "s" and ventry[1] != "integer":
+            return None
+        if signed == "u" and ventry[1] != "word":
+            return None
+        return f"{mult} * {prefix}{ventry[0]} {rel} " \
+            f"{prefix}{wentry[0]}"
+    if kind == "sub":
+        aoff, sub, boff = a, b, c
+        aentry = variables.get(aoff)
+        bentry = variables.get(boff)
+        if aentry is None or bentry is None \
+                or aentry[1] not in ("word", "integer") \
+                or aentry[1] != bentry[1]:
+            return None
+        if signed == "s" and aentry[1] != "integer":
+            return None
+        if signed == "u" and aentry[1] != "word":
+            return None
+        return f"({prefix}{aentry[0]} - {sub}) {rel} " \
+            f"{prefix}{bentry[0]}"
+    return None
+
+
 def num_cond(insns: List[Insn], index: int, over_ok: bool = False
              ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
     """(form, a, b, is_imm, width, jcc, target, byte length) for ifs.
