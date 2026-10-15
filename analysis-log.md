@@ -5449,3 +5449,11 @@ and (25, 0) throughout and are omitted.
   regions there, recorded as the standing premise. 13ED
   9/15 to 10/15 (3654 `A1 := '*' + A1` via the dead-slot
   chain temp). Static 307 green, DOSBox 80/2 green.
+- Loop-exit tolerance in loop_ok 2026-10-16: a forward
+  jump out of a repeat body past the until no longer
+  vetoes the loop (probe G1 in build/tmp/gotoexit_probe.py:
+  TPC keeps the `cmp/jne/jmp`-out nesting with a backward
+  `jne` until). The goto rows own the transfer; gates
+  arbitrate the join. 0D57 36/49 to 37/49 (1B92's
+  read-compare loop; the exit pools as labeled BASM).
+  Static 308 green, DOSBox 80/2 green.

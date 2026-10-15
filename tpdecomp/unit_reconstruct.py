@@ -922,12 +922,24 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if top_pos is None or top_pos >= test_pos \
                 or (top not in starts and top_pos in consumed):
             return False
+
+        def _loop_exit_ok(target: int) -> bool:
+            # A forward exit from the loop body (game
+            # 0D57:1C74 `jmp 0x1CC1` past the until): the
+            # goto rows own the transfer and the gates
+            # arbitrate the join - the emitter balances a
+            # trailing label the same way it does a stop
+            # landing (see 0D57:149A). Anything backward,
+            # past the body, or landing mid-instruction
+            # stays out.
+            return target > stop_addr and target in by_addr
         for m in range(top_pos, test_pos):
             ins = instructions[m]
             if ins.branch_target is not None \
                     and ins.mnemonic != "call" \
                     and not top <= ins.branch_target <= stop_addr \
-                    and ins.branch_target != ctx.body_end:
+                    and ins.branch_target != ctx.body_end \
+                    and not _loop_exit_ok(ins.branch_target):
                 return False
             if ins.addr in jumpers:
                 for origin in jumpers[ins.addr]:

@@ -576,7 +576,7 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (36, 49, "shapes")
+    assert census["TPD0D57.PAS"] == (37, 49, "shapes")
     assert census["TPD13ED.PAS"] == (10, 15, "shapes")
     assert census["TPD17C6.PAS"] == (7, 11, "shapes")
 
@@ -3069,6 +3069,47 @@ def test_chain_live_temp_declines():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert 0x300 not in shapes.flats
+
+
+def test_str_repeat_tolerates_forward_exit():
+    """A repeat with a forward exit jump converts (game 0D57:1B92).
+
+    A `jmp` past the until inside the loop body no longer
+    vetoes the repeat: the goto rows own the transfer and
+    the gates arbitrate the join. The until still claims
+    its literal.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xB5B: HelperShape("str_eq", 8, False, "")}
+    body = [Insn(0x300, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x301, bytes.fromhex("eb1d"), "jmp", "0x320",
+                 branch_target=0x320),
+            Insn(0x303, bytes.fromhex("8dbe00fe"), "lea",
+                 "di, [bp - 0x200]"),
+            Insn(0x307, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x308, bytes.fromhex("57"), "push", "di"),
+            Insn(0x309, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x30C, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30D, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30E, bytes.fromhex("9a5b0bae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xB5B)),
+            Insn(0x313, bytes.fromhex("75eb"), "jne", "0x300",
+                 branch_target=0x300),
+            Insn(0x315, bytes.fromhex("50"), "push", "bx"),
+            Insn(0x320, bytes.fromhex("53"), "push", "bx")]
+    record = {0x42: b"@"}
+    ctx = _SpanCtx(
+        helpers, {}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300,), {}, {}, {}, None, -1, 0x300,
+        0x321, {}, {},
+        frame_locals={0x200: ("L200", "string")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.repeats[0x303] == (
+        0x300, 0x315, "  until L200 = '@';")
+    assert shapes.order == [0x42]
 
 
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
