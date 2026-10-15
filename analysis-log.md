@@ -5116,3 +5116,16 @@ and (25, 0) throughout and are omitted.
   (10- and 13-disjunct, the latter subsuming a previous
   head). Effect with both trial-link gates green: 129D
   (2409, 40) to (2381, 40) with seven string chains.
+- Retry gotos fold into until-and 2026-10-15: the three
+  backward retry chains (L0104/L0285/L05CC, `if X <= 32
+  then goto TOP` over-forms) are multi-test
+  repeat-until-AND exits per the reference hypothesis, with
+  AFAR threading and a backward join (taken-to-NEXT plus
+  E9-to-top per rung). repeat_cond_near_end takes far retry
+  rungs (skip-complement rendering through if_cond_text, so
+  no row change), with lookahead keeping chain-final
+  taken-plus-transfer for the far terminal. All three fold
+  whole (10, 9, and 8 disjuncts); 129D carries zero gotos
+  with one label left (the parked 1610 site). Effect with
+  both trial-link gates green: 129D (2380, 53) to (2358,
+  53).

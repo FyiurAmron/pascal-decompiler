@@ -1132,7 +1132,45 @@ def repeat_cond_near_end(insns: List[Insn], index: int
                 or jump.branch_target is None:
             return None
         if jump.branch_target >= jump.addr:
-            break
+            # Far retry rung: taken-meaning to NEXT past a far
+            # E9 transfer back to top (game sites L0104/L0285/
+            # L05CC - AFAR threading with a backward join: the
+            # taken test continues while the fallthrough
+            # retries). The tuple keeps the skip-meaning twin
+            # so the row renders the until-disjunct through
+            # if_cond_text like the bare rungs. Anything
+            # failing keeps the bare prefix the loop holds.
+            skip = _TAKEN_TO_SKIP.get(jump.mnemonic or "")
+            if skip is None or pos + step >= len(insns):
+                break
+            tr = insns[pos + step]
+            if tr.reloc or tr.mnemonic != "jmp" \
+                    or tr.raw[:1] != b"\xe9" \
+                    or len(tr.raw) != 3 \
+                    or tr.branch_target is None:
+                break
+            if jump.branch_target != tr.end:
+                break
+            if top < 0:
+                if tr.branch_target >= first.addr:
+                    break
+                top = tr.branch_target
+            elif tr.branch_target != top:
+                break
+            if top - tr.end >= -127:
+                break
+            if pos + step + 1 >= len(insns) \
+                    or insns[pos + step + 1].mnemonic != "cmp":
+                # Chain-final taken plus transfer belongs to
+                # the far terminal below, not to a rung.
+                break
+            nbytes += sum(len(insns[pos + k].raw)
+                          for k in range(step)) + len(tr.raw)
+            form, a, b, is_imm, width, _, _, _ = test
+            tests.append((form, a, b, is_imm, width, skip,
+                          top, 0))
+            pos += step + 1
+            continue
         if top < 0:
             top = jump.branch_target
         elif jump.branch_target != top:

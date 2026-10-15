@@ -714,7 +714,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (565, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2380, 53)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2358, 53)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -3024,6 +3024,23 @@ def test_repeat_cond_near_end_shape():
     assert hitt is not None and len(hitt[0]) == 2
     assert hitt[1:] == (top, 5 + 2 + 5 + 2 + 3, True)
     assert hitt[0][-1][:6] == ("mem", 0x52, 20, True, 1, "jg")
+    # Far retry rung (game sites L0104/L0285/L05CC): taken to
+    # NEXT past a far E9 back to top threads AFAR-style with
+    # a backward join.
+    def jmpn(addr, target):
+        disp = (target - addr - 3) & 0xFFFF
+        return Insn(addr, bytes([0xE9, disp & 0xFF, disp >> 8]),
+                    "jmp", hex(target), branch_target=target)
+
+    chain = [cmp8(0x170, 0x50, 10), jcc(0x175, top, 0x7E),
+             cmp8(0x177, 0x52, 20), jcc(0x17C, 0x181, 0x7F),
+             jmpn(0x17E, top),
+             cmp8(0x181, 0x54, 30), jcc(0x186, top, 0x7E),
+             nop(0x189)]
+    hitf = repeat_cond_near_end(chain, 0)
+    assert hitf is not None and len(hitf[0]) == 3
+    assert hitf[1:] == (top, 5 + 2 + 5 + 2 + 3 + 5 + 2, False)
+    assert [t[5] for t in hitf[0]] == ["jle", "jle", "jle"]
     assert hitb[0][0][:6] == ("mem", 0x50, 10, True, 0, "jle")
     assert hitb[1:] == (top, 5 + 2, False)
 
@@ -3046,7 +3063,9 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
     their last disjunct the same way: `until`-`and` takes a
     taken-to-exit plus E9-back-to-top terminal, and
     `until`-`or` takes bare taken-to-exit rungs plus the same
-    terminal.
+    terminal. Far retry rungs (taken-to-NEXT plus E9-back-to-
+    top, game sites L0104/L0285/L05CC) thread AFAR-style with
+    a backward join and fold the same way.
     Conditionally entered loops (01FE/0366, joined from
     outside) and computed compares (5369) stay bytes with
     their principled reasons.
@@ -3062,9 +3081,15 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
         "    (TPD1BC4.G0676 > 19) and (TPD1BC4.G0678 > 19);" in src
     assert "  until (TPD1BC4.G01D8 = 0) or (TPD1BC4.G01D6 = 1000);" in src
     assert "  until (TPD1BC4.G019C < 1) or (TPD1BC4.G01B0 < 1) or (TPD1BC4.G01D2 = 1);" in src
-    assert "  until TPD1BC4.G01F0 > 32;" in src
-    assert "  until TPD1BC4.G020A > 32;" in src
-    assert "  until TPD1BC4.G0244 < 84;" in src
+    assert "  until (TPD1BC4.G01DE > 32) and (TPD1BC4.G01E0 > 32) and (TPD1BC4.G01E2 > 32) and\n" \
+        "    (TPD1BC4.G01E4 > 32) and (TPD1BC4.G01E6 > 32) and (TPD1BC4.G01E8 > 32) and\n" \
+        "    (TPD1BC4.G01EA > 32) and (TPD1BC4.G01EE > 32) and (TPD1BC4.G01EC > 32) and (TPD1BC4.G01F0 > 32);" in src
+    assert "  until (TPD1BC4.G01FA > 32) and (TPD1BC4.G01FC > 32) and (TPD1BC4.G01FE > 32) and\n" \
+        "    (TPD1BC4.G0200 > 32) and (TPD1BC4.G0202 > 32) and (TPD1BC4.G0204 > 32) and\n" \
+        "    (TPD1BC4.G0206 > 32) and (TPD1BC4.G0208 > 32) and (TPD1BC4.G020A > 32);" in src
+    assert "  until (TPD1BC4.G0232 < 84) and (TPD1BC4.G0234 < 84) and (TPD1BC4.G0236 < 84) and\n" \
+        "    (TPD1BC4.G0238 < 84) and (TPD1BC4.G023A < 84) and (TPD1BC4.G023C < 84) and\n" \
+        "    (TPD1BC4.G0240 < 84) and (TPD1BC4.G0244 < 84);" in src
     assert src.count("  repeat") == 12
     assert "until (ShortInt(TPD1BC4.B024C[0]) > 60) and " \
         "(ShortInt(TPD1BC4.B024C[1]) > 60) and\n" \
@@ -5756,15 +5781,18 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     # three-way or-exit (`until (G019C < 1) or (G01B0 < 1) or
     # (G01D2 = 1)`) plus the multiply-tested exit
     # (`until 10 * G01C0 > G0224` - probe MULREP in
-    # build/tmp/arith_probe.py); the other
+    # build/tmp/arith_probe.py) plus three far-rung
+    # retry-loop until-ands (game sites L0104/L0285/L05CC -
+    # the retry gotos fold into the until, so only
+    # single-line untils tally here); the other
     # exit's top label joins from outside. (Multi-test untils
     # fold past one line - pinned in
     # test_unit_numeric_repeat_exits_convert.)
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 7
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 4
     assert "        until 10 * TPD1BC4.G01C0 > TPD1BC4.G0224;" in unit.splitlines()
     assert "    until (TPD1BC4.G01D8 = 0) or (TPD1BC4.G01D6 = 1000);" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 585
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 561
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
