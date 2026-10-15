@@ -576,9 +576,50 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (23, 49, "shapes")
-    assert census["TPD13ED.PAS"] == (5, 15, "shapes")
-    assert census["TPD17C6.PAS"] == (5, 11, "shapes")
+    assert census["TPD0D57.PAS"] == (24, 49, "shapes")
+    assert census["TPD13ED.PAS"] == (7, 15, "shapes")
+    assert census["TPD17C6.PAS"] == (6, 11, "shapes")
+
+
+def test_audit_comment_wraps_partial_text():
+    """Parked-unit audit comments stay balanced Pascal comments.
+
+    The banner carries converted/total spans plus the first
+    gate; content braces substitute (counted when nonzero)
+    so no `{...}` block ever terminates early; empty source
+    yields the banner alone.
+    """
+    from tpdecomp.project import _audit_comment
+    text = _audit_comment("unit X;\nprocedure P;\nbegin\nend.",
+                          1, 2, "shapes")
+    assert text.startswith(
+        "{ Partial reconstruction: 1/2 spans convert "
+        "(first gate: shapes); OBJ-backed audit copy, "
+        "not compiled. }\n")
+    assert text.count("{") == text.count("}")
+    tricky = _audit_comment("S := '}';", 1, 2, None)
+    assert "}" not in tricky.splitlines()[1]
+    assert "braces substituted: 1" in tricky
+    assert _audit_comment("", 0, 1, "shapes").count("{") == 1
+
+
+def test_parked_wrappers_carry_partial_reconstruction():
+    """OTCHLAN parked units embed their partial reconstruction.
+
+    17C6 (6/11) names a converted procedure inside the
+    audit comment while braces stay balanced; fully
+    decoded 0CFB carries no comment.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    census: dict = {}
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
+    src = bundle["TPD17C6.PAS"]
+    assert ("{ Partial reconstruction: 6/11 spans convert "
+            "(first gate: shapes);" in src)
+    assert "procedure P02C6(A0: string);" in src
+    assert src.count("{") == src.count("}")
+    assert "Partial reconstruction" not in bundle["TPD0CFB.PAS"]
 
 
 @pytest.mark.slow

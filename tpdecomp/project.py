@@ -590,6 +590,27 @@ def _record_census(census: Dict[str, Tuple[int, int, Optional[str]]],
     census[unit_name + ".PAS"] = (total - len(failed), total, gate)
 
 
+def _audit_comment(source: str, converted: int, total: int,
+                   gate: Optional[str]) -> str:
+    """Partial reconstruction as audit comment text.
+
+    `{` opens a comment through the next `}`, so content
+    braces substitute to `]` (counted in the banner when
+    nonzero) - the linked bytes never change either way.
+    Empty source yields the banner alone.
+    """
+    changed = sum(line.count("}") for line in source.splitlines())
+    banner = (f"{{ Partial reconstruction: {converted}/{total} "
+              f"spans convert (first gate: {gate}); OBJ-backed "
+              f"audit copy, not compiled"
+              + (f"; braces substituted: {changed}" if changed else "")
+              + ". }")
+    body = [line.replace("}", "]") for line in source.splitlines()]
+    if not body:
+        return banner + "\n"
+    return banner + "\n{ " + "\n".join(body) + "\n}\n"
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
@@ -1047,6 +1068,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     _, main_split, system_seg, _, main_relocs = analyse(data)
     global_items = _var_items(data, main_split, main_relocs)
     decoded_units: Dict[int, UnitSource] = {}
+    partial_sources: Dict[int, Tuple[str, int, int, Optional[str]]] = {}
     if global_items:
         candidates = []
         for paragraph, entries in unit_entries.items():
@@ -1122,6 +1144,36 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         record_layouts = sweep_record_tables(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body), table_layouts)
+
+        def collect_partial(paragraph: int, deps: List[str]) -> None:
+            # Audit reconstruction for a parked unit with
+            # partial span progress (see
+            # reconstruct_linked_unit partial mode): converted
+            # spans as Pascal, the rest as BASM, embedded in
+            # the wrapper's comment. Zero-progress and
+            # complete units, verbatim/recorded units, and
+            # doc-only demotions keep today's output exactly.
+            entry = (census or {}).get(
+                code_units[paragraph][0] + ".PAS")
+            if entry is None or not 0 < entry[0] < entry[1]:
+                return
+            if kinds.get(paragraph) != "unit" \
+                    or paragraph in renamed_patch \
+                    or paragraph in demoted:
+                return
+            partial = reconstruct_linked_unit(
+                data, paragraph, code_units[paragraph][0], deps,
+                code_units, unit_entries, refined_items,
+                globals_host=host_name, sigs=seg_sigs,
+                skip_vars=skip_vars,
+                pointer_layouts=pointer_layouts,
+                string_caps=string_caps,
+                table_layouts=table_layouts,
+                record_layouts=record_layouts,
+                partial=True)
+            if partial is not None:
+                partial_sources[paragraph] = (
+                    partial.source, entry[0], entry[1], entry[2])
         # Entries TPC provides itself stay undeclared: the standard
         # files (application Texts are always Assigned; the pair never is)
         # and foreign-unit data inside filler gaps (see
@@ -1166,6 +1218,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         span_census=guest_hits)
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
+                    collect_partial(paragraph, [])
                 continue
             # Members of a merged group stay OMF-backed too:
             # decoding half a unit would orphan the other
@@ -1185,6 +1238,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         span_census=guest_hits)
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
+                    collect_partial(paragraph, [])
                 continue
             deps = list(dict.fromkeys(
                 demoted.get(target, code_units[target][0])
@@ -1223,6 +1277,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     host_para = paragraph
                 elif host_para is not None:
                     dependencies[paragraph].add(host_para)
+            else:
+                # Failed real emission: the census entry above
+                # already gates partial progress.
+                collect_partial(paragraph, deps)
         for paragraph, emission in decoded_units.items():
             for entry_name in unit_entries[paragraph].values():
                 extra_publics[paragraph].pop(entry_name, None)
@@ -1336,6 +1394,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     for extra in sorted(extra_publics[member]))
                 + _init_tail(members, inits, unit_entries, kinds,
                              demoted, extra_publics)
+                + "".join(
+                    _audit_comment(*partial_sources[member])
+                    for member in members
+                    if member in partial_sources)
             )
         else:
             object_name = unit_name + ".OBJ"
@@ -1413,6 +1475,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 + external_declarations
                 + _init_tail([start_para], inits, unit_entries, kinds,
                              demoted, extra_publics)
+                + (_audit_comment(*partial_sources[start_para])
+                   if start_para in partial_sources else "")
             )
         objects[object_name] = make_binary_object(
             mz.image[start:end], symbol,

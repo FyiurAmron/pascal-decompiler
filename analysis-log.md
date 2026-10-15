@@ -5337,3 +5337,15 @@ and (25, 0) throughout and are omitted.
   host/guest cascade that looked structural until the ctx
   dumps showed empty runs. Fixed with distinct names
   (rec_fields, record_tables) with regression tests.
+- PAS+OBJ wrappers carry partial reconstructions 2026-10-16:
+  reconstruct_linked_unit gains a partial mode (failed spans
+  render BASM through the same aligned lists; unit-level
+  gates stay strict) and parked units with 0<N<M census
+  progress embed the text as a sanitized `{...}` audit
+  comment (braces substitute, counted; banner carries
+  N/M plus the first gate). 0D57/13ED/17C6 wrappers show
+  their converted procedures; fully decoded and
+  zero-progress units, verbatim/recorded units, and
+  doc-only demotions keep today's output exactly (no
+  census implies no comment). Gated on the census the CLI
+  always collects.

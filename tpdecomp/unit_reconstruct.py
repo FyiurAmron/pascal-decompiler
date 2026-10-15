@@ -5247,6 +5247,7 @@ def reconstruct_linked_unit(
         record_layouts: Optional[
             Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
         span_census: Optional[list] = None,
+        partial: bool = False,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -5266,7 +5267,12 @@ def reconstruct_linked_unit(
     With span_census given, every failing span (or segment gate)
     appends (span start or None, gate name) and conversion keeps
     going through the remaining spans, so callers can report
-    progress; the return contract is unchanged.
+    progress; the return contract is unchanged. With `partial`
+    every failing span additionally renders its body as BASM
+    and the assembled (incomplete) unit returns instead of
+    None - an audit artifact for PAS+OBJ wrappers parked on
+    span coverage, never linked (unit-level gates like the
+    var block, layouts, and tail stay strict).
     """
     from .reconstruct import analyse, frame_of
 
@@ -5402,14 +5408,18 @@ def reconstruct_linked_unit(
                            {o for o in relocs if start <= o < end})
         if not full:
             note_span(start, "shell")
-            if span_census is None:
+            if span_census is None and not partial:
                 return None
+            if partial:
+                partial_fallback(procedure, [])
             continue
         shell = _split_span_shell(full, start, end, system_seg)
         if shell is None:
             note_span(start, "shell")
-            if span_census is None:
+            if span_census is None and not partial:
                 return None
+            if partial:
+                partial_fallback(procedure, full)
             continue
         check_end, sub_end, epi_start, check_off, sub_sp, ret, far = shell
         span_bodies.append((procedure, start, end, full, check_off,
@@ -5452,8 +5462,10 @@ def reconstruct_linked_unit(
             # keeps the OMF path.
             if not cut or sub_end != epi_start:
                 note_span(start, "empty")
-                if span_census is None:
+                if span_census is None and not partial:
                     return None
+                if partial:
+                    partial_fallback(procedure, [], needs)
                 continue
             body_start = body_end = sub_end
         else:
@@ -5503,6 +5515,20 @@ def reconstruct_linked_unit(
                                          pops)
     headers: List[str] = []
     var_sections: List[List[Tuple[str, str, int]]] = []
+
+    def partial_fallback(procedure: str, insns: Sequence[Insn],
+                         needs: bool = False) -> None:
+        # Audit BASM body for a failed span in partial mode,
+        # aligned with the success-path lists (no header or
+        # var block - the bytes address numerically).
+        lines = [line.text for line in _asm_block(
+            list(insns), code_units, unit_entries, system_seg)]
+        procedures.append(procedure)
+        headers.append("")
+        var_sections.append([])
+        bodies.append((lines, {}))
+        needs_check.append(needs)
+
     for procedure, start, end, instructions, needs, sub_sp, ret, \
             body_start, body_end, needs_rec in middles:
         if needs_rec:
@@ -5512,8 +5538,10 @@ def reconstruct_linked_unit(
                                     push_shapes=shapes_)
             if got is None:
                 note_span(start, "recover")
-                if span_census is None:
+                if span_census is None and not partial:
                     return None
+                if partial:
+                    partial_fallback(procedure, instructions, needs)
                 continue
             slots = got
         else:
@@ -5521,14 +5549,18 @@ def reconstruct_linked_unit(
         temps = frame_temp_bytes(slots)
         if temps is None:
             note_span(start, "temps")
-            if span_census is None:
+            if span_census is None and not partial:
                 return None
+            if partial:
+                partial_fallback(procedure, instructions, needs)
             continue
         array = sub_sp - temps
         if array < 0 or array % 2:
             note_span(start, "array")
-            if span_census is None:
+            if span_census is None and not partial:
                 return None
+            if partial:
+                partial_fallback(procedure, instructions, needs)
             continue
         frame_caps = sweep_frame_caps(instructions, helper_map)
         part = _partition_frame_locals(instructions, sub_sp, temps,
@@ -5570,8 +5602,10 @@ def reconstruct_linked_unit(
             shapes = _span_shapes(instructions, ctx, soft_abort=True)
             if shapes is None:
                 note_span(start, "shapes")
-                if span_census is None:
+                if span_census is None and not partial:
                     return None
+                if partial:
+                    partial_fallback(procedure, instructions, needs)
                 continue
         # A far relocation must remain an assembler instruction to
         # preserve its segment fixup. Reject any target the current
@@ -5597,14 +5631,18 @@ def reconstruct_linked_unit(
                     span_ok = False
                     break
         if not span_ok:
-            if span_census is None:
+            if span_census is None and not partial:
                 return None
+            if partial:
+                partial_fallback(procedure, instructions, needs)
             continue
         emitted = _emit_span(instructions, shapes, ctx)
         if emitted is None:
             note_span(start, "emit")
-            if span_census is None:
+            if span_census is None and not partial:
                 return None
+            if partial:
+                partial_fallback(procedure, instructions, needs)
             continue
         source_ids, pascal_labels = emitted
         # A physical unit never splits on Error 124, so it
@@ -5622,7 +5660,7 @@ def reconstruct_linked_unit(
     if any(segment[analysis.spans[-1][1]:]):
         note_span(None, "tail")
         return None
-    if failed:
+    if failed and not partial:
         # Census mode saw failing spans: the segment keeps
         # OMF bytes, like any other failed conversion.
         return None
