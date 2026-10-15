@@ -24,7 +24,8 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      read_int_call, readln_call,
                      repeat_bool_end, repeat_bool_far_end,
                      repeat_cond_end, repeat_exit_text,
-                     reset_rewrite_call, shortenable_jump,
+                     reset_rewrite_call, reset_rewrite_unchecked,
+                     shortenable_jump,
                      str_const_assign, str_eq_cmp, sweep_until,
                      trivial_arg_text,
                      word_arith_assign, word_const_assign, word_zero_assign,
@@ -2039,35 +2040,62 @@ def frame_temp_bytes(slots: Sequence[ParamSlot]) -> Optional[int]:
     return total
 
 
-def _hole_covering_arg(push_shapes: Sequence[Tuple[Tuple[str, int], ...]],
-                         base: int, top: int, cursor: int) -> bool:
-    """Whether callers unanimously push a far pointer over a hole.
+def _hole_covering_args(push_shapes: Sequence[Tuple[Tuple[str, int], ...]],
+                         base: int, top: int, cursor: int,
+                         hole_end: int) -> List[Tuple[int, str]]:
+    """Slot kinds tiling an unaccessed hole, else [].
 
     Lays each parsed site's push shapes from the top down
-    (first pushed sits highest) and asks what covers
-    `[cursor, cursor + 4)`: True when exactly one far-pointer
-    argument covers it exactly at every site, with at least
-    one site. Anything else - word pushes, partial cover, or
-    no parsed site at all - is False (absence of evidence is
-    not evidence; the totals check below still guards the
-    span). Callers supply only fully-validated parses (each
-    total already equaled the callee's `ret` when parsed).
+    (first pushed sits highest) and tiles `[cursor,
+    hole_end)`: the kind list when caller arguments cover
+    it exactly at every site, with at least one site - each
+    4-byte far argument is one Pointer, each 2-byte word
+    argument one Word (kind mismatches never move bytes,
+    and the caller-push check below still guards the
+    total). Anything else - partial cover, mixed sequences
+    across sites, or no parsed site at all - is []
+    (absence of evidence is not evidence; the totals check
+    below still guards the span). Callers supply only
+    fully-validated parses (each total already equaled the
+    callee's `ret` when parsed).
     """
-    seen = False
+    seqs: List[List[Tuple[int, str]]] = []
     for shapes in push_shapes:
         hi = top
-        cover = False
+        covered: List[Tuple[int, int, str]] = []
+        ok = True
         for kind, count in shapes:
             lo = hi - count * 2
-            if (lo, hi) == (cursor, cursor + 4) and kind == "far":
-                cover = True
-            elif not (hi <= cursor or lo >= cursor + 4):
-                return False
+            if hi <= cursor or lo >= hole_end:
+                hi = lo
+                continue
+            if lo < cursor or hi > hole_end:
+                ok = False
+                break
+            if kind == "far" and count == 2:
+                covered.append((lo, hi, "Pointer"))
+            elif kind == "word" and count == 1:
+                covered.append((lo, hi, "Word"))
+            else:
+                ok = False
+                break
             hi = lo
-        if hi != base or not cover:
-            return False
-        seen = True
-    return seen
+        if hi != base or not ok:
+            return []
+        covered.sort()
+        end = cursor
+        seq: List[Tuple[int, str]] = []
+        for lo, hi, kind in covered:
+            if lo != end:
+                return []
+            seq.append((hi - lo, kind))
+            end = hi
+        if end != hole_end:
+            return []
+        seqs.append(seq)
+    if not seqs or any(s != seqs[0] for s in seqs):
+        return []
+    return seqs[0]
 
 
 def recover_params(body: List[Insn], ret_bytes: int, far: bool,
@@ -2179,22 +2207,26 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
                 reasons.append(f"unused@{cursor}")
                 cursor += 2
                 continue
-            if hole == 4 and not odd_inside and push_shapes \
-                    and _hole_covering_arg(push_shapes, base, top,
-                                           cursor):
+            covered = _hole_covering_args(push_shapes or [], base,
+                                          top, cursor, cursor + hole) \
+                if push_shapes else []
+            if covered and not odd_inside:
                 # Caller-sized hole: no instruction reads it,
                 # but every agreeing parsed call site pushes
-                # one far-pointer argument exactly over it.
-                # Spelled Pointer, never string: an unused
+                # arguments tiling it exactly (far pointers
+                # spell Pointer, words spell Word - an unused
                 # string would still reserve its temporary, so
-                # a unanimous far shape is the only claim this
-                # rule makes (TPC packs parameters without
-                # padding, and the caller-push check below
-                # still guards the total).
-                slots.append(ParamSlot(cursor, 4, False, "Pointer",
-                                       None, False, False))
-                reasons.append(f"unused-ptr@{cursor}")
-                cursor += 4
+                # these shapes are the only claims this rule
+                # makes; TPC packs parameters without padding,
+                # and the caller-push check below still guards
+                # the total).
+                for size, kind in covered:
+                    slots.append(ParamSlot(cursor, size, False,
+                                           kind, None, False, False))
+                    reasons.append(f"unused-ptr@{cursor}"
+                                   if kind == "Pointer"
+                                   else f"unused@{cursor}")
+                    cursor += size
                 continue
             return None, f"unaccessed slot at +{cursor}"
         width, positions = touched[cursor]
@@ -7444,11 +7476,13 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
 
     Two ownership rules, both evidence-first. Standard files: Text
     offsets pushed as file operands anywhere in application code
-    but never Assigned (the runtime pre-opens Input/Output;
-    application Texts are always Assigned - the assign scan covers
-    pre-entry and every user span, and only kind `"text"` entries
-    drop, so string operands never qualify). TPC links the real
-    pair from System, so the application declares nothing there.
+    but never Assigned nor opened (the runtime pre-opens
+    Input/Output; application Texts are always Assigned - the
+    assign scan covers pre-entry and every user span, and
+    Reset/Rewrite targets count as opened - and only kind
+    `"text"` entries drop, so string operands never qualify).
+    TPC links the real pair from System, so the application
+    declares nothing there.
     Foreign data: filler-model offsets referenced from library
     segments with no application reference anywhere (Crt data at
     0x68e in one analyzed binary; probe
@@ -7471,7 +7505,8 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
     if split.pre_entry:
         file_sites, _ = _file_sites(split.pre_entry, pre_relocs, helpers)
         assigned |= {off for _, (kind, off, _, _)
-                     in file_sites.items() if kind == "assign"}
+                     in file_sites.items()
+                     if kind in ("assign", "open")}
     app_refs = set(main_refs)
     for para in app_paras:
         for insns in _span_insns(data, mz, para):
@@ -7482,6 +7517,20 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                 hit = assign_call(insns, pos, helpers)
                 if hit is not None:
                     assigned.add(hit[0])
+                    continue
+                # A Reset/Rewrite target is live application
+                # state, never implicit (OTCHLAN's Crt init
+                # opens two app Texts the assign scan never
+                # sees): opened files declare like assigned
+                # ones.
+                opened = reset_rewrite_call(insns, pos, helpers)
+                if opened is not None:
+                    assigned.add(opened[0])
+                    continue
+                unchecked = reset_rewrite_unchecked(insns, pos,
+                                                    helpers)
+                if unchecked is not None:
+                    assigned.add(unchecked[0])
     foreign: Set[int] = set()
     bounds = dict(mz.relocation_segment_ranges())
     for para in foreign_paras:

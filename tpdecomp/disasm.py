@@ -3655,6 +3655,45 @@ def reset_rewrite_call(insns: List[Insn], index: int,
     return file_off, is_rewrite, length
 
 
+def reset_rewrite_unchecked(insns: List[Insn], index: int,
+                            helpers: Dict[int, HelperShape]
+                            ) -> Optional[Tuple[int, bool, int]]:
+    """(file offset, is Rewrite, byte length) for unchecked opens.
+
+    Item 6 statement catalog. The `{$I-}` spelling of
+    Reset/Rewrite (probe J1 in build/tmp/iominus_probe.py,
+    game 1B4C Crt init): the argument setup matches
+    reset_rewrite_call but no io_check call follows -
+
+        mov di, file ; push ds ; push di
+        call far open core
+
+    The open core's entry decides, by fingerprint like the
+    checked shape. Scan-side only (evidence for file
+    liveness); rendering unchecked opens stays future work.
+    """
+    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+            ("push", b"\x57", 1))
+    if index + len(want) + 1 > len(insns):
+        return None
+    window = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(window, want):
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    open_call = insns[index + len(want)]
+    if open_call.far_call is None or open_call.mnemonic != "lcall":
+        return None
+    found = helpers.get(open_call.far_call[1])
+    if found is None or found.name not in ("file_open_reset",
+                                           "file_open_rewrite"):
+        return None
+    is_rewrite = found.name == "file_open_rewrite"
+    file_off = int.from_bytes(window[0].raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in window) + len(open_call.raw)
+    return file_off, is_rewrite, length
+
+
 def long_div_assign(insns: List[Insn], index: int,
                     helpers: Dict[int, HelperShape]
                     ) -> Optional[Tuple[int, int, int]]:
@@ -3955,32 +3994,67 @@ def write_stmt(insns: List[Insn], index: int,
     pos = index + 3
     total = len(insns)
     while pos < total:
-        # String group: literal (cs) or string variable (ds).
+        # String group: literal (cs), string variable (ds),
+        # or frame string (ss: a compiler-copied temp or a
+        # named local, see attempt_param_copy).
         if pos + 6 <= total:
             window = insns[pos:pos + 6]
-            if window[1].raw in (b"\x0e", b"\x1e") and all(
-                    ins.mnemonic == want and not ins.reloc
-                    and ins.raw.startswith(opcode) and len(ins.raw) == size
-                    for ins, (want, opcode, size) in zip(
-                        (window[0], window[2], window[3], window[4]),
-                        (("mov", b"\xbf", 3),
-                         ("push", b"\x57", 1),
-                         ("xor", b"\x31\xc0", 2),
-                         ("push", b"\x50", 1)))) \
+            if window[1].raw in (b"\x0e", b"\x1e", b"\x16") \
                     and window[1].mnemonic == "push" \
-                    and not window[1].reloc and len(window[1].raw) == 1:
-                call = insns[pos + 5]
-                found = helpers.get(call.far_call[1]) \
-                    if call.far_call is not None else None
-                if call.mnemonic == "lcall" and found is not None \
-                        and found.name == "text_write_str":
-                    seg = "cs" if window[1].raw == b"\x0e" else "ds"
-                    groups.append(("str", seg, int.from_bytes(
-                        window[0].raw[1:3], "little")))
-                    used.extend(window[:5])
-                    used.append(call)
-                    pos += 6
-                    continue
+                    and not window[1].reloc \
+                    and len(window[1].raw) == 1:
+                if window[1].raw == b"\x16":
+                    first = window[0]
+                    first_ok = first.mnemonic == "lea" \
+                        and not first.reloc \
+                        and len(first.raw) in (3, 4) \
+                        and first.raw[:1] == b"\x8d" \
+                        and first.raw[1] & 0xC7 in (0x46, 0x86) \
+                        and (first.raw[1] >> 3) & 7 in (3, 6, 7) \
+                        and window[2].raw == bytes(
+                            (0x50 + ((first.raw[1] >> 3) & 7),)) \
+                        and not window[2].reloc
+                    depth = int.from_bytes(first.raw[2:], "little",
+                                           signed=True) \
+                        if first_ok else 0
+                    addr_ok = first_ok and depth < 0
+                else:
+                    first = window[0]
+                    addr_ok = first.mnemonic == "mov" \
+                        and not first.reloc \
+                        and first.raw.startswith(b"\xbf") \
+                        and len(first.raw) == 3
+                    depth = int.from_bytes(first.raw[1:3], "little") \
+                        if addr_ok else 0
+                if window[1].raw == b"\x16":
+                    tail, operand = (window[3], window[4]), -depth
+                else:
+                    tail, operand = (window[2], window[3], window[4]), \
+                        int.from_bytes(window[0].raw[1:3], "little")
+                shapes = (("push", b"\x57", 1),
+                          ("xor", b"\x31\xc0", 2),
+                          ("push", b"\x50", 1)) \
+                    if window[1].raw != b"\x16" else (
+                          ("xor", b"\x31\xc0", 2),
+                          ("push", b"\x50", 1))
+                if addr_ok and all(
+                        ins.mnemonic == want and not ins.reloc
+                        and ins.raw.startswith(opcode)
+                        and len(ins.raw) == size
+                        for ins, (want, opcode, size)
+                        in zip(tail, shapes)):
+                    call = insns[pos + 5]
+                    found = helpers.get(call.far_call[1]) \
+                        if call.far_call is not None else None
+                    if call.mnemonic == "lcall" and found is not None \
+                            and found.name == "text_write_str":
+                        seg = "cs" if window[1].raw == b"\x0e" else \
+                            "ds" if window[1].raw == b"\x1e" else "ss"
+                        groups.append(("str", seg, operand))
+                        used.extend(window[:5])
+                        used.append(call)
+                        pos += 6
+                        continue
         # Char group: always an immediate in observed inputs.
         if pos + 5 <= total:
             window = insns[pos:pos + 5]

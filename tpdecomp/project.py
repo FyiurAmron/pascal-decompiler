@@ -519,6 +519,47 @@ def _strongly_connected(dependencies: Dict[int, Set[int]]) -> List[List[int]]:
     return groups
 
 
+def _fold_long_headers(source: str) -> str:
+    """Wrap overlong procedure headers, whitespace-only.
+
+    A recovered 21-parameter entry (OTCHLAN 0CFB) exceeds
+    TPC's 127-column Error 11 limit on one line; headers
+    carry no string literals, so splitting the parameter
+    list at "; " boundaries with 2-space continuations is
+    byte-transparent (declarations emit no code).
+    Non-header long lines never occur (statements cap at
+    127 by construction) and pass through untouched.
+    """
+    out: List[str] = []
+    for line in source.split("\n"):
+        if len(line) <= 127:
+            out.append(line)
+            continue
+        match = re.match(r"^(\s*procedure \w+\()(.*)"
+                         r"(\)\s*;\s*(?:(?:external|far)\s*;)?\s*)$",
+                         line)
+        if match is None:
+            out.append(line)
+            continue
+        head, inner, tail = match.groups()
+        params = [part.strip() for part in inner.split(";")]
+        params = [part for part in params if part]
+        if not params:
+            out.append(line)
+            continue
+        chunk = head
+        for pos, part in enumerate(params):
+            piece = part + (";" if pos < len(params) - 1 else "")
+            if chunk != head \
+                    and len(chunk) + 1 + len(piece) > 127:
+                out.append(chunk)
+                chunk = "  " + piece
+            else:
+                chunk += ("" if chunk == head else " ") + piece
+        out.append(chunk + tail)
+    return "\n".join(out)
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
@@ -1314,6 +1355,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               unit_entries=unit_entries,
                               global_unit=host_name, demoted=demoted,
                               sigs=seg_sigs)
+    unit_sources = {stem: _fold_long_headers(source)
+                    for stem, source in unit_sources.items()}
     files: Dict[str, Union[str, bytes]] = {
         **unit_sources,
         _pascal_ident(name).upper() + ".PAS": main_source,

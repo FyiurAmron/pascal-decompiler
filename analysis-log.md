@@ -5236,3 +5236,18 @@ and (25, 0) throughout and are omitted.
   (Copy-fn/Append accumulator threading, Copy/ReadLn call
   rows) and 015F-class spans await indexed rows. Static
   268, DOSBox 80 green, zero output change.
+- First decoded OTCHLAN segment (0CFB) 2026-10-15: caller-sized
+  unused-param holes tile by unanimous args (generalized
+  _hole_covering_args: far args spell Pointers, word args
+  Words, identical sequences across sites), recovered slots
+  flow into linked-unit rows (attempt_param_copy and the
+  param-aware rows wake there), and trivial/bare far calls
+  decline on consecutive unclaimed pushes behind them (the
+  0/1-argument shapes misread 0D57:3E2F's two pushes -
+  converting stranded one and broke TPC Error 85). Crt-opened
+  app Texts declare via unchecked {$I-} opens (probe J1 in
+  build/tmp/iominus_probe.py), and long procedure headers
+  fold whitespace-only past Error 11. 0CFB emits 650 lines
+  (pointer records, sized strings, temp params, folded
+  21-param header); Crt1 ledger pairing 0x1B73 to 0x1B76
+  with its own size. Static 273, DOSBox 80 green.

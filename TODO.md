@@ -342,7 +342,21 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      compare/repeat rows, probe F1; compiler-copied
      value-string temps drop with a temp map, probes V1/V2;
      lea-arm assigns with temp/local resolution plus
-     sized-local capacities). NEXT: indexed/computed rows
+     sized-local capacities; temp-aware str_eq and Write
+     arms; caller-sized unused-param holes tile by
+     unanimous args; slots flow into linked-unit rows).
+     Pre-entry gains 0x3255/0x4919 through the same rows.
+     DONE first decoded OTCHLAN segment: caller-sized
+     unused-param holes tile by unanimous args (generalized
+     hole rule), slots flow into linked-unit rows, and
+     trivial/bare calls decline on unclaimed pushes behind
+     them (0D57:3E2F arity guard); 0CFB decodes whole
+     (650 lines, pointer records, sized strings, temp
+     params); unchecked {$I-} opens count as file liveness
+     (probe J1 - Crt-opened app Texts declare); long
+     procedure headers fold past Error 11. Crt1 ledger
+     pairing moves 0x1B73 to 0x1B76 with decoded 0CFB's own
+     size. NEXT: indexed/computed rows
      (row family 2b: mul/shl-indexed and `les [di+D]`
      forms), `lea`-fed compare sides (row family 3),
      string-expression temps (Copy-fn/Append threading),

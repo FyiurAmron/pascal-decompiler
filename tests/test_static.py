@@ -14,6 +14,7 @@ from tpdecomp.disasm import (Insn, db_note, disassemble, lea_str_arm,
                              local_cmp_cond, or_chain,
                              param_copy_sequence, ptr_byte_store,
                              ptr_str_assign, ptr_str_source,
+                             reset_rewrite_unchecked,
                              str_const_assign, str_eq_cmp, word_const_assign,
                              word_copy, writeln_call, write_mixed_call)
 from tpdecomp.helpers import HelperShape, shape_offsets
@@ -1197,8 +1198,9 @@ def _pre_entry_unit_scan(data, analysis):
       0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36, 0x68BC],
      {("unit-scan-declined", 3), ("literal-run-owned-elsewhere", 1),
       ("literal-run-not-tiled", 1)}),
-    ("OTCHLAN.EXE", 39, [0x095B, 0x2440, 0x396E, 0x3EED],
-     {("unit-scan-declined", 25), ("literal-run-not-tiled", 7),
+    ("OTCHLAN.EXE", 39, [0x095B, 0x2440, 0x3255, 0x396E, 0x3EED,
+     0x4919],
+     {("unit-scan-declined", 23), ("literal-run-not-tiled", 7),
       ("no-native-shape", 3)}),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
@@ -1217,7 +1219,7 @@ def test_pre_entry_unit_scan_pins(name, hinted, converted,
     as plain spans - 15 decline in shapes, 5 on run tiling,
     1 with no native shape; the OTCHLAN-RTL WriteLn/io_check
     fingerprints convert parameterized 2440 (Integer) plus
-    plain 396E alongside [0x095B, 0x3EED], while applied
+    plain 396E alongside [0x095B, 0x3EED], the param-copy drop converts 0x4919 (its value-string param copies via the V1/V2 prologue, so its WriteLn renders the parameter), while applied
     output still gates on splice headers (see
     _splice_applied). Pins the experiment's Step 2/3
     measurement.
@@ -1984,6 +1986,89 @@ def test_sweep_frame_caps_and_sized_partition():
             if 0x52C0 <= i.addr < 0x5420]
     decls, _ = _partition_frame_locals(body, 0x200, 0, caps=caps)
     assert ("L16", "string[12]", 13) in decls
+
+
+def test_reset_rewrite_unchecked_shape():
+    """Unchecked Reset/Rewrite opens (probe J1, game 1B4C init).
+
+    The `{$I-}` spelling omits the io_check call: argument
+    setup plus the fingerprinted open core names the file.
+    Anything else - relocated setup, other callees - stays
+    out.
+    """
+    from tpdecomp.disasm import reset_rewrite_unchecked
+    helpers = {0x369: HelperShape("file_open_rewrite", 0, False, ""),
+               0x364: HelperShape("file_open_reset", 0, False, "")}
+    shape = [Insn(0, bytes.fromhex("bf5000"), "mov", "di, 0x50"),
+             Insn(3, b"\x1e", "push", "ds"),
+             Insn(4, b"\x57", "push", "di"),
+             Insn(5, b"\x9a\x69\x03\x04\x00", "lcall", "x",
+                  reloc=True, far_call=(4, 0x369))]
+    assert reset_rewrite_unchecked(shape, 0, helpers) == (0x50, True, 10)
+    assert reset_rewrite_unchecked(shape, 1, helpers) is None
+    assert reset_rewrite_unchecked(shape, 0, {}) is None
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    seg = bytes(mz.image[0x1B4C * 16:0x1B4C * 16 + 1568])
+    bounds = dict(mz.relocation_segment_ranges())
+    real_helpers = shape_offsets(
+        mz.image[0x1BAE * 16:bounds[0x1BAE] * 16])
+    insns = disassemble(seg, 0, set())
+    at = {i.addr: n for n, i in enumerate(insns)}
+    assert reset_rewrite_unchecked(
+        insns, at[0x1C], real_helpers) == (0x5902, False, 10)
+    assert reset_rewrite_unchecked(
+        insns, at[0x2F], real_helpers) == (0x5A02, True, 10)
+
+
+def test_unchecked_opens_unskip_app_texts():
+    """Crt-opened app Texts declare (OTCHLAN 0x5902/0x5A02).
+
+    1B4C's init opens both through unchecked cores, so the
+    skip rule keeps them declared: the decoded 0CFB unit
+    carries `G5A02: Text;` and its WriteLn names resolve.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
+    src = bundle["TPD0CFB.PAS"]
+    assert "  G5A02: Text;" in src.splitlines()
+    assert "  G5902: Text;" in src.splitlines()
+
+
+def test_trivial_call_rejects_extra_args():
+    """1-argument trivial calls own every push behind them.
+
+    Game 0CFB pushes two words for 0D57:3E2F, yet the last
+    push plus call matches 1-argument: converting would
+    strand the first push and unbalance the stack (plus the
+    declaration mismatches - TPC Error 85), so the row
+    declines and the site pools as BASM. A lone push plus
+    call still converts.
+    """
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    two = [Insn(0, bytes.fromhex("b81d00"), "mov", "ax, 0x1d"),
+           Insn(3, b"\x50", "push", "ax"),
+           Insn(4, bytes.fromhex("b000"), "mov", "al, 0"),
+           Insn(6, b"\x50", "push", "ax"),
+           Insn(7, b"\x9a\x2f\x3e\x57\x0d", "lcall", "x",
+                reloc=True, far_call=(0xD57, 0x3E2F))]
+    entries = {0xD57: {0x3E2F: "P3E2F"}}
+    ctx = _SpanCtx({}, {}, "", {}, (), (), (0,), entries,
+                   entries, {}, None, 0xCFB, 0, 12, {}, {})
+    shapes = _span_shapes(two, ctx)
+    assert shapes is not None
+    assert shapes.flats == {}
+    one = [Insn(0, bytes.fromhex("b000"), "mov", "al, 0"),
+           Insn(2, b"\x50", "push", "ax"),
+           Insn(3, b"\x9a\x2f\x3e\x57\x0d", "lcall", "x",
+                reloc=True, far_call=(0xD57, 0x3E2F))]
+    ctx = _SpanCtx({}, {}, "", {}, (), (), (0,), entries,
+                   entries, {}, None, 0xCFB, 0, 8, {}, {})
+    shapes = _span_shapes(one, ctx)
+    assert shapes is not None
+    assert [v[1] for v in shapes.flats.values()] == [
+        ["  P3E2F(0);"]]
 
 
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
@@ -6983,6 +7068,31 @@ def test_recover_2c8e_hole_from_caller_pushes(otchlan_analysis):
     assert sub_sp - frame_temp_bytes(got) == 516
 
 
+def test_hole_covering_args_tiles_multi_arg_holes():
+    """Unaccessed holes tile by unanimous caller args.
+
+    One far argument over a 4-byte hole spells Pointer (the
+    historical rule); three far arguments over a 12-byte
+    hole spell three Pointers, and two word arguments over
+    a 4-byte hole spell two Words. Mixed sequences across
+    sites, partial cover, word-cover over far, and empty
+    sites decline.
+    """
+    from tpdecomp.reconstruct import _hole_covering_args
+    one = [(("word", 1),) * 10 + (("far", 2),) * 11]
+    assert _hole_covering_args(one, 6, 70, 6, 10) == [(4, "Pointer")]
+    assert _hole_covering_args(one, 6, 70, 14, 26) == [
+        (4, "Pointer"), (4, "Pointer"), (4, "Pointer")]
+    assert _hole_covering_args(one, 6, 70, 50, 54) == [
+        (2, "Word"), (2, "Word")]
+    assert _hole_covering_args(one, 6, 70, 6, 14) == [
+        (4, "Pointer"), (4, "Pointer")]
+    assert _hole_covering_args(one, 6, 70, 14, 20) == []
+    two = [(("far", 2), ("far", 2)), (("far", 2), ("word", 2))]
+    assert _hole_covering_args(two, 6, 14, 6, 14) == []
+    assert _hole_covering_args([], 6, 14, 6, 14) == []
+
+
 def test_split_span_shell_cuts_17c6_shells(otchlan_analysis):
     """Shell cutting matches every 17C6 prologue/epilogue.
 
@@ -7457,6 +7567,67 @@ def test_str_eq_local_names_frame_string(otchlan_analysis):
         0x187: "  if L1282 <> '+' then",
         0x199: "  if L1282 <> '-' then"}
     assert shapes.order == [0, 2]
+
+
+def test_temp_rows_render_params():
+    """Temp-resolved compares and Writes render parameters.
+
+    A `lea`-side str_eq against a recorded temp renders the
+    parameter (`if A0 <> 'x' then`); a WriteLn with a temp
+    string group renders it as an argument. Both shapes stay
+    dormant without the temp entry.
+    """
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x900: HelperShape("str_eq", 0, False, ""),
+               0x901: HelperShape("text_write_str", 0, False, ""),
+               0x902: HelperShape("text_writeln", 0, False, ""),
+               0x903: HelperShape("io_check", 0, False, "")}
+    eq = [Insn(0, bytes.fromhex("8dbe00ff"), "lea",
+               "di, [bp - 0x100]"),
+          Insn(4, b"\x16", "push", "ss"),
+          Insn(5, b"\x57", "push", "di"),
+          Insn(6, bytes.fromhex("bf0000"), "mov", "di, 0"),
+          Insn(9, b"\x0e", "push", "cs"),
+          Insn(10, b"\x57", "push", "di"),
+          Insn(11, b"\x9a\x5b\x0b\xae\x1b", "lcall", "x",
+               reloc=True, far_call=(0x1BAE, 0x900)),
+          Insn(16, b"\x75\x02", "jne", "x", branch_target=20),
+          Insn(18, b"\x31\xc0", "xor", "ax, ax"),
+          Insn(20, b"\x90", "nop", "")]
+    ctx = _SpanCtx(helpers, {}, "", {0: b"x"}, (0,), ((0, 99),),
+                   (0,), {}, {}, {}, None, 0, 0, 21, {}, {},
+                   frame_locals={}, param_temps={256: "A0"})
+    shapes = _span_shapes(eq, ctx)
+    assert shapes is not None
+    assert {k: v[1] for k, v in shapes.conds.items()} == {
+        0: "  if A0 = 'x' then"}
+    bare = _SpanCtx(helpers, {}, "", {0: b"x"}, (0,), ((0, 99),),
+                    (0,), {}, {}, {}, None, 0, 0, 21, {}, {})
+    assert _span_shapes(eq, bare) is None
+    wr = [Insn(0, bytes.fromhex("bf5200"), "mov", "di, 0x52"),
+          Insn(3, b"\x1e", "push", "ds"),
+          Insn(4, b"\x57", "push", "di"),
+          Insn(5, bytes.fromhex("8dbe00ff"), "lea",
+               "di, [bp - 0x100]"),
+          Insn(9, b"\x16", "push", "ss"),
+          Insn(10, b"\x57", "push", "di"),
+          Insn(11, b"\x31\xc0", "xor", "ax, ax"),
+          Insn(13, b"\x50", "push", "ax"),
+          Insn(14, b"\x9a\xdd\x05\x04\x00", "lcall", "x",
+               reloc=True, far_call=(4, 0x901)),
+          Insn(19, b"\x9a\x91\x02\x04\x00", "lcall", "x",
+               reloc=True, far_call=(4, 0x902)),
+          Insn(24, b"\x9a\xf4\x04\x04\x00", "lcall", "x",
+               reloc=True, far_call=(4, 0x903))]
+    variables = {0x52: ("G0052", "text")}
+    ctx = _SpanCtx(helpers, variables, "", {}, (), ((0, 99),),
+                   (0,), {}, {}, {}, None, 0, 0, 29, {}, {},
+                   frame_locals={}, param_temps={256: "A0"})
+    shapes = _span_shapes(wr, ctx)
+    assert shapes is not None
+    assert [v[1] for v in shapes.flats.values()] == [
+        ["  WriteLn(G0052, A0);"]]
 
 
 def test_param_header_helpers_name_and_declare():

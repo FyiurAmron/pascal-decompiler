@@ -406,6 +406,18 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                 return None
             args.append(_pas_string_literal(literal))
         elif kind == "str":
+            if group[1] == "ss":
+                # A frame string: a compiler-copied temp
+                # renders as its parameter, a named local as
+                # itself (see attempt_param_copy).
+                if group[2] in ctx.param_temps:
+                    args.append(ctx.param_temps[group[2]])
+                    continue
+                var = ctx.frame_locals.get(group[2])
+                if var is None or var[1] != "string":
+                    return None
+                args.append(var[0])
+                continue
             var = ctx.variables.get(group[2])
             if var is None or var[1] != "string":
                 return None
@@ -1203,10 +1215,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # A string compare against a caller-frame local: the
         # same shape with a `lea` variable side (see
         # disasm.str_eq_cmp), resolved through frame_locals
+        # - or through the temp map for compiler-copied
+        # value-string params (see attempt_param_copy) -
         # instead of the variable table. Dormant without a
-        # locals map (pre-entry and plain spans keep today's
-        # behavior exactly).
-        if not ctx.frame_locals:
+        # locals map or temp entry (pre-entry and plain spans
+        # keep today's behavior exactly).
+        if not ctx.frame_locals and not ctx.param_temps:
             return "next"
         first = instructions[pos]
         try:
@@ -1219,8 +1233,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         depth, literal, target, byte_length, text = cond
         stop = take(pos, byte_length)
         variable = ctx.frame_locals.get(depth)
-        if stop is None or variable is None \
-                or variable[1] != "string" \
+        if variable is not None and variable[1] != "string":
+            return "abort"
+        if variable is None:
+            # A compiler-copied temp renders as its parameter
+            # (see attempt_param_copy): same string shape,
+            # parameter name.
+            if depth not in ctx.param_temps:
+                return "abort"
+            variable = (ctx.param_temps[depth], "string")
+        if stop is None \
                 or not note_literal(literal):
             return "abort"
         header_stop = instructions[stop - 1].end
@@ -2420,6 +2442,20 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         stop = take(pos, byte_length)
         if stop is None:
             return "abort"
+        # The shape must own every consecutive push behind
+        # it: pushes emit adjacently before their call, so
+        # unclaimed ones are further arguments this shape
+        # cannot spell (0D57:3E2F takes two, yet the last
+        # push plus call matches 1-argument and the bare
+        # call matches 0-argument) - converting would strand
+        # them and unbalance the stack. Claimed (converted)
+        # pushes belong to earlier statements.
+        back = pos - 1
+        while back >= 0 and instructions[back].mnemonic == "push" \
+                and back not in consumed:
+            back -= 1
+        if back != pos - 1:
+            return "next"
         if not args:
             text = f"  {name};"
         elif args[0][0] == "imm":
@@ -2659,6 +2695,18 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         stop = take(pos, byte_length)
         if stop is None:
             return "abort"
+        # A bare far call owns no pushes: consecutive
+        # unclaimed pushes behind it are arguments it cannot
+        # spell (like the 1-argument guard in
+        # attempt_trivial) - converting would strand them.
+        # Claimed (converted) pushes belong to earlier
+        # statements.
+        back = pos - 1
+        while back >= 0 and instructions[back].mnemonic == "push" \
+                and back not in consumed:
+            back -= 1
+        if back != pos - 1:
+            return "next"
         # An observed entry is interface-declared (visible
         # everywhere); a private span must already be defined.
         observed = ctx.entries.get(ctx.paragraph, {})
@@ -4705,7 +4753,7 @@ def reconstruct_linked_unit(
                        arrays, frame_locals=locals_map,
                        pointer_layouts=layouts,
                        string_caps=string_caps,
-                       frame_caps=frame_caps)
+                       frame_caps=frame_caps, slots=slots)
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             # BASM fallback: vetoes demoted to pooling. Every
