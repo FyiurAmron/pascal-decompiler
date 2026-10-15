@@ -5041,3 +5041,27 @@ and (25, 0) throughout and are omitted.
   irreducible" verdict above is superseded: the induction
   from IE1/IE2/CASE1 (skip always lands on the else body)
   overgeneralized top-level lowering to the nested case.
+- Repeat exits go multi-test, near else lands 2026-10-15:
+  probes ORGOTO/ORINEQ first killed an induction (even near
+  or-goto threads rungs through a shared transfer, so bare
+  taken-chains are never gave-gotos), then OR24 proved the
+  true rule (each rung threads by its own distance: near
+  rungs bare taken, far rungs skip plus transfer; far joins
+  thread the terminal taken-to-body plus transfer - probes
+  ORMIX2/BFLIP, game sites 1750/1938). num_or_chain takes
+  far rungs and far terminals (fused or plain), and the
+  taken-jumpers check exempts chain-internal edges like the
+  far-`and` row already did: the 25-disjunct 33..57 chain
+  and the 9-disjunct 34..49 chain convert whole (the seven
+  "nested ifs" were far or-rungs all along). Repeat exits
+  take transfer terminals the same way (probes RAND/RANDFAR
+  in build/tmp/repand_probe.py): repeat_cond_near_end
+  appends a taken-to-exit plus E9-back-to-top terminal
+  (game site 84 becomes a six-way until-and), and new
+  repeat_cond_or_end plus attempt_repeat_or take bare
+  taken-to-exit rungs plus the same terminal (sites 1413
+  and 85xx become until-ors). attempt_if_else_near covers
+  skip-direct-to-else plus then-tail over a straight single
+  (game site 1399, `G019E <= G01CE` - the IE3 discriminant
+  holds: an else never starts with a jump). Effect with both
+  trial-link gates green: 129D (2411, 163) to (2404, 79).

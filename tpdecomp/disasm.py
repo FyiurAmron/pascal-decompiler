@@ -1144,7 +1144,106 @@ def repeat_cond_near_end(insns: List[Insn], index: int
         pos += step
     if not tests:
         return None
-    return tests, top, nbytes
+    # Far terminal (probes RAND/RANDFAR in
+    # build/tmp/repand_probe.py, game site 84): the last
+    # disjunct jumps taken-meaning to the forward exit past a
+    # far E9 transfer back to top - `until (A) and (B)` with a
+    # top past short range threads every test by its own
+    # distance, like the `or` far forms.
+    xfer_term = False
+    if pos + 2 < len(insns):
+        cmp, jcc, tr = insns[pos:pos + 3]
+        if not cmp.reloc and cmp.mnemonic == "cmp" \
+                and (len(cmp.raw), cmp.raw[:2]) in (
+                    (5, b"\x83\x3e"), (6, b"\x81\x3e"),
+                    (5, b"\x80\x3e")) \
+                and not jcc.reloc and len(jcc.raw) == 2 \
+                and JCC_TAKEN.get(jcc.mnemonic or "") is not None \
+                and not tr.reloc and tr.mnemonic == "jmp" \
+                and tr.raw[:1] == b"\xe9" and len(tr.raw) == 3 \
+                and tr.branch_target == top \
+                and top - tr.end < -127 \
+                and jcc.branch_target == tr.end \
+                and tr.end > jcc.addr:
+            width = 1 if cmp.raw[:2] == b"\x83\x3e" \
+                else 2 if cmp.raw[:2] == b"\x81\x3e" else 0
+            dest = int.from_bytes(cmp.raw[2:4], "little")
+            value = cmp.raw[4] if width in (0, 1) \
+                else int.from_bytes(cmp.raw[4:6], "little")
+            tests.append(("mem", dest, value, True, width,
+                          jcc.mnemonic or "", tr.end, 0))
+            nbytes += len(cmp.raw) + len(jcc.raw) + len(tr.raw)
+            xfer_term = True
+    return tests, top, nbytes, xfer_term
+
+
+def repeat_cond_or_end(insns: List[Insn], index: int
+                       ) -> Optional[Tuple[List[Tuple[str, int, int, bool,
+                                                      int, str, int, int]],
+                                           int, int, int]]:
+    """Tests, top, exit, and byte length for a numeric repeat-or exit.
+
+    Item 4 statement catalog. One or more `cmp` plus
+    taken-to-EXIT tests and one terminal `cmp` plus
+    taken-to-EXIT plus E9 transfer back to top (game site
+    1413, `repeat body until (A < 1) or (B < 1) or (D = 1)`):
+    `repeat body until (A) or (B)` exits on any true
+    disjunct, threading every test by its own distance like
+    the `or` far forms - near exits stay bare taken while the
+    far top takes skip plus transfer. Only the mem-imm forms
+    occur; reg-fed tests stay bytes. The caller renders every
+    test taken-meaning through or_rung_text.
+    """
+    tests: List[Tuple[str, int, int, bool, int, str, int, int]] = []
+    top = -1
+    exit = -1
+    nbytes = 0
+    pos = index
+    while True:
+        if pos + 1 >= len(insns):
+            return None
+        cmp, jcc = insns[pos:pos + 2]
+        if cmp.reloc or cmp.mnemonic != "cmp" \
+                or (len(cmp.raw), cmp.raw[:2]) not in (
+                    (5, b"\x83\x3e"), (6, b"\x81\x3e"),
+                    (5, b"\x80\x3e")) \
+                or jcc.reloc or len(jcc.raw) != 2 \
+                or JCC_TAKEN.get(jcc.mnemonic or "") is None \
+                or jcc.branch_target is None \
+                or jcc.branch_target <= jcc.addr:
+            return None
+        if exit < 0:
+            exit = jcc.branch_target
+        elif jcc.branch_target != exit:
+            return None
+        width = 1 if cmp.raw[:2] == b"\x83\x3e" \
+            else 2 if cmp.raw[:2] == b"\x81\x3e" else 0
+        dest = int.from_bytes(cmp.raw[2:4], "little")
+        value = cmp.raw[4] if width in (0, 1) \
+            else int.from_bytes(cmp.raw[4:6], "little")
+        nxt = insns[pos + 2] if pos + 2 < len(insns) else None
+        if nxt is not None and not nxt.reloc \
+                and nxt.mnemonic == "jmp" and nxt.raw[:1] == b"\xe9" \
+                and len(nxt.raw) == 3 \
+                and nxt.branch_target is not None \
+                and nxt.branch_target < cmp.addr \
+                and cmp.addr - nxt.branch_target > 127 \
+                and nxt.end == exit:
+            # Terminal: taken-to-EXIT past a far transfer back
+            # to top. A near top threads bare (unobserved).
+            top = nxt.branch_target
+            tests.append(("mem", dest, value, True, width,
+                          jcc.mnemonic or "", exit, 0))
+            nbytes += len(cmp.raw) + len(jcc.raw) + len(nxt.raw)
+            if len(tests) < 2:
+                return None
+            return tests, top, exit, nbytes
+        if nxt is not None and nxt.mnemonic == "jmp":
+            return None
+        tests.append(("mem", dest, value, True, width,
+                      jcc.mnemonic or "", exit, 0))
+        nbytes += len(cmp.raw) + len(jcc.raw)
+        pos += 2
 
 
 # Skip jump for `if A rel B then`, by mnemonic: the source relation
@@ -1193,6 +1292,12 @@ _TAKEN_TO_SKIP = {
     "ja": "jbe", "jbe": "ja", "jae": "jb", "jb": "jae",
     "jg": "jle", "jle": "jg", "jge": "jl", "jl": "jge",
 }
+
+
+# Skip-to-taken inversion for far `or` rungs: a far rung's
+# skip jump spells the disjunct's complement, so the caller
+# renders the taken-meaning twin through or_rung_text.
+_SKIP_TO_TAKEN = {v: k for k, v in _TAKEN_TO_SKIP.items()}
 
 
 def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
@@ -1718,36 +1823,123 @@ def num_or_chain(insns: List[Insn], index: int
     through its own jump. Over-forms (a jcc-past fused with its
     transfer) never open or close a chain: they belong to the
     goto row.
+    Distance-driven far forms (probe OR24 in
+    build/tmp/or24_probe.py: each rung threads by its own
+    distance - near rungs stay bare taken while far ones take
+    skip plus transfer; probes ORMIX2/BFLIP and game sites
+    1750/1938 show the terminal the same way when the join is
+    far): a rung may instead be `cmp` plus skip-past plus an
+    E9 transfer to BODY, and the terminal may instead be
+    `cmp` plus taken-to-BODY plus an E9 transfer to JOIN,
+    with the body starting immediately past the transfer.
+    Every transfer must clear short range (near targets
+    thread bare - probes ORGOTO/ORINEQ), and both stay
+    forward: backward or-bodies are unobserved.
     """
     try:
         first = num_cond(insns, index)
     except Exception:
         return None
-    if first is None or first[5].endswith("-over") \
-            or JCC_TAKEN.get(first[5]) is None:
+    if first is None or first[5].endswith("-over"):
         return None
-    body = first[6]
-    disjuncts = [first]
-    nbytes = first[7]
-    pos = index + (2 if first[0] == "mem" else 3)
+    body = -1
+    disjuncts: List[Tuple[str, int, int, bool, int, str, int, int]] = []
+    nbytes = 0
+    pos = index
+    first_rung = True
     while True:
         if pos >= len(insns):
             return None
-        try:
-            got = num_cond(insns, pos)
-        except Exception:
-            return None
-        if got is None:
-            return None
+        if not first_rung:
+            try:
+                got = num_cond(insns, pos)
+            except Exception:
+                return None
+            if got is None:
+                return None
+        else:
+            got = first
         form, _, _, _, _, jcc, target, length = got
         step = 2 if form == "mem" else 3
-        if jcc.endswith("-over"):
-            return None
-        if JCC_TAKEN.get(jcc) is not None and target == body:
+        # Far rung or far terminal: an E9 transfer rides
+        # directly behind the test.
+        tr = insns[pos + step] if pos + step < len(insns) else None
+        tr_ok = tr is not None and not tr.reloc \
+            and tr.mnemonic == "jmp" and tr.raw[:1] == b"\xe9" \
+            and len(tr.raw) == 3 and tr.branch_target is not None
+        if not first_rung and JCC_TAKEN.get(jcc) is not None \
+                and target == body and tr_ok \
+                and tr.branch_target != body \
+                and tr.branch_target - tr.end > 127 \
+                and pos + step + 1 < len(insns) \
+                and insns[pos + step + 1].addr == body:
+            # Far terminal: taken-to-BODY plus a far transfer
+            # to JOIN, the body past the transfer.
+            disjuncts.append(
+                (form, got[1], got[2], got[3], got[4], jcc,
+                 target, length + len(tr.raw)))
+            nbytes += length + len(tr.raw)
+            pos += step + 1
+            return disjuncts, body, tr.branch_target, nbytes
+        if jcc == "je-over" and not first_rung and target != body \
+                and got[0] == "mem" \
+                and insns[pos].addr + length == body \
+                and target - (insns[pos].addr + length) > 127:
+            # Far terminal in fused form: `cmp` plus je-to-BODY
+            # past a far transfer to JOIN (num_cond fuses the
+            # skip with its transfer). The tuple already reads
+            # equality and covers the transfer.
+            disjuncts.append(got)
+            nbytes += length
+            pos += step + 1
+            return disjuncts, body, target, nbytes
+        if JCC_TAKEN.get(jcc) is not None \
+                and (target == body or body < 0) and not tr_ok:
+            # A bare rung: taken-to-BODY with nothing behind
+            # (a transfer behind means far-rung or terminal
+            # form - handled above and below). The opener
+            # adopts its target as the body.
+            if body < 0:
+                body = target
             disjuncts.append(got)
             nbytes += length
             pos += step
+            first_rung = False
             continue
+        if tr_ok and tr.branch_target is not None \
+                and (body < 0 or tr.branch_target == body) \
+                and tr.branch_target - tr.end > 127 \
+                and target == tr.end:
+            # Far rung: skip-past plus transfer to BODY. The
+            # skip spells the disjunct's complement, so the
+            # rendered tuple carries the taken-meaning jump.
+            taken = _SKIP_TO_TAKEN.get(jcc)
+            if taken is None:
+                return None
+            if body < 0:
+                body = tr.branch_target
+            disjuncts.append(
+                (form, got[1], got[2], got[3], got[4], taken,
+                 body, length + len(tr.raw)))
+            nbytes += length + len(tr.raw)
+            pos += step + 1
+            first_rung = False
+            continue
+        if jcc == "je-over" and target == body \
+                and got[0] == "mem" \
+                and target - (insns[pos].addr + length) > 127:
+            # Far rung in fused form: `cmp` plus je-past plus
+            # a far transfer to BODY (num_cond fuses the skip
+            # with its transfer). Reads equality taken-meaning.
+            disjuncts.append(
+                (form, got[1], got[2], got[3], got[4], "je",
+                 target, length))
+            nbytes += length
+            pos += step + 1
+            first_rung = False
+            continue
+        if first_rung:
+            return None
         if jcc in ("je", "je-over") or target == body:
             return None
         disjuncts.append(got)

@@ -339,7 +339,15 @@ in a tail jump over a straight-line single commits if/else
 instead (the `elses` shape, probes NEST1-NEST4 in
 build/tmp/nestfar_probe.py): 0F5D's loot guard absorbs its
 tail and single as the else, freeing the room loop into a
-repeat, so 0F5D carries zero gotos and zero labels.
+repeat, so 0F5D carries zero gotos and zero labels. The
+same shape covers skip-direct near elses (game site 1399).
+Numeric `or` takes distance-driven far forms (probes
+OR24/ORMIX2: far rungs thread skip plus transfer, far joins
+thread the terminal taken-to-body plus transfer - game
+chains 1750/1938), and repeat exits take transfer terminals
+the same way (probes RAND/RANDFAR: until-and appends a
+taken-to-exit terminal, until-or is bare taken exits plus
+the same terminal).
 
 Jumps crossing `asm...end` boundaries render against procedure-scoped
 Pascal labels (`jne L6AE6`) instead of db data, wherever a label can

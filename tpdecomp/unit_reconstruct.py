@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, JCC_SKIP, _label_decl, and_chain, basm, boolean_call,
+from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
@@ -27,6 +27,7 @@ from .disasm import (Insn, JCC_SKIP, _label_decl, and_chain, basm, boolean_call,
                       random_call, read_int_call,
                       readln_call, repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
+                      repeat_cond_or_end,
                       repeat_exit_text,
                       shortenable_jump,
                       str_const_assign,
@@ -872,6 +873,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     # own skip jump.
                     text = or_rung_text(got, ctx.variables,
                                         ctx.prefix)
+                elif target == body:
+                    # A far terminal jumps taken-meaning into
+                    # the body (plus a transfer to the join),
+                    # so it renders taken-meaning too.
+                    text = or_rung_text(got, ctx.variables,
+                                        ctx.prefix)
                 else:
                     text = if_cond_text(got, ctx.variables,
                                         ctx.prefix)
@@ -894,10 +901,24 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if any(len(line) > _STATEMENT_CAP for line in header):
                 ok = False
         if ok:
+            # Chain-internal edges (a far rung's skip into the
+            # next head) stay invisible; consumed origins (whose
+            # statements vanished) stay invisible like in
+            # loop_ok; anything else landing past the first
+            # instruction voids the chain.
             taken = [instructions[k].addr
                      for k in range(pos, stop)]
-            if any(addr in jumpers for addr in taken[1:]):
-                ok = False
+            for addr in taken[1:]:
+                for origin in jumpers.get(addr, []):
+                    opos = by_addr.get(origin)
+                    if opos is not None and pos <= opos < stop:
+                        continue
+                    if opos in consumed:
+                        continue
+                    ok = False
+                    break
+                if not ok:
+                    break
         if ok:
             for m in range(stop, by_addr.get(join, len(instructions))):
                 if m >= len(instructions) \
@@ -1407,14 +1428,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         got = repeat_cond_near_end(instructions, pos)
         if got is None:
             return "next"
-        tests, top, byte_length = got
+        tests, top, byte_length, xfer_term = got
         stop = take(pos, byte_length)
         conds: List[str] = []
         if stop is not None:
-            for (form, a, b, is_imm, width, jcc, _, _) in tests:
-                text = if_cond_text((form, a, b, is_imm, width, jcc,
-                                     top, 0), ctx.variables,
-                                    ctx.prefix)
+            for (num, (form, a, b, is_imm, width, jcc, _, _)) \
+                    in enumerate(tests):
+                if num < len(tests) - 1 or not xfer_term:
+                    text = if_cond_text((form, a, b, is_imm, width,
+                                         jcc, top, 0), ctx.variables,
+                                        ctx.prefix)
+                else:
+                    # A transfer terminal jumps taken-meaning
+                    # to the exit, so it renders taken-meaning.
+                    text = or_rung_text((form, a, b, is_imm, width,
+                                         jcc, top, 0), ctx.variables,
+                                        ctx.prefix)
                 if text is None:
                     break
                 conds.append(text)
@@ -1434,6 +1463,49 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     ok = False
                 else:
                     statement = "\n".join(header)
+        if ok and not loop_ok(top, pos, instructions[stop - 1].end):
+            ok = False
+        if ok:
+            consumed.update(range(pos, stop))
+            found.repeats[first.addr] = (
+                top, instructions[stop - 1].end, statement)
+            return ("commit", stop)
+        return "next"
+
+    def attempt_repeat_or(pos):
+        first = instructions[pos]
+        got = repeat_cond_or_end(instructions, pos)
+        if got is None:
+            return "next"
+        tests, top, exit, byte_length = got
+        stop = take(pos, byte_length)
+        conds: List[str] = []
+        if stop is not None:
+            for (form, a, b, is_imm, width, jcc, _, _) in tests:
+                text = or_rung_text((form, a, b, is_imm, width, jcc,
+                                     exit, 0), ctx.variables,
+                                    ctx.prefix)
+                if text is None:
+                    break
+                conds.append(text)
+        # A weak shape (each test also matches lone shapes):
+        # anything failing the rules falls through to later
+        # shapes instead of failing the span.
+        ok = stop is not None and len(conds) == len(tests)
+        statement = ""
+        if ok:
+            if len(conds) == 1:
+                statement = f"  until {conds[0]};"
+            else:
+                header = _fold_call("  until ",
+                                    [f"({text})" for text in conds],
+                                    ";", " or")
+                if any(len(line) > _STATEMENT_CAP for line in header):
+                    ok = False
+                else:
+                    statement = "\n".join(header)
+        if ok and (exit != ctx.body_end and exit not in by_addr):
+            ok = False
         if ok and not loop_ok(top, pos, instructions[stop - 1].end):
             ok = False
         if ok:
@@ -1502,11 +1574,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 # byte: TPC widens beyond it (unprobed room).
                 if abs(disp) > 127:
                     ok = False
-            elif abs(disp) <= 127:
+            elif jmp.raw[:1] == b"\xE9":
                 # The consumed transfer fits a short jump:
                 # TPC emits EB for the goto statement where
                 # the input has E9, shifting every later byte.
                 # Mirror rule in _asm_block's shortenable bypass.
+                if abs(disp) <= 127:
+                    ok = False
+            elif abs(disp) > 127:
+                # A direct conditional jump (70-7F) stays
+                # short only inside a byte: TPC threads near
+                # `then goto` through the short jump itself
+                # and far ones through skip-over plus transfer
+                # (probes ORGOTO/ORINEQ in
+                # build/tmp/orgoto2_probe.py - even a near
+                # or-goto keeps its shared transfer, so bare
+                # taken-chains are independent guard-gotos).
                 ok = False
         if ok:
             taken = [instructions[k].addr
@@ -1559,6 +1642,58 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 target, statement, header_stop)
             return ("commit", stop)
         return "next"
+
+    def attempt_if_else_near(pos):
+        first = instructions[pos]
+        # Near then-else (game site 1399): `cmp` plus skip to
+        # ELSE with a straight-line body ending in a tail jump
+        # over a straight-line single. TPC lowers a near
+        # if/else with the skip straight to the else body
+        # (probes IE1/IE2 in build/tmp/ifelse_probe.py) -
+        # unlike a then-only plus source goto, whose skip
+        # lands onto the goto itself (probe IE3) and which
+        # the straight-line else check below declines, since
+        # an else starting with a jump is no single. A weak
+        # shape like the conds: failures fall through to
+        # later shapes.
+        try:
+            cond = num_cond(instructions, pos)
+        except Exception:
+            cond = None
+        if cond is None:
+            return "next"
+        form, a, b, is_imm, width, jcc, target, length = cond
+        if jcc.endswith("-over") or JCC_TAKEN.get(jcc) is None:
+            return "next"
+        stop = take(pos, length)
+        if stop is None or stop <= pos:
+            return "next"
+        jmp = instructions[stop - 1]
+        if len(jmp.raw) != 2 or jmp.reloc:
+            return "next"
+        header_stop = instructions[stop - 1].end
+        disp = target - header_stop
+        if target <= first.addr or abs(disp) > 127:
+            return "next"
+        text = if_cond_text(cond, ctx.variables, ctx.prefix)
+        if text is None:
+            return "next"
+        header = f"  if {text} then"
+        if len(header) > _STATEMENT_CAP:
+            return "next"
+        tail = else_tail_ok(first.addr, header_stop, target)
+        if tail is None:
+            return "next"
+        else_start, join, tail_start = tail
+        if not far_then_body_ok(first.addr, header_stop, join):
+            return "next"
+        tpos = by_addr.get(tail_start)
+        if tpos is not None:
+            consumed.add(tpos)
+        consumed.update(range(pos, stop))
+        found.conds[first.addr] = (join, header, header_stop)
+        found.elses[first.addr] = tail
+        return ("commit", stop)
 
     def attempt_bare_goto(pos):
         first = instructions[pos]
@@ -2060,7 +2195,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("repeat_bool_far", attempt_repeat_bool_far),
         ("repeat_cond", attempt_repeat_cond),
         ("repeat_near", attempt_repeat_near),
+        ("repeat_or", attempt_repeat_or),
         ("goto", attempt_goto),
+        ("if_else_near", attempt_if_else_near),
         ("bare_goto", attempt_bare_goto),
         ("trivial", attempt_trivial),
         ("long_arith", attempt_long_arith),

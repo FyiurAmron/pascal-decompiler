@@ -108,10 +108,17 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      their repeat loops; or-chains crossing the join void
      the flip, forward escapes to real instructions pass,
      and a body ending in a tail over a straight single
-     commits if/else - 0F5D is goto-free);
-     left are numeric/case dispatch nests - no case
-     machinery exists in any output; needs case-capable
-     lowering proven by probe, then per-site triage.
+     commits if/else - 0F5D is goto-free); numeric `or`
+     takes distance-driven far rungs/terminals (probes
+     OR24/ORMIX2 - 129D chains 1750/1938 fold), repeat exits
+     take transfer terminals (probes RAND/RANDFAR - 129D
+     until-and/or sites fold), near elses convert direct
+     (129D site 1399);
+     left for 129D zero-asm are computed compares (mul/sub
+     tests at 1290/1299/1325-pre), Random-add/sub assigns
+     (1325-main, 1347/1367 - likely LongInt casts), the
+     ShortInt far-then (1453), and the mixed or(and) at
+     1610 - each needs probe-backed lowering, then rows.
 
 5. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 3's

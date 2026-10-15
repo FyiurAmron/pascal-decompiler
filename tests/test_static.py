@@ -714,7 +714,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (565, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2411, 163)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2404, 79)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -2239,6 +2239,33 @@ def test_num_or_chain_shape():
     assert hitr is not None and len(hitr[0]) == 2
     assert hitr[1:] == (body, join, 5 + 2 + 5 + 2)
     assert [d[5] for d in hitr[0]] == ["ja", "jbe"]
+    # Distance-driven far forms (probes OR24/ORMIX2 in
+    # build/tmp/or24_probe.py and build/tmp/orfar2_probe.py):
+    # far rungs thread skip plus transfer to the body, near
+    # rungs stay bare taken, and a far join threads the
+    # terminal taken-to-body plus transfer.
+    fbody, fjoin = 0xA9, 0x300
+    chain = []
+    chain.extend([cmp8(0x00, 0x50, 1), jne(0x05, 0x0A),
+                  jmpn(0x07, fbody)])
+    chain.extend([cmp8(0x0A, 0x50, 2), je(0x0F, 0x14),
+                  jmpn(0x11, fbody)])
+    chain.extend([cmp8(0x14, 0x50, 3), jne(0x19, 0x1E),
+                  jmpn(0x1B, fbody)])
+    chain.extend([cmp8(0x1E, 0x50, 4), jne(0x23, 0x28),
+                  jmpn(0x25, fbody)])
+    addr = 0x28
+    for val in range(5, 22):
+        chain.extend([cmp8(addr, 0x50, val), je(addr + 5, fbody)])
+        addr += 7
+    assert addr == 0x9F
+    chain.extend([cmp8(addr, 0x50, 22), je(addr + 5, fbody),
+                  jmpn(addr + 7, fjoin), nop(fbody)])
+    hitf = num_or_chain(chain, 0)
+    assert hitf is not None and len(hitf[0]) == 22
+    assert hitf[1:] == (fbody, fjoin, 4 * 10 + 17 * 7 + 10)
+    assert [d[5] for d in hitf[0][:4]] == ["je"] * 4
+    assert hitf[0][-1][5] == "je-over"
 
 
 def test_far_and_chain_shape():
@@ -2440,7 +2467,11 @@ def test_unit_numeric_or_pairs_convert(bombki_bundle):
     carry no numeric ors, so their paths are untouched. One
     ladder nests inside a flipped far-then block (a guard-goto
     to a far join reread as the then-block it regenerates),
-    so the pins compare stripped lines.
+    so the pins compare stripped lines. Two more ladders use
+    distance-driven far forms (probes OR24/ORMIX2 in
+    build/tmp/or24_probe.py and build/tmp/orfar2_probe.py):
+    far rungs thread skip plus transfer to the body, and a
+    far join threads the terminal taken-to-body plus transfer.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -2450,7 +2481,7 @@ def test_unit_numeric_or_pairs_convert(bombki_bundle):
     firsts = [line.strip() for line in src.splitlines()
               if line.strip().startswith("if (") and " or " in line
               and "'" not in line]
-    assert len(firsts) == 32
+    assert len(firsts) == 34
     assert "if (TPD1BC4.G01B2 = 1) or (TPD1BC4.G01B2 = 2) then begin" in firsts
     assert "if (TPD1BC4.G01B2 = 3) or (TPD1BC4.G01B2 = 4) then begin" in firsts
 
@@ -2857,8 +2888,14 @@ def test_repeat_cond_near_end_shape():
 
     def jcc(addr, target, op=0x7E):
         return Insn(addr, bytes([op, (target - addr - 2) & 0xFF]),
-                    {0x74: "je", 0x75: "jne", 0x7E: "jle"}[op],
+                    {0x74: "je", 0x75: "jne", 0x7E: "jle",
+                     0x7F: "jg"}[op],
                     hex(target), branch_target=target)
+
+    def jmpn(addr, target):
+        disp = (target - addr - 3) & 0xFFFF
+        return Insn(addr, bytes([0xE9, disp & 0xFF, disp >> 8]),
+                    "jmp", hex(target), branch_target=target)
 
     def nop(addr):
         return Insn(addr, b"\x90", "nop", "nop")
@@ -2867,14 +2904,15 @@ def test_repeat_cond_near_end_shape():
     single = [cmp8(0x110, 0x50, 10), jcc(0x115, top, 0x7E), nop(join)]
     hit = repeat_cond_near_end(single, 0)
     assert hit is not None
-    tests, rtop, nbytes = hit
+    tests, rtop, nbytes, xterm = hit
     assert len(tests) == 1 and rtop == top and nbytes == 5 + 2
+    assert not xterm
     assert tests[0][:6] == ("mem", 0x50, 10, True, 1, "jle")
     pair = [cmp8(0x110, 0x50, 10), jcc(0x115, top, 0x7E),
             cmp8(0x117, 0x52, 20), jcc(0x11C, top, 0x75), nop(join)]
     hit2 = repeat_cond_near_end(pair, 0)
     assert hit2 is not None and len(hit2[0]) == 2
-    assert hit2[1:] == (top, 5 + 2 + 5 + 2)
+    assert hit2[1:] == (top, 5 + 2 + 5 + 2, False)
     # Forward jumps never continue a loop.
     fwd = [cmp8(0x110, 0x50, 10), jcc(0x115, 0x200, 0x7E), nop(join)]
     assert repeat_cond_near_end(fwd, 0) is None
@@ -2892,8 +2930,20 @@ def test_repeat_cond_near_end_shape():
                     "cmp", "byte"), jcc(0x115, top, 0x7E), nop(join)]
     hitb = repeat_cond_near_end(bytecmp, 0)
     assert hitb is not None and len(hitb[0]) == 1
+    # Far terminal (probes RAND/RANDFAR in
+    # build/tmp/repand_probe.py): the last disjunct jumps
+    # taken-meaning to the forward exit past a far E9 back to
+    # top.
+    exit = 0x181
+    term = [cmp8(0x170, 0x50, 10), jcc(0x175, top, 0x7E),
+            cmp8(0x177, 0x52, 20), jcc(0x17C, exit, 0x7F),
+            jmpn(0x17E, top), nop(exit)]
+    hitt = repeat_cond_near_end(term, 0)
+    assert hitt is not None and len(hitt[0]) == 2
+    assert hitt[1:] == (top, 5 + 2 + 5 + 2 + 3, True)
+    assert hitt[0][-1][:6] == ("mem", 0x52, 20, True, 1, "jg")
     assert hitb[0][0][:6] == ("mem", 0x50, 10, True, 0, "jle")
-    assert hitb[1:] == (top, 5 + 2)
+    assert hitb[1:] == (top, 5 + 2, False)
 
 
 def test_unit_numeric_repeat_exits_convert(bombki_bundle):
@@ -2909,6 +2959,12 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
     common idiom through the taken-meaning table (probes
     RPFAR6/RPFARSI6 in build/tmp/repfar_probe.py): the three
     single-test signed exits below plus the two equality ones.
+    Transfer-terminated exits (probes RAND/RANDFAR in
+    build/tmp/repand_probe.py, game sites 84/1413/85xx) fold
+    their last disjunct the same way: `until`-`and` takes a
+    taken-to-exit plus E9-back-to-top terminal, and
+    `until`-`or` takes bare taken-to-exit rungs plus the same
+    terminal.
     Conditionally entered loops (01FE/0366, joined from
     outside) and computed compares (5369) stay bytes with
     their principled reasons.
@@ -2922,12 +2978,12 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
     assert "  until (TPD1BC4.G0670 > 19) and (TPD1BC4.G0672 > 19) " \
         "and (TPD1BC4.G0674 > 19) and\n" \
         "    (TPD1BC4.G0676 > 19) and (TPD1BC4.G0678 > 19);" in src
-    assert "  until TPD1BC4.G01D6 = 1000;" in src
-    assert "  until TPD1BC4.G01D2 = 1;" in src
+    assert "  until (TPD1BC4.G01D8 = 0) or (TPD1BC4.G01D6 = 1000);" in src
+    assert "  until (TPD1BC4.G019C < 1) or (TPD1BC4.G01B0 < 1) or (TPD1BC4.G01D2 = 1);" in src
     assert "  until TPD1BC4.G01F0 > 32;" in src
     assert "  until TPD1BC4.G020A > 32;" in src
     assert "  until TPD1BC4.G0244 < 84;" in src
-    assert src.count("  repeat") == 10
+    assert src.count("  repeat") == 11
     assert "until (ShortInt(TPD1BC4.B024C[0]) > 60) and " \
         "(ShortInt(TPD1BC4.B024C[1]) > 60) and\n" \
         "    (ShortInt(TPD1BC4.B024C[2]) > 60) and " \
@@ -5598,28 +5654,30 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert "uses Crt, TPD1C71, TPD1BC4;" in unit
     assert "{$L TPD129D.OBJ}" not in unit
     assert "TPD129D.OBJ" not in bundle
-    # 35 `or` headers plus 196 `and`-fused headers (each fusion
+    # 37 `or` headers plus 196 `and`-fused headers (each fusion
     # drops its inner header, so `if` lines fall 700 to 490)
     # plus 5 far-body `and`-chain headers (probe AFAR in
     # build/tmp/andfar_probe.py: taken-to-NEXT rungs with E9
     # transfers fold guard-goto pairs into one header).
     assert sum(1 for line in unit.splitlines() if " or " in line
-               and line.strip().startswith("if ")) == 35
+               and line.strip().startswith("if ")) == 37
     assert len(re.findall(r"^\s*if \(.*\) and \(.*\) then( begin)?$",
                           unit, re.M)) == 248
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
-    # One far-form numeric repeat (`repeat body until G01D6 =
-    # 1000`) plus three single-test far-form relational exits
+    # One far-form numeric repeat (now a two-way or-exit,
+    # `until (G01D8 = 0) or (G01D6 = 1000)`) plus three
+    # single-test far-form relational exits
     # (`until G01F0/G020A > 32`, `until G0244 < 84` - probes
     # RPFARSI6 in build/tmp/repfar_probe.py) plus one
-    # single-test near-form exit (`until G01D2 = 1`); the other
+    # three-way or-exit (`until (G019C < 1) or (G01B0 < 1) or
+    # (G01D2 = 1)`); the other
     # exit's top label joins from outside. (Multi-test untils
     # fold past one line - pinned in
     # test_unit_numeric_repeat_exits_convert.)
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 6
-    assert "  until TPD1BC4.G01D6 = 1000;" in unit.splitlines()
+    assert "    until (TPD1BC4.G01D8 = 0) or (TPD1BC4.G01D6 = 1000);" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 611
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 604
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
