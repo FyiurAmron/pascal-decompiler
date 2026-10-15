@@ -5414,3 +5414,13 @@ and (25, 0) throughout and are omitted.
   local plus Append/Insert chain leftovers - the queued
   chain-dataflow track). Static 304 green, DOSBox 80/2
   green.
+- Global string-compare repeat rows 2026-10-16: a
+  variable-side `str_eq` closed by a backward jump renders
+  `until S = 'lit';` (probe R3 in
+  build/tmp/repeatstr_probe.py: TPC lowers the global arm
+  the same way, `jne` back for `=`). The global then-if
+  row yields backward targets to it. 0D57 35/49 to 36/49
+  (149A's read-compare loop; its in-loop forward-exit
+  jump targets the until address, so the emitter balances
+  it with a trailing label). Static 305 green, DOSBox
+  80/2 green.

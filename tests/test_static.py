@@ -576,7 +576,7 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (35, 49, "shapes")
+    assert census["TPD0D57.PAS"] == (36, 49, "shapes")
     assert census["TPD13ED.PAS"] == (9, 15, "shapes")
     assert census["TPD17C6.PAS"] == (6, 11, "shapes")
 
@@ -2937,6 +2937,40 @@ def test_assign_local_renders_frame_text():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert shapes.flats[0x300][1] == ["  Assign(LF, 'book.dat');"]
+    assert shapes.order == [0x42]
+
+
+def test_str_eq_repeat_closes_loop():
+    """A backward-jump global compare renders `until` (game 0D57:17B6).
+
+    Global string variable plus hoisted literal through
+    the equality helper, closed by `jne` back to the loop
+    top, renders `until S = 'x';` and claims the literal.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xB5B: HelperShape("str_eq", 8, False, "")}
+    body = [Insn(0x300, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x301, bytes.fromhex("bf5000"), "mov", "di, 0x50"),
+            Insn(0x304, bytes.fromhex("1e"), "push", "ds"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x309, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30A, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30B, bytes.fromhex("9a5b0bae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xB5B)),
+            Insn(0x310, bytes.fromhex("75ee"), "jne", "0x300",
+                 branch_target=0x300)]
+    record = {0x42: b"x"}
+    ctx = _SpanCtx(
+        helpers, {0x50: ("S", "string")}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300,), {}, {}, {}, None, -1, 0x300,
+        0x312, {}, {})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.repeats[0x301] == (
+        0x300, 0x312, "  until S = 'x';")
     assert shapes.order == [0x42]
 
 
