@@ -5171,3 +5171,21 @@ and (25, 0) throughout and are omitted.
   129D and 2 in 0F5D. Effect: 129D (2361, 10) to
   (2348, 0), 0F5D (565, 0) to (561, 0), zero asm/gotos in
   both units.
+- Anchored empty-string records 2026-10-15: OTCHLAN 0D57 and
+  13ED each missed run tiling by one `00` byte ahead of the
+  final literal run (both `mov di` loaded through a `push cs`
+  Write arm). Probe battery E1-E5 in
+  build/tmp/emptystr_probe.py: a `''` literal operand
+  (`WriteLn('')`, `= ''`, `'' + s`) pools `db 0` referenced
+  exactly like any literal, while `S := ''` zeroes the
+  length byte (`mov byte [S], 0`) with no literal at all.
+  `_pascal_string_runs` admits length-0 only at a `push cs`
+  anchored start into leftover space, its byte clearing the
+  code-offset gate (unanchored inputs byte-identical).
+  Effect: 0D57/13ED tiling True (+1 record each, BOMBKI sets
+  identical); both segments still external (framed spans -
+  step 2 census: 0D57 shapes-fail at first span 015F
+  (`les`/shl index families), 13ED at second span,
+  17C6 at 02C6 (inline string-copy prologue plus
+  mul-indexed `[di+disp]` stores), 0CFB at an unhooked gate
+  past recover). Static 258, DOSBox 80 green.

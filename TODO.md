@@ -316,7 +316,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      in phase two (printable only, chains win overlaps);
      BOMBKI sets identical, OTCHLAN gains only anchored
      shorts (17C6 +3 incl. `+`/`-`/`tst`, whose gaps tile
-     now). Pre-entry untouched by construction. NEXT for
+     now). Length-0 records anchor the same way (probe E2 in
+     build/tmp/emptystr_probe.py: a `''` literal operand pools
+     `db 0`; `S := ''` instead zeroes the length byte with no
+     literal): 0D57/13ED gain one each, tiling their final gaps
+     (both `mov di` loaded through a `push cs` Write arm).
+     Pre-entry untouched by construction. NEXT for
      17C6: literal rows per run (02C6's computed table
      indexing is a new row family).
      DONE chain dataflow (backward exact-peel, skip-known-
