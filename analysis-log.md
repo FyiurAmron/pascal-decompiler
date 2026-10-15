@@ -5457,3 +5457,9 @@ and (25, 0) throughout and are omitted.
   arbitrate the join. 0D57 36/49 to 37/49 (1B92's
   read-compare loop; the exit pools as labeled BASM).
   Static 308 green, DOSBox 80/2 green.
+- Conditional chain entries 2026-10-16: a branch from
+  outside may open a chain (then-block bodies, game
+  0D57:4FD0) but never its middle (probe H1 in
+  build/tmp/condchain_probe.py: TPC keeps the jump into
+  the chain start). 0D57 37/49 to 38/49 (4FB0's first
+  chain). Static 309 green, DOSBox 80/2 green.

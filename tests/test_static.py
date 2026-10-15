@@ -576,7 +576,7 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (37, 49, "shapes")
+    assert census["TPD0D57.PAS"] == (38, 49, "shapes")
     assert census["TPD13ED.PAS"] == (10, 15, "shapes")
     assert census["TPD17C6.PAS"] == (7, 11, "shapes")
 
@@ -3109,6 +3109,39 @@ def test_str_repeat_tolerates_forward_exit():
     assert shapes is not None
     assert shapes.repeats[0x303] == (
         0x300, 0x315, "  until L200 = '@';")
+    assert shapes.order == [0x42]
+
+
+def test_chain_conditional_entry_commits():
+    """A chain opening at a conditional entry converts (game 0D57:4FD0).
+
+    A branch from outside may land on the chain's first
+    address (a then-block body: `jne` taken to the chain,
+    `jmp` over it); landings past it still decline. The
+    chain claims its literal.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers, body, end = _chain_body()
+    entry = [Insn(0x2F0, bytes.fromhex("807e0600"), "cmp",
+                  "byte ptr [bp + 6], 0"),
+             Insn(0x2F4, bytes.fromhex("750a"), "jne", "0x300",
+                  branch_target=0x300),
+             Insn(0x2F6, bytes.fromhex("eb48"), "jmp", "0x340",
+                  branch_target=0x340)]
+    tail = [Insn(0x340, bytes.fromhex("50"), "push", "ax")]
+    tend = 0x341
+    record = {0x42: b"*"}
+    ctx = _SpanCtx(
+        helpers, {}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x2F0,), {}, {}, {}, None, -1, 0x2F0,
+        tend, {}, {},
+        frame_locals={0x300: ("LT", "string"),
+                      0x200: ("LD", "string")})
+    full = entry + body + tail
+    shapes = _span_shapes(full, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  LD := '*' + LD;"]
     assert shapes.order == [0x42]
 
 

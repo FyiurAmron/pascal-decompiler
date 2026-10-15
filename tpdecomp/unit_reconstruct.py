@@ -1741,7 +1741,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for mid in range(pos, stop):
             for origin in jumpers.get(instructions[mid].addr, []):
                 opos = by_addr.get(origin)
-                if opos is None or opos < pos or opos >= stop:
+                if opos is None or opos >= stop:
+                    return "next"
+                # Outside entries may only open the chain
+                # (a then-block body, game 0D57:4FD0) - never
+                # its middle, which has no source position.
+                if opos < pos and mid > pos:
                     return "next"
         if dst_kind == "mov":
             var = ctx.variables.get(dst)
