@@ -5436,3 +5436,16 @@ and (25, 0) throughout and are omitted.
   chain's computed table-append; 13ED:3654 waits on the
   lodsb/stosb param-copy variant. Static 307 green,
   DOSBox 80/2 green.
+- Unaligned param-copy temps 2026-10-16: temp slots pack
+  in parameter order with true sizes (W9: an array value
+  temp shifts later string temps; V6: sized params take
+  unaligned even tops with a length clamp), so the
+  recognizer drops its 256-alignment demand while the
+  row's quotient numbering stands. Game 13ED:365B copies
+  two open params to 0x102/0x202 with no clamp - no stock
+  program reproduces the +2 (V3/V4/V5/V6/V8 falsify open,
+  word-interleaved, local-packed, sized, and OpenString
+  variants); the shipped game forces 256-byte open
+  regions there, recorded as the standing premise. 13ED
+  9/15 to 10/15 (3654 `A1 := '*' + A1` via the dead-slot
+  chain temp). Static 307 green, DOSBox 80/2 green.

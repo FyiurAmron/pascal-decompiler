@@ -679,17 +679,23 @@ def param_copy_sequence(insns: List[Insn], index: int
 
     Item 6 statement catalog. The compiler-generated copy of
     an open-string value parameter into its frame temp
-    (probes V1/V2 in build/tmp/valstr_probe.py): `lea di,
-    [bp-D]` plus `lds si, [bp+O]` plus the length-first
-    block move -
+    (probes V1/V2 in build/tmp/valstr_probe.py, V9/W9 temp
+    packing): `lea di, [bp-D]` plus `lds si, [bp+O]`
+    plus the length-first block move -
 
         lea di, [bp-D] ; lds si, [bp+O]
         lodsb ; stosb ; xchg cx, ax ; xor ch, ch ; rep movsb
 
     Only DI/SI destinations occur (the string instructions
-    fix them); any relocated instruction stays bytes. The
-    caller checks O against the recovered value-string
-    slots and D against the temp count, then drops the
+    fix them); any relocated instruction stays bytes. Temp
+    slots pack in parameter order with true sizes (W9: an
+    array value temp shifts later string temps), so the
+    depth need not be 256-aligned (game 13ED:365B copies
+    to 0x102/0x202 under two unexplained prefix bytes -
+    the slots still number by quotient, and a functioning
+    game forces 256-byte open regions there). The caller
+    checks O against the recovered value-string slots
+    and D against the slot count, then drops the
     sequence - TPC regenerates it from the parameter
     declaration - recording D for temp references.
     """
@@ -707,7 +713,7 @@ def param_copy_sequence(insns: List[Insn], index: int
             or (modrm >> 3) & 7 != 7:
         return None
     depth = int.from_bytes(lea.raw[2:], "little", signed=True)
-    if depth >= 0 or -depth % 0x100:
+    if depth >= 0:
         return None
     if lds.mnemonic != "lds" or len(lds.raw) not in (3, 4) \
             or lds.raw[:1] != b"\xc5":

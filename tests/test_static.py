@@ -577,7 +577,7 @@ def test_unit_span_census_reports_progress():
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
     assert census["TPD0D57.PAS"] == (36, 49, "shapes")
-    assert census["TPD13ED.PAS"] == (9, 15, "shapes")
+    assert census["TPD13ED.PAS"] == (10, 15, "shapes")
     assert census["TPD17C6.PAS"] == (7, 11, "shapes")
 
 
@@ -1997,11 +1997,14 @@ def test_lea_str_arm_and_assign_shapes():
 
 
 def test_param_copy_sequence_drops():
-    """Value-string param copies (probes V1/V2, game 0D57:0589).
+    """Value-string param copies (probes V1/V2/V9/W9, game 13ED:365B).
 
     `lea` plus `lds` plus the length-first block move drops
     - TPC regenerates it from the parameter declaration -
     naming (param offset, temp depth) for temp references.
+    Temp slots pack in parameter order with true sizes, so
+    unaligned depths name their quotient slot (game
+    13ED:365B copies to 0x102/0x202).
     """
     seq = [Insn(0, bytes.fromhex("8dbe00ff"), "lea",
                 "di, [bp - 0x100]"),
@@ -2014,6 +2017,9 @@ def test_param_copy_sequence_drops():
            Insn(12, b"\xf3\xa4", "rep movsb", "")]
     assert param_copy_sequence(seq, 0) == (14, 0x100, 14)
     assert param_copy_sequence(seq, 1) is None
+    shifted = [Insn(0, bytes.fromhex("8dbefefe"), "lea",
+                    "di, [bp - 0x102]")] + seq[1:]
+    assert param_copy_sequence(shifted, 0) == (14, 0x102, 14)
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     from tpdecomp.segments import analyse_unit
     analysis = analyse_unit(data, 0xD57)
@@ -2024,6 +2030,11 @@ def test_param_copy_sequence_drops():
     at = {i.addr: n for n, i in enumerate(insns)}
     assert param_copy_sequence(insns, at[0x589]) == (14, 0x100, 14)
     assert param_copy_sequence(insns, at[0x597]) == (10, 0x200, 14)
+    analysis13 = analyse_unit(data, 0x13ED)
+    base13 = 0x13ED * 16
+    seg13 = bytes(mz.image[base13:base13 + analysis13.size])
+    insns13 = disassemble(seg13[0x365B:0x3680], 0x365B, set())
+    assert param_copy_sequence(insns13, 0) == (10, 0x102, 14)
 
 
 def test_sweep_frame_caps_and_sized_partition():
