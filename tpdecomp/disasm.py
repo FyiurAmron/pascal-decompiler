@@ -2868,6 +2868,82 @@ def random_add_call(insns: List[Insn], index: int,
     return dst_off, byte_off, const, length
 
 
+def random_sub_call(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape]
+                    ) -> Optional[Tuple[int, int, int, int]]:
+    """(dst offset, limit, subtrahend, byte length) for Random drains.
+
+    Item 4 statement catalog. `G := G - Random(N) - M` with G
+    Integer (probe PI: plain Integer source already lowers
+    long - the zero-extended Random plus a sign-widened
+    minuend, truncated back on the word store):
+
+        mov ax, N ; push ax
+        call far Random-limit helper
+        xor dx, dx
+        mov cx, ax
+        mov bx, dx
+        mov ax, [G]
+        cwd
+        sub ax, cx
+        sbb dx, bx
+        sub ax, M
+        sbb dx, 0
+        mov word ptr [G], ax
+
+    The helper matches by fingerprint like random_call; the
+    argument setup and the store carry no relocations. Only
+    this shape occurs (a Word destination stays word-form).
+    """
+    if index + 12 >= len(insns):
+        return None
+    mov, push, call, xor, movcx, movbx, load, cwd, subax, sbbdx, \
+        subax2, sbbdx2, store = insns[index:index + 13]
+    for ins in (mov, push, xor, movcx, movbx, load, cwd, subax,
+                sbbdx, subax2, sbbdx2, store):
+        if ins.reloc:
+            return None
+    if mov.mnemonic != "mov" or mov.raw[:1] != b"\xb8" \
+            or len(mov.raw) != 3:
+        return None
+    if push.mnemonic != "push" or push.raw != b"\x50":
+        return None
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "random_limit":
+        return None
+    if xor.mnemonic != "xor" or xor.raw != b"\x31\xd2":
+        return None
+    if movcx.raw != b"\x8b\xc8" or movbx.raw != b"\x8b\xda":
+        return None
+    if load.mnemonic != "mov" or load.raw[:1] != b"\xa1" \
+            or len(load.raw) != 3:
+        return None
+    if cwd.raw != b"\x99" or len(cwd.raw) != 1:
+        return None
+    if subax.raw != b"\x2b\xc1" or sbbdx.raw != b"\x1b\xd3":
+        return None
+    if subax2.mnemonic != "sub" or subax2.raw[:1] != b"\x2d" \
+            or len(subax2.raw) != 3:
+        return None
+    if sbbdx2.raw != b"\x83\xda\x00":
+        return None
+    if store.mnemonic != "mov" or store.raw[:1] != b"\xa3" \
+            or len(store.raw) != 3:
+        return None
+    limit = int.from_bytes(mov.raw[1:3], "little")
+    dst_off = int.from_bytes(load.raw[1:3], "little")
+    if dst_off != int.from_bytes(store.raw[1:3], "little"):
+        return None
+    sub = int.from_bytes(subax2.raw[1:3], "little")
+    length = sum(len(ins.raw)
+                 for ins in (mov, push, call, xor, movcx, movbx,
+                             load, cwd, subax, sbbdx, subax2, sbbdx2,
+                             store))
+    return dst_off, limit, sub, length
+
+
 def read_int_call(insns: List[Insn], index: int,
                     helpers: Dict[int, HelperShape]
                     ) -> Optional[Tuple[int, Tuple[str, int], bool, int]]:

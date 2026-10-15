@@ -26,7 +26,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_co
                       near_call_pair, num_cond, num_or_chain, or_chain,
                       or_rung_text,
                       random_add_call,
-                      random_call, read_int_call,
+                      random_call, random_sub_call, read_int_call,
                       readln_call, repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
                       repeat_cond_or_end,
@@ -1519,6 +1519,35 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_random_sub(pos):
+        first = instructions[pos]
+        # A Random drain with a long computation (probe PI):
+        # `G := G - Random(N) - M` with G Integer already
+        # lowers long (zero-extended Random, sign-widened
+        # minuend, truncated word store). A weak shape like
+        # random_call: failures fall through to later shapes.
+        try:
+            hit = random_sub_call(instructions, pos, ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        dst_off, limit, sub, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        entry = ctx.variables.get(dst_off)
+        if entry is None or entry[1] != "integer":
+            return "abort"
+        statement = f"  {ctx.prefix}{entry[0]} := " \
+            f"{ctx.prefix}{entry[0]} - Random({limit}) - {sub};"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_readln(pos):
         first = instructions[pos]
         hit = readln_call(instructions, pos, ctx.helpers)
@@ -2415,6 +2444,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_assign", attempt_str_assign),
         ("random", attempt_random),
         ("random_add", attempt_random_add),
+        ("random_sub", attempt_random_sub),
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
         ("close", attempt_close),

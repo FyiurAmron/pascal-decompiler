@@ -5141,3 +5141,13 @@ and (25, 0) throughout and are omitted.
   masks reloc-target segments, so only the full link
   arbitrates linkage - and every new call shape needs its
   test-side recognizer entry alongside the row.
+- Random drains convert, filter bug found 2026-10-15: the
+  long-sub cwd was never missing - every probe had it, but
+  the probe scripts filtered mnemonic `cwd` while the
+  disassembler prints `cdq`, hiding the byte in plain sight
+  across ~15 probe rounds. Plain `G := G - Random(N) - M`
+  with Integer G lowers long (probe PI); new random_sub_call
+  plus attempt_random_sub render it verbatim, with
+  test-side recognition like the sum shape. Effect with all
+  gates green: 129D (2359, 40) to (2361, 10) - only the
+  1610 mixed site remains.

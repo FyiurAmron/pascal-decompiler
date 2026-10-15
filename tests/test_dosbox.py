@@ -30,8 +30,8 @@ from tpdecomp.reconstruct import (
     normalized_body, render_data_inline,
 )
 from tpdecomp.disasm import (close_call, disassemble, random_add_call,
-                           random_call,
-                           read_int_call, readln_call, str_const_assign,
+                           random_call, random_sub_call, read_int_call,
+                           readln_call, str_const_assign,
                            str_eq_cmp, write_stmt)
 from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
 
@@ -1664,6 +1664,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                                     (str_const_assign, "strassign"),
                                     (random_call, "random"),
                                     (random_add_call, "random_add"),
+                                    (random_sub_call, "random_sub"),
                                     (readln_call, "readln"),
                                     (read_int_call, "readint")):
                                 found = recognizer(body, index, helpers)
@@ -1765,6 +1766,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                                     (str_const_assign, "strassign"),
                                     (random_call, "random"),
                                     (random_add_call, "random_add"),
+                                    (random_sub_call, "random_sub"),
                                     (readln_call, "readln"),
                                     (read_int_call, "readint")):
                                 found = recognizer(body, index, helpers)
@@ -1803,7 +1805,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                     assert total == byte_length
             assert converted_counts == {"write": 274, "cond": 164,
                                         "readln": 2, "random": 166,
-                                        "random_add": 1,
+                                        "random_add": 1, "random_sub": 2,
                                         "strassign": 10, "readint": 2}, \
                 converted_counts
         start = linked_segment * 16

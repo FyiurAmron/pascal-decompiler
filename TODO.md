@@ -114,14 +114,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      take transfer terminals (probes RAND/RANDFAR - 129D
      until-and/or sites fold), near elses convert direct
      (129D site 1399);
-     129D stands at (2359, 40) with 3 asm sites and zero
-     gotos (Random sums convert via random_add_call - the
-     full-EXE gate needed its own recognizer entry): the
-     mixed or(and) at 1610 and the long subtracts at
-     1347/1367 are parked with falsification records in
-     analysis-log.md (Y-test widening and cwd unreproducible
-     under both toolchains - probes
-     YPLAIN/YAND/ORMIX70/Y246/LW2/LW3).
+     129D stands at (2361, 10) with 1 asm site and zero
+     gotos (Random drains convert plain via random_sub_call
+     - the long-sub cwd was a probe-filter artifact all
+     along: scripts grepped `cwd`, the disassembler prints
+     `cdq`): only the mixed or(and) at 1610 remains, with
+     its Y-test falsification record in analysis-log.md
+     (mem-direct Word-vs-neg unreproducible - probes
+     YPLAIN/YAND/ORMIX70/Y246/chain246/OT246F).
 
 5. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 3's
