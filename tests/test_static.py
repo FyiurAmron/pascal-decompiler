@@ -576,7 +576,7 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (29, 49, "shapes")
+    assert census["TPD0D57.PAS"] == (33, 49, "shapes")
     assert census["TPD13ED.PAS"] == (7, 15, "shapes")
     assert census["TPD17C6.PAS"] == (6, 11, "shapes")
 
