@@ -7569,6 +7569,62 @@ def test_str_eq_local_names_frame_string(otchlan_analysis):
     assert shapes.order == [0, 2]
 
 
+def test_expr_chain_renders_concat_assign():
+    """String-expression chains render as one assignment.
+
+    A concat-def into a scratch temp, an accumulator append,
+    and a maxlen assignback (probes Q3 in
+    build/tmp/strexpr_probe.py) commit as a single
+    `Dst := Src + Lit;` flat consuming the whole chain
+    range; without the closing assignback everything pools
+    as BASM.
+    """
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xA6A: HelperShape("str_copy", 0, False, ""),
+               0xAE9: HelperShape("str_append", 0, False, ""),
+               0xA84: HelperShape("str_insert", 0, False, "")}
+    chain = [Insn(0, bytes.fromhex("8dbe00ff"), "lea",
+                  "di, [bp - 0x100]"),
+             Insn(4, b"\x16", "push", "ss"),
+             Insn(5, b"\x57", "push", "di"),
+             Insn(6, bytes.fromhex("bf5000"), "mov", "di, 0x50"),
+             Insn(9, b"\x1e", "push", "ds"),
+             Insn(10, b"\x57", "push", "di"),
+             Insn(11, b"\x9a\x6a\x0a\xae\x1b", "lcall", "x",
+                  reloc=True, far_call=(0x1BAE, 0xA6A)),
+             Insn(16, bytes.fromhex("bf0000"), "mov", "di, 0"),
+             Insn(19, b"\x0e", "push", "cs"),
+             Insn(20, b"\x57", "push", "di"),
+             Insn(21, b"\x9a\xe9\x0a\xae\x1b", "lcall", "x",
+                  reloc=True, far_call=(0x1BAE, 0xAE9)),
+             Insn(26, bytes.fromhex("bf5400"), "mov", "di, 0x54"),
+             Insn(29, b"\x1e", "push", "ds"),
+             Insn(30, b"\x57", "push", "di"),
+             Insn(31, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+             Insn(34, b"\x50", "push", "ax"),
+             Insn(35, b"\x9a\x84\x0a\xae\x1b", "lcall", "x",
+                  reloc=True, far_call=(0x1BAE, 0xA84)),
+             Insn(40, b"\x90", "nop", "")]
+    variables = {0x50: ("G0050", "string"),
+                 0x54: ("G0054", "string")}
+    ctx = _SpanCtx(helpers, variables, "", {0: b"xy"}, (0,),
+                   ((0, 99),), (0,), {}, {}, {}, None, 0, 0, 41,
+                   {}, {}, string_caps={0x54: 0xFF})
+    shapes = _span_shapes(chain, ctx)
+    assert shapes is not None
+    assert [v[1] for v in shapes.flats.values()] == [
+        ["  G0054 := G0050 + 'xy';"]]
+    assert shapes.order == [0]
+    bare = _SpanCtx(helpers, variables, "", {0: b"xy"}, (0,),
+                    ((0, 99),), (0,), {}, {}, {}, None, 0, 0, 41,
+                    {}, {})
+    broken = _span_shapes(chain[:15], bare)
+    # Unclosed chains stay bytes: no statement hoists the
+    # literal, so the order gate keeps OMF rather than
+    # pooling a stranded run.
+    assert broken is None
+
+
 def test_temp_rows_render_params():
     """Temp-resolved compares and Writes render parameters.
 

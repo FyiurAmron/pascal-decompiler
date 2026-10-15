@@ -829,6 +829,279 @@ def lea_str_assign(insns: List[Insn], index: int,
     return src_kind, src, dst_kind, dst, maxlen, length
 
 
+def str_chain_arm(insns: List[Insn], index: int
+                  ) -> Optional[Tuple[str, int, int]]:
+    """(kind, value, byte length) for one string address arm.
+
+    Item 6 statement catalog. One address operand for the
+    string-expression rows (see str_expr_chain): a literal
+    (`mov di ; push cs ; push di`), a near variable (`mov di
+    ; push ds ; push di`), or a frame address (`lea di ;
+    push ss ; push di`, see lea_str_arm). Any relocated
+    instruction stays bytes.
+    """
+    if index + 3 > len(insns):
+        return None
+    first, second, third = insns[index:index + 3]
+    if first.mnemonic == "mov" and not first.reloc \
+            and first.raw[:1] == b"\xbf" and len(first.raw) == 3 \
+            and second.raw == b"\x0e" and not second.reloc \
+            and third.raw == b"\x57" and not third.reloc:
+        return ("lit", int.from_bytes(first.raw[1:3], "little"),
+                len(first.raw) + 2)
+    if first.mnemonic == "mov" and not first.reloc \
+            and first.raw[:1] == b"\xbf" and len(first.raw) == 3 \
+            and second.raw == b"\x1e" and not second.reloc \
+            and third.raw == b"\x57" and not third.reloc:
+        return ("mov", int.from_bytes(first.raw[1:3], "little"),
+                len(first.raw) + 2)
+    got = lea_str_arm(insns, index)
+    if got is not None:
+        depth, length = got
+        return ("lea", depth, length)
+    return None
+
+
+def word_push_arg(insns: List[Insn], index: int
+                  ) -> Optional[Tuple[str, int, int]]:
+    """(kind, value, byte length, insn count) for one pushed word.
+
+    Item 6 statement catalog. `mov ax, N ; push ax`
+    (immediate), `push word [bp-N]` (frame local), or
+    `push [w]` / `mov ax, [w] ; push ax` (global) - the
+    index/count operands of Copy. Any relocated
+    instruction stays bytes.
+    """
+    if index >= len(insns):
+        return None
+    first = insns[index]
+    if first.reloc:
+        return None
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+            and len(first.raw) == 3 \
+            and index + 1 < len(insns) \
+            and insns[index + 1].raw == b"\x50" \
+            and not insns[index + 1].reloc:
+        return ("imm", int.from_bytes(first.raw[1:3], "little"), 4, 2)
+    if first.mnemonic == "push" and not first.reloc:
+        if len(first.raw) == 4 and first.raw[:2] == b"\xff\xb6":
+            depth = int.from_bytes(first.raw[2:4], "little",
+                                   signed=True)
+            if depth < 0:
+                return ("local", -depth, 4, 1)
+            return None
+        if len(first.raw) == 3 and first.raw[:2] == b"\xff\x76":
+            depth = int.from_bytes(first.raw[2:3], "little",
+                                   signed=True)
+            if depth < 0:
+                return ("local", -depth, 3, 1)
+            return None
+        if len(first.raw) == 4 and first.raw[:2] == b"\xff\x36":
+            return ("mov", int.from_bytes(first.raw[2:4],
+                                          "little"), 4, 1)
+        return None
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xa1" \
+            and len(first.raw) == 3 \
+            and index + 1 < len(insns) \
+            and insns[index + 1].raw == b"\x50" \
+            and not insns[index + 1].reloc:
+        return ("mov", int.from_bytes(first.raw[1:3], "little"), 6, 2)
+    return None
+
+
+def str_expr_def(insns: List[Insn], index: int,
+                 helpers: Dict[int, HelperShape]
+                 ) -> Optional[Tuple[str, int, Tuple, int]]:
+    """(core, temp, inputs, byte length) opening a string chain.
+
+    Item 6 statement catalog. The accumulator-defining call
+    of a string expression (probes Q2/Q3 in
+    build/tmp/strexpr_probe.py, game 0D57:05A7): an explicit
+    frame-temp destination arm plus inputs plus the core -
+
+        lea di, [bp-D] ; push ss ; push di (temp T)
+        <src arm> [plus index/count for Copy]
+        call far concat/copy core
+
+    `concat`/`copy` take (T, src); `copy_fn` takes (T, src,
+    index, count) with index/count as pushed words (see
+    word_push_arg). Cores match by fingerprint; temp
+    depths resolve at the row. Any relocated instruction
+    stays bytes.
+    """
+    got = str_chain_arm(insns, index)
+    if got is None or got[0] != "lea":
+        return None
+    _, temp, armlen = got
+    pos = index + 3
+    src = str_chain_arm(insns, pos)
+    if src is None:
+        return None
+    pos += 3
+    if pos >= len(insns):
+        return None
+    call = None
+    inputs: Tuple = (src,)
+    nxt = insns[pos]
+    if nxt.mnemonic == "lcall" and nxt.far_call is not None:
+        found = helpers.get(nxt.far_call[1])
+        if found is not None and found.name == "str_copy":
+            call = nxt
+            core = "copy"
+            pos += 1
+        else:
+            return None
+    else:
+        idx = word_push_arg(insns, pos)
+        if idx is None:
+            return None
+        pos += idx[3]
+        cnt = word_push_arg(insns, pos)
+        if cnt is None:
+            return None
+        pos += cnt[3]
+        if pos >= len(insns):
+            return None
+        call = insns[pos]
+        if call.mnemonic != "lcall" or call.far_call is None:
+            return None
+        found = helpers.get(call.far_call[1])
+        if found is None or found.name != "str_copy_fn":
+            return None
+        core = "copyfn"
+        inputs = (src, idx, cnt)
+        pos += 1
+    length = sum(len(ins.raw) for ins in insns[index:pos])
+    return core, temp, inputs, length
+
+
+def str_expr_append(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape]
+                    ) -> Optional[Tuple[Tuple[str, int], int]]:
+    """(src arm, byte length) appending to an open chain temp.
+
+    Item 6 statement catalog. One source arm plus the
+    append core (probes Q3 in build/tmp/strexpr_probe.py,
+    game 0D57:05B8): the destination is the chain's open
+    temp, implicit. Any relocated instruction stays bytes.
+    """
+    src = str_chain_arm(insns, index)
+    if src is None:
+        return None
+    pos = index + 3
+    if pos >= len(insns):
+        return None
+    call = insns[pos]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_append":
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:pos + 1])
+    return (src[0], src[1]), length
+
+
+def str_expr_tail(insns: List[Insn], index: int,
+                  helpers: Dict[int, HelperShape]
+                  ) -> Optional[Tuple[str, int, int, int]]:
+    """(dst kind, dst, maxlen, length) closing a chain.
+
+    Item 6 statement catalog. A destination arm plus
+    `mov ax, maxlen ; push ax` plus the bounded-copy call
+    with no source arm (probes Q2/Q3 in
+    build/tmp/strexpr_probe.py): the source is the chain's
+    open temp, implicit. Any relocated instruction stays
+    bytes.
+    """
+    arm = str_chain_arm(insns, index)
+    if arm is None:
+        return None
+    kind, val, _ = arm
+    pos = index + 3
+    if pos + 2 >= len(insns):
+        return None
+    mov_ax, push_ax, call = insns[pos:pos + 3]
+    if mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+            or mov_ax.reloc or push_ax.raw != b"\x50" \
+            or push_ax.reloc:
+        return None
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_insert":
+        return None
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in insns[index:pos + 2]) \
+        + len(call.raw)
+    return kind, val, maxlen, length
+
+
+def _adv_chain(insns: List[Insn], pos: int, bytelen: int) -> Optional[int]:
+    """Index past the instructions covering bytelen bytes, else None."""
+    total = 0
+    while pos < len(insns) and total < bytelen:
+        total += len(insns[pos].raw)
+        pos += 1
+    return pos if total == bytelen else None
+
+
+def str_expr_chain(insns: List[Insn], index: int,
+                   helpers: Dict[int, HelperShape]
+                   ) -> Optional[Tuple[int, list, str, int, int, int]]:
+    """(temp, parts, dst kind, dst, maxlen, length) for `D := expr`.
+
+    Item 6 statement catalog. One string-expression chain,
+    matched atomically (probes Q2/Q3 in
+    build/tmp/strexpr_probe.py, game 0D57:05A7): a definer
+    (see str_expr_def) plus any number of accumulator
+    appends (see str_expr_append) plus the assignback (see
+    str_expr_tail), all strictly adjacent - a gap means a
+    separate statement, and an unclosed chain stays bytes
+    (the order gate would strand its literals otherwise).
+    Parts list the rendered inputs in order: ("src", kind,
+    val) and ("copyfn", src, idx, cnt) tuples.
+    """
+    try:
+        got = str_expr_def(insns, index, helpers)
+    except Exception:
+        return None
+    if got is None:
+        return None
+    core, temp, inputs, deflen = got
+    pos = _adv_chain(insns, index, deflen)
+    if pos is None:
+        return None
+    if core == "copyfn":
+        _, src, idx, cnt = inputs
+        parts: list = [("copyfn", src, idx, cnt)]
+    else:
+        parts = [("src",) + inputs[0]]
+    while True:
+        try:
+            got = str_expr_append(insns, pos, helpers)
+        except Exception:
+            got = None
+        if got is None:
+            break
+        (src_kind, src_val), alen = got
+        pos = _adv_chain(insns, pos, alen)
+        if pos is None:
+            return None
+        parts.append(("src", src_kind, src_val))
+    try:
+        got = str_expr_tail(insns, pos, helpers)
+    except Exception:
+        return None
+    if got is None:
+        return None
+    dst_kind, dst, maxlen, taillen = got
+    stop = _adv_chain(insns, pos, taillen)
+    if stop is None:
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:stop])
+    return temp, parts, dst_kind, dst, maxlen, length
+
+
 def str_const_assign(insns: List[Insn], index: int,
                      helpers: Dict[int, HelperShape]
                      ) -> Optional[Tuple[int, int, int, int]]:

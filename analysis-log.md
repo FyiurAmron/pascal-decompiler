@@ -5261,3 +5261,12 @@ and (25, 0) throughout and are omitted.
   host vars would close a uses cycle) pending a split-uses
   decode design; 1B4C stays verbatim OBJ by design. Static
   273, DOSBox 80 green.
+- String-expression chains, atomic 2026-10-15: concat/copy
+  defs (explicit temp) plus accumulator appends plus the
+  assignback match as one statement (probes Q2/Q3 in
+  build/tmp/strexpr_probe.py; Insert ambiguity resolved by
+  own-helper-plus-index-push in build/tmp/strstmt_probe.py).
+  Scratch temps (unnamed, never read back), no branches
+  inside, destination capacity checks; unclosed chains stay
+  bytes. 0573 converts with `A0 := A0 + ';'` and
+  `L524 := L524 + L518`. Static 274 green.

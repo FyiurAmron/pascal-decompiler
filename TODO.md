@@ -365,7 +365,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      exact; counts are not - parked for a loop-bound design
      pass); 1B4C stays verbatim OBJ by design (patched
      Crt); 0D57/13ED park behind the host-cycle rule
-     pending split-uses decode.
+     pending split-uses decode. DONE string-expression
+     chains (atomic def/append/assignback with scratch
+     temps, probes Q2/Q3; 0573 converts with
+     `A0 := A0 + ';'`).
      DONE variable model v1 (strings + pads; scalars and
      capped stay pad): 0004 converts in memory, 17C6 still
      OMFs on 02C6 as designed.
