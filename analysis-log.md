@@ -5463,3 +5463,11 @@ and (25, 0) throughout and are omitted.
   build/tmp/condchain_probe.py: TPC keeps the jump into
   the chain start). 0D57 37/49 to 38/49 (4FB0's first
   chain). Static 309 green, DOSBox 80/2 green.
+- Unit-wide callee interfaces 2026-10-16: every body's
+  recovered slots feed _SpanCtx.params, activating the
+  caller-arg row for units (const-string and
+  caller-frame-string arguments were already spelled;
+  only the interface table was empty). 0D57 38/49 to
+  39/49 (345B `P1B83('pomoc')` against the converted
+  callee's forward). Static 310 green, DOSBox 80/2
+  green.

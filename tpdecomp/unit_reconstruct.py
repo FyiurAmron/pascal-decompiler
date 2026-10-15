@@ -3404,7 +3404,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if hit is None:
             return "next"
         target, args, byte_length = hit
-        slots = ctx.params[target]
+        slots = ctx.params.get(target)
+        if slots is None:
+            return "next"
         declarable = [s for s in slots
                       if not s.is_link and not s.is_result]
         stop = take(pos, byte_length)
@@ -6078,13 +6080,28 @@ def reconstruct_linked_unit(
         bodies.append((lines, {}))
         needs_check.append(needs)
 
-    for procedure, start, end, instructions, needs, sub_sp, ret, \
-            body_start, body_end, needs_rec in middles:
+    # Callee interfaces for caller rows: recover every
+    # body's slots up front (same call as in the loop
+    # below) so _SpanCtx.params names call targets
+    # unit-wide. Recovery failures map to None and stay
+    # out of params (an unknown interface never renders
+    # arguments); argless bodies map to ().
+    recovered: Dict[int, object] = {}
+    for _, start, _, instructions, _, _, ret, _, _, needs_rec in middles:
         if needs_rec:
             totals, shapes_ = caller_map.get(start, ([], []))
             got, _ = recover_params(instructions, ret, far_of[start],
                                     totals, variables, helper_map,
                                     push_shapes=shapes_)
+            recovered[start] = got
+        else:
+            recovered[start] = ()
+    callee_params = {start: slots for start, slots in recovered.items()
+                     if slots is not None}
+    for procedure, start, end, instructions, needs, sub_sp, ret, \
+            body_start, body_end, needs_rec in middles:
+        if needs_rec:
+            got = recovered.get(start)
             if got is None:
                 note_span(start, "recover")
                 if span_census is None and not partial:
@@ -6138,7 +6155,8 @@ def reconstruct_linked_unit(
                        run_ranges, tuple(starts), unit_entries,
                        unit_entries, code_units, system_seg, paragraph,
                        body_start, body_end, sigs or {},
-                       arrays, frame_locals=locals_map,
+                       arrays, params=callee_params,
+                       frame_locals=locals_map,
                        pointer_layouts=layouts,
                        string_caps=string_caps,
                        frame_caps=frame_caps, slots=slots,

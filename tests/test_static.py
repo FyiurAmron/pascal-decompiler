@@ -576,7 +576,7 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (38, 49, "shapes")
+    assert census["TPD0D57.PAS"] == (39, 49, "shapes")
     assert census["TPD13ED.PAS"] == (10, 15, "shapes")
     assert census["TPD17C6.PAS"] == (7, 11, "shapes")
 
@@ -3142,6 +3142,38 @@ def test_chain_conditional_entry_commits():
     shapes = _span_shapes(full, ctx)
     assert shapes is not None
     assert shapes.flats[0x300][1] == ["  LD := '*' + LD;"]
+    assert shapes.order == [0x42]
+
+
+def test_param_call_names_const_arg():
+    """A call with a const string argument renders (game 0D57:345B).
+
+    Callee interfaces recovered unit-wide let caller rows
+    spell arguments: a hoisted short-string constant
+    through the manual-far shape renders `P0400('pomoc');`
+    and claims the literal.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    body = [Insn(0x300, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x303, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x304, bytes.fromhex("57"), "push", "di"),
+            Insn(0x305, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x306, bytes.fromhex("e8f70f"), "call", "0x400",
+                 branch_target=0x400),
+            Insn(0x309, bytes.fromhex("5d"), "pop", "bp")]
+    record = {0x42: b"pomoc"}
+    ctx = _SpanCtx(
+        {}, {}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300, 0x400), {0xD57: {0x400: {}}},
+        {0xD57: {0x400: {}}}, {}, None, 0xD57, 0x300,
+        0x30A, {}, {},
+        params={0x400: (ParamSlot(6, 4, False, "string", None),)})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  P0400('pomoc');"]
     assert shapes.order == [0x42]
 
 
