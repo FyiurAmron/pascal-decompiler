@@ -1740,6 +1740,55 @@ def long_cond(insns: List[Insn], index: int
     if got is None or index + 5 > len(insns):
         return None
     hi, hiv = got
+    if hiv == -1 and index + 8 <= len(insns):
+        # Far taken-first `<=` (probe LN10 in
+        # build/tmp/longle10_probe.py, game site 1610): one
+        # check split in hi/lo halves, each threading
+        # taken-to-BODY plus a far transfer to JOIN -
+        #
+        #     cmp hi, hiv ; jl BODY ; jle NEXT ; jmp JOIN
+        #     cmp lo, lov ; jbe BODY ; jmp JOIN
+        #
+        # with BODY past the second transfer. Only this
+        # threading occurs; anything else stays bytes. Every
+        # transfer must clear short range (near joins thread
+        # transferless, like all far forms).
+        jcc1, jcc2 = insns[index + 1], insns[index + 2]
+        hi_tr, lotest, lojcc, lotr = insns[index + 3:index + 7]
+        nxt = insns[index + 7] if index + 7 < len(insns) else None
+        if _long_jcc(jcc1, "jl") and _long_jcc(jcc2, "jle") \
+                and jcc2.branch_target == lotest.addr \
+                and hi_tr.mnemonic == "jmp" and not hi_tr.reloc \
+                and hi_tr.raw[:1] == b"\xe9" \
+                and len(hi_tr.raw) == 3 \
+                and hi_tr.branch_target is not None \
+                and lotest.mnemonic == "cmp" and not lotest.reloc:
+            got_lo = _long_cmp(lotest)
+            if got_lo is not None:
+                lo2, lov2 = got_lo
+                if lo2 + 2 == hi \
+                        and _long_jcc(lojcc, "jbe") \
+                        and lojcc.branch_target is not None \
+                        and lotr.mnemonic == "jmp" \
+                        and not lotr.reloc \
+                        and lotr.raw[:1] == b"\xe9" \
+                        and len(lotr.raw) == 3 \
+                        and lotr.branch_target is not None \
+                        and lotr.branch_target == hi_tr.branch_target \
+                        and jcc1.branch_target == lotr.end \
+                        and lojcc.branch_target == lotr.end \
+                        and nxt is not None and nxt.addr == lotr.end \
+                        and lotr.branch_target - lotr.end > 122 \
+                        and lotr.branch_target - hi_tr.end > 122:
+                    join = lotr.branch_target
+                    value = hiv * 0x10000 + (lov2 if lov2 >= 0
+                                             else lov2 + 0x10000)
+                    if value >= 0x80000000:
+                        value -= 0x100000000
+                    length = sum(len(ins.raw)
+                                 for ins in insns[index:index + 7])
+                    return ("long", lo2, value, True, 2, "le",
+                            join, length)
     jcc1, jcc2, cmplo, jcc3 = insns[index + 1:index + 5]
     if cmplo.mnemonic != "cmp":
         return None

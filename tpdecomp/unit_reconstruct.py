@@ -1417,6 +1417,50 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         return ("commit", stop)
 
+    def attempt_long_far(pos):
+        first = instructions[pos]
+        # A far taken-first LongInt `<=` (probe LN10 in
+        # build/tmp/longle10_probe.py, game site 1610): one
+        # check split in hi/lo halves, each threading
+        # taken-to-BODY plus a far transfer to JOIN. Near
+        # forms belong to long_if above (their spans carry no
+        # transfers); anything failing keeps today's bytes.
+        try:
+            got = long_cond(instructions, pos)
+        except Exception:
+            got = None
+        if got is None or got[0] != "long":
+            return "next"
+        form, lo, value, is_imm, width, op, target, length = got
+        stop = take(pos, length)
+        if stop is None or stop <= pos + 5:
+            return "next"
+        if not any(instructions[k].raw[:1] == b"\xe9"
+                   for k in range(pos, stop)):
+            return "next"
+        header_stop = instructions[stop - 1].end
+        text = if_cond_text(got, ctx.variables, ctx.prefix) \
+            if stop is not None else None
+        if text is None:
+            return "next"
+        header = f"  if {text} then"
+        if len(header) > _STATEMENT_CAP:
+            return "next"
+        tail = else_tail_ok(first.addr, header_stop, target)
+        join = tail[1] if tail is not None else target
+        if not far_then_body_ok(first.addr, header_stop, join):
+            return "next"
+        if tail is not None:
+            else_start, join, tail_start = tail
+            tpos = by_addr.get(tail_start)
+            if tpos is not None:
+                consumed.add(tpos)
+        consumed.update(range(pos, stop))
+        found.conds[first.addr] = (join, header, header_stop)
+        if tail is not None:
+            found.elses[first.addr] = tail
+        return ("commit", stop)
+
     def attempt_str_assign(pos):
         first = instructions[pos]
         try:
@@ -2441,6 +2485,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("len_if", attempt_len_if),
         ("arith_if", attempt_arith_if),
         ("long_if", attempt_long_if),
+        ("long_far", attempt_long_far),
         ("str_assign", attempt_str_assign),
         ("random", attempt_random),
         ("random_add", attempt_random_add),
@@ -2787,6 +2832,14 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
             if addr in used}
     dead_defs = {f"  {name}:" for addr, name in pascal_labels.items()
                  if addr not in used}
+    # Dead label definitions drop before peephole/fusion: they
+    # filter after anyway, but chain-internal dead labels (a far
+    # string-plus-long `and` like 129D 1610, whose inner test
+    # and body open on branch targets) would veto the text
+    # fusion that removes the nesting. Live labels stay and
+    # still veto, preserving external gotos.
+    source_ids = [line for line in source_ids
+                  if line.text not in dead_defs]
     or_lines = {line for _, _, header in shapes.ors.values()
                 for line in header}
     texts = [line.text for line in source_ids]

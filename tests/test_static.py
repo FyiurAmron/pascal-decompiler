@@ -713,8 +713,8 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (565, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2361, 10)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -5790,7 +5790,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert sum(1 for line in unit.splitlines() if " or " in line
                and line.strip().startswith("if ")) == 41
     assert len(re.findall(r"^\s*if \(.*\) and \(.*\) then( begin)?$",
-                          unit, re.M)) == 241
+                          unit, re.M)) == 246
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (now a two-way or-exit,
     # `until (G01D8 = 0) or (G01D6 = 1000)`) plus three
@@ -5811,7 +5811,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert "        until 10 * TPD1BC4.G01C0 > TPD1BC4.G0224;" in unit.splitlines()
     assert "    until (TPD1BC4.G01D8 = 0) or (TPD1BC4.G01D6 = 1000);" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 561
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 556
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 170
@@ -5895,7 +5895,7 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
     for num in (6, 8, 7):
         assert f"    until TPD1BC4.G01D6 <> {num};" in unit.splitlines()
     assert "  until TPD1BC4.G01D6 <> 13;" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 122
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 120
     # Fused `and` headers keep every condition text once, so the
     # 93 string conditions tally as occurrences in non-or `if`
     # lines, not line heads.

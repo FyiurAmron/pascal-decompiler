@@ -5151,3 +5151,23 @@ and (25, 0) throughout and are omitted.
   test-side recognition like the sum shape. Effect with all
   gates green: 129D (2359, 40) to (2361, 10) - only the
   1610 mixed site remains.
+- Long far-`le` plus dead-label fusion 2026-10-15: the 1610
+  mixed site was one check split in two - `LongVar <= -10`
+  lowers hi-half (`cmp hi,-1; jl BODY; jle NEXT; jmp JOIN`)
+  plus lo-half (`cmp lo,-10; jbe BODY; jmp JOIN`), probe
+  LN10 in build/tmp/longle10_probe.py reproduces the
+  threading exactly under both toolchains, and [21E]/[220]
+  already load/store as one Longint pair elsewhere. New
+  long_cond far branch plus attempt_long_far row render the
+  terminal natively (near forms still belong to long_if;
+  every transfer must clear short range like all far
+  forms). The nested pair then fuses to the source's plain
+  two-disjunct `and` - user-confirmed byte-perfect idiom -
+  once dead label definitions drop before (not after)
+  and-fusion: chain-internal dead labels (inner test and
+  body open on branch targets) vetoed the text fusion while
+  filtering after anyway; live labels still veto,
+  preserving external gotos. Same fix fuses 4 siblings in
+  129D and 2 in 0F5D. Effect: 129D (2361, 10) to
+  (2348, 0), 0F5D (565, 0) to (561, 0), zero asm/gotos in
+  both units.

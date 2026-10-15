@@ -114,14 +114,14 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      take transfer terminals (probes RAND/RANDFAR - 129D
      until-and/or sites fold), near elses convert direct
      (129D site 1399);
-     129D stands at (2361, 10) with 1 asm site and zero
-     gotos (Random drains convert plain via random_sub_call
-     - the long-sub cwd was a probe-filter artifact all
-     along: scripts grepped `cwd`, the disassembler prints
-     `cdq`): only the mixed or(and) at 1610 remains, with
-     its Y-test falsification record in analysis-log.md
-     (mem-direct Word-vs-neg unreproducible - probes
-     YPLAIN/YAND/ORMIX70/Y246/chain246/OT246F).
+     129D stands at (2348, 0) with zero asm sites and zero
+     gotos: the mixed or(and) at 1610 was one Longint
+     `<= -10` check split in hi/lo halves (probe LN10 in
+     build/tmp/longle10_probe.py reproduces the threading
+     exactly), and dead label definitions dropping before
+     and-fusion unblock the source's plain two-disjunct `and`
+     (plus 4 sibling fusions in 129D and 2 in 0F5D, which
+     moves to (561, 0)).
 
 5. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 3's
