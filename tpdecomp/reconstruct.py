@@ -1359,24 +1359,41 @@ def _pascal_string_runs_cached(
         # rule, have the final word on false positives.
         anchored = []
         for start in sorted(anchored_starts):
-            if not 0 <= start < size or not chain_count[start]:
+            if not 0 <= start < size:
                 continue
-            count, end = chain_count[start], chain_end[start]
-            length = data[start]
-            if (count >= 2 and end - start >= 20) \
-                    or (count == 1 and length >= 12) \
-                    or (count == 1 and start == 0
-                        and (length >= 4 or end == size)):
+            if data[start]:
+                if not chain_count[start]:
+                    continue
+                count, end = chain_count[start], chain_end[start]
+                length = data[start]
+                if (count >= 2 and end - start >= 20) \
+                        or (count == 1 and length >= 12) \
+                        or (count == 1 and start == 0
+                            and (length >= 4 or end == size)):
+                    continue
+                pos, printable = start, True
+                while pos < end:
+                    text = data[pos + 1:pos + data[pos] + 1]
+                    if any(byte < 0x20 or byte > 0x7E for byte in text):
+                        printable = False
+                        break
+                    pos += data[pos] + 1
+                if printable:
+                    anchored.append((start, end, count))
                 continue
-            pos, printable = start, True
-            while pos < end:
-                text = data[pos + 1:pos + data[pos] + 1]
-                if any(byte < 0x20 or byte > 0x7E for byte in text):
-                    printable = False
-                    break
-                pos += data[pos] + 1
-            if printable:
-                anchored.append((start, end, count))
+            # A length-0 record (probe E2 in
+            # build/tmp/emptystr_probe.py: a `''` literal
+            # operand pools `db 0`, referenced through the
+            # same `mov di` plus `push cs` arm as any
+            # literal): only a `push cs` anchored start
+            # qualifies, never a bare byte - and only
+            # leftover space, with the record's own byte
+            # clearing the code-offset gate like every
+            # phase-one record.
+            end = start + 1
+            if end > size or pref[end] - pref[start]:
+                continue
+            anchored.append((start, end, 1))
         anchored.sort(key=lambda item: (-preferred_count[item[0]],
                                         -item[2],
                                         -(item[1] - item[0]), item[0]))

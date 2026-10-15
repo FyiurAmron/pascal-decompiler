@@ -4050,7 +4050,10 @@ def test_unit_strings_catalogue_unit_literal_pools(bombki_segments, otchlan_segm
     far-pointer use anchors sub-threshold chains and singles)
     add only anchored records: 17C6 gains `+`/`-`/`tst`,
     0D57 twenty menu/config fragments, 13ED seven - BOMBKI
-    gains none.
+    gains none. Length-0 records (probe E2 in
+    build/tmp/emptystr_probe.py: a `''` literal operand pools
+    `db 0`) anchor the same way: 0D57 and 13ED gain one each
+    (their tiling-blocking `00` bytes, both `mov di` loaded).
     """
     from tpdecomp.segments import qualify_segments, unit_strings
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -4068,7 +4071,7 @@ def test_unit_strings_catalogue_unit_literal_pools(bombki_segments, otchlan_segm
     other = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     tallies = {seg.paragraph: len(unit_strings(other, seg.paragraph))
                for seg in otchlan_segments if seg.kind == "unit"}
-    assert tallies == {0xCFB: 15, 0xD57: 192, 0x13ED: 170, 0x17C6: 201,
+    assert tallies == {0xCFB: 15, 0xD57: 193, 0x13ED: 171, 0x17C6: 201,
                        0x1B44: 1, 0x1B4C: 27, 0x1CDD: 48}
     keyboard = unit_strings(other, 0x1CDD)
     assert [bytes(r.text) for r in keyboard[:3]] == [b"a", b"b", b"c"]
@@ -6756,6 +6759,17 @@ def test_pascal_string_runs_admits_anchored_shorts():
     assert _pascal_string_runs(bytes.fromhex("0100"),
                                anchored_starts={0}) == []
     assert _pascal_string_runs(blob, anchored_starts={99}) == []
+    # Length-0 records (probe E2 in build/tmp/emptystr_probe.py:
+    # a `''` literal operand pools `db 0`): an anchored `00`
+    # byte joins as one empty record; unanchored it stays out,
+    # and a code-offset gate on its own byte still vetoes it.
+    assert _pascal_string_runs(bytes.fromhex("000d") + b"koniec pliku!",
+                               anchored_starts={0}) == [
+        (0, [(0, b"")]), (1, [(1, b"koniec pliku!")])]
+    assert _pascal_string_runs(bytes.fromhex("000d") + b"koniec pliku!") == [
+        (1, [(1, b"koniec pliku!")])]
+    assert _pascal_string_runs(bytes.fromhex("00"), anchored_starts={0},
+                               code_offsets={0}) == []
 
 
 def test_anchored_shorts_tile_17c6_gaps(otchlan_analysis):
@@ -6784,6 +6798,35 @@ def test_anchored_shorts_tile_17c6_gaps(otchlan_analysis):
         while cursor < hi:
             assert cursor in by_off, hex(cursor)
             cursor += len(by_off[cursor]) + 1
+        assert cursor == hi
+
+
+def test_anchored_empty_strings_tile_0d57_13ed_gaps():
+    """0D57's and 13ED's untiled gaps are one empty literal each.
+
+    A single `00` byte (a `''` literal operand - probe E2 in
+    build/tmp/emptystr_probe.py pools exactly `db 0`) sits
+    ahead of each segment's final string run, both `mov di`
+    loaded through a `push cs` Write arm - so unit_strings
+    anchors both, and each segment's last gap tiles exactly
+    afterward.
+    """
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.segments import analyse_unit, unit_strings
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    for paragraph, gap in ((0x0D57, (0x1F25, 0x1F34)),
+                            (0x13ED, (0x2AE7, 0x2B96))):
+        recs = {r.offset: r.text for r in unit_strings(data, paragraph)}
+        assert recs[gap[0]] == b""
+        analysis = analyse_unit(data, paragraph)
+        base = paragraph * 16
+        seg = mz.image[base:base + analysis.size]
+        lo, hi = gap
+        cursor = lo
+        while cursor < hi:
+            assert cursor in recs, hex(cursor)
+            cursor += len(recs[cursor]) + 1
         assert cursor == hi
 
 
