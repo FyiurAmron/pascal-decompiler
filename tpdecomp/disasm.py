@@ -1102,6 +1102,212 @@ def str_expr_chain(insns: List[Insn], index: int,
     return temp, parts, dst_kind, dst, maxlen, length
 
 
+def sweep_table_bounds(instructions: Sequence[Insn], scope: object = None
+                       ) -> Dict[Tuple[object, str, int], int]:
+    """(scope, space, id) -> max loop bound for table counts.
+
+    Item 6 statement catalog. Equality compares against a
+    counter (`cmp [bp-N]/[w], B` plus `je`/`jne`, either
+    direction) observe the bound touched, so a 0-based
+    table indexed by it holds bound + 1 elements (probe B1
+    in build/tmp/arraybase_probe.py: 1-based arrays fold
+    the base instead, so an unadjusted base reads
+    0-based). Counters live per frame: scope tags the
+    span, so same-numbered locals in different frames
+    never merge (and frameless main contributes no
+    locals). Relational jumps stay out (directional
+    ambiguity is future work); the maximum over all
+    observations wins deterministically, and the link
+    gates arbitrate exactness.
+    """
+    bounds = {}
+    for first, second in zip(instructions, instructions[1:]):
+        if first.mnemonic != "cmp" or first.reloc or second.reloc \
+                or second.mnemonic not in ("je", "jne") \
+                or second.branch_target is None:
+            continue
+        counter = None
+        value = 0
+        if len(first.raw) == 4 and first.raw[:2] == b"\x80\x7e":
+            disp = int.from_bytes(first.raw[2:3], "little",
+                                  signed=True)
+            if disp < 0 and scope != "main":
+                counter = (scope, "local", -disp)
+            value = first.raw[3]
+        elif len(first.raw) == 5 and first.raw[:2] == b"\x80\x3e":
+            counter = (scope, "global", int.from_bytes(first.raw[2:4],
+                                                       "little"))
+            value = first.raw[4]
+        elif len(first.raw) == 4 and first.raw[:2] == b"\x83\x7e":
+            disp = int.from_bytes(first.raw[2:3], "little",
+                                  signed=True)
+            if disp < 0 and scope != "main":
+                counter = (scope, "local", -disp)
+            value = first.raw[3]
+        elif len(first.raw) == 5 and first.raw[:2] == b"\x80\xbe":
+            disp = int.from_bytes(first.raw[2:4], "little",
+                                  signed=True)
+            if disp < 0 and scope != "main":
+                counter = (scope, "local", -disp)
+            value = first.raw[4]
+        elif len(first.raw) == 6 and first.raw[:2] == b"\x81\xbe":
+            disp = int.from_bytes(first.raw[2:4], "little",
+                                  signed=True)
+            if disp < 0 and scope != "main":
+                counter = (scope, "local", -disp)
+            else:
+                continue
+            value = int.from_bytes(first.raw[4:6], "little")
+        if counter is None:
+            continue
+        if counter not in bounds or value > bounds[counter]:
+            bounds[counter] = value
+    return bounds
+
+
+def sweep_table_uses(instructions: Sequence[Insn], scope: object = None
+                     ) -> List[Tuple[Tuple[object, str, int], int,
+                                      Optional[int], int]]:
+    """(counter, factor, base-or-None, endpos) per index chain.
+
+    Item 6 statement catalog. Scaled-index computations
+    (probes W1/W2 in build/tmp/tableidx_probe.py, game
+    17C6:02C6/13ED:004A): `mov al, MEM ; xor ah, ah ;
+    mov dx, K ; mul dx ; mov di, ax`, optionally `add di,
+    BASE`, with MEM a byte counter (frame-local depth or
+    data offset, scope-tagged like the bounds). Game
+    shl-scaled chains (`shl di, 1` after a word load) are
+    future work; consumers attach tables by (factor, base).
+    """
+    uses = []
+    n = len(instructions)
+    pos = 0
+    while pos + 5 <= n:
+        window = instructions[pos:pos + 6]
+        first = window[0]
+        counter = None
+        if first.mnemonic == "mov" and not first.reloc:
+            if first.raw[:1] == b"\xa0" and len(first.raw) == 3:
+                counter = (scope, "global", int.from_bytes(
+                    first.raw[1:3], "little"))
+            elif first.raw[:2] == b"\x8a\x46" and len(first.raw) == 3:
+                disp = int.from_bytes(first.raw[2:3], "little",
+                                      signed=True)
+                if disp < 0 and scope != "main":
+                    counter = (scope, "local", -disp)
+            elif first.raw[:2] == b"\x8a\x86" and len(first.raw) == 4:
+                disp = int.from_bytes(first.raw[2:4], "little",
+                                      signed=True)
+                if disp < 0 and scope != "main":
+                    counter = (scope, "local", -disp)
+        if counter is None:
+            pos += 1
+            continue
+        xor, mov_dx, mul, mov_di = window[1:5]
+        if xor.raw != b"\x30\xe4" or xor.reloc \
+                or mov_dx.raw[:1] != b"\xba" \
+                or len(mov_dx.raw) != 3 or mov_dx.reloc \
+                or mul.raw != b"\xf7\xe2" or mul.reloc \
+                or mov_di.raw != b"\x8b\xf8" or mov_di.reloc:
+            pos += 1
+            continue
+        factor = int.from_bytes(mov_dx.raw[1:3], "little")
+        if not factor:
+            pos += 1
+            continue
+        end = pos + 5
+        base = None
+        if end < n:
+            add = instructions[end]
+            if not add.reloc and add.mnemonic == "add" \
+                    and add.raw[:2] == b"\x81\xc7" \
+                    and len(add.raw) == 4:
+                base = int.from_bytes(add.raw[2:4], "little")
+                end += 1
+        uses.append((counter, factor, base, end))
+        pos = end
+    return uses
+
+
+
+def indexed_str_assign(insns: List[Insn], index: int,
+                       helpers: Dict[int, HelperShape]
+                       ) -> Optional[Tuple[int, Tuple[str, int], int,
+                                                      int, int, int]]:
+    """(literal, counter, factor, base, maxlen, length) for `T[I] := 'lit'`.
+
+    Item 6 statement catalog. Table-assign through a
+    scaled index (probe W1 in build/tmp/tableidx_probe.py,
+    game 17C6:0320): a literal arm, an index chain (`mov
+    al, MEM ; xor ah, ah ; mov dx, K ; mul dx ;
+    mov di, ax`), `add di, BASE`, a near destination arm,
+    `mov ax, maxlen ; push ax`, and the bounded-copy call.
+    The table, counter, and capacity resolve at the row.
+    Any relocated instruction stays bytes.
+    """
+    lit = str_chain_arm(insns, index)
+    if lit is None or lit[0] != "lit":
+        return None
+    pos = index + 3
+    if pos + 5 > len(insns):
+        return None
+    load, xor, mov_dx, mul, mov_di = insns[pos:pos + 5]
+    counter = None
+    if load.mnemonic == "mov" and not load.reloc:
+        if load.raw[:1] == b"\xa0" and len(load.raw) == 3:
+            counter = ("global", int.from_bytes(load.raw[1:3],
+                                                "little"))
+        elif load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
+            disp = int.from_bytes(load.raw[2:3], "little",
+                                  signed=True)
+            if disp < 0:
+                counter = ("local", -disp)
+        elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
+            disp = int.from_bytes(load.raw[2:4], "little",
+                                  signed=True)
+            if disp < 0:
+                counter = ("local", -disp)
+    if counter is None:
+        return None
+    if xor.raw != b"\x30\xe4" or xor.reloc \
+            or mov_dx.raw[:1] != b"\xba" or len(mov_dx.raw) != 3 \
+            or mov_dx.reloc or mul.raw != b"\xf7\xe2" \
+            or mul.reloc or mov_di.raw != b"\x8b\xf8" \
+            or mov_di.reloc:
+        return None
+    factor = int.from_bytes(mov_dx.raw[1:3], "little")
+    if not factor:
+        return None
+    pos += 5
+    base = None
+    if pos < len(insns):
+        add = insns[pos]
+        if not add.reloc and add.mnemonic == "add" \
+                and add.raw[:2] == b"\x81\xc7" \
+                and len(add.raw) == 4:
+            base = int.from_bytes(add.raw[2:4], "little")
+            pos += 1
+    if base is None or pos + 5 > len(insns):
+        return None
+    push_ds, push_di, mov_ax, push_ax = insns[pos:pos + 4]
+    if push_ds.raw != b"\x1e" or push_ds.reloc \
+            or push_di.raw != b"\x57" or push_di.reloc \
+            or mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+            or mov_ax.reloc or push_ax.raw != b"\x50" \
+            or push_ax.reloc:
+        return None
+    call = insns[pos + 4]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_insert":
+        return None
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in insns[index:pos + 4]) \
+        + len(call.raw)
+    return lit[1], counter, factor, base, maxlen, length
+
+
 def str_const_assign(insns: List[Insn], index: int,
                      helpers: Dict[int, HelperShape]
                      ) -> Optional[Tuple[int, int, int, int]]:

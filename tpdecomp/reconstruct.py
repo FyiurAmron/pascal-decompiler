@@ -7427,6 +7427,7 @@ def _var_name_map(items, global_unit: Optional[str] = None
             if (kind in ("word", "integer") and size == 2)
             or (kind == "longint" and size == 4)
             or (kind == "pointer" and size == 4)
+            or (kind == "table")
             or kind in ("text", "string")}
 
 

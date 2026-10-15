@@ -5278,3 +5278,32 @@ and (25, 0) throughout and are omitted.
   table carries the spans column. 0D57 reads 23/49 shapes,
   13ED 5/15, 17C6 5/11, 0CFB 1/1. Zero behavior change
   without the flag (fast-fail preserved).
+- Exact data tables from loop bounds plus indexed Insert-assign 2026-10-15:
+  equality compares against a counter observe the bound (0-based tables
+  hold bound plus one; probe B1 in build/tmp/arraybase_probe.py proves
+  1-based arrays fold the base instead, so an unadjusted base reads
+  0-based), counters scope-tagged per frame (frameless main contributes
+  no locals), relational jumps declined; scaled-index uses sweep
+  (`mov al ; xor ; mov dx,K ; mul ; mov di,ax` plus optional explicit
+  base; word-counter and shl forms stay future) with element evidence
+  from consumers (Insert maxlen names string capacity, `[di+d]` its
+  width, `les` a pointer); unanimous evidence plus exact tiling
+  declares (read-only string elements size at stride minus one by
+  packed density), and `T[I] := 'lit'` renders through the layout
+  and the counter. Effect: 02C6/0386 convert (17C6 5/11 to 6/11;
+  0x457B declares array[0..10] of string[30]); game 0x1229/0x31CA
+  tables decline their overlaps conservatively. Static 280 green.
+- 17C6 wall survey 2026-10-15 (temporary span-debug instrumentation,
+  fully reverted): 072F aborts in word_const (record idiom: stride-15
+  table at 0x46C1 with word fields at +0/+2/+4 and string[8] at +6,
+  folded-base stores, indexed reads in expressions); 157F misses one
+  run literal (const-plus-lea args to cross-unit 13ED:3645, needs the
+  caller-locals model); 1ADF aborts in str_eq_local (converts almost
+  nothing); 274E aborts in the write row (file-target WriteLn with
+  local values plus tail); 2F05 aborts in the write row (Copy/Append
+  accumulator threading with implicit dest persistence per
+  helpers.py, unknown 124E core, 1F34 far calls). T1-T5 fingerprints
+  in build/tmp/strstmt_out.txt plus build/tmp/strfp_probe.py: Copy-fn
+  core takes an explicit result temp first, plain Copy/Append leave
+  the dest on the stack for chains (nominal retf pops), the assign
+  core is the 3-arg str_insert form.

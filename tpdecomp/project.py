@@ -19,7 +19,8 @@ from .stockunits import (PatchedUnit, identify_stock_unit,
                            scan_stock_windows, stock_entry_names,
                            whole_code_hits, window_entry_names)
 from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
-                                refine_global_items, sweep_pointer_fields,
+                                refine_global_items, sweep_data_tables,
+                                sweep_pointer_fields,
                                 sweep_string_capacities, unit_var_evidence)
 
 if TYPE_CHECKING:
@@ -1115,6 +1116,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         string_caps = sweep_string_capacities(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body))
+        table_layouts = sweep_data_tables(
+            data, [para for para in ordered if para not in cycled],
+            list(main_split.body))
         # Entries TPC provides itself stay undeclared: the standard
         # files (application Texts are always Assigned; the pair never is)
         # and foreign-unit data inside filler gaps (see
@@ -1154,6 +1158,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         sigs=seg_sigs, skip_vars=skip_vars,
                         pointer_layouts=pointer_layouts,
                         string_caps=string_caps,
+                        table_layouts=table_layouts,
                         span_census=guest_hits)
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
@@ -1171,6 +1176,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         sigs=seg_sigs, skip_vars=skip_vars,
                         pointer_layouts=pointer_layouts,
                         string_caps=string_caps,
+                        table_layouts=table_layouts,
                         span_census=guest_hits)
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
@@ -1199,7 +1205,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 globals_host=host_name, sigs=seg_sigs,
                 skip_vars=skip_vars, interface_deps=ideps,
                 pointer_layouts=pointer_layouts,
-                string_caps=string_caps, span_census=hits)
+                string_caps=string_caps, table_layouts=table_layouts,
+                span_census=hits)
             if census is not None:
                 _record_census(census, code_units[paragraph][0],
                                data, paragraph, hits or [])

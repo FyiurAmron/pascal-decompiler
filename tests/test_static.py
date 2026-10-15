@@ -2099,6 +2099,114 @@ def test_trivial_call_rejects_extra_args():
         ["  P3E2F(0);"]]
 
 
+def test_table_bounds_and_uses_shapes():
+    """Loop bounds and scaled-index uses (probes B1/W1/W2).
+
+    Equality compares against a byte/word counter observe
+    the bound (0-based tables hold bound + 1 - probe B1 in
+    build/tmp/arraybase_probe.py proves 1-based folds the
+    base instead); index chains scale (`mov al ; xor ;
+    mov dx,K ; mul ; mov di,ax`, optional `add di,BASE`).
+    Anything else - relational jumps, relocated bytes,
+    frameless-main locals - stays out.
+    """
+    from tpdecomp.disasm import sweep_table_bounds, sweep_table_uses
+    cmp_ = [Insn(0, bytes.fromhex("80befffe0a"), "cmp",
+                 "byte ptr [bp - 0x101], 0xa"),
+            Insn(5, bytes.fromhex("75d3"), "jne", "x",
+                 branch_target=0x2F3)]
+    assert sweep_table_bounds(cmp_, (0x17C6, 0x2C6)) == {
+        ((0x17C6, 0x2C6), "local", 0x101): 0xA}
+    assert sweep_table_bounds(cmp_, "main") == {}
+    assert sweep_table_bounds(cmp_[:1], (0, 0)) == {}
+    chain = [Insn(0, bytes.fromhex("8a86fffe"), "mov",
+                  "al, [bp - 0x101]"),
+             Insn(4, bytes.fromhex("30e4"), "xor", "ah, ah"),
+             Insn(6, bytes.fromhex("ba1f00"), "mov", "dx, 0x1f"),
+             Insn(9, bytes.fromhex("f7e2"), "mul", "dx"),
+             Insn(11, bytes.fromhex("8bf8"), "mov", "di, ax"),
+             Insn(13, bytes.fromhex("81c77b45"), "add",
+                  "di, 0x457b")]
+    assert sweep_table_uses(chain, (0x17C6, 0x2C6)) == [
+        (((0x17C6, 0x2C6), "local", 0x101), 0x1F, 0x457B, 6)]
+    assert sweep_table_uses(chain[:5], (0, 0)) == [
+        (((0, 0), "local", 0x101), 0x1F, None, 5)]
+
+
+def test_data_tables_declare_exact_arrays():
+    """0x457B declares array[0..10] of string[30] (game 17C6).
+
+    Bases, strides, and unanimous element evidence sweep
+    from index uses; loop bounds count 0-based; extents
+    tile exactly or decline. The declaration renders the
+    measured array; rows decline without a layout.
+    """
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.unit_reconstruct import (_carve_table_cells,
+                                           _global_record,
+                                           sweep_data_tables)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    art, split, _, _, _ = analyse(data)
+    tables = sweep_data_tables(data, [0x17C6], list(split.body))
+    assert tables[0x457B] == (11, 31, "string", 30)
+    from tpdecomp.reconstruct import _var_items
+    _, _, _, _, pre_relocs = analyse(data)
+    items = _var_items(data, split, pre_relocs)
+    carved = _carve_table_cells(items, tables)
+    assert ("table", 0x457B, 341) in carved
+    packed, names, _ = _global_record(
+        carved, table_layouts=tables)
+    assert names[0x457B] == ("G457B", "table")
+    assert "  G457B: array[0..10] of string[30];" in packed
+    assert _global_record(
+        [("table", 0x300, 341)], base=0x300,
+        table_layouts={}) is None
+
+
+def test_indexed_assign_through_scaled_index():
+    """`T[I] := 'lit'` (probe W1, game 17C6:0320).
+
+    Literal arm, `mov al ; xor ; mov dx,K ; mul ;
+    mov di,ax` index chain, explicit `add di,BASE`,
+    near destination, maxlen, bounded-copy call. The row
+    renders through the table layout and the counter.
+    """
+    helpers = {0xA84: HelperShape("str_insert", 0, False, "")}
+    from tpdecomp.disasm import indexed_str_assign
+    shape = [Insn(0, bytes.fromhex("bf0000"), "mov", "di, 0"),
+             Insn(3, b"\x0e", "push", "cs"),
+             Insn(4, b"\x57", "push", "di"),
+             Insn(5, bytes.fromhex("8a86fffe"), "mov",
+                  "al, [bp - 0x101]"),
+             Insn(9, bytes.fromhex("30e4"), "xor", "ah, ah"),
+             Insn(11, bytes.fromhex("ba1f00"), "mov", "dx, 0x1f"),
+             Insn(14, bytes.fromhex("f7e2"), "mul", "dx"),
+             Insn(16, bytes.fromhex("8bf8"), "mov", "di, ax"),
+             Insn(18, bytes.fromhex("81c77b45"), "add",
+                  "di, 0x457b"),
+             Insn(22, b"\x1e", "push", "ds"),
+             Insn(23, b"\x57", "push", "di"),
+             Insn(24, bytes.fromhex("b81e00"), "mov", "ax, 0x1e"),
+             Insn(27, b"\x50", "push", "ax"),
+             Insn(28, b"\x9a\x84\x0a\xae\x1b", "lcall", "x",
+                  reloc=True, far_call=(0x1BAE, 0xA84))]
+    assert indexed_str_assign(shape, 0, helpers) == (
+        0, ("local", 0x101), 0x1F, 0x457B, 0x1E, 33)
+    assert indexed_str_assign(shape, 1, helpers) is None
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    from tpdecomp.segments import analyse_unit
+    analysis = analyse_unit(data, 0x17C6)
+    mz = parse_mz(data)
+    base = 0x17C6 * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    bounds = dict(mz.relocation_segment_ranges())
+    real_helpers = shape_offsets(mz.image[0x1BAE * 16:bounds[0x1BAE] * 16])
+    insns = disassemble(seg[0x2C6:0x386], 0x2C6, set())
+    at = {i.addr: n for n, i in enumerate(insns)}
+    assert indexed_str_assign(insns, at[0x320], real_helpers) == (
+        0x2C2, ("local", 0x101), 0x1F, 0x457B, 0x1E, 33)
+
+
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
     """String equality compares: 160 in BOMBKI, setup plus jcc each.
 
