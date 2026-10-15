@@ -5424,3 +5424,15 @@ and (25, 0) throughout and are omitted.
   jump targets the until address, so the emitter balances
   it with a trailing label). Static 305 green, DOSBox
   80/2 green.
+- Chain temps in dead slots 2026-10-16: a chain
+  accumulator may reuse a slot with no reads outside the
+  chain (earlier reads belong to a previous incarnation,
+  later reads would consume garbage; redefinitions via
+  another definer or assignback dest stay honest; param
+  temps and named string/Text extents still veto).
+  17C6 6/11 to 7/11 (2F05 `L2318 := '*' + L2318`, whose
+  slot serves a second definer later). 0D57:1F43's first
+  chain commits the same way but waits on its second
+  chain's computed table-append; 13ED:3654 waits on the
+  lodsb/stosb param-copy variant. Static 307 green,
+  DOSBox 80/2 green.

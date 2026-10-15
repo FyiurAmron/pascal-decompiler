@@ -578,7 +578,7 @@ def test_unit_span_census_reports_progress():
     assert census["TPD0CFB.PAS"] == (1, 1, None)
     assert census["TPD0D57.PAS"] == (36, 49, "shapes")
     assert census["TPD13ED.PAS"] == (9, 15, "shapes")
-    assert census["TPD17C6.PAS"] == (6, 11, "shapes")
+    assert census["TPD17C6.PAS"] == (7, 11, "shapes")
 
 
 def test_audit_comment_wraps_partial_text():
@@ -606,7 +606,7 @@ def test_audit_comment_wraps_partial_text():
 def test_parked_wrappers_carry_partial_reconstruction():
     """OTCHLAN parked units embed their partial reconstruction.
 
-    17C6 (6/11) names a converted procedure inside the
+    17C6 (7/11) names a converted procedure inside the
     audit comment while braces stay balanced; fully
     decoded 0CFB carries no comment.
     """
@@ -615,7 +615,7 @@ def test_parked_wrappers_carry_partial_reconstruction():
     census: dict = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
     src = bundle["TPD17C6.PAS"]
-    assert ("{ Partial reconstruction: 6/11 spans convert "
+    assert ("{ Partial reconstruction: 7/11 spans convert "
             "(first gate: shapes);" in src)
     assert "procedure P02C6(A0: string);" in src
     assert src.count("{") == src.count("}")
@@ -2972,6 +2972,92 @@ def test_str_eq_repeat_closes_loop():
     assert shapes.repeats[0x301] == (
         0x300, 0x312, "  until S = 'x';")
     assert shapes.order == [0x42]
+
+
+def _chain_body(extra=()):
+    """Copy/append/assignback chain with a named temp (game 13ED:3694)."""
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    helpers = {0xA6A: HelperShape("str_copy", 8, False, ""),
+               0xAE9: HelperShape("str_append", 8, False, ""),
+               0xA84: HelperShape("str_insert", 8, False, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbe00fd"), "lea",
+                 "di, [bp - 0x300]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x309, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30A, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30B, bytes.fromhex("9a6a0aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA6A)),
+            Insn(0x310, bytes.fromhex("8dbe00fe"), "lea",
+                 "di, [bp - 0x200]"),
+            Insn(0x314, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x315, bytes.fromhex("57"), "push", "di"),
+            Insn(0x316, bytes.fromhex("9ae90aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xAE9)),
+            Insn(0x31B, bytes.fromhex("8dbe00fe"), "lea",
+                 "di, [bp - 0x200]"),
+            Insn(0x31F, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x320, bytes.fromhex("57"), "push", "di"),
+            Insn(0x321, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(0x324, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x325, bytes.fromhex("9a840aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA84))]
+    body = body + list(extra)
+    end = body[-1].addr + len(body[-1].raw)
+    return helpers, body, end
+
+
+def test_chain_dead_slot_commits():
+    """A chain temp in a dead named slot converts (game 17C6:2F05).
+
+    The accumulator temp needs no scratch anonymity when
+    nothing outside the chain observes it: a named slot
+    with no outside references renders `LD := '*' + LD;`
+    and claims the literal.
+    """
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers, body, end = _chain_body()
+    record = {0x42: b"*"}
+    ctx = _SpanCtx(
+        helpers, {}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300,), {}, {}, {}, None, -1, 0x300,
+        end, {}, {},
+        frame_locals={0x300: ("LT", "string"),
+                      0x200: ("LD", "string")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  LD := '*' + LD;"]
+    assert shapes.order == [0x42]
+
+
+def test_chain_live_temp_declines():
+    """A chain temp read back stays bytes.
+
+    A trailing address-take of the accumulator slot
+    observes the chain value as the variable's - the
+    chain pools to BASM instead of converting. The run
+    claims the literal (noted during rendering) with no
+    stray range over it, isolating the row verdict.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers, body, end = _chain_body(
+        extra=[Insn(0x32A, bytes.fromhex("8dbe00fd"), "lea",
+                    "di, [bp - 0x300]"),
+               Insn(0x32E, bytes.fromhex("16"), "push", "ss"),
+               Insn(0x32F, bytes.fromhex("57"), "push", "di")])
+    record = {0x42: b"*"}
+    ctx = _SpanCtx(
+        helpers, {}, "", record, (0x42,),
+        (), (0x300,), {}, {}, {}, None, -1, 0x300,
+        end, {}, {},
+        frame_locals={0x300: ("LT", "string"),
+                      0x200: ("LD", "string")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert 0x300 not in shapes.flats
 
 
 def test_str_eq_cmp_shape_recognised(bombki_analysis):

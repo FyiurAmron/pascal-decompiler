@@ -1650,6 +1650,54 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     return False
         return True
 
+    def _temp_slot_write(n: int, depth: int) -> bool:
+        # A use that redefines the slot: another chain
+        # definer or an assignback dest at this depth.
+        # Anything else (loads, compares, address arms of
+        # other shapes) observes the value instead.
+        try:
+            got = str_expr_def(instructions, n, ctx.helpers)
+        except Exception:
+            got = None
+        if got is not None and got[1] == depth:
+            return True
+        try:
+            tail = str_expr_tail(instructions, n, ctx.helpers)
+        except Exception:
+            tail = None
+        if tail is not None and tail[0] == "lea" \
+                and tail[1] == depth:
+            return True
+        return False
+
+    def _temp_dead_slot(depth: int, pos: int, stop: int) -> bool:
+        # A slot doubling as chain scratch (game 0D57:1FA4
+        # reuses 0x50E, game 13ED:3694 L406's): never a
+        # param temp (live by definition) nor inside a
+        # named string/Text extent (the definer would
+        # corrupt it), and never read outside the chain -
+        # earlier reads belong to a previous incarnation
+        # the definer honestly destroys, later reads would
+        # consume the accumulator as the variable's value.
+        # Known redefinitions (see _temp_slot_write) stay
+        # honest; anything else declines.
+        if depth in ctx.param_temps:
+            return False
+        for base, (_, kind) in ctx.frame_locals.items():
+            if kind in ("string", "text") and depth != base \
+                    and base - 255 <= depth <= base:
+                return False
+        for n, ins in enumerate(instructions):
+            if pos <= n < stop:
+                continue
+            if not any(off == -depth
+                       for off, _ in _bp_operands(ins)):
+                continue
+            if _temp_slot_write(n, depth):
+                continue
+            return False
+        return True
+
     def attempt_expr_chain(pos):
         first = instructions[pos]
         # One string-expression chain, matched atomically
@@ -1659,10 +1707,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # chain stays bytes (the order gate would strand its
         # literals otherwise). The temp must be scratch
         # (unnamed, never read back - a real local read
-        # back would make it a plain copy, unbanked), and no
-        # branch may land inside - the middle has no source
-        # position. Weak like the plain assign; failures
-        # fall through.
+        # back would make it a plain copy, unbanked) or a
+        # named slot with no reads outside the chain (see
+        # _temp_dead_slot), and no branch may land inside -
+        # the middle has no source position. Weak like the
+        # plain assign; failures fall through.
         try:
             got = str_expr_chain(instructions, pos, ctx.helpers)
         except Exception:
@@ -1673,8 +1722,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         stop = take(pos, byte_length)
         if stop is None:
             return "next"
-        if not _temp_scratch_free(temp):
-            return "next"
+        # Named temps pass through here: the scratch rule
+        # below admits dead slots (see _temp_dead_slot).
+        # Unnamed temps face the identical verdict either
+        # way, so no early-out is lost.
         for mid in range(pos, stop):
             for origin in jumpers.get(instructions[mid].addr, []):
                 opos = by_addr.get(origin)
@@ -1716,7 +1767,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         statement = f"  {dest} := {expr};"
         if len(statement) > _STATEMENT_CAP:
             return "next"
-        if not _temp_scratch_free(temp, stop):
+        if not _temp_scratch_free(temp, stop) \
+                and not _temp_dead_slot(temp, pos, stop):
             return "next"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end,
