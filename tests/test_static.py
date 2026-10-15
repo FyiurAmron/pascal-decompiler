@@ -577,7 +577,7 @@ def test_unit_span_census_reports_progress():
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
     assert census["TPD0D57.PAS"] == (35, 49, "shapes")
-    assert census["TPD13ED.PAS"] == (7, 15, "shapes")
+    assert census["TPD13ED.PAS"] == (9, 15, "shapes")
     assert census["TPD17C6.PAS"] == (6, 11, "shapes")
 
 
@@ -2737,6 +2737,206 @@ def test_str_repeat_closes_loop():
     assert shapes is not None
     assert shapes.repeats[0x301] == (
         0x300, 0x313, "  until L200 = '@';")
+    assert shapes.order == [0x42]
+
+
+def test_assign_local_call_shape():
+    """`Assign(F, local)` file-arm shape (game 13ED:390B).
+
+    A `lea` file arm plus the code-segment name arm and
+    the far Assign core returns the frame depth with the
+    name offset; near file arms, parameter displacements,
+    and foreign cores decline.
+    """
+    from tpdecomp.disasm import Insn, assign_local_call
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x549: HelperShape("file_assign", 8, False, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbefefe"), "lea",
+                 "di, [bp - 0x102]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("bfe638"), "mov", "di, 0x38e6"),
+            Insn(0x309, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30A, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30B, bytes.fromhex("9a4905ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x549))]
+    got = assign_local_call(body, 0, helpers)
+    assert got is not None
+    assert got[:2] == (0x102, 0x38E6)
+    near = [Insn(0x300, bytes.fromhex("bf0200"), "mov", "di, 2"),
+            Insn(0x303, bytes.fromhex("1e"), "push", "ds"),
+            Insn(0x304, bytes.fromhex("57"), "push", "di")] + body[3:]
+    assert assign_local_call(near, 0, helpers) is None
+    param = [Insn(0x300, bytes.fromhex("8d7606"), "lea",
+                  "di, [bp + 6]"),
+             Insn(0x303, bytes.fromhex("16"), "push", "ss"),
+             Insn(0x304, bytes.fromhex("57"), "push", "di")] + body[3:]
+    assert assign_local_call(param, 0, helpers) is None
+
+
+def test_frame_text_partition():
+    """Frame Text variables from Assign file arms.
+
+    A frame Assign file arm evidences a Text local at its
+    depth (game 13ED:3905 names L258 at 0x102); the
+    partition declares it with balanced books, and string
+    overlaps degrade it to pad.
+    """
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import (_partition_frame_locals,
+                                           sweep_frame_files)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    analysis = analyse_unit(data, 0x13ED)
+    mz = parse_mz(data)
+    base = 0x13ED * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    spans = {s: disassemble(seg[s:e], s, set())
+             for s, e in analysis.spans}
+    start = next(s for s in spans if 0x390B in
+                 {i.addr for i in spans[s]})
+    _mz = parse_mz(data)
+    _bounds = dict(_mz.relocation_segment_ranges())
+    _helpers = shape_offsets(_mz.image[0x1BAE * 16:_bounds[0x1BAE] * 16])
+    files = sweep_frame_files(spans[start], _helpers)
+    assert files == {0x102}
+    body = [i for i in spans[start]
+            if 0x3905 <= i.addr < 0x3A15]
+    decls, locals_map = _partition_frame_locals(
+        body, 0x302, 0, file_depths=files)
+    assert ("L258", "Text", 256) in decls
+    assert locals_map[0x102] == ("L258", "text")
+    assert sum(size for _, _, size in decls) == 0x302
+
+
+def test_assign_local_renders_frame_text():
+    """An `Assign(F, name)` site with a frame file commits.
+
+    Frame Text plus hoisted short-string name renders
+    `Assign(LF, 'book.dat');` through the frame local;
+    string-kind depths fail the span.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x549: HelperShape("file_assign", 8, False, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbefefe"), "lea",
+                 "di, [bp - 0x102]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x309, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30A, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30B, bytes.fromhex("9a4905ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x549))]
+    record = {0x42: b"book.dat"}
+    ctx = _SpanCtx(
+        helpers, {}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300,), {}, {}, {}, None, -1, 0x300,
+        0x310, {}, {},
+        frame_locals={0x102: ("LF", "text")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  Assign(LF, 'book.dat');"]
+    assert shapes.order == [0x42]
+
+
+def test_assign_local_call_shape():
+    """`Assign(F, local)` file-arm shape (game 13ED:390B).
+
+    A `lea` file arm plus the code-segment name arm and
+    the far Assign core returns the frame depth with the
+    name offset; near file arms, parameter displacements,
+    and foreign cores decline.
+    """
+    from tpdecomp.disasm import Insn, assign_local_call
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x549: HelperShape("file_assign", 8, False, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbefefe"), "lea",
+                 "di, [bp - 0x102]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("bfe638"), "mov", "di, 0x38e6"),
+            Insn(0x309, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30A, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30B, bytes.fromhex("9a4905ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x549))]
+    got = assign_local_call(body, 0, helpers)
+    assert got is not None
+    assert got[:2] == (0x102, 0x38E6)
+    near = [Insn(0x300, bytes.fromhex("bf0200"), "mov", "di, 2"),
+            Insn(0x303, bytes.fromhex("1e"), "push", "ds"),
+            Insn(0x304, bytes.fromhex("57"), "push", "di")] + body[3:]
+    assert assign_local_call(near, 0, helpers) is None
+    param = [Insn(0x300, bytes.fromhex("8d7606"), "lea",
+                  "di, [bp + 6]"),
+             Insn(0x303, bytes.fromhex("16"), "push", "ss"),
+             Insn(0x304, bytes.fromhex("57"), "push", "di")] + body[3:]
+    assert assign_local_call(param, 0, helpers) is None
+
+
+def test_frame_text_partition():
+    """Frame Text variables from Assign file arms.
+
+    A frame Assign file arm evidences a Text local at its
+    depth (game 13ED:3905 names L258 at 0x102); the
+    partition declares it with balanced books, and string
+    overlaps degrade it to pad.
+    """
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import (_partition_frame_locals,
+                                           sweep_frame_files)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    analysis = analyse_unit(data, 0x13ED)
+    mz = parse_mz(data)
+    base = 0x13ED * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    spans = {s: disassemble(seg[s:e], s, set())
+             for s, e in analysis.spans}
+    start = next(s for s in spans if 0x390B in
+                 {i.addr for i in spans[s]})
+    _mz = parse_mz(data)
+    _bounds = dict(_mz.relocation_segment_ranges())
+    _helpers = shape_offsets(_mz.image[0x1BAE * 16:_bounds[0x1BAE] * 16])
+    files = sweep_frame_files(spans[start], _helpers)
+    assert files == {0x102}
+    body = [i for i in spans[start]
+            if 0x3905 <= i.addr < 0x3A15]
+    decls, locals_map = _partition_frame_locals(
+        body, 0x302, 0, file_depths=files)
+    assert ("L258", "Text", 256) in decls
+    assert locals_map[0x102] == ("L258", "text")
+    assert sum(size for _, _, size in decls) == 0x302
+
+
+def test_assign_local_renders_frame_text():
+    """An `Assign(F, name)` site with a frame file commits.
+
+    Frame Text plus hoisted short-string name renders
+    `Assign(LF, 'book.dat');` through the frame local;
+    string-kind depths fail the span.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x549: HelperShape("file_assign", 8, False, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbefefe"), "lea",
+                 "di, [bp - 0x102]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x309, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30A, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30B, bytes.fromhex("9a4905ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x549))]
+    record = {0x42: b"book.dat"}
+    ctx = _SpanCtx(
+        helpers, {}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300,), {}, {}, {}, None, -1, 0x300,
+        0x310, {}, {},
+        frame_locals={0x102: ("LF", "text")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  Assign(LF, 'book.dat');"]
     assert shapes.order == [0x42]
 
 

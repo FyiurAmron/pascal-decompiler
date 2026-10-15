@@ -17,7 +17,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tup
 
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_cond_text,
-                      arith_test, assign_call, basm, boolean_call,
+                      arith_test, assign_call, assign_local_call, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
@@ -2438,7 +2438,30 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         first = instructions[pos]
         hit = assign_call(instructions, pos, ctx.helpers)
         if hit is None:
-            return "next"
+            try:
+                local = assign_local_call(instructions, pos,
+                                          ctx.helpers)
+            except Exception:
+                local = None
+            if local is None:
+                return "next"
+            depth, name_off, byte_length = local
+            stop = take(pos, byte_length)
+            variable = ctx.frame_locals.get(depth)
+            if stop is None or variable is None \
+                    or variable[1] != "text" \
+                    or not note_literal(name_off):
+                return "abort"
+            # A frame Text renders bare like any local (see
+            # the string rows); the declaration evidences it.
+            statement = (f"  Assign({variable[0]}, "
+                         f"{_pas_string_literal(ctx.record_text[name_off])});")
+            if len(statement) > _STATEMENT_CAP:
+                return "abort"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end,
+                                       [statement])
+            return ("commit", stop)
         file_off, name_off, byte_length = hit
         stop = take(pos, byte_length)
         variable = ctx.variables.get(file_off)
@@ -5140,6 +5163,29 @@ def sweep_frame_caps(instructions: Sequence[Insn],
     return caps
 
 
+def sweep_frame_files(instructions: Sequence[Insn],
+                      helpers: dict
+                      ) -> Set[int]:
+    """Frame file-variable depths from Assign shapes.
+
+    Item 6 statement catalog. Scans one span body for
+    Assign calls with a frame file arm (see
+    assign_local_call): the arm evidences a Text local at
+    its depth. The partition declares them; rows resolve
+    file arms through the declaration. Global arms stay
+    out (the variable table owns them).
+    """
+    found: Set[int] = set()
+    for pos in range(len(instructions)):
+        try:
+            hit = assign_local_call(instructions, pos, helpers)
+        except Exception:
+            hit = None
+        if hit is not None:
+            found.add(hit[0])
+    return found
+
+
 def sweep_string_op_depths(instructions: Sequence[Insn],
                            helpers: dict
                            ) -> Set[int]:
@@ -5235,7 +5281,8 @@ def sweep_file_offsets(data: bytes, paragraphs: Sequence[int],
 
 def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             caps: Optional[Dict[int, int]] = None,
-                            op_depths: Optional[Set[int]] = None
+                            op_depths: Optional[Set[int]] = None,
+                            file_depths: Optional[Set[int]] = None
                             ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
     """(decls, locals_map) partitioning the locals area, else None.
 
@@ -5478,6 +5525,43 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         combined.append((lo, hi, kind, hi - lo + 1))
     for lo, hi, size in sized:
         combined.append((lo, hi, "string", size))
+    for depth in sorted(file_depths or ()):
+        # Frame Text variables from Assign file arms (see
+        # sweep_frame_files): 256 bytes like any Text, with
+        # the open-string placement rules (even, bounded,
+        # clean). Overlaps degrade to pad - the rows decline
+        # without a declaration instead of guessing a kind.
+        if depth % 2 or depth < 256 or depth > temps + total \
+                or depth - 255 < temps + 1:
+            continue
+        lo, hi = depth - 255, depth
+        if any(lo <= kept_hi and kept_lo <= hi
+               for kept_lo, kept_hi in
+               ((d - 255, d) for d in kept)):
+            continue
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, kind in scalar_regions):
+            continue
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, _ in sized):
+            continue
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, _, _ in combined):
+            continue
+        base = -depth
+        clean = True
+        for ins in body:
+            for off, width in _bp_operands(ins):
+                if width < 2 or ins.mnemonic == "lea":
+                    continue
+                if base <= off < base + 256:
+                    clean = False
+                    break
+            if not clean:
+                break
+        if not clean:
+            continue
+        combined.append((lo, hi, "text", 256))
     for lo, hi, kind, size in sorted(combined):
         pad_to(lo - 1)
         pad_to(lo - 1)
@@ -5485,6 +5569,10 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
             name = f"L{hi}"
             decls.append((name, "string", 256))
             locals_map[hi] = (name, "string")
+        elif kind == "text":
+            name = f"L{hi}"
+            decls.append((name, "Text", 256))
+            locals_map[hi] = (name, "text")
         elif kind == "string":
             name = f"L{hi}"
             decls.append((name, f"string[{size - 1}]", size))
@@ -5916,9 +6004,11 @@ def reconstruct_linked_unit(
             continue
         frame_caps = sweep_frame_caps(instructions, helper_map)
         op_depths = sweep_string_op_depths(instructions, helper_map)
+        file_depths = sweep_frame_files(instructions, helper_map)
         part = _partition_frame_locals(instructions, sub_sp, temps,
                                        caps=frame_caps,
-                                       op_depths=op_depths)
+                                       op_depths=op_depths,
+                                       file_depths=file_depths)
         if part is None:
             var_decls: List[Tuple[str, str, int]] = [] if not array else [
                 ("Frame", f"array[0..{array - 1}] of Byte", array)]

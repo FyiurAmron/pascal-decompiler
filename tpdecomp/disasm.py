@@ -4218,6 +4218,56 @@ def assign_call(insns: List[Insn], index: int,
         + len(call.raw)
 
 
+def assign_local_call(insns: List[Insn], index: int,
+                      helpers: Dict[int, HelperShape]
+                      ) -> Optional[Tuple[int, int, int]]:
+    """(file depth, name offset, byte length) for Assign(f, local).
+
+    Item 4 statement catalog. The `Assign(Text, name)` shape
+    with a frame-local file variable (game 13ED:390B): a
+    `lea` file arm (address registers only, frame slots -
+    parameters decline like everywhere), the same
+    code-segment name arm, and the far Assign core. The
+    depth resolves at the row through the frame-locals map,
+    never the variable table.
+    """
+    if index + 7 > len(insns):
+        return None
+    setup = insns[index:index + 3]
+    lea, push_ss, push_di = setup
+    if lea.mnemonic != "lea" or lea.reloc \
+            or len(lea.raw) not in (3, 4) \
+            or lea.raw[:1] != b"\x8d":
+        return None
+    modrm = lea.raw[1]
+    if modrm & 0xC7 not in (0x46, 0x86):
+        return None
+    reg = (modrm >> 3) & 7
+    if reg not in (3, 6, 7) or push_ss.raw != b"\x16" \
+            or push_ss.reloc or push_di.raw != bytes((0x50 + reg,)) \
+            or push_di.reloc:
+        return None
+    depth = -int.from_bytes(lea.raw[2:], "little", signed=True)
+    if depth <= 0:
+        return None
+    window = insns[index + 3:index + 6]
+    for ins, (mnemonic, opcode, size) in zip(
+            window, (("mov", b"\xbf", 3), ("push", b"\x0e", 1),
+                     ("push", b"\x57", 1))):
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    call = insns[index + 6]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "file_assign":
+        return None
+    name_off = int.from_bytes(window[0].raw[1:3], "little")
+    return depth, name_off, sum(len(ins.raw) for ins in
+                                insns[index:index + 7])
+
+
 def reset_rewrite_call(insns: List[Insn], index: int,
                        helpers: Dict[int, HelperShape]
                        ) -> Optional[Tuple[int, bool, int]]:

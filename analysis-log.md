@@ -5404,3 +5404,13 @@ and (25, 0) throughout and are omitted.
   read-compare loops plus 52B3's clean loop; 1B92's loop
   carries a forward-exit jump, item-4 territory). Static
   301 green, DOSBox 80/2 green.
+- Frame Text variables 2026-10-16: Assign file arms
+  evidence Text locals (sweep_frame_files over
+  assign_local_call sites; the partition places 256-byte
+  Text regions with open-string rules, overlaps degrading
+  to pad). `Assign(L258, 'book.dat')` renders through the
+  declaration. 13ED 7/15 to 9/15 (3905, 3A2D); 17C6:2F05
+  stays parked (its 0x2DB1 site is a str_copy to a string
+  local plus Append/Insert chain leftovers - the queued
+  chain-dataflow track). Static 304 green, DOSBox 80/2
+  green.
