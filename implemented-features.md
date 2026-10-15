@@ -334,10 +334,12 @@ epilogue-jump exemption takes loops whose bodies exit via
 veto was pure conservatism. The flip validator additionally
 voids on or-chains crossing the join (an or body headed at
 the join strands the emitter - observed in 129D) and admits
-forward escapes to real instructions (the L14E3 guard flips
-with its tail goto nested, leaving two gotos: the L12A9
-loop, whose test keeps converted referrers, and the bare
-L14E8 tail, a source goto under both toolchains).
+forward escapes to real instructions. A flip body ending
+in a tail jump over a straight-line single commits if/else
+instead (the `elses` shape, probes NEST1-NEST4 in
+build/tmp/nestfar_probe.py): 0F5D's loot guard absorbs its
+tail and single as the else, freeing the room loop into a
+repeat, so 0F5D carries zero gotos and zero labels.
 
 Jumps crossing `asm...end` boundaries render against procedure-scoped
 Pascal labels (`jne L6AE6`) instead of db data, wherever a label can

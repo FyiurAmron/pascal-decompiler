@@ -272,9 +272,16 @@ class _SpanCtx:
 
 @dataclass
 class _SpanShapes:
-    """Converted statements of one span body, keyed by start address."""
+    """Converted statements of one span body, keyed by start address.
+
+    `elses` maps a flipped guard's address to its else block
+    (else_start, join, tail_start): the flip body ends with a
+    then-tail jump over a straight-line single statement, so
+    the single reads as the else - see else_tail_ok.
+    """
     flats: Dict[int, Tuple[int, List[str]]] = field(default_factory=dict)
     conds: Dict[int, Tuple[int, str, int]] = field(default_factory=dict)
+    elses: Dict[int, Tuple[int, int, int]] = field(default_factory=dict)
     ors: Dict[int, Tuple[int, int, List[str]]] = field(default_factory=dict)
     repeats: Dict[int, Tuple[int, int, str]] = field(default_factory=dict)
     gotos: Dict[int, Tuple[int, str, int]] = field(default_factory=dict)
@@ -673,6 +680,72 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     or lo < first_addr < hi < join:
                 return False
         return True
+
+    def else_tail_ok(first_addr: int, body_start: int,
+                     else_start: int,
+                     ) -> Optional[Tuple[int, int, int]]:
+        """Then-tail plus single-statement else for a flipped guard.
+
+        (else_start, join, tail_start) when the flip body ends
+        with a jump over a straight-line single statement: the
+        body then reads as a then-block and [else_start, join)
+        as its else (probes NEST1-NEST4 in
+        build/tmp/nestfar_probe.py - a nested then-only at the
+        end of a far then-block lowers its skip onto the
+        then-tail, and the tail jumps over the else). The
+        reading is byte- and meaning-identical to the plain
+        flip (whose tail renders as a goto over a fall-through
+        single), minus the goto - and minus any loop-test
+        label the tail alone sustained. Anything failing keeps
+        the plain flip below.
+        """
+        if else_start == ctx.body_end:
+            return None
+        tail_pos = by_addr.get(else_start)
+        if tail_pos is None or tail_pos == 0:
+            return None
+        tail_pos -= 1
+        tail = instructions[tail_pos]
+        if tail.addr < body_start or tail.mnemonic != "jmp" \
+                or tail.reloc or tail.branch_target is None:
+            return None
+        join = tail.branch_target
+        if join == else_start or join == ctx.body_end \
+                or join not in by_addr:
+            return None
+        # The tail keeps its encoding (mirror rule in
+        # attempt_bare_goto): short stays short only inside
+        # a byte, far only past it.
+        disp = join - tail.end
+        if tail.raw[:1] == b"\xEB":
+            if abs(disp) > 127:
+                return None
+        elif abs(disp) <= 127:
+            return None
+        if tail_pos in consumed or tail.addr in found.flats \
+                or tail.addr in found.conds \
+                or tail.addr in found.ors \
+                or tail.addr in found.gotos \
+                or tail.addr in found.repeats:
+            return None
+        # The else must be straight-line code nothing lands
+        # inside of (TPC lowers a single statement with no
+        # jumps; a landing would need a label the else cannot
+        # carry) and nothing returns out of.
+        epos = by_addr.get(else_start)
+        jpos = by_addr.get(join, len(instructions))
+        if epos is None or not epos < jpos:
+            return None
+        for m in range(epos, jpos):
+            ins = instructions[m]
+            if ins.mnemonic in ("ret", "retf", "lret", "iret"):
+                return None
+            if ins.branch_target is not None \
+                    and ins.mnemonic not in ("call", "lcall"):
+                return None
+            if ins.addr != else_start and ins.addr in jumpers:
+                return None
+        return (else_start, join, tail.addr)
 
     def note_literal(offset: int) -> bool:
         if offset not in ctx.record_text:
@@ -1451,6 +1524,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             # anything failing keeps today's goto below).
             jmp = instructions[stop - 1]
             flipped = None
+            tail = None
             if jmp.raw[:1] == b"\xe9" \
                     and target - jmp.addr > 127:
                 taken_text = or_rung_text(
@@ -1459,14 +1533,25 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     ctx.variables, ctx.prefix)
                 if taken_text is not None:
                     header = f"  if {taken_text} then"
-                    if len(header) <= _STATEMENT_CAP \
-                            and far_then_body_ok(
-                                first.addr, jmp.end, target):
-                        flipped = header
+                    if len(header) <= _STATEMENT_CAP:
+                        tail = else_tail_ok(
+                            first.addr, jmp.end, target)
+                        join = tail[1] if tail is not None \
+                            else target
+                        if far_then_body_ok(
+                                first.addr, jmp.end, join):
+                            flipped = header
             if flipped is not None:
+                if tail is not None:
+                    else_start, join, tail_start = tail
+                    tpos = by_addr.get(tail_start)
+                    if tpos is not None:
+                        consumed.add(tpos)
                 consumed.update(range(pos, stop))
                 found.conds[first.addr] = (
-                    target, flipped, jmp.end)
+                    join, flipped, jmp.end)
+                if tail is not None:
+                    found.elses[first.addr] = tail
                 return ("commit", stop)
         if ok:
             consumed.update(range(pos, stop))
@@ -2214,9 +2299,24 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                     statement, stmt=True, nbytes=header_stop - ins.addr,
                     span=(ins.addr, header_stop)))
                 source_ids.append(_Line("  begin", stmt=True))
-                if not emit_range(header_stop, target):
-                    return False
-                source_ids.append(_Line("  end;", stmt=True))
+                if ins.addr in shapes.elses:
+                    else_start, join, tail_start = \
+                        shapes.elses[ins.addr]
+                    if target != join:
+                        return False
+                    if not emit_range(header_stop, tail_start):
+                        return False
+                    source_ids.append(_Line(
+                        "  end else begin", stmt=True,
+                        nbytes=else_start - tail_start,
+                        span=(tail_start, else_start)))
+                    if not emit_range(else_start, join):
+                        return False
+                    source_ids.append(_Line("  end;", stmt=True))
+                else:
+                    if not emit_range(header_stop, target):
+                        return False
+                    source_ids.append(_Line("  end;", stmt=True))
                 pos = by_addr.get(target, len(instructions))
                 continue
             if ins.addr in shapes.ors:

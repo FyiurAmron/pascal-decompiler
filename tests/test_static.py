@@ -713,7 +713,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
-    assert code_ratio(bundle["TPD0F5D.PAS"]) == (567, 0)
+    assert code_ratio(bundle["TPD0F5D.PAS"]) == (565, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2411, 163)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
@@ -2368,6 +2368,45 @@ def test_guard_goto_flips_to_far_then():
     assert shapes is not None
     assert 0x100 not in shapes.conds
     assert 0x100 not in shapes.gotos
+
+
+def test_flipped_guard_with_tail_and_single_reads_else():
+    """A flipped body ending in a tail over a single reads if/else.
+
+    Probes NEST1-NEST4 in build/tmp/nestfar_probe.py: a nested
+    then-only at the end of a far then-block lowers its skip
+    onto the then-tail, and the tail jumps over the else - so
+    a flip body ending with a short jump over a straight-line
+    single is the if/else it regenerates, byte- and
+    meaning-identical to the plain flip (whose tail renders
+    as a goto over a fall-through single), minus the goto.
+    A body not ending in a jump keeps the plain flip.
+    """
+    from tpdecomp.unit_reconstruct import _span_shapes, _SpanCtx
+    cmp = Insn(0x100, bytes.fromhex("83 3e 52 00 05"), "cmp",
+               "word ptr [0x52], 5")
+    skip = Insn(0x105, bytes.fromhex("75 03"), "jne", "0x10a")
+    skip.branch_target = 0x10A
+    trans = Insn(0x107, bytes.fromhex("e9 f6 00"), "jmp", "0x200")
+    trans.branch_target = 0x200
+    body = [Insn(a, b"\x90", "nop", "nop")
+            for a in range(0x10A, 0x1FE)]
+    tail = Insn(0x1FE, bytes.fromhex("eb 03"), "jmp", "0x203")
+    tail.branch_target = 0x203
+    single = [Insn(a, b"\x90", "nop", "nop")
+              for a in range(0x200, 0x203)]
+    join = Insn(0x203, b"\x90", "nop", "nop")
+    ctx = _SpanCtx({}, {0x52: ("V", "word")}, "", {}, (), (),
+                   (0x100,), {}, {}, {}, None, -1, 0x100, 0x300,
+                   {}, {})
+    shapes = _span_shapes([cmp, skip, trans] + body + [tail] +
+                          single + [join], ctx)
+    assert shapes is not None
+    assert shapes.conds[0x100][1] == "  if V <> 5 then"
+    assert shapes.conds[0x100][0] == 0x203
+    assert shapes.elses[0x100] == (0x200, 0x203, 0x1FE)
+    assert 0x100 not in shapes.gotos
+    assert 0x1FE not in shapes.gotos
 
 
 def test_or_rung_text_taken_meaning():
@@ -4529,8 +4568,12 @@ def test_no_bare_gotos_in_reconstruction(
     statement itself). Compiler-generated transfers always
     ride directly behind their jump, so those stay assembler:
     main keeps them as asm (or dissolves cross-part ones to
-    data) and units keep paired ones the same way. The only
-    bare `goto L` in any backend is 0F5D's proven site.
+    data) and units keep paired ones the same way. The 0F5D
+    loot tail is no bare goto: it reads as the then-tail of
+    the `if G01D2 = 0 then <loot> end else begin G01D2 := 0;
+    end` it regenerates (probes NEST1-NEST4 in
+    build/tmp/nestfar_probe.py), so no bare `goto L` remains
+    in any backend.
     """
     import re
     sources = [text for name, text in bombki_bundle.items()
@@ -4539,7 +4582,7 @@ def test_no_bare_gotos_in_reconstruction(
     bare = [line.strip() for text in sources
             for line in text.splitlines()
             if re.match(r"^goto L[0-9A-F]+\s*;", line.strip())]
-    assert bare == ["goto L14E8;"]
+    assert bare == []
 
 
 def test_then_goto_peephole_collapses_main_guards(bombki_bundle):
@@ -5654,12 +5697,13 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
     # mid-procedure loops (`<> 6/8/7`, whose bodies exit via
     # `then Exit`), which nest as repeats inside their flipped
     # guards - no `L15ED`/`L1707`/`L1821` labels or gotos remain.
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 14
-    assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 14
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 15
+    assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 15
     assert "  until TPD1BC4.G01D6 <> 5;" in unit.splitlines()
     for num in (6, 8, 7):
         assert f"    until TPD1BC4.G01D6 <> {num};" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 123
+    assert "  until TPD1BC4.G01D6 <> 13;" in unit.splitlines()
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 122
     # Fused `and` headers keep every condition text once, so the
     # 93 string conditions tally as occurrences in non-or `if`
     # lines, not line heads.

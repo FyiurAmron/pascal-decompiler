@@ -5022,3 +5022,22 @@ and (25, 0) throughout and are omitted.
   Exit`, whose epilogue transfers regenerate identically -
   pure conservatism, now exempted). (c) The or-ladder
   nesting fell out of the flips with no extra work.
+- Zero gotos in 0F5D via then-tail else 2026-10-15: the
+  reference hypothesis (build/P1233.Pas.vision - monster
+  region as if/else, room loop as repeat) fuzzed into four
+  NEST probes in build/tmp/nestfar_probe.py, all showing a
+  nested then-only at the end of a far then-block lowers
+  its skip onto the then-tail (`jne -> eb 05`), exactly the
+  game threading - the feared `75 37`-onto-else was never
+  measured, only assumed. New `else_tail_ok` validator plus
+  `elses` shape: a flip body ending in a tail jump over a
+  straight-line single commits if/else (tail bytes metered
+  on the `end else begin` line), freeing the L12A9 loop
+  into the fifteenth repeat. The plain flip and the
+  goto-loop fixup are untouched - anything failing keeps
+  them. Effect with both trial-link gates green: 0F5D
+  (567, 0) to (565, 0) with zero gotos, zero labels, 15
+  repeats; 129D holds (2411, 163). The earlier "two gotos
+  irreducible" verdict above is superseded: the induction
+  from IE1/IE2/CASE1 (skip always lands on the else body)
+  overgeneralized top-level lowering to the nested case.
