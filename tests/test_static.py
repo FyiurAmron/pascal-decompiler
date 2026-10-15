@@ -2327,6 +2327,135 @@ def test_record_cells_carve_and_declare():
                               records) == [("filler", 0x300, 30)]
 
 
+def test_str_num_call_shapes():
+    """`Str(v, s)` argument shapes (probes S1/S2, game 2F8B/15D4).
+
+    LongInt global pairs push hi/lo; word sources ride
+    `mov ax` plus `xor dx,dx` (Word) or `cdq` (Integer);
+    byte sources ride `mov al` plus `cbw`; all take a zero
+    width, a dest arm, a maxlen, and the fingerprinted
+    core. Relocated setups and foreign cores decline.
+    """
+    from tpdecomp.disasm import Insn, str_num_call
+    helpers = {0x663: HelperShape("str_of_long", 12, True, "")}
+    other = {0x663: HelperShape("str_copy", 4, False, "")}
+    call = [Insn(99, b"\x9a\x63\x06\x05\x00", "lcall", "x",
+                 reloc=True, far_call=(6, 0x663))]
+    # LongInt global pair (probe S1).
+    long = [Insn(0, bytes.fromhex("ff365201"), "push",
+                 "word ptr [0x152]"),
+            Insn(4, bytes.fromhex("ff365001"), "push",
+                 "word ptr [0x150]"),
+            Insn(8, bytes.fromhex("31c0"), "xor", "ax, ax"),
+            Insn(10, b"\x50", "push", "ax"),
+            Insn(11, bytes.fromhex("bf5000"), "mov", "di, 0x50"),
+            Insn(14, b"\x1e", "push", "ds"),
+            Insn(15, b"\x57", "push", "di"),
+            Insn(16, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(19, b"\x50", "push", "ax")] + call
+    got = str_num_call(long, 0, helpers)
+    assert got is not None
+    assert got[0] == ("long", 0x152, 0x150)
+    assert got[1] == ("mov", 0x50) and got[2] == 0xFF
+    assert str_num_call(long, 0, other) is None
+    # Byte local plus cbw (game 2F8B).
+    cbw = [Insn(0, bytes.fromhex("8a86fffd"), "mov",
+                "al, byte ptr [bp - 0x201]"),
+           Insn(4, bytes.fromhex("30e4"), "xor", "ah, ah"),
+           Insn(6, bytes.fromhex("31d2"), "xor", "dx, dx"),
+           Insn(8, b"\x52", "push", "dx"),
+           Insn(9, b"\x50", "push", "ax"),
+           Insn(10, bytes.fromhex("31c0"), "xor", "ax, ax"),
+           Insn(12, b"\x50", "push", "ax"),
+           Insn(13, bytes.fromhex("8dbef2fb"), "lea",
+                "di, [bp - 0x40e]"),
+           Insn(17, b"\x16", "push", "ss"),
+           Insn(18, b"\x57", "push", "di"),
+           Insn(19, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+           Insn(22, b"\x50", "push", "ax")] + call
+    got = str_num_call(cbw, 0, helpers)
+    assert got is not None
+    assert got[0] == ("mem", False, "local", 0x201, 1)
+    assert got[1] == ("lea", 0x40E)
+    assert str_num_call(cbw[1:], 0, helpers) is None
+    # Integer global plus cdq (probe S2).
+    cdq = [Insn(0, bytes.fromhex("a15c00"), "mov",
+                "ax, word ptr [0x5c]"),
+           Insn(3, b"\x99", "cdq", ""),
+           Insn(4, b"\x52", "push", "dx"),
+           Insn(5, b"\x50", "push", "ax")]
+    shape = cdq + long[2:4] + long[4:]
+    assert str_num_call(shape, 0, helpers) is not None
+    assert str_num_call(shape, 0, helpers)[0] == (
+        "mem", True, "global", 0x5C, 2)
+
+
+def test_str_num_call_matches_game_sites():
+    """Game 17C6 Str sites match (15D4 word-local, 2F8B cbw)."""
+    from tpdecomp.disasm import disassemble, str_num_call
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.segments import analyse_unit
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    art, _, system_seg, _, _ = analyse(data)
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    analysis = analyse_unit(data, 0x17C6)
+    base = 0x17C6 * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    insns = disassemble(seg[0x1570:0x180A], 0x1570, set())
+    at = {i.addr: n for n, i in enumerate(insns)}
+    got = str_num_call(insns, at[0x15D4], helpers)
+    assert got is not None
+    assert got[0] == ("mem", False, "local", 0x302, 2)
+    assert got[1] == ("lea", 0x300) and got[2] == 0xFF
+    insns = disassemble(seg[0x2EF6:0x367D], 0x2EF6, set())
+    at = {i.addr: n for n, i in enumerate(insns)}
+    got = str_num_call(insns, at[0x2F74], helpers)
+    assert got is not None
+    assert got[0] == ("mem", False, "local", 0x201, 1)
+
+
+def test_str_num_renders_conversion_call():
+    """A `Str(v, s)` site commits (game 2F8B shape).
+
+    Byte-local value through `cbw`, zero width, lea
+    string destination with open maxlen: renders
+    `Str(L201, L40E);` through frame locals.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xA84: HelperShape("str_of_long", 12, True, "")}
+    body = [Insn(0x200, bytes.fromhex("8a86fffd"), "mov",
+                 "al, byte ptr [bp - 0x201]"),
+            Insn(0x204, bytes.fromhex("30e4"), "xor", "ah, ah"),
+            Insn(0x206, bytes.fromhex("31d2"), "xor", "dx, dx"),
+            Insn(0x208, b"\x52", "push", "dx"),
+            Insn(0x209, b"\x50", "push", "ax"),
+            Insn(0x20A, bytes.fromhex("31c0"), "xor", "ax, ax"),
+            Insn(0x20C, b"\x50", "push", "ax"),
+            Insn(0x20D, bytes.fromhex("8dbef2fb"), "lea",
+                 "di, [bp - 0x40e]"),
+            Insn(0x211, b"\x16", "push", "ss"),
+            Insn(0x212, b"\x57", "push", "di"),
+            Insn(0x213, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(0x216, b"\x50", "push", "ax"),
+            Insn(0x217, b"\x9a\x84\x0a\xae\x1b", "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA84))]
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x200,), {}, {}, {}, None,
+        -1, 0x200, 0x21C, {}, {},
+        frame_locals={0x201: ("L201", "byte"),
+                      0x40E: ("L40E", "string")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x200][1] == ["  Str(L201, L40E);"]
+
+
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
     """String equality compares: 160 in BOMBKI, setup plus jcc each.
 
@@ -7104,6 +7233,32 @@ def test_stock_char_to_string_core():
         assert found[off].pops == 2 and not found[off].framed
         assert [o for o, h in found.items()
                 if h.name == "str_of_char"] == [off]
+
+
+def test_stock_long_to_string_core():
+    """Str(v, s) resolves in OTCHLAN, exactly once.
+
+    `str_of_long` takes a dx:ax value, a width word and a
+    dest pointer plus maxlen (probes S1/S2 in
+    build/tmp/str124e_probe.py: same bytes as OTCHLAN at
+    0x124E; BOMBKI links no Str); `retf 0xc` pops the
+    full dozen. The fingerprint hits nowhere else in
+    either System segment (zero-spurious gate).
+    """
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse
+    for name, want in (("OTCHLAN.EXE", [0x124E]), ("BOMBKI.EXE", [])):
+        data = (Path(__file__).parent / name).read_bytes()
+        art, _, system_seg, _, _ = analyse(data)
+        mz = parse_mz(data)
+        bounds = dict(mz.relocation_segment_ranges())
+        found = shape_offsets(
+            mz.image[system_seg * 16:bounds[system_seg] * 16])
+        assert [o for o, h in found.items()
+                if h.name == "str_of_long"] == want
+        for off in want:
+            assert found[off].pops == 12 and found[off].framed
 
 
 def test_tpc_rejected_spellings_become_data():

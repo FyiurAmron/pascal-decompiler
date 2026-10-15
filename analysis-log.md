@@ -5349,3 +5349,16 @@ and (25, 0) throughout and are omitted.
   doc-only demotions keep today's output exactly (no
   census implies no comment). Gated on the census the CLI
   always collects.
+- Str core fingerprinted plus conversion row 2026-10-16:
+  124E is the bounded LongInt-to-string core (probe S1/S2
+  in build/tmp/str124e_probe.py: probe 0x663 head bytes
+  identical to game 0x124E; takes dx:ax value, width word
+  (0 default), dest pointer, maxlen; `retf 0xc`). Cataloged
+  as str_of_long (framed, pops 12; zero-spurious in both
+  System segments, BOMBKI links no Str) with the mandatory
+  recognition test. `Str(v, s)` rows render LongInt global
+  pairs plus zero/sign-extended word and cbw-byte sources
+  (game 15D4/2F8B shapes) through globals and frame
+  locals with assign-style capacity checks. No census move
+  yet (1570 also needs caller-locals plus indexed str_eq;
+  2F05 needs chains plus far calls). Static 294 green.

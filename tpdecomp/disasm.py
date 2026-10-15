@@ -1308,6 +1308,140 @@ def indexed_str_assign(insns: List[Insn], index: int,
     return lit[1], counter, factor, base, maxlen, length
 
 
+def str_num_call(insns: List[Insn], index: int,
+                 helpers: Dict[int, HelperShape]
+                 ) -> Optional[Tuple[Tuple, Tuple, int, int]]:
+    """(value, dest, maxlen, byte length) for `Str(v, s)`, else None.
+
+    Item 6 statement catalog. The bounded integer-to-string
+    core (probes S1/S2 in build/tmp/str124e_probe.py, game
+    17C6:15D4): a dx:ax value, a zero width word, a string
+    destination, a maxlen, and the fingerprinted call -
+
+        push word [HI] ; push word [LO]               (LongInt global)
+        | mov ax, MEM ; cdq|xor dx,dx ; push dx ; push ax
+        xor ax, ax ; push ax                          (width 0)
+        <dest arm>                                    (mov/lea, see str_chain_arm)
+        mov ax, maxlen ; push ax
+        lcall str_of_long
+
+    The two global pushes read a LongInt hi/lo pair; the
+    mem form zero/sign-extends one word (`xor dx, dx` for
+    game Word counters, `cdq` for Integers - probe S2) or
+    one byte (`mov al` plus `cbw` - game 2F05), then pushes
+    dx:ax. Only the default width converts; relocated
+    setups stay bytes. Value returns ("long", hi, lo) or
+    ("mem", signed, space, id, size) with space in
+    {"global", "local"} and size in {1, 2}; dest returns
+    the str_chain_arm (kind, val) with kind in {"mov",
+    "lea"} - kinds and capacities resolve at the row.
+    """
+    pos = index
+    total = len(insns)
+    value = None
+    if pos + 2 <= total:
+        first, second = insns[pos:pos + 2]
+        if first.mnemonic == "push" and not first.reloc \
+                and first.raw[:2] == b"\xff\x36" \
+                and len(first.raw) == 4 \
+                and second.mnemonic == "push" and not second.reloc \
+                and second.raw[:2] == b"\xff\x36" \
+                and len(second.raw) == 4:
+            hi = int.from_bytes(first.raw[2:4], "little")
+            lo = int.from_bytes(second.raw[2:4], "little")
+            value = ("long", hi, lo)
+            pos += 2
+    if value is None and pos + 5 <= total:
+        load, cbw, zero, push_dx, push_ax = insns[pos:pos + 5]
+        if load.mnemonic == "mov" and not load.reloc \
+                and cbw.raw == b"\x30\xe4" and not cbw.reloc \
+                and zero.raw == b"\x31\xd2" and not zero.reloc \
+                and push_dx.raw == b"\x52" and not push_dx.reloc \
+                and push_ax.raw == b"\x50" and not push_ax.reloc:
+            space = None
+            ident = 0
+            if load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
+                disp = int.from_bytes(load.raw[2:3], "little",
+                                      signed=True)
+                if disp < 0:
+                    space = "local"
+                    ident = -disp
+            elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
+                disp = int.from_bytes(load.raw[2:4], "little",
+                                      signed=True)
+                if disp < 0:
+                    space = "local"
+                    ident = -disp
+            if space is not None:
+                value = ("mem", False, space, ident, 1)
+                pos += 5
+    if value is None and pos + 4 <= total:
+        load, conv, push_dx, push_ax = insns[pos:pos + 4]
+        if load.mnemonic == "mov" and not load.reloc \
+                and push_dx.raw == b"\x52" and not push_dx.reloc \
+                and push_ax.raw == b"\x50" and not push_ax.reloc:
+            signed = None
+            if conv.raw == b"\x99" and not conv.reloc:
+                signed = True
+            elif conv.raw == b"\x31\xd2" and not conv.reloc:
+                signed = False
+            space = None
+            ident = 0
+            if signed is not None and load.raw[:1] == b"\xa1" \
+                    and len(load.raw) == 3:
+                space = "global"
+                ident = int.from_bytes(load.raw[1:3], "little")
+            elif signed is not None and load.raw[:2] == b"\x8b\x46" \
+                    and len(load.raw) == 3:
+                disp = int.from_bytes(load.raw[2:3], "little",
+                                      signed=True)
+                if disp < 0:
+                    space = "local"
+                    ident = -disp
+            elif signed is not None and load.raw[:2] == b"\x8b\x86" \
+                    and len(load.raw) == 4:
+                disp = int.from_bytes(load.raw[2:4], "little",
+                                      signed=True)
+                if disp < 0:
+                    space = "local"
+                    ident = -disp
+            if space is not None:
+                value = ("mem", signed, space, ident, 2)
+                pos += 4
+    if value is None:
+        return None
+    if pos + 2 > total:
+        return None
+    xor_ax, push_ax = insns[pos:pos + 2]
+    if xor_ax.raw != b"\x31\xc0" or xor_ax.reloc \
+            or push_ax.raw != b"\x50" or push_ax.reloc:
+        return None
+    pos += 2
+    try:
+        arm = str_chain_arm(insns, pos)
+    except Exception:
+        return None
+    if arm is None or arm[0] not in ("mov", "lea"):
+        return None
+    pos += 3
+    if pos + 3 > total:
+        return None
+    mov_ax, push_max, call = insns[pos:pos + 3]
+    if mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+            or mov_ax.reloc or push_max.raw != b"\x50" \
+            or push_max.reloc:
+        return None
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_of_long":
+        return None
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in insns[index:pos + 2]) \
+        + len(call.raw)
+    return value, (arm[0], arm[1]), maxlen, length
+
+
 def str_const_assign(insns: List[Insn], index: int,
                      helpers: Dict[int, HelperShape]
                      ) -> Optional[Tuple[int, int, int, int]]:

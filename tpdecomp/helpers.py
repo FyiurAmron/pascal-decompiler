@@ -103,6 +103,13 @@ _SHAPES: List[tuple] = [
      " Frameless stack-arg convention like str_copy: `retf 2`"
      " pops the byte while the dest persists for chains, so"
      " pops counts the nominal 2 only"),
+    ("558bec83ec208b460e8b56108d7e0016", "str_of_long", 12, True,
+     "LongInt-to-string core: Str(v, s) takes dx:ax value, a"
+     " width word (0 default), dest pointer and maxlen"
+     " (probes S1/S2 in build/tmp/str124e_probe.py: same"
+     " bytes in OTCHLAN at 124Eh; BOMBKI links no Str)."
+     " Framed convention: `retf 0xc` pops value, width,"
+     " dest and maxlen alike."),
 ]
 
 # (16-byte core at entry + 3, name, pops, framed, note) for helpers

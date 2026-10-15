@@ -37,7 +37,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_co
                       shortenable_jump,
                       str_chain_arm, str_const_assign, indexed_str_assign,
                       str_eq_cmp, str_expr_append, str_expr_chain,
-                      str_expr_def, str_expr_tail,
+                      str_expr_def, str_expr_tail, str_num_call,
                       sweep_table_bounds, sweep_table_uses,
                       word_arith_assign, word_const_assign,
                       word_copy, word_zero_assign, write_stmt)
@@ -1768,6 +1768,71 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_str_num(pos):
+        first = instructions[pos]
+        # A `Str(v, s)` conversion through the bounded core
+        # (probes S1/S2 in build/tmp/str124e_probe.py, game
+        # 17C6:15D4): dx:ax value, zero width, destination,
+        # maxlen, and the fingerprinted call. Values spell a
+        # LongInt global pair or a zero/sign-extended word
+        # (Word through `xor`, Integer through `cdq`) or
+        # byte (through `cbw`) global or frame local;
+        # destinations check capacities like assigns, and
+        # anything else pools to BASM instead of failing.
+        try:
+            got = str_num_call(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        value, dest, maxlen, byte_length = got
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        value_text = None
+        if value[0] == "long":
+            _, hi, lo = value
+            var = ctx.variables.get(lo)
+            if var is not None and var[1] == "longint" \
+                    and hi == lo + 2:
+                value_text = f"{ctx.prefix}{var[0]}"
+        else:
+            _, signed, space, ident, size = value
+            want = "integer" if signed else ("byte" if size == 1
+                                            else "word")
+            if space == "global":
+                var = ctx.variables.get(ident)
+                if var is not None and var[1] == want:
+                    value_text = f"{ctx.prefix}{var[0]}"
+            else:
+                entry = ctx.frame_locals.get(ident)
+                if entry is not None and entry[1] == want:
+                    value_text = entry[0]
+        if value_text is None:
+            return "next"
+        dest_kind, dest_val = dest
+        if dest_kind == "mov":
+            if ctx.string_caps.get(dest_val, 0xFF) != maxlen:
+                return "skip"
+            var = ctx.variables.get(dest_val)
+            if var is None or var[1] != "string":
+                return "abort"
+            dest_text = f"{ctx.prefix}{var[0]}"
+        else:
+            if ctx.frame_caps.get(dest_val, 0xFF) != maxlen:
+                return "skip"
+            resolved = _frame_string(dest_val)
+            if resolved is None:
+                return "abort"
+            dest_text = resolved[1]
+        statement = f"  Str({value_text}, {dest_text});"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_local_repeat(pos):
         # A single-test frame-local repeat exit (probe F1 in
         # build/tmp/framelocal_probe.py: `cmp; jne TOP` closes
@@ -3178,6 +3243,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_assign", attempt_str_assign),
         ("lea_assign", attempt_lea_assign),
         ("indexed_assign", attempt_indexed_assign),
+        ("str_num", attempt_str_num),
         ("expr_chain", attempt_expr_chain),
         ("ptr_assign", attempt_ptr_assign),
         ("ptr_source", attempt_ptr_source),
