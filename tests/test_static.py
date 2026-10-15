@@ -2152,7 +2152,7 @@ def test_data_tables_declare_exact_arrays():
     from tpdecomp.reconstruct import _var_items
     _, _, _, _, pre_relocs = analyse(data)
     items = _var_items(data, split, pre_relocs)
-    carved = _carve_table_cells(items, tables)
+    carved = _carve_table_cells(items, tables, {})
     assert ("table", 0x457B, 341) in carved
     packed, names, _ = _global_record(
         carved, table_layouts=tables)
@@ -2205,6 +2205,85 @@ def test_indexed_assign_through_scaled_index():
     at = {i.addr: n for n, i in enumerate(insns)}
     assert indexed_str_assign(insns, at[0x320], real_helpers) == (
         0x2C2, ("local", 0x101), 0x1F, 0x457B, 0x1E, 33)
+
+
+def test_record_type_decl_spells_packed_fields():
+    """Record layouts declare packed T.... records.
+
+    Mixed word/string evidence at one stride (game 0x46C1
+    record of 15) renders `T46C1 = record` with `F....`
+    fields; gaps, overlaps, unknown kinds, unsized
+    strings, or empty fields decline.
+    """
+    from tpdecomp.unit_reconstruct import record_type_decl
+    fields = ((0, "word", None), (2, "word", None),
+              (4, "word", None), (6, "string", 8))
+    assert record_type_decl(0x46C1, fields) == (
+        "T46C1",
+        ["  T46C1 = record",
+         "    F0000: Word;",
+         "    F0002: Word;",
+         "    F0004: Word;",
+         "    F0006: string[8];",
+         "  end;"])
+    assert record_type_decl(0x46C1, ()) is None
+    assert record_type_decl(
+        0x46C1, ((2, "word", None),)) is None
+    assert record_type_decl(
+        0x46C1, ((0, "word", None), (4, "word", None))) is None
+    assert record_type_decl(
+        0x46C1, ((0, "string", None),)) is None
+    assert record_type_decl(
+        0x46C1, ((0, "real", None),)) is None
+
+
+def test_record_tables_yield_to_proven_tables():
+    """A record overlapping a proven table declines (game 0x46C1).
+
+    0x46C1 clusters mixed word/string evidence at stride
+    15, but its first element lands inside the gate-proven
+    0x457B string table - the unanimous layout wins, and
+    the sweep keeps every other table intact. Rows decline
+    without a layout instead of guessing shapes.
+    """
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.unit_reconstruct import (sweep_data_tables,
+                                           sweep_record_tables)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    art, split, _, _, _ = analyse(data)
+    tables = sweep_data_tables(data, [0x17C6], list(split.body))
+    assert tables[0x457B] == (11, 31, "string", 30)
+    records = sweep_record_tables(data, [0x17C6], list(split.body),
+                                  tables)
+    assert 0x46C1 not in records
+    assert records == {}
+
+
+def test_record_cells_carve_and_declare():
+    """Record extents carve from filler and declare arrays of records.
+
+    A layout-backed record carves its exact extent from a
+    covering filler run and declares `G....: array[0..N]
+    of T....`; table/record overlaps and layout-less
+    records decline instead of guessing.
+    """
+    from tpdecomp.unit_reconstruct import (_carve_table_cells,
+                                           _global_record)
+    records = {0x300: (2, 15, ((0, "word", None),
+                                (2, "word", None),
+                                (4, "word", None),
+                                (6, "string", 8)))}
+    carved = _carve_table_cells([("filler", 0x300, 30)], {}, records)
+    assert carved == [("record", 0x300, 30)]
+    packed, names, _ = _global_record(carved, base=0x300,
+                                      record_layouts=records)
+    assert names[0x300] == ("G0300", "record")
+    assert "  G0300: array[0..1] of T0300;" in packed
+    assert _global_record([("record", 0x300, 30)], base=0x300,
+                          record_layouts={}) is None
+    tables = {0x300: (2, 15, "word", None)}
+    assert _carve_table_cells([("filler", 0x300, 30)], tables,
+                              records) == [("filler", 0x300, 30)]
 
 
 def test_str_eq_cmp_shape_recognised(bombki_analysis):

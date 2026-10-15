@@ -5322,3 +5322,18 @@ and (25, 0) throughout and are omitted.
   odd-ending entries - 1ADF never partitioned at all; fixed with
   a regression test. Effect: 0D57 23/49 to 24/49 (4477), 13ED 5/15
   to 7/15 (2BA5, 3091). Static 285 green.
+- Record-table sweep with overlap arbitration 2026-10-16: stride
+  clustering of explicit and folded index anchors, unanimous
+  per-field evidence, exact [0, stride) tiling, max-bound counts;
+  the 0x46C1 stride-15 record (words at +0/+2/+4, string[8] at
+  +6) declines on two-sided overlap against the gate-proven
+  0x457B string table (first element inside it) - unanimous
+  layouts win ties, rows decline without a layout. Two
+  self-inflicted wounds en route, both the same lesson (never
+  reuse a live local name): a `fields` shadow broke the
+  record var branch, and a `records` local in
+  reconstruct_linked_unit rebound the run-records list,
+  emptying every span's literals - 17 static failures plus a
+  host/guest cascade that looked structural until the ctx
+  dumps showed empty runs. Fixed with distinct names
+  (rec_fields, record_tables) with regression tests.

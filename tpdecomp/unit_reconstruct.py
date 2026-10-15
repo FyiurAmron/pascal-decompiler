@@ -118,7 +118,9 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                        Dict[int, Dict[int, Tuple[str, Optional[int]]]]] = None,
                    table_layouts: Optional[
                        Dict[int, Tuple[int, int, str,
-                                       Optional[int]]]] = None
+                                       Optional[int]]]] = None,
+                   record_layouts: Optional[
+                       Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None
                    ) -> Optional[Tuple[List[str], Dict[int, Tuple[str, str]], int]]:
     """Plain-`var' spelling of the main program's observed data layout.
 
@@ -193,6 +195,22 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
             name = f"G{offset:04X}"
             names[offset] = (name, kind)
             type_name = f"array[0..{count - 1}] of {elem_text}"
+        elif kind == "record":
+            # A carved record-table cell renders through its
+            # layout's type (see record_type_decl): rows
+            # decline without one, so an untyped record never
+            # names an access.
+            layout = (record_layouts or {}).get(offset)
+            if layout is None:
+                return None
+            count, _, rec_fields = layout
+            got = record_type_decl(offset, rec_fields)
+            if got is None:
+                return None
+            type_name, _ = got
+            name = f"G{offset:04X}"
+            names[offset] = (name, kind)
+            type_name = f"array[0..{count - 1}] of {type_name}"
         elif kind == "pointer":
             # A carved far-pointer cell renders through its
             # layout's type (see pointer_type_decl): rows
@@ -342,6 +360,11 @@ class _SpanCtx:
     # data offset -> (count, stride, elem kind, capacity)
     # for carved data tables (see sweep_data_tables):
     # indexed shapes stay dormant without a layout.
+    record_layouts: Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]] = field(
+        default_factory=dict)
+    # data offset -> (count, stride, fields) for carved
+    # record tables (see sweep_record_tables): indexed
+    # field shapes stay dormant without a layout.
     pointer_layouts: Dict[int, Dict[int, Tuple[str, Optional[int]]]] = field(
         default_factory=dict)
     # data offset -> field layouts for carved pointer cells
@@ -4045,6 +4068,43 @@ def pointer_type_decl(offset: int,
     return f"T{offset:04X}", lines
 
 
+def record_type_decl(
+        offset: int,
+        fields: Tuple[Tuple[int, str, Optional[int]], ...]
+        ) -> Optional[Tuple[str, List[str]]]:
+    """(record type name, type-section lines) for one record layout.
+
+    Item 6 statement catalog. A sweep-exact field tiling
+    (see sweep_record_tables) declares `T.... = record`
+    with `F....` fields at their offsets (word/byte/
+    pointer/string spellings, string capacities exact);
+    anything else declines - the rows decline on the table
+    instead of guessing a layout.
+    """
+    if not fields:
+        return None
+    lines = [f"  T{offset:04X} = record"]
+    cursor = 0
+    for off, kind, capacity in fields:
+        if off != cursor:
+            return None
+        if kind == "byte":
+            text, size = "Byte", 1
+        elif kind == "word":
+            text, size = "Word", 2
+        elif kind == "pointer":
+            text, size = "Pointer", 4
+        elif kind == "string" and capacity is not None:
+            text, size = f"string[{capacity}]", capacity + 1
+        else:
+            return None
+        lines.append(f"    F{off:04X}: {text};")
+        cursor += size
+    lines.append("  end;")
+    return f"T{offset:04X}", lines
+
+
+
 def sweep_string_capacities(
         data: bytes, paragraphs: Sequence[int],
         main_insns: Sequence["Insn"]
@@ -4169,15 +4229,17 @@ def _carve_string_cells(
 
 def _carve_table_cells(
         items: Sequence[Tuple[str, int, int]],
-        tables: Dict[int, Tuple[int, int, str, Optional[int]]]
+        tables: Dict[int, Tuple[int, int, str, Optional[int]]],
+        records: Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]
         ) -> List[Tuple[str, int, int]]:
     """Carve table cells for layout-backed arrays, leniently.
 
     Item 6 statement catalog. Deterministic in (items,
-    tables): every decoded unit carves the same cells. A
-    table carves only from covering filler or bytes runs
-    with exact tiling; anything else stays whatever it
-    was, and its rows stay dormant.
+    tables, records): every decoded unit carves the same
+    cells. A table or record table carves only from
+    covering filler or bytes runs with exact tiling;
+    anything else stays whatever it was, and its rows stay
+    dormant. Table and record extents must not overlap.
     """
     carved: List[Tuple[str, int, int]] = []
     for kind, off, size in items:
@@ -4185,26 +4247,29 @@ def _carve_table_cells(
             carved.append((kind, off, size))
             continue
         cuts = sorted(
-            (base, count * stride)
-            for base, (count, stride, _, _) in tables.items()
-            if off <= base < off + size)
-        spans = [(base, base + extent) for base, extent in cuts]
+            [(base, count * stride, "table")
+             for base, (count, stride, _, _) in tables.items()
+             if off <= base < off + size]
+            + [(base, count * stride, "record")
+               for base, (count, stride, _) in records.items()
+               if off <= base < off + size])
+        spans = [(base, base + extent) for base, extent, _ in cuts]
         # No even-alignment rule (unlike word cells): byte
         # tables tile at any offset, and the link gates
         # arbitrate the layout either way.
         if not cuts or any(
                 base < off or end > off + size
                 for base, end in spans) \
-                or any(b < a2 and a < b2
+                or any(a2 < b and a < b2
                        for k, (a, b) in enumerate(spans)
                        for a2, b2 in spans[k + 1:]):
             carved.append((kind, off, size))
             continue
         cursor = off
-        for base, end in spans:
+        for (base, end), (_, _, cell) in zip(spans, cuts):
             if base > cursor:
                 carved.append((kind, cursor, base - cursor))
-            carved.append(("table", base, end - base))
+            carved.append((cell, base, end - base))
             cursor = end
         if cursor < off + size:
             carved.append((kind, cursor, off + size - cursor))
@@ -4247,6 +4312,31 @@ def _carve_pointer_cells(        items: Sequence[Tuple[str, int, int]],
     return carved
 
 
+def _table_scopes_counts(
+        data: bytes, paragraphs: Sequence[int],
+        main_insns: Sequence["Insn"]
+        ) -> Tuple[List[Tuple[object, Sequence["Insn"]]],
+                   Dict[Tuple[object, str, int], int]]:
+    """Scoped bodies plus max loop bound per scope-tagged counter.
+
+    Shared by the unanimous-table and record-table sweeps
+    (see sweep_data_tables, sweep_record_tables): unit spans
+    plus the main body, 0-based maximum wins per counter,
+    link gates arbitrating exactness.
+    """
+    scoped: List[Tuple[object, Sequence["Insn"]]] = [("main", main_insns)]
+    for paragraph in paragraphs:
+        for start, _, ins in _unit_span_bodies(data, paragraph):
+            scoped.append(((paragraph, start), ins))
+    counts: Dict[Tuple[object, str, int], int] = {}
+    for scope, body in scoped:
+        for counter, bound in sweep_table_bounds(
+                body, scope).items():
+            if counter not in counts or bound > counts[counter]:
+                counts[counter] = bound
+    return scoped, counts
+
+
 def sweep_data_tables(
         data: bytes, paragraphs: Sequence[int],
         main_insns: Sequence["Insn"]
@@ -4277,16 +4367,7 @@ def sweep_data_tables(
         return {}
     helpers = shape_offsets(
         mz.image[system_seg * 16:bounds[system_seg] * 16])
-    counts: Dict[Tuple[object, str, int], int] = {}
-    scoped: List[Tuple[object, Sequence["Insn"]]] = [("main", main_insns)]
-    for paragraph in paragraphs:
-        for start, _, ins in _unit_span_bodies(data, paragraph):
-            scoped.append(((paragraph, start), ins))
-    for scope, body in scoped:
-        for counter, bound in sweep_table_bounds(
-                body, scope).items():
-            if counter not in counts or bound > counts[counter]:
-                counts[counter] = bound
+    scoped, counts = _table_scopes_counts(data, paragraphs, main_insns)
     raw: Dict[Tuple[int, int],
               Dict[str, object]] = {}
 
@@ -4366,6 +4447,169 @@ def sweep_data_tables(
                for other, other_end in spans if other != base):
             continue
         layouts[base] = (count, factor, kind, capacity)
+    return layouts
+
+
+def sweep_record_tables(
+        data: bytes, paragraphs: Sequence[int],
+        main_insns: Sequence["Insn"],
+        tables: Dict[int, Tuple[int, int, str, Optional[int]]]
+        ) -> Dict[int, Tuple[int, int,
+                             Tuple[Tuple[int, str, Optional[int]], ...]]]:
+    """Record-table layouts from clustered index uses.
+
+    Item 6 statement catalog. Same scopes, counters, and
+    uses as sweep_data_tables, but anchors group by
+    stride: an explicit `add di, BASE` anchors its base,
+    and folded `[di + D]` consumers (stores, compares,
+    mul-reads, `les`) anchor their displacement. Anchors
+    with equal stride clustering inside one stride window
+    form a record at the lowest anchor when every field
+    has unanimous evidence, fields tile [0, stride)
+    exactly from offset zero (byte 1, word 2, pointer 4,
+    string capacity + 1 with explicit capacity), a bound
+    counter sizes it, and its extent overlaps neither the
+    unanimous tables nor a fellow cluster. Single-anchor
+    clusters stay with the unanimous path. Rows decline
+    without a layout instead of guessing shapes.
+    Returns base -> (count, stride, ((off, kind, capacity),
+    ...)) with fields in offset order.
+    """
+    from .reconstruct import analyse
+
+    mz = parse_mz(data)
+    art, _, system_seg, _, _ = analyse(data)
+    if art.version != "7.0" or system_seg is None:
+        return {}
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return {}
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    scoped, counts = _table_scopes_counts(data, paragraphs, main_insns)
+    fields: Dict[Tuple[int, int],
+                 Dict[str, object]] = {}
+
+    def anchors(counter: Tuple[object, str, int], factor: int,
+                base: Optional[int], end: int,
+                body: Sequence["Insn"]) -> List[Tuple[int, str,
+                                                     Optional[int]]]:
+        found: List[Tuple[int, str, Optional[int]]] = []
+        tail = body[end:end + 6]
+        if base is not None:
+            if len(tail) >= 5 and tail[0].raw == b"\x1e" \
+                    and tail[1].raw == b"\x57":
+                mov, push, call = tail[2:5]
+                if mov.raw[:1] == b"\xb8" and len(mov.raw) == 3 \
+                        and not mov.reloc and push.raw == b"\x50" \
+                        and not push.reloc and call.mnemonic == "lcall" \
+                        and call.far_call is not None:
+                    shape = helpers.get(call.far_call[1])
+                    if shape is not None \
+                            and shape.name == "str_insert":
+                        capacity = int.from_bytes(mov.raw[1:3],
+                                                  "little")
+                        found.append((base, "string", capacity))
+                elif mov.raw == b"\x31\xc0" and push.raw == b"\x50" \
+                        and not push.reloc \
+                        and call.mnemonic == "lcall" \
+                        and call.far_call is not None:
+                    shape = helpers.get(call.far_call[1])
+                    if shape is not None \
+                            and shape.name == "text_write_str":
+                        found.append((base, "string", factor - 1))
+            return found
+        for ins in tail:
+            if ins.reloc:
+                continue
+            match = re.search(r"\[(di|si) \+ (0x[0-9a-f]+)\]", ins.text)
+            if match is None:
+                continue
+            disp = int(match.group(2), 16)
+            if "byte ptr" in ins.text:
+                found.append((disp, "byte", None))
+            elif "word ptr" in ins.text:
+                found.append((disp, "word", None))
+            elif ins.mnemonic == "les":
+                found.append((disp, "pointer", None))
+        return found
+
+    for scope, body in scoped:
+        for counter, factor, base, end in sweep_table_uses(
+                body, scope):
+            if factor <= 0:
+                continue
+            for disp, kind, capacity in anchors(
+                    counter, factor, base, end, body):
+                key = (factor, disp)
+                cell = fields.setdefault(
+                    key, {"elems": set(), "bounds": []})
+                cell["elems"].add((kind, capacity))  # type: ignore[union-attrs]
+                if counter in counts:
+                    cell["bounds"].append(counts[counter])  # type: ignore[union-attrs]
+    other = sorted(
+        (base, base + count * stride)
+        for base, (count, stride, _, _) in tables.items())
+    layouts: Dict[int, Tuple[int, int,
+                             Tuple[Tuple[int, str, Optional[int]], ...]]] = {}
+    spans: List[Tuple[int, int]] = list(other)
+    by_factor: Dict[int, List[int]] = {}
+    for (factor, disp) in fields:
+        by_factor.setdefault(factor, []).append(disp)
+    for factor in sorted(by_factor):
+        disps = sorted(set(by_factor[factor]))
+        cluster: List[int] = []
+        for disp in disps:
+            if cluster and disp - cluster[0] >= factor:
+                cluster = [disp]
+            else:
+                cluster.append(disp)
+            if len(cluster) < 2:
+                continue
+            base = cluster[0]
+            offsets: List[Tuple[int, str, Optional[int]]] = []
+            ok = True
+            for anchor in cluster:
+                cell = fields[(factor, anchor)]
+                if not cell["bounds"] or len(cell["elems"]) != 1:  # type: ignore[union-attrs]
+                    ok = False
+                    break
+                kind, capacity = next(iter(cell["elems"]))  # type: ignore[union-attrs]
+                offsets.append((anchor - base, kind, capacity))  # type: ignore[arg-type]
+            if not ok:
+                continue
+            offsets.sort()
+            if offsets[0][0] != 0:
+                continue
+            cursor = 0
+            sized: List[Tuple[int, str, Optional[int]]] = []
+            for off, kind, capacity in offsets:
+                if off != cursor:
+                    ok = False
+                    break
+                if kind == "byte":
+                    cursor += 1
+                elif kind == "word":
+                    cursor += 2
+                elif kind == "pointer":
+                    cursor += 4
+                elif kind == "string" and capacity is not None:
+                    cursor += capacity + 1
+                else:
+                    ok = False
+                    break
+                sized.append((off, kind, capacity))
+            if not ok or cursor != factor:
+                continue
+            bound_vals = [b for anchor in cluster
+                          for b in fields[(factor, anchor)]["bounds"]]  # type: ignore[union-attrs]
+            count = max(bound_vals) + 1  # type: ignore[operator]
+            extent = count * factor
+            if any(other < base + extent and base < other_end
+                   for other, other_end in spans):
+                continue
+            spans.append((base, base + extent))
+            layouts[base] = (count, factor, tuple(sized))
     return layouts
 
 
@@ -5000,6 +5244,8 @@ def reconstruct_linked_unit(
         string_caps: Optional[Dict[int, int]] = None,
         table_layouts: Optional[
             Dict[int, Tuple[int, int, str, Optional[int]]]] = None,
+        record_layouts: Optional[
+            Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
         span_census: Optional[list] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
@@ -5092,11 +5338,14 @@ def reconstruct_linked_unit(
                                               list(split.body))
     tables = table_layouts if table_layouts is not None \
         else sweep_data_tables(data, [paragraph], list(split.body))
+    record_tables = record_layouts if record_layouts is not None \
+        else sweep_record_tables(data, [paragraph], list(split.body),
+                                 tables)
     carved_items = _carve_table_cells(
         _carve_string_cells(
             _carve_pointer_cells(global_items, layouts),
             string_caps),
-        tables)
+        tables, record_tables)
     type_lines: List[str] = []
     for kind, off, _ in carved_items:
         # Pointer cells carve with their layouts (see
@@ -5113,9 +5362,23 @@ def reconstruct_linked_unit(
             note_span(None, "layouts")
             return None
         type_lines.extend(got[1])
+    for kind, off, _ in carved_items:
+        # Record cells carve with their layouts (see
+        # sweep_record_tables): same dangling rule as
+        # pointers above.
+        if kind != "record":
+            continue
+        record_layout = record_tables.get(off)
+        got = record_type_decl(off, record_layout[2]) \
+            if record_layout is not None else None
+        if got is None:
+            note_span(None, "layouts")
+            return None
+        type_lines.extend(got[1])
     global_record = _global_record(carved_items, skip=skip_vars,
                                    pointer_layouts=layouts,
-                                   table_layouts=tables)
+                                   table_layouts=tables,
+                                   record_layouts=record_tables)
     if global_record is None:
         note_span(None, "record")
         return None
@@ -5294,7 +5557,8 @@ def reconstruct_linked_unit(
                        pointer_layouts=layouts,
                        string_caps=string_caps,
                        frame_caps=frame_caps, slots=slots,
-                       table_layouts=tables)
+                       table_layouts=tables,
+                       record_layouts=record_tables)
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             # BASM fallback: vetoes demoted to pooling. Every
