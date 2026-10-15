@@ -576,7 +576,7 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (24, 49, "shapes")
+    assert census["TPD0D57.PAS"] == (29, 49, "shapes")
     assert census["TPD13ED.PAS"] == (7, 15, "shapes")
     assert census["TPD17C6.PAS"] == (6, 11, "shapes")
 
@@ -2055,6 +2055,95 @@ def test_sweep_frame_caps_and_sized_partition():
             if 0x52C0 <= i.addr < 0x5420]
     decls, _ = _partition_frame_locals(body, 0x200, 0, caps=caps)
     assert ("L16", "string[12]", 13) in decls
+
+
+def test_sweep_string_op_depths_names_operands():
+    """String-operand depths evidence kind exactly.
+
+    A frame depth compared through str_eq or written
+    through a Write string group holds a string (game
+    13ED:39E0 writes depth 0x202); other shapes and
+    depths stay out, and the partition declares the open
+    string on a clean region with balanced books.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import (_partition_frame_locals,
+                                           sweep_string_op_depths)
+    helpers = {0xB5B: HelperShape("str_eq", 8, False, ""),
+               0x964: HelperShape("text_write_str", 10, False, ""),
+               0x840: HelperShape("text_writeln", 6, False, ""),
+               0x4F4: HelperShape("io_check", 0, False, "")}
+    cmp_site = [Insn(0, bytes.fromhex("8dbefefd"), "lea",
+                     "di, [bp - 0x202]"),
+                Insn(4, b"\x16", "push", "ss"),
+                Insn(5, b"\x57", "push", "di"),
+                Insn(6, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+                Insn(9, b"\x0e", "push", "cs"),
+                Insn(10, b"\x57", "push", "di"),
+                Insn(11, b"\x9a\x5b\x0b\xae\x1b", "lcall", "x",
+                     reloc=True, far_call=(0x1BAE, 0xB5B)),
+                Insn(16, b"\x74\x03", "je", "x", branch_target=19)]
+    assert sweep_string_op_depths(cmp_site, helpers) == {0x202}
+    assert sweep_string_op_depths(cmp_site[:6], helpers) == set()
+    wrt_site = [Insn(0, bytes.fromhex("bf0200"), "mov", "di, 2"),
+                Insn(3, b"\x1e", "push", "ds"),
+                Insn(4, b"\x57", "push", "di"),
+                Insn(5, bytes.fromhex("8dbefefd"), "lea",
+                     "di, [bp - 0x202]"),
+                Insn(9, b"\x16", "push", "ss"),
+                Insn(10, b"\x57", "push", "di"),
+                Insn(11, bytes.fromhex("31c0"), "xor", "ax, ax"),
+                Insn(13, b"\x50", "push", "ax"),
+                Insn(14, b"\x9a\x64\x09\xae\x1b", "lcall", "x",
+                     reloc=True, far_call=(0x1BAE, 0x964)),
+                Insn(19, b"\x9a\x40\x08\xae\x1b", "lcall", "x",
+                     reloc=True, far_call=(0x1BAE, 0x840)),
+                Insn(24, b"\x9a\xf4\x04\xae\x1b", "lcall", "x",
+                     reloc=True, far_call=(0x1BAE, 0x4F4))]
+    assert sweep_string_op_depths(wrt_site, helpers) == {0x202}
+    got = _partition_frame_locals(wrt_site, 0x400, 0, caps={},
+                                  op_depths={0x202})
+    assert got is not None
+    assert got[1][0x202] == ("L514", "string")
+
+
+def test_sweep_frame_caps_from_str_calls():
+    """`Str` maxlens evidence frame strings like copies do.
+
+    A bounded conversion into a frame destination carries
+    the same capacity evidence as an Insert tail (game
+    0D57:104E targets depth 0x612 with maxlen FF); the
+    partition declares the open string and the books
+    balance. Conflicting maxlens decline as before.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import (_partition_frame_locals,
+                                           sweep_frame_caps)
+    helpers = {0x124E: HelperShape("str_of_long", 12, True, "")}
+    body = [Insn(0, bytes.fromhex("8dbef2fb"), "lea",
+                 "di, [bp - 0x40e]"),
+            Insn(4, b"\x16", "push", "ss"),
+            Insn(5, b"\x57", "push", "di"),
+            Insn(6, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(9, b"\x50", "push", "ax"),
+            Insn(10, b"\x9a\x84\x0a\xae\x1b", "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x124E))]
+    assert sweep_frame_caps(body, helpers) == {}
+    full = [Insn(0, bytes.fromhex("8a86fffd"), "mov",
+                 "al, byte ptr [bp - 0x201]"),
+            Insn(4, bytes.fromhex("30e4"), "xor", "ah, ah"),
+            Insn(6, bytes.fromhex("31d2"), "xor", "dx, dx"),
+            Insn(8, b"\x52", "push", "dx"),
+            Insn(9, b"\x50", "push", "ax"),
+            Insn(10, bytes.fromhex("31c0"), "xor", "ax, ax"),
+            Insn(12, b"\x50", "push", "ax")] + body
+    caps = sweep_frame_caps(full, helpers)
+    assert caps == {0x40E: 0xFF}
+    got = _partition_frame_locals(full, 0x500, 0, caps=caps)
+    assert got is not None
+    assert got[1][0x40E] == ("L1038", "string")
 
 
 def test_reset_rewrite_unchecked_shape():

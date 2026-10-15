@@ -4921,41 +4921,90 @@ def _pre_entry_ret_map(pre_entry: bytes) -> Dict[int, int]:
 def sweep_frame_caps(instructions: Sequence[Insn],
                      helpers: dict
                      ) -> Dict[int, int]:
-    """Frame-string capacities from bounded-copy maxlens.
+    """Frame-string capacities from bounded-core maxlens.
 
     Item 6 statement catalog. Scans one span body for
     assign tails with a frame destination (see
-    str_expr_tail): a bounded copy into it evidences a
-    sized local string with the copy's maxlen capacity
-    (unanimous per depth - conflicts decline). The
-    partition declares them; rows check maxlens against
-    the declaration. Tails cover two-arm shapes too (the
-    destination arm plus maxlen plus call match standalone).
+    str_expr_tail) and `Str` calls with one (see
+    str_num_call): a bounded copy/conversion into it
+    evidences a sized local string with the call's maxlen
+    capacity (unanimous per depth - conflicts decline).
+    The partition declares them; rows check maxlens
+    against the declaration. Tails cover two-arm shapes
+    too (the destination arm plus maxlen plus call match
+    standalone).
     """
     caps: Dict[int, int] = {}
     bad: Set[int] = set()
-    for pos in range(len(instructions)):
-        try:
-            got = str_expr_tail(instructions, pos, helpers)
-        except Exception:
-            continue
-        if got is None:
-            continue
-        dst_kind, dst, maxlen, _ = got
+
+    def note(dst_kind: str, dst: int, maxlen: int) -> None:
         if dst_kind != "lea" or dst in bad:
-            continue
+            return
         if dst not in caps:
             caps[dst] = maxlen
         elif caps[dst] != maxlen:
             bad.add(dst)
             caps.pop(dst, None)
+
+    for pos in range(len(instructions)):
+        try:
+            got = str_expr_tail(instructions, pos, helpers)
+        except Exception:
+            got = None
+        if got is not None:
+            dst_kind, dst, maxlen, _ = got
+            note(dst_kind, dst, maxlen)
+            continue
+        try:
+            called = str_num_call(instructions, pos, helpers)
+        except Exception:
+            continue
+        if called is None:
+            continue
+        _, (dest_kind, dest_val), maxlen, _ = called
+        note(dest_kind, dest_val, maxlen)
     for dst in bad:
         caps.pop(dst, None)
     return caps
 
 
+def sweep_string_op_depths(instructions: Sequence[Insn],
+                           helpers: dict
+                           ) -> Set[int]:
+    """Frame depths used as string operands.
+
+    Item 6 statement catalog. `lea` depths compared
+    through str_eq (see str_eq_cmp local sides) or written
+    through Write string groups (see write_stmt) hold
+    strings - the helper only accepts string operands, so
+    the kind is exact like any evidence kind. Capacities
+    still come only from maxlen sites; the partition
+    declares these open when their 256-byte region is
+    clean, and rows decline without a declaration instead
+    of guessing an owner.
+    """
+    depths: Set[int] = set()
+    for pos in range(len(instructions)):
+        try:
+            cond = str_eq_cmp(instructions, pos, helpers, local=True)
+        except Exception:
+            cond = None
+        if cond is not None:
+            depths.add(cond[0])
+        try:
+            written = write_stmt(instructions, pos, helpers)
+        except Exception:
+            written = None
+        if written is not None:
+            for group in written[1]:
+                if group[0] == "str" and group[1] == "ss":
+                    depths.add(group[2])
+    return depths
+
+
 def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
-                            caps: Optional[Dict[int, int]] = None
+                            caps: Optional[Dict[int, int]] = None,
+                            op_depths: Optional[Set[int]] = None
                             ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
     """(decls, locals_map) partitioning the locals area, else None.
 
@@ -5073,13 +5122,16 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     # depth order; overlaps degrade to pad. An FF-maxlen
     # bounded copy evidences the length byte exactly like a
     # length store (see sweep_frame_caps - FF is the open
-    # maxlen, never a capacity).
+    # maxlen, never a capacity); string-operand depths (see
+    # sweep_string_op_depths) evidence the kind the same
+    # exact way.
     ff_len = {depth for depth, capacity in (caps or {}).items()
               if capacity == 0xFF}
     sized_at = {depth for depth, capacity in (caps or {}).items()
                 if capacity != 0xFF}
     kept: List[int] = []
-    for depth in sorted((stored | ff_len) & used):
+    for depth in sorted((stored | ff_len | (op_depths or set()))
+                        & used):
         if depth in sized_at:
             # Exact sized evidence wins over the open
             # candidacy (see the sized placement below).
@@ -5629,8 +5681,10 @@ def reconstruct_linked_unit(
                 partial_fallback(procedure, instructions, needs)
             continue
         frame_caps = sweep_frame_caps(instructions, helper_map)
+        op_depths = sweep_string_op_depths(instructions, helper_map)
         part = _partition_frame_locals(instructions, sub_sp, temps,
-                                       caps=frame_caps)
+                                       caps=frame_caps,
+                                       op_depths=op_depths)
         if part is None:
             var_decls: List[Tuple[str, str, int]] = [] if not array else [
                 ("Frame", f"array[0..{array - 1}] of Byte", array)]

@@ -5362,3 +5362,12 @@ and (25, 0) throughout and are omitted.
   locals with assign-style capacity checks. No census move
   yet (1570 also needs caller-locals plus indexed str_eq;
   2F05 needs chains plus far calls). Static 294 green.
+- String-operand depths evidence frame strings 2026-10-16:
+  `lea` depths compared through str_eq or written through
+  Write string groups hold strings (sweep_string_op_depths;
+  game 13ED:39E0 writes depth 0x202), so the partition
+  declares them open on clean regions with balanced books.
+  Capacities still come only from maxlen sites. Effect:
+  0D57 24/49 to 29/49; 1F43 advances past str_eq to the
+  Close row. Str destination/sources through the same
+  mechanism unblocked the 0FD6/3905 Str sites first.
