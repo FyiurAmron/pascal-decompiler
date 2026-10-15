@@ -5394,3 +5394,13 @@ and (25, 0) throughout and are omitted.
   no row to flip. Also removed env-gated gate-debug
   prints that had slipped into an earlier commit. Static
   300 green.
+- String-compare repeat rows 2026-10-16: a frame-local
+  `str_eq` closed by a backward jump renders `until L =
+  'lit';` (probes R1/R2 in build/tmp/repeatstr_probe.py:
+  TPC lowers `until =` to helper-call plus backward `jne`,
+  `until <>` to `je`; polarity per EQB). The then-if row
+  yields backward targets to it, mirroring the numeric
+  if/repeat split. 0D57 33/49 to 35/49 (1A26 nested
+  read-compare loops plus 52B3's clean loop; 1B92's loop
+  carries a forward-exit jump, item-4 territory). Static
+  301 green, DOSBox 80/2 green.

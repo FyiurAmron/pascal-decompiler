@@ -1336,8 +1336,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or not note_literal(literal):
             return "abort"
         header_stop = instructions[stop - 1].end
-        if target <= header_stop \
-                or (target != ctx.body_end and target not in by_addr):
+        if target <= header_stop:
+            # A loop-closing compare belongs to the repeat
+            # row below (game 0D57:5431); fall through like
+            # the numeric if/repeat split.
+            return "next"
+        if target != ctx.body_end and target not in by_addr:
             return "abort"
         statement = (f"  if {variable[0]} {text} "
                      f"{_pas_string_literal(ctx.record_text[literal])} then")
@@ -1861,6 +1865,47 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if stop is None:
             return "next"
         statement = f"  until {text};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        if not loop_ok(target, pos, instructions[stop - 1].end):
+            return "next"
+        consumed.update(range(pos, stop))
+        found.repeats[first.addr] = (
+            target, instructions[stop - 1].end, statement)
+        return ("commit", stop)
+
+    def attempt_str_repeat(pos):
+        # A string-compare repeat exit (probes R1/R2 in
+        # build/tmp/repeatstr_probe.py, game 0D57:5431):
+        # the frame-local equality shape closed by a
+        # backward jump renders `until` exactly like the
+        # then-if condition above (`jne` means `=`, `je`
+        # means `<>` - probe EQB). Weak like the repeat
+        # exits; failures fall through.
+        first = instructions[pos]
+        try:
+            cond = str_eq_cmp(instructions, pos, ctx.helpers,
+                              local=True)
+        except Exception:
+            cond = None
+        if cond is None:
+            return "next"
+        depth, literal, target, byte_length, text = cond
+        if target >= first.addr:
+            return "next"
+        variable = ctx.frame_locals.get(depth)
+        if variable is None:
+            if depth not in ctx.param_temps:
+                return "next"
+            variable = (ctx.param_temps[depth], "string")
+        if variable[1] != "string":
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None \
+                or not note_literal(literal):
+            return "next"
+        statement = (f"  until {variable[0]} {text} "
+                     f"{_pas_string_literal(ctx.record_text[literal])};")
         if len(statement) > _STATEMENT_CAP:
             return "next"
         if not loop_ok(target, pos, instructions[stop - 1].end):
@@ -3287,6 +3332,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("num_if", attempt_num_if),
         ("local_if", attempt_local_if),
         ("local_repeat", attempt_local_repeat),
+        ("str_repeat", attempt_str_repeat),
         ("param_copy", attempt_param_copy),
         ("bytefed_if", attempt_bytefed_if),
         ("len_if", attempt_len_if),
