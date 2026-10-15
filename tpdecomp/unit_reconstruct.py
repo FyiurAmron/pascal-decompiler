@@ -17,7 +17,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tup
 
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_cond_text,
-                      arith_test, basm, boolean_call,
+                      arith_test, assign_call, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
@@ -2389,6 +2389,30 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def attempt_assign(pos):
+        first = instructions[pos]
+        hit = assign_call(instructions, pos, ctx.helpers)
+        if hit is None:
+            return "next"
+        file_off, name_off, byte_length = hit
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(file_off)
+        if stop is None or variable is None \
+                or variable[1] != "text" \
+                or not note_literal(name_off):
+            return "abort"
+        # Assign always names its file; the standard pair
+        # stays implicit-only and is never assigned in
+        # application code (see attempt_close).
+        statement = (f"  Assign({ctx.prefix}{variable[0]}, "
+                     f"{_pas_string_literal(ctx.record_text[name_off])});")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_close(pos):
         first = instructions[pos]
         hit = close_call(instructions, pos, ctx.helpers)
@@ -3283,6 +3307,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
         ("close", attempt_close),
+        ("assign", attempt_assign),
         ("repeat_bool_far", attempt_repeat_bool_far),
         ("repeat_cond", attempt_repeat_cond),
         ("repeat_near", attempt_repeat_near),
@@ -3400,10 +3425,6 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 consumed.discard(jpos - 1)
             del found.gotos[addr]
     if found.order != list(ctx.run_order):
-        import os as _osg
-        if _osg.environ.get("TPDECOMP_GATE_DEBUG"):
-            print("GATEDEBUG %04X order: %s vs %s" % (
-                ctx.body_start, found.order, list(ctx.run_order)))
         return None
     # Every code-segment literal reference in the body must sit
     # inside a converted statement: TPC hoists only named literals,
@@ -3416,10 +3437,6 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             literal = int.from_bytes(ins.raw[1:3], "little")
             if any(lo <= literal < hi for lo, hi in ctx.run_ranges) \
                     and n not in consumed:
-                import os as _osg2
-                if _osg2.environ.get("TPDECOMP_GATE_DEBUG"):
-                    print("GATEDEBUG %04X stray %04X at %04X" % (
-                        ctx.body_start, literal, ins.addr))
                 return None
     # No branch may land inside a converted statement: its middle
     # has no source position to label. Repeat ranges stay out:
@@ -3438,10 +3455,6 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for start, stop in converted:
             if start < target < stop \
                     and not start <= ins.addr < stop:
-                import os as _osg3
-                if _osg3.environ.get("TPDECOMP_GATE_DEBUG"):
-                    print("GATEDEBUG %04X branch %04X into (%04X, %04X)" % (
-                        ctx.body_start, ins.addr, start, stop))
                 return None
     return found
 

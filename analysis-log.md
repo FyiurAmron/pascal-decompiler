@@ -5386,3 +5386,11 @@ and (25, 0) throughout and are omitted.
   ReadLn recognizer falsified by probes RL1/RL2 and a
   `ReadLn(F, local)` row through frame locals. Static 298
   green.
+- Assign rows for file vars 2026-10-16: `Assign(F, name)`
+  renders through Text variables plus hoisted literals
+  (game 0D57:1A42 'tn.dat'); single-missing-literal spans
+  flip on it (0D57 31/49 to 33/49, incl. a 'book.dat'
+  site). Skipped bytes pool to BASM, so Reset sites need
+  no row to flip. Also removed env-gated gate-debug
+  prints that had slipped into an earlier commit. Static
+  300 green.

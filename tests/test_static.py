@@ -2673,6 +2673,36 @@ def test_read_dests_evidence_capacities():
     assert caps.get(0x2E3A) == 0xFF
 
 
+def test_assign_names_file_and_literal():
+    """An `Assign(F, name)` site commits (game 0D57:1A42 shape).
+
+    Global Text file plus hoisted short-string name
+    renders `Assign(F, 'tn.dat');`; unnameable files
+    fail the span.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x549: HelperShape("file_assign", 8, False, "")}
+    body = [Insn(0x300, bytes.fromhex("bf0200"), "mov", "di, 2"),
+            Insn(0x303, b"\x1e", "push", "ds"),
+            Insn(0x304, b"\x57", "push", "di"),
+            Insn(0x305, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x308, b"\x0e", "push", "cs"),
+            Insn(0x309, b"\x57", "push", "di"),
+            Insn(0x30A, b"\x9a\x49\x05\xae\x1b", "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x549))]
+    record = {0x42: b"tn.dat"}
+    ctx = _SpanCtx(
+        helpers, {2: ("F", "text")}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300,), {}, {}, {}, None, -1, 0x300,
+        0x311, {}, {})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  Assign(F, 'tn.dat');"]
+    assert shapes.order == [0x42]
+
+
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
     """String equality compares: 160 in BOMBKI, setup plus jcc each.
 
