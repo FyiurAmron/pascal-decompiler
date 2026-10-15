@@ -5129,3 +5129,15 @@ and (25, 0) throughout and are omitted.
   with one label left (the parked 1610 site). Effect with
   both trial-link gates green: 129D (2380, 53) to (2358,
   53).
+- Random sums restored via test-side recognition 2026-10-15:
+  the reverted row was correct all along (byte-exact code,
+  canonical System linkage) - the full-EXE gate simply did
+  not know the sum shape, so its generic reloc path mapped
+  the two calls at their original TPD1C71 paragraph instead
+  of rebuilt System. test_dosbox now recognizes
+  random_add_call in its patching loop (both calls via
+  unit_helpers plus system_para, like every other family)
+  with a "random_add": 1 count. Lesson refined: trial-link
+  masks reloc-target segments, so only the full link
+  arbitrates linkage - and every new call shape needs its
+  test-side recognizer entry alongside the row.

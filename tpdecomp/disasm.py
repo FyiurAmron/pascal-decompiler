@@ -2795,6 +2795,79 @@ def random_call(insns: List[Insn], index: int,
     return var_off, limit, is_var, addend, length
 
 
+def random_add_call(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape]
+                    ) -> Optional[Tuple[int, int, int, int]]:
+    """(dst offset, byte offset, const, byte length) for Random sums.
+
+    Item 4 statement catalog. `W := Random(N) + Random(X)`
+    with X byte-fed (probes RNDADD/RNDFULL in
+    build/tmp/arith_probe.py and build/tmp/min1610_probe.py):
+    TPC evaluates right to left, so the byte-fed call comes
+    first in bytes -
+
+        mov al, [B] ; cbw ; push ax
+        call far Random-limit helper          (t1)
+        push ax
+        mov ax, N ; push ax
+        call far Random-limit helper          (t2)
+        pop dx
+        add ax, dx
+        mov word ptr [W], ax
+
+    Both helpers match by fingerprint like random_call; the
+    argument setups and the store carry no relocations. Only
+    this operand order occurs (a const-first byte layout
+    would read `Random(X) + Random(N)` instead).
+    """
+    if index + 10 >= len(insns):
+        return None
+    mov, ext, push, call, save, mov2, push2, call2, pop, add, \
+        store = insns[index:index + 11]
+    for ins in (mov, ext, push, save, mov2, push2, pop, add,
+                store):
+        if ins.reloc:
+            return None
+    if mov.mnemonic != "mov" or mov.raw[:1] != b"\xa0" \
+            or len(mov.raw) != 3:
+        return None
+    if ext.raw != b"\x98" or len(ext.raw) != 1:
+        return None
+    if push.mnemonic != "push" or push.raw != b"\x50":
+        return None
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "random_limit":
+        return None
+    if save.mnemonic != "push" or save.raw != b"\x50":
+        return None
+    if mov2.mnemonic != "mov" or mov2.raw[:1] != b"\xb8" \
+            or len(mov2.raw) != 3:
+        return None
+    if push2.mnemonic != "push" or push2.raw != b"\x50":
+        return None
+    if call2.mnemonic != "lcall" or call2.far_call is None:
+        return None
+    found2 = helpers.get(call2.far_call[1])
+    if found2 is None or found2.name != "random_limit":
+        return None
+    if pop.mnemonic != "pop" or pop.raw != b"\x5a":
+        return None
+    if add.mnemonic != "add" or add.raw != b"\x03\xc2":
+        return None
+    if store.mnemonic != "mov" or store.raw[:1] != b"\xa3" \
+            or len(store.raw) != 3:
+        return None
+    byte_off = int.from_bytes(mov.raw[1:3], "little")
+    const = int.from_bytes(mov2.raw[1:3], "little")
+    dst_off = int.from_bytes(store.raw[1:3], "little")
+    length = sum(len(ins.raw)
+                 for ins in (mov, ext, push, call, save, mov2,
+                             push2, call2, pop, add, store))
+    return dst_off, byte_off, const, length
+
+
 def read_int_call(insns: List[Insn], index: int,
                     helpers: Dict[int, HelperShape]
                     ) -> Optional[Tuple[int, Tuple[str, int], bool, int]]:

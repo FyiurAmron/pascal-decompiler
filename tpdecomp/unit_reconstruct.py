@@ -25,6 +25,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_co
                       len_cond, long_arith_assign, long_cond,
                       near_call_pair, num_cond, num_or_chain, or_chain,
                       or_rung_text,
+                      random_add_call,
                       random_call, read_int_call,
                       readln_call, repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
@@ -1479,6 +1480,45 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def attempt_random_add(pos):
+        first = instructions[pos]
+        # A sum of two Random calls with a byte-fed left call
+        # (probe RNDFULL in build/tmp/min1610_probe.py):
+        # `W := Random(N) + Random(ShortInt(B))` evaluates
+        # right to left, so the byte-fed call leads in bytes.
+        # A weak shape like random_call: failures fall through
+        # to later shapes.
+        try:
+            hit = random_add_call(instructions, pos, ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        dst_off, byte_off, const, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        entry = ctx.variables.get(dst_off)
+        if entry is not None and entry[1] in ("word", "integer"):
+            target = f"{ctx.prefix}{entry[0]}"
+        else:
+            element = _array_element(ctx.arrays, dst_off)
+            if element is None:
+                return "abort"
+            ename, index = element
+            target = f"{ename}[{index}]"
+        bentry = ctx.variables.get(byte_off)
+        if bentry is None or bentry[1] != "byte":
+            return "abort"
+        statement = f"  {target} := Random({const}) + " \
+            f"Random(ShortInt({ctx.prefix}{bentry[0]}));"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_readln(pos):
         first = instructions[pos]
         hit = readln_call(instructions, pos, ctx.helpers)
@@ -2374,6 +2414,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("long_if", attempt_long_if),
         ("str_assign", attempt_str_assign),
         ("random", attempt_random),
+        ("random_add", attempt_random_add),
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
         ("close", attempt_close),

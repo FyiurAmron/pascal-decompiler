@@ -714,7 +714,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (565, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2358, 53)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2359, 40)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -3300,6 +3300,16 @@ def test_random_call_shapes(bombki_analysis):
     moved = list(disassemble(bytes.fromhex("b8 14 00 50") + call
                              + bytes.fromhex("a3 78 56"), 0, {0}))
     assert random_call(moved, 0, shapes) is None
+    # Random sums (probe RNDFULL in build/tmp/min1610_probe.py):
+    # `W := Random(N) + Random(ShortInt(B))` evaluates right
+    # to left, so the byte-fed call leads in bytes.
+    from tpdecomp.disasm import random_add_call
+    summ = list(disassemble(bytes.fromhex("a0 34 12 98 50") + call
+                            + bytes.fromhex("50 b8 14 00 50") + call
+                            + bytes.fromhex("5a 03 c2 a3 78 56"),
+                            0, set()))
+    assert random_add_call(summ, 0, shapes) == (0x5678, 0x1234, 20, 26)
+    assert random_add_call(summ, 0, {}) is None
 
 
 def test_body_random_statements_emit(bombki_text):
@@ -4534,7 +4544,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 256
+    assert len(calls) == 254
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -4562,7 +4572,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
     assert dict(demand) == {
         "0291": 53, "0701": 60, "05DD": 47, "0789": 44,
         "09D7": 31, "067B": 1, "05FE": 1,
-        "0BE4": 7, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
+        "0BE4": 5, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
     assert "_TPD1C71.PAS" not in bundle
@@ -5795,8 +5805,8 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert len(re.findall(r"^\s+if ", unit, re.M)) == 561
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
-    assert unit.count("Random(") == 166
-    assert len(re.findall(r"TPD1BC4\.B024C\[\d+\]", unit)) == 79
+    assert unit.count("Random(") == 168
+    assert len(re.findall(r"TPD1BC4\.B024C\[\d+\]", unit)) == 80
     assert "    TPD1BC4.B024C[0] := Random(7) + 60;" in unit.splitlines()
     # Checked prologues regenerate under the ambient {$S+}
     # (probe STACKCHECK): no hand-emitted pair, no directives.
