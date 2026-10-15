@@ -554,6 +554,34 @@ def test_first_crossed_matches_convert_crossed():
 
 
 @pytest.mark.slow
+def test_unit_span_census_reports_progress():
+    """Span census distinguishes 99% from 0% PAS+OBJ units.
+    reconstruct_bundle fills converted/total spans plus the
+    first blocking gate per decoded-candidate unit (driven
+    read-only: emissions are discarded, so OBJ output never
+    changes): decoded units read N/N with no gate, parked
+    ones their share (0CFB whole; 0D57 most spans with
+    shapes the first wall; 13ED/17C6 partial). BOMBKI's
+    decoded units read whole too.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    census: dict = {}
+    reconstruct_bundle(data, "BOMBKI.EXE", census=census)
+    assert census["TPD0F5D.PAS"][2] is None
+    assert census["TPD0F5D.PAS"][0] == census["TPD0F5D.PAS"][1]
+    assert census["TPD129D.PAS"][2] is None
+    assert census["TPD129D.PAS"][0] == census["TPD129D.PAS"][1]
+    other = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    census = {}
+    reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
+    assert census["TPD0CFB.PAS"] == (1, 1, None)
+    assert census["TPD0D57.PAS"] == (23, 49, "shapes")
+    assert census["TPD13ED.PAS"] == (5, 15, "shapes")
+    assert census["TPD17C6.PAS"] == (5, 11, "shapes")
+
+
+@pytest.mark.slow
 def test_cli(tmp_path, capsys):
     p = tmp_path / "x.exe"
     p.write_bytes(fx("tp70", "HELLO.EXE"))
@@ -6167,18 +6195,106 @@ def test_bundle_table_cells_and_markers(capsys):
             LedgerRow("System", None, 6, 10, None, 0, 1)]
     _bundle_table(files, rows, color=False)
     lines = capsys.readouterr().err.splitlines()
-    assert lines[0].split() == ["file", "pascal", "asm", "%pas", "orig",
-                                "linked", "para", "diffs", "relocs"]
+    assert lines[0].split() == ["file", "pas", "asm", "%pas", "size",
+                                "orig/link", "para", "diffs", "relocs",
+                                "spans"]
     body = {}
     for line in lines[1:]:
         tokens = line.split()
         body[tokens[0]] = tokens[1:]
     assert body["BOMBKI.PAS"][:3] == ["2", "2", "50.0"]
-    assert body["BOMBKI.PAS"][3:8] == ["10", "12", "0000", "2", "3/3"]
-    assert body["TPD1C71.PAS"][8:] == ["[PAS+OBJ]"]
-    assert body["System"][:4] == ["-", "-", "-", "-"]
+    assert body["BOMBKI.PAS"][6:8] == ["0000", "2"]
+    by_line = {line.split()[0]: line for line in lines[1:]}
+    # slash columns pad each side from the left so slashes align
+    assert "10 / 12" in by_line["BOMBKI.PAS"]
+    assert " 6 /  6" in by_line["TPD1C71.PAS"]
+    assert " - /  6" in by_line["System"]
+    assert "3 / 3" in by_line["BOMBKI.PAS"]
+    assert "1 / 1" in by_line["TPD1C71.PAS"]
+    assert "0 / 1" in by_line["System"]
+    assert body["System"][:3] == ["-", "-", "-"]
+    assert body["TPD1C71.PAS"][11:] == ["-", "[PAS+OBJ]"]
     cores = [line.split("  [")[0].rstrip() for line in lines]
     assert len({len(core) for core in cores}) == 1
+    _bundle_table(files, rows, color=False,
+                  census={"BOMBKI.PAS": (3, 4, "shapes"),
+                          "TPD1C71.PAS": (0, 1, "shapes")})
+    lines = capsys.readouterr().err.splitlines()
+    by_line = {line.split()[0]: line for line in lines[1:]}
+    assert "3 / 4" in by_line["BOMBKI.PAS"]
+    assert "0 / 1" in by_line["TPD1C71.PAS"]
+    assert by_line["TPD1C71.PAS"].rstrip().endswith("[PAS+OBJ]")
+
+
+def test_bundle_table_blocked_spans_show_red(capsys):
+    """Blocked spans cells render red (not yellow).
+
+    A census gate on a unit paints its bare `23 / 49` spans
+    cell at the blocked hue; the filename keeps its color
+    (white here, green when clean-linked) and unblocked
+    cells stay yellow.
+    """
+    from tpdecomp.cli import _bundle_table, _hue_esc, _BLOCKED_HUE_INDEX
+    files = {"TPD0D57.PAS": "unit x;\nend.\n", "TPD0D57.OBJ": b"obj",
+             "TPD1CDD.PAS": "unit y;\nend.\n", "TPD1CDD.OBJ": b"obj"}
+    _bundle_table(files, None, color=True,
+                  census={"TPD0D57.PAS": (23, 49, "shapes"),
+                          "TPD1CDD.PAS": (0, 3, "entries")})
+    err = capsys.readouterr().err
+    red = _hue_esc(_BLOCKED_HUE_INDEX)
+    assert f"{red}23 / 49" in err
+    assert re.search(re.escape(red) + r"\s*0 /  3", err)
+    assert f"{red}TPD0D57.PAS" not in err
+    _bundle_table(files, None, color=True)
+    err = capsys.readouterr().err
+    assert f"{red}23 / 49" not in err
+
+
+def test_bundle_table_link_colors(capsys):
+    """Link columns color by match: green 100%, red below.
+
+    Equal linked/orig sizes read green, differing red;
+    zero diffs green, nonzero red; fully held relocs green,
+    dropped red. Missing link data stays yellow, like the
+    filename rule (green only on zero diffs) and the
+    native-100.0 rule.
+    """
+    from tpdecomp.cli import (_BLOCKED_HUE_INDEX, _CLEAN_HUE_INDEX,
+                              _bundle_table, _hue_esc)
+    from tpdecomp.ledger import LedgerRow
+    files = {"A.PAS": "unit a;\nend.\n"}
+    rows = [LedgerRow("A.PAS", 10, 10, 0, 0, 3, 3),
+            LedgerRow("B.PAS", 10, 12, 0, 2, 3, 2)]
+    _bundle_table(files, rows, color=True)
+    err = capsys.readouterr().err
+    green = _hue_esc(_CLEAN_HUE_INDEX)
+    red = _hue_esc(_BLOCKED_HUE_INDEX)
+    assert re.search(re.escape(green) + r"\s*10 / 10", err)
+    assert re.search(re.escape(red) + r"\s*10 / 12", err)
+    assert re.search(re.escape(green) + r"\s+0\b", err)
+    assert re.search(re.escape(red) + r"\s+2\b", err)
+    assert re.search(re.escape(green) + r"\s+3 / 3", err)
+    assert re.search(re.escape(red) + r"\s*3 / 2", err)
+
+
+def test_bundle_table_full_pas_goes_green(capsys):
+    """A native 100.0% reads green unless OBJ-backed.
+
+    Fully decompiled units paint `%pas` at the clean hue;
+    thin PAS+OBJ wrappers at 100.0 keep number yellow (no
+    code actually converted), and filenames stay on the
+    zero-diffs rule either way.
+    """
+    from tpdecomp.cli import (_CLEAN_HUE_INDEX, _NUMBER_HUE_INDEX,
+                              _bundle_table, _hue_esc)
+    files = {"TPD0F5D.PAS": "unit x;\nend.\n",
+             "TPD1CDD.PAS": "unit y;\nend.\n", "TPD1CDD.OBJ": b"obj"}
+    _bundle_table(files, None, color=True)
+    err = capsys.readouterr().err
+    green = _hue_esc(_CLEAN_HUE_INDEX)
+    yellow = _hue_esc(_NUMBER_HUE_INDEX)
+    assert f"{green}100.0" in err
+    assert f"{yellow}100.0" in err
 
 
 def test_bundle_decodes_second_unit(bombki_bundle):

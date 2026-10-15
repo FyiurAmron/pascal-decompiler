@@ -4674,6 +4674,7 @@ def reconstruct_linked_unit(
         pointer_layouts: Optional[
             Dict[int, Dict[int, Tuple[str, Optional[int]]]]] = None,
         string_caps: Optional[Dict[int, int]] = None,
+        span_census: Optional[list] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -4690,18 +4691,33 @@ def reconstruct_linked_unit(
     hosting the shared synthetic data record; None hosts it here
     (the pilot shape). Returns None unless every span, run, and the
     zero tail converts - otherwise the segment keeps its OMF bytes.
+    With span_census given, every failing span (or segment gate)
+    appends (span start or None, gate name) and conversion keeps
+    going through the remaining spans, so callers can report
+    progress; the return contract is unchanged.
     """
     from .reconstruct import analyse, frame_of
+
+    failed = False
+
+    def note_span(start: Optional[int], gate: str) -> None:
+        nonlocal failed
+        failed = True
+        if span_census is not None:
+            span_census.append((start, gate))
 
     mz = parse_mz(data)
     analysis: UnitAnalysis = analyse_unit(data, paragraph)
     if not analysis.spans:
+        note_span(None, "no-spans")
         return None
     starts = [start for start, _ in analysis.spans]
     if starts != sorted(starts):
+        note_span(None, "unsorted")
         return None
     entries = unit_entries.get(paragraph, {})
     if not entries or any(off not in starts for off in entries):
+        note_span(None, "entries")
         return None
     host = globals_host or unit_name
     prefix = "" if host == unit_name else f"{host}."
@@ -4710,9 +4726,11 @@ def reconstruct_linked_unit(
     segment = mz.image[base:base + analysis.size]
     art, split, system_seg, _, rel = analyse(data)
     if art.version != "7.0" or system_seg is None:
+        note_span(None, "version")
         return None
     bounds = dict(mz.relocation_segment_ranges())
     if system_seg not in bounds:
+        note_span(None, "bounds")
         return None
     helper_map = shape_offsets(mz.image[system_seg * 16:bounds[system_seg] * 16])
     relocs: Set[int] = {offset for seg, offset in mz.relocs if seg == paragraph}
@@ -4734,9 +4752,11 @@ def reconstruct_linked_unit(
             if not lo <= record.offset < hi:
                 continue
             if record.offset != cursor:
+                note_span(None, "tiling")
                 return None
             cursor += len(record.text) + 1
         if cursor != hi:
+            note_span(None, "tiling")
             return None
 
     layouts = pointer_layouts if pointer_layouts is not None \
@@ -4759,11 +4779,13 @@ def reconstruct_linked_unit(
         got = pointer_type_decl(off, layout) \
             if layout is not None else None
         if got is None:
+            note_span(None, "layouts")
             return None
         type_lines.extend(got[1])
     global_record = _global_record(carved_items, skip=skip_vars,
                                    pointer_layouts=layouts)
     if global_record is None:
+        note_span(None, "record")
         return None
     fields, variables, global_size = global_record
     arrays = _byte_arrays(carved_items, prefix)
@@ -4784,10 +4806,16 @@ def reconstruct_linked_unit(
         full = disassemble(segment[start:end], start,
                            {o for o in relocs if start <= o < end})
         if not full:
-            return None
+            note_span(start, "shell")
+            if span_census is None:
+                return None
+            continue
         shell = _split_span_shell(full, start, end, system_seg)
         if shell is None:
-            return None
+            note_span(start, "shell")
+            if span_census is None:
+                return None
+            continue
         check_end, sub_end, epi_start, check_off, sub_sp, ret, far = shell
         span_bodies.append((procedure, start, end, full, check_off,
                             check_end, sub_end, epi_start, sub_sp,
@@ -4828,7 +4856,10 @@ def reconstruct_linked_unit(
             # in build/tmp/stackcheck_probe.py); anything else
             # keeps the OMF path.
             if not cut or sub_end != epi_start:
-                return None
+                note_span(start, "empty")
+                if span_census is None:
+                    return None
+                continue
             body_start = body_end = sub_end
         else:
             body_start, body_end = kept[0].addr, kept[-1].end
@@ -4885,16 +4916,25 @@ def reconstruct_linked_unit(
                                     totals, variables, helper_map,
                                     push_shapes=shapes_)
             if got is None:
-                return None
+                note_span(start, "recover")
+                if span_census is None:
+                    return None
+                continue
             slots = got
         else:
             slots = ()
         temps = frame_temp_bytes(slots)
         if temps is None:
-            return None
+            note_span(start, "temps")
+            if span_census is None:
+                return None
+            continue
         array = sub_sp - temps
         if array < 0 or array % 2:
-            return None
+            note_span(start, "array")
+            if span_census is None:
+                return None
+            continue
         frame_caps = sweep_frame_caps(instructions, helper_map)
         part = _partition_frame_locals(instructions, sub_sp, temps,
                                        caps=frame_caps)
@@ -4932,7 +4972,10 @@ def reconstruct_linked_unit(
             # unhoisted run still keeps OMF.
             shapes = _span_shapes(instructions, ctx, soft_abort=True)
             if shapes is None:
-                return None
+                note_span(start, "shapes")
+                if span_census is None:
+                    return None
+                continue
         # A far relocation must remain an assembler instruction to
         # preserve its segment fixup. Reject any target the current
         # bundle cannot name safely. A far call into this same
@@ -4940,18 +4983,32 @@ def reconstruct_linked_unit(
         # same-segment `lcall` (`call Name` assembles near by
         # site - byte-exact for the manual-far shape, wrong for
         # a true far transfer, whose fixup a `db` would drop).
+        span_ok = True
         for ins in instructions:
             if ins.reloc and ins.far_call is None:
-                return None
+                note_span(start, "reloc")
+                span_ok = False
+                break
             if ins.far_call is not None:
                 target_segment, target_offset = ins.far_call
                 if target_segment not in code_units:
-                    return None
+                    note_span(start, "far-call")
+                    span_ok = False
+                    break
                 if target_segment == paragraph:
-                    return None
+                    note_span(start, "far-call")
+                    span_ok = False
+                    break
+        if not span_ok:
+            if span_census is None:
+                return None
+            continue
         emitted = _emit_span(instructions, shapes, ctx)
         if emitted is None:
-            return None
+            note_span(start, "emit")
+            if span_census is None:
+                return None
+            continue
         source_ids, pascal_labels = emitted
         # A physical unit never splits on Error 124, so it
         # needs only the text; the identity rides the lines
@@ -4966,6 +5023,11 @@ def reconstruct_linked_unit(
         needs_check.append(needs)
 
     if any(segment[analysis.spans[-1][1]:]):
+        note_span(None, "tail")
+        return None
+    if failed:
+        # Census mode saw failing spans: the segment keeps
+        # OMF bytes, like any other failed conversion.
         return None
 
     lines: List[str] = []

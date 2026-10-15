@@ -361,6 +361,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      forms), `lea`-fed compare sides (row family 3),
      string-expression temps (Copy-fn/Append threading),
      then array-indexing rows plus Insert (02C6), nesting.
+     DONE span census: reconstruct_bundle fills
+     converted/total spans plus the first gate per unit
+     (read-only drives; emissions discarded), and the CLI
+     ledger table carries the spans column - 0D57 reads
+     23/49 shapes instead of opaque PAS+OBJ.
      Tables need exact sizes (bases and element factors are
      exact; counts are not - parked for a loop-bound design
      pass); 1B4C stays verbatim OBJ by design (patched

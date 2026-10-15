@@ -560,10 +560,41 @@ def _fold_long_headers(source: str) -> str:
     return "\n".join(out)
 
 
+def _record_census(census: Dict[str, Tuple[int, int, Optional[str]]],
+                   unit_name: str, data: bytes, paragraph: int,
+                   hits: list) -> None:
+    """Summarize one paragraph's span census for the CLI table.
+
+    hits collects (span start or None, gate) from a
+    span_census rlu drive, in processing order; totals come
+    from the span map itself. Value is (converted, total,
+    first gate or None): fully decoded units read N/N with
+    no gate, parked ones their share plus the blocker.
+    """
+    from .segments import analyse_unit
+    try:
+        total = len(analyse_unit(data, paragraph).spans)
+    except Exception:
+        total = 0
+    seg_gate = next((gate for start, gate in hits
+                     if start is None), None)
+    failed = {start for start, _ in hits if start is not None}
+    if seg_gate is not None:
+        census[unit_name + ".PAS"] = (0, total, seg_gate)
+        return
+    first = min(failed) if failed else None
+    gate = None
+    if first is not None:
+        gate = next(gate for start, gate in hits if start == first)
+    census[unit_name + ".PAS"] = (total - len(failed), total, gate)
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
                        patch_dirs=None,
+                       census: Optional[Dict[str, Tuple[int, int,
+                                                        Optional[str]]]] = None,
                       ) -> Dict[str, Union[str, bytes]]:
     """Return a compilable multi-file TP 7.0 project with linked code segments.
 
@@ -1111,12 +1142,38 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             # a unit stays OMF-backed.
             if host_para is not None \
                     and paragraph in dependencies.get(host_para, ()):
+                if census is not None:
+                    # Census drives read nothing but the
+                    # shapes: the emission is discarded, so the
+                    # OMF path is unchanged and parked units
+                    # still report their share.
+                    guest_hits: list = []
+                    reconstruct_linked_unit(
+                        data, paragraph, code_units[paragraph][0], [],
+                        code_units, unit_entries, refined_items,
+                        sigs=seg_sigs, skip_vars=skip_vars,
+                        pointer_layouts=pointer_layouts,
+                        string_caps=string_caps,
+                        span_census=guest_hits)
+                    _record_census(census, code_units[paragraph][0],
+                                   data, paragraph, guest_hits)
                 continue
             # Members of a merged group stay OMF-backed too:
             # decoding half a unit would orphan the other
             # half's bytes (its OBJ is never emitted for
             # decoded units).
             if paragraph in merged_members:
+                if census is not None:
+                    guest_hits = []
+                    reconstruct_linked_unit(
+                        data, paragraph, code_units[paragraph][0], [],
+                        code_units, unit_entries, refined_items,
+                        sigs=seg_sigs, skip_vars=skip_vars,
+                        pointer_layouts=pointer_layouts,
+                        string_caps=string_caps,
+                        span_census=guest_hits)
+                    _record_census(census, code_units[paragraph][0],
+                                   data, paragraph, guest_hits)
                 continue
             deps = list(dict.fromkeys(
                 demoted.get(target, code_units[target][0])
@@ -1135,13 +1192,17 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     for target in sorted(impl)))
             if host_name is not None and host_name not in deps:
                 deps = deps + [host_name]
+            hits: Optional[list] = [] if census is not None else None
             emission = reconstruct_linked_unit(
                 data, paragraph, code_units[paragraph][0], deps,
                 code_units, unit_entries, refined_items,
                 globals_host=host_name, sigs=seg_sigs,
                 skip_vars=skip_vars, interface_deps=ideps,
                 pointer_layouts=pointer_layouts,
-                string_caps=string_caps)
+                string_caps=string_caps, span_census=hits)
+            if census is not None:
+                _record_census(census, code_units[paragraph][0],
+                               data, paragraph, hits or [])
             if emission is not None:
                 decoded_units[paragraph] = emission
                 if host_name is None:

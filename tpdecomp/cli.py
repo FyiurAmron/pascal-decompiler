@@ -6,7 +6,7 @@ import os
 import re
 import sys
 import time
-from typing import Optional
+from typing import Dict, Optional, Tuple
 from pathlib import Path
 
 from .detect import detect
@@ -20,10 +20,12 @@ from .tpu import load_system_symbols
 #: Hue step between consecutive terse-mode progress dots, in degrees.
 _DOT_HUE_STEP = 30
 #: Fixed hue indexes into the same wheel: step cyan, number
-#: yellow, clean-rebuild green. The brand runs the full rainbow instead.
+#: yellow, clean-rebuild green, blocked-unit red. The brand
+#: runs the full rainbow instead.
 _STEP_HUE_INDEX = 6
 _NUMBER_HUE_INDEX = 2
 _CLEAN_HUE_INDEX = 4
+_BLOCKED_HUE_INDEX = 0
 
 #: ANSI reset / bright white / dim gray (the achromatic specials;
 #: hues go through _hue_esc).
@@ -141,16 +143,26 @@ def _report_ratio(filename: str, contents: str,
     print(line, file=sys.stderr)
 
 
-def _bundle_table(files, rows, color: bool = False) -> None:
+def _bundle_table(files, rows, color: bool = False,
+                  census: Optional[Dict[str, Tuple[int, int,
+                                                   Optional[str]]]] = None
+                  ) -> None:
     """One combined per-file table: decompiled lines plus linked sizes.
 
     Printed only once the link behind it is done, so ratios and
     ledger rows always describe the same bundle. Columns align
     on dynamic widths (numbers right, filenames left); filenames
     whiten and numbers yellow exactly like _report_ratio.
-    Minted unit TPUs list with dashed Pascal shares (binary,
+    The size column merges orig/linked sizes as `orig / linked`
+    with a single space around the slash and each side
+    space-padded from the left, so the slashes align
+    top-to-bottom. Minted unit TPUs list with dashed Pascal shares (binary,
     not source); TPU-shadowed underscore wrappers stay audit
-    files and are skipped like .OBJ files.
+    files and are skipped like .OBJ files. The spans column
+    reports bare `converted / total` located spans per unit,
+    padded and spaced like the size column, in red while a
+    blocking gate parks it; files without span data
+    (programs, stubs, data units) show a dash.
     """
     from .ledger import tpu_shadowed
     names = sorted(fn for fn in files
@@ -159,34 +171,69 @@ def _bundle_table(files, rows, color: bool = False) -> None:
                        and isinstance(files[fn], bytes)))
     by_row = {row.filename: row for row in rows or []}
     extra = [row for row in rows or [] if row.filename not in files]
+    census = census or {}
+    order = names + [row.filename for row in extra]
+    orig_w = 0
+    linked_w = 0
+    reloc_o_w = 0
+    reloc_n_w = 0
+    spans_c_w = 0
+    spans_t_w = 0
+    for filename in order:
+        row = by_row.get(filename)
+        if row is not None:
+            orig_w = max(orig_w, len(_cell(row.orig_size)))
+            linked_w = max(linked_w, len(_cell(row.linked_size)))
+            reloc_o_w = max(reloc_o_w, len(str(row.orig_relocs)))
+            reloc_n_w = max(reloc_n_w, len(str(row.new_relocs)))
+        hit = (census or {}).get(filename)
+        if hit is not None:
+            spans_c_w = max(spans_c_w, len(str(hit[0])))
+            spans_t_w = max(spans_t_w, len(str(hit[1])))
     body = []
-    for filename in names + [row.filename for row in extra]:
+    for filename in order:
         row = by_row.get(filename)
         if filename in files and isinstance(files[filename], str):
             pascal, asm = code_ratio(files[filename])
         else:
             pascal, asm = None, None
         if row is None:
-            ledger = ["-", "-", "-", "-", "-/-"]
+            ledger = ["-", "-", "-", "-"]
         else:
+            # Each side space-padded from the left so the
+            # slashes align top-to-bottom down the column.
             ledger = [
-                _cell(row.orig_size),
-                _cell(row.linked_size),
+                f"{_cell(row.orig_size):>{orig_w}} / "
+                f"{_cell(row.linked_size):>{linked_w}}",
                 f"{row.linked_para:04X}" if row.linked_para is not None
                 else "-",
                 _cell(row.content_diffs),
-                f"{row.orig_relocs}/{row.new_relocs}",
+                f"{row.orig_relocs:>{reloc_o_w}} / "
+                f"{row.new_relocs:>{reloc_n_w}}",
             ]
+        hit = census.get(filename)
+        if hit is None:
+            spans = "-"
+        else:
+            converted, total, _ = hit
+            spans = (f"{converted:>{spans_c_w}} / "
+                     f"{total:>{spans_t_w}}")
         marker = _object_marker(files, filename)
         if pascal is None:
-            cells = [filename, "-", "-", "-"] + ledger
+            cells = [filename, "-", "-", "-"] + ledger + [spans]
         else:
             total = pascal + asm
             share = 100.0 * pascal / total if total else 0.0
-            cells = [filename, str(pascal), str(asm), f"{share:.1f}"] + ledger
+            cells = [filename, str(pascal), str(asm), f"{share:.1f}"] \
+                + ledger + [spans]
         body.append((cells, marker))
-    header = ["file", "pascal", "asm", "%pas", "orig", "linked",
-              "para", "diffs", "relocs"]
+    header = ["file", "pas", "asm", "%pas", "size orig/link", "para",
+              "diffs", "relocs", "spans"]
+    blocked = {fn for fn, hit in (census or {}).items()
+               if hit[2] is not None}
+    size_i, diffs_i, relocs_i, spans_i = (header.index(name) for name in
+                                         ("size orig/link", "diffs", "relocs",
+                                          "spans"))
     widths = [len(cell) for cell in header]
     for cells, _ in body:
         for pos, cell in enumerate(cells):
@@ -208,9 +255,49 @@ def _bundle_table(files, rows, color: bool = False) -> None:
                         painted.append(_white(padded))
                 else:
                     painted.append(padded)
+                continue
+            if not color:
+                painted.append(padded)
+                continue
+            if pos == spans_i:
+                if cells[0].strip() in blocked:
+                    painted.append(_hue_text(padded, _BLOCKED_HUE_INDEX))
+                    continue
+                hit = (census or {}).get(cells[0].strip())
+                if hit is not None and hit[0] == hit[1]:
+                    painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
+                    continue
+            elif pos == 3 and cell == "100.0" and not marker:
+                painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
+                continue
             else:
-                painted.append(_hue_text(padded, _NUMBER_HUE_INDEX)
-                               if color else padded)
+                row = by_row.get(cells[0].strip())
+                if row is not None and pos == size_i \
+                        and row.orig_size is not None \
+                        and row.orig_size == row.linked_size:
+                    painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
+                    continue
+                if row is not None and pos == size_i \
+                        and row.orig_size is not None:
+                    painted.append(_hue_text(padded, _BLOCKED_HUE_INDEX))
+                    continue
+                if row is not None and pos == diffs_i:
+                    if row.content_diffs == 0:
+                        painted.append(
+                            _hue_text(padded, _CLEAN_HUE_INDEX))
+                        continue
+                    if row.content_diffs is not None:
+                        painted.append(
+                            _hue_text(padded, _BLOCKED_HUE_INDEX))
+                        continue
+                if row is not None and pos == relocs_i \
+                        and row.orig_relocs == row.new_relocs:
+                    painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
+                    continue
+                if row is not None and pos == relocs_i:
+                    painted.append(_hue_text(padded, _BLOCKED_HUE_INDEX))
+                    continue
+            painted.append(_hue_text(padded, _NUMBER_HUE_INDEX))
         line = "  " + "  ".join(painted)
         if marker:
             line += "  " + marker
@@ -395,8 +482,9 @@ def main(argv=None) -> int:
             print(f"\n{message}", file=sys.stderr)
     try:
         if not a.only_main:
+            unit_census: Dict[str, Tuple[int, int, Optional[str]]] = {}
             files = reconstruct_bundle(data, a.input, far_names=symbols,
-                                       progress=log)
+                                       progress=log, census=unit_census)
             if a.verbose:
                 log("stock patches: scanning for patched units")
             # Prompt waiting never counts toward elapsed time.
@@ -428,7 +516,7 @@ def main(argv=None) -> int:
                       file=sys.stderr)
             elif note is not None:
                 print(f"  ledger skipped: {note}", file=sys.stderr)
-            _bundle_table(files, rows, color)
+            _bundle_table(files, rows, color, census=unit_census)
             return 0
         text = reconstruct(data, a.input, far_names=symbols, progress=log)
     except (NotImplementedError, ValueError) as e:

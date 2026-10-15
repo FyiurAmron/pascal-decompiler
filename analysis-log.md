@@ -5270,3 +5270,11 @@ and (25, 0) throughout and are omitted.
   inside, destination capacity checks; unclosed chains stay
   bytes. 0573 converts with `A0 := A0 + ';'` and
   `L524 := L524 + L518`. Static 274 green.
+- Span census in the CLI ledger 2026-10-15: rlu records
+  (span, gate) hits and keeps converting the rest when
+  asked, reconstruct_bundle summarizes converted/total
+  plus the first gate per unit (skipped guests drive
+  read-only with emissions discarded), and the ledger
+  table carries the spans column. 0D57 reads 23/49 shapes,
+  13ED 5/15, 17C6 5/11, 0CFB 1/1. Zero behavior change
+  without the flag (fast-fail preserved).
