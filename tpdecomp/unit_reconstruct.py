@@ -2315,7 +2315,35 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         first = instructions[pos]
         hit = readln_call(instructions, pos, ctx.helpers)
         if hit is None:
-            return "next"
+            try:
+                local = readln_local_call(instructions, pos,
+                                          ctx.helpers)
+            except Exception:
+                local = None
+            if local is None:
+                return "next"
+            file_off, depth, maxlen, byte_length = local
+            stop = take(pos, byte_length)
+            variable = ctx.variables.get(file_off)
+            if stop is None or variable is None \
+                    or variable[1] != "text":
+                return "abort"
+            if ctx.frame_caps.get(depth, 0xFF) != maxlen:
+                # Only capacity-evidenced destinations
+                # convert; anything else pools to BASM.
+                return "skip"
+            resolved = _frame_string(depth)
+            if resolved is None:
+                return "abort"
+            statement = (
+                f"  ReadLn({_file_argument(ctx.prefix + variable[0], file_off)}"
+                f"{resolved[1]});")
+            if len(statement) > _STATEMENT_CAP:
+                return "abort"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end,
+                                       [statement])
+            return ("commit", stop)
         file_off, str_off, maxlen, byte_length = hit
         stop = take(pos, byte_length)
         variable = ctx.variables.get(file_off)
@@ -3372,6 +3400,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 consumed.discard(jpos - 1)
             del found.gotos[addr]
     if found.order != list(ctx.run_order):
+        import os as _osg
+        if _osg.environ.get("TPDECOMP_GATE_DEBUG"):
+            print("GATEDEBUG %04X order: %s vs %s" % (
+                ctx.body_start, found.order, list(ctx.run_order)))
         return None
     # Every code-segment literal reference in the body must sit
     # inside a converted statement: TPC hoists only named literals,
@@ -3384,6 +3416,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             literal = int.from_bytes(ins.raw[1:3], "little")
             if any(lo <= literal < hi for lo, hi in ctx.run_ranges) \
                     and n not in consumed:
+                import os as _osg2
+                if _osg2.environ.get("TPDECOMP_GATE_DEBUG"):
+                    print("GATEDEBUG %04X stray %04X at %04X" % (
+                        ctx.body_start, literal, ins.addr))
                 return None
     # No branch may land inside a converted statement: its middle
     # has no source position to label. Repeat ranges stay out:
@@ -3402,6 +3438,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for start, stop in converted:
             if start < target < stop \
                     and not start <= ins.addr < stop:
+                import os as _osg3
+                if _osg3.environ.get("TPDECOMP_GATE_DEBUG"):
+                    print("GATEDEBUG %04X branch %04X into (%04X, %04X)" % (
+                        ctx.body_start, ins.addr, start, stop))
                 return None
     return found
 
@@ -4181,7 +4221,8 @@ def sweep_string_capacities(
     Item 6 statement catalog. Sweeps unit spans plus the main
     body for Insert-assign shapes with a near `mov di`
     destination (probes ASGSTR/MIXU in
-    build/tmp/strassign_probe.py): the copy's maxlen is the
+    build/tmp/strassign_probe.py) and ReadLn shapes with
+    one (probes RD/RD1 in build/tmp/read_probe.py): the copy's maxlen is the
     destination's declared capacity (0xFF for open strings),
     compiler-airtight like any evidence kind. Two capacities
     for one offset, or a static data reference inside the
@@ -4236,6 +4277,14 @@ def sweep_string_capacities(
             if assign is not None:
                 var_off, _, maxlen, _ = assign
                 note(var_off, maxlen)
+                continue
+            try:
+                read = readln_call(body, pos, helpers)
+            except Exception:
+                read = None
+            if read is not None:
+                _, str_off, maxlen, _ = read
+                note(str_off, maxlen)
     for off, capacity in list(caps.items()):
         size = 256 if capacity == 0xFF else capacity + 1
         # A reference strictly inside the extent evidences a
@@ -5014,11 +5063,19 @@ def sweep_frame_caps(instructions: Sequence[Insn],
         try:
             called = str_num_call(instructions, pos, helpers)
         except Exception:
+            called = None
+        if called is not None:
+            _, (dest_kind, dest_val), maxlen, _ = called
+            note(dest_kind, dest_val, maxlen)
             continue
-        if called is None:
+        try:
+            read = readln_local_call(instructions, pos, helpers)
+        except Exception:
+            read = None
+        if read is None:
             continue
-        _, (dest_kind, dest_val), maxlen, _ = called
-        note(dest_kind, dest_val, maxlen)
+        _, dest_val, maxlen, _ = read
+        note("lea", dest_val, maxlen)
     for dst in bad:
         caps.pop(dst, None)
     return caps

@@ -5379,3 +5379,10 @@ and (25, 0) throughout and are omitted.
   or bytes runs (game 0x2B32 unblocked its Close site).
   Assign/Reset/Rewrite/Close arms stay out (any file kind
   takes them). Static 297 green.
+- Read destinations evidence capacities 2026-10-16: ReadLn
+  shapes join the capacity sweeps (global dests into
+  string_caps, lea dests into frame_caps; game 0x2E3A opens
+  at FF, unblocking its str_eq site), plus a lea-dest
+  ReadLn recognizer falsified by probes RL1/RL2 and a
+  `ReadLn(F, local)` row through frame locals. Static 298
+  green.

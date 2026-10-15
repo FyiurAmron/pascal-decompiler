@@ -2547,7 +2547,6 @@ def test_str_num_renders_conversion_call():
 
 def test_readln_local_call_shape():
     """`ReadLn(F, local)` argument shape (probes RL1/RL2, game 0D57:20C9).
-
     Global file setup, `lea` dest arm, maxlen (0xFF open,
     the capacity for `string[N]`), and the read triple.
     Global dests belong to readln_call; positive
@@ -2598,6 +2597,80 @@ def test_readln_local_call_shape():
     from tpdecomp.unit_reconstruct import sweep_file_offsets
     offs = sweep_file_offsets(data, [0xD57], list(split.body))
     assert 0x2B32 in offs
+
+
+def test_readln_local_renders_frame_dest():
+    """A `ReadLn(F, local)` site commits (game 0D57:20C9 shape).
+    Global Text file plus `lea` string destination with
+    open maxlen renders `ReadLn(F, L306);` through the
+    frame local; capacity mismatches pool to BASM.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x635: HelperShape("text_read_str", 10, False, ""),
+               0x59D: HelperShape("text_readln", 6, False, ""),
+               0x291: HelperShape("io_check", 0, False, "")}
+    body = [Insn(0x300, bytes.fromhex("bf0200"), "mov", "di, 2"),
+            Insn(0x303, b"\x1e", "push", "ds"),
+            Insn(0x304, b"\x57", "push", "di"),
+            Insn(0x305, bytes.fromhex("8dbefdfd"), "lea",
+                 "di, [bp - 0x203]"),
+            Insn(0x309, b"\x16", "push", "ss"),
+            Insn(0x30A, b"\x57", "push", "di"),
+            Insn(0x30B, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(0x30E, b"\x50", "push", "ax"),
+            Insn(0x30F, b"\x9a\x35\x06\x05\x00", "lcall", "x",
+                 reloc=True, far_call=(5, 0x635)),
+            Insn(0x314, b"\x9a\x9d\x05\x05\x00", "lcall", "x",
+                 reloc=True, far_call=(5, 0x59D)),
+            Insn(0x319, b"\x9a\x91\x02\x05\x00", "lcall", "x",
+                 reloc=True, far_call=(5, 0x291))]
+    ctx = _SpanCtx(
+        helpers, {2: ("F", "text")}, "", {}, (), (), (0x300,),
+        {}, {}, {}, None, -1, 0x300, 0x31E, {}, {},
+        frame_locals={0x203: ("L203", "string")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  ReadLn(F, L203);"]
+
+
+def test_read_dests_evidence_capacities():
+    """Read destinations evidence capacities like copies do.
+
+    A global ReadLn dest carries its maxlen into
+    string_caps and a frame one into frame_caps (game
+    0x2E3A opens at FF); conflicts decline as before.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import (sweep_frame_caps,
+                                           sweep_string_capacities)
+    helpers = {0x635: HelperShape("text_read_str", 10, False, ""),
+               0x59D: HelperShape("text_readln", 6, False, ""),
+               0x291: HelperShape("io_check", 0, False, "")}
+    arm = [Insn(0, bytes.fromhex("bf0200"), "mov", "di, 2"),
+           Insn(3, b"\x1e", "push", "ds"),
+           Insn(4, b"\x57", "push", "di")]
+    dst = [Insn(5, bytes.fromhex("8dbefdfd"), "lea",
+                "di, [bp - 0x203]"),
+           Insn(9, b"\x16", "push", "ss"),
+           Insn(10, b"\x57", "push", "di"),
+           Insn(11, bytes.fromhex("b80a00"), "mov", "ax, 0xa"),
+           Insn(14, b"\x50", "push", "ax"),
+           Insn(15, b"\x9a\x35\x06\x05\x00", "lcall", "x",
+                reloc=True, far_call=(5, 0x635)),
+           Insn(20, b"\x9a\x9d\x05\x05\x00", "lcall", "x",
+                reloc=True, far_call=(5, 0x59D)),
+           Insn(25, b"\x9a\x91\x02\x05\x00", "lcall", "x",
+                reloc=True, far_call=(5, 0x291))]
+    body = arm + dst
+    assert sweep_frame_caps(body, helpers) == {0x203: 0xA}
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    from tpdecomp.reconstruct import analyse
+    art, split, _, _, _ = analyse(data)
+    caps = sweep_string_capacities(data, [0xD57], list(split.body))
+    assert caps.get(0x2E3A) == 0xFF
 
 
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
