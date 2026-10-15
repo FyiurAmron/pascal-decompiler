@@ -5307,3 +5307,18 @@ and (25, 0) throughout and are omitted.
   core takes an explicit result temp first, plain Copy/Append leave
   the dest on the stack for chains (nominal retf pops), the assign
   core is the 3-arg str_insert form.
+- Caller frame locals as call arguments plus frame-string evidence 2026-10-16:
+  far string args name partitioned frame locals through `lea` plus
+  `push ss` (capacities never matter for an address, only the kind;
+  game 0D57:08E7 P1F34 sites); a latent cursor bug fell out (word
+  args with mov setups advanced one instead of two, so only
+  single-word-arg calls ever rendered). An FF-maxlen bounded copy
+  evidences the length byte exactly like a C6 store, so lea-used
+  FF destinations join the open-string candidacy (game 17C6:1F45
+  targets depth 0x300); exact sized evidence wins over the open
+  form (0x918 declares string[9]). En route, a pre-existing pad_to
+  phantom byte (empty range with odd end emitted a byte over
+  placed addresses) unbalances any partition with adjacent
+  odd-ending entries - 1ADF never partitioned at all; fixed with
+  a regression test. Effect: 0D57 23/49 to 24/49 (4477), 13ED 5/15
+  to 7/15 (2BA5, 3091). Static 285 green.

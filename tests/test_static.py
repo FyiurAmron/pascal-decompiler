@@ -7614,6 +7614,76 @@ def test_unit_recovery_chain_counts(otchlan_analysis):
                 for p in got] == slots, hex(start)
 
 
+def test_partition_ff_tail_declares_open_string():
+    """An FF-maxlen copy evidences an open string like a length store.
+
+    A bounded copy with maxlen FF writes the length byte
+    exactly like `mov byte [bp-L], imm`, so an lea-used
+    FF destination with a clean 256-byte region declares
+    `L768: string` (game 17C6:1F45 targets depth 0x300);
+    books balance exactly.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _partition_frame_locals
+    helpers = {0xA84: HelperShape("str_insert", 10, False, "")}
+    body = [Insn(0, bytes.fromhex("8dbe00fd"), "lea",
+                 "di, [bp - 0x300]"),
+            Insn(4, b"\x16", "push", "ss"),
+            Insn(5, b"\x57", "push", "di"),
+            Insn(6, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(9, b"\x50", "push", "ax"),
+            Insn(10, b"\x9a\x84\x0a\xae\x1b", "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA84))]
+    got = _partition_frame_locals(body, 0x400, 0, caps={0x300: 0xFF})
+    assert got is not None
+    decls, locals_map = got
+    assert locals_map[0x300] == ("L768", "string")
+    assert ("L768", "string", 256) in decls
+    assert sum(size for _, _, size in decls) == 0x400
+
+
+def test_partition_no_phantom_byte_on_adjacent_entries():
+    """Adjacent entries ending odd never emit a phantom byte.
+
+    pad_to over an empty range stays silent even when its
+    end is odd (two adjacent byte scalars balance exactly
+    instead of double-covering the boundary).
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _partition_frame_locals
+    body = [Insn(0, bytes.fromhex("c646ff00"), "mov",
+                 "byte ptr [bp - 1], 0"),
+            Insn(4, bytes.fromhex("c646fe00"), "mov",
+                 "byte ptr [bp - 2], 0")]
+    got = _partition_frame_locals(body, 4, 0, caps={})
+    assert got is not None
+    decls, locals_map = got
+    assert locals_map == {1: ("L1", "byte"), 2: ("L2", "byte")}
+    assert sum(size for _, _, size in decls) == 4
+
+
+def test_partition_sized_wins_over_open():
+    """Exact sized evidence beats the open candidacy.
+
+    A C6 store plus `lea` use plus a maxlen-9 copy at one
+    depth declares `string[9]` (game 17C6 depth 0x918),
+    never the 256-byte open form.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _partition_frame_locals
+    body = [Insn(0, bytes.fromhex("c686fafd09"), "mov",
+                 "byte ptr [bp - 0x206], 9"),
+            Insn(5, bytes.fromhex("8dbefafd"), "lea",
+                 "di, [bp - 0x206]")]
+    got = _partition_frame_locals(body, 0x300, 0, caps={0x206: 9})
+    assert got is not None
+    decls, locals_map = got
+    assert locals_map[0x206] == ("L518", "string")
+    assert ("L518", "string[9]", 10) in decls
+    assert sum(size for _, _, size in decls) == 0x300
+
+
 def test_partition_frame_locals_names_exact_strings(otchlan_analysis):
     """Frame partition names exact strings and scalars, pads the rest.
 
@@ -8282,6 +8352,80 @@ def test_param_call_renders_pushed_literal():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert shapes.flats[0x200][1] == ["  P0100(5);"]
+
+
+def test_param_arg_caller_local_string():
+    """Caller frame locals spell far string args (game 0D57:08E7).
+
+    `lea di, [bp-D] ; push ss ; push di` names a frame-local
+    string through the partition (P1F34 takes two caller
+    locals); capacities never matter for an address, only
+    the kind. Unknown or non-string depths, `mov` plus
+    `push ss`, and non-string slots decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _param_arg_text
+    slot = ParamSlot(6, 4, False, "string", None, False, False)
+    lea = [Insn(0, bytes.fromhex("8dbefafb"), "lea",
+                 "di, [bp - 0x406]"),
+           Insn(4, b"\x16", "push", "ss"),
+           Insn(5, b"\x57", "push", "di")]
+    assert _param_arg_text(lea, 0, slot, {}, {}, "", [],
+                           {0x406: ("L406", "string")}) == "L406"
+    assert _param_arg_text(lea, 0, slot, {}, {}, "", [], {}) is None
+    assert _param_arg_text(
+        lea, 0, slot, {}, {}, "", [],
+        {0x406: ("L406", "word")}) is None
+    assert _param_arg_text(
+        lea, 0, ParamSlot(6, 4, False, "pointer", None, False,
+                          False), {}, {}, "", [],
+        {0x406: ("L406", "string")}) is None
+    mov = [Insn(0, bytes.fromhex("bf3412"), "mov", "di, 0x1234"),
+           Insn(3, b"\x16", "push", "ss"),
+           Insn(4, b"\x57", "push", "di")]
+    assert _param_arg_text(mov, 0, slot, {}, {}, "", [],
+                           {0x406: ("L406", "string")}) is None
+
+
+def test_param_call_renders_caller_locals():
+    """A manual-far call with local args commits P(locals).
+
+    The game 0D57:08E7 shape (`lea` local, `1`, `2`, `lea`
+    local, `push cs`, `call`) against string/Word/Byte/
+    var-string slots renders `P0100(L406, 1, 2, L406);`
+    once the partition names the depth.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _span_shapes
+    slots = (ParamSlot(14, 4, False, "string", None, False, False),
+             ParamSlot(12, 2, False, "Word", None, False, False),
+             ParamSlot(10, 2, False, "Byte", None, False, False),
+             ParamSlot(6, 4, True, "string", None, False, False))
+    body = [Insn(0x200, bytes.fromhex("8dbefafb"), "lea",
+                 "di, [bp - 0x406]"),
+            Insn(0x204, b"\x16", "push", "ss"),
+            Insn(0x205, b"\x57", "push", "di"),
+            Insn(0x206, bytes.fromhex("b80100"), "mov", "ax, 1"),
+            Insn(0x209, b"\x50", "push", "ax"),
+            Insn(0x20a, bytes.fromhex("b002"), "mov", "al, 2"),
+            Insn(0x20c, b"\x50", "push", "ax"),
+            Insn(0x20d, bytes.fromhex("8dbefafb"), "lea",
+                 "di, [bp - 0x406]"),
+            Insn(0x211, b"\x16", "push", "ss"),
+            Insn(0x212, b"\x57", "push", "di"),
+            Insn(0x213, b"\x0e", "push", "cs"),
+            Insn(0x214, bytes.fromhex("e80000"), "call", "0x100")]
+    body[-1].branch_target = 0x100
+    ctx = _param_shapes_ctx(slots, spans=(0x100, 0x200),
+                            entries={0x100: "P0100"})
+    ctx = ctx.__class__(**{**ctx.__dict__,
+                           "body_start": 0x200, "body_end": 0x217,
+                           "frame_locals": {0x406: ("L406", "string")}})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x200][1] == ["  P0100(L406, 1, 2, L406);"]
 
 
 def test_span_pieces_cut_recovered_ret_n(otchlan_analysis):

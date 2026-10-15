@@ -496,15 +496,21 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
 def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     slot, variables: Dict[int, Tuple[str, str]],
                     record_text: Dict[int, bytes], prefix: str,
-                    order: List[int]) -> Optional[str]:
+                    order: List[int],
+                    frame_locals: Optional[Dict[int, Tuple[str, str]]] = None
+                    ) -> Optional[str]:
     """Pascal text for one call_with_args argument, else None.
 
     Word slots spell immediates, named globals, and pushed
     memory words; far slots spell global string/text
-    pointers and owned string literals (noted into `order`
-    like every other literal use). Caller-frame values
-    (`[bp...]`), unmodeled addresses, and reals decline -
-    the call site stays BASM.
+    pointers, owned string literals (noted into `order`
+    like every other literal use), and caller frame
+    locals: a `lea` destination through `push ss` names a
+    frame-local string (see the caller-locals model -
+    capacities never matter for an address, only the
+    kind). Other caller-frame values (`push word [bp-N]`,
+    computed addresses) and reals decline - the call site
+    stays BASM.
     """
     from .reconstruct import _pas_string_literal
 
@@ -554,7 +560,28 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                 or off.text != f"push {reg}":
             return None
         if setup.mnemonic == "lea" or seg.text == "push ss":
-            return None                # a caller local: no name
+            # A caller frame local names through frame_locals
+            # (string kind only - the address carries no
+            # capacity); anything else stays BASM.
+            if setup.mnemonic != "lea" or seg.text != "push ss" \
+                    or off.text != f"push {reg}" or setup.reloc \
+                    or len(setup.raw) not in (3, 4) \
+                    or setup.raw[:1] != b"\x8d" \
+                    or setup.raw[1] & 0xC7 not in (0x46, 0x86) \
+                    or (setup.raw[1] >> 3) & 7 != {"bx": 3, "si": 6,
+                                                   "di": 7}[reg]:
+                return None
+            disp = setup.raw[2:] if len(setup.raw) == 4 \
+                else bytes([setup.raw[2]])
+            depth = -int.from_bytes(disp, "little", signed=True)
+            if depth <= 0:
+                return None
+            entry = (frame_locals or {}).get(depth)
+            if entry is None or entry[1] != "string":
+                return None
+            if getattr(slot, "typename", "string") != "string":
+                return None
+            return entry[0]
         addr = re.fullmatch(r"(0x[0-9a-f]+|\d+)", src)
         if addr is None:
             return None
@@ -3077,12 +3104,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 break
             text = _param_arg_text(instructions, cursor, slot,
                                    ctx.variables, ctx.record_text,
-                                   ctx.prefix, found.order)
+                                   ctx.prefix, found.order,
+                                   ctx.frame_locals)
             if text is None:
                 ok = False
                 break
             items.append(text)
-            cursor += 1 if kind == "word" else 3
+            if kind == "word":
+                # A word arg is its push plus a mov setup when
+                # one precedes it (see call_with_args).
+                cursor += 2 if instructions[cursor].mnemonic == "mov" \
+                    else 1
+            else:
+                cursor += 3
         if not ok or len(items) != len(declarable):
             return "next"
         observed = ctx.entries.get(ctx.paragraph, {})
@@ -4616,19 +4650,21 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     """(decls, locals_map) partitioning the locals area, else None.
 
     Item 6 variable model, strings-only v1. String buffers
-    with exact evidence - a length-byte store plus a far
-    `lea` use at the same depth, a clean 256-byte region
-    inside the declared area, no overlaps - become named
-    open strings (`L<depth>: string`); everything else
-    stays pad bytes (`PadN` arrays, single `Byte`s for odd
-    ones). Declarations run depth-ascending (closest to bp
-    first), which TPC packs densely with even-hi multi-byte
-    items and even totals (probes LOC/FRM/TMP/ALN/ALN2) -
-    string temps sit closest to bp undeclared, so named
-    depths must clear them. Returns None only when the
-    books cannot balance (negative locals size); fuzzy
-    strings degrade to pad, never to fatal, and the trial
-    link proves every placed address.
+    with exact evidence - a length-byte store (or an
+    FF-maxlen bounded copy, which writes the length byte
+    exactly the same way) plus a far `lea` use at the same
+    depth, a clean 256-byte region inside the declared
+    area, no overlaps - become named open strings
+    (`L<depth>: string`); everything else stays pad bytes
+    (`PadN` arrays, single `Byte`s for odd ones). Declarations
+    run depth-ascending (closest to bp first), which TPC
+    packs densely with even-hi multi-byte items and even
+    totals (probes LOC/FRM/TMP/ALN/ALN2) - string temps sit
+    closest to bp undeclared, so named depths must clear
+    them. Returns None only when the books cannot balance
+    (negative locals size); fuzzy strings degrade to pad,
+    never to fatal, and the trial link proves every placed
+    address.
     """
     total = sub_sp - temps
     if total < 0:
@@ -4724,9 +4760,20 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         scalar_regions.append((lo, hi, kind))
     # Candidates: exact open-string evidence with a clean
     # 256-byte region fully inside the declared area, in
-    # depth order; overlaps degrade to pad.
+    # depth order; overlaps degrade to pad. An FF-maxlen
+    # bounded copy evidences the length byte exactly like a
+    # length store (see sweep_frame_caps - FF is the open
+    # maxlen, never a capacity).
+    ff_len = {depth for depth, capacity in (caps or {}).items()
+              if capacity == 0xFF}
+    sized_at = {depth for depth, capacity in (caps or {}).items()
+                if capacity != 0xFF}
     kept: List[int] = []
-    for depth in sorted(stored & used):
+    for depth in sorted((stored | ff_len) & used):
+        if depth in sized_at:
+            # Exact sized evidence wins over the open
+            # candidacy (see the sized placement below).
+            continue
         if depth < 256 or depth % 2 or depth > temps + total \
                 or depth - 255 < temps + 1:
             continue
@@ -4762,10 +4809,12 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         # Cover [cursor..end]; multi-byte chunks end even
         # (probes ALN/ALN2), single bytes anywhere. Byte
         # placement inside the gap moves nothing around it.
+        # An empty range stays silent even when end is odd
+        # (no phantom byte over already-placed addresses).
         nonlocal pad_no, cursor
         parts: List[Tuple[str, int, int]] = []
         lo, hi = cursor, end
-        if hi % 2 == 1:
+        if hi % 2 == 1 and lo <= hi:
             parts.append(("byte", hi, hi))
             hi -= 1
         if lo <= hi:
@@ -4837,6 +4886,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     for lo, hi, size in sized:
         combined.append((lo, hi, "string", size))
     for lo, hi, kind, size in sorted(combined):
+        pad_to(lo - 1)
         pad_to(lo - 1)
         if kind == "string" and size == 256:
             name = f"L{hi}"
