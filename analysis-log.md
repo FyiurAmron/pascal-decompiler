@@ -5215,3 +5215,24 @@ and (25, 0) throughout and are omitted.
   indexed/computed rows (row 2), `lea`-fed compare sides
   (row 3), and 1B4C rebasing. Static 264, DOSBox 80 green,
   zero output change (no segment completes yet).
+- Row family 2a plus temp maps and lea assigns 2026-10-15:
+  scalar frame locals name from access widths (Word default,
+  Integer on signed jumps, probe F1 in
+  build/tmp/framelocal_probe.py; strings win overlaps),
+  with local compare/repeat rows rendering through
+  if_cond_text against depth-keyed locals. Value-string
+  param copies (`lea` plus `lds` plus length-first `rep
+  movsb`, probes V1/V2 in build/tmp/valstr_probe.py) drop
+  as compiler-regenerated, recording temp depths for a
+  param map. Lea-arm assigns (literal/near/frame sides,
+  probe T2 plus game 0D57:14C6/1840) resolve through temps
+  and named locals with capacity checks; sized frame
+  strings declare from lea-destination maxlens. Probes T1-T5
+  in build/tmp/strstmt_probe.py resolve the Insert
+  ambiguity (own helper plus index push) and bank var-to-var,
+  result-assign, Copy/Append/Delete/ReadLn shapes for later
+  rows. Effect: 6 spans convert (0D57 015F + 3 stubs, 13ED
+  first, 17C6 0004-body); 0D57 still blocks at 0573
+  (Copy-fn/Append accumulator threading, Copy/ReadLn call
+  rows) and 015F-class spans await indexed rows. Static
+  268, DOSBox 80 green, zero output change.

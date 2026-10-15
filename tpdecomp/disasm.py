@@ -623,6 +623,212 @@ def ptr_str_source(insns: List[Insn], index: int,
     return ptr, var, maxlen, length
 
 
+def local_cmp_cond(insns: List[Insn], index: int
+                   ) -> Optional[Tuple[str, int, int, bool, int, str,
+                                        int, int]]:
+    """(mem, depth, value, True, width, jcc, target, length) for local ifs.
+
+    Item 6 statement catalog. The frame-local spelling of a
+    numeric compare-and-skip (probe F1 in
+    build/tmp/framelocal_probe.py: counters compare through
+    bare `[bp-N]` operands): `cmp` mem-imm plus a short skip
+    jump, with the tuple conventions of num_cond (width 1
+    for imm8, 2 for imm16, 0 for byte cells; `jcc` the skip
+    jump) so if_cond_text and commit_cond render it
+    unchanged. Only negative displacements (locals -
+    parameters belong to the param rows) qualify; any
+    relocated instruction stays bytes.
+    """
+    if index + 1 >= len(insns):
+        return None
+    first, second = insns[index], insns[index + 1]
+    if first.reloc or second.reloc or first.mnemonic != "cmp":
+        return None
+    if len(first.raw) == 4 and first.raw[:2] == b"\x83\x7e":
+        width = 1
+        disp = int.from_bytes(first.raw[2:3], "little", signed=True)
+        value = first.raw[3]
+    elif len(first.raw) == 6 and first.raw[:2] == b"\x81\xbe":
+        width = 2
+        disp = int.from_bytes(first.raw[2:4], "little", signed=True)
+        value = int.from_bytes(first.raw[4:6], "little")
+    elif len(first.raw) == 4 and first.raw[:2] == b"\x80\x7e":
+        width = 0
+        disp = int.from_bytes(first.raw[2:3], "little", signed=True)
+        value = first.raw[3]
+    elif len(first.raw) == 5 and first.raw[:2] == b"\x80\xbe":
+        width = 0
+        disp = int.from_bytes(first.raw[2:4], "little", signed=True)
+        value = first.raw[4]
+    else:
+        return None
+    if disp >= 0:
+        return None
+    if JCC_SKIP.get(second.mnemonic or "") is None \
+            or len(second.raw) != 2 \
+            or second.branch_target is None:
+        return None
+    length = len(first.raw) + len(second.raw)
+    return ("mem", -disp, value, True, width, second.mnemonic,
+            second.branch_target, length)
+
+
+def param_copy_sequence(insns: List[Insn], index: int
+                        ) -> Optional[Tuple[int, int, int]]:
+    """(param offset, temp depth, byte length) for a param string copy.
+
+    Item 6 statement catalog. The compiler-generated copy of
+    an open-string value parameter into its frame temp
+    (probes V1/V2 in build/tmp/valstr_probe.py): `lea di,
+    [bp-D]` plus `lds si, [bp+O]` plus the length-first
+    block move -
+
+        lea di, [bp-D] ; lds si, [bp+O]
+        lodsb ; stosb ; xchg cx, ax ; xor ch, ch ; rep movsb
+
+    Only DI/SI destinations occur (the string instructions
+    fix them); any relocated instruction stays bytes. The
+    caller checks O against the recovered value-string
+    slots and D against the temp count, then drops the
+    sequence - TPC regenerates it from the parameter
+    declaration - recording D for temp references.
+    """
+    if index + 7 > len(insns):
+        return None
+    window = insns[index:index + 7]
+    if any(ins.reloc for ins in window):
+        return None
+    lea, lds = window[0], window[1]
+    if lea.mnemonic != "lea" or len(lea.raw) not in (3, 4) \
+            or lea.raw[:1] != b"\x8d":
+        return None
+    modrm = lea.raw[1]
+    if modrm & 0xC7 not in (0x46, 0x86) \
+            or (modrm >> 3) & 7 != 7:
+        return None
+    depth = int.from_bytes(lea.raw[2:], "little", signed=True)
+    if depth >= 0 or -depth % 0x100:
+        return None
+    if lds.mnemonic != "lds" or len(lds.raw) not in (3, 4) \
+            or lds.raw[:1] != b"\xc5":
+        return None
+    modrm = lds.raw[1]
+    if modrm & 0xC7 not in (0x46, 0x86) \
+            or (modrm >> 3) & 7 != 6:
+        return None
+    param = int.from_bytes(lds.raw[2:], "little", signed=True)
+    if param < 0:
+        return None
+    rest = [ins.raw for ins in window[2:]]
+    if rest != [b"\xac", b"\xaa", b"\x91", b"\x30\xed",
+                b"\xf3\xa4"]:
+        return None
+    length = sum(len(ins.raw) for ins in window)
+    return param, -depth, length
+
+
+def lea_str_arm(insns: List[Insn], index: int
+                  ) -> Optional[Tuple[int, int]]:
+    """(frame depth, byte length) for a local string address arm.
+
+    Item 6 statement catalog. `lea di, [bp-D]` plus `push ss`
+    plus `push di` (probe V1/V2 in build/tmp/valstr_probe.py
+    use the same arm for temp references): the frame-tier
+    counterpart of the `mov di` plus `push ds`/`push cs`
+    arms. Only DI destinations occur; the depth resolves
+    through temp maps and locals maps at the row, never
+    here. Any relocated instruction stays bytes.
+    """
+    if index + 3 > len(insns):
+        return None
+    lea, push_ss, push_di = insns[index:index + 3]
+    if lea.mnemonic != "lea" or lea.reloc or len(lea.raw) not in (3, 4) \
+            or lea.raw[:1] != b"\x8d":
+        return None
+    modrm = lea.raw[1]
+    if modrm & 0xC7 not in (0x46, 0x86) \
+            or (modrm >> 3) & 7 != 7:
+        return None
+    depth = int.from_bytes(lea.raw[2:], "little", signed=True)
+    if depth >= 0:
+        return None
+    if push_ss.raw != b"\x16" or push_ss.reloc \
+            or push_di.raw != b"\x57" or push_di.reloc:
+        return None
+    return -depth, sum(len(ins.raw) for ins in (lea, push_ss, push_di))
+
+
+def lea_str_assign(insns: List[Insn], index: int,
+                   helpers: Dict[int, HelperShape]
+                   ) -> Optional[Tuple[str, int, str, int, int, int]]:
+    """(src kind, src, dst kind, dst, maxlen, length) for lea assigns.
+
+    Item 6 statement catalog. Insert-assign shapes with a
+    frame-tier arm (probes T2 in build/tmp/strstmt_probe.py
+    for arm order, game sites 0D57:061E-0649): two address
+    arms - each a literal (`mov di ; push cs ; push di`), a
+    near variable (`mov di ; push ds ; push di`), or a local
+    (`lea di ; push ss ; push di`, see lea_str_arm) - plus
+    `mov ax, maxlen ; push ax` plus the bounded-copy call.
+    The first arm reads as the source, the second as the
+    destination; at least one arm is frame-tier (all-near
+    shapes belong to str_const_assign). The copy helper
+    matches by fingerprint.
+    """
+    if index >= len(insns):
+        return None
+    arms = []
+    pos = index
+    for _ in range(2):
+        if pos + 3 > len(insns):
+            return None
+        first, second, third = insns[pos:pos + 3]
+        if first.mnemonic == "mov" and not first.reloc \
+                and first.raw[:1] == b"\xbf" and len(first.raw) == 3 \
+                and second.raw == b"\x0e" and not second.reloc \
+                and third.raw == b"\x57" and not third.reloc:
+            arms.append(("lit", int.from_bytes(first.raw[1:3],
+                                                "little")))
+            pos += 3
+        elif first.mnemonic == "mov" and not first.reloc \
+                and first.raw[:1] == b"\xbf" and len(first.raw) == 3 \
+                and second.raw == b"\x1e" and not second.reloc \
+                and third.raw == b"\x57" and not third.reloc:
+            arms.append(("mov", int.from_bytes(first.raw[1:3],
+                                               "little")))
+            pos += 3
+        else:
+            got = lea_str_arm(insns, pos)
+            if got is None:
+                return None
+            arms.append(("lea", got[0]))
+            pos += 3
+    if all(kind != "lea" for kind, _ in arms):
+        return None
+    if pos + 3 > len(insns):
+        return None
+    mov_ax, push_ax, call = insns[pos:pos + 3]
+    if mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+            or mov_ax.reloc or push_ax.raw != b"\x50" \
+            or push_ax.reloc:
+        return None
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_insert":
+        return None
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in insns[index:pos + 2]) \
+        + len(call.raw)
+    (src_kind, src), (dst_kind, dst) = arms
+    if all(kind != "lea" for kind, _ in arms):
+        # All-near shapes belong to str_const_assign (and a
+        # future var-to-var row, probe T2 in
+        # build/tmp/strstmt_probe.py).
+        return None
+    return src_kind, src, dst_kind, dst, maxlen, length
+
+
 def str_const_assign(insns: List[Insn], index: int,
                      helpers: Dict[int, HelperShape]
                      ) -> Optional[Tuple[int, int, int, int]]:

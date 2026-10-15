@@ -337,10 +337,16 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      from access evidence with unanimous capacities;
      string-capacity carve from bounded-copy maxlen with
      interior-ref decline; 0D57:015F converts (sized
-     assigns render). NEXT: indexed/computed rows (row
-     family 2: mul/shl-indexed and `les [di+D]` forms),
-     `lea`-fed compare sides (row family 3), then
-     array-indexing rows plus Insert (02C6), then nesting.
+     assigns render). DONE row family 2a (scalar frame
+     locals with Word/Integer/byte kinds plus local
+     compare/repeat rows, probe F1; compiler-copied
+     value-string temps drop with a temp map, probes V1/V2;
+     lea-arm assigns with temp/local resolution plus
+     sized-local capacities). NEXT: indexed/computed rows
+     (row family 2b: mul/shl-indexed and `les [di+D]`
+     forms), `lea`-fed compare sides (row family 3),
+     string-expression temps (Copy-fn/Append threading),
+     then array-indexing rows plus Insert (02C6), nesting.
      DONE variable model v1 (strings + pads; scalars and
      capped stay pad): 0004 converts in memory, 17C6 still
      OMFs on 02C6 as designed.

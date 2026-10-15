@@ -22,10 +22,12 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_co
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
-                      len_cond, les_ptr_load, long_arith_assign, long_cond,
+                      len_cond, les_ptr_load, lea_str_arm, lea_str_assign,
+                      local_cmp_cond, long_arith_assign, long_cond,
                       near_call_pair, num_cond, num_or_chain, or_chain,
                       or_rung_text,
-                      ptr_byte_store, ptr_str_assign, ptr_str_source,
+                      param_copy_sequence, ptr_byte_store, ptr_str_assign,
+                      ptr_str_source,
                       random_add_call,
                       random_call, random_sub_call, read_int_call,
                       readln_call, repeat_bool_far_end,
@@ -297,6 +299,10 @@ class _SpanCtx:
     # depth -> (name, kind) for named frame locals (see
     # _partition_frame_locals): local-aware shapes stay
     # dormant without it.
+    frame_caps: Dict[int, int] = field(default_factory=dict)
+    # depth -> declared string capacity for sized frame
+    # strings (see _partition_frame_locals): sized local
+    # destinations convert only on capacity agreement.
     pointer_layouts: Dict[int, Dict[int, Tuple[str, Optional[int]]]] = field(
         default_factory=dict)
     # data offset -> field layouts for carved pointer cells
@@ -306,6 +312,10 @@ class _SpanCtx:
     # data offset -> declared string capacity for carved
     # sized strings (see sweep_string_capacities): sized
     # destinations convert only on capacity agreement.
+    param_temps: Dict[int, str] = field(default_factory=dict)
+    # temp-base depth -> value-string parameter name for
+    # compiler-copied params (see attempt_param_copy): temp
+    # references render as the parameter.
 
 
 @dataclass
@@ -1415,6 +1425,110 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         return ("commit", stop)
 
+    def attempt_local_if(pos):
+        # A frame-local compare-and-skip (probe F1 in
+        # build/tmp/framelocal_probe.py): the tuple follows
+        # num_cond conventions, so the condition renders
+        # through if_cond_text against a depth-keyed view of
+        # the locals map, and commits through the shared
+        # then-if path. Weak like the numeric ifs; failures
+        # fall through.
+        try:
+            got = local_cmp_cond(instructions, pos)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        _, depth, _, _, _, _, _, _ = got
+        entry = ctx.frame_locals.get(depth)
+        if entry is None:
+            return "next"
+        cond = if_cond_text(got, {depth: entry}, "")
+        stop = commit_cond(got, pos, cond)
+        if stop is None:
+            return "next"
+        return ("commit", stop)
+
+    def attempt_param_copy(pos):
+        # A compiler-copied value-string parameter (probes
+        # V1/V2 in build/tmp/valstr_probe.py): the sequence
+        # drops - TPC regenerates it from the parameter
+        # declaration - and its temp depth records the
+        # parameter for temp references below. The param
+        # offset must be a recovered value-string slot and
+        # the temp depth a whole temp unit within the
+        # slot count; collisions decline instead of
+        # remapping. Weak like the other prologue shapes;
+        # failures fall through.
+        first = instructions[pos]
+        try:
+            got = param_copy_sequence(instructions, pos)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        param, depth, byte_length = got
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        slot_no = next(
+            (n for n, slot in enumerate(ctx.slots)
+             if slot.offset == param and not slot.is_var
+             and slot.typename == "string" and slot.capacity is None
+             and not slot.is_link and not slot.is_result),
+            None)
+        if slot_no is None:
+            return "next"
+        strings = sum(1 for slot in ctx.slots
+                      if not slot.is_var and slot.typename == "string"
+                      and slot.capacity is None
+                      and not slot.is_link and not slot.is_result)
+        if depth // 0x100 < 1 or depth // 0x100 > strings:
+            return "next"
+        name = param_slot_name(slot_no)
+        if depth in ctx.param_temps \
+                and ctx.param_temps[depth] != name:
+            return "next"
+        consumed.update(range(pos, stop))
+        ctx.param_temps[depth] = name
+        return ("commit", stop)
+
+    def attempt_local_repeat(pos):
+        # A single-test frame-local repeat exit (probe F1 in
+        # build/tmp/framelocal_probe.py: `cmp; jne TOP` closes
+        # a counter loop): the fallthrough meaning exits, so
+        # the until text renders exactly like the then-if
+        # condition above. Weak like the repeat exits;
+        # failures fall through.
+        first = instructions[pos]
+        try:
+            got = local_cmp_cond(instructions, pos)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        _, depth, _, _, _, _, target, _ = got
+        if target >= first.addr:
+            return "next"
+        entry = ctx.frame_locals.get(depth)
+        if entry is None:
+            return "next"
+        text = if_cond_text(got, {depth: entry}, "")
+        if text is None:
+            return "next"
+        stop = take(pos, got[7])
+        if stop is None:
+            return "next"
+        statement = f"  until {text};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        if not loop_ok(target, pos, instructions[stop - 1].end):
+            return "next"
+        consumed.update(range(pos, stop))
+        found.repeats[first.addr] = (
+            target, instructions[stop - 1].end, statement)
+        return ("commit", stop)
+
     def attempt_bytefed_if(pos):
         first = instructions[pos]
         try:
@@ -1523,6 +1637,75 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "abort"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def _frame_string(depth: int) -> Optional[Tuple[str, str]]:
+        # A frame-tier string operand spelling (see
+        # lea_str_arm): a recorded temp renders as its
+        # parameter, a named string local as itself. None
+        # when the depth names neither - the rows decline
+        # instead of guessing an owner.
+        if depth in ctx.param_temps:
+            return "temp", ctx.param_temps[depth]
+        entry = ctx.frame_locals.get(depth)
+        if entry is not None and entry[1] == "string":
+            return "local", entry[0]
+        return None
+
+    def attempt_lea_assign(pos):
+        first = instructions[pos]
+        # A frame-tier string assignment (game sites
+        # 0D57:14C6/1840 and 13ED:2C2A): two address arms
+        # with at least one frame-tier side (see
+        # lea_str_assign), resolved through temps and
+        # named locals. Destination capacities check
+        # against declarations (open temps take 0xFF,
+        # sized locals their maxlen); sources only need
+        # string kind. Weak like the plain assign;
+        # failures fall through.
+        try:
+            got = lea_str_assign(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        src_kind, src, dst_kind, dst, maxlen, byte_length = got
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        if src_kind == "lit":
+            if not note_literal(src):
+                return "next"
+            source = _pas_string_literal(ctx.record_text[src])
+        elif src_kind == "mov":
+            var = ctx.variables.get(src)
+            if var is None or var[1] != "string":
+                return "next"
+            source = f"{ctx.prefix}{var[0]}"
+        else:
+            resolved = _frame_string(src)
+            if resolved is None:
+                return "next"
+            source = resolved[1]
+        if dst_kind == "mov":
+            var = ctx.variables.get(dst)
+            if var is None or var[1] != "string" \
+                    or ctx.string_caps.get(dst, 0xFF) != maxlen:
+                return "next"
+            dest = f"{ctx.prefix}{var[0]}"
+        else:
+            resolved = _frame_string(dst)
+            if resolved is None:
+                return "next"
+            if ctx.frame_caps.get(dst, 0xFF) != maxlen:
+                return "next"
+            dest = resolved[1]
+        statement = f"  {dest} := {source};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
         return ("commit", stop)
 
     def _pointer_dest(variable: Tuple[str, str],
@@ -2636,12 +2819,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_eq_local", attempt_str_eq_local),
         ("param_cond", attempt_param_cond),
         ("num_if", attempt_num_if),
+        ("local_if", attempt_local_if),
+        ("local_repeat", attempt_local_repeat),
+        ("param_copy", attempt_param_copy),
         ("bytefed_if", attempt_bytefed_if),
         ("len_if", attempt_len_if),
         ("arith_if", attempt_arith_if),
         ("long_if", attempt_long_if),
         ("long_far", attempt_long_far),
         ("str_assign", attempt_str_assign),
+        ("lea_assign", attempt_lea_assign),
         ("ptr_assign", attempt_ptr_assign),
         ("ptr_source", attempt_ptr_source),
         ("ptr_store", attempt_ptr_store),
@@ -3913,8 +4100,43 @@ def _pre_entry_ret_map(pre_entry: bytes) -> Dict[int, int]:
     return out
 
 
-def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int
-                              ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
+def sweep_frame_caps(instructions: Sequence[Insn],
+                     helpers: dict
+                     ) -> Dict[int, int]:
+    """Frame-string capacities from lea-destination maxlens.
+
+    Item 6 statement catalog. Scans one span body for
+    lea-arm assigns (see lea_str_assign): a bounded copy
+    into a frame destination evidences a sized local string
+    with the copy's maxlen capacity (unanimous per depth -
+    conflicts decline). The partition declares them; rows
+    check maxlens against the declaration.
+    """
+    caps: Dict[int, int] = {}
+    bad: Set[int] = set()
+    for pos in range(len(instructions)):
+        try:
+            got = lea_str_assign(instructions, pos, helpers)
+        except Exception:
+            continue
+        if got is None:
+            continue
+        _, _, dst_kind, dst, maxlen, _ = got
+        if dst_kind != "lea" or dst in bad:
+            continue
+        if dst not in caps:
+            caps[dst] = maxlen
+        elif caps[dst] != maxlen:
+            bad.add(dst)
+            caps.pop(dst, None)
+    for dst in bad:
+        caps.pop(dst, None)
+    return caps
+
+
+def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
+                            caps: Optional[Dict[int, int]] = None
+                            ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
     """(decls, locals_map) partitioning the locals area, else None.
 
     Item 6 variable model, strings-only v1. String buffers
@@ -3971,6 +4193,59 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int
         disp = int.from_bytes(ins.raw[2:], "little", signed=True)
         if disp < 0:
             used.add(-disp)
+    # Scalar locals: `[bp-N]` accesses with byte/word
+    # width evidence plain data slots (probe F1 in
+    # build/tmp/framelocal_probe.py: counters compare and
+    # store through bare `[bp-N]` operands). Width-2 slots
+    # upgrade to Integer on a signed jump over a word
+    # compare, exactly like the main model's integer rule -
+    # anything else stays Word. Depth N width w covers
+    # depths N-w+1..N; string regions win overlaps (a
+    # length-byte access at a string base stays the
+    # string's), and depths inside the temp area stay pad.
+    widths: Dict[int, int] = {}
+    for ins in body:
+        if ins.mnemonic == "lea":
+            continue
+        for off, width in _bp_operands(ins):
+            if off >= 0 or width not in (1, 2):
+                continue
+            depth = -off
+            if depth <= temps:
+                continue
+            if width == 2:
+                widths[depth] = 2
+            else:
+                widths.setdefault(depth, 1)
+    for first, second in zip(body, body[1:]):
+        if second.branch_target is None or first.reloc \
+                or second.reloc or first.mnemonic != "cmp" \
+                or second.mnemonic not in ("jl", "jge", "jle", "jg") \
+                or len(second.raw) != 2:
+            continue
+        if len(first.raw) == 4 and first.raw[:2] == b"\x83\x7e":
+            disp = int.from_bytes(first.raw[2:3], "little",
+                                  signed=True)
+        elif len(first.raw) == 6 and first.raw[:2] == b"\x81\xbe":
+            disp = int.from_bytes(first.raw[2:4], "little",
+                                  signed=True)
+        else:
+            continue
+        if disp < 0 and -disp in widths and widths[-disp] == 2 \
+                and -disp > temps:
+            widths[-disp] = 3
+    scalar_regions: List[Tuple[int, int, str]] = []
+    for depth in sorted(widths):
+        kind = "byte" if widths[depth] == 1 else \
+            "integer" if widths[depth] == 3 else "word"
+        size = 1 if kind == "byte" else 2
+        lo, hi = depth - size + 1, depth
+        if lo < temps + 1 or hi > temps + total:
+            continue
+        if any(lo <= other_hi and other_lo <= hi
+               for other_lo, other_hi, _ in scalar_regions):
+            continue
+        scalar_regions.append((lo, hi, kind))
     # Candidates: exact open-string evidence with a clean
     # 256-byte region fully inside the declared area, in
     # depth order; overlaps degrade to pad.
@@ -4006,7 +4281,6 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int
     locals_map: Dict[int, Tuple[str, str]] = {}
     cursor = temps + 1
     pad_no = 0
-    regions = sorted((depth - 255, depth) for depth in kept)
 
     def pad_to(end: int) -> None:
         # Cover [cursor..end]; multi-byte chunks end even
@@ -4032,12 +4306,62 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int
                               f"array[0..{b - a}] of Byte", b - a + 1))
         cursor = end + 1
 
-    for lo, hi in regions:
+    combined: List[Tuple[int, int, str, int]] = [
+        (depth - 255, depth, "string", 256) for depth in kept]
+    for lo, hi, kind in scalar_regions:
+        # String regions win overlaps: a scalar inside one
+        # stays pad (its accesses pool as BASM, like any
+        # unnameable operand).
+        if any(lo <= kept_hi and kept_lo <= hi
+               for kept_lo, kept_hi in
+               ((d - 255, d) for d in kept)):
+            continue
+        combined.append((lo, hi, kind, hi - lo + 1))
+    for depth, capacity in sorted((caps or {}).items()):
+        # Sized frame strings from bounded-copy maxlens (see
+        # lea_str_assign): extent capacity + 1 at depths
+        # depth-capacity..depth, with the open-string rules
+        # (even, bounded, clean, no overlaps - an open
+        # candidacy at the same depth degrades both to pad).
+        # The row checks maxlen against these capacities.
+        if capacity == 0xFF:
+            continue
+        size = capacity + 1
+        lo, hi = depth - capacity, depth
+        if depth % 2 or lo < temps + 1 or hi > temps + total:
+            continue
+        if any(lo <= other_hi and other_lo <= hi
+               for other_lo, other_hi, _, _ in combined):
+            continue
+        clean = True
+        for ins in body:
+            for off, width in _bp_operands(ins):
+                if width < 2 or ins.mnemonic == "lea":
+                    continue
+                if -hi <= off < -hi + size:
+                    clean = False
+                    break
+            if not clean:
+                break
+        if not clean:
+            continue
+        combined.append((lo, hi, "string", size))
+    for lo, hi, kind, size in sorted(combined):
         pad_to(lo - 1)
-        depth = hi
-        name = f"L{depth}"
-        decls.append((name, "string", 256))
-        locals_map[depth] = (name, "string")
+        if kind == "string" and size == 256:
+            name = f"L{hi}"
+            decls.append((name, "string", 256))
+            locals_map[hi] = (name, "string")
+        elif kind == "string":
+            name = f"L{hi}"
+            decls.append((name, f"string[{size - 1}]", size))
+            locals_map[hi] = (name, "string")
+        else:
+            name = f"L{hi}"
+            pascal = {"byte": "Byte", "word": "Word",
+                      "integer": "Integer"}[kind]
+            decls.append((name, pascal, hi - lo + 1))
+            locals_map[hi] = (name, kind)
         cursor = hi + 1
     pad_to(temps + total)
     if cursor != temps + total + 1 or \
@@ -4355,7 +4679,9 @@ def reconstruct_linked_unit(
         array = sub_sp - temps
         if array < 0 or array % 2:
             return None
-        part = _partition_frame_locals(instructions, sub_sp, temps)
+        frame_caps = sweep_frame_caps(instructions, helper_map)
+        part = _partition_frame_locals(instructions, sub_sp, temps,
+                                       caps=frame_caps)
         if part is None:
             var_decls: List[Tuple[str, str, int]] = [] if not array else [
                 ("Frame", f"array[0..{array - 1}] of Byte", array)]
@@ -4378,7 +4704,8 @@ def reconstruct_linked_unit(
                        body_start, body_end, sigs or {},
                        arrays, frame_locals=locals_map,
                        pointer_layouts=layouts,
-                       string_caps=string_caps)
+                       string_caps=string_caps,
+                       frame_caps=frame_caps)
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             # BASM fallback: vetoes demoted to pooling. Every

@@ -9,9 +9,11 @@ from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build, shift_helper_form, stackcheck_offset
 from tpdecomp.cli import main
-from tpdecomp.disasm import (Insn, db_note, disassemble, les_ptr_load,
-                             or_chain, ptr_byte_store, ptr_str_assign,
-                             ptr_str_source,
+from tpdecomp.disasm import (Insn, db_note, disassemble, lea_str_arm,
+                             lea_str_assign, les_ptr_load,
+                             local_cmp_cond, or_chain,
+                             param_copy_sequence, ptr_byte_store,
+                             ptr_str_assign, ptr_str_source,
                              str_const_assign, str_eq_cmp, word_const_assign,
                              word_copy, writeln_call, write_mixed_call)
 from tpdecomp.helpers import HelperShape, shape_offsets
@@ -1832,6 +1834,156 @@ def test_global_record_sized_strings():
     assert _global_record(
         [("pointer", 0x300, 4)], base=0x300,
         pointer_layouts={}) is None
+
+
+def test_local_cmp_cond_frame_shapes():
+    """Frame-local compare-and-skip tuples (probe F1).
+
+    `cmp [bp-N], imm` plus a short skip jump follows num_cond
+    conventions (width 1 for imm8, 2 for imm16, 0 for byte
+    cells) so if_cond_text renders it unchanged; only
+    negative displacements (locals) qualify, and any
+    relocated instruction stays bytes.
+    """
+    from tpdecomp.disasm import if_cond_text
+    word = [Insn(0, bytes.fromhex("837efe64"), "cmp",
+                 "word ptr [bp - 2], 0x64"),
+            Insn(4, bytes.fromhex("75c0"), "jne", "0x2e1",
+                 branch_target=0x2E1)]
+    got = local_cmp_cond(word, 0)
+    assert got == ("mem", 2, 0x64, True, 1, "jne", 0x2E1, 6)
+    assert if_cond_text(got, {2: ("L2", "word")}, "") == "L2 = 100"
+    byte = [Insn(0, bytes.fromhex("807ef70a"), "cmp",
+                 "byte ptr [bp - 9], 0xa"),
+            Insn(4, bytes.fromhex("75d3"), "jne", "0x2f3",
+                 branch_target=0x2F3)]
+    got = local_cmp_cond(byte, 0)
+    assert got == ("mem", 9, 0xA, True, 0, "jne", 0x2F3, 6)
+    assert if_cond_text(got, {9: ("L9", "byte")}, "") == "L9 = 10"
+    wide = [Insn(0, bytes.fromhex("81bee8ffe800"), "cmp",
+                 "word ptr [bp - 0x18], 0xe8"),
+            Insn(6, bytes.fromhex("7e03"), "jle", "0x61",
+                 branch_target=0x61)]
+    got = local_cmp_cond(wide, 0)
+    assert got[1:6] == (0x18, 0xE8, True, 2, "jle")
+    positive = [Insn(0, bytes.fromhex("837e0601"), "cmp",
+                     "word ptr [bp + 6], 1"),
+                Insn(4, bytes.fromhex("7502"), "jne", "0x8",
+                     branch_target=0x8)]
+    assert local_cmp_cond(positive, 0) is None
+    moved = [Insn(0, bytes.fromhex("837efe64"), "cmp",
+                  "word ptr [bp - 2], 0x64", reloc=True),
+             Insn(4, bytes.fromhex("75c0"), "jne", "0x2e1",
+                  branch_target=0x2E1)]
+    assert local_cmp_cond(moved, 0) is None
+    assert local_cmp_cond(word, 1) is None
+
+
+def test_lea_str_arm_and_assign_shapes():
+    """Frame-tier string arms and assigns (game 0D57/13ED sites).
+
+    `lea di, [bp-D]` plus `push ss` plus `push di` addresses
+    a frame string; two arms plus maxlen plus the
+    bounded-copy call assign through it (game sites
+    0D57:14C6/1840, 13ED:2C2A - the first arm reads as the
+    source, the second as the destination, probe T2 in
+    build/tmp/strstmt_probe.py for the order).
+    """
+    arm = [Insn(0, bytes.fromhex("8dbe00ff"), "lea",
+                "di, [bp - 0x100]"),
+           Insn(4, b"\x16", "push", "ss"),
+           Insn(5, b"\x57", "push", "di")]
+    assert lea_str_arm(arm, 0) == (0x100, 6)
+    assert lea_str_arm(arm, 1) is None
+    helpers = {0xA84: HelperShape("str_insert", 0, False, "")}
+    shape = [Insn(0, bytes.fromhex("bf0000"), "mov", "di, 0"),
+             Insn(3, b"\x0e", "push", "cs"),
+             Insn(4, b"\x57", "push", "di")] + arm + [
+             Insn(12, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+             Insn(15, b"\x50", "push", "ax"),
+             Insn(16, b"\x9a\x84\x0a\xae\x1b", "lcall",
+                  "0x1bae, 0xa84", reloc=True,
+                  far_call=(0x1BAE, 0xA84))]
+    assert lea_str_assign(shape, 0, helpers) == (
+        "lit", 0, "lea", 0x100, 0xFF, 20)
+    assert lea_str_assign(shape, 1, helpers) is None
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    from tpdecomp.segments import analyse_unit
+    analysis = analyse_unit(data, 0xD57)
+    mz = parse_mz(data)
+    base = 0xD57 * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    bounds = dict(mz.relocation_segment_ranges())
+    real_helpers = shape_offsets(mz.image[0x1BAE * 16:bounds[0x1BAE] * 16])
+    spans = {s: disassemble(seg[s:e], s, set())
+             for s, e in analysis.spans}
+    start = next(s for s in spans if 0x14C6 in
+                 {i.addr for i in spans[s]})
+    flat = spans[start]
+    at = {i.addr: n for n, i in enumerate(flat)}
+    assert lea_str_assign(flat, at[0x14C6], real_helpers) == (
+        "lit", 5204, "lea", 768, 0xFF, 20)
+
+
+def test_param_copy_sequence_drops():
+    """Value-string param copies (probes V1/V2, game 0D57:0589).
+
+    `lea` plus `lds` plus the length-first block move drops
+    - TPC regenerates it from the parameter declaration -
+    naming (param offset, temp depth) for temp references.
+    """
+    seq = [Insn(0, bytes.fromhex("8dbe00ff"), "lea",
+                "di, [bp - 0x100]"),
+           Insn(4, bytes.fromhex("c5760e"), "lds",
+                "si, [bp + 0xe]"),
+           Insn(7, b"\xac", "lodsb", "al"),
+           Insn(8, b"\xaa", "stosb", "al"),
+           Insn(9, b"\x91", "xchg", "cx, ax"),
+           Insn(10, b"\x30\xed", "xor", "ch, ch"),
+           Insn(12, b"\xf3\xa4", "rep movsb", "")]
+    assert param_copy_sequence(seq, 0) == (14, 0x100, 14)
+    assert param_copy_sequence(seq, 1) is None
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    from tpdecomp.segments import analyse_unit
+    analysis = analyse_unit(data, 0xD57)
+    mz = parse_mz(data)
+    base = 0xD57 * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    insns = disassemble(seg[0x573:0x6C5], 0x573, set())
+    at = {i.addr: n for n, i in enumerate(insns)}
+    assert param_copy_sequence(insns, at[0x589]) == (14, 0x100, 14)
+    assert param_copy_sequence(insns, at[0x597]) == (10, 0x200, 14)
+
+
+def test_sweep_frame_caps_and_sized_partition():
+    """Sized frame strings from lea-destination maxlens.
+
+    A bounded copy into a frame destination evidences a
+    sized local with the copy's capacity (game 0D57:52C6
+    names string[12] at depth 16); the partition declares
+    it with Byte fillers around, and the books balance.
+    """
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import (_partition_frame_locals,
+                                           sweep_frame_caps)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    analysis = analyse_unit(data, 0xD57)
+    mz = parse_mz(data)
+    base = 0xD57 * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    spans = {s: disassemble(seg[s:e], s, set())
+             for s, e in analysis.spans}
+    start = next(s for s in spans if 0x52C6 in
+                 {i.addr for i in spans[s]})
+    _mz = parse_mz(data)
+    _bounds = dict(_mz.relocation_segment_ranges())
+    _helpers = shape_offsets(_mz.image[0x1BAE * 16:_bounds[0x1BAE] * 16])
+    caps = sweep_frame_caps(spans[start], _helpers)
+    assert caps.get(16) == 12
+    body = [i for i in spans[start]
+            if 0x52C0 <= i.addr < 0x5420]
+    decls, _ = _partition_frame_locals(body, 0x200, 0, caps=caps)
+    assert ("L16", "string[12]", 13) in decls
 
 
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
@@ -7129,15 +7281,18 @@ def test_unit_recovery_chain_counts(otchlan_analysis):
 
 
 def test_partition_frame_locals_names_exact_strings(otchlan_analysis):
-    """Frame partition names exact string buffers, pads the rest.
+    """Frame partition names exact strings and scalars, pads the rest.
 
     0004's five 256-byte buffers (length store plus far `lea`
     at the same depth, clean regions, even highs) become
     L514/L770/L1282 (A overlaps the param temp, D has no
-    far-use - both degrade to pad); gaps become even arrays
-    and single Bytes in depth order, and the books balance
-    to the locals size exactly. Anything inexact degrades,
-    never fatals - the trial link proves every address.
+    far-use - both degrade to pad); byte/word counters
+    evidence scalar slots (L257/L1026/L1541 bytes, L1540
+    word - probe F1 in build/tmp/framelocal_probe.py);
+    gaps become even arrays and single Bytes in depth order,
+    and the books balance to the locals size exactly.
+    Anything inexact degrades, never fatals - the trial link
+    proves every address.
     """
     from tpdecomp.disasm import disassemble
     from tpdecomp.helpers import shape_offsets
@@ -7221,13 +7376,19 @@ def test_partition_frame_locals_names_exact_strings(otchlan_analysis):
     assert got is not None
     decls, locals_map = got
     assert [(n, t) for n, t, _ in decls] == [
-        ("Pad1", "array[0..1] of Byte"), ("L514", "string"),
-        ("L770", "string"), ("Pad2", "array[0..255] of Byte"),
-        ("L1282", "string"), ("Pad3", "array[0..515] of Byte")]
+        ("L257", "Byte"), ("Pad1", "Byte"), ("L514", "string"),
+        ("L770", "string"), ("Pad2", "array[0..253] of Byte"),
+        ("Pad3", "Byte"), ("L1026", "Byte"), ("L1282", "string"),
+        ("Pad4", "array[0..255] of Byte"), ("L1540", "Word"),
+        ("L1541", "Byte"), ("Pad5", "array[0..256] of Byte")]
     assert sum(size for _, _, size in decls) == 1542
-    assert locals_map == {514: ("L514", "string"),
+    assert locals_map == {257: ("L257", "byte"),
+                          514: ("L514", "string"),
                           770: ("L770", "string"),
-                          1282: ("L1282", "string")}
+                          1026: ("L1026", "byte"),
+                          1282: ("L1282", "string"),
+                          1540: ("L1540", "word"),
+                          1541: ("L1541", "byte")}
     bare = _partition_frame_locals([], 0, 0)
     assert bare == ([], {})
     assert _partition_frame_locals([], -2, 0) is None
