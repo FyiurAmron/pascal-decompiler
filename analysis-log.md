@@ -5371,3 +5371,11 @@ and (25, 0) throughout and are omitted.
   0D57 24/49 to 29/49; 1F43 advances past str_eq to the
   Close row. Str destination/sources through the same
   mechanism unblocked the 0FD6/3905 Str sites first.
+- Unit-side file vars declare as Text 2026-10-16: file setups
+  of text-only helpers (readln/read-int/write shapes, plus a
+  new lea-dest ReadLn recognizer falsified by probes RL1/RL2
+  in build/tmp/readlocal_probe.py) sweep data offsets
+  globally; 256-byte Text cells carve from covering filler
+  or bytes runs (game 0x2B32 unblocked its Close site).
+  Assign/Reset/Rewrite/Close arms stay out (any file kind
+  takes them). Static 297 green.

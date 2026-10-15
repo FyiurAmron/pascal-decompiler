@@ -4425,6 +4425,65 @@ def readln_call(insns: List[Insn], index: int,
     return file_off, str_off, maxlen, length
 
 
+def readln_local_call(insns: List[Insn], index: int,
+                      helpers: Dict[int, HelperShape]
+                      ) -> Optional[Tuple[int, int, int, int]]:
+    """(file offset, depth, maxlen, byte length) for ReadLn(f, local).
+
+    Item 4 statement catalog. The `ReadLn(Text, s)` shape
+    with a frame-local destination (probes RL1/RL2 in
+    build/tmp/readlocal_probe.py, game 0D57:20C9): a global
+    file setup, a `lea` dest arm, a maxlen (0xFF open, the
+    capacity for `string[N]`), and the same read triple.
+    The lea depth resolves at the row; positive
+    displacements (parameters) decline like everywhere.
+    """
+    names = ("text_read_str", "text_readln", "io_check")
+    if index + 8 + len(names) > len(insns):
+        return None
+    setup = insns[index:index + 3]
+    if any(ins.mnemonic != want or ins.reloc
+           or not ins.raw.startswith(opcode) or len(ins.raw) != size
+           for ins, (want, opcode, size) in zip(
+               setup, (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+                       ("push", b"\x57", 1)))):
+        return None
+    arm = insns[index + 3:index + 6]
+    lea, push_ss, push_di = arm
+    if lea.mnemonic != "lea" or lea.reloc or len(lea.raw) not in (3, 4) \
+            or lea.raw[:1] != b"\x8d":
+        return None
+    modrm = lea.raw[1]
+    if modrm & 0xC7 not in (0x46, 0x86):
+        return None
+    reg = (modrm >> 3) & 7
+    if reg not in (3, 6, 7) or push_ss.raw != b"\x16" \
+            or push_ss.reloc or push_di.raw != bytes((0x50 + reg,)) \
+            or push_di.reloc:
+        return None
+    depth = -int.from_bytes(lea.raw[2:], "little", signed=True)
+    if depth <= 0:
+        return None
+    rest = insns[index + 6:index + 8]
+    mov_ax, push_ax = rest
+    if mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+            or mov_ax.reloc or push_ax.raw != b"\x50" \
+            or push_ax.reloc:
+        return None
+    calls = insns[index + 8:index + 8 + len(names)]
+    for ins, name in zip(calls, names):
+        if ins.far_call is None or ins.mnemonic != "lcall":
+            return None
+        found = helpers.get(ins.far_call[1])
+        if found is None or found.name != name:
+            return None
+    file_off = int.from_bytes(setup[0].raw[1:3], "little")
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in
+                 insns[index:index + 8 + len(names)])
+    return file_off, depth, maxlen, length
+
+
 def _width_at(insns: List[Insn], pos: int, total: int
               ) -> Optional[Tuple[int, int]]:
     """(field width, next position) for a Write value group, else None.

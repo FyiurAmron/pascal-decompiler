@@ -2545,6 +2545,61 @@ def test_str_num_renders_conversion_call():
     assert shapes.flats[0x200][1] == ["  Str(L201, L40E);"]
 
 
+def test_readln_local_call_shape():
+    """`ReadLn(F, local)` argument shape (probes RL1/RL2, game 0D57:20C9).
+
+    Global file setup, `lea` dest arm, maxlen (0xFF open,
+    the capacity for `string[N]`), and the read triple.
+    Global dests belong to readln_call; positive
+    displacements, relocated setups, and foreign triples
+    decline.
+    """
+    from tpdecomp.disasm import Insn, readln_local_call
+    helpers = {0x635: HelperShape("text_read_str", 10, False, ""),
+               0x59D: HelperShape("text_readln", 6, False, ""),
+               0x291: HelperShape("io_check", 0, False, "")}
+    shape = [Insn(0, bytes.fromhex("bf5200"), "mov", "di, 0x52"),
+             Insn(3, b"\x1e", "push", "ds"),
+             Insn(4, b"\x57", "push", "di"),
+             Insn(5, bytes.fromhex("8dbe00ff"), "lea",
+                  "di, [bp - 0x100]"),
+             Insn(9, b"\x16", "push", "ss"),
+             Insn(10, b"\x57", "push", "di"),
+             Insn(11, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+             Insn(14, b"\x50", "push", "ax"),
+             Insn(15, b"\x9a\x35\x06\x05\x00", "lcall", "x",
+                  reloc=True, far_call=(5, 0x635)),
+             Insn(20, b"\x9a\x9d\x05\x05\x00", "lcall", "x",
+                  reloc=True, far_call=(5, 0x59D)),
+             Insn(25, b"\x9a\x91\x02\x05\x00", "lcall", "x",
+                  reloc=True, far_call=(5, 0x291))]
+    assert readln_local_call(shape, 0, helpers) == (0x52, 0x100, 0xFF, 30)
+    assert readln_local_call(shape[3:], 0, helpers) is None
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.segments import analyse_unit
+    art, split, system_seg, _, _ = analyse(data)
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    real_helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    analysis = analyse_unit(data, 0xD57)
+    mz = parse_mz(data)
+    base = 0xD57 * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    insns = disassemble(seg[0x1F34:0x22FD], 0x1F34, set())
+    at = {i.addr: n for n, i in enumerate(insns)}
+    got = readln_local_call(insns, at[0x20C9], real_helpers)
+    assert got is not None
+    assert got[:3] == (0x2B32, 0x306, 0xFF)
+    from tpdecomp.unit_reconstruct import sweep_file_offsets
+    offs = sweep_file_offsets(data, [0xD57], list(split.body))
+    assert 0x2B32 in offs
+
+
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
     """String equality compares: 160 in BOMBKI, setup plus jcc each.
 

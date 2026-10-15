@@ -30,7 +30,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_co
                       ptr_str_source,
                       random_add_call,
                       random_call, random_sub_call, read_int_call,
-                      readln_call, repeat_bool_far_end,
+                      readln_call, readln_local_call,
+                      repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
                       repeat_cond_or_end,
                       repeat_exit_text,
@@ -4342,6 +4343,45 @@ def _carve_table_cells(
     return carved
 
 
+def _carve_file_cells(items: Sequence[Tuple[str, int, int]],
+                      file_offsets: Set[int]
+                      ) -> List[Tuple[str, int, int]]:
+    """Carve 256-byte Text cells for file-evidenced offsets.
+
+    Item 6 statement catalog. Deterministic in (items,
+    file_offsets): every decoded unit carves the same
+    cells. An even offset with a clean 256-byte extent
+    inside a covering filler or bytes run becomes a Text
+    cell; odd offsets, overruns, and overlaps decline the
+    run. Anything else stays whatever it was, and file
+    rows decline without a cell instead of guessing a
+    layout.
+    """
+    carved: List[Tuple[str, int, int]] = []
+    for kind, off, size in items:
+        if kind not in ("filler", "bytes"):
+            carved.append((kind, off, size))
+            continue
+        cuts = sorted(base for base in file_offsets
+                      if base % 2 == 0 and off <= base
+                      and base + 256 <= off + size)
+        spans = [(base, base + 256) for base in cuts]
+        if any(b < a2 and a < b2
+               for k, (a, b) in enumerate(spans)
+               for a2, b2 in spans[k + 1:]):
+            carved.append((kind, off, size))
+            continue
+        cursor = off
+        for base, end in spans:
+            if base > cursor:
+                carved.append((kind, cursor, base - cursor))
+            carved.append(("text", base, end - base))
+            cursor = end
+        if cursor < off + size:
+            carved.append((kind, cursor, off + size - cursor))
+    return carved
+
+
 def _carve_pointer_cells(        items: Sequence[Tuple[str, int, int]],
         layouts: Dict[int, Dict[int, Tuple[str, Optional[int]]]]
         ) -> List[Tuple[str, int, int]]:
@@ -4378,6 +4418,24 @@ def _carve_pointer_cells(        items: Sequence[Tuple[str, int, int]],
     return carved
 
 
+def _scoped_bodies(
+        data: bytes, paragraphs: Sequence[int],
+        main_insns: Sequence["Insn"]
+        ) -> List[Tuple[object, Sequence["Insn"]]]:
+    """Scoped bodies: unit spans plus the main body.
+
+    Shared by the data sweeps (see _table_scopes_counts,
+    sweep_file_offsets): scope tags the span so
+    same-numbered frame locals in different frames never
+    merge (frameless main contributes no locals).
+    """
+    scoped: List[Tuple[object, Sequence["Insn"]]] = [("main", main_insns)]
+    for paragraph in paragraphs:
+        for start, _, ins in _unit_span_bodies(data, paragraph):
+            scoped.append(((paragraph, start), ins))
+    return scoped
+
+
 def _table_scopes_counts(
         data: bytes, paragraphs: Sequence[int],
         main_insns: Sequence["Insn"]
@@ -4390,10 +4448,8 @@ def _table_scopes_counts(
     plus the main body, 0-based maximum wins per counter,
     link gates arbitrating exactness.
     """
-    scoped: List[Tuple[object, Sequence["Insn"]]] = [("main", main_insns)]
-    for paragraph in paragraphs:
-        for start, _, ins in _unit_span_bodies(data, paragraph):
-            scoped.append(((paragraph, start), ins))
+    scoped: List[Tuple[object, Sequence["Insn"]]] = _scoped_bodies(
+        data, paragraphs, main_insns)
     counts: Dict[Tuple[object, str, int], int] = {}
     for scope, body in scoped:
         for counter, bound in sweep_table_bounds(
@@ -5002,6 +5058,65 @@ def sweep_string_op_depths(instructions: Sequence[Insn],
     return depths
 
 
+def sweep_file_offsets(data: bytes, paragraphs: Sequence[int],
+                         main_insns: Sequence["Insn"]
+                         ) -> Set[int]:
+    """Data offsets used as Text files.
+
+    Item 6 statement catalog. Sweeps unit spans plus the
+    main body for file setups of text-only helpers
+    (readln_call, readln_local_call, read_int_call,
+    write_stmt): a global file arm there names a Text
+    variable exactly, since typed files use
+    BlockRead/BlockWrite cores instead. Assign/Reset/
+    Rewrite/Close arms stay out (any file kind takes
+    them). Callers carve 256-byte Text cells for the
+    offsets; rows decline without one.
+    """
+    from .reconstruct import analyse
+
+    mz = parse_mz(data)
+    art, _, system_seg, _, _ = analyse(data)
+    if art.version != "7.0" or system_seg is None:
+        return set()
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return set()
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    found: Set[int] = set()
+    for _, body in _scoped_bodies(data, paragraphs, main_insns):
+        for pos in range(len(body)):
+            try:
+                hit = readln_call(body, pos, helpers)
+            except Exception:
+                hit = None
+            if hit is not None:
+                found.add(hit[0])
+                continue
+            try:
+                local = readln_local_call(body, pos, helpers)
+            except Exception:
+                local = None
+            if local is not None:
+                found.add(local[0])
+                continue
+            try:
+                numbered = read_int_call(body, pos, helpers)
+            except Exception:
+                numbered = None
+            if numbered is not None:
+                found.add(numbered[0])
+                continue
+            try:
+                written = write_stmt(body, pos, helpers)
+            except Exception:
+                written = None
+            if written is not None:
+                found.add(written[0])
+    return found
+
+
 def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             caps: Optional[Dict[int, int]] = None,
                             op_depths: Optional[Set[int]] = None
@@ -5364,6 +5479,7 @@ def reconstruct_linked_unit(
             Dict[int, Tuple[int, int, str, Optional[int]]]] = None,
         record_layouts: Optional[
             Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
+        file_offsets: Optional[Set[int]] = None,
         span_census: Optional[list] = None,
         partial: bool = False,
         ) -> Optional[UnitSource]:
@@ -5465,11 +5581,13 @@ def reconstruct_linked_unit(
     record_tables = record_layouts if record_layouts is not None \
         else sweep_record_tables(data, [paragraph], list(split.body),
                                  tables)
-    carved_items = _carve_table_cells(
+    file_offs = file_offsets if file_offsets is not None \
+        else sweep_file_offsets(data, [paragraph], list(split.body))
+    carved_items = _carve_file_cells(_carve_table_cells(
         _carve_string_cells(
             _carve_pointer_cells(global_items, layouts),
             string_caps),
-        tables, record_tables)
+        tables, record_tables), file_offs)
     type_lines: List[str] = []
     for kind, off, _ in carved_items:
         # Pointer cells carve with their layouts (see

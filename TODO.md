@@ -93,18 +93,17 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      coverage for the remaining bodies: row family 2b remainder (shl-indexed and
      `les [di+D]` forms, word-counter index chains, indexed str_eq sides), row
      family 3 (`lea`-fed and computed-index compare sides), record-element
-     tables (mixed word/string evidence at one stride - game 0x46C1 record of
-     15: words at +0/+2/+4 plus string[8] at +6) with folded-base indexed
-     stores, a `Word(V) := N` row, a 30E2 Insert row, file-helper Crt rows, and
-     0D57:1B83 unit-side params (physical-unit param recovery is its own stage).
+     tables (stride-clustering sweep landed; game 0x46C1 yields to the
+     proven 0x457B table) with folded-base indexed stores, a 30E2 Insert
+     row, file-helper Crt rows, and 0D57:1B83 unit-side params
+     (physical-unit param recovery is its own stage).
    - Caller-locals model for cross-unit call emission (13ED:3645 const-plus-lea
      args, 0D57:1F34 far args); sites stay BASM until args name locals.
    - Frame string locals from call-arg evidence for the file-helper Write/Read
      rows (274E WriteLn(F, local)).
    - Chain-depth dataflow for threaded Copy/Append leftovers (dest persists
      across cores; 2F05).
-   - 124E formatting-core analysis (plus 1A17 and other unit-side targets -
-     entries program, not fingerprints).
+   - 1A17 and other unit-side targets (entries program, not fingerprints).
    - 4CBD write-abort triage (44 TextColor sites wait on its 0x930-byte sized
      frame).
    - Main-decoder call-with-arguments rendering (before any converting span

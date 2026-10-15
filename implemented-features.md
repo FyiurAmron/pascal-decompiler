@@ -995,3 +995,98 @@ project-dir rebuild links the identical EXE). Minted TPUs
 carry one build-stamped byte while the EXE stays
 deterministic. Provenance stays unknown (recorded in
 the file header); BPL 1.6 was not compared.
+
+## Exact data tables (TP 7.0)
+
+Loop bounds count 0-based table elements (scope-tagged
+counters, equality compares only - relational jumps stay
+out; 1-based arrays fold the base instead, probe B1 in
+build/tmp/arraybase_probe.py), scaled-index uses
+(`mov al ; xor ; mov dx,K ; mul ; mov di,ax` plus an
+optional explicit base) carry element evidence from
+their consumers (Insert maxlen names string capacity,
+`[di+d]` its width, `les` a pointer), and exact tiling
+declares `array[0..N] of ...` (read-only string elements
+size at stride minus one by packed density). Same-base
+factor conflicts, overlapping extents, and sizes
+disagreeing with the stride decline; rows decline
+without a layout. `T[I] := 'lit'` renders through the
+layout and the counter (game 17C6:0320, probe W1).
+
+## Record-table sweep (TP 7.0)
+
+Same scopes, counters, and uses clustered by stride:
+explicit bases and folded `[di+D]` consumers anchor
+displacements, and anchors inside one stride window form
+a record at the lowest anchor on unanimous per-field
+evidence with exact [0, stride) tiling from offset zero.
+Single anchors stay with the unanimous path; overlaps
+against proven tables decline two-sided (game 0x46C1
+yields to the gate-proven 0x457B string table). Records
+declare packed `T.... = record` types with `F....`
+fields; field rows land when a non-overlapping instance
+appears.
+
+## Caller frame locals as call arguments (TP 7.0)
+
+`lea` destinations through `push ss` name partitioned
+frame strings as far call arguments (game 0D57:08E7
+P1F34 sites); capacities never matter for an address,
+only the kind. Multi-setup word arguments advance two
+positions, bare pushes one (a latent cursor bug this
+found: only single-word-arg calls ever rendered).
+
+## Frame-string evidence (TP 7.0)
+
+Open-string candidacy takes an FF-maxlen bounded copy
+like a length-byte store (FF is the open maxlen, never
+a capacity), string-operand depths from str_eq sides
+and Write groups, while exact sized evidence wins over
+the open form; capacities stay unanimous per depth.
+pad_to stays silent over empty ranges even when the end
+is odd (phantom bytes over placed addresses unbalanced
+whole partitions - 1ADF never partitioned at all).
+
+## LongInt-to-string core and row (TP 7.0)
+
+`str_of_long` takes a dx:ax value, a width word (0
+default) and a dest pointer plus maxlen (probes S1/S2
+in build/tmp/str124e_probe.py: probe head bytes
+identical to game OTCHLAN 0x124E; BOMBKI links no
+Str); framed, `retf 0xc`. `Str(v, s)` rows render
+LongInt global pairs plus zero/sign-extended words
+and cbw bytes (game 15D4/2F8B) through globals and
+frame locals with assign-style capacity checks.
+
+## Unit-side file variables (TP 7.0)
+
+File setups of text-only helpers (readln, read-int,
+write shapes, plus a lea-dest ReadLn recognizer
+falsified by probes RL1/RL2 in
+build/tmp/readlocal_probe.py) sweep data offsets
+globally; 256-byte Text cells carve from covering
+filler or bytes runs. Assign/Reset/Rewrite/Close arms
+stay out (any file kind takes them). Existing Text
+declarations and file rows name the cells unchanged.
+
+## Partial reconstructions as wrapper audit comments (TP 7.0)
+
+Parked units with 0<N<M census progress embed their
+reconstruction (converted spans as Pascal, the rest as
+BASM through aligned fallback lists) as a sanitized
+`{...}` audit comment: banner carries N/M plus the
+first gate, content braces substitute counted. Fully
+decoded and zero-progress units, verbatim/recorded
+units, and doc-only demotions keep today's output
+exactly; without census there is no comment. Unit-level
+gates (var block, layouts, tail) stay strict.
+
+## Span census in the CLI ledger (TP 7.0)
+
+reconstruct_bundle fills converted/total spans plus the
+first gate per unit (read-only drives; emissions
+discarded), and the ledger table carries the spans
+column: 100% covered spans read green, blocked ones
+red, like the size/diffs/relocs link columns (green on
+100%, red below; size merges orig/linked space-padded
+with ` / ` separators; `pas` header reads `pas`).
