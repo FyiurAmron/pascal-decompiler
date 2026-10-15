@@ -7377,8 +7377,10 @@ def _var_name_map(items, global_unit: Optional[str] = None
     """Data offset -> (Pascal name, kind) for scalar variables.
 
     Names match `_emit_var_section` exactly (G + zero-padded hex).
-    Word/integer/text/string entries serve the existing converters;
-    the longint entry serves LongInt assignment statements. Only
+    Word/integer/text/string/pointer entries serve the
+    existing converters; the longint entry serves LongInt
+    assignment statements, the pointer entry the
+    through-pointer rows (see sweep_pointer_fields). Only
     these kinds qualify, so a C7 06 store never renders against a
     byte array; every converter additionally checks the kind
     (see _body_items), and the Text and string entries exist for
@@ -7392,6 +7394,7 @@ def _var_name_map(items, global_unit: Optional[str] = None
             for kind, off, size in items
             if (kind in ("word", "integer") and size == 2)
             or (kind == "longint" and size == 4)
+            or (kind == "pointer" and size == 4)
             or kind in ("text", "string")}
 
 

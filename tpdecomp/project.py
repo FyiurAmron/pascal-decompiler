@@ -19,7 +19,8 @@ from .stockunits import (PatchedUnit, identify_stock_unit,
                            scan_stock_windows, stock_entry_names,
                            whole_code_hits, window_entry_names)
 from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
-                                refine_global_items, unit_var_evidence)
+                                refine_global_items, sweep_pointer_fields,
+                                sweep_string_capacities, unit_var_evidence)
 
 if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
@@ -1033,6 +1034,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             list(main_split.body), global_items, merged)
         refined_items = refine_global_items(global_items, merged) \
             or list(global_items)
+        # Through-pointer field layouts sweep once, globally:
+        # every decoded unit shares them, so host declarations
+        # and guest references agree (see sweep_pointer_fields).
+        pointer_layouts = sweep_pointer_fields(
+            data, [para for para in ordered if para not in cycled],
+            list(main_split.body))
+        string_caps = sweep_string_capacities(
+            data, [para for para in ordered if para not in cycled],
+            list(main_split.body))
         # Entries TPC provides itself stay undeclared: the standard
         # files (application Texts are always Assigned; the pair never is)
         # and foreign-unit data inside filler gaps (see
@@ -1088,7 +1098,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 data, paragraph, code_units[paragraph][0], deps,
                 code_units, unit_entries, refined_items,
                 globals_host=host_name, sigs=seg_sigs,
-                skip_vars=skip_vars, interface_deps=ideps)
+                skip_vars=skip_vars, interface_deps=ideps,
+                pointer_layouts=pointer_layouts,
+                string_caps=string_caps)
             if emission is not None:
                 decoded_units[paragraph] = emission
                 if host_name is None:

@@ -5189,3 +5189,29 @@ and (25, 0) throughout and are omitted.
   17C6 at 02C6 (inline string-copy prologue plus
   mul-indexed `[di+disp]` stores), 0CFB at an unhooked gate
   past recover). Static 258, DOSBox 80 green.
+- Through-pointer rows, family 1, plus capacity carve 2026-10-15:
+  OTCHLAN 0D57's `les`-loaded pointer globals (0x304C/50/54 -
+  12 pointers, unanimous {string[8] at 0, string[28] at 9})
+  blocked its first span. Probe rounds M/N/Q in
+  build/tmp/les_probe.py, build/tmp/les2_probe.py,
+  build/tmp/les3_probe.py, build/tmp/nfull_dump.py and
+  build/tmp/q1_dump.py pin every shape (`les di, [P]` /
+  `les di, [di+D]` plus optional `add di, F`; Insert-assign
+  with far destination; `S := P^`; `P^[9] := 0`; `S := ''`
+  zeroes the length byte with no literal). New
+  les_ptr_load/ptr_str_assign/ptr_str_source/ptr_byte_store
+  recognizers, pointer evidence plus record synthesis with
+  unanimous capacities (`T304C = record F0000: string[8];
+  F0009: string[28]; end;`), rlu-local deterministic carves
+  (shared refine stays wholesale-blocked by pre-existing
+  odd-offset word killers - untouched), and a
+  string-capacity sweep (bounded-copy maxlen is declared
+  capacity, interior static refs decline) that also fixed
+  the sized-destination `skip`-into-stray-gate death and a
+  `size` shadowing bug in _global_record. Audit finding:
+  the 5KB B16DA "array" is 2 real refs plus merged filler,
+  so helper-typed lvalues outrank it. Effect: 0D57:015F
+  converts (sized assigns render); remaining demand is
+  indexed/computed rows (row 2), `lea`-fed compare sides
+  (row 3), and 1B4C rebasing. Static 264, DOSBox 80 green,
+  zero output change (no segment completes yet).

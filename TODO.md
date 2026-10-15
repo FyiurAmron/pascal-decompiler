@@ -330,8 +330,16 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      Remaining honest declines: 16CF (exact 102 but two
      holes sans shapes), 01FC (exact 64, nested outer-
      frame reads). Pre-entry/main counters frozen.
-     NEXT trunk stage: variable model (0004's compares read
-     its own local; unblocks bodies and call args), then
+     DONE through-pointer rows (row family 1: absolute
+     `les` loads (probes M1/M2/M4, N1-N3, Q1),
+     Insert-assign with far destination, whole-pointee
+     source, `es:` byte stores; pointer/record synthesis
+     from access evidence with unanimous capacities;
+     string-capacity carve from bounded-copy maxlen with
+     interior-ref decline; 0D57:015F converts (sized
+     assigns render). NEXT: indexed/computed rows (row
+     family 2: mul/shl-indexed and `les [di+D]` forms),
+     `lea`-fed compare sides (row family 3), then
      array-indexing rows plus Insert (02C6), then nesting.
      DONE variable model v1 (strings + pads; scalars and
      capped stay pad): 0004 converts in memory, 17C6 still

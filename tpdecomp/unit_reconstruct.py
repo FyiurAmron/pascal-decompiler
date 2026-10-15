@@ -22,9 +22,10 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_co
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
-                      len_cond, long_arith_assign, long_cond,
+                      len_cond, les_ptr_load, long_arith_assign, long_cond,
                       near_call_pair, num_cond, num_or_chain, or_chain,
                       or_rung_text,
+                      ptr_byte_store, ptr_str_assign, ptr_str_source,
                       random_add_call,
                       random_call, random_sub_call, read_int_call,
                       readln_call, repeat_bool_far_end,
@@ -107,7 +108,9 @@ class PreEntryScan:
 
 
 def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
-                   skip: FrozenSet[int] = frozenset()
+                   skip: FrozenSet[int] = frozenset(),
+                   pointer_layouts: Optional[
+                       Dict[int, Dict[int, Tuple[str, Optional[int]]]]] = None
                    ) -> Optional[Tuple[List[str], Dict[int, Tuple[str, str]], int]]:
     """Plain-`var' spelling of the main program's observed data layout.
 
@@ -134,18 +137,41 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
         if offset < cursor or size <= 0:
             return None
         if offset > cursor:
-            size = offset - cursor
-            type_name = common_types.get(size) or gap_filler_type(size)
+            gap = offset - cursor
+            type_name = common_types.get(gap) or gap_filler_type(gap)
             if type_name is None:
-                type_name = f"array[0..{size - 1}] of Byte"
+                type_name = f"array[0..{gap - 1}] of Byte"
             fields.append(f"  F{cursor:04X}: {type_name};")
         if kind in ("word", "integer", "longint", "string", "text"):
             name = f"G{offset:04X}"
-            type_name = {
-                "word": "Word", "integer": "Integer", "longint": "LongInt",
-                "string": "string", "text": "Text",
-            }[kind]
+            # Compare- and capacity-evidenced short strings
+            # declare their measured capacity like the main
+            # path (see _emit_var_section); open strings keep
+            # the plain spelling.
+            if kind == "string" and size != 256:
+                type_name = f"string[{size - 1}]"
+            else:
+                type_name = {
+                    "word": "Word", "integer": "Integer",
+                    "longint": "LongInt",
+                    "string": "string", "text": "Text",
+                }[kind]
             names[offset] = (name, kind)
+        elif kind == "pointer":
+            # A carved far-pointer cell renders through its
+            # layout's type (see pointer_type_decl): rows
+            # decline without one, so an untyped pointer never
+            # names an access.
+            layout = (pointer_layouts or {}).get(offset)
+            if layout is None:
+                return None
+            got = pointer_type_decl(offset, layout)
+            if got is None:
+                return None
+            type_name, _ = got
+            name = f"G{offset:04X}"
+            names[offset] = (name, kind)
+            type_name = f"^{type_name}"
         else:
             name = f"B{offset:04X}" if kind != "filler" else f"F{offset:04X}"
             type_name = (common_types.get(size) or gap_filler_type(size)) \
@@ -271,6 +297,15 @@ class _SpanCtx:
     # depth -> (name, kind) for named frame locals (see
     # _partition_frame_locals): local-aware shapes stay
     # dormant without it.
+    pointer_layouts: Dict[int, Dict[int, Tuple[str, Optional[int]]]] = field(
+        default_factory=dict)
+    # data offset -> field layouts for carved pointer cells
+    # (see sweep_pointer_fields): through-pointer shapes stay
+    # dormant without a layout for their pointer.
+    string_caps: Dict[int, int] = field(default_factory=dict)
+    # data offset -> declared string capacity for carved
+    # sized strings (see sweep_string_capacities): sized
+    # destinations convert only on capacity agreement.
 
 
 @dataclass
@@ -1470,10 +1505,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if assign is None:
             return "next"
         var_off, literal, maxlen, byte_length = assign
-        if maxlen != 0xFF:
-            # Only plain strings assign with the 0xFF maxlen
-            # shape: anything else is a sized destination
-            # (capacity modeling is future work) or an Insert
+        if ctx.string_caps.get(var_off, 0xFF) != maxlen:
+            # Only capacity-evidenced destinations convert
+            # (see sweep_string_capacities): anything else is
+            # a sized destination without a model or an Insert
             # through another core (probe MAXLEN). The site
             # pools to BASM instead of failing the span.
             return "skip"
@@ -1488,6 +1523,126 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "abort"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def _pointer_dest(variable: Tuple[str, str],
+                      layout: Dict[int, Tuple[str, Optional[int]]],
+                      field: int) -> Optional[str]:
+        # Through-pointer destination spelling for a carved
+        # pointer cell (see pointer_type_decl): a sole
+        # whole-pointee string field reads `P^`, anything else
+        # `P^.F....`. None when the layout owns no such field -
+        # the rows decline instead of guessing a type.
+        if field == 0 and set(layout) == {0} \
+                and layout[0][0] == "string":
+            return f"{ctx.prefix}{variable[0]}^"
+        if field in layout:
+            return f"{ctx.prefix}{variable[0]}^.F{field:04X}"
+        return None
+
+    def attempt_ptr_assign(pos):
+        first = instructions[pos]
+        # A through-pointer string-constant assignment
+        # (probes N1/N3/Q1 in build/tmp/les3_probe.py,
+        # build/tmp/nfull_dump.py and build/tmp/q1_dump.py):
+        # the literal arm matches str_const_assign, the
+        # destination arrives far. Dormant without a carved
+        # pointer cell and a field layout (see
+        # sweep_pointer_fields).
+        try:
+            got = ptr_str_assign(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        ptr, field, literal, maxlen, byte_length = got
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(ptr)
+        layout = ctx.pointer_layouts.get(ptr)
+        if stop is None or variable is None \
+                or variable[1] != "pointer" or layout is None:
+            return "next"
+        dest = _pointer_dest(variable, layout, field)
+        entry = layout.get(field)
+        if dest is None or entry is None or entry[0] != "string" \
+                or entry[1] != maxlen or not note_literal(literal):
+            return "next"
+        statement = (f"  {dest} := "
+                     f"{_pas_string_literal(ctx.record_text[literal])};")
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_ptr_source(pos):
+        first = instructions[pos]
+        # A through-pointer string source (probe Q1 in
+        # build/tmp/q1_dump.py: `S := P^` loads far): the
+        # destination is an ordinary near string variable.
+        # Dormant without a carved pointer cell and a string
+        # field at 0 (see sweep_pointer_fields); the
+        # destination capacity types the destination, never
+        # the pointer, so no capacity check applies here.
+        try:
+            got = ptr_str_source(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        ptr, var_off, maxlen, byte_length = got
+        if maxlen != 0xFF:
+            return "skip"
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(ptr)
+        layout = ctx.pointer_layouts.get(ptr)
+        target = ctx.variables.get(var_off)
+        if stop is None or variable is None \
+                or variable[1] != "pointer" or layout is None \
+                or target is None or target[1] != "string":
+            return "next"
+        dest = _pointer_dest(variable, layout, 0)
+        if dest is None or layout.get(0, (None,))[0] != "string":
+            return "next"
+        statement = f"  {ctx.prefix}{target[0]} := {dest};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_ptr_store(pos):
+        first = instructions[pos]
+        # A through-pointer byte store (probe N2 in
+        # build/tmp/les3_probe.py: `P^[9] := 0` is `les` plus
+        # `mov byte es:[di+d], imm8`). Dormant without a
+        # carved pointer cell and a byte field at the combined
+        # offset (see sweep_pointer_fields).
+        try:
+            got = ptr_byte_store(instructions, pos)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        ptr, field, disp, value, byte_length = got
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(ptr)
+        layout = ctx.pointer_layouts.get(ptr)
+        if stop is None or variable is None \
+                or variable[1] != "pointer" or layout is None:
+            return "next"
+        dest = _pointer_dest(variable, layout, field + disp)
+        entry = layout.get(field + disp)
+        if dest is None or entry is None or entry[0] != "byte":
+            return "next"
+        statement = f"  {dest} := {value};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
         return ("commit", stop)
 
     def attempt_random(pos):
@@ -2487,6 +2642,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("long_if", attempt_long_if),
         ("long_far", attempt_long_far),
         ("str_assign", attempt_str_assign),
+        ("ptr_assign", attempt_ptr_assign),
+        ("ptr_source", attempt_ptr_source),
+        ("ptr_store", attempt_ptr_store),
         ("random", attempt_random),
         ("random_add", attempt_random_add),
         ("random_sub", attempt_random_sub),
@@ -3078,16 +3236,18 @@ def scan_pre_entry_spans(
 
 def unit_var_evidence(data: bytes, paragraph: int
                       ) -> Optional[Dict[int, str]]:
-    """Word/integer variable evidence from one unit's spans.
+    """Word/integer/pointer variable evidence from one unit's spans.
 
     Walks every located span with the statement recognizers; each
     referenced data offset reports its strongest evidenced kind
     (`integer` wins: it satisfies every word shape, while `cdq`
     promotion needs integer). String/text/file shapes are not
     evidence (their sizes live in the var model already), and
-    computed longs have no rendering. None when any span fails to
-    decode cleanly - the emitter rejects such units too, so the
-    evidence never outruns it.
+    computed longs have no rendering. A far-pointer `les`
+    load evidences Pointer (field layouts ride a separate
+    sweep - see sweep_pointer_fields). None when any span fails
+    to decode cleanly - the emitter rejects such units too, so
+    the evidence never outruns it.
     """
     from .reconstruct import analyse
 
@@ -3162,6 +3322,17 @@ def unit_var_evidence(data: bytes, paragraph: int
                 note(hit[1], "word")
                 pos += 1
                 continue
+            # A far-pointer load evidences Pointer for its
+            # data offset (probes M1/M2 in
+            # build/tmp/les2_probe.py: typed-pointer access
+            # loads `les di, [P]`): only absolute loads
+            # evidence (an indexed `les di, [di+D]` names an
+            # array base, whose modeling is future work).
+            got = les_ptr_load(body, pos)
+            if got is not None and not got[2]:
+                note(got[0], "pointer")
+                pos += 1
+                continue
             # A signed jump on a compare evidences Integer for its
             # operands (TPC uses unsigned jumps for Word - probes
             # COND1/COND2): the binary proves signedness where
@@ -3186,13 +3357,331 @@ def unit_var_evidence(data: bytes, paragraph: int
     return evidence
 
 
-def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
-                        evidence: Dict[int, str]
+def sweep_pointer_fields(
+        data: bytes, paragraphs: Sequence[int],
+        main_insns: Sequence["Insn"]
+        ) -> Dict[int, Dict[int, Tuple[str, Optional[int]]]]:
+    """Pointer-field layouts evidenced by through-pointer access.
+
+    Item 6 statement catalog. Sweeps unit spans plus the main
+    body with the pointer recognizers (probes M/N/Q in
+    build/tmp/les2_probe.py, build/tmp/les3_probe.py,
+    build/tmp/q1_dump.py, build/tmp/nfull_dump.py): an
+    Insert-assign destination evidences a string field with
+    its maxlen capacity, an Insert-assign whole-pointee
+    source evidences an uncapable string field, and an
+    `es:` byte store evidences a byte field. A string field
+    with unknown capacity upgrades when a capable access
+    agrees; any other disagreement (two capacities, string
+    versus byte) drops the whole pointer - the rows decline
+    on it instead of guessing a type.
+    """
+    from .reconstruct import analyse
+
+    mz = parse_mz(data)
+    art, _, system_seg, _, _ = analyse(data)
+    if art.version != "7.0" or system_seg is None:
+        return {}
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return {}
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    relocs: Dict[int, Set[int]] = {}
+    bodies: List[Sequence["Insn"]] = [main_insns]
+    for paragraph in paragraphs:
+        analysis = analyse_unit(data, paragraph)
+        base = paragraph * 16
+        segment = mz.image[base:base + analysis.size]
+        prel = {o for seg, o in mz.relocs if seg == paragraph}
+        for start, end in analysis.spans:
+            bodies.append(disassemble(
+                segment[start:end], start,
+                {o for o in prel if start <= o < end}))
+    layouts: Dict[int, Dict[int, Tuple[str, Optional[int]]]] = {}
+    bad: Set[int] = set()
+
+    def note(ptr: int, field: int,
+             entry: Tuple[str, Optional[int]]) -> None:
+        if ptr in bad:
+            return
+        fields = layouts.setdefault(ptr, {})
+        if field not in fields:
+            fields[field] = entry
+            return
+        old = fields[field]
+        if old == entry:
+            return
+        if old[0] == "string" and entry[0] == "string" \
+                and (old[1] is None or entry[1] is None):
+            fields[field] = ("string",
+                             old[1] if entry[1] is None else entry[1])
+            return
+        bad.add(ptr)
+        layouts.pop(ptr, None)
+
+    for body in bodies:
+        pos = 0
+        while pos < len(body):
+            try:
+                assign = ptr_str_assign(body, pos, helpers)
+            except Exception:
+                assign = None
+            if assign is not None:
+                ptr, field, _, maxlen, _ = assign
+                load = les_ptr_load(body, pos + 3)
+                if load is not None and not load[2]:
+                    note(ptr, field, ("string", maxlen))
+                pos += 1
+                continue
+            try:
+                source = ptr_str_source(body, pos, helpers)
+            except Exception:
+                source = None
+            if source is not None:
+                ptr, _, _, _ = source
+                load = les_ptr_load(body, pos)
+                if load is not None and not load[2]:
+                    note(ptr, 0, ("string", None))
+                pos += 1
+                continue
+            try:
+                store = ptr_byte_store(body, pos)
+            except Exception:
+                store = None
+            if store is not None:
+                ptr, field, disp, _, _ = store
+                load = les_ptr_load(body, pos)
+                if load is not None and not load[2]:
+                    note(ptr, field + disp, ("byte", None))
+                pos += 1
+                continue
+            pos += 1
+    return layouts
+
+
+def pointer_type_decl(offset: int,
+                      fields: Dict[int, Tuple[str, Optional[int]]]
+                      ) -> Optional[Tuple[str, List[str]]]:
+    """(pointee type name, type-section lines) for one pointer layout.
+
+    Item 6 statement catalog. A sole whole-pointee string
+    field declares `T.... = string[N]` (probe Q1 in
+    build/tmp/q1_dump.py names its capacity type the same
+    way); anything else declares a packed record tiling
+    [0, extent) with string/byte fields at their evidenced
+    offsets and Byte fillers between (probes N1/N2/N3 in
+    build/tmp/les3_probe.py: `string[28]` at 9 plus
+    `string[8]` at 0 tile 38 bytes exactly). A field without
+    capacity, an overlap, or an empty layout declines - the
+    rows decline on the pointer instead of guessing a type.
+    """
+    if not fields:
+        return None
+    for kind, capacity in fields.values():
+        if kind == "string" and capacity is None:
+            return None
+        if kind not in ("string", "byte"):
+            return None
+    if set(fields) == {0} and fields[0][0] == "string":
+        capacity = fields[0][1]
+        assert capacity is not None
+        return f"T{offset:04X}", [f"  T{offset:04X} = string[{capacity}];"]
+    sized: List[Tuple[int, int, str]] = []
+    for field, (kind, capacity) in fields.items():
+        if kind == "string":
+            assert capacity is not None
+            sized.append((field, capacity + 1,
+                          f"F{field:04X}: string[{capacity}];"))
+        else:
+            sized.append((field, 1, f"F{field:04X}: Byte;"))
+    sized.sort()
+    extent = 0
+    for field, size, _ in sized:
+        extent = max(extent, field + size)
+    lines = [f"  T{offset:04X} = record"]
+    cursor = 0
+    for field, size, decl in sized:
+        if field < cursor:
+            return None
+        if field > cursor:
+            gap = field - cursor
+            if gap == 1:
+                lines.append(f"    F{cursor:04X}: Byte;")
+            else:
+                lines.append(f"    F{cursor:04X}: "
+                             f"array[0..{gap - 1}] of Byte;")
+        lines.append(f"    {decl}")
+        cursor = field + size
+    lines.append("  end;")
+    return f"T{offset:04X}", lines
+
+
+def sweep_string_capacities(
+        data: bytes, paragraphs: Sequence[int],
+        main_insns: Sequence["Insn"]
+        ) -> Dict[int, int]:
+    """String capacities evidenced by bounded-copy destinations.
+
+    Item 6 statement catalog. Sweeps unit spans plus the main
+    body for Insert-assign shapes with a near `mov di`
+    destination (probes ASGSTR/MIXU in
+    build/tmp/strassign_probe.py): the copy's maxlen is the
+    destination's declared capacity (0xFF for open strings),
+    compiler-airtight like any evidence kind. Two capacities
+    for one offset, or a static data reference inside the
+    capacity's extent, drops the offset - the rows decline on
+    it instead of guessing a size.
+    """
+    from .reconstruct import analyse, _collect_ds_refs
+
+    mz = parse_mz(data)
+    art, _, system_seg, _, _ = analyse(data)
+    if art.version != "7.0" or system_seg is None:
+        return {}
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return {}
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    import re as _re
+    memref = _re.compile(r"ptr \[(0x[0-9a-f]+)\]")
+    bodies: List[Sequence["Insn"]] = [main_insns]
+    for paragraph in paragraphs:
+        analysis = analyse_unit(data, paragraph)
+        base = paragraph * 16
+        segment = mz.image[base:base + analysis.size]
+        prel = {o for seg, o in mz.relocs if seg == paragraph}
+        for start, end in analysis.spans:
+            bodies.append(disassemble(
+                segment[start:end], start,
+                {o for o in prel if start <= o < end}))
+    caps: Dict[int, int] = {}
+    bad: Set[int] = set()
+    static: Set[int] = set()
+
+    def note(off: int, capacity: int) -> None:
+        if off in bad:
+            return
+        if off not in caps:
+            caps[off] = capacity
+            return
+        if caps[off] != capacity:
+            bad.add(off)
+            caps.pop(off, None)
+
+    for body in bodies:
+        for pos, ins in enumerate(body):
+            for match in memref.finditer(ins.text):
+                static.add(int(match.group(1), 16))
+            try:
+                assign = str_const_assign(body, pos, helpers)
+            except Exception:
+                assign = None
+            if assign is not None:
+                var_off, _, maxlen, _ = assign
+                note(var_off, maxlen)
+    for off, capacity in list(caps.items()):
+        size = 256 if capacity == 0xFF else capacity + 1
+        # A reference strictly inside the extent evidences a
+        # different object overlaid (an access at the base
+        # itself is the length byte - `S := ''` zeroes it
+        # through a byte store, probe SEMP - so only the
+        # interior conflicts).
+        if any(off < ref < off + size for ref in static):
+            bad.add(off)
+            caps.pop(off, None)
+    for off in bad:
+        caps.pop(off, None)
+    return caps
+
+
+def _carve_string_cells(
+        items: Sequence[Tuple[str, int, int]],
+        caps: Dict[int, int]
+        ) -> List[Tuple[str, int, int]]:
+    """Carve capacity-evidenced strings, leniently.
+
+    Item 6 statement catalog. A bounded-copy destination's
+    maxlen is its declared capacity (compiler-airtight -
+    TPC selects the helper from the destination's type), so
+    it wins over filler and heuristic byte runs alike; only
+    a static reference strictly inside the extent evidences
+    a different object and already declined the capacity in
+    the sweep. Deterministic in (items, caps): every decoded
+    unit carves the same cells. Carves leniently like
+    _carve_pointer_cells - uncarvable capacities stay
+    whatever they were, and their rows stay dormant.
+    """
+    carved: List[Tuple[str, int, int]] = []
+    for kind, off, size in items:
+        if kind not in ("filler", "bytes"):
+            carved.append((kind, off, size))
+            continue
+        cuts = sorted(
+            o for o in caps
+            if off <= o < off + size and not o % 2)
+        size_of = lambda o: 256 if caps[o] == 0xFF else caps[o] + 1
+        if not cuts or any(o + size_of(o) > off + size for o in cuts) \
+                or any(b < a + size_of(a)
+                       for a, b in zip(cuts, cuts[1:])):
+            carved.append((kind, off, size))
+            continue
+        cursor = off
+        for target in cuts:
+            if target > cursor:
+                carved.append((kind, cursor, target - cursor))
+            extent = size_of(target)
+            carved.append(("string", target, extent))
+            cursor = target + extent
+        if cursor < off + size:
+            carved.append((kind, cursor, off + size - cursor))
+    return carved
+
+
+def _carve_pointer_cells(        items: Sequence[Tuple[str, int, int]],
+        layouts: Dict[int, Dict[int, Tuple[str, Optional[int]]]]
+        ) -> List[Tuple[str, int, int]]:
+    """Carve 4-byte pointer cells for layout-backed pointers, leniently.
+
+    Item 6 statement catalog. Deterministic in (items,
+    layouts), so every decoded unit carves the same cells
+    whether it hosts the var block or merely references it.
+    A pointer carves only from a covering filler at an even
+    offset; anything else (no layout, conflicting evidence,
+    non-filler cover) stays filler and its rows stay dormant
+    - the stray-literal gate, not this carve, decides such
+    spans. Never fails: layout-less evidence cannot strand a
+    segment here.
+    """
+    carved: List[Tuple[str, int, int]] = []
+    for kind, off, size in items:
+        if kind != "filler":
+            carved.append((kind, off, size))
+            continue
+        cuts = sorted(o for o in layouts if off <= o < off + size)
+        if not cuts or any(o % 2 or o + 4 > off + size for o in cuts) \
+                or any(b - a < 4 for a, b in zip(cuts, cuts[1:])):
+            carved.append((kind, off, size))
+            continue
+        cursor = off
+        for target in cuts:
+            if target > cursor:
+                carved.append(("filler", cursor, target - cursor))
+            carved.append(("pointer", target, 4))
+            cursor = target + 4
+        if cursor < off + size:
+            carved.append(("filler", cursor, off + size - cursor))
+    return carved
+
+
+def refine_global_items(global_items: Sequence[Tuple[str, int, int]],                        evidence: Dict[int, str]
                         ) -> Optional[List[Tuple[str, int, int]]]:
     """Refine filler entries with unit-evidenced word/integer kinds.
 
-    Carves exact 2-byte fields out of filler gaps (leftovers stay
-    filler); inferred non-filler kinds are immutable, except a
+    Carves exact 2-byte fields out of filler gaps (4-byte
+    pointer fields for `pointer` evidence - a far pointer is
+    two words, always even-aligned; leftovers stay filler); inferred non-filler kinds are immutable, except a
     word field with integer evidence upgrades: the evidence marks
     only airtight signedness (a signed jump the compiler never
     emits for Word, like _integer_refs), so the field was
@@ -3205,7 +3694,7 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
     filler's bytes exactly.
     """
     for kind in evidence.values():
-        if kind not in ("word", "integer"):
+        if kind not in ("word", "integer", "pointer"):
             return None
     items = list(global_items)
     filler_hits: Dict[int, List[Tuple[int, str]]] = {}
@@ -3230,6 +3719,14 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
             if offset != off0 or size0 != 2:
                 return None
             items[pos] = ("integer", off0, size0)
+        elif item_kind == "pointer":
+            # A carved pointer cell is layout-final like a
+            # longint: only same-kind evidence agrees with it,
+            # anything else contests the carve and fails the
+            # refinement.
+            if kind != "pointer":
+                return None
+            continue
         elif item_kind == "bytes":
             # Byte arrays are layout-final dense-evidence runs, not
             # carvable filler: word evidence on a member refines
@@ -3250,13 +3747,14 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
             continue
         cursor = off
         for target, name in sorted(filler_hits[pos]):
-            if target < cursor or target + 2 > off + size \
+            width = 4 if name == "pointer" else 2
+            if target < cursor or target + width > off + size \
                     or target % 2:
                 return None
             if target > cursor:
                 out.append(("filler", cursor, target - cursor))
-            out.append((name, target, 2))
-            cursor = target + 2
+            out.append((name, target, width))
+            cursor = target + width
         if cursor < off + size:
             out.append(("filler", cursor, off + size - cursor))
     return out
@@ -3633,6 +4131,9 @@ def reconstruct_linked_unit(
         sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
         skip_vars: FrozenSet[int] = frozenset(),
         interface_deps: Sequence[str] = (),
+        pointer_layouts: Optional[
+            Dict[int, Dict[int, Tuple[str, Optional[int]]]]] = None,
+        string_caps: Optional[Dict[int, int]] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -3698,12 +4199,35 @@ def reconstruct_linked_unit(
         if cursor != hi:
             return None
 
-    global_record = _global_record(global_items, skip=skip_vars)
+    layouts = pointer_layouts if pointer_layouts is not None \
+        else sweep_pointer_fields(data, [paragraph], list(split.body))
+    if string_caps is None:
+        string_caps = sweep_string_capacities(data, [paragraph],
+                                              list(split.body))
+    carved_items = _carve_string_cells(
+        _carve_pointer_cells(global_items, layouts), string_caps)
+    type_lines: List[str] = []
+    for kind, off, _ in carved_items:
+        # Pointer cells carve with their layouts (see
+        # sweep_pointer_fields): a layout-less or
+        # undeclareable pointer fails here exactly as in
+        # _global_record below, so the declaration can never
+        # dangle.
+        if kind != "pointer":
+            continue
+        layout = layouts.get(off)
+        got = pointer_type_decl(off, layout) \
+            if layout is not None else None
+        if got is None:
+            return None
+        type_lines.extend(got[1])
+    global_record = _global_record(carved_items, skip=skip_vars,
+                                   pointer_layouts=layouts)
     if global_record is None:
         return None
     fields, variables, global_size = global_record
-    arrays = _byte_arrays(global_items, prefix)
-    for off, entry in _byte_cell_names(global_items).items():
+    arrays = _byte_arrays(carved_items, prefix)
+    for off, entry in _byte_cell_names(carved_items).items():
         # Byte cells behind the condition catalog (see
         # if_cond_text): element names without the prefix the
         # callers add, kind "byte" no other consumer honors.
@@ -3852,7 +4376,9 @@ def reconstruct_linked_unit(
                        run_ranges, tuple(starts), unit_entries,
                        unit_entries, code_units, system_seg, paragraph,
                        body_start, body_end, sigs or {},
-                       arrays, frame_locals=locals_map)
+                       arrays, frame_locals=locals_map,
+                       pointer_layouts=layouts,
+                       string_caps=string_caps)
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             # BASM fallback: vetoes demoted to pooling. Every
@@ -3910,6 +4436,11 @@ def reconstruct_linked_unit(
         # Plain vars, visible to guests and main through standard
         # qualification: one holder keeps the shared data-segment
         # tiling exact (see analysis-log.md 2026-10-08).
+        if type_lines:
+            # Pointer pointee types precede the var block (see
+            # pointer_type_decl): TPC lays no bytes for them.
+            lines.append("type")
+            lines.extend(type_lines)
         lines.append("var")
         lines.extend(fields)
     order_index = {start: pos for pos, (start, _)

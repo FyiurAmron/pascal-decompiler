@@ -435,6 +435,194 @@ def writeln_call(insns: List[Insn], index: int,
     return text_var, literal, length
 
 
+def les_ptr_load(insns: List[Insn], index: int
+                 ) -> Optional[Tuple[int, int, bool, int]]:
+    """(ptr offset, field addend, indexed, byte length) for a pointer load.
+
+    Item 6 statement catalog. The two spellings probes M1/M2 in
+    build/tmp/les2_probe.py pin for typed-pointer access in a
+    far procedure: `les di, [P]` (absolute, C4 3E) and
+    `les di, [di+D]` (indexed, C4 BD, the index pre-scaled by
+    the row's own shl/mul chain), each optionally followed by
+    `add di, F` for a record-field offset (probes N1/N3 in
+    build/tmp/les3_probe.py). Only DI destinations occur;
+    any relocated instruction stays bytes.
+    """
+    if index >= len(insns):
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "les" or len(first.raw) != 4:
+        return None
+    if first.raw[:2] == b"\xc4\x3e":
+        ptr = int.from_bytes(first.raw[2:4], "little")
+        indexed = False
+    elif first.raw[:2] == b"\xc4\xbd":
+        ptr = int.from_bytes(first.raw[2:4], "little")
+        indexed = True
+    else:
+        return None
+    field = 0
+    length = len(first.raw)
+    if index + 1 < len(insns):
+        nxt = insns[index + 1]
+        if not nxt.reloc and nxt.mnemonic == "add" \
+                and nxt.raw[:2] == b"\x81\xc7" and len(nxt.raw) == 4:
+            field = int.from_bytes(nxt.raw[2:4], "little")
+            length += len(nxt.raw)
+    return ptr, field, indexed, length
+
+
+def ptr_str_assign(insns: List[Insn], index: int,
+                   helpers: Dict[int, HelperShape]
+                   ) -> Optional[Tuple[int, int, int, int, int]]:
+    """(ptr offset, field, literal, maxlen, byte length) for `P^.F := 'lit'`.
+
+    Item 6 statement catalog. The through-pointer spelling of
+    the `S := 'literal'` Insert-assign (probes N1/N3/Q1 in
+    build/tmp/les3_probe.py and build/tmp/nfull_dump.py): the
+    literal arm is unchanged (`mov di, lit ; push cs ;
+    push di`), but the destination arrives far - `les di,
+    [P]` or `les di, [di+D]`, optional `add di, F` - and
+    pushes `es` instead of `ds`:
+
+        mov di, lit ; push cs ; push di
+        les di, [P] | les di, [di+D] ; [add di, F]
+        push es ; push di
+        mov ax, maxlen ; push ax
+        call far bounded string copy
+
+    The copy helper matches by fingerprint like str_const_assign.
+    """
+    want = (("mov", b"\xbf", 3), ("push", b"\x0e", 1),
+            ("push", b"\x57", 1))
+    if index + len(want) + 1 > len(insns):
+        return None
+    window = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(window, want):
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    got = les_ptr_load(insns, index + len(want))
+    if got is None:
+        return None
+    ptr, field, _, loadlen = got
+    loadcount = 1 + (1 if loadlen > 4 else 0)
+    pos = index + len(want) + loadcount
+    if pos + 5 > len(insns):
+        return None
+    push_es, push_di, mov_ax, push_ax = insns[pos:pos + 4]
+    if push_es.raw != b"\x06" or push_es.reloc \
+            or push_di.raw != b"\x57" or push_di.reloc \
+            or mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+            or mov_ax.reloc or push_ax.raw != b"\x50" \
+            or push_ax.reloc:
+        return None
+    call = insns[pos + 4]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_insert":
+        return None
+    literal = int.from_bytes(window[0].raw[1:3], "little")
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in insns[index:pos + 4]) \
+        + len(call.raw)
+    return ptr, field, literal, maxlen, length
+
+
+def ptr_byte_store(insns: List[Insn], index: int
+                   ) -> Optional[Tuple[int, int, int, int, int]]:
+    """(ptr, field, disp, value, byte length) for `P^.B[d] := N`.
+
+    Item 6 statement catalog. The through-pointer byte store
+    (probe N2 in build/tmp/les3_probe.py): `les di, [P]` or
+    `les di, [di+D]`, optional `add di, F`, immediately
+    followed by `mov byte es:[di+d], imm8` -
+
+        les di, [P] | les di, [di+D] ; [add di, F]
+        mov byte ptr es:[di+d], imm8
+
+    Only the imm8 form occurs; any relocated instruction
+    stays bytes.
+    """
+    got = les_ptr_load(insns, index)
+    if got is None:
+        return None
+    ptr, field, _, loadlen = got
+    loadcount = 1 + (1 if loadlen > 4 else 0)
+    pos = index + loadcount
+    if pos >= len(insns):
+        return None
+    store = insns[pos]
+    if store.reloc or store.mnemonic != "mov" or len(store.raw) != 5 \
+            or store.raw[:3] != b"\x26\xc6\x45":
+        return None
+    disp = store.raw[3]
+    value = store.raw[4]
+    length = loadlen + len(store.raw)
+    return ptr, field, disp, value, length
+
+
+def ptr_str_source(insns: List[Insn], index: int,
+                   helpers: Dict[int, HelperShape]
+                   ) -> Optional[Tuple[int, int, int, int]]:
+    """(ptr offset, var offset, maxlen, byte length) for `S := P^`.
+
+    Item 6 statement catalog. The through-pointer source
+    spelling of string assignment (probe Q1 in
+    build/tmp/q1_dump.py): the destination is an ordinary
+    near string variable, the source arrives far -
+
+        les di, [P]
+        push es ; push di
+        mov di, var ; push ds ; push di
+        mov ax, maxlen ; push ax
+        call far bounded string copy
+
+    Only the whole-pointee form occurs (no `add di, F` -
+    a fielded source is future work); the copy helper
+    matches by fingerprint like str_const_assign. The
+    destination maxlen types the destination, never the
+    pointer.
+    """
+    got = les_ptr_load(insns, index)
+    if got is None:
+        return None
+    ptr, field, _, loadlen = got
+    if field:
+        return None
+    loadcount = 1 + (1 if loadlen > 4 else 0)
+    pos = index + loadcount
+    if pos + 6 > len(insns):
+        return None
+    push_es, push_di, mov_di, push_ds, push_di2, mov_ax = \
+        insns[pos:pos + 6]
+    if push_es.raw != b"\x06" or push_es.reloc \
+            or push_di.raw != b"\x57" or push_di.reloc \
+            or mov_di.mnemonic != "mov" or mov_di.raw[:1] != b"\xbf" \
+            or len(mov_di.raw) != 3 or mov_di.reloc \
+            or push_ds.raw != b"\x1e" or push_ds.reloc \
+            or push_di2.raw != b"\x57" or push_di2.reloc \
+            or mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+            or mov_ax.reloc:
+        return None
+    if pos + 8 > len(insns):
+        return None
+    push_ax, call = insns[pos + 6:pos + 8]
+    if push_ax.raw != b"\x50" or push_ax.reloc:
+        return None
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_insert":
+        return None
+    var = int.from_bytes(mov_di.raw[1:3], "little")
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in insns[index:pos + 7]) \
+        + len(call.raw)
+    return ptr, var, maxlen, length
+
+
 def str_const_assign(insns: List[Insn], index: int,
                      helpers: Dict[int, HelperShape]
                      ) -> Optional[Tuple[int, int, int, int]]:

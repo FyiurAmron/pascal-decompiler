@@ -9,7 +9,9 @@ from samples import PROGRAMS, UNITS
 from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build, shift_helper_form, stackcheck_offset
 from tpdecomp.cli import main
-from tpdecomp.disasm import (Insn, db_note, disassemble, or_chain,
+from tpdecomp.disasm import (Insn, db_note, disassemble, les_ptr_load,
+                             or_chain, ptr_byte_store, ptr_str_assign,
+                             ptr_str_source,
                              str_const_assign, str_eq_cmp, word_const_assign,
                              word_copy, writeln_call, write_mixed_call)
 from tpdecomp.helpers import HelperShape, shape_offsets
@@ -1641,6 +1643,195 @@ def test_str_const_assign_shape_recognised(bombki_text, bombki_analysis):
     assert all(lit in records for _, _, lit, _, _ in sites)
     text = bombki_text
     assert "  G0564: string; { ds:0564h }" in text
+
+
+def test_les_ptr_load_shapes():
+    """Far-pointer loads: absolute, indexed, and fielded (probes M/N).
+
+    `les di, [P]` (C4 3E) and `les di, [di+D]` (C4 BD, probes
+    M1/M2 in build/tmp/les2_probe.py) name the pointer offset
+    and indexedness; an immediately following `add di, F`
+    names the record-field offset (probes N1/N3 in
+    build/tmp/les3_probe.py). Anything else - other
+    destinations, other modrms, relocated bytes - stays out.
+    """
+    absolute = [Insn(0, bytes.fromhex("c43e5000"), "les", "di, [0x50]")]
+    assert les_ptr_load(absolute, 0) == (0x50, 0, False, 4)
+    fielded = absolute + [Insn(4, bytes.fromhex("81c70100"), "add",
+                               "di, 1")]
+    assert les_ptr_load(fielded, 0) == (0x50, 1, False, 8)
+    indexed = [Insn(0, bytes.fromhex("c4bd5000"), "les",
+                    "di, [di + 0x50]")]
+    assert les_ptr_load(indexed, 0) == (0x50, 0, True, 4)
+    assert les_ptr_load(indexed + fielded[1:], 0) == (0x50, 1, True, 8)
+    other = [Insn(0, bytes.fromhex("c41e5000"), "les", "si, [0x50]")]
+    assert les_ptr_load(other, 0) is None
+    moved = [Insn(0, bytes.fromhex("c43e5000"), "les", "di, [0x50]",
+                  reloc=True)]
+    assert les_ptr_load(moved, 0) is None
+    assert les_ptr_load(absolute, 1) is None
+
+
+def test_ptr_str_assign_through_pointer():
+    """`P^.F := 'literal'`: literal arm plus far destination.
+
+    Probes N1/N3/Q1 in build/tmp/les3_probe.py and
+    build/tmp/nfull_dump.py: the Insert-assign with the
+    destination arriving via `les` (`push es` instead of
+    `push ds`). OTCHLAN-anchored: 0D57's four record-field
+    assigns name pointers 0x304C/0x3050 with unanimous
+    capacities (string[8] at 0, string[28] at 9).
+    """
+    helpers = {0x716: HelperShape("str_insert", 0, False, "")}
+    shape = [Insn(0, bytes.fromhex("bf0000"), "mov", "di, 0"),
+             Insn(3, b"\x0e", "push", "cs"),
+             Insn(4, b"\x57", "push", "di"),
+             Insn(5, bytes.fromhex("c43e5000"), "les", "di, [0x50]"),
+             Insn(9, bytes.fromhex("81c70100"), "add", "di, 1"),
+             Insn(13, b"\x06", "push", "es"),
+             Insn(14, b"\x57", "push", "di"),
+             Insn(15, bytes.fromhex("b81c00"), "mov", "ax, 0x1c"),
+             Insn(18, b"\x50", "push", "ax"),
+             Insn(19, b"\x9a\x16\x07\x07\x00", "lcall", "7, 0x716",
+                  reloc=True, far_call=(7, 0x716))]
+    assert ptr_str_assign(shape, 0, helpers) == (0x50, 1, 0, 0x1C, 24)
+    assert ptr_str_assign(shape, 1, helpers) is None
+    assert ptr_str_assign(shape[:-1], 0, helpers) is None
+    assert ptr_str_assign(shape, 0, {}) is None
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    from tpdecomp.segments import analyse_unit
+    analysis = analyse_unit(data, 0xD57)
+    mz = parse_mz(data)
+    base = 0xD57 * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    bounds = dict(mz.relocation_segment_ranges())
+    real_helpers = shape_offsets(mz.image[0x1BAE * 16:bounds[0x1BAE] * 16])
+    insns = disassemble(seg[0x15F:0x535], 0x15F, set())
+    by_addr = {ins.addr: n for n, ins in enumerate(insns)}
+    assert ptr_str_assign(insns, by_addr[0x321],
+                          real_helpers) == (0x304C, 9, 0xD3, 28, 24)
+    assert ptr_str_assign(insns, by_addr[0x339],
+                          real_helpers) == (0x304C, 0, 0xDA, 8, 20)
+    assert ptr_str_assign(insns, by_addr[0x34D],
+                          real_helpers) == (0x3050, 9, 0xE1, 28, 24)
+    assert ptr_str_assign(insns, by_addr[0x365],
+                          real_helpers) == (0x3050, 0, 0xE5, 8, 20)
+
+
+def test_ptr_str_source_and_store_shapes():
+    """`S := P^` and `P^.B[d] := N` (probes Q1/N2).
+
+    The source spelling loads far and assigns into an
+    ordinary near string variable; the byte store is `les`
+    plus `mov byte es:[di+d], imm8` (probe N2 in
+    build/tmp/les3_probe.py).
+    """
+    helpers = {0x716: HelperShape("str_insert", 0, False, "")}
+    source = [Insn(0, bytes.fromhex("c43e5000"), "les", "di, [0x50]"),
+              Insn(4, b"\x06", "push", "es"),
+              Insn(5, b"\x57", "push", "di"),
+              Insn(6, bytes.fromhex("bf5400"), "mov", "di, 0x54"),
+              Insn(9, b"\x1e", "push", "ds"),
+              Insn(10, b"\x57", "push", "di"),
+              Insn(11, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+              Insn(14, b"\x50", "push", "ax"),
+              Insn(15, b"\x9a\x16\x07\x07\x00", "lcall", "7, 0x716",
+                   reloc=True, far_call=(7, 0x716))]
+    assert ptr_str_source(source, 0, helpers) == (0x50, 0x54, 0xFF, 20)
+    assert ptr_str_source(source, 1, helpers) is None
+    store = [Insn(0, bytes.fromhex("c43e5000"), "les", "di, [0x50]"),
+             Insn(4, bytes.fromhex("26c6450900"), "mov",
+                  "byte ptr es:[di + 9], 0")]
+    assert ptr_byte_store(store, 0) == (0x50, 0, 9, 0, 9)
+    assert ptr_byte_store(store, 1) is None
+    near = [Insn(0, bytes.fromhex("8b3e5000"), "mov", "ax, [0x50]"),
+            Insn(4, bytes.fromhex("26c6450900"), "mov",
+                 "byte ptr es:[di + 9], 0")]
+    assert ptr_byte_store(near, 0) is None
+
+
+def test_pointer_layouts_and_string_caps_0d57():
+    """0D57's pointer and capacity evidence is unanimous.
+
+    Twelve pointers evidence through absolute `les` loads;
+    every access agrees (string[8] at field 0, string[28] at
+    9 - the four game assigns); string capacities evidence
+    from bounded-copy destinations (0x16E2 at 100, a block
+    of string[100] config siblings).
+    """
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.unit_reconstruct import (sweep_pointer_fields,
+                                           sweep_string_capacities)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    art, split, _, _, _ = analyse(data)
+    layouts = sweep_pointer_fields(data, [0xD57], list(split.body))
+    assert layouts[0x304C] == {0: ("string", 8), 9: ("string", 28)}
+    assert layouts[0x3050] == {0: ("string", 8), 9: ("string", 28)}
+    caps = sweep_string_capacities(data, [0xD57], list(split.body))
+    assert caps[0x16E2] == 100
+    assert caps[0x174A] == 100
+
+
+def test_pointer_type_decl_and_carves():
+    """Record synthesis, sole-string sugar, and cell carves.
+
+    A sole whole-pointee string declares `^`-to-`string[N]`;
+    fielded layouts declare packed records tiling [0, extent)
+    with Byte fillers; overlaps, cap-less strings, and empty
+    layouts decline.
+    """
+    from tpdecomp.unit_reconstruct import (_carve_pointer_cells,
+                                           _carve_string_cells,
+                                           pointer_type_decl)
+    name, lines = pointer_type_decl(0x304C, {0: ("string", 8)})
+    assert name == "T304C"
+    assert lines == ["  T304C = string[8];"]
+    name, lines = pointer_type_decl(
+        0x304C, {0: ("string", 8), 9: ("string", 28)})
+    assert lines == ["  T304C = record",
+                     "    F0000: string[8];",
+                     "    F0009: string[28];",
+                     "  end;"]
+    assert pointer_type_decl(0x50, {}) is None
+    assert pointer_type_decl(0x50, {0: ("string", None)}) is None
+    assert pointer_type_decl(0x50, {0: ("string", 8),
+                                    5: ("byte", None)}) is None
+    items = [("filler", 0x3040, 0x200)]
+    assert _carve_pointer_cells(items, {0x304C: {}}) == [
+        ("filler", 0x3040, 12), ("pointer", 0x304C, 4),
+        ("filler", 0x3050, 0x1F0)]
+    assert _carve_pointer_cells(items, {}) == items
+    assert _carve_string_cells(items, {0x3048: 100}) == [
+        ("filler", 0x3040, 8), ("string", 0x3048, 101),
+        ("filler", 0x30AD, 0x193)]
+    assert _carve_string_cells(items, {}) == items
+
+
+def test_global_record_sized_strings():
+    """Sized strings declare capacities like the main path.
+
+    Open strings keep the plain spelling (BOMBKI has no
+    other kind); capacity-evidenced cells declare
+    `string[N]`, and pointer cells declare through their
+    layout's type.
+    """
+    from tpdecomp.unit_reconstruct import _global_record
+    packed, names, size = _global_record([
+        ("string", 0x100, 256), ("string", 0x200, 101)])
+    assert names[0x100] == ("G0100", "string")
+    assert names[0x200] == ("G0200", "string")
+    assert "  G0100: string;" in packed
+    assert "  G0200: string[100];" in packed
+    assert size == 0x200 + 101 - 0x52
+    layouts = {0x300: {0: ("string", 8)}}
+    packed, names, _ = _global_record(
+        [("filler", 0x200, 0x100), ("pointer", 0x300, 4)],
+        base=0x200, pointer_layouts=layouts)
+    assert names[0x300] == ("G0300", "pointer")
+    assert "  G0300: ^T0300;" in packed
+    assert _global_record(
+        [("pointer", 0x300, 4)], base=0x300,
+        pointer_layouts={}) is None
 
 
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
