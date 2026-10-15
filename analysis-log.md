@@ -5251,3 +5251,13 @@ and (25, 0) throughout and are omitted.
   (pointer records, sized strings, temp params, folded
   21-param header); Crt1 ledger pairing 0x1B73 to 0x1B76
   with its own size. Static 273, DOSBox 80 green.
+- String-call demand census plus 0CFB decode state 2026-10-15:
+  Copy/Append/Copy-fn sites censused by preceding arms
+  (str_copy 2-arm full copies, str_append 2-arm and 1-arm
+  accumulator forms, str_copy_fn result-temp forms; probes
+  Q2/Q3 bank expression chains, W1/W2 bank the table idiom
+  with exact mul factors). 0D57/13ED park behind the
+  host-cycle rule (decoded 0CFB calls them; guests naming
+  host vars would close a uses cycle) pending a split-uses
+  decode design; 1B4C stays verbatim OBJ by design. Static
+  273, DOSBox 80 green.

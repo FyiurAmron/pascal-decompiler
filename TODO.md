@@ -361,6 +361,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      forms), `lea`-fed compare sides (row family 3),
      string-expression temps (Copy-fn/Append threading),
      then array-indexing rows plus Insert (02C6), nesting.
+     Tables need exact sizes (bases and element factors are
+     exact; counts are not - parked for a loop-bound design
+     pass); 1B4C stays verbatim OBJ by design (patched
+     Crt); 0D57/13ED park behind the host-cycle rule
+     pending split-uses decode.
      DONE variable model v1 (strings + pads; scalars and
      capped stay pad): 0004 converts in memory, 17C6 still
      OMFs on 02C6 as designed.
