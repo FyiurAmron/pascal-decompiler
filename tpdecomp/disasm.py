@@ -2590,11 +2590,21 @@ def or_chain(insns: List[Insn], index: int,
     `je` run without the terminal `jne` is not an `or` (it may be
     sequential empty-then ifs, which TPC keeps as `74 00` per probe
     EMT and which the plain condition path handles).
+    Distance-driven far forms (probe STROR in
+    build/tmp/stror_probe.py, game SLON site: each rung threads
+    by its own distance like the numeric far forms): a rung may
+    instead be str_eq plus `jne`-past plus an E9 transfer to
+    H (taken-to-NEXT on difference, transfer on equality),
+    and the terminal may instead be str_eq plus taken-to-H
+    plus an E9 transfer to T, with H starting immediately
+    past the transfer. Every transfer must clear short range
+    (near targets thread bare) and stay forward.
     """
     disjuncts: List[Tuple[int, int]] = []
     pos = index
     total = len(insns)
     head = None
+    nbytes = 0
     while pos + 8 <= total:
         try:
             found = str_eq_cmp(insns, pos, helpers)
@@ -2603,16 +2613,52 @@ def or_chain(insns: List[Insn], index: int,
         if found is None:
             break
         var_off, literal, target, byte_length, cond = found
+        # Far transfer directly behind the test, if any.
+        tr = insns[pos + 8] if pos + 8 < total else None
+        tr_ok = tr is not None and not tr.reloc \
+            and tr.mnemonic == "jmp" and tr.raw[:1] == b"\xe9" \
+            and len(tr.raw) == 3 and tr.branch_target is not None
         if cond == "<>":
             if head is None:
                 head = target
             elif target != head:
                 break
+            if tr_ok:
+                # A transfer behind a bare taken rung closes
+                # the chain only as a far terminal (taken to
+                # H plus transfer to a far join, H past the
+                # transfer) after at least one rung - a lone
+                # test with a transfer is a far then-only if
+                # (or guard-goto), owned by other rows; any
+                # other threading ends it.
+                if not disjuncts \
+                        or tr.branch_target == head \
+                        or tr.branch_target - tr.end <= 127 \
+                        or pos + 9 >= total \
+                        or insns[pos + 9].addr != head:
+                    break
+                disjuncts.append((var_off, literal))
+                nbytes += byte_length + len(tr.raw)
+                return disjuncts, head, tr.branch_target, nbytes
             disjuncts.append((var_off, literal))
+            nbytes += byte_length
         else:
+            if tr_ok and target == tr.end \
+                    and (head is None
+                         or tr.branch_target == head) \
+                    and tr.branch_target - tr.end > 127:
+                # Far rung: difference continues past the
+                # transfer, equality transfers to H. The head
+                # adopts from the transfer (opener) or must
+                # match (later rung).
+                if head is None:
+                    head = tr.branch_target
+                disjuncts.append((var_off, literal))
+                nbytes += byte_length + len(tr.raw)
+                pos += 9
+                continue
             disjuncts.append((var_off, literal))
-            length = sum(len(part.raw) for part in insns[index:pos]) \
-                + byte_length
+            length = nbytes + byte_length
             if not disjuncts[:-1] or head is None:
                 return None
             end = insns[pos].addr + byte_length

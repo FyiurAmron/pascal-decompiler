@@ -5080,3 +5080,39 @@ and (25, 0) throughout and are omitted.
   fails the goto but takes the flip - game site 1453,
   `ShortInt(B024C[12]) > 0`). Effect with both trial-link
   gates green: 129D (2404, 79) to (2408, 53).
+- Random sums reverted on linkage 2026-10-15: new
+  random_add_call (`W := Random(N) + Random(ShortInt(B))`,
+  right-to-left eval - probe RNDFULL in
+  build/tmp/min1610_probe.py) took the 1325-main site with
+  both trial-link gates green, but the full-EXE DOSBox gate
+  fails it: the game calls TPD1C71:0x0BE4 (a unit-local
+  callee sharing Random's fingerprint) while System-`Random`
+  text links System:0x0BE4 - right code bytes, wrong segment.
+  Trial-link stays green because it masks reloc-target
+  segments; only the full link arbitrates linkage. Row
+  reverted. Parked with falsification records: (a) the 1610
+  mixed or(and) - its Y-test is mem-direct 83-form
+  `cmp word [21E],F6` plus jbe, but `Y <= -10` (Y Word)
+  widens through long compares under both 7.0 and 7.01
+  (probes YPLAIN/YAND/ORMIX70), while `Y <= 246` takes
+  81-form (probe Y246) - no probed source reproduces the
+  game bytes; (b) the 1347/1367 long subtracts
+  (`G := G - Random - const` with an extra cwd) - the
+  closest texts (`LongInt` casts, probes LW2/LW3 under both
+  versions) reproduce every byte but the cwd. All three stay
+  byte-exact asm.
+- String or-chains go distance-driven 2026-10-15: the SLON
+  nest (seven `<>` thens plus and-triples plus reporter
+  goto) reads taken-to-one-body throughout - six far rungs
+  (`jne`-past plus E9-to-body), seven bare `je`-to-body,
+  and a taken-to-body plus E9-to-join terminal. Probe STROR
+  in build/tmp/stror_probe.py reproduces the threading
+  exactly (far rungs skip plus transfer, near rungs bare
+  taken, far terminal taken plus transfer), so or_chain
+  takes far rungs and far terminals like the numeric one
+  (a far terminal needs a prior rung - lone far-then shapes
+  stay with the flip row). The 14-name and 6-name chains
+  fold whole, plus two more chains the old matcher split
+  (10- and 13-disjunct, the latter subsuming a previous
+  head). Effect with both trial-link gates green: 129D
+  (2409, 40) to (2381, 40) with seven string chains.

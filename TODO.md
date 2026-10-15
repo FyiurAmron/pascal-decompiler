@@ -114,11 +114,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      take transfer terminals (probes RAND/RANDFAR - 129D
      until-and/or sites fold), near elses convert direct
      (129D site 1399);
-     left for 129D zero-asm are computed compares (mul/sub
-     tests at 1290/1299/1325-pre), Random-add/sub assigns
-     (1325-main, 1347/1367 - likely LongInt casts), the
-     ShortInt far-then (1453), and the mixed or(and) at
-     1610 - each needs probe-backed lowering, then rows.
+     129D stands at (2380, 53) with 4 asm sites: the mixed
+     or(and) at 1610 and the long subtracts at 1347/1367 are
+     parked with falsification records in analysis-log.md
+     (Y-test widening and cwd unreproducible under both
+     toolchains - probes YPLAIN/YAND/ORMIX70/Y246/LW2/LW3).
 
 5. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 3's

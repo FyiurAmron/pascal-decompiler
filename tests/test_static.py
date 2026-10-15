@@ -714,7 +714,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     bundle = bombki_bundle
     assert code_ratio(bundle["BOMBKI.PAS"]) == (2269, 4140)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (565, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2408, 53)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2380, 53)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -2096,9 +2096,13 @@ def test_or_chain_shape(bombki_analysis):
 
     Probe ORN in build/tmp/bool_probe.py proves TPC threads an `or`
     of equalities as je-to-then per disjunct with the last disjunct
-    jumping to the join on inequality. BOMBKI 129Dh carries three
-    such chains (8, 8, 5 disjuncts); 0F5Dh and 1BC4h carry none, so
-    the plain-condition path there is untouched.
+    jumping to the join on inequality. BOMBKI 129Dh carries seven
+    such chains (10, 14, 6, 3, 13, 8, and 5 disjuncts); 0F5Dh and
+    1BC4h carry none, so the plain-condition path there is
+    untouched. The long ones thread distance-driven far forms
+    (probe STROR in build/tmp/stror_probe.py): far rungs ride
+    skip plus transfer to the head, and a far join threads the
+    terminal taken-to-head plus transfer.
     """
     from tpdecomp.disasm import or_chain
     helpers = {0x9D7: HelperShape("str_eq", 0, False, "")}
@@ -2124,6 +2128,35 @@ def test_or_chain_shape(bombki_analysis):
                                           0x22, 0x30, 34)
     assert or_chain(body, 8, helpers) is None
     assert or_chain(first, 0, helpers) is None
+    # Distance-driven far forms (probe STROR in
+    # build/tmp/stror_probe.py): far rungs ride skip plus
+    # transfer to the head, near rungs stay bare taken, and a
+    # far join threads the terminal taken-to-head plus
+    # transfer.
+    def jmpn(addr, target):
+        disp = (target - addr - 3) & 0xFFFF
+        return Insn(addr, bytes([0xE9, disp & 0xFF, disp >> 8]),
+                    "jmp", hex(target), branch_target=target)
+
+    fhead, fjoin = 0x103, 0x300
+    chain = []
+    for n in range(6):
+        a = 20 * n
+        chain += disjunct(a, 0x10 + n, b"\x75\x03", a + 20)
+        chain.append(jmpn(a + 17, fhead))
+    a = 0x78
+    for n in range(7):
+        disp = fhead - (a + 17)
+        chain += disjunct(a, 0x20 + n,
+                          bytes([0x74, disp & 0xFF]), fhead)
+        a += 17
+    assert a == 0xEF
+    chain += disjunct(a, 0x40, b"\x74\x03", fhead)
+    chain.append(jmpn(a + 17, fjoin))
+    chain.append(Insn(fhead, b"\x90", "nop", "nop"))
+    hitf = or_chain(chain, 0, helpers)
+    assert hitf is not None and len(hitf[0]) == 14
+    assert hitf[1:] == (fhead, fjoin, 6 * 20 + 7 * 17 + 20)
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     from tpdecomp.mz import parse_mz
     from tpdecomp.segments import analyse_unit
@@ -2155,7 +2188,9 @@ def test_or_chain_shape(bombki_analysis):
             if not any(other != addr and other <= addr < ostop
                        for other, _, ostop in matches))
     assert heads[0x0F5D] == [] and heads[0x1BC4] == []
-    assert heads[0x129D] == [(0x20AD, 8), (0x25C6, 8), (0x2935, 5)]
+    assert heads[0x129D] == [(0x2085, 10), (0x21A5, 14), (0x2342, 6),
+                            (0x246F, 3), (0x2562, 13), (0x26BE, 8),
+                            (0x2935, 5)]
 
 
 def test_num_or_chain_shape():
@@ -5701,15 +5736,17 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert "uses Crt, TPD1C71, TPD1BC4;" in unit
     assert "{$L TPD129D.OBJ}" not in unit
     assert "TPD129D.OBJ" not in bundle
-    # 37 `or` headers plus 196 `and`-fused headers (each fusion
+    # 41 `or` headers plus 196 `and`-fused headers (each fusion
     # drops its inner header, so `if` lines fall 700 to 490)
     # plus 5 far-body `and`-chain headers (probe AFAR in
     # build/tmp/andfar_probe.py: taken-to-NEXT rungs with E9
-    # transfers fold guard-goto pairs into one header).
+    # transfers fold guard-goto pairs into one header) plus 6
+    # distance-driven string `or` chains (probe STROR in
+    # build/tmp/stror_probe.py).
     assert sum(1 for line in unit.splitlines() if " or " in line
-               and line.strip().startswith("if ")) == 37
+               and line.strip().startswith("if ")) == 41
     assert len(re.findall(r"^\s*if \(.*\) and \(.*\) then( begin)?$",
-                          unit, re.M)) == 248
+                          unit, re.M)) == 241
     assert len(re.findall(r"^\s+P[0-9A-F]{4};$", unit, re.M)) == 68
     # One far-form numeric repeat (now a two-way or-exit,
     # `until (G01D8 = 0) or (G01D6 = 1000)`) plus three
@@ -5727,7 +5764,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert "        until 10 * TPD1BC4.G01C0 > TPD1BC4.G0224;" in unit.splitlines()
     assert "    until (TPD1BC4.G01D8 = 0) or (TPD1BC4.G01D6 = 1000);" in unit.splitlines()
     assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
-    assert len(re.findall(r"^\s+if ", unit, re.M)) == 607
+    assert len(re.findall(r"^\s+if ", unit, re.M)) == 585
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
     assert unit.count("Random(") == 166
