@@ -21,7 +21,8 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      trivial_call, db_note, disassemble, if_cond_text,
                      long_arith_assign, long_div_assign,
                      num_cond, or_chain, random_call, randomize_call,
-                     read_int_call, readln_call,
+                     read_bare_call, read_int_call, read_str_call,
+                     readln_call,
                      repeat_bool_end, repeat_bool_far_end,
                      repeat_cond_end, repeat_exit_text,
                      reset_rewrite_call, reset_rewrite_unchecked,
@@ -551,6 +552,45 @@ def _readln_sites(data: bytes, relocs: Set[int],
     return sites
 
 
+def _readstr_sites(data: bytes, relocs: Set[int],
+                   helpers: Dict[int, HelperShape]
+                   ) -> Dict[int, Tuple[int, int, int, int]]:
+    """Read (closer-form) call sites of a pre-entry.
+
+    Returns `sites` mapping a site's first address to its (file
+    offset, string offset, maxlen, byte length) per
+    disasm.read_str_call. Like _readln_sites, nothing to hoist.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple[int, int, int, int]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = read_str_call(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+    return sites
+
+
+def _bareread_sites(data: bytes, relocs: Set[int],
+                    helpers: Dict[int, HelperShape]
+                    ) -> Dict[int, Tuple[int, int]]:
+    """Bare ReadLn(file) call sites of a pre-entry.
+
+    Returns `sites` mapping a site's first address to its
+    (file offset, byte length) per disasm.read_bare_call.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple[int, int]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = read_bare_call(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+    return sites
+
+
 def _file_sites(data: bytes, relocs: Set[int],
                 helpers: Dict[int, HelperShape]
                 ) -> Tuple[Dict[int, Tuple[str, int, int, int]],
@@ -982,6 +1022,93 @@ def _qualify_chunk_num_conds(
         if len(line) > 127:
             continue
         qualified[addr] = (line, length, target)
+    return qualified
+
+
+def _qualify_chunk_readln_sites(
+        sites: Dict[int, Tuple[int, int, int, int]],
+        text_names: Dict[int, str], string_names: Dict[int, str],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """ReadLn(Text, string) sites safe to convert in chunks.
+
+    Item 4: the chunk analogue of the body readln arm over
+    the shared readln_call shape (probes RD/RD1 in
+    build/tmp/read_probe.py). A site converts when its file
+    names a Text variable, its string names a string
+    variable at maxlen 0xFF, no jump lands inside the
+    shape, and the shape sits within one procedure span.
+    Plain pieces keep the plain path, so callers filter to
+    chunk addresses (like chunk_writes).
+    Returns {addr: ((statement,), byte length, ())}.
+    """
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, (file_off, str_off, maxlen, length) in \
+            _qualify_shape_sites(sites, targets, spans).items():
+        if maxlen != 0xFF or file_off not in text_names \
+                or str_off not in string_names:
+            continue
+        statement = (f"  ReadLn({_file_argument(text_names[file_off], file_off)}"
+                     f"{string_names[str_off]});")
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, ())
+    return qualified
+
+
+def _qualify_chunk_strread_sites(
+        sites: Dict[int, Tuple[int, int, int, int]],
+        text_names: Dict[int, str], string_names: Dict[int, str],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """Read(Text, string) sites safe to convert in chunks.
+
+    Item 4: the closer-form twin of _qualify_chunk_readln_sites
+    over disasm.read_str_call (probe RDBARE in
+    build/tmp/rdbare_probe.py banks the read-str/closer/
+    IOResult lowering). Same naming, maxlen, span, and jump
+    rules; renders `Read(` instead of `ReadLn(`.
+    Returns {addr: ((statement,), byte length, ())}.
+    """
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, (file_off, str_off, maxlen, length) in \
+            _qualify_shape_sites(sites, targets, spans).items():
+        if maxlen != 0xFF or file_off not in text_names \
+                or str_off not in string_names:
+            continue
+        statement = (f"  Read({_file_argument(text_names[file_off], file_off)}"
+                     f"{string_names[str_off]});")
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, ())
+    return qualified
+
+
+def _qualify_chunk_bareread_sites(
+        sites: Dict[int, Tuple[int, int]],
+        text_names: Dict[int, str],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """Bare ReadLn(file) sites safe to convert in chunks.
+
+    Item 4 over disasm.read_bare_call (probe RDBARE in
+    build/tmp/rdbare_probe.py): the file setup plus the
+    ReadLn terminator and IOResult with no string arm. The
+    file must name a Text variable; same span and jump
+    rules as its siblings.
+    Returns {addr: ((statement,), byte length, ())}.
+    """
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, (file_off, length) in \
+            _qualify_shape_sites(sites, targets, spans).items():
+        if file_off not in text_names:
+            continue
+        arg = _file_argument(text_names[file_off], file_off)
+        # A parameterless call takes no parentheses.
+        statement = f"  ReadLn({arg});" if arg else "  ReadLn;"
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, ())
     return qualified
 
 
@@ -2858,6 +2985,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None,
                      word_names: Optional[Dict[int, str]] = None,
                      readln: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
+                     bareread: Optional[Dict[int, Tuple[int, int]]] = None,
                      files: Optional[Dict[int, Tuple[str, int, int, int]]] = None,
                      readints: Optional[Dict[int, Tuple[int, Tuple[str, int], bool, int]]] = None,
                      longdivs: Optional[Dict[int, Tuple[int, int, int]]] = None,
@@ -2868,7 +2996,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      chunk_stmts: Optional[Dict[int, Tuple[str, int, tuple]]] = None,
                      chunk_conds: Optional[Dict[int, Tuple[str, int, int]]] = None,
-                     chunk_nums: Optional[Dict[int, Tuple[str, int, int]]] = None
+                     chunk_nums: Optional[Dict[int, Tuple[str, int, int]]] = None,
+                     chunk_reads: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -3105,6 +3234,16 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 # The 11 instructions of the shape are consumed here.
                 return idx + 11
+            bsite = bareread.get(i.addr) if (in_plain and bareread) else None
+            if bsite is not None and bsite[0] in text_names:
+                file_off, length = bsite
+                arg = _file_argument(text_names[file_off], file_off)
+                statement = f"  ReadLn({arg});" if arg else "  ReadLn;"
+                lines.append(_Line(statement,
+                                   nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                # The 5 instructions of the bare shape are consumed here.
+                return idx + 5
             wstmt = chunk_stmts.get(i.addr) if chunk_stmts else None
             if wstmt is not None:
                 # Multi-group Write/WriteLn in chunks (item 4): the
@@ -3118,6 +3257,20 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 lines.extend(_Line(line, cont=True)
                              for line in statements[1:])
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    return advance
+            rstmt = chunk_reads.get(i.addr) if chunk_reads else None
+            if rstmt is not None:
+                # Chunk ReadLn(Text, string) (item 4): the
+                # statement pre-rendered at qualify time, same
+                # advance pattern as chunk writes above.
+                statements, length, _ = rstmt
+                lines.append(_Line(statements[0], nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
                 advance, total = idx, 0
                 while advance < len(insns) and total < length:
                     total += len(insns[advance].raw)
@@ -4348,6 +4501,8 @@ def _asm_groups_once(data: bytes,
     mixed_sites: Dict[int, Tuple[int, int, int, int, int, int]] = {}
     cond_sites: Dict[int, Tuple[int, int, int, int, str]] = {}
     readln_sites: Dict[int, Tuple[int, int, int, int]] = {}
+    readstr_sites: Dict[int, Tuple[int, int, int, int]] = {}
+    bareread_sites: Dict[int, Tuple[int, int]] = {}
     readint_sites: Dict[int, Tuple[int, Tuple[str, int], bool, int]] = {}
     longdiv_sites: Dict[int, Tuple[int, int, int]] = {}
     random_pre_sites: Dict[int, Tuple[int, int, bool, int, int]] = {}
@@ -4383,6 +4538,10 @@ def _asm_groups_once(data: bytes,
             cond_sites, cond_literals = _cond_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
             readln_sites = _readln_sites(
+                split.pre_entry, pre_entry_relocs, helpers)
+            readstr_sites = _readstr_sites(
+                split.pre_entry, pre_entry_relocs, helpers)
+            bareread_sites = _bareread_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
             file_sites, file_literals = _file_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
@@ -4455,6 +4614,30 @@ def _asm_groups_once(data: bytes,
             for lit in _owned_chunk_literals(
                     chunk_write_stmts, pre_insns, hoisted, write_hoisted):
                 write_hoisted.add(lit)
+            # Chunk ReadLn(Text, string) converts through the
+            # shared readln_call shape (item 4, probes RD/RD1);
+            # plain pieces keep the plain path, so only chunk
+            # sites land here, like above. The closer-form
+            # Read and bare ReadLn(file) join the same map.
+            chunk_reads: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+            chunk_reads.update({
+                addr: site for addr, site in _qualify_chunk_readln_sites(
+                    readln_sites, text_names, string_names,
+                    targets, spans).items()
+                if not any(s0 <= addr < s1
+                           for s0, s1 in plain_ranges)})
+            chunk_reads.update({
+                addr: site for addr, site in _qualify_chunk_strread_sites(
+                    readstr_sites, text_names, string_names,
+                    targets, spans).items()
+                if not any(s0 <= addr < s1
+                           for s0, s1 in plain_ranges)})
+            chunk_reads.update({
+                addr: site for addr, site in _qualify_chunk_bareread_sites(
+                    bareread_sites, text_names,
+                    targets, spans).items()
+                if not any(s0 <= addr < s1
+                           for s0, s1 in plain_ranges)})
             # Chunk numeric-compare ifs convert through the shared
             # num_cond shape (item 4); plain pieces have no numeric
             # family yet (future work), so only chunk sites land
@@ -4532,12 +4715,14 @@ def _asm_groups_once(data: bytes,
             string_names=string_names, mixed=mixed_sites,
             int_names=int_names, conds=cond_sites,
             word_names=word_names, readln=readln_sites,
+            bareread=bareread_sites,
             files=file_sites, readints=readint_sites,
             longdivs=longdiv_sites, long_names=long_names,
             randoms=random_pre_sites, arrays=arrays,
             trivial=trivial_pre_sites,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
-            chunk_conds=chunk_conds, chunk_nums=chunk_num_conds)
+            chunk_conds=chunk_conds, chunk_nums=chunk_num_conds,
+            chunk_reads=chunk_reads)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -4565,14 +4750,15 @@ def _asm_groups_once(data: bytes,
         assign=assign_sites, string_names=string_names,
         mixed=mixed_sites, int_names=int_names,
         conds=cond_sites, word_names=word_names,
-        readln=readln_sites, files=file_sites,
+        readln=readln_sites, bareread=bareread_sites, files=file_sites,
         readints=readint_sites, longdivs=longdiv_sites,
         long_names=long_names, arrays=arrays,
         randoms=random_pre_sites, chunk_writes=chunk_writes,
         trivial=trivial_pre_sites,
         chunk_stmts=chunk_write_stmts,
         chunk_conds=chunk_conds,
-        chunk_nums=chunk_num_conds) if split.pre_entry else []
+        chunk_nums=chunk_num_conds,
+        chunk_reads=chunk_reads) if split.pre_entry else []
     pre_param_ends: FrozenSet[int] = frozenset()
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     pre_headers: Dict[int, str] = {}

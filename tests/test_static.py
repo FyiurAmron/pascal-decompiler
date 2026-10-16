@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2316, 3462)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2322, 3396)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -5641,7 +5641,9 @@ def test_readln_call_shapes(bombki_analysis):
     file setup, string setup, `mov ax, 0FFh` maxlen, the string arm,
     the terminator, and IOResult. Every BOMBKI site reads the Input
     file into the same string with full maxlen. Plain `Read(f, s)`
-    ends with the Write closer instead and does not match.
+    ends with the Write closer instead and matches read_str_call;
+    bare `ReadLn(f)` drops the string arm and matches
+    read_bare_call.
     """
     from tpdecomp.disasm import readln_call
     from tpdecomp.reconstruct import _pre_entry_segments, _readln_sites
@@ -5781,15 +5783,17 @@ def test_body_strassign_emit(bombki_text, bombki_analysis):
 
 
 def test_body_readln_statements_emit(bombki_text):
-    """Body and plain-piece ReadLn sites emit as Pascal."""
+    """Body, plain-piece, and chunk ReadLn sites emit as Pascal."""
     text = bombki_text
     found = [line for line in text.splitlines() if "ReadLn(" in line]
-    assert len(found) == 49
+    assert len(found) == 53
     stripped = [line.strip() for line in found]
     assert "ReadLn(G0564);" in stripped
     assert "ReadLn(G01D0);" in stripped
     assert "ReadLn(G01CC);" in stripped
     assert "ReadLn(G01CA);" in stripped
+    assert "  ReadLn;" in text.splitlines()
+    assert "Read(G007E, G0264);" in [l.strip() for l in text.splitlines()]
 
 
 def test_body_or_chains_emit(bombki_bundle, bombki_analysis):
@@ -6435,15 +6439,18 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 158
+    assert len(calls) == 141
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
     """Per-helper demand behind the 1869 ratchet, plus the unit retained.
 
-    Write-family helpers dominate (0291/0701/05DD/0789/05FE:
+    Write-family helpers dominate (0291/0701/05DD/0789:
     the body and pre-entry-chunk Write/WriteLn bulk, the char
-    arm converting with its statement); the rest is
+    arm converting with its statement); the Read pair
+    (06C6/059D/05FE) converts whole, leaving string
+    equality, StackCheck prologues in assembler chunks, and
+    single-digit Random/Insert/divide residue. Conversions
     string equality, StackCheck prologues in assembler chunks, and
     single-digit Read/Random/Insert/divide residue. Conversions
     update this ledger entry by entry; while any entry is nonzero
@@ -6462,9 +6469,9 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 37, "0701": 46, "05DD": 31, "0789": 25,
-        "09D7": 3, "05FE": 1,
-        "0BE4": 3, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
+        "0291": 31, "0701": 46, "05DD": 31, "0789": 25,
+        "09D7": 3,
+        "0BE4": 3, "07BD": 1, "0900": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
     assert "_TPD1C71.PAS" not in bundle
@@ -7455,6 +7462,69 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     assert "{ code-referenced Pascal short string at 0397h }" in main
     assert "TPD1BC4.G024A - 150" in main
     assert "TPD1BC4.G01AC * 4" in main
+
+
+def test_chunk_read_family(bombki_bundle, bombki_analysis):
+    """Pre-entry Read/ReadLn converts in chunks and plain pieces.
+
+    Item 4 over the shared read shapes: `ReadLn(Text, s)`
+    (probes RD/RD1), closer-form `Read(Text, s)` and bare
+    `ReadLn(file)` (probe RDBARE banks both lowerings). A
+    site converts when its file names a Text variable, its
+    string (if any) names a string variable at maxlen 0xFF,
+    no jump lands inside, and the shape sits within one
+    procedure span. Plain pieces keep the plain path (the
+    bare site lives in span 36F4h); only chunk sites land
+    in chunk_reads. The demand ratchet pins the totals.
+    """
+    from tpdecomp.reconstruct import _pre_entry_segments, \
+        _procedure_spans, _qualify_chunk_readln_sites, \
+        _qualify_chunk_strread_sites, _qualify_chunk_bareread_sites, \
+        _var_items, _var_name_map, _byte_cell_names, \
+        _readln_sites, _readstr_sites, _bareread_sites
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = bombki_analysis
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    rl = _readln_sites(split.pre_entry, pre_relocs, helpers)
+    rs = _readstr_sites(split.pre_entry, pre_relocs, helpers)
+    br = _bareread_sites(split.pre_entry, pre_relocs, helpers)
+    assert len(rl) == 19 and len(rs) == 1 and len(br) == 1
+    var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
+    for off, entry in _byte_cell_names(
+            _var_items(data, split, pre_relocs), "").items():
+        var_names.setdefault(off, entry)
+    text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
+    string_names = {o: n for o, (n, k) in var_names.items()
+                    if k == "string"}
+    spans = _procedure_spans(split.pre_entry)
+    targets = {i.branch_target for i in split.body
+               if i.branch_target is not None}
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
+    for insns in pre_insns.values():
+        for i in insns:
+            if i.branch_target is not None:
+                targets.add(i.branch_target)
+    qreadln = _qualify_chunk_readln_sites(
+        rl, text_names, string_names, targets, spans)
+    qstrread = _qualify_chunk_strread_sites(
+        rs, text_names, string_names, targets, spans)
+    qbareread = _qualify_chunk_bareread_sites(
+        br, text_names, targets, spans)
+    assert len(qreadln) == 19 and len(qstrread) == 1 \
+        and len(qbareread) == 1
+    assert set(qreadln) | set(qstrread) | set(qbareread) == \
+        set(rl) | set(rs) | set(br)
+    by_addr = {}
+    for addr, (stmt, _, _) in list(qreadln.items()) \
+            + list(qstrread.items()) + list(qbareread.items()):
+        by_addr[addr] = stmt
+    assert by_addr[0x3832] == ("  ReadLn;",)
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert main.count("ReadLn(TPD1BC4.G0564);") == 49
+    assert main.count("Read(TPD1BC4.G007E, TPD1BC4.G0264);") == 1
+    assert "  ReadLn;" in main.splitlines()
 
 
 def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):

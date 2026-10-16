@@ -1281,3 +1281,12 @@ the target needs a live label for its stacked Pascal
 definition. The `<>` path yields to COND3's if-fold when
 it takes the site and commits goto only on its decline.
 Game BOMBKI converts one site; demand 159 to 158.
+
+## Chunk and plain Read/ReadLn (TP 7.0)
+
+`ReadLn(Text, s)` converts in chunks (not just plain
+pieces), closer-form `Read(Text, s)` parses through a
+dedicated recognizer, and bare `ReadLn(file)` renders
+paren-less in its plain span (probes RD/RD1/RDBARE).
+Game BOMBKI converts seven statements; demand 158 to
+141 (read helpers all zero).

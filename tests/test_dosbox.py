@@ -19,14 +19,17 @@ from tpdecomp.helpers import shape_offsets
 from tpdecomp.ledger import doc_only_name
 from tpdecomp.segments import analyse_unit, qualify_segments
 from tpdecomp.reconstruct import (
-    _body_write_sites, _byte_arrays, _byte_cell_names, _cond_sites,
+    _bareread_sites, _body_write_sites, _byte_arrays, _byte_cell_names,
+    _cond_sites,
     _file_sites,
     _longdiv_sites, _plain_spans,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
-    _qualify_chunk_write_stmts,
+    _qualify_chunk_bareread_sites, _qualify_chunk_readln_sites,
+    _qualify_chunk_strread_sites, _qualify_chunk_write_stmts,
     _qualify_file_sites, _qualify_longdiv_sites, _qualify_random_sites,
     _qualify_read_sites, _qualify_writeln_sites, _random_sites,
-    _readint_sites, _readln_sites, _strassign_sites, _var_items,
+    _readint_sites, _readln_sites, _readstr_sites, _strassign_sites,
+    _var_items,
     _var_name_map, _write_stmt_sites, _writemix_sites, _writeln_sites, analyse, body_bytes,
     normalized_body, render_data_inline,
 )
@@ -1000,9 +1003,11 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         rebuilt.image[system_para * 16:rebuilt_bounds[system_para] * 16])
     new_helpers = {}
     for offset, shape in new_shapes.items():
-        if shape.name in ("text_read_str", "text_readln", "io_check"):
+        if shape.name in ("text_read_str", "text_readln", "text_write_close",
+                          "io_check"):
             new_helpers.setdefault(shape.name, offset)
-    assert set(new_helpers) == {"text_read_str", "text_readln", "io_check"}
+    assert set(new_helpers) == {"text_read_str", "text_readln",
+                                "text_write_close", "io_check"}
     # Every TPC helper offset in one table (discovered, not
     # pinned): the file quartet, the Read integer arm and its
     # closer, and the LongInt cores.
@@ -1138,6 +1143,36 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
             var_names, file_targets, file_spans).items()
         if not in_plain_span(addr)}
     assert len(chunk_write_stmts) == 112
+    # Chunk ReadLn/Read converts through the shared read shapes
+    # (item 4, probes RD/RD1/RDBARE): the readln and closer
+    # forms in chunks, the bare form in its plain span. Each
+    # read call plus terminator/closer and IOResult moves one
+    # helper fixup to TPC's System segment, tallied below.
+    readstr_sites = _readstr_sites(split.pre_entry, pre_relocs, helpers)
+    bareread_sites = _bareread_sites(split.pre_entry, pre_relocs, helpers)
+    gate_string_names = {o: n for o, (n, k) in var_names.items()
+                         if k == "string"}
+    chunk_readlns = {
+        addr: site for addr, site in _qualify_chunk_readln_sites(
+            read_sites, text_names, gate_string_names,
+            file_targets, file_spans).items()
+        if not in_plain_span(addr)}
+    chunk_strreads = {
+        addr: site for addr, site in _qualify_chunk_strread_sites(
+            readstr_sites, text_names, gate_string_names,
+            file_targets, file_spans).items()
+        if not in_plain_span(addr)}
+    chunk_barereads = {
+        addr: site for addr, site in _qualify_chunk_bareread_sites(
+            bareread_sites, text_names,
+            file_targets, file_spans).items()
+        if not in_plain_span(addr)}
+    assert len(chunk_readlns) == 4 and len(chunk_strreads) == 1 \
+        and len(chunk_barereads) == 0
+    # Byte-exactness rides the whole-image assert below (the
+    # closer form's file is a real file outside file_map, so
+    # no per-site patching here); the tally below moves each
+    # read call plus terminator/closer and IOResult.
     for address, (file_off, _, _) in sorted(write_sites.items()):
         if not in_plain_span(address) and address not in chunk_writes:
             continue
@@ -1254,7 +1289,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         text_names, gate_word_names, file_targets, file_spans,
         gate_arrays, gate_long_names)
     assert len(qualified_reads) == 80
-    assert sources["BOMBKI"].count("Read(TPD1BC4.G007E, ") == 79
+    assert sources["BOMBKI"].count("Read(TPD1BC4.G007E, ") == 80
     assert sources["BOMBKI"].count(
         "ReadLn(TPD1BC4.G007E, TPD1BC4.B024C[21]);") == 1
     assert sources["BOMBKI"].count(
@@ -1416,7 +1451,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
             continue
         readln_converted += 1
     assert readln_converted == 30
-    assert sources["BOMBKI"].count("ReadLn(TPD1BC4.G0564);") == 45
+    assert sources["BOMBKI"].count("ReadLn(TPD1BC4.G0564);") == 49
     # Body ReadLn(Input, integer) statements (see read_int_call):
     # the same file setup, integer arm, word store, terminator, and
     # IOResult as the string form, so three fixups each - but the
@@ -1440,10 +1475,17 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
             continue
         readint_converted += 1
     assert readint_converted == 3
-    assert sources["BOMBKI"].count("ReadLn(") == 49
+    assert sources["BOMBKI"].count("ReadLn(") == 53
     for dest in ("G01CA", "G01CC", "G01D0"):
         assert f"ReadLn(TPD1BC4.{dest});" in sources["BOMBKI"]
     converted += 3 * readln_converted + 3 * readint_converted
+    # Chunk and plain-piece Read/ReadLn statements (item 4,
+    # probes RD/RD1/RDBARE): four ReadLn(Text, s) plus one
+    # closer-form Read(Text, s) in chunks (three fixups each:
+    # string arm, terminator/closer, IOResult) and one bare
+    # ReadLn(file) in its plain span (two fixups: terminator,
+    # IOResult).
+    converted += 3 * (len(chunk_readlns) + len(chunk_strreads)) + 2
     # Body string-compare statements (see str_eq_cmp): the setup and
     # jump carry no fixups, so each moves exactly one - the equality
     # call, System to System. Pre-entry sites are counted above with
@@ -1997,7 +2039,10 @@ def test_bombki_bundle_system_names_keep_bytes(tp):
         bundle = reconstruct_bundle(original_data, "BOMBKI.EXE",
                                     far_names=names)
         main = bundle["BOMBKI.PAS"]
-        assert ("System.ParamCount" in main) == (tag == "named")
+        # All ParamCount sites converted (demand zero), so no
+        # raw System far-call remains to name; the provenance
+        # header below still distinguishes the named bundle.
+        assert "System.ParamCount" not in main
         if tag == "named":
             assert f"sha256:{syms.sha256}" in main
         sources = {filename[:-4]: contents

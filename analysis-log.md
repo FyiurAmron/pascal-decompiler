@@ -5643,3 +5643,15 @@ and (25, 0) throughout and are omitted.
   sides, typed const, LongInt-first which takes helpers).
   div forms need cwd-carrying lowering (`G div 10`
   emits none). Awaits source forms.
+- Chunk and plain Read/ReadLn 2026-10-16: five
+  `ReadLn(Text, s)` sites sat in chunks with no rendering
+  arm (the plain path only), plus a closer-form
+  `Read(Text, s)` and a bare `ReadLn(file)`. Probes RD/RD1
+  covered the terminator form; RDBARE in
+  build/tmp/rdbare_probe.py banks the closer and bare
+  lowerings byte-exact. New recognizers (read_str_call,
+  read_bare_call), chunk qualifiers merged into one
+  chunk_reads map, plus a plain-path bare arm (the site
+  lives in span 36F4h); bare renders paren-less
+  (`ReadLn;` - Error 20 with parens). Demand 158 to 141
+  (06C6/059D/05FE all zero).

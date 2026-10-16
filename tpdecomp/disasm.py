@@ -4548,6 +4548,79 @@ def readln_call(insns: List[Insn], index: int,
     return file_off, str_off, maxlen, length
 
 
+def read_str_call(insns: List[Insn], index: int,
+                  helpers: Dict[int, HelperShape]
+                  ) -> Optional[Tuple[int, int, int, int]]:
+    """(file offset, string offset, maxlen, byte length) for Read, else None.
+
+    Item 4 statement catalog. The `Read(Text, s)` shape:
+    the readln_call skeleton with the Write closer
+    instead of the ReadLn terminator (probe RDBARE in
+    build/tmp/rdbare_probe.py banks both): same file and
+    string arms, same maxlen, then read-str, closer,
+    IOResult. Helpers match by fingerprint, not offset.
+    """
+    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+            ("push", b"\x57", 1),
+            ("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+            ("push", b"\x57", 1),
+            ("mov", b"\xb8", 3), ("push", b"\x50", 1))
+    names = ("text_read_str", "text_write_close", "io_check")
+    if index + len(want) + len(names) > len(insns):
+        return None
+    window = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(window, want):
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    calls = insns[index + len(want):index + len(want) + len(names)]
+    for ins, name in zip(calls, names):
+        if ins.far_call is None or ins.mnemonic != "lcall":
+            return None
+        found = helpers.get(ins.far_call[1])
+        if found is None or found.name != name:
+            return None
+    file_off = int.from_bytes(window[0].raw[1:3], "little")
+    str_off = int.from_bytes(window[3].raw[1:3], "little")
+    maxlen = int.from_bytes(window[6].raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in window) \
+        + sum(len(ins.raw) for ins in calls)
+    return file_off, str_off, maxlen, length
+
+
+def read_bare_call(insns: List[Insn], index: int,
+                   helpers: Dict[int, HelperShape]
+                   ) -> Optional[Tuple[int, int]]:
+    """(file offset, byte length) for bare ReadLn(file), else None.
+
+    Item 4 statement catalog. The file-only `ReadLn(Text)`
+    shape (probe RDBARE in build/tmp/rdbare_probe.py): the
+    file setup, then the ReadLn terminator and IOResult
+    with no string arm. Helpers match by fingerprint.
+    """
+    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
+            ("push", b"\x57", 1))
+    names = ("text_readln", "io_check")
+    if index + len(want) + len(names) > len(insns):
+        return None
+    window = insns[index:index + len(want)]
+    for ins, (mnemonic, opcode, size) in zip(window, want):
+        if ins.mnemonic != mnemonic or ins.reloc \
+                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
+            return None
+    calls = insns[index + len(want):index + len(want) + len(names)]
+    for ins, name in zip(calls, names):
+        if ins.far_call is None or ins.mnemonic != "lcall":
+            return None
+        found = helpers.get(ins.far_call[1])
+        if found is None or found.name != name:
+            return None
+    file_off = int.from_bytes(window[0].raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in window) \
+        + sum(len(ins.raw) for ins in calls)
+    return file_off, length
+
+
 def readln_local_call(insns: List[Insn], index: int,
                       helpers: Dict[int, HelperShape]
                       ) -> Optional[Tuple[int, int, int, int]]:
