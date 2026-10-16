@@ -1377,3 +1377,14 @@ W678 covered the grammar; only qualifiers lagged);
 the narrow 1-arg path stays cs-only. Game BOMBKI
 converts three WriteLns; demand 12 to 5, Write helpers
 zero.
+
+## Long-plus-Random assignment (TP 7.0)
+
+`I := LongInt(I) + Random(G * 2)` evaluates the call
+first, sign-extends the Integer addend via cwd while
+the Word Random result zero-extends via xor, threads
+set-bit stash forms, and stores low-only (probe
+LONGASG in build/tmp/longasg_probe.py banks it
+byte-for-byte; Word-wrapped twins canonicalize to the
+same shape). Game BOMBKI converts one body site;
+demand 5 to 4.

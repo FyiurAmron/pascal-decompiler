@@ -34,7 +34,8 @@ from tpdecomp.reconstruct import (
     _var_name_map, _write_stmt_sites, _writemix_sites, _writeln_sites, analyse, body_bytes,
     normalized_body, render_data_inline,
 )
-from tpdecomp.disasm import (close_call, disassemble, random_add_call,
+from tpdecomp.disasm import (close_call, disassemble, long_random_assign,
+                           random_add_call,
                            random_call, random_sub_call, read_int_call,
                            readln_call, str_const_assign,
                            str_eq_cmp, write_stmt)
@@ -1440,6 +1441,22 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         assert bytes(rebuilt.image[base:base + length]) == expected_rnd, \
             f"random site {address:04X}h"
     converted += random_converted + len(qualified_randoms)
+    # Body LongInt-plus-Random assignments (see long_random_assign):
+    # the widened addend stores low-only, but the interior Random
+    # call still moves its single helper fixup to TPC's System.
+    long_random_converted = 0
+    for n in range(len(split.body)):
+        got = long_random_assign(split.body, n, helpers)
+        if got is None:
+            continue
+        dst, lim, _ = got
+        if var_names.get(dst, ("", ""))[1] != "integer":
+            continue
+        if var_names.get(lim, ("", ""))[1] != "integer":
+            continue
+        long_random_converted += 1
+    assert long_random_converted == 1
+    converted += long_random_converted
     # Body ReadLn(Text, string) statements (see readln_call): each
     # moves three helper fixups (string arm, terminator, IOResult)
     # to TPC's System segment, mirroring _body_items.

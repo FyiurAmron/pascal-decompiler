@@ -3529,6 +3529,68 @@ def long_arith_assign(insns: List[Insn], index: int
         sum(len(ins.raw) for ins in window)
 
 
+def long_random_assign(insns: List[Insn], index: int,
+                       helpers: Dict[int, HelperShape]
+                       ) -> Optional[Tuple[int, int, int]]:
+    """(dst offset, limit offset, byte length) for `I := LongInt(I) + Random(G * 2)`.
+
+    Item 4 statement catalog. The shape is what an Integer
+    destination with a LongInt-widened addend plus a Random
+    product compiles to (probe LONGASG in
+    build/tmp/longasg_probe.py: `I := LongInt(I) +
+    Random(G * 2)` - and its Word-wrapped twins - banks
+    byte-exact with xor-zero extension and set-bit stash
+    forms, storing low-only):
+
+        mov ax, [G] ; shl ax, 1 ; push ax ; call Random ;
+        xor dx, dx ; mov cx, ax ; mov bx, dx ;
+        mov ax, [I] ; cwd ; add ax, cx ; adc dx, bx ;
+        mov [I], ax
+
+    The call evaluates first (right operand first, as in the
+    randsub Write value); the Integer addend sign-extends via
+    `cwd` while the Word Random result zero-extends via
+    `xor dx, dx`. The helper matches by fingerprint, not
+    offset. All data words are absolute, so any relocated
+    setup instruction rejects the shape; only the far call
+    itself carries a reloc. The caller checks both offsets
+    name Integer globals.
+    """
+    if index + 12 > len(insns):
+        return None
+    window = insns[index:index + 12]
+    first = window[0]
+    if first.reloc or first.mnemonic != "mov" \
+            or first.raw[:1] != b"\xa1" or len(first.raw) != 3:
+        return None
+    plain = ((1, "shl", b"\xd1\xe0"), (2, "push", b"\x50"),
+             (4, "xor", b"\x31\xd2"), (5, "mov", b"\x8b\xc8"),
+             (6, "mov", b"\x8b\xda"), (8, "cdq", b"\x99"),
+             (9, "add", b"\x03\xc1"), (10, "adc", b"\x13\xd3"))
+    if any(window[k].reloc or window[k].mnemonic != want
+           or window[k].raw != opcode for k, want, opcode in plain):
+        return None
+    call = window[3]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "random_limit":
+        return None
+    load = window[7]
+    if load.reloc or load.mnemonic != "mov" \
+            or load.raw[:1] != b"\xa1" or len(load.raw) != 3:
+        return None
+    store = window[11]
+    if store.reloc or store.mnemonic != "mov" \
+            or len(store.raw) != 3 or store.raw[:1] != b"\xa3":
+        return None
+    dst = int.from_bytes(store.raw[1:3], "little")
+    if int.from_bytes(load.raw[1:3], "little") != dst:
+        return None
+    return dst, int.from_bytes(first.raw[1:3], "little"), \
+        sum(len(ins.raw) for ins in window)
+
+
 def near_call_pair(insns: List[Insn], index: int,
                    span_starts: Set[int]
                    ) -> Optional[Tuple[int, int]]:

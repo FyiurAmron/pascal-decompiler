@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2372, 2539)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2373, 2525)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -4612,6 +4612,7 @@ def test_word_arith_shapes(bombki_analysis):
     110/28/18, 0F5D 9/8/10, 129D 190/14/56 (arith/long/zero).
     """
     from tpdecomp.disasm import (disassemble, long_arith_assign,
+                                 long_random_assign,
                                  word_arith_assign, word_zero_assign)
 
     def at(hexbytes):
@@ -4667,6 +4668,23 @@ def test_word_arith_shapes(bombki_analysis):
         (0x21A, 0x212, "+", None, False, "integer", 19)
     assert long_arith_assign(body, idx[0xC970]) == \
         (0x21A, 0x21A, "=", None, True, None, 8)
+    # Long-plus-Random stores (probe LONGASG in
+    # build/tmp/longasg_probe.py): `I := LongInt(I) +
+    # Random(G * 2)` banks byte-exact with xor-zero
+    # extension and set-bit stash forms, low-only store.
+    from tpdecomp.helpers import HelperShape, shape_offsets
+    lr_shapes = {0xBE4: HelperShape("random_limit", 2, False, "")}
+    lr = at("a1 70 00 d1 e0 50 9a e4 0b 71 1c 31 d2 8b c8 8b da "
+            "a1 d4 01 99 03 c1 13 d3 a3 d4 01")
+    assert long_random_assign(lr, 0, lr_shapes) == (0x1D4, 0x70, 28)
+    assert long_random_assign(lr, 1, lr_shapes) is None
+    mz_shapes = parse_mz(data)
+    sys_seg = bombki_analysis[2]
+    sys_end = dict(mz_shapes.relocation_segment_ranges())[sys_seg]
+    game_helpers = shape_offsets(
+        mz_shapes.image[sys_seg * 16:sys_end * 16])
+    assert long_random_assign(body, idx[0xEFD3], game_helpers) == \
+        (0x1D4, 0x70, 28)
     # Raw recognizer totals per region, kind-agnostic, long first.
     mz = parse_mz(data)
     groups = [list(split.body)]
@@ -6456,7 +6474,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 5
+    assert len(calls) == 4
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -6483,7 +6501,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 demand[match.group(1)] += 1
     assert dict(demand) == {
         "09D7": 3,
-        "0BE4": 2,
+        "0BE4": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
     assert "_TPD1C71.PAS" not in bundle

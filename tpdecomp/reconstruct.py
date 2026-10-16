@@ -20,6 +20,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
                      long_arith_assign, long_div_assign,
+                     long_random_assign,
                      num_cond, or_chain, random_call, randomize_call,
                      read_bare_call, read_int_call, read_str_call,
                      readln_call,
@@ -5786,6 +5787,18 @@ def _body_items(split: Split, labels: Dict[int, str],
                             and ventry[1] == (sext or ""):
                         rendered = (entry[0],
                                     f"{entry[0]} + {ventry[0]}", length)
+        if rendered is None and helpers is not None:
+            got_lr = long_random_assign(split.body, pos, helpers)
+            if got_lr is not None:
+                dst, lim, length = got_lr
+                dentry = var_names.get(dst)
+                lentry = var_names.get(lim)
+                if dentry is not None and dentry[1] == "integer" \
+                        and lentry is not None \
+                        and lentry[1] == "integer":
+                    rendered = (dentry[0],
+                                f"LongInt({dentry[0]}) + "
+                                f"Random({lentry[0]} * 2)", length)
         if rendered is None:
             got_zero = word_zero_assign(split.body, pos)
             if got_zero is not None:

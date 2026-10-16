@@ -5749,3 +5749,16 @@ and (25, 0) throughout and are omitted.
   and no drop, the narrow path stays cs-only, and the
   Error-124 charge matches literal args. Demand 12 to 5
   with every Write-family helper at zero.
+- Long-plus-Random assignment 2026-10-16: body
+  `mov ax,[G] ; shl ax,1 ; push ax ; call Random ;
+  xor dx,dx ; mov cx,ax ; mov bx,dx ; mov ax,[I] ;
+  cwd ; add ax,cx ; adc dx,bx ; mov [I],ax` is
+  `I := LongInt(I) + Random(G * 2)` (probe LONGASG in
+  build/tmp/longasg_probe.py banks it byte-exact with
+  xor-zero extension and set-bit stash forms, low-only
+  store; all Word-wrapped twins canonicalize to the
+  same bytes). Dedicated `long_random_assign` group
+  plus attempt_arith hook gated on integer/integer
+  kinds; the interior call moves one fixup in the
+  full-link gate. Demand 5 to 4 (0BE4 down to its last
+  pre-entry monster).
