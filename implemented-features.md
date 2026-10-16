@@ -1357,3 +1357,14 @@ lowerings byte-for-byte, set-bit forms included);
 the shared grammar gains `dxsub`/`dxshl` groups with
 renderer and both qualifiers. Game BOMBKI converts
 all eleven sites; demand 75 to 20.
+
+## Random-minus Write values (TP 7.0)
+
+`N * G - Random(G * 2)` evaluates the call first and
+threads set-bit sub/sbb forms with xor-zero extension
+(probe MONSTR in build/tmp/monstr_probe.py banks it
+byte-for-byte); a dedicated `randsub` group spans the
+interior call, and the body path folds over-long
+statements through _fold_call like chunks. Game BOMBKI
+converts one giant Write; demand 20 to 12, WriteLong
+residues zero.

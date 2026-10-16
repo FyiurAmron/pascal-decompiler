@@ -5727,3 +5727,17 @@ and (25, 0) throughout and are omitted.
   renderer and both qualifiers. All eleven convert;
   demand 75 to 20 (0291 14 to 3, 0701 28 to 6, 05DD 14
   to 3, 0789 13 to 2).
+- Random-minus Write values 2026-10-16: game
+  `mov ax,[G] ; shl ax,1 ; push ax ; call Random ;
+  xor dx,dx ; mov cx,ax ; mov bx,dx ; mov ax,N ;
+  mul [G] ; cwd ; sub ax,cx ; sbb dx,bx` is
+  `N * G - Random(G * 2)` (probe MONSTR in
+  build/tmp/monstr_probe.py banks it byte-exact,
+  call-first evaluation with set-bit forms and xor-zero
+  extension). Dedicated `randsub` group spanning the
+  interior call, with renderer and both qualifiers, plus
+  the div1 group it shares its statement with. Body path
+  folds long statements through _fold_call like chunks
+  (single lines byte-stable, only over-long fold). One
+  giant Write converts; demand 20 to 12 with WriteLong
+  residues at zero.
