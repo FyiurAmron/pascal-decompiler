@@ -19,7 +19,8 @@ from tpdecomp.helpers import shape_offsets
 from tpdecomp.ledger import doc_only_name
 from tpdecomp.segments import analyse_unit, qualify_segments
 from tpdecomp.reconstruct import (
-    _body_write_sites, _byte_arrays, _cond_sites, _file_sites,
+    _body_write_sites, _byte_arrays, _byte_cell_names, _cond_sites,
+    _file_sites,
     _longdiv_sites, _plain_spans,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
     _qualify_chunk_write_stmts,
@@ -844,9 +845,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # Writes, and 112 string-compare conditions. The main
     # block's own Write/WriteLn statements convert the same
     # way (item 4, _body_write_sites), taking the source
-    # tallies to 567 WriteLn and 45 mixed-arity Writes (one
+    # tallies to 581 WriteLn and 45 mixed-arity Writes (one
     # through the chunk multi-write path, two LongInt-pair
-    # chunk writes new);
+    # plus fourteen ShortInt-cast chunk writes new);
     # every helper call moves its fixup to TPC's System
     # segment. TPC uses its own System helpers (WriteStr
     # 0701h matching the original's in this link; bounded
@@ -866,6 +867,10 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         split.pre_entry, pre_relocs, helpers)
     gate_items = _var_items(original_data, split, pre_relocs)
     var_names = _var_name_map(gate_items, None)
+    # Same byte-cell rule as the pipeline: byte-array members
+    # name `Bxxxx[i]` for the cbw groups.
+    for off, entry in _byte_cell_names(gate_items, "").items():
+        var_names.setdefault(off, entry)
     gate_arrays = _byte_arrays(gate_items)
     # Body Write/WriteLn sites (item 4): the main block
     # lowers the same shapes the pre-entry pieces convert
@@ -886,7 +891,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 570
+                          sources["BOMBKI"], re.M)) == 584
     # Fused `and` headers keep every condition text once, so
     # condition tallies count occurrences in non-or `if` lines
     # (game literals never hold ` or ` or ` and `, verified;
@@ -1130,7 +1135,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
              **file_literals, **stmt_write_literals},
             var_names, file_targets, file_spans).items()
         if not in_plain_span(addr)}
-    assert len(chunk_write_stmts) == 99
+    assert len(chunk_write_stmts) == 112
     for address, (file_off, _, _) in sorted(write_sites.items()):
         if not in_plain_span(address) and address not in chunk_writes:
             continue

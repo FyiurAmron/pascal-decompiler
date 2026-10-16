@@ -999,6 +999,8 @@ def _qualify_chunk_write_stmts(
     when its file names a Text variable, every string group
     names a known record, every long names an Integer or
     LongInt (push-pair longs are LongInt, probe W1), every
+    cbw names a byte-array cell rendered ShortInt (probe
+    CBWCAST), every
     computed group renders through _computed_text, no jump
     lands inside the shape, the shape sits within one
     procedure span, and the rendered line fits TPC's
@@ -1035,6 +1037,17 @@ def _qualify_chunk_write_stmts(
                     break
                 width = part[2] if len(part) > 2 else 0
                 parts.append(entry[0] + (f":{width}" if width else ""))
+            elif kind == "cbw":
+                # Signed array byte (probe CBWCAST in
+                # build/tmp/cbwcast_probe.py): the cell names
+                # `Bxxxx[i]` of kind "byte", rendered cast.
+                entry = var_names.get(part[1])
+                if entry is None or entry[1] != "byte":
+                    parts = []
+                    break
+                width = part[2] if len(part) > 2 else 0
+                parts.append(f"ShortInt({entry[0]})"
+                             + (f":{width}" if width else ""))
             elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2"):
                 rendered = _computed_text(part, var_names)
                 if rendered is None:
@@ -1225,6 +1238,15 @@ def _body_write_sites(
                     break
                 width = group[2] if len(group) > 2 else 0
                 parts.append(entry[0] + (f":{width}" if width else ""))
+                metric.append(("long", group[1]))
+            elif kind == "cbw":
+                entry = var_names.get(group[1])
+                if entry is None or entry[1] != "byte":
+                    parts = []
+                    break
+                width = group[2] if len(group) > 2 else 0
+                parts.append(f"ShortInt({entry[0]})"
+                             + (f":{width}" if width else ""))
                 metric.append(("long", group[1]))
             elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2"):
                 rendered = _computed_text(group, var_names)

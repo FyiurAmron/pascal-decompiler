@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2272, 4082)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2287, 3795)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -3754,7 +3754,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 570
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 584
     # 106 pre-entry plus 158 body then-block compares; the 23
     # far-goto exits dissolve back to assembler bytes through
     # far-goto feedback (test_body_string_ifs_emit pins the
@@ -3784,7 +3784,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 570
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 584
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" in text
@@ -6434,14 +6434,15 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 241
+    assert len(calls) == 186
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
     """Per-helper demand behind the 1869 ratchet, plus the unit retained.
 
-    Write-family helpers dominate (0291/0701/05DD/0789/067B/05FE:
-    the body and pre-entry-chunk Write/WriteLn bulk); the rest is
+    Write-family helpers dominate (0291/0701/05DD/0789/05FE:
+    the body and pre-entry-chunk Write/WriteLn bulk, the char
+    arm converting with its statement); the rest is
     string equality, StackCheck prologues in assembler chunks, and
     single-digit Read/Random/Insert/divide residue. Conversions
     update this ledger entry by entry; while any entry is nonzero
@@ -6460,8 +6461,8 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 51, "0701": 56, "05DD": 45, "0789": 41,
-        "09D7": 31, "067B": 1, "05FE": 1,
+        "0291": 37, "0701": 46, "05DD": 31, "0789": 25,
+        "09D7": 31, "05FE": 1,
         "0BE4": 3, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
@@ -7392,7 +7393,9 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
 
     Item 4 through the shared write_stmt grammar: explicit
     `:10` widths and imm-minus-variable subs render against
-    Integer variables (probes WWIDE/W5), each statement hoists
+    Integer variables (probes WWIDE/W5), signed array bytes
+    render `ShortInt(B024C[i])` (probe CBWCAST), each
+    statement hoists
     its own literals, and the shared-helper ownership rule
     keeps 0397h listed (eleven raw long* namers) while owned
     records drop. The nine known sites spell their exact
@@ -7400,7 +7403,8 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     """
     from tpdecomp.reconstruct import _pre_entry_segments, \
         _procedure_spans, _qualify_chunk_write_stmts, _var_items, \
-        _var_name_map, _writeln_sites, _write_stmt_sites
+        _var_name_map, _writeln_sites, _write_stmt_sites, \
+        _byte_cell_names
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     art, split, system_seg, _, pre_relocs = bombki_analysis
     mz = parse_mz(data)
@@ -7411,6 +7415,11 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     assert all(not (len(groups) == 1 and groups[0][0] == "str" and ln)
                for _, groups, ln, _ in sw.values())
     var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
+    # Same byte-cell rule as the pipeline (unqualified here):
+    # byte-array members name `Bxxxx[i]` for the cbw groups.
+    for off, entry in _byte_cell_names(
+            _var_items(data, split, pre_relocs), "").items():
+        var_names.setdefault(off, entry)
     text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
     spans = _procedure_spans(split.pre_entry)
     targets = {i.branch_target for i in split.body
@@ -7423,11 +7432,13 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
     multi = _qualify_chunk_write_stmts(
         sw, text_names, {**lits, **swl}, var_names, targets, spans)
-    assert len(multi) == 114
+    assert len(multi) == 127
     want = {
         0x0883: "  WriteLn('SMACZNY POLANY LIKIEREM PACZEK', G01A0:10);",
         0x0DCB: "  WriteLn('JESTES NA PIERWSZYM LEVELU A DO NASTEPNEGO "
                 "BRAKUJE CI ', 700 - G01D4, ' KUNSZTU');",
+        0x09AF: "  WriteLn('PYSZNY BIGOS Z KAPUSTA Z WROGA', "
+                "ShortInt(B024C[13]):10);",
     }
     for addr, line in want.items():
         assert multi[addr][0] == (line,)

@@ -1249,3 +1249,13 @@ body qualifiers spell LongInt variables alongside
 Integer. Game BOMBKI converts 2 chunk statements
 (`MASZ ... G021A ...`, `PRZEPUSTKA ... G021E`);
 demand 252 to 241.
+
+## Signed-byte Write values (TP 7.0)
+
+`mov al, [mem8] ; cbw ; cwd` widens a signed array byte
+to long (probe CBWCAST in build/tmp/cbwcast_probe.py
+banks `Write(F, ShortInt(BA[i]))` byte-for-byte under
+both toolchains, default and explicit widths); chunk
+and body qualifiers render byte cells as
+`ShortInt(B024C[i])`. Game BOMBKI converts 14 chunk
+statements; demand 241 to 186 (WriteChar arm included).

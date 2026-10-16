@@ -5576,3 +5576,19 @@ and (25, 0) throughout and are omitted.
   byte-exact. Remaining 0789 shapes match TODO item 4's
   left list (cbw bytes x13, non-canonical sub x11,
   mov-cwd x7, singletons).
+- Signed-byte Write values 2026-10-16: game BOMBKI widens
+  B024C array bytes signed (`mov al, [mem8] ; cbw ; cwd ;
+  push dx ; push ax`, 15 sites) for text_write_long. Probe
+  CBWCAST in build/tmp/cbwcast_probe.py refutes the TODO
+  item 4 "neither toolchain" verdict: `Write(F,
+  ShortInt(BA[i]))` emits the game bytes exactly under
+  both toolchains (default and `:10` widths), so the
+  family converts with the cast spelling the chunk
+  compares already use. Grammar gains a `cbw` group;
+  chunk and body qualifiers spell byte cells ShortInt
+  (byte-cell merge also added to the static family test
+  and the DOSBox gate, which built names without it).
+  Demand 241 to 186 (0789 41 to 25; the lone 067B char
+  arm rides along in `POROWNYWANIE ... '%'`), WriteLn
+  570 to 584, chunk multi 99 to 112 (static multi 114
+  to 127). Trial-link gate holds byte-exact.

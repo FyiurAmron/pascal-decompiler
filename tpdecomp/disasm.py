@@ -4753,7 +4753,9 @@ def write_stmt(insns: List[Insn], index: int,
                      `xor ax, ax ; push ax` (default zero) or
                      `mov ax, imm16 ; push ax` (explicit field width,
                      probe WWIDE). A carved LongInt pushes high word
-                     then low word with no `cdq` (probe W1).
+                     then low word with no `cdq` (probe W1). A
+                     signed byte widens through `mov al, [mem8] ;
+                     cbw ; cwd` (probe CBWCAST).
         CharGroup := mov al, c ; push ax ; xor ax, ax ; push ax ;
                      call WriteChar
         Tail      := call WriteClose ; call IOResult            (Write)
@@ -4763,6 +4765,7 @@ def write_stmt(insns: List[Insn], index: int,
     (probe W0). A bare `WriteLn;` (no groups) is not evidenced and
     does not match. Groups return as ("str", seg, off) with seg in
     {"cs", "ds"}, ("long", off, width), ("long*", expr-raws),
+    ("cbw", off, width),
     ("sub", left, right), ("add", left, right), ("mul", left,
     right, factor), ("add4", left, right), ("shl", off),
     ("shl4", off), ("inc2", off), ("char", byte): computed
@@ -4771,7 +4774,8 @@ def write_stmt(insns: List[Insn], index: int,
     calls carry relocated segment words but every setup
     instruction must be reloc-free. Every probe covers its group
     kind (W5 long/char, W678 bare-long, true string pair, string
-    variable, WWIDE/WWIDE2 sub/add/mul/shl/inc/width); multi-group combinations reuse the same codegen
+    variable, WWIDE/WWIDE2 sub/add/mul/shl/inc/width, CBWCAST
+    cbw); multi-group combinations reuse the same codegen
     additively. Unrecognized computed longs keep the opaque
     long* form, which identifies but does not convert.
     """
@@ -4927,6 +4931,43 @@ def write_stmt(insns: List[Insn], index: int,
                             used.append(call)
                             pos += 5
                             continue
+        # Byte-cast group: `mov al, [mem8] ; cbw ; cwd ;
+        # push dx ; push ax` (probe CBWCAST in
+        # build/tmp/cbwcast_probe.py: `Write(F,
+        # ShortInt(BA[i]))` on both toolchains) - a signed
+        # byte widened to long, spelled with ShortInt.
+        if pos + 8 <= total:
+            window = insns[pos:pos + 6]
+            first = window[0]
+            rest = window[1:5]
+            # Capstone names 0x98 `cwde` (the 32-bit name for the
+            # bare byte, like `cdq` for 0x99); the printer says
+            # `cbw`, so both spellings match.
+            wants = ({"cwde", "cbw"}, {"cdq", "cwd"},
+                     {"push"}, {"push"})
+            opcodes = (b"\x98", b"\x99", b"\x52", b"\x50")
+            if first.mnemonic == "mov" and not first.reloc \
+                    and len(first.raw) == 3 \
+                    and first.raw[:1] == b"\xa0" \
+                    and all(ins.mnemonic in want and not ins.reloc
+                            and ins.raw == opcode
+                            for ins, want, opcode in zip(
+                                rest, wants, opcodes)):
+                width_at = _width_at(insns, pos + 5, total)
+                if width_at is not None:
+                    width, _ = width_at
+                    call = insns[pos + 7]
+                    found = helpers.get(call.far_call[1]) \
+                        if call.far_call is not None else None
+                    if call.mnemonic == "lcall" and found is not None \
+                            and found.name == "text_write_long":
+                        groups.append(("cbw", int.from_bytes(
+                            first.raw[1:3], "little"), width))
+                        used.extend(window[:5])
+                        used.extend(insns[pos + 5:pos + 7])
+                        used.append(call)
+                        pos += 8
+                        continue
         # Frame-long group: `mov ax, [bp-N]` plus the same
         # `cdq` tail (probe W9 in
         # build/tmp/writelong_probe.py) - only an Integer
