@@ -5620,3 +5620,13 @@ and (25, 0) throughout and are omitted.
   (`UZYJ SCROLL POWROT ... goto LF2D9`); demand 159 to
   158 (09D7 4 to 3). The two early F5C2 tails and the
   string-plus-numeric compound still wait.
+- Compound and-goto open 2026-10-16: game 0xF1BE
+  (`str_eq ; jne JOIN ; cmp [78],0 ; jg FAR`, no terminal
+  jmp) reads as `if (S='POWROT') and (G>0) then goto FAR`.
+  Three probes rule out the obvious sources on both
+  toolchains (build/tmp/andgoto_probe.py 7.01+7.0,
+  build/tmp/andnest_probe.py): `and`-form and nested-if
+  form always terminal-transfer (`jne ; cmp ; jle ;
+  jmp`), near and far. The shape needs conditional-taken
+  with no terminal transfer; no tried form produces it.
+  Awaits a source form, not a verdict.

@@ -15,9 +15,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - Drop the TPD1C71 System-equivalent segment: the linker provides System
      implicitly in every build, so convert every raw `call TPDR1C71 + xxxx` site
      to the Pascal statement lowering to that helper (demand ledger in
-     test_phantom_system_demand_ledger: 256 sites - long* value zoo (imul-cx,
-     3-operand combos, cbw bytes, wrong-encoding imm16s), 31 str_eq with
-     cross-part label edges (far-goto interplay), plus
+     test_phantom_system_demand_ledger: 158 sites - long* value zoo (imul-cx,
+     3-operand combos, wrong-encoding imm16/dx-shapes), 3 str_eq (two
+     over-cap tails, one compound awaiting a source form), plus
      checks/reads/long-mul/str-insert; never grows; at zero demand
      `_demote_unreferenced_system` strips uses entries). No BASM/Pascal spelling
      names implicit System internals, so there is no repointing shortcut and no
