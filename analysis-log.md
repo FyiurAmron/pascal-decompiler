@@ -5762,3 +5762,43 @@ and (25, 0) throughout and are omitted.
   kinds; the interior call moves one fixup in the
   full-link gate. Demand 5 to 4 (0BE4 down to its last
   pre-entry monster).
+- Nested-if-goto fold 2026-10-16: begin/end nests fold
+  exactly like single-line forms (probe NESTGOTO in
+  build/tmp/nestgoto_probe.py: `if S = lit then begin
+  if G > 0 then goto L; ... end` lowers `jne END ;
+  cmp ; jle JOIN ; jmp TAKEN` near and far). The 7.0
+  rerun (build/tmp/nestgoto70_probe.py) folds
+  identically - no toolchain split. The game compounds
+  (`jne END ; cmp ; jg TAKEN==END`, no terminal jmp)
+  match no tried form on either toolchain (ANDGOTO,
+  ANDNEST, NESTGOTO x2 banked falsifying). Awaits a
+  source form, not a verdict.
+- And-body lowering banked 2026-10-16: `if (S = L) and
+  (G <= C) then begin BODY end` compiles `str_eq ;
+  jne END ; cmp ; jg END ; BODY ; END` with no terminal
+  transfer (probe ANDBODY in build/tmp/andbody_probe.py,
+  identical on 7.01 and 7.0) - taken falls through, so
+  none is needed. The same battery kills two more
+  theories: guard pairs keep fixed templates
+  (`if S <> L then goto` near stays `je MID ; jmp`,
+  so no bare-jne two-statement reading), and the game
+  0xECE9 site already converts through the nested-if
+  plus and-fusion path (a compound seed only duplicates
+  the rung - reverted). The 0xF1BE compound
+  (`jne E1 ; cmp ; jg T2`, no body) matches no banked
+  form on either toolchain (ANDGOTO x2, ANDNEST,
+  NESTGOTO x2, NESTEX, ELSEGOTO P1/P2); if-else readings
+  are excluded by inspection (the required jmp around
+  the else is absent). Awaits a source form; queued
+  idea is structured bodies tolerating an accepted
+  escaping inner goto, which is new machinery, not a
+  verdict.
+- F5C2-tail range cutoff measured 2026-10-16: all 29
+  `=` jne-over-jmp candidates target the body end
+  (0xF5C2); the 27 that convert span at most 15190
+  bytes head-to-target while the two that dissolve span
+  16246 and 16957. The heads commit then dissolve
+  through _BlockedByFarGoto - no single Error-124 part
+  carries those ranges. Parked by measurement, not by
+  verdict; the EQMID `=`-mid-body arm is unneeded (no
+  such sites exist) and stays out.
