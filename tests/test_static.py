@@ -4668,9 +4668,10 @@ def test_word_arith_shapes(bombki_analysis):
         (0x21A, 0x212, "+", None, False, "integer", 19)
     assert long_arith_assign(body, idx[0xC970]) == \
         (0x21A, 0x21A, "=", None, True, None, 8)
-    # Long-plus-Random stores (probe LONGASG in
-    # build/tmp/longasg_probe.py): `I := LongInt(I) +
-    # Random(G * 2)` banks byte-exact with xor-zero
+    # Long-plus-Random stores (probe MONFREE in
+    # build/tmp/monfree_probe.py): cast-free `I :=
+    # I + Random(G * 2)` banks byte-exact - TPC widens the
+    # mixed Integer/Word pair (probe ARTOP3) - with xor-zero
     # extension and set-bit stash forms, low-only store.
     from tpdecomp.helpers import HelperShape, shape_offsets
     lr_shapes = {0xBE4: HelperShape("random_limit", 2, False, "")}

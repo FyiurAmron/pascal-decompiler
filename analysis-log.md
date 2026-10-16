@@ -5762,6 +5762,13 @@ and (25, 0) throughout and are omitted.
   kinds; the interior call moves one fixup in the
   full-link gate. Demand 5 to 4 (0BE4 down to its last
   pre-entry monster).
+- Retraction 2026-10-16: the LongInt cast above is
+  spurious - the game line carries no casts. TPC widens
+  the mixed Integer/Word pair itself (probe ARTOP3);
+  cast-free `I := I + Random(G * 2)` banks byte-exact
+  (probe MONFREE in build/tmp/monfree_probe.py) and
+  the renderer now spells it without the cast. Same
+  bytes, honest source.
 - Nested-if-goto fold 2026-10-16: begin/end nests fold
   exactly like single-line forms (probe NESTGOTO in
   build/tmp/nestgoto_probe.py: `if S = lit then begin

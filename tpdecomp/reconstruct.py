@@ -5797,7 +5797,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                         and lentry is not None \
                         and lentry[1] == "integer":
                     rendered = (dentry[0],
-                                f"LongInt({dentry[0]}) + "
+                                f"{dentry[0]} + "
                                 f"Random({lentry[0]} * 2)", length)
         if rendered is None:
             got_zero = word_zero_assign(split.body, pos)

@@ -3532,15 +3532,15 @@ def long_arith_assign(insns: List[Insn], index: int
 def long_random_assign(insns: List[Insn], index: int,
                        helpers: Dict[int, HelperShape]
                        ) -> Optional[Tuple[int, int, int]]:
-    """(dst offset, limit offset, byte length) for `I := LongInt(I) + Random(G * 2)`.
+    """(dst offset, limit offset, byte length) for `I := I + Random(G * 2)`.
 
     Item 4 statement catalog. The shape is what an Integer
-    destination with a LongInt-widened addend plus a Random
-    product compiles to (probe LONGASG in
-    build/tmp/longasg_probe.py: `I := LongInt(I) +
-    Random(G * 2)` - and its Word-wrapped twins - banks
-    byte-exact with xor-zero extension and set-bit stash
-    forms, storing low-only):
+    destination with a Random product compiles to, cast-free
+    (probe MONFREE in build/tmp/monfree_probe.py: `I :=
+    I + Random(G * 2)` banks byte-exact - TPC widens the
+    mixed Integer/Word pair to 32-bit, probe ARTOP3 - with
+    xor-zero extension and set-bit stash forms, storing
+    low-only):
 
         mov ax, [G] ; shl ax, 1 ; push ax ; call Random ;
         xor dx, dx ; mov cx, ax ; mov bx, dx ;
