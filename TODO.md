@@ -15,10 +15,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - Drop the TPD1C71 System-equivalent segment: the linker provides System
      implicitly in every build, so convert every raw `call TPDR1C71 + xxxx` site
      to the Pascal statement lowering to that helper (demand ledger in
-     test_phantom_system_demand_ledger: 4 sites - 3 str_eq (two
+     test_phantom_system_demand_ledger: 3 sites - 3 str_eq (two
      F5C2 tails parked by measured part budget, one compound
-     awaiting a source form), 1 Random (pre-entry long-sub
-     monster); never grows; at zero demand
+     awaiting a source form); never grows; at zero demand
      `_demote_unreferenced_system` strips uses entries). No BASM/Pascal spelling
      names implicit System internals, so there is no repointing shortcut and no
      TPL surgery. Phases: write residues, then equality/Random/Read. Link order:
@@ -61,10 +60,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    shapes live in `tpdecomp/helpers.py`.
    - Body `Write`/`WriteLn` residue: sub/mul/shl values, explicit widths,
      LongInt pairs and ShortInt-cast bytes convert. Chunk multi-group writes
-     convert too (127 statements, owned drops only), incl. add/sub-imm, shl
-     x2, inc-pair, LongInt-pair and ShortInt-cast values. Left: imul-cx,
-     3-operand combos and wrong-encoding imm16/dx-shape values (open: needs
-     a lowering design).
+     convert too (137 statements, owned drops only), incl. add/sub-imm, shl
+     x2, inc-pair, LongInt-pair, ShortInt-cast, div-1-fold, long-mul,
+     random-minus and direction-bit dx values. No Write-value residue
+     remains (all Write-family helpers read zero, no opaque long
+     values in output).
    - Longint/shift/mul/div: no coherent family (body sites are blocked-write
      argument promotions; unit residue is singletons). Queued behind demand.
    - Loops escaping their outers (main block; unit near-form exits landed):
