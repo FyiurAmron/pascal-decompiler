@@ -576,7 +576,7 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (40, 49, "shapes")
+    assert census["TPD0D57.PAS"] == (41, 49, "shapes")
     assert census["TPD13ED.PAS"] == (10, 15, "shapes")
     assert census["TPD17C6.PAS"] == (7, 11, "shapes")
 
@@ -3356,6 +3356,101 @@ def test_frame_word_arg_names():
                            {2: ("W", "word")}) == "W"
     assert _param_arg_text(local, 0, slot, {}, {}, "", [],
                            {2: ("S", "string")}) is None
+
+
+def test_calldef_opens_chain():
+    """A string-function call opens a chain (game 0D57:3E3E).
+
+    A frame-temp result arm plus argument pushes plus the
+    call returns the temp, the target, and the argument
+    shapes when the pushed total covers the callee pops
+    plus the result pointer; other callees decline.
+    """
+    from tpdecomp.disasm import Insn, str_expr_calldef
+    body = [Insn(0x300, bytes.fromhex("8dbe00fd"), "lea",
+                 "di, [bp - 0x300]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("b80700"), "mov", "ax, 7"),
+            Insn(0x309, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x30A, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30B, bytes.fromhex("e8f500"), "call", "0x400",
+                 branch_target=0x400)]
+    got = str_expr_calldef(body, 0, {0x400}, {0x400: 6},
+                           {}, 0xD57)
+    assert got is not None
+    assert got[0] == 0x300
+    assert got[1] == 0x400
+    assert [k for k, _, _ in got[2]] == ["far", "word"]
+    assert str_expr_calldef(body, 0, {0x400}, {0x400: 2},
+                            {}, 0xD57) is None
+
+
+def test_calldef_chain_renders_call():
+    """A call-defined chain renders the call (game 0D57:3E3E).
+
+    The accumulator defined by `P0400(7)` plus a literal
+    append plus the assignback renders
+    `LD := P0400(7) + ';';` through the callee interface,
+    claiming the literal.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xAE9: HelperShape("str_append", 8, False, ""),
+               0xA84: HelperShape("str_insert", 8, False, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbe00fd"), "lea",
+                 "di, [bp - 0x300]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("b80700"), "mov", "ax, 7"),
+            Insn(0x309, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x30A, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30B, bytes.fromhex("e8f500"), "call", "0x400",
+                 branch_target=0x400),
+            Insn(0x30E, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x311, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x312, bytes.fromhex("57"), "push", "di"),
+            Insn(0x313, bytes.fromhex("9ae90aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xAE9)),
+            Insn(0x318, bytes.fromhex("8dbe00fe"), "lea",
+                 "di, [bp - 0x200]"),
+            Insn(0x31C, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x31D, bytes.fromhex("57"), "push", "di"),
+            Insn(0x31E, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(0x321, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x322, bytes.fromhex("9a840aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA84))]
+    record = {0x42: b";"}
+    slots = (ParamSlot(10, 4, False, "string", None, False, True),
+             ParamSlot(6, 2, False, "Word", None, False, False))
+    ctx = _SpanCtx(
+        helpers, {}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300, 0x400), {}, {}, {}, None, 0xD57,
+        0x300, 0x327, {}, {},
+        params={0x400: slots},
+        frame_locals={0x300: ("LT", "string"),
+                      0x200: ("LD", "string")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  LD := P0400(7) + ';';"]
+    assert shapes.order == [0x42]
+
+
+def test_result_slot_declares_function():
+    """String-result slots declare functions.
+
+    A hidden string-result slot renders its procedure as
+    a `function` returning string; anything else stays a
+    procedure.
+    """
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _result_decl_text
+    slots = (ParamSlot(10, 4, False, "string", None, False, True),
+             ParamSlot(6, 2, False, "Word", None, False, False))
+    assert _result_decl_text(slots) == "string"
+    assert _result_decl_text(slots[1:]) is None
 
 
 def test_str_eq_cmp_shape_recognised(bombki_analysis):

@@ -981,6 +981,50 @@ def str_expr_def(insns: List[Insn], index: int,
     return core, temp, inputs, length
 
 
+def str_expr_calldef(insns: List[Insn], index: int,
+                     span_starts: Set[int],
+                     ret_plus: Dict[int, int],
+                     helpers: Dict[int, HelperShape],
+                     paragraph: Optional[int] = None
+                     ) -> Optional[Tuple[int, int, list, int]]:
+    """(temp, target, args, byte length) opening a chain at a call.
+
+    Item 6 statement catalog. A string-function call
+    defining a chain accumulator (probe R1 in
+    build/tmp/funcresult_probe.py, game 0D57:5A2A): a
+    frame-temp result arm plus argument pushes plus the
+    (near or same-paragraph far) call -
+
+        lea di, [bp-D] ; push ss ; push di (result temp T)
+        <arg pushes> [push cs for manual-far]
+        call target
+
+    The call leaves its result pointer on the stack (only
+    the explicit args pop - the hidden result reclaims at
+    frame teardown), threading the destination exactly
+    like copy/append cores. `ret_plus` maps each
+    result-taking callee to its popped bytes plus the
+    result pointer (4); callees without one never match.
+    The temp depth and the argument shapes return raw;
+    the caller validates names and capacities.
+    """
+    arm = lea_str_arm(insns, index)
+    if arm is None:
+        return None
+    temp, _ = arm
+    try:
+        hit = call_with_args(insns, index, span_starts,
+                             ret_plus, paragraph)
+    except Exception:
+        hit = None
+    if hit is None:
+        return None
+    target, args, length = hit
+    if not args or args[0][2] != index:
+        return None
+    return temp, target, args, length
+
+
 def str_expr_append(insns: List[Insn], index: int,
                     helpers: Dict[int, HelperShape]
                     ) -> Optional[Tuple[Tuple[str, int], int]]:

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
 from .data_layout import gap_filler_type, gap_filler_types
-from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_cond_text,
+from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_chain, arith_cond_text,
                       arith_test, assign_call, assign_local_call, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       bytefed_cond, call_with_args, check_then_body,
@@ -37,7 +37,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _label_decl, and_chain, arith_co
                       repeat_exit_text,
                       shortenable_jump,
                       str_chain_arm, str_const_assign, indexed_str_assign,
-                      str_eq_cmp, str_expr_append, str_expr_chain,
+                      str_eq_cmp, str_expr_append, str_expr_calldef,
+                      str_expr_chain,
                       str_expr_def, str_expr_tail, str_num_call,
                       sweep_table_bounds, sweep_table_uses,
                       word_arith_assign, word_const_assign,
@@ -659,6 +660,21 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                 order.append(value)
             return _pas_string_literal(record_text[value])
         return None
+    return None
+
+
+def _result_decl_text(slots: Tuple) -> Optional[str]:
+    """Return-type suffix for string-function callees, else None.
+
+    A hidden string-result slot declares its procedure as
+    a `function` returning string (game 0D57:6912, probe
+    R1 in build/tmp/funcresult_probe.py); anything else
+    stays a procedure. Only string results spell - other
+    result kinds have no observed callers.
+    """
+    for slot in slots:
+        if getattr(slot, "is_result", False):
+            return "string" if slot.typename == "string" else None
     return None
 
 
@@ -1746,6 +1762,95 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return False
         return True
 
+    def _calldef_chain(pos):
+        # A chain opened by a string-function call (see
+        # str_expr_calldef): the result-ptr temp, a callee
+        # with a string result slot, true arguments rendered
+        # like caller rows - then accumulator appends and
+        # the assignback exactly like str_expr_chain.
+        # Returns its tuple shape with a ("call", target,
+        # texts) head part, else None. Weak like the plain
+        # chain; failures fall through.
+        ret_plus = {}
+        for target, slots in ctx.params.items():
+            if any(s.is_result and s.typename == "string"
+                   for s in slots):
+                ret_plus[target] = sum(
+                    s.size for s in slots if not s.is_result) + 4
+        if not ret_plus:
+            return None
+        try:
+            hit = str_expr_calldef(
+                instructions, pos, set(ctx.spans), ret_plus,
+                ctx.helpers, ctx.paragraph)
+        except Exception:
+            hit = None
+        if hit is None:
+            return None
+        temp, target, args, deflen = hit
+        slots = ctx.params.get(target)
+        if slots is None:
+            return None
+        result = next((s for s in slots if s.is_result), None)
+        if result is None or result.typename != "string":
+            return None
+        # P-names and forwards cover every span start (see
+        # the interface/implementation forward blocks), so
+        # no entries check: the recognizer already matched
+        # a located span.
+        declarable = [s for s in slots
+                      if not s.is_link and not s.is_result]
+        if len(args) - 1 != len(declarable):
+            return None
+        texts = []
+        cursor = pos + 3
+        for slot, (kind, pushes, _) in zip(declarable, args[1:]):
+            if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
+                    or (slot.size in (4, 6)
+                        and (kind, pushes) != ("far", 2)):
+                return None
+            text = _param_arg_text(instructions, cursor, slot,
+                                   ctx.variables, ctx.record_text,
+                                   ctx.prefix, found.order,
+                                   ctx.frame_locals, ctx.slots)
+            if text is None:
+                return None
+            texts.append(text)
+            if kind == "word":
+                cursor += 2 \
+                    if instructions[cursor].mnemonic == "mov" \
+                    else 1
+            else:
+                cursor += 3
+        parts = [("call", target, tuple(texts))]
+        apos = _adv_chain(instructions, pos, deflen)
+        if apos is None:
+            return None
+        while True:
+            try:
+                got = str_expr_append(instructions, apos, ctx.helpers)
+            except Exception:
+                got = None
+            if got is None:
+                break
+            (src_kind, src_val), alen = got
+            apos = _adv_chain(instructions, apos, alen)
+            if apos is None:
+                return None
+            parts.append(("src", src_kind, src_val))
+        try:
+            got = str_expr_tail(instructions, apos, ctx.helpers)
+        except Exception:
+            return None
+        if got is None:
+            return None
+        dst_kind, dst, maxlen, taillen = got
+        stop = _adv_chain(instructions, apos, taillen)
+        if stop is None:
+            return None
+        length = sum(len(ins.raw) for ins in instructions[pos:stop])
+        return temp, parts, dst_kind, dst, maxlen, length
+
     def attempt_expr_chain(pos):
         first = instructions[pos]
         # One string-expression chain, matched atomically
@@ -1765,7 +1870,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         except Exception:
             got = None
         if got is None:
-            return "next"
+            got = _calldef_chain(pos)
+            if got is None:
+                return "next"
         temp, parts, dst_kind, dst, maxlen, byte_length = got
         stop = take(pos, byte_length)
         if stop is None:
@@ -1809,6 +1916,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     return "next"
                 rendered.append(
                     f"Copy({src_text}, {idx_text}, {cnt_text})")
+            elif part[0] == "call":
+                _, target, texts = part
+                rendered.append(
+                    f"P{target:04X}({', '.join(texts)})")
             else:
                 src_text = _str_src_text(part[1], part[2])
                 if src_text is None:
@@ -6164,6 +6275,7 @@ def reconstruct_linked_unit(
                                          ret_of, far_of, streams,
                                          pops)
     headers: List[str] = []
+    functs: List[Optional[str]] = []
     var_sections: List[List[Tuple[str, str, int]]] = []
 
     def partial_fallback(procedure: str, insns: Sequence[Insn],
@@ -6175,6 +6287,7 @@ def reconstruct_linked_unit(
             list(insns), code_units, unit_entries, system_seg)]
         procedures.append(procedure)
         headers.append("")
+        functs.append(None)
         var_sections.append([])
         bodies.append((lines, {}))
         needs_check.append(needs)
@@ -6328,6 +6441,7 @@ def reconstruct_linked_unit(
         source_lines = [line.text for line in source_ids]
         procedures.append(procedure)
         headers.append(param_decl_text(slots))
+        functs.append(_result_decl_text(slots))
         var_sections.append(var_decls)
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)
@@ -6370,7 +6484,8 @@ def reconstruct_linked_unit(
                     and ins.branch_target not in entries:
                 forward_privates.add(ins.branch_target)
     publics = set(entries) | forward_privates
-    for start, procedure, header in zip(starts, procedures, headers):
+    for start, procedure, header, funct in zip(
+            starts, procedures, headers, functs):
         # Interface publics are the observed entries plus any
         # private span a same-unit call names before its
         # definition (TPC is single-pass; backward references
@@ -6381,7 +6496,10 @@ def reconstruct_linked_unit(
         # either way.
         if start not in publics:
             continue
-        lines.append(f"procedure {procedure}{header};")
+        if funct is None:
+            lines.append(f"procedure {procedure}{header};")
+        else:
+            lines.append(f"function {procedure}{header}: {funct};")
     lines.append("implementation")
     if dependencies:
         lines.append("uses " + ", ".join(dependencies) + ";")
@@ -6390,15 +6508,19 @@ def reconstruct_linked_unit(
     state = True
     span_procs = list(zip(starts, procedures))
     for (start, procedure), (source_lines, pascal_labels), needs, \
-            header, decls in zip(span_procs, bodies, needs_check,
-                                 headers, var_sections):
+            header, funct, decls in zip(span_procs, bodies, needs_check,
+                                       headers, functs, var_sections):
         if needs != state:
             lines.append("{$S+}" if needs else "{$S-}")
             state = needs
-        if start in publics:
-            lines.append(f"procedure {procedure}{header};")
+        if funct is None:
+            head = f"procedure {procedure}{header};"
         else:
-            lines.append(f"procedure {procedure}{header}; far;")
+            head = f"function {procedure}{header}: {funct};"
+        if start in publics:
+            lines.append(head)
+        else:
+            lines.append(head[:-1] + "; far;")
         if decls:
             # Locals TPC rebuilds from declarations (probes
             # LOC/FRM/TMP): named string buffers plus pad

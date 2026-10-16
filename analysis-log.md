@@ -5495,3 +5495,12 @@ and (25, 0) throughout and are omitted.
   string result - the call is a function-result chain,
   like 0D57:596A's 1F34 call). Static 316 green, DOSBox
   80/2 green.
+- Call-defined chains 2026-10-16: a string-function call
+  opens a chain accumulator (probe R1 in
+  build/tmp/funcresult_probe.py banks the result-pointer
+  threading: the call leaves its result arm on the stack
+  like copy/append cores). The definer renders the call
+  through the callee interface; string-result callees
+  declare as functions. 0D57 40/49 to 41/49 (3E3E
+  `L14 := P6912(A0) + ';'`). Static 319 green, DOSBox
+  80/2 green.
