@@ -5741,3 +5741,11 @@ and (25, 0) throughout and are omitted.
   (single lines byte-stable, only over-long fold). One
   giant Write converts; demand 20 to 12 with WriteLong
   residues at zero.
+- String-variable Write values 2026-10-16: `mov di, var ;
+  push ds ; push di` string arms rendered only from
+  literals, leaving three single-value WriteLns raw. The
+  grammar covered variables all along (probe W678); both
+  qualifiers now spell string variables with no literal
+  and no drop, the narrow path stays cs-only, and the
+  Error-124 charge matches literal args. Demand 12 to 5
+  with every Write-family helper at zero.

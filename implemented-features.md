@@ -1368,3 +1368,12 @@ interior call, and the body path folds over-long
 statements through _fold_call like chunks. Game BOMBKI
 converts one giant Write; demand 20 to 12, WriteLong
 residues zero.
+
+## String-variable Write values (TP 7.0)
+
+`mov di, var ; push ds ; push di` string arms spell
+string variables with no literal and no drop (probe
+W678 covered the grammar; only qualifiers lagged);
+the narrow 1-arg path stays cs-only. Game BOMBKI
+converts three WriteLns; demand 12 to 5, Write helpers
+zero.

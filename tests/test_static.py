@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2369, 2573)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2372, 2539)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -3770,7 +3770,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 613
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 615
     # 106 pre-entry plus body then-block compares plus 27
     # `WYJSCIE ... goto LF5C2` dispatch (stale goto indexes
     # once dissolved them all; re-resolved by site, the late
@@ -3801,7 +3801,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 613
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 615
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" not in text
@@ -6456,22 +6456,18 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 12
+    assert len(calls) == 5
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
     """Per-helper demand behind the 1869 ratchet, plus the unit retained.
 
-    Write-family helpers dominate (0291/0701/05DD/0789:
-    the body and pre-entry-chunk Write/WriteLn bulk, the char
-    arm converting with its statement); the Read pair
-    (06C6/059D/05FE) converts whole, leaving string
-    equality, StackCheck prologues in assembler chunks, and
-    single-digit Random/Insert/divide residue. Conversions
-    string equality, StackCheck prologues in assembler chunks, and
-    single-digit Read/Random/Insert/divide residue. Conversions
-    update this ledger entry by entry; while any entry is nonzero
-    the TPD1C71 PAS+OBJ pair stays in the bundle.
+    All Write-family helpers read zero (0291/0701/05DD/0789
+    plus char/Read arms converted whole); what remains is
+    string equality, StackCheck prologues in assembler
+    chunks, and single-digit Random residue. Conversions
+    update this ledger entry by entry; while any entry is
+    nonzero the TPD1C71 PAS+OBJ pair stays in the bundle.
     """
     import re
     from collections import Counter
@@ -6486,7 +6482,6 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 2, "0701": 3, "05DD": 2,
         "09D7": 3,
         "0BE4": 2,
     }
@@ -7438,8 +7433,9 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
     sw, swl = _write_stmt_sites(split.pre_entry, pre_relocs, helpers)
-    assert len(sw) == 151
-    assert all(not (len(groups) == 1 and groups[0][0] == "str" and ln)
+    assert len(sw) == 152
+    assert all(not (len(groups) == 1 and groups[0][0] == "str"
+                   and groups[0][1] == "cs" and ln)
                for _, groups, ln, _ in sw.values())
     var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
     # Same byte-cell rule as the pipeline (unqualified here):
@@ -7459,7 +7455,7 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
     multi = _qualify_chunk_write_stmts(
         sw, text_names, {**lits, **swl}, var_names, targets, spans)
-    assert len(multi) == 150
+    assert len(multi) == 152
     want = {
         0x0883: "  WriteLn('SMACZNY POLANY LIKIEREM PACZEK', G01A0:10);",
         0x0DCB: "  WriteLn('JESTES NA PIERWSZYM LEVELU A DO NASTEPNEGO "
@@ -10238,7 +10234,8 @@ def test_chunk_writeln_demand_and_disjointness(bombki_analysis):
     from tpdecomp.reconstruct import _qualify_chunk_write_stmts, \
         _write_stmt_sites
     sw, swl = _write_stmt_sites(split.pre_entry, pre_relocs, helpers)
-    assert all(not (len(groups) == 1 and groups[0][0] == "str" and ln)
+    assert all(not (len(groups) == 1 and groups[0][0] == "str"
+                   and groups[0][1] == "cs" and ln)
                for _, groups, ln, _ in sw.values())
     multi = _qualify_chunk_write_stmts(
         sw, text_names, {**lits, **swl}, var_names, targets, spans)

@@ -497,10 +497,13 @@ def _write_stmt_sites(data: bytes, relocs: Set[int],
                 # The 1-arg WriteLn shape belongs to the narrow
                 # path (writeln_call/chunk_writes); this family
                 # is multi-group only, so the maps stay disjoint.
-                continue
+                # String-variable groups never take the narrow
+                # path (cs literals only), so they stay here.
+                if groups[0][1] == "cs":
+                    continue
             sites[group[n].addr] = (file_off, groups, is_writeln, length)
             for part in groups:
-                if part[0] == "str":
+                if part[0] == "str" and part[1] == "cs":
                     literals.setdefault(part[2], text.get(part[2], b""))
     return sites, {off: value for off, value in literals.items() if value}
 
@@ -1182,6 +1185,15 @@ def _qualify_chunk_write_stmts(
         for part in groups:
             kind = part[0]
             if kind == "str":
+                if part[1] == "ds":
+                    # String variable (probe W678): no literal,
+                    # no drop - see the body path.
+                    entry = var_names.get(part[2])
+                    if entry is None or entry[1] != "string":
+                        parts = []
+                        break
+                    parts.append(entry[0])
+                    continue
                 if part[1] != "cs":
                     parts = []
                     break
@@ -1431,6 +1443,17 @@ def _body_write_sites(
         for group in raw_groups:
             kind = group[0]
             if kind == "str":
+                if group[1] == "ds":
+                    # String variable (probe W678 in
+                    # build/tmp/): no literal names it, so no
+                    # record drops - the variable stays declared.
+                    entry = var_names.get(group[2])
+                    if entry is None or entry[1] != "string":
+                        parts = []
+                        break
+                    parts.append(entry[0])
+                    metric.append(("svar", group[2]))
+                    continue
                 text = literals.get(group[2])
                 if text is None:
                     parts = []
@@ -3709,11 +3732,11 @@ def _write_extra_cost(
         groups: Tuple[Tuple[str, int], ...]) -> float:
     """Error 124 metric charge of a converted Write/WriteLn
     statement beyond the generic statement terms."""
-    counts = {"str": 0, "long": 0, "char": 0}
+    counts = {"str": 0, "long": 0, "char": 0, "svar": 0}
     for kind, _ in groups:
         counts[kind] += 1
     return (_WRITE_BASE_EXTRA
-            + _WRITE_ARG_EXTRA[0] * counts["str"]
+            + _WRITE_ARG_EXTRA[0] * (counts["str"] + counts["svar"])
             + _WRITE_ARG_EXTRA[1] * counts["long"]
             + _WRITE_ARG_EXTRA[2] * counts["char"])
 
