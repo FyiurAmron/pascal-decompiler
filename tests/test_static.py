@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2367, 2624)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2369, 2573)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -1571,7 +1571,9 @@ def test_write_stmt_width_and_computed_shapes(bombki_analysis):
     shapes = {0x789: HelperShape("text_write_long", 6, True, ""),
               0x5DD: HelperShape("text_writeln", 4, True, ""),
               0x5FE: HelperShape("text_write_close", 4, True, ""),
-              0x291: HelperShape("io_check", 0, False, "")}
+              0x291: HelperShape("io_check", 0, False, ""),
+              0x7BD: HelperShape("long_mul", 0, False, ""),
+              0xBE4: HelperShape("random_limit", 2, False, "")}
     call = lambda off: b"\x9a" + off.to_bytes(2, "little") + b"\x71\x1c"  # noqa: E731
     setup = bytes.fromhex("bfa2071e57")
     tail = call(0x789) + call(0x5FE) + call(0x291)
@@ -1621,6 +1623,19 @@ def test_write_stmt_width_and_computed_shapes(bombki_analysis):
         (("add", ("mem", 0x190), ("imm", 12), 0),)
     assert run("a18e01" "2d1800" "99525031c050")[1] == \
         (("sub", ("mem", 0x18E), ("imm", 24), 0),)
+    # Div-1 folding, long-mul, and random-minus values (probes
+    # MULHUNT/LONGMUL/MONSTR): the fold keeps a vestigial cwd,
+    # Integer-times-LongInt calls its core, Random-minus threads
+    # the call interior with set-bit forms.
+    assert run("b80a00" "f7267000" "99525031c050")[1] == \
+        (("div1", ("imm", 10), ("mem", 0x70), 0),)
+    assert run("a18c01" "99" "8b0e1a02" "8b1e1c02" "9abd07711c"
+               "5250" "31c050")[1] == \
+        (("lmul", 0x18C, 0x21A, 0),)
+    assert run("a17000" "d1e0" "50" "9ae40b711c"
+               "31d2" "8bc8" "8bda" "b81400" "f7267000" "99"
+               "2bc1" "1bd3" "5250" "31c050")[1] == \
+        (("randsub", 0x70, 20, 0),)
     # Live BOMBKI sites hit with identical structure.
     from tpdecomp.mz import parse_mz
     from tpdecomp.helpers import shape_offsets
@@ -3755,7 +3770,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 612
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 613
     # 106 pre-entry plus body then-block compares plus 27
     # `WYJSCIE ... goto LF5C2` dispatch (stale goto indexes
     # once dissolved them all; re-resolved by site, the late
@@ -3786,7 +3801,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 612
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 613
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" not in text
@@ -6441,7 +6456,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 20
+    assert len(calls) == 12
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -6471,9 +6486,9 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 3, "0701": 6, "05DD": 3, "0789": 2,
+        "0291": 2, "0701": 3, "05DD": 2,
         "09D7": 3,
-        "0BE4": 3,
+        "0BE4": 2,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
     assert "_TPD1C71.PAS" not in bundle

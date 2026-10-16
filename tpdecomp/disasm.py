@@ -4751,7 +4751,9 @@ def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
     the multiply), `(A + B) * 4` (plus two `shl ax, 1`),
     `A * 2` and `A * 4` (one and two shifts), `A + 2` (two
     `inc ax`), `M div I` (mem over cx-fed imm divide
-    with the cwd pair, probe DIVW), and `(I - M) +
+    with the cwd pair, probe DIVW), `(I * M) div 1` (the
+    div-1 fold leaves the product plus a vestigial `cwd`,
+    probe MULHUNT), and `(I - M) +
     ShortInt(B)` (byte widened and stashed in dx with the
     set-bit direction forms, probes DXDIR/DXSHL - the
     doubled form adds `shl ax, 1` after the widen). The mov
@@ -4781,6 +4783,14 @@ def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
             right = _arith_operand(second, "add")
             if right is not None and left[0] == "mem":
                 return ("add", left, right)
+            if len(second) == 4 and second[:2] == b"\xf7\x26":
+                # `(I * M) div 1` (probe MULHUNT in
+                # build/tmp/mulhunt_probe.py): the div-1 fold
+                # leaves the product plus a vestigial `cwd`
+                # (which the caller parsed as the long tail,
+                # so plain products never reach this arm).
+                return ("div1", left,
+                        ("mem", int.from_bytes(second[2:4], "little")))
         return None
     if len(raws) == 3:
         first, second, third = raws
@@ -4898,9 +4908,11 @@ def write_stmt(insns: List[Insn], index: int,
     ("sub", left, right), ("add", left, right), ("mul", left,
     right, factor), ("add4", left, right), ("shl", off),
     ("shl4", off), ("inc2", off), ("div", left, right),
+    ("div1", left, right),
     ("lmul", intoff, longoff, width),
     ("dxsub", byteoff, imm, memoff, width),
     ("dxshl", byteoff, imm, memoff, width),
+    ("randsub", memoff, const, width),
     ("char", byte): computed
     subgroups carry ("mem", offset) or ("imm", value)
     operands, and widths are 0 for default. Helpers match by fingerprint, not offset; the three far
@@ -5153,6 +5165,71 @@ def write_stmt(insns: List[Insn], index: int,
                             used.extend(insns[pos + 7:pos + 9])
                             used.append(call)
                             pos += 10
+                            continue
+        # Random-minus group: `mov ax, [G] ; shl ax, 1 ;
+        # push ax ; call Random ; xor dx, dx ; mov cx, ax ;
+        # mov bx, dx ; mov ax, N ; mul [G] ; cwd ;
+        # sub ax, cx ; sbb dx, bx` (probe MONSTR in
+        # build/tmp/monstr_probe.py: `N * G - Random(G * 2)`
+        # evaluates the call first and threads the set-bit
+        # forms) - a const product minus a Random product.
+        if pos + 17 <= total:
+            window = insns[pos:pos + 14]
+            first = window[0]
+            mem = int.from_bytes(first.raw[1:3], "little") \
+                if first.mnemonic == "mov" and not first.reloc \
+                and len(first.raw) == 3 and first.raw[:1] == b"\xa1" \
+                else None
+            rest = (
+                (1, "shl", b"\xd1\xe0"),
+                (2, "push", b"\x50"),
+                (4, "xor", b"\x31\xd2"),
+                (5, "mov", b"\x8b\xc8"),
+                (6, "mov", b"\x8b\xda"),
+                (9, "cdq", b"\x99"),
+                (10, "sub", b"\x2b\xc1"),
+                (11, "sbb", b"\x1b\xd3"))
+            if mem is not None and all(
+                    window[k].mnemonic == want
+                    and not window[k].reloc
+                    and window[k].raw == opcode
+                    for k, want, opcode in rest) \
+                    and window[3].mnemonic == "lcall" \
+                    and window[3].far_call is not None \
+                    and window[7].mnemonic == "mov" \
+                    and not window[7].reloc \
+                    and len(window[7].raw) == 3 \
+                    and window[7].raw[:1] == b"\xb8" \
+                    and window[8].mnemonic == "mul" \
+                    and not window[8].reloc \
+                    and len(window[8].raw) == 4 \
+                    and window[8].raw[:2] == b"\xf7\x26" \
+                    and int.from_bytes(window[8].raw[2:4],
+                                       "little") == mem:
+                rcall = window[3]
+                rfound = helpers.get(rcall.far_call[1]) \
+                    if rcall.far_call is not None else None
+                if rfound is not None \
+                        and rfound.name == "random_limit":
+                    width_at = _width_at(insns, pos + 14, total)
+                    if width_at is not None:
+                        width, _ = width_at
+                        call = insns[pos + 16]
+                        found = helpers.get(call.far_call[1]) \
+                            if call.far_call is not None \
+                            else None
+                        if call.mnemonic == "lcall" \
+                                and found is not None \
+                                and found.name == "text_write_long":
+                            groups.append((
+                                "randsub", mem, int.from_bytes(
+                                    window[7].raw[1:3], "little"),
+                                width))
+                            used.extend(window[:12])
+                            used.extend(window[12:14])
+                            used.extend(insns[pos + 14:pos + 16])
+                            used.append(call)
+                            pos += 17
                             continue
         # Frame-long group: `mov ax, [bp-N]` plus the same
         # `cdq` tail (probe W9 in

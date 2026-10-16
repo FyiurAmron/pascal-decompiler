@@ -1211,7 +1211,8 @@ def _qualify_chunk_write_stmts(
                 parts.append(f"ShortInt({entry[0]})"
                              + (f":{width}" if width else ""))
             elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2",
-                            "div", "lmul", "dxsub", "dxshl"):
+                            "div", "div1", "lmul", "dxsub", "dxshl",
+                            "randsub"):
                 rendered = _computed_text(part, var_names)
                 if rendered is None:
                     parts = []
@@ -1310,6 +1311,12 @@ def _computed_text(group, var_names
             return None
         base, anchor = pair
         return f"{base}{suffix}", anchor
+    if kind == "div1":
+        pair = binary(group[1], group[2], "*")
+        if pair is None:
+            return None
+        base, anchor = pair
+        return f"({base}) div 1{suffix}", anchor
     if kind in ("dxsub", "dxshl"):
         got = [operand(op) for op in group[1:4]]
         if any(part is None for part in got):
@@ -1319,6 +1326,13 @@ def _computed_text(group, var_names
         anchor = manchor if manchor is not None else banchor
         times = " * 2" if kind == "dxshl" else ""
         return f"{immtext} - {mtext} + {btext}{times}{suffix}", anchor
+    if kind == "randsub":
+        entry = var_names.get(group[1])
+        if entry is None or entry[1] != "integer":
+            return None
+        imm = group[2] - 0x10000 if group[2] >= 0x8000 else group[2]
+        return (f"{imm} * {entry[0]} - Random({entry[0]} * 2){suffix}",
+                group[1])
     if kind == "lmul":
         intentry = var_names.get(group[1])
         longentry = var_names.get(group[2])
@@ -1342,7 +1356,8 @@ def _body_write_sites(
         var_names: Dict[int, Tuple[str, str]],
         literals: Dict[int, bytes]
 ) -> Tuple[Dict[int, Tuple[int, Tuple[Tuple[str, int], ...],
-                                    bool, int, Tuple[int, ...], str]],
+                                    bool, int, Tuple[int, ...],
+                                    Tuple[str, ...]]],
            Set[int]]:
     """Convertible body Write/WriteLn sites and their droppable records.
 
@@ -1441,7 +1456,8 @@ def _body_write_sites(
                              + (f":{width}" if width else ""))
                 metric.append(("long", group[1]))
             elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2",
-                            "div", "lmul", "dxsub", "dxshl"):
+                            "div", "div1", "lmul", "dxsub", "dxshl",
+                            "randsub"):
                 rendered = _computed_text(group, var_names)
                 if rendered is None:
                     parts = []
@@ -1458,13 +1474,14 @@ def _body_write_sites(
         if not parts:
             continue
         groups = tuple(metric)
-        statement = (f"  {'WriteLn' if is_writeln else 'Write'}("
-                     f"{_file_argument(text_names[file_off], file_off)}"
-                     f"{', '.join(parts)});")
-        if len(statement) > 127:
+        from .unit_reconstruct import _fold_call
+        opener = (f"  {'WriteLn' if is_writeln else 'Write'}("
+                  f"{_file_argument(text_names[file_off], file_off)}")
+        folded = _fold_call(opener, parts, ");", single_cap=116)
+        if any(len(line) > 120 for line in folded):
             continue
         sites[first.addr] = (file_off, groups, is_writeln,
-                             length, taken, statement)
+                             length, taken, tuple(folded))
         ranges.append((n, n + len(taken)))
     # Drop+hoist: a record drops only while every `mov di` that names
     # it sits inside a converted range - a surviving reference would
@@ -6552,9 +6569,10 @@ def _body_items(split: Split, labels: Dict[int, str],
                 items.append(_Line(f"  {labels[i.addr]}:",
                                    defs=(i.addr,)))
             _, groups, _, length, _, statement = write_sites[i.addr]
-            items.append(_Line(statement, nbytes=length,
+            items.append(_Line(statement[0], nbytes=length,
                                stmt=True,
                                extra_cost=_write_extra_cost(groups)))
+            items.extend(_Line(line, cont=True) for line in statement[1:])
             continue
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))

@@ -895,7 +895,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 612
+                          sources["BOMBKI"], re.M)) == 613
     # Fused `and` headers keep every condition text once, so
     # condition tallies count occurrences in non-or `if` lines
     # (game literals never hold ` or ` or ` and `, verified;
@@ -1576,6 +1576,21 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     converted += sum(len(groups) + 2
                      for _, groups, _, _, _, _
                      in body_write_sites.values())
+    # Groups with interior helper calls (long-mul, random-minus)
+    # move one extra fixup each beyond the WriteLong arm. The
+    # normalized metric keeps one entry per group, so count the
+    # taken calls directly: every taken far call into System
+    # moves, and the grammar admits no other calls.
+    body_insns = {ins.addr: ins for ins in split.body}
+    converted += sum(
+        sum(1 for addr in taken
+            if body_insns.get(addr) is not None
+            and body_insns[addr].mnemonic == "lcall"
+            and body_insns[addr].far_call is not None
+            and body_insns[addr].far_call[0] == original_system_seg)
+        - (len(groups) + 2)
+        for _, groups, _, _, taken, _
+        in body_write_sites.values())
     # Or-chain disjuncts move one str_eq fixup each from the blob
     # to TPC's System segment (probe ORCHAIN: je-to-body per `=`
     # disjunct, jne-to-join terminal). Parenthesized disjuncts
