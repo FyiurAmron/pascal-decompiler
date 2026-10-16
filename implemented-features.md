@@ -1329,3 +1329,11 @@ outrank accidental longer chains in table selection
 from a preliminary disassembly). Nothing new is
 admitted and unreferenced runs keep their order. Game
 BOMBKI demand 132 to 87.
+
+## Small-add imm16 always (TP 7.0)
+
+Ax-register adds/subs take the imm16 form on both
+toolchains for every non-negative value (probes ADDENC
+and the WWIDE2 rerun refute the imm8-only reading).
+Game BOMBKI converts three more chunk statements;
+demand 87 to 78.

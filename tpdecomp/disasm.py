@@ -4718,14 +4718,13 @@ def _arith_operand(raw: bytes, op: str) -> Optional[Tuple[str, int]]:
 
     Item 4 statement catalog. `op` selects the polarity:
     direct-memory operands plus immediates whose encoding TPC
-    would itself emit: the imm8 forms (`83 C0` / `83 E8`)
-    only for values fitting a signed byte, the imm16 forms
-    (`05` / `2D`) otherwise (probes WWIDE/WWIDE2 in
-    build/tmp/). A short encoding carrying an out-of-range
-    value, or vice versa (BOMBKI's `add ax, 000Ch`),
-    declines - TPC would regenerate different bytes. Imm8
-    values return signed; imm16 return raw (the renderer
-    signed-formats).
+    would itself emit: ax-register adds/subs always take the
+    imm16 forms (`05` / `2D`) on both toolchains (probes
+    ADDENC in build/tmp/addenc_probe.py and the WWIDE2
+    rerun - even `+12`/`-24` come out imm16, so the older
+    imm8-only reading was a misrecording). The imm8 arms
+    below stay for other positions. Imm8 values return
+    signed; imm16 return raw (the renderer signed-formats).
     """
     mem, imm16, imm8 = {"add": (b"\x03\x06", b"\x05", b"\x83\xc0"),
                         "sub": (b"\x2b\x06", b"\x2d", b"\x83\xe8")}[op]
@@ -4736,7 +4735,7 @@ def _arith_operand(raw: bytes, op: str) -> Optional[Tuple[str, int]]:
         return ("imm", byte - 0x100 if byte >= 0x80 else byte)
     if len(raw) == 3 and raw[:1] == imm16:
         val = int.from_bytes(raw[1:3], "little")
-        if 127 < val < 0xFF80:
+        if val < 0xFF80:
             return ("imm", val)
     return None
 

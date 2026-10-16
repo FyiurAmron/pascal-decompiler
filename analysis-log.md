@@ -5700,3 +5700,13 @@ and (25, 0) throughout and are omitted.
   otherwise unchanged. Demand 132 to 87 (0291 29 to 18,
   0701 45 to 28, 05DD 29 to 18, 0789 23 to 17);
   OTCHLAN census holds.
+- Small-add imm16 always 2026-10-16: game `add ax, 000Ch`
+  and friends looked like a 7.0-codegen pocket (the
+  grammar demanded imm8 for sub-byte values), but probe
+  ADDENC in build/tmp/addenc_probe.py shows both
+  toolchains emitting imm16 for `I + 40` / `I - 24`, and
+  a raw WWIDE2 rerun shows `I + 12` as imm16 too - the
+  imm8-only reading was a misrecording. _arith_operand
+  accepts imm16 across the non-negative range now (the
+  imm8 arms stay dormant). Three more chunk statements
+  convert; demand 87 to 78.

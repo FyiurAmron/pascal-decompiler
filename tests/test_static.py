@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2341, 3044)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2344, 2999)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -1598,8 +1598,8 @@ def test_write_stmt_width_and_computed_shapes(bombki_analysis):
         (("shl", 0x18C, 0),)
     assert run("a18c01" "c1e002" "99525031c050")[1][0][0] == "long*"
     # Additive values (probe WWIDE2): mem-plus-mem, immediates in
-    # TPC's own encoding (imm8 only for signed-byte range),
-    # times-four, plus-two, and the add-then-shift combo.
+    # TPC's own encoding (ax-reg adds/subs take imm16 on both
+    # toolchains), times-four, plus-two, and the add-then-shift combo.
     assert run("a19c01" "03069c01" "99525031c050")[1] == \
         (("add", ("mem", 0x19C), ("mem", 0x19C), 0),)
     assert run("a15201" "83c00c" "99525031c050")[1] == \
@@ -1614,11 +1614,13 @@ def test_write_stmt_width_and_computed_shapes(bombki_analysis):
         (("inc2", 0x18C, 0),)
     assert run("a19c01" "050028" "d1e0d1e0" "99525031c050")[1] == \
         (("add4", ("mem", 0x19C), ("imm", 0x2800), 0),)
-    # Wrong-encoding immediates fall back (BOMBKI carries both):
-    # `add ax, 000Ch` and `sub ax, 0018h` are imm16 forms TPC
-    # would emit as imm8.
-    assert run("a19001" "050c00" "99525031c050")[1][0][0] == "long*"
-    assert run("a18e01" "2d1800" "99525031c050")[1][0][0] == "long*"
+    # Small-value imm16 forms parse (both toolchains emit
+    # imm16 for ax-reg adds/subs: probes ADDENC and the WWIDE2
+    # rerun refute the older imm8-only reading).
+    assert run("a19001" "050c00" "99525031c050")[1] == \
+        (("add", ("mem", 0x190), ("imm", 12), 0),)
+    assert run("a18e01" "2d1800" "99525031c050")[1] == \
+        (("sub", ("mem", 0x18E), ("imm", 24), 0),)
     # Live BOMBKI sites hit with identical structure.
     from tpdecomp.mz import parse_mz
     from tpdecomp.helpers import shape_offsets
@@ -3753,7 +3755,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 597
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 600
     # 106 pre-entry plus body then-block compares plus 27
     # `WYJSCIE ... goto LF5C2` dispatch (stale goto indexes
     # once dissolved them all; re-resolved by site, the late
@@ -3784,7 +3786,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 597
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 600
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" not in text
@@ -6439,7 +6441,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 87
+    assert len(calls) == 78
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -6469,7 +6471,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 18, "0701": 28, "05DD": 18, "0789": 17,
+        "0291": 15, "0701": 28, "05DD": 15, "0789": 14,
         "09D7": 3,
         "0BE4": 3,
     }
@@ -7441,7 +7443,7 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
     multi = _qualify_chunk_write_stmts(
         sw, text_names, {**lits, **swl}, var_names, targets, spans)
-    assert len(multi) == 135
+    assert len(multi) == 138
     want = {
         0x0883: "  WriteLn('SMACZNY POLANY LIKIEREM PACZEK', G01A0:10);",
         0x0DCB: "  WriteLn('JESTES NA PIERWSZYM LEVELU A DO NASTEPNEGO "
