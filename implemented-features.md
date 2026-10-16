@@ -1259,3 +1259,15 @@ both toolchains, default and explicit widths); chunk
 and body qualifiers render byte cells as
 `ShortInt(B024C[i])`. Game BOMBKI converts 14 chunk
 statements; demand 241 to 186 (WriteChar arm included).
+
+## Goto index re-resolution by site (TP 7.0)
+
+Emission-time line indexes go stale across
+_elide_braces (deletes) and the num-goto dissolve
+(inserts); the suffix rule re-resolves dispatch goto
+positions by site address before metering. Stale indexes
+had left converted goto lines inside the splitter's cut
+chain, inflating every F5C2 tail past the Error-124 cap
+and reverting wrong lines. Game BOMBKI converts 27
+`if G0564='WYJSCIE' then goto LF5C2` dispatch gotos;
+demand 186 to 159.

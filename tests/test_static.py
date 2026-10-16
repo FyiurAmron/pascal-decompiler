@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2287, 3795)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2315, 3472)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -3755,15 +3755,15 @@ def test_plain_span16_converts_ifs(bombki_text):
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
     assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 584
-    # 106 pre-entry plus 158 body then-block compares; the 23
-    # far-goto exits dissolve back to assembler bytes through
-    # far-goto feedback (test_body_string_ifs_emit pins the
-    # shape coverage); `<>` has no body sites. Fused `and`
+    # 106 pre-entry plus body then-block compares plus 27
+    # `WYJSCIE ... goto LF5C2` dispatch (stale goto indexes
+    # once dissolved them all; re-resolved by site, the late
+    # tails fit); `<>` has no body sites. Fused `and`
     # headers keep every condition text once, so tallies count
     # occurrences in non-or `if` lines, not line heads.
     if_lines = [line for line in text.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
-    assert sum(line.count("G0564 = '") for line in if_lines) == 296
+    assert sum(line.count("G0564 = '") for line in if_lines) == 322
     assert sum(line.count("G0564 <> '") for line in if_lines) == 19
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
@@ -5696,10 +5696,10 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
 
     All 199 body str_eq sites compare G0564 against code-segment
     records (60 distinct literals, none hoisted, none empty);
-    158 convert to then-block `if` conditions and 23 to
-    `if = then goto End` dispatch (the rest fail branch/label/
-    crossing rules or belong to or-chains, which need more than
-    one statement). Nested conditions fuse to `and` chains
+    then-block `if` conditions plus 28 `if = then goto End`
+    dispatch gotos (the rest fail branch/label/crossing rules
+    or belong to or-chains, which need more than one
+    statement). Nested conditions fuse to `and` chains
     (byte-identical per probe ANDMATRIX), so tallies count
     conditions, not header lines. Literals stay as db records while TPC
     hoists its own copies - each site moves exactly one fixup
@@ -5740,7 +5740,7 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
     assert (sum(line.count("G0564 = '") for line in if_lines)
-            + sum(line.count("G0564 <> '") for line in if_lines)) == 288 + 27
+            + sum(line.count("G0564 <> '") for line in if_lines)) == 322 + 19
     assert "if G0564 = 'KUP PACZEK' then begin" in found
     assert "if G0564 <> 'LISTA' then begin" in found
     # Or-chain disjuncts never convert alone (their terminal jump
@@ -6435,7 +6435,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 186
+    assert len(calls) == 159
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -6463,7 +6463,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 demand[match.group(1)] += 1
     assert dict(demand) == {
         "0291": 37, "0701": 46, "05DD": 31, "0789": 25,
-        "09D7": 31, "05FE": 1,
+        "09D7": 4, "05FE": 1,
         "0BE4": 3, "059D": 5, "06C6": 5, "07BD": 1, "0900": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
@@ -7520,7 +7520,7 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     cond_gotos = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' "
                               r"then goto L[0-9A-F]+;", line)]
-    assert len(cond_gotos) == 9
+    assert len(cond_gotos) == 36
     assert "TPD1BC4.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 
@@ -7980,8 +7980,9 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # more crossers fall to data (three from body Writes,
     # one from unit-call statements); severed-pair promotion
     # carries four more on existing Pascal labels (two to
-    # LD6C0, two to LF2D9), leaving 86.
-    assert main.count("label in another asm statement") == 86
+    # LD6C0, two to LF2D9); 27 dispatch far-jumps convert
+    # to Pascal gotos on the re-resolved suffix, leaving 59.
+    assert main.count("label in another asm statement") == 59
     assert "        jmp LD6C0" in main.splitlines()
     assert "      jmp LF2D9" in main.splitlines()
     assert "    jne L6AE6" in main.splitlines()

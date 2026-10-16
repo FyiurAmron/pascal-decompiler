@@ -6262,6 +6262,19 @@ def _body_items(split: Split, labels: Dict[int, str],
         items.append(_Line("  end;", stmt=True))
         open_ifs.pop()
     _elide_braces(items)
+    if goto_line_idx:
+        # _elide_braces deletes lines and the num-goto
+        # dissolve above inserts them, so indexes recorded
+        # at emission are stale: re-resolve goto positions
+        # by site address. Stale indexes would leave goto
+        # lines inside the splitter's chain (inflating every
+        # tail past the cap) and revert wrong lines below
+        # (game F5C2 family).
+        _addrs = set(goto_line_idx)
+        goto_line_idx = {}
+        for _k, _line in enumerate(items):
+            if _line.site in _addrs:
+                goto_line_idx[_line.site] = _k
     body_end = split.body[-1].end if split.body else None
     if body_end is not None and body_end in labels:
         items.append(_Line(f"  {labels[body_end]}:", defs=(body_end,)))

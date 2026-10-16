@@ -5592,3 +5592,19 @@ and (25, 0) throughout and are omitted.
   arm rides along in `POROWNYWANIE ... '%'`), WriteLn
   570 to 584, chunk multi 99 to 112 (static multi 114
   to 127). Trial-link gate holds byte-exact.
+- Stale goto indexes dissolved the F5C2 family 2026-10-16:
+  all 29 `if G0564='WYJSCIE' then goto F5C2` body sites
+  became goto candidates (F5C2 is body_end) yet the suffix
+  rule reverted every one with tails metering 34613.9 over
+  the 32700 cap. Instrumentation (settrace snapshots, no
+  file edits) showed the cut-chain bottoming at items-77
+  through the goto lines themselves: goto_line_idx held
+  emission-time indexes, but _elide_braces deletes lines
+  (and the num-goto dissolve inserts them), so the
+  splitter's goto_set missed the real goto lines and every
+  tail chained through them. Fix: re-resolve goto positions
+  by site address after the mutations. 27 of 29 convert
+  (`goto LF5C2`, cross-procedure label accepted by TPC
+  7.01, link byte-exact); demand 186 to 159 (09D7 31 to
+  4). The two remaining F5C2 tails plus two other-target
+  sites stay raw.
