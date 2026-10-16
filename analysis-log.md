@@ -5515,3 +5515,36 @@ and (25, 0) throughout and are omitted.
   partial output and attribution advance past the
   word_const vetoes. Static 322 green, DOSBox 80/2
   green.
+- Computed table-pointer lowerings banked 2026-10-16: probes T1/T2 in
+  build/tmp/tableref_probe.py (`Write(F, Tbl[B])` byte-index,
+  `Write(F, Tbl[W])` word-index over array[0..40] of string[33])
+  reproduce the game shapes byte-for-byte (`mov al,[bp+N];
+  xor ah,ah; mov dx,0x22; mul dx; ...` and `mov ax,0x22;
+  mul mem; ...`). Unusable for 13ED:0x31CA - see next.
+- 0x31CA table undeclareable (proven DS conflict)
+  2026-10-16: 13ED's sweep measures (41, 34, string, 33)
+  at 0x31CA, but OTCHLAN main declares `G31DC: Integer`
+  with native uses (`mov ax,[31DCh]; cdq` Write value,
+  `mov [31DCh], ax` store) in shared DS, and 0x31DC
+  sits inside the table extent. Both readings are
+  evidenced; Pascal cannot overlay them, so 329D, 3475,
+  3776, and 0058 computed table-pointers stay BASM.
+- Empty Insert shape banked 2026-10-16: probe J2 in
+  build/tmp/emptyinsert_probe.py (`Insert('', S, 100)`)
+  reproduces game 0D57:0179 (`mov di,0; push cs; ...;
+  maxlen 100; str_insert`) byte-for-byte; J1 (`S := ''`
+  sized) zeroes the length with no call. 016E still
+  waits on destination decls and carving.
+- Nested function results need dataflow 2026-10-16:
+  0D57:596A threads two call-result temps (append with
+  no pushed src after `call 6912`), but its 1F34 call is
+  a balanced procedure (retf 12, no result slot), so no
+  persisting dest exists there - residue-chasing through
+  manual-far frames is intractable without real stack
+  simulation. Parked under chain-depth dataflow.
+- Caller/callee arity anomaly 2026-10-16: 0D57:4477
+  calls 0x6912 with 10 pushed bytes (S,S,W) while 3E3E
+  passes 6 (result+W) and the slots say (result+W);
+  both link clean (3E3E converts, 4477 pools its call),
+  so recovery merged disagreeing callers imprecisely.
+  Flagged for the entries/interface track, not fixed.
