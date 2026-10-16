@@ -1176,7 +1176,7 @@ def _qualify_chunk_write_stmts(
                 parts.append(f"ShortInt({entry[0]})"
                              + (f":{width}" if width else ""))
             elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2",
-                            "div"):
+                            "div", "lmul"):
                 rendered = _computed_text(part, var_names)
                 if rendered is None:
                     parts = []
@@ -1268,6 +1268,13 @@ def _computed_text(group, var_names
             return None
         base, anchor = pair
         return f"{base}{suffix}", anchor
+    if kind == "lmul":
+        intentry = var_names.get(group[1])
+        longentry = var_names.get(group[2])
+        if intentry is None or intentry[1] != "integer" \
+                or longentry is None or longentry[1] != "longint":
+            return None
+        return f"{intentry[0]} * {longentry[0]}{suffix}", group[1]
     if kind in ("add", "add4"):
         pair = binary(group[1], group[2], "+")
         if pair is None:
@@ -1383,7 +1390,7 @@ def _body_write_sites(
                              + (f":{width}" if width else ""))
                 metric.append(("long", group[1]))
             elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2",
-                            "div"):
+                            "div", "lmul"):
                 rendered = _computed_text(group, var_names)
                 if rendered is None:
                     parts = []

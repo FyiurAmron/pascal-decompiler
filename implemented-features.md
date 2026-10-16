@@ -1299,3 +1299,12 @@ build/tmp/divw_probe.py banks `M div I` byte-for-byte);
 the shared grammar gains a `div` group with renderer
 and both qualifiers. Game BOMBKI converts one chunk
 statement; demand 141 to 137.
+
+## Long-mul Write values (TP 7.0)
+
+`mov ax, [I] ; cwd ; mov cx, [L] ; mov bx, [L+2] ;
+call long_mul` multiplies Integer by LongInt (probe
+LONGMUL in build/tmp/longmul_probe.py banks `I * L`
+byte-for-byte in both orders); the shared grammar gains
+an `lmul` group with renderer and both qualifiers. Game
+BOMBKI converts one chunk statement; demand 137 to 133.

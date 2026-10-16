@@ -4838,7 +4838,8 @@ def write_stmt(insns: List[Insn], index: int,
                      probe WWIDE). A carved LongInt pushes high word
                      then low word with no `cdq` (probe W1). A
                      signed byte widens through `mov al, [mem8] ;
-                     cbw ; cwd` (probe CBWCAST).
+                     cbw ; cwd` (probe CBWCAST). An Integer times
+                     a LongInt calls long_mul (probe LONGMUL).
         CharGroup := mov al, c ; push ax ; xor ax, ax ; push ax ;
                      call WriteChar
         Tail      := call WriteClose ; call IOResult            (Write)
@@ -4852,7 +4853,7 @@ def write_stmt(insns: List[Insn], index: int,
     ("sub", left, right), ("add", left, right), ("mul", left,
     right, factor), ("add4", left, right), ("shl", off),
     ("shl4", off), ("inc2", off), ("div", left, right),
-    ("char", byte): computed
+    ("lmul", intoff, longoff, width), ("char", byte): computed
     subgroups carry ("mem", offset) or ("imm", value)
     operands, and widths are 0 for default. Helpers match by fingerprint, not offset; the three far
     calls carry relocated segment words but every setup
@@ -5052,6 +5053,59 @@ def write_stmt(insns: List[Insn], index: int,
                         used.append(call)
                         pos += 8
                         continue
+        # Long-mul group: `mov ax, [I] ; cwd ; mov cx, [L] ;
+        # mov bx, [L+2] ; call long_mul` (probe LONGMUL in
+        # build/tmp/longmul_probe.py: `I * L` in both orders
+        # canonicalizes to this shape) - an Integer times a
+        # carved LongInt, pushed dx:ax.
+        if pos + 10 <= total:
+            window = insns[pos:pos + 8]
+            first, second, third, fourth = \
+                window[0], window[1], window[2], window[3]
+            if first.mnemonic == "mov" and not first.reloc \
+                    and len(first.raw) == 3 \
+                    and first.raw[:1] == b"\xa1" \
+                    and second.raw == b"\x99" \
+                    and second.mnemonic == "cdq" \
+                    and not second.reloc \
+                    and third.mnemonic == "mov" and not third.reloc \
+                    and len(third.raw) == 4 \
+                    and third.raw[:2] == b"\x8b\x0e" \
+                    and fourth.mnemonic == "mov" and not fourth.reloc \
+                    and len(fourth.raw) == 4 \
+                    and fourth.raw[:2] == b"\x8b\x1e" \
+                    and int.from_bytes(fourth.raw[2:4], "little") \
+                    == int.from_bytes(third.raw[2:4], "little") + 2 \
+                    and window[4].mnemonic == "lcall" \
+                    and window[4].far_call is not None \
+                    and window[5].raw == b"\x52" \
+                    and window[5].mnemonic == "push" \
+                    and window[6].raw == b"\x50" \
+                    and window[6].mnemonic == "push" \
+                    and not window[5].reloc and not window[6].reloc:
+                width_at = _width_at(insns, pos + 7, total)
+                if width_at is not None:
+                    width, _ = width_at
+                    call = insns[pos + 9]
+                    found = helpers.get(call.far_call[1]) \
+                        if call.far_call is not None else None
+                    if call.mnemonic == "lcall" and found is not None \
+                            and found.name == "text_write_long":
+                        mfound = helpers.get(window[4].far_call[1])
+                        if mfound is not None \
+                                and mfound.name == "long_mul":
+                            groups.append((
+                                "lmul", int.from_bytes(
+                                    first.raw[1:3], "little"),
+                                int.from_bytes(
+                                    third.raw[2:4], "little"),
+                                width))
+                            used.extend(window[:5])
+                            used.extend(window[5:7])
+                            used.extend(insns[pos + 7:pos + 9])
+                            used.append(call)
+                            pos += 10
+                            continue
         # Frame-long group: `mov ax, [bp-N]` plus the same
         # `cdq` tail (probe W9 in
         # build/tmp/writelong_probe.py) - only an Integer

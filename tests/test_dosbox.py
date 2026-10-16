@@ -894,7 +894,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 585
+                          sources["BOMBKI"], re.M)) == 586
     # Fused `and` headers keep every condition text once, so
     # condition tallies count occurrences in non-or `if` lines
     # (game literals never hold ` or ` or ` and `, verified;
@@ -1142,7 +1142,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
              **file_literals, **stmt_write_literals},
             var_names, file_targets, file_spans).items()
         if not in_plain_span(addr)}
-    assert len(chunk_write_stmts) == 113
+    assert len(chunk_write_stmts) == 114
     # Chunk ReadLn/Read converts through the shared read shapes
     # (item 4, probes RD/RD1/RDBARE): the readln and closer
     # forms in chunks, the bare form in its plain span. Each
@@ -1397,6 +1397,11 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     converted += 3 * len(chunk_writes)
     converted += sum(len(stmt_write_sites[address][1]) + 2
                      for address in chunk_write_stmts)
+    # Long-mul groups carry their own helper call besides the
+    # WriteLong arm (probe LONGMUL), one extra fixup each.
+    converted += sum(1 for address in chunk_write_stmts
+                     for group in stmt_write_sites[address][1]
+                     if group[0] == "lmul")
     converted += sum(1 for address in assign_sites if in_plain_span(address))
     converted += 6 * sum(1 for address in mixed_sites if in_plain_span(address))
     converted += sum(1 for address in cond_sites if in_plain_span(address))

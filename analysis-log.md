@@ -5667,3 +5667,12 @@ and (25, 0) throughout and are omitted.
   matches nothing on either toolchain (MULW both,
   MULNAR both, MULMEM, MULKONST, LONGFIRST) and waits
   with the compound for a source form.
+- Long-mul Write values 2026-10-16: game
+  `mov ax,[I] ; cwd ; mov cx,[L] ; mov bx,[L+2] ;
+  call long_mul` is `I * L` (probe LONGMUL in
+  build/tmp/longmul_probe.py banks both operand orders
+  canonicalizing to the game bytes). New `lmul` group
+  with renderer and both qualifiers (its extra helper
+  call rides a dedicated tally line in the bundle gate).
+  One chunk statement converts
+  (`G018C * G021A`); demand 137 to 133 (07BD zero).
