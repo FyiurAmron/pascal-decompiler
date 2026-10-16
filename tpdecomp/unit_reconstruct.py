@@ -718,6 +718,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     for ins2 in instructions:
         if ins2.branch_target is not None and ins2.mnemonic != "call":
             jumpers.setdefault(ins2.branch_target, []).append(ins2.addr)
+    # Caller-row maps, hoisted: rebuilding per position
+    # dominated profiles (ret_plus/ret_of/span_set on every
+    # row attempt). Contents derive from ctx alone.
+    span_set = set(ctx.spans)
+    ret_of = {t: sum(s.size for s in slots if not s.is_result)
+              for t, slots in ctx.params.items()}
+    ret_plus = {t: ret + 4 for t, ret in ret_of.items()
+                if any(s.is_result and s.typename == "string"
+                       for s in ctx.params[t])}
 
     def take(pos: int, byte_length: int) -> Optional[int]:
         """End position past byte_length bytes, unconsumed, or None."""
@@ -1771,17 +1780,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # Returns its tuple shape with a ("call", target,
         # texts) head part, else None. Weak like the plain
         # chain; failures fall through.
-        ret_plus = {}
-        for target, slots in ctx.params.items():
-            if any(s.is_result and s.typename == "string"
-                   for s in slots):
-                ret_plus[target] = sum(
-                    s.size for s in slots if not s.is_result) + 4
         if not ret_plus:
             return None
         try:
             hit = str_expr_calldef(
-                instructions, pos, set(ctx.spans), ret_plus,
+                instructions, pos, span_set, ret_plus,
                 ctx.helpers, ctx.paragraph)
         except Exception:
             hit = None
@@ -3422,7 +3425,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_near_call(pos):
         first = instructions[pos]
-        hit = near_call_pair(instructions, pos, set(ctx.spans))
+        hit = near_call_pair(instructions, pos, span_set)
         if hit is None:
             return "next"
         target, byte_length = hit
@@ -3541,10 +3544,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         from .reconstruct import _pas_string_literal
         first = instructions[pos]
-        ret_of = {t: sum(s.size for s in slots if not s.is_result)
-                  for t, slots in ctx.params.items()}
         try:
-            hit = call_with_args(instructions, pos, set(ctx.spans),
+            hit = call_with_args(instructions, pos, span_set,
                                  ret_of, ctx.paragraph)
         except Exception:
             hit = None

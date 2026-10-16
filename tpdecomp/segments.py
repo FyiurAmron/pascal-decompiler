@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
@@ -193,8 +194,12 @@ class UnitAnalysis:
     chunks: List[Tuple[int, int]]       # RET-aligned ranges over the non-span rest
 
 
+@lru_cache(maxsize=32)
 def analyse_unit(data: bytes, paragraph: int) -> UnitAnalysis:
     """Entry handling for one unit segment: init, spans, chunk fallback.
+
+    Memoized: the analysis is deterministic per image bytes,
+    and callers never mutate the returned spans/chunks lists.
 
     The spec for per-unit analysis entry (TODO item 2): the unit's
     init offset comes from `unit_init_entries` (init-less units get

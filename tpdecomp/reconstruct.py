@@ -128,6 +128,24 @@ def _pascal_ident(name: str) -> str:
 
 def analyse(data: bytes, progress: Optional[Callable[[str], None]] = None
             ) -> Tuple[Artifact, Split, Optional[int], Dict[int, str], Set[int]]:
+    if progress is None:
+        art, split, system_seg, labels, pre = _analyse_cached(data)
+        return art, split, system_seg, dict(labels), pre
+    return _analyse_uncached(data, progress)
+
+
+@lru_cache(maxsize=8)
+def _analyse_cached(data: bytes
+                    ) -> Tuple[Artifact, Split, Optional[int], Dict[int, str], Set[int]]:
+    # Cached parse/split shared across repeat calls (145 per
+    # bundle); labels copy out fresh since _asm_groups_once
+    # extends them in place.
+    return _analyse_uncached(data, None)
+
+
+def _analyse_uncached(data: bytes,
+                      progress: Optional[Callable[[str], None]] = None
+            ) -> Tuple[Artifact, Split, Optional[int], Dict[int, str], Set[int]]:
     art = detect(data)
     if art.kind != "exe":
         raise NotImplementedError("use reconstruct() for TPU files")
@@ -3535,11 +3553,13 @@ def _try_pascal_label(items: List[_Line], idx: int,
         return False
     # Every live user must be a rewritable jump: calls cannot
     # target labels, and a jump TPC would shorten cannot share
-    # the definition. One pass collects the users and locates
+    # the definition. One pass collects the users, locates
     # the target's line (a consumed statement carries its start
-    # in span, other instructions keep their address).
+    # in span, other instructions keep their address), and
+    # notes an existing plabel definition.
     users: List[int] = []
     tpos: Optional[int] = None
+    plabel_def = False
     for pos, other in enumerate(items):
         if other.insn is not None and target in (other.refs or ()):
             if other.insn.mnemonic in ("call", "lcall") \
@@ -3554,8 +3574,10 @@ def _try_pascal_label(items: List[_Line], idx: int,
                     and other.span is not None \
                     and other.span[0] == target:
                 tpos = pos
-    if any(other.plabel and target in (other.defs or ())
-           for other in items):
+        if not plabel_def and other.plabel \
+                and target in (other.defs or ()):
+            plabel_def = True
+    if plabel_def:
         # The definition already exists (emitted ahead of the
         # splitter, e.g. forward-goto targets): render against
         # it instead of defining twice (Error 81).

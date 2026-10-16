@@ -27,6 +27,7 @@ count, `framed` whether the body opens with push bp / mov bp,sp.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Dict, List, Optional
 
 
@@ -215,9 +216,14 @@ def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
 
 def shape_offsets(code: bytes) -> Dict[int, HelperShape]:
     """All catalogued entry offsets found in a System code image."""
+    return dict(_shape_offsets_cached(code))
+
+
+@lru_cache(maxsize=8)
+def _shape_offsets_cached(code: bytes) -> Tuple[Tuple[int, HelperShape], ...]:
     found = {}
     for at in range(len(code) - 16):
         shape = helper_shape(code, at)
         if shape is not None:
             found.setdefault(at, shape)
-    return found
+    return tuple(found.items())

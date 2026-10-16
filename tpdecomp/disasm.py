@@ -16,7 +16,6 @@ secondarily from addresses (trivial_call, boolean_call, near_call_pair).
 """
 from __future__ import annotations
 
-import copy
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -52,21 +51,34 @@ def disassemble(code: bytes, base: int, reloc_offsets: Set[int]) -> List[Insn]:
 
     `reloc_offsets` holds segment offsets of relocated words, used to flag
     instructions whose operands are fixed up by the DOS loader. Results
-    are memoized (defensive copies out); callers never mutate Insn.
+    are memoized; the Insn objects are shared (never mutated - see the
+    audit: no caller assigns Insn attributes or mutates the lists), only
+    the list container is fresh per call.
     """
-    return [copy.copy(ins)
-            for ins in _disassemble_cached(code, base, frozenset(reloc_offsets))]
+    return list(_disassemble_cached(code, base, frozenset(reloc_offsets)))
 
 
-@lru_cache(maxsize=64)
+_MD = Cs(CS_ARCH_X86, CS_MODE_16)
+_MD.detail = True
+# One pass per buffer: invalid bytes come back as id-0 data
+# records and decoding continues, exactly like the old
+# per-position retry (one db byte, then retry at pos + 1).
+_MD.skipdata = True
+
+
+# First bytes that can open a branch/call record: near
+# call/jump, short jump, jcc, loop/jcxz, far call/jmp.
+# Every other opcode skips the group/operand queries
+# (each copies ctypes per instruction); only these can
+# set far_call or branch_target below.
+_BRANCH_FIRST = frozenset(
+    [0xE8, 0xE9, 0xEB, 0xE0, 0xE1, 0xE2, 0xE3, 0x9A, 0xEA])
+
+
+@lru_cache(maxsize=512)
 def _disassemble_cached(code: bytes, base: int,
                         relocs: frozenset) -> Tuple[Insn, ...]:
-    md = Cs(CS_ARCH_X86, CS_MODE_16)
-    md.detail = True
-    # One pass per buffer: invalid bytes come back as id-0 data
-    # records and decoding continues, exactly like the old
-    # per-position retry (one db byte, then retry at pos + 1).
-    md.skipdata = True
+    md = _MD
     out: List[Insn] = []
     for i in md.disasm(code, base):
         if i.id == 0:
@@ -79,7 +91,11 @@ def _disassemble_cached(code: bytes, base: int,
         ins = Insn(i.address, raw, i.mnemonic, i.op_str)
         ins.reloc = any((i.address + k) in relocs for k in range(len(raw) - 1))
         # LOOP/JCXZ are relative branches that Capstone does not put in the JUMP group
-        is_branch = i.group(CS_GRP_JUMP) or i.group(CS_GRP_CALL) or i.group(CS_GRP_BRANCH_RELATIVE)
+        first = raw[0]
+        is_branch = first in _BRANCH_FIRST or 0x70 <= first <= 0x7F
+        if is_branch:
+            is_branch = i.group(CS_GRP_JUMP) or i.group(CS_GRP_CALL) \
+                or i.group(CS_GRP_BRANCH_RELATIVE)
         if is_branch and raw[0] in (0x9A, 0xEA):          # far call / far jmp
             off, seg = int.from_bytes(raw[1:3], "little"), int.from_bytes(raw[3:5], "little")
             ins.far_call = (seg, off)

@@ -495,19 +495,21 @@ def test_analyse_progress_is_opt_in(capsys):
     assert phases == ["  analyse: disassembling main code segment"]
 
 
-def test_disassemble_memoizes_defensive_copies():
-    """Repeated sweeps share cache entries but never objects.
+def test_disassemble_memoizes_shared_objects():
+    """Repeated sweeps share cache entries and objects.
 
-    Callers must not be able to poison the memoize cache by
-    mutating a returned Insn (the audit: only disassemble writes
-    Insn fields).
+    Insn objects are shared across calls (never mutated -
+    see the audit in disassemble: no caller assigns Insn
+    attributes or mutates the lists); only the list
+    container is fresh per call, so list-level appends
+    stay private.
     """
     first = disassemble(b"\x90\x90", 0, set())
     second = disassemble(b"\x90\x90", 0, set())
     assert first == second
-    assert all(one is not other for one, other in zip(first, second))
-    first[0].mnemonic = "MUT"
-    assert disassemble(b"\x90\x90", 0, set())[0].mnemonic == "nop"
+    assert all(one is other for one, other in zip(first, second))
+    first.append(second[0])
+    assert len(disassemble(b"\x90\x90", 0, set())) == 2
 
 
 def test_first_crossed_matches_convert_crossed():

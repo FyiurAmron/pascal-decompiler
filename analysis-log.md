@@ -5548,3 +5548,15 @@ and (25, 0) throughout and are omitted.
   both link clean (3E3E converts, 4477 pools its call),
   so recovery merged disagreeing callers imprecisely.
   Flagged for the entries/interface track, not fixed.
+- Profile-guided speed pass 2026-10-16: full OTCHLAN
+  reconstruct 16.0s to 7.1s, static suite ~95s to ~42s,
+  DOSBox suite ~98s to ~49s (all ~0.45x, past the 0.5x
+  target), outputs byte-identical (census pins hold,
+  both suites green). Shared capstone instance, shared
+  Insn objects (audit: no caller mutates), disasm cache
+  64 to 512, hoisted ret/span maps, branch-opcode
+  prefilter for group queries, fused label scans, and
+  memoized shape_offsets/analyse_unit/analyse/parse_mz
+  (fresh containers out where callers mutate: labels
+  dicts, helper maps). One test updated to the sharing
+  contract (memoizes_shared_objects).
