@@ -1238,3 +1238,14 @@ host declares G31E4/G586A/G586C once, guests qualify.
 No census change (their spans wait on chains and
 tables); attribution advances past the word_const
 vetoes.
+
+## LongInt-pair Write values (TP 7.0)
+
+A carved LongInt pushed high word first then low word
+(`push [hi] ; push [lo]`, no `cdq`) parses as a long
+group (probe W1 in build/tmp/writelongint_probe.py
+banks `Write(F, L)` byte-for-byte); both the chunk and
+body qualifiers spell LongInt variables alongside
+Integer. Game BOMBKI converts 2 chunk statements
+(`MASZ ... G021A ...`, `PRZEPUSTKA ... G021E`);
+demand 252 to 241.

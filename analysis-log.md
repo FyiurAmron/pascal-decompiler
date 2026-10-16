@@ -5560,3 +5560,19 @@ and (25, 0) throughout and are omitted.
   (fresh containers out where callers mutate: labels
   dicts, helper maps). One test updated to the sharing
   contract (memoizes_shared_objects).
+- LongInt-pair Write values 2026-10-16: a carved LongInt
+  pushed high word first then low word (`push [hi] ;
+  push [lo]`, no `cdq`) parses as a long group (probe W1
+  in build/tmp/writelongint_probe.py banks `Write(F, L)`
+  byte-for-byte: `ff 36 hi ff 36 lo`). Both the chunk
+  qualifier and the body qualifier spell LongInt
+  variables (chunk path declined them before). Game
+  BOMBKI converts 2 chunk statements (0xD70 `MASZ ...
+  G021A ... PRAKTYK`, plus `PRZEPUSTKA ... G021E`);
+  demand 252 to 241 (0291 53 to 51, 0701 60 to 56,
+  05DD 47 to 45, 0789 44 to 41), WriteLn tally 568 to
+  570, chunk multi stmts 97 to 99 (static multi 112 to
+  114, sites 148 to 150). Trial-link gate holds
+  byte-exact. Remaining 0789 shapes match TODO item 4's
+  left list (cbw bytes x13, non-canonical sub x11,
+  mov-cwd x7, singletons).

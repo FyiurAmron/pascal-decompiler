@@ -997,7 +997,8 @@ def _qualify_chunk_write_stmts(
     shared write_stmt grammar (explicit widths and sub/mul/shl
     values, probes WWIDE/W5 in build/tmp/). A site converts
     when its file names a Text variable, every string group
-    names a known record, every long names an Integer, every
+    names a known record, every long names an Integer or
+    LongInt (push-pair longs are LongInt, probe W1), every
     computed group renders through _computed_text, no jump
     lands inside the shape, the shape sits within one
     procedure span, and the rendered line fits TPC's
@@ -1028,7 +1029,8 @@ def _qualify_chunk_write_stmts(
                 lits.append(part[2])
             elif kind == "long":
                 entry = var_names.get(part[1])
-                if entry is None or entry[1] != "integer":
+                if entry is None or entry[1] not in ("integer",
+                                                     "longint"):
                     parts = []
                     break
                 width = part[2] if len(part) > 2 else 0
@@ -1217,7 +1219,8 @@ def _body_write_sites(
                 metric.append(("str", group[2]))
             elif kind == "long":
                 entry = var_names.get(group[1])
-                if entry is None or entry[1] != "integer":
+                if entry is None or entry[1] not in ("integer",
+                                                     "longint"):
                     parts = []
                     break
                 width = group[2] if len(group) > 2 else 0

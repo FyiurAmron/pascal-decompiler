@@ -4752,7 +4752,8 @@ def write_stmt(insns: List[Insn], index: int,
                      or file-setup opcodes (computed), and <width> is
                      `xor ax, ax ; push ax` (default zero) or
                      `mov ax, imm16 ; push ax` (explicit field width,
-                     probe WWIDE)
+                     probe WWIDE). A carved LongInt pushes high word
+                     then low word with no `cdq` (probe W1).
         CharGroup := mov al, c ; push ax ; xor ax, ax ; push ax ;
                      call WriteChar
         Tail      := call WriteClose ; call IOResult            (Write)
@@ -4897,6 +4898,35 @@ def write_stmt(insns: List[Insn], index: int,
                         used.append(call)
                         pos += 7
                         continue
+        # LongInt-pair group: a carved LongInt pushed high word
+        # first, then low word (probe W1 in
+        # build/tmp/writelongint_probe.py, game BOMBKI 0x352) -
+        # no `cdq`, the pair carries both halves.
+        if pos + 5 <= total:
+            window = insns[pos:pos + 5]
+            if all(ins.mnemonic == "push" and not ins.reloc
+                   and ins.raw[:2] == b"\xff\x36"
+                   and len(ins.raw) == 4
+                   for ins in window[:2]):
+                hi = int.from_bytes(window[0].raw[2:4], "little")
+                lo = int.from_bytes(window[1].raw[2:4], "little")
+                if hi == lo + 2:
+                    width_at = _width_at(insns, pos + 2, total)
+                    if width_at is not None:
+                        width, _ = width_at
+                        call = insns[pos + 4]
+                        found = helpers.get(call.far_call[1]) \
+                            if call.far_call is not None \
+                            else None
+                        if call.mnemonic == "lcall" \
+                                and found is not None \
+                                and found.name == "text_write_long":
+                            groups.append(("long", lo, width))
+                            used.extend(window[:2])
+                            used.extend(insns[pos + 2:pos + 4])
+                            used.append(call)
+                            pos += 5
+                            continue
         # Frame-long group: `mov ax, [bp-N]` plus the same
         # `cdq` tail (probe W9 in
         # build/tmp/writelong_probe.py) - only an Integer

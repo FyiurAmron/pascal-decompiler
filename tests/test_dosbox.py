@@ -844,8 +844,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # Writes, and 112 string-compare conditions. The main
     # block's own Write/WriteLn statements convert the same
     # way (item 4, _body_write_sites), taking the source
-    # tallies to 565 WriteLn and 45 mixed-arity Writes (one
-    # through the chunk multi-write path);
+    # tallies to 567 WriteLn and 45 mixed-arity Writes (one
+    # through the chunk multi-write path, two LongInt-pair
+    # chunk writes new);
     # every helper call moves its fixup to TPC's System
     # segment. TPC uses its own System helpers (WriteStr
     # 0701h matching the original's in this link; bounded
@@ -885,7 +886,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 568
+                          sources["BOMBKI"], re.M)) == 570
     # Fused `and` headers keep every condition text once, so
     # condition tallies count occurrences in non-or `if` lines
     # (game literals never hold ` or ` or ` and `, verified;
@@ -1129,7 +1130,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
              **file_literals, **stmt_write_literals},
             var_names, file_targets, file_spans).items()
         if not in_plain_span(addr)}
-    assert len(chunk_write_stmts) == 97
+    assert len(chunk_write_stmts) == 99
     for address, (file_off, _, _) in sorted(write_sites.items()):
         if not in_plain_span(address) and address not in chunk_writes:
             continue
