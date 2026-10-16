@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2345, 2983)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2367, 2624)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -3755,7 +3755,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 601
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 612
     # 106 pre-entry plus body then-block compares plus 27
     # `WYJSCIE ... goto LF5C2` dispatch (stale goto indexes
     # once dissolved them all; re-resolved by site, the late
@@ -3786,7 +3786,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 601
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 612
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" not in text
@@ -6441,7 +6441,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 75
+    assert len(calls) == 20
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -6471,7 +6471,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 14, "0701": 28, "05DD": 14, "0789": 13,
+        "0291": 3, "0701": 6, "05DD": 3, "0789": 2,
         "09D7": 3,
         "0BE4": 3,
     }
@@ -7408,9 +7408,10 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     bytes render `ShortInt(B024C[i])` (probe CBWCAST), each
     statement hoists
     its own literals, and the shared-helper ownership rule
-    keeps 0397h listed (eleven raw long* namers) while owned
-    records drop. The nine known sites spell their exact
-    statements; the demand ratchet pins the totals.
+    drops fully-owned records (0397h hoists now that its
+    long* namers converted through dxsub). The nine known
+    sites spell their exact statements; the demand ratchet
+    pins the totals.
     """
     from tpdecomp.reconstruct import _pre_entry_segments, \
         _procedure_spans, _qualify_chunk_write_stmts, _var_items, \
@@ -7443,7 +7444,7 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
     multi = _qualify_chunk_write_stmts(
         sw, text_names, {**lits, **swl}, var_names, targets, spans)
-    assert len(multi) == 139
+    assert len(multi) == 150
     want = {
         0x0883: "  WriteLn('SMACZNY POLANY LIKIEREM PACZEK', G01A0:10);",
         0x0DCB: "  WriteLn('JESTES NA PIERWSZYM LEVELU A DO NASTEPNEGO "
@@ -7460,6 +7461,9 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
         "  WriteLn(G007E, G018C * G021A);",)
     assert multi[0x2C29][0] == (
         "  WriteLn(G007E, ShortInt(B024C[16]) + 23);",)
+    assert multi[0x0E91][0] == (
+        "  WriteLn('JESTES NA CZWARTYM LEVELU A DO NASTEPNEGO BRAKUJE CI ', "
+        "735 - G01D4 + ShortInt(B024C[16]), ' KUNSZTU');",)
     # Overlong statements fold (listing limit 120); the
     # continuation rides along and both lines hold.
     folded = "    WriteLn('CWICZYSZ POWRACANIE - PRAWDOPODOBIENSTWO " \
@@ -7469,7 +7473,7 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     main = bombki_bundle["BOMBKI.PAS"]
     assert "TPD1BC4.G01A0:10" in main
     assert "700 - TPD1BC4.G01D4" in main
-    assert "{ code-referenced Pascal short string at 0397h }" in main
+    assert "{ code-referenced Pascal short string at 0397h }" not in main
     assert "TPD1BC4.G024A - 150" in main
     assert "TPD1BC4.G01AC * 4" in main
 
@@ -10182,6 +10186,11 @@ def test_chunk_writeln_demand_and_disjointness(bombki_analysis):
     c, clits = _cond_sites(split.pre_entry, pre_relocs, helpers)
     f, flits = _file_sites(split.pre_entry, pre_relocs, helpers)
     lits = {**lits, **alits, **mlits, **clits, **flits}
+    # Same byte-cell rule as the pipeline (unqualified here):
+    # byte-array members name `Bxxxx[i]` for the cbw/dxsub groups.
+    for off, entry in _byte_cell_names(
+            _var_items(data, split, pre_relocs), "").items():
+        var_names.setdefault(off, entry)
     text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
     plain, hoisted = _plain_spans(
         split.pre_entry, pre_relocs, w, lits, text_names, a,
@@ -10232,13 +10241,13 @@ def test_chunk_writeln_demand_and_disjointness(bombki_analysis):
                       for lit in lits}
     assert 0x5CAC in multi_chunk
     assert not (set(multi_chunk) & set(chunk))
-    # Ownership through the shared helper: 0397h keeps eleven
-    # raw long* namers and stays listed, fully-owned records
-    # drop (0397h's db note survives in the bundle below).
+    # Ownership through the shared helper: 0397h's namers all
+    # converted through dxsub, so it hoists with the
+    # fully-owned records (its db note is gone from the bundle).
     from tpdecomp.reconstruct import _owned_chunk_literals
     owned = _owned_chunk_literals(multi_chunk, pre_insns, hoisted,
                                   chunk_lits)
-    assert 0x0397 not in owned
+    assert 0x0397 in owned
     assert 0x0060 in owned and 0x0360 in owned and 0x5B34 in owned
 
 
@@ -10276,6 +10285,11 @@ def test_no_raw_namers_of_dropped_records(bombki_bundle, bombki_analysis):
     c, clits = _cond_sites(split.pre_entry, pre_relocs, helpers)
     f, flits = _file_sites(split.pre_entry, pre_relocs, helpers)
     lits = {**lits, **alits, **mlits, **clits, **flits}
+    # Same byte-cell rule as the pipeline (unqualified here):
+    # byte-array members name `Bxxxx[i]` for the cbw/dxsub groups.
+    for off, entry in _byte_cell_names(
+            _var_items(data, split, pre_relocs), "").items():
+        var_names.setdefault(off, entry)
     text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
     plain, hoisted = _plain_spans(
         split.pre_entry, pre_relocs, w, lits, text_names, a,
@@ -10296,7 +10310,7 @@ def test_no_raw_namers_of_dropped_records(bombki_bundle, bombki_analysis):
     dropped = hoisted | chunk_lits
     # Multi-group chunk writes (item 4) drop only fully-owned
     # literals through the same helper the bundle build uses:
-    # 0397h keeps eleven raw long* namers and stays listed.
+    # 0397h hoists now that its namers converted through dxsub.
     from tpdecomp.reconstruct import _owned_chunk_literals, \
         _qualify_chunk_write_stmts, _write_stmt_sites
     sw, swl = _write_stmt_sites(split.pre_entry, pre_relocs, helpers)
@@ -10306,7 +10320,7 @@ def test_no_raw_namers_of_dropped_records(bombki_bundle, bombki_analysis):
                    if not any(s0 <= addr < s1 for s0, s1 in plain_ranges)}
     owned = _owned_chunk_literals(multi_chunk, pre_insns, hoisted,
                                   set(chunk_lits))
-    assert 0x0397 not in owned
+    assert 0x0397 in owned
     assert 0x0060 in owned and 0x0360 in owned
     dropped |= owned
     dangling = []

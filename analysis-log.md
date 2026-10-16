@@ -5717,3 +5717,13 @@ and (25, 0) throughout and are omitted.
   byte-exact). The shared grammar accepts cbw-widened
   byte memorands in add/sub, rendered through ShortInt.
   One chunk statement converts; demand 78 to 75.
+- Direction-bit dx values 2026-10-16: the eleven
+  `mov dx,ax` / `add ax,dx` set-bit sites looked like a
+  foreign codegen pocket, but probes DXDIR/DXSHL in
+  build/tmp/ show our own TPC picking the set-bit forms
+  when the evaluation order stashes into dx first:
+  `735 - G + ShortInt(B)` (and `* 2`) lower byte-exact.
+  The shared grammar gains `dxsub`/`dxshl` groups with
+  renderer and both qualifiers. All eleven convert;
+  demand 75 to 20 (0291 14 to 3, 0701 28 to 6, 05DD 14
+  to 3, 0789 13 to 2).

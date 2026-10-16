@@ -1346,3 +1346,14 @@ in build/tmp/bytear_probe.py banks the forms
 byte-for-byte); memorands render through ShortInt.
 Game BOMBKI converts one chunk statement; demand 78
 to 75.
+
+## Direction-bit dx Write values (TP 7.0)
+
+`mov al, [B] ; cbw ; [shl ax, 1] ; mov dx, ax` plus
+`mov ax, imm ; sub ax, [M] ; add ax, dx` stashes the
+widened byte in dx first (probes DXDIR/DXSHL in
+build/tmp/ bank the `(imm - mem) + ShortInt(B)`
+lowerings byte-for-byte, set-bit forms included);
+the shared grammar gains `dxsub`/`dxshl` groups with
+renderer and both qualifiers. Game BOMBKI converts
+all eleven sites; demand 75 to 20.

@@ -4750,9 +4750,12 @@ def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
     mul dx`, quirk included: TPC keeps the `cdq` tail after
     the multiply), `(A + B) * 4` (plus two `shl ax, 1`),
     `A * 2` and `A * 4` (one and two shifts), `A + 2` (two
-    `inc ax`), and `M div I` (mem over cx-fed imm divide
-    with the cwd pair, probe DIVW). The mov side is
-    mem-or-imm for sub, mem-only
+    `inc ax`), `M div I` (mem over cx-fed imm divide
+    with the cwd pair, probe DIVW), and `(I - M) +
+    ShortInt(B)` (byte widened and stashed in dx with the
+    set-bit direction forms, probes DXDIR/DXSHL - the
+    doubled form adds `shl ax, 1` after the widen). The mov
+    side is mem-or-imm for sub, mem-only
     for add (imm-left addition is unprobed); operator
     immediates must use TPC's own encoding (see
     _arith_operand). Operands return as ("mem", offset) or
@@ -4825,6 +4828,36 @@ def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
             # the cwd pair around a cx-fed signed divide.
             return ("div", ("mem", int.from_bytes(first[1:3], "little")),
                     ("imm", int.from_bytes(third[1:3], "little")))
+    if len(raws) == 6:
+        first, second, third, fourth, fifth, sixth = raws
+        if first[:1] == b"\xa0" and len(first) == 3 \
+                and second == b"\x98" \
+                and third == b"\x8b\xd0" \
+                and fourth[:1] == b"\xb8" and len(fourth) == 3 \
+                and len(fifth) == 4 and fifth[:2] == b"\x2b\x06" \
+                and sixth == b"\x03\xc2":
+            # `(I - M) + ShortInt(B)` (probes DXDIR/DXSHL in
+            # build/tmp/): the byte widened and stashed in dx
+            # with the set-bit direction forms, then the
+            # imm-minus-mem plus the stash.
+            return ("dxsub",
+                    ("byte", int.from_bytes(first[1:3], "little")),
+                    ("imm", int.from_bytes(fourth[1:3], "little")),
+                    ("mem", int.from_bytes(fifth[2:4], "little")))
+    if len(raws) == 7:
+        parts = raws
+        if parts[0][:1] == b"\xa0" and len(parts[0]) == 3 \
+                and parts[1] == b"\x98" \
+                and parts[2] == b"\xd1\xe0" \
+                and parts[3] == b"\x8b\xd0" \
+                and parts[4][:1] == b"\xb8" and len(parts[4]) == 3 \
+                and len(parts[5]) == 4 and parts[5][:2] == b"\x2b\x06" \
+                and parts[6] == b"\x03\xc2":
+            # Doubled form with `shl ax, 1` after the widen.
+            return ("dxshl",
+                    ("byte", int.from_bytes(parts[0][1:3], "little")),
+                    ("imm", int.from_bytes(parts[4][1:3], "little")),
+                    ("mem", int.from_bytes(parts[5][2:4], "little")))
     return None
 
 
@@ -4865,7 +4898,10 @@ def write_stmt(insns: List[Insn], index: int,
     ("sub", left, right), ("add", left, right), ("mul", left,
     right, factor), ("add4", left, right), ("shl", off),
     ("shl4", off), ("inc2", off), ("div", left, right),
-    ("lmul", intoff, longoff, width), ("char", byte): computed
+    ("lmul", intoff, longoff, width),
+    ("dxsub", byteoff, imm, memoff, width),
+    ("dxshl", byteoff, imm, memoff, width),
+    ("char", byte): computed
     subgroups carry ("mem", offset) or ("imm", value)
     operands, and widths are 0 for default. Helpers match by fingerprint, not offset; the three far
     calls carry relocated segment words but every setup
