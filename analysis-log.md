@@ -5504,3 +5504,14 @@ and (25, 0) throughout and are omitted.
   declare as functions. 0D57 40/49 to 41/49 (3E3E
   `L14 := P6912(A0) + ';'`). Static 319 green, DOSBox
   80/2 green.
+- Evidence scrubbing unblocks refinement 2026-10-16: the
+  shared word/integer refinement failed closed on ~70
+  over-evidenced offsets (odd stores are element
+  accesses, in-string stores are string surgery), vetoing
+  every honest cell. Scrubbing to even offsets in
+  filler/word/integer coverings lets it succeed: the host
+  declares G31E4/G586A/G586C once, guests qualify. No
+  census change (their spans wait on chains and tables);
+  partial output and attribution advance past the
+  word_const vetoes. Static 322 green, DOSBox 80/2
+  green.

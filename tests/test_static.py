@@ -3453,6 +3453,72 @@ def test_result_slot_declares_function():
     assert _result_decl_text(slots[1:]) is None
 
 
+def test_scrub_var_evidence_keeps_honest():
+    """Evidence scrubbing keeps carve-honoring offsets.
+
+    Even offsets in filler gaps and word/integer cells
+    survive; odd offsets (element accesses, never
+    variables), string extents (string surgery), and
+    uncovered gaps drop instead of failing the whole
+    refinement.
+    """
+    from tpdecomp.unit_reconstruct import scrub_var_evidence
+    items = [("filler", 0x100, 8), ("string", 0x200, 256),
+             ("word", 0x300, 2)]
+    evidence = {0x102: "word", 0x103: "word", 0x204: "word",
+                0x300: "word", 0x400: "word"}
+    assert scrub_var_evidence(items, evidence) == {0x102: "word",
+                                                   0x300: "word"}
+
+
+def test_word_refinement_declares_index():
+    """Refined words declare index variables (game 0D57:0x31E4).
+
+    Unit-evidenced words survive the scrub and carve
+    exact cells from covering filler, so the host
+    declares the shared index; init-only stores never
+    evidence.
+    """
+    from tpdecomp.reconstruct import analyse, _var_items
+    from tpdecomp.unit_reconstruct import (
+        refine_global_items, scrub_var_evidence, unit_var_evidence)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    art, split, _, _, pre = analyse(data)
+    items = _var_items(data, split, pre)
+    merged = {}
+    for para in (0xD57, 0x13ED, 0x17C6):
+        for off, kind in (unit_var_evidence(data, para) or {}).items():
+            if kind == "integer" or off not in merged:
+                merged[off] = kind
+    assert merged.get(0x31E4) == "word"
+    assert merged.get(0x1747) == "word"
+    clean = scrub_var_evidence(items, merged)
+    assert clean.get(0x31E4) == "word"
+    assert 0x1747 not in clean
+    refined = refine_global_items(items, clean)
+    assert refined is not None
+    assert ("word", 0x31E4, 2) in refined
+    assert ("word", 0x586A, 2) in refined
+
+
+def test_word_refinement_declares_shared():
+    """Refined words declare once in the host.
+
+    The shared index and counters declare as host Words
+    (guests qualify); the decl, not any single row, is
+    the slice's contract - parked bodies keep pooling
+    where their other gates fail.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    census = {}
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
+    src = bundle["TPD0CFB.PAS"]
+    assert "  G31E4: Word;" in src
+    assert "  G586A: Word;" in src
+    assert "  G586C: Word;" in src
+
+
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
     """String equality compares: 160 in BOMBKI, setup plus jcc each.
 

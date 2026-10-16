@@ -19,9 +19,9 @@ from .stockunits import (PatchedUnit, identify_stock_unit,
                            scan_stock_windows, stock_entry_names,
                            whole_code_hits, window_entry_names)
 from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
-                                refine_global_items, sweep_data_tables,
-                                sweep_file_offsets, sweep_pointer_fields,
-                                sweep_record_tables,
+                                refine_global_items, scrub_var_evidence,
+                                sweep_data_tables, sweep_file_offsets,
+                                sweep_pointer_fields, sweep_record_tables,
                                 sweep_string_capacities, unit_var_evidence)
 
 if TYPE_CHECKING:
@@ -1128,6 +1128,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         merged = _propagate_eq_integers(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body), global_items, merged)
+        # Evidence no carve can honor (odd offsets, string
+        # extents, uncovered gaps) would fail the whole
+        # refinement, vetoing every honest cell - scrub it
+        # first (see scrub_var_evidence).
+        merged = scrub_var_evidence(global_items, merged)
         refined_items = refine_global_items(global_items, merged) \
             or list(global_items)
         # Through-pointer field layouts sweep once, globally:

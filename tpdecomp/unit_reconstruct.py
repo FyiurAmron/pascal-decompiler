@@ -3587,7 +3587,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         observed = ctx.entries.get(ctx.paragraph, {})
         if target not in observed and target >= ctx.body_start - 3:
-            return "abort"
+            # An unobserved target names no interface: pool
+            # the call (the gates strand its literals if any)
+            # instead of failing the span around it.
+            return "next"
         lines = _fold_call(f"  P{target:04X}(", items, closer=");")
         if any(len(line) > _STATEMENT_CAP for line in lines):
             return "next"
@@ -5122,6 +5125,36 @@ def sweep_record_tables(
             spans.append((base, base + extent))
             layouts[base] = (count, factor, tuple(sized))
     return layouts
+
+
+def scrub_var_evidence(global_items: Sequence[Tuple[str, int, int]],
+                       evidence: Dict[int, str]
+                       ) -> Dict[int, str]:
+    """Drop var evidence no carve can honor, deterministically.
+
+    Item 6 statement catalog. Even offsets inside filler
+    gaps carve to word/integer cells and word/integer
+    cells agree or upgrade; anything else - odd offsets
+    (TPC word-aligns multi-byte items, so those stores
+    are element accesses, never variables), string/bytes
+    extents (string surgery, not variables), tables,
+    records, pointers, or uncovered offsets - would fail
+    the whole refinement, vetoing every honest cell with
+    it. Scrubbed evidence stays bytes, exactly like
+    unparsable shapes.
+    """
+    kept: Dict[int, str] = {}
+    for offset, kind in evidence.items():
+        if offset % 2:
+            continue
+        pos = next((n for n, (_, off, size) in enumerate(global_items)
+                    if off <= offset < off + size), None)
+        if pos is None:
+            continue
+        if global_items[pos][0] not in ("filler", "word", "integer"):
+            continue
+        kept[offset] = kind
+    return kept
 
 
 def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
