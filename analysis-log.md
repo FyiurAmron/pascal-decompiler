@@ -5478,3 +5478,11 @@ and (25, 0) throughout and are omitted.
   manual-far `push cs`). 0D57 39/49 to 40/49 (5C66
   `P47F5(True, 'rozkazy:', L516)`). Static 311 green,
   DOSBox 80/2 green.
+- Frame-Integer Write values 2026-10-16: `mov ax,
+  [bp-N]` feeding `cdq` upgrades the slot to Integer
+  (probe W9 in build/tmp/writelong_probe.py, like W5
+  globally); the Write grammar parses the frame-long
+  group and the unit renderer spells the local. No
+  census change (0FD6/3FA6 wait on their 3645/3466
+  calls); partial output gains native WriteLns. Static
+  314 green, DOSBox 80/2 green.

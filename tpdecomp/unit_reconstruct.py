@@ -496,6 +496,13 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             if var is None or var[1] != "integer":
                 return None
             args.append(ctx.prefix + var[0])
+        elif kind == "llocal":
+            if len(group) > 2 and group[2]:
+                return None
+            entry = ctx.frame_locals.get(group[1])
+            if entry is None or entry[1] != "integer":
+                return None
+            args.append(entry[0])
         elif kind in ("long*", "sub", "mul", "shl", "add", "add4", "shl4", "inc2"):
             # Computed longs live only in body/pre-entry code; units
             # carry none, and expression rendering lives in
@@ -5530,6 +5537,28 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                                   signed=True)
         else:
             continue
+        if disp < 0 and -disp in widths and widths[-disp] == 2 \
+                and -disp > temps:
+            widths[-disp] = 3
+    for first, second in zip(body, body[1:]):
+        # A `mov ax, [bp-N]` feeding `cdq` promotes signed:
+        # only an Integer regenerates it (probe W9 in
+        # build/tmp/writelong_probe.py, like W5 globally).
+        if first.reloc or second.reloc \
+                or first.mnemonic != "mov" or second.raw != b"\x99" \
+                or len(first.raw) not in (3, 4) \
+                or first.raw[:1] != b"\x8b":
+            continue
+        modrm = first.raw[1]
+        if modrm & 0xC7 not in (0x46, 0x86):
+            continue
+        if (modrm >> 3) & 7 != 0:
+            continue
+        size = 3 if (modrm & 0xC0) == 0x40 else 4
+        if len(first.raw) != size:
+            continue
+        disp = int.from_bytes(first.raw[2:size], "little",
+                              signed=True)
         if disp < 0 and -disp in widths and widths[-disp] == 2 \
                 and -disp > temps:
             widths[-disp] = 3

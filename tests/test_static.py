@@ -3202,6 +3202,109 @@ def test_callarg_depths_evidence_strings():
     assert sweep_callarg_strings(spans[start], set(), {}, 0xD57) == set()
 
 
+def test_cdq_promotes_frame_integer():
+    """`mov ax, [bp-N]` feeding `cdq` spells Integer (game 0D57:12CA).
+
+    A word slot loaded into AX for a sign-extending
+    `cdq` upgrades to Integer (probe W9 in
+    build/tmp/writelong_probe.py, like W5 globally);
+    other loads and Byte slots stay put.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _partition_frame_locals
+    body = [Insn(0x300, bytes.fromhex("8b8600fe"), "mov",
+                 "ax, word ptr [bp - 0x200]"),
+            Insn(0x304, bytes.fromhex("99"), "cdq", ""),
+            Insn(0x305, bytes.fromhex("8b9efdff"), "mov",
+                 "bx, word ptr [bp - 0x203]"),
+            Insn(0x309, bytes.fromhex("99"), "cdq", "")]
+    decls, locals_map = _partition_frame_locals(body, 0x300, 0)
+    assert locals_map[0x200] == ("L512", "integer")
+    assert locals_map[0x203] == ("L515", "word")
+
+
+def test_frame_long_group_shape():
+    """Frame-long Write groups parse (game 0D57:12CA).
+
+    `mov ax, [bp-N]` plus the `cdq` tail and the far
+    WriteLong core returns the frame depth with its
+    width; absolute loads stay the global shape.
+    """
+    from tpdecomp.disasm import Insn, write_stmt
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x9EC: HelperShape("text_write_long", 8, False, ""),
+               0x840: HelperShape("text_writeln", 6, False, ""),
+               0x4F4: HelperShape("io_check", 0, False, "")}
+    body = [Insn(0x300, bytes.fromhex("bf0200"), "mov", "di, 2"),
+            Insn(0x303, bytes.fromhex("1e"), "push", "ds"),
+            Insn(0x304, bytes.fromhex("57"), "push", "di"),
+            Insn(0x305, bytes.fromhex("8b86e6f9"), "mov",
+                 "ax, word ptr [bp - 0x61a]"),
+            Insn(0x304, bytes.fromhex("99"), "cdq", ""),
+            Insn(0x305, bytes.fromhex("52"), "push", "dx"),
+            Insn(0x306, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x307, bytes.fromhex("31c0"), "xor", "ax, ax"),
+            Insn(0x309, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x30A, bytes.fromhex("9aec09ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x9EC)),
+            Insn(0x30F, bytes.fromhex("9a4008ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x840)),
+            Insn(0x314, bytes.fromhex("9af404ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x4F4))]
+    got = write_stmt(body, 0, helpers)
+    assert got is not None
+    assert got[1] == (("llocal", 0x61A, 0),)
+
+
+def test_frame_long_renders_integer():
+    """A Write over a frame Integer renders (game 0D57:12CA).
+
+    A `text_write_long` group on a declared frame Integer
+    renders the local name; Word locals decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x964: HelperShape("text_write_str", 10, False, ""),
+               0x9EC: HelperShape("text_write_long", 8, False, ""),
+               0x840: HelperShape("text_writeln", 6, False, ""),
+               0x4F4: HelperShape("io_check", 0, False, "")}
+    body = [Insn(0x300, bytes.fromhex("bf0200"), "mov", "di, 2"),
+            Insn(0x303, bytes.fromhex("1e"), "push", "ds"),
+            Insn(0x304, bytes.fromhex("57"), "push", "di"),
+            Insn(0x305, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x308, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x309, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30A, bytes.fromhex("31c0"), "xor", "ax, ax"),
+            Insn(0x30C, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x30D, bytes.fromhex("9a6409ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x964)),
+            Insn(0x312, bytes.fromhex("8b8600fe"), "mov",
+                 "ax, word ptr [bp - 0x200]"),
+            Insn(0x316, bytes.fromhex("99"), "cdq", ""),
+            Insn(0x317, bytes.fromhex("52"), "push", "dx"),
+            Insn(0x318, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x319, bytes.fromhex("31c0"), "xor", "ax, ax"),
+            Insn(0x31B, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x31C, bytes.fromhex("9aec09ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x9EC)),
+            Insn(0x321, bytes.fromhex("9a4008ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x840)),
+            Insn(0x326, bytes.fromhex("9af404ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x4F4))]
+    record = {0x42: b"s"}
+    ctx = _SpanCtx(
+        helpers, {2: ("F", "text")}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300,), {}, {}, {}, None, -1, 0x300,
+        0x32B, {}, {},
+        frame_locals={0x200: ("L512", "integer")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == [
+        "  WriteLn(F, 's', L512);"]
+    assert shapes.order == [0x42]
+
+
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
     """String equality compares: 160 in BOMBKI, setup plus jcc each.
 

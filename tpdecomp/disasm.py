@@ -4830,6 +4830,48 @@ def write_stmt(insns: List[Insn], index: int,
                         used.append(call)
                         pos += 7
                         continue
+        # Frame-long group: `mov ax, [bp-N]` plus the same
+        # `cdq` tail (probe W9 in
+        # build/tmp/writelong_probe.py) - only an Integer
+        # regenerates it, like W5 globally.
+        if pos + 7 <= total:
+            window = insns[pos:pos + 5]
+            first = window[0]
+            depth = None
+            if first.mnemonic == "mov" and not first.reloc \
+                    and len(first.raw) in (3, 4) \
+                    and first.raw[:1] == b"\x8b":
+                modrm = first.raw[1]
+                if modrm & 0xC7 in (0x46, 0x86) \
+                        and (modrm >> 3) & 7 == 0:
+                    size = 3 if (modrm & 0xC0) == 0x40 else 4
+                    if len(first.raw) == size:
+                        disp = int.from_bytes(first.raw[2:size],
+                                              "little", signed=True)
+                        if disp < 0:
+                            depth = -disp
+            rest_ok = all(
+                ins.mnemonic == want and not ins.reloc
+                and ins.raw.startswith(opcode) and len(ins.raw) == size
+                for ins, (want, opcode, size) in zip(
+                    window[1:], (("cdq", b"\x99", 1),
+                                 ("push", b"\x52", 1),
+                                 ("push", b"\x50", 1))))
+            if depth is not None and rest_ok:
+                width_at = _width_at(insns, pos + 4, total)
+                if width_at is not None:
+                    width, _ = width_at
+                    call = insns[pos + 6]
+                    found = helpers.get(call.far_call[1]) \
+                        if call.far_call is not None else None
+                    if call.mnemonic == "lcall" and found is not None \
+                            and found.name == "text_write_long":
+                        groups.append(("llocal", depth, width))
+                        used.extend(window[:4])
+                        used.extend(insns[pos + 4:pos + 6])
+                        used.append(call)
+                        pos += 7
+                        continue
         matched = False
         for stop in range(pos, min(pos + 10, total - 5)):
             ins = insns[stop]
