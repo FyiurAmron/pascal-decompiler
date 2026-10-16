@@ -1290,3 +1290,12 @@ dedicated recognizer, and bare `ReadLn(file)` renders
 paren-less in its plain span (probes RD/RD1/RDBARE).
 Game BOMBKI converts seven statements; demand 158 to
 141 (read helpers all zero).
+
+## Integer-divide Write values (TP 7.0)
+
+`mov ax, [M] ; cwd ; mov cx, I ; idiv cx ; cwd`
+widens, divides, and re-widens (probe DIVW in
+build/tmp/divw_probe.py banks `M div I` byte-for-byte);
+the shared grammar gains a `div` group with renderer
+and both qualifiers. Game BOMBKI converts one chunk
+statement; demand 141 to 137.

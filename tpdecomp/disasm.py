@@ -4751,7 +4751,9 @@ def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
     mul dx`, quirk included: TPC keeps the `cdq` tail after
     the multiply), `(A + B) * 4` (plus two `shl ax, 1`),
     `A * 2` and `A * 4` (one and two shifts), `A + 2` (two
-    `inc ax`). The mov side is mem-or-imm for sub, mem-only
+    `inc ax`), and `M div I` (mem over cx-fed imm divide
+    with the cwd pair, probe DIVW). The mov side is
+    mem-or-imm for sub, mem-only
     for add (imm-left addition is unprobed); operator
     immediates must use TPC's own encoding (see
     _arith_operand). Operands return as ("mem", offset) or
@@ -4803,6 +4805,14 @@ def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
                 return ("add4", ("mem", int.from_bytes(first[1:3],
                                                        "little")),
                         middle)
+        if first[:1] == b"\xa1" and len(first) == 3 \
+                and second == b"\x99" and len(second) == 1 \
+                and third[:1] == b"\xb9" and len(third) == 3 \
+                and fourth == b"\xf7\xf9":
+            # `M div I` (probe DIVW in build/tmp/divw_probe.py):
+            # the cwd pair around a cx-fed signed divide.
+            return ("div", ("mem", int.from_bytes(first[1:3], "little")),
+                    ("imm", int.from_bytes(third[1:3], "little")))
     return None
 
 
@@ -4841,7 +4851,8 @@ def write_stmt(insns: List[Insn], index: int,
     ("cbw", off, width),
     ("sub", left, right), ("add", left, right), ("mul", left,
     right, factor), ("add4", left, right), ("shl", off),
-    ("shl4", off), ("inc2", off), ("char", byte): computed
+    ("shl4", off), ("inc2", off), ("div", left, right),
+    ("char", byte): computed
     subgroups carry ("mem", offset) or ("imm", value)
     operands, and widths are 0 for default. Helpers match by fingerprint, not offset; the three far
     calls carry relocated segment words but every setup

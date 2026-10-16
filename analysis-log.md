@@ -5655,3 +5655,15 @@ and (25, 0) throughout and are omitted.
   lives in span 36F4h); bare renders paren-less
   (`ReadLn;` - Error 20 with parens). Demand 158 to 141
   (06C6/059D/05FE all zero).
+- Integer-divide Write values 2026-10-16: game
+  `mov ax,[M] ; cwd ; mov cx,I ; idiv cx ; cwd`
+  is `M div I` (probe DIVW in build/tmp/divw_probe.py
+  banks it byte-exact; an earlier grep for `cwd` missed
+  capstone's `cdq` spelling and hid the match). New
+  `div` group in the shared grammar with renderer and
+  both qualifiers. One chunk statement converts
+  (`OZEWIAJACE ... G007C div 10`); demand 141 to 137.
+  imul-cx (`mov ax,[7C]; cwd; mov cx,000A; imul cx`)
+  matches nothing on either toolchain (MULW both,
+  MULNAR both, MULMEM, MULKONST, LONGFIRST) and waits
+  with the compound for a source form.
