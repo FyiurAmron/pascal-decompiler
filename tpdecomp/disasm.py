@@ -3651,7 +3651,14 @@ def call_with_args(insns: List[Insn], index: int,
         # Word arg: self-contained push mem.
         if ins.mnemonic == "push" \
                 and (shapes_only or not ins.reloc) \
-                and ins.raw[:2] == b"\xff\x36" and len(ins.raw) == 4:
+                and ((ins.raw[:2] == b"\xff\x36"
+                      and len(ins.raw) == 4)
+                     or (len(ins.raw) in (3, 4)
+                         and ins.raw[:1] == b"\xff"
+                         and (ins.raw[1] >> 3) & 7 == 6
+                         and ins.raw[1] & 0xC7 in (0x46, 0x86)
+                         and (len(ins.raw) == 4
+                              or (ins.raw[1] & 0xC0) == 0x40))):
             args.append(("word", 1, pos))
             pushed += 2
             pos += 1

@@ -3305,6 +3305,59 @@ def test_frame_long_renders_integer():
     assert shapes.order == [0x42]
 
 
+def test_frame_word_arg_parses():
+    """Frame-word call arguments parse (game 0D57:3E44, probe A1).
+
+    A self-contained `push word [bp+-N]` counts as a word
+    argument like the absolute form; bare register pushes
+    still decline.
+    """
+    from tpdecomp.disasm import Insn, call_with_args
+    body = [Insn(0x300, bytes.fromhex("8dbefeff"), "lea",
+                 "di, [bp - 0x102]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("ff7608"), "push",
+                 "word ptr [bp + 8]"),
+            Insn(0x309, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30A, bytes.fromhex("e8f500"), "call", "0x400",
+                 branch_target=0x400)]
+    got = call_with_args(body, 0, {0x400}, {0x400: 6}, 0xD57)
+    assert got is not None
+    assert got[0] == 0x400
+    assert got[1] == [("far", 2, 0), ("word", 1, 3)]
+    bare = [Insn(0x300, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x301, bytes.fromhex("e8f500"), "call", "0x400",
+                 branch_target=0x400)]
+    assert call_with_args(bare, 0, {0x400}, {0x400: 2}, 0xD57) is None
+
+
+def test_frame_word_arg_names():
+    """Frame-word arguments name caller slots and locals.
+
+    `[bp+N]` renders through the caller span's own
+    parameter slots, `[bp-N]` through word/integer/byte
+    frame locals; unknown offsets decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _param_arg_text
+    param = [Insn(0, bytes.fromhex("ff7608"), "push",
+                  "word ptr [bp + 8]")]
+    slot = ParamSlot(8, 2, False, "Word", None)
+    own = (ParamSlot(8, 2, False, "Word", None),)
+    assert _param_arg_text(param, 0, slot, {}, {}, "", [],
+                           {}, own) == "A0"
+    assert _param_arg_text(param, 0, slot, {}, {}, "", [],
+                           {}) is None
+    local = [Insn(0, bytes.fromhex("ff76fe"), "push",
+                  "word ptr [bp - 2]")]
+    assert _param_arg_text(local, 0, slot, {}, {}, "", [],
+                           {2: ("W", "word")}) == "W"
+    assert _param_arg_text(local, 0, slot, {}, {}, "", [],
+                           {2: ("S", "string")}) is None
+
+
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
     """String equality compares: 160 in BOMBKI, setup plus jcc each.
 

@@ -5486,3 +5486,12 @@ and (25, 0) throughout and are omitted.
   census change (0FD6/3FA6 wait on their 3645/3466
   calls); partial output gains native WriteLns. Static
   314 green, DOSBox 80/2 green.
+- Frame-word call arguments 2026-10-16: self-contained
+  `push word [bp+-N]` counts as a word argument (probe
+  A1 in build/tmp/wordarg_probe.py banks the exact
+  bytes); `[bp+N]` names caller parameters through
+  their slots, `[bp-N]` word/integer/byte locals. No
+  census change (0D57:3E3E's callee takes a hidden
+  string result - the call is a function-result chain,
+  like 0D57:596A's 1F34 call). Static 316 green, DOSBox
+  80/2 green.

@@ -528,34 +528,63 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     slot, variables: Dict[int, Tuple[str, str]],
                     record_text: Dict[int, bytes], prefix: str,
                     order: List[int],
-                    frame_locals: Optional[Dict[int, Tuple[str, str]]] = None
+                    frame_locals: Optional[Dict[int, Tuple[str, str]]] = None,
+                    own_slots: Tuple = ()
                     ) -> Optional[str]:
     """Pascal text for one call_with_args argument, else None.
 
-    Word slots spell immediates, named globals, and pushed
-    memory words; far slots spell global string/text
-    pointers, owned string literals (noted into `order`
-    like every other literal use), and caller frame
-    locals: a `lea` destination through `push ss` names a
-    frame-local string (see the caller-locals model -
-    capacities never matter for an address, only the
-    kind). Other caller-frame values (`push word [bp-N]`,
-    computed addresses) and reals decline - the call site
-    stays BASM.
+    Word slots spell immediates, named globals, pushed
+    memory words, and caller frame words (`push word
+    [bp+N]` names a caller parameter through its slot,
+    `[bp-N]` a word/integer/byte local - probe A1 in
+    build/tmp/wordarg_probe.py); far slots spell global
+    string/text pointers, owned string literals (noted
+    into `order` like every other literal use), and caller
+    frame locals: a `lea` destination through `push ss`
+    names a frame-local string (see the caller-locals
+    model - capacities never matter for an address, only
+    the kind). Other caller-frame values (computed
+    addresses) and reals decline - the call site stays
+    BASM.
     """
-    from .reconstruct import _pas_string_literal
+    from .reconstruct import _pas_string_literal, param_slot_name
 
     if slot.size == 2:
         setup = instructions[pos]
         if setup.mnemonic == "push":
-            if setup.raw[:2] != b"\xff\x36" or len(setup.raw) != 4:
+            if setup.raw[:2] == b"\xff\x36" \
+                    and len(setup.raw) == 4:
+                entry = variables.get(int.from_bytes(setup.raw[2:4],
+                                                      "little"))
+                if entry is None or entry[1] not in (
+                        "word", "integer", "byte"):
+                    return None
+                return f"{prefix}{entry[0]}"
+            if len(setup.raw) not in (3, 4) \
+                    or setup.raw[:1] != b"\xff" \
+                    or (setup.raw[1] >> 3) & 7 != 6 \
+                    or setup.raw[1] & 0xC7 not in (0x46, 0x86) \
+                    or not (len(setup.raw) == 4
+                            or (setup.raw[1] & 0xC0) == 0x40):
                 return None
-            entry = variables.get(int.from_bytes(setup.raw[2:4],
-                                                  "little"))
-            if entry is None or entry[1] not in ("word", "integer",
-                                                 "byte"):
+            size = 3 if (setup.raw[1] & 0xC0) == 0x40 else 4
+            if len(setup.raw) != size:
                 return None
-            return f"{prefix}{entry[0]}"
+            disp = int.from_bytes(setup.raw[2:size], "little",
+                                  signed=True)
+            if disp >= 0:
+                slot_no = next(
+                    (n for n, own in enumerate(own_slots)
+                     if own.offset == disp and own.size == 2),
+                    None)
+                if slot_no is None:
+                    return None
+                return param_slot_name(slot_no)
+            entry = (frame_locals or {}).get(-disp)
+            if entry is None or entry[1] not in (
+                    "word", "integer", "byte"):
+                return None
+            return entry[0]
         if setup.mnemonic != "mov" or pos + 1 >= len(instructions):
             return None
         match = re.match(r"^mov (ax|bx|cx|dx|si|di|al|bl|cl|dl|ah|bh|"
@@ -3431,7 +3460,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             text = _param_arg_text(instructions, cursor, slot,
                                    ctx.variables, ctx.record_text,
                                    ctx.prefix, found.order,
-                                   ctx.frame_locals)
+                                   ctx.frame_locals, ctx.slots)
             if text is None:
                 ok = False
                 break
