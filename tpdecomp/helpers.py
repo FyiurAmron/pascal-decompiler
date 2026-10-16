@@ -72,7 +72,12 @@ _SHAPES: List[tuple] = [
      " (probe RD701)"),
     ("803e4c0002721b66c1e010660facd010", "long_mul", 0, False,
      "LongInt multiply core: dx:ax times cx:bx (probe RD701;"
-     " Test8086 check plus 386 path shown, 286 loop follows)"),
+     " Test8086 check plus 386 path shown, 286 loop follows;"
+     " operator-special by proof (probe SIGMUL in"
+     " build/tmp/sigmul_probe.py: a user (LongInt, LongInt)"
+     " function takes stack args while the core takes"
+     " registers, so the lmul shape keys on the operator"
+     " convention, not the signature)"),
     ("803e4c0002722766c1e010660facd010", "long_div", 0, False,
      "LongInt divide core: dx:ax by cx:bx (probe RD701)"),
     ("fc8bdc8cda36c47f0836c57704acaa8a", "str_copy", 4, False,

@@ -1587,7 +1587,17 @@ def str_eq_cmp(insns: List[Insn], index: int,
     own slots, still dormant.
 
     The equality helper is matched by fingerprint (see helpers.py), not
-    by offset, since System offsets move per program. The trailing
+    by offset, since System offsets move per program. The setup itself
+    is signature-wide (probe SIGSTR in build/tmp/sigstr_probe.py:
+    user near and far `function (string, string): Boolean` callees
+    marshal string arguments byte-identically; only the transfer and
+    the result test differ - flags with a bare conditional jump for
+    the helper versus `or al, al` plus a jump for a Boolean result).
+    Only the helper callee renders here (user string callees need
+    signature recovery first, e.g. OTCHLAN's unit-local callers -
+    census in build/tmp/sigcensus_out.txt); the gate stays
+    helper-specific by rendering reach, not by shape ownership.
+    The trailing
     conditional jump must directly follow: x86 flags admit no
     intervening instruction, so its target is part of the shape. Which
     polarity (`=` vs `<>`) each jump encodes is probe-proven (EQB):
@@ -3531,65 +3541,67 @@ def long_arith_assign(insns: List[Insn], index: int
 
 def long_random_assign(insns: List[Insn], index: int,
                        helpers: Dict[int, HelperShape]
-                       ) -> Optional[Tuple[int, int, int]]:
-    """(dst offset, limit offset, byte length) for `I := I + Random(G * 2)`.
+                       ) -> Optional[Tuple]:
+    """(dst offset, limit offset, callee, byte length) for `I := I + Random(G * 2)`.
 
-    Item 4 statement catalog. The shape is what an Integer
-    destination with a Random product compiles to, cast-free
-    (probe MONFREE in build/tmp/monfree_probe.py: `I :=
-    I + Random(G * 2)` banks byte-exact - TPC widens the
-    mixed Integer/Word pair to 32-bit, probe ARTOP3 - with
-    xor-zero extension and set-bit stash forms, storing
-    low-only):
+    Item 4 statement catalog. One TPC right-first long
+    combine over shared parts: a stashed call on a doubled
+    variable limit, a bare widened Integer side,
+    `add`/`adc`, low-only store (probe MONFREE in
+    build/tmp/monfree_probe.py banks it byte-exact
+    cast-free - TPC widens the mixed Integer/Word pair to
+    32-bit, probe ARTOP3; probe SIGRAND in
+    build/tmp/sigrand_probe.py proves the slot
+    signature-wide across far and near user callees).
 
-        mov ax, [G] ; shl ax, 1 ; push ax ; call Random ;
-        xor dx, dx ; mov cx, ax ; mov bx, dx ;
-        mov ax, [I] ; cwd ; add ax, cx ; adc dx, bx ;
-        mov [I], ax
-
-    The call evaluates first (right operand first, as in the
-    randsub Write value); the Integer addend sign-extends via
-    `cwd` while the Word Random result zero-extends via
-    `xor dx, dx`. The helper matches by fingerprint, not
-    offset. All data words are absolute, so any relocated
-    setup instruction rejects the shape; only the far call
-    itself carries a reloc. The caller checks both offsets
-    name Integer globals.
+    `callee` names the call transfer (see _stashed_random);
+    the caller renders only the helper callee and declines
+    the rest with cause. The caller checks both offsets
+    name Integer globals. All data words are absolute, so
+    any relocated setup instruction rejects the shape; only
+    a far call itself carries a reloc.
     """
-    if index + 12 > len(insns):
+    rpart = _stashed_random(insns, index, helpers)
+    if rpart is None:
         return None
-    window = insns[index:index + 12]
-    first = window[0]
-    if first.reloc or first.mnemonic != "mov" \
-            or first.raw[:1] != b"\xa1" or len(first.raw) != 3:
+    _, lim, doublings, callee, rlen = rpart
+    if rpart[0] != "mem" or doublings != 1:
         return None
-    plain = ((1, "shl", b"\xd1\xe0"), (2, "push", b"\x50"),
-             (4, "xor", b"\x31\xd2"), (5, "mov", b"\x8b\xc8"),
-             (6, "mov", b"\x8b\xda"), (8, "cdq", b"\x99"),
-             (9, "add", b"\x03\xc1"), (10, "adc", b"\x13\xd3"))
-    if any(window[k].reloc or window[k].mnemonic != want
-           or window[k].raw != opcode for k, want, opcode in plain):
+    pos = index
+    total = len(insns)
+    seen = 0
+    while pos < total and seen < rlen:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != rlen:
         return None
-    call = window[3]
-    if call.mnemonic != "lcall" or call.far_call is None:
+    mpart = _widened_minteger(insns, pos)
+    if mpart is None or mpart[1] != "":
         return None
-    found = helpers.get(call.far_call[1])
-    if found is None or found.name != "random_limit":
+    mem, _, _, mlen = mpart
+    seen = 0
+    while pos < total and seen < mlen:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != mlen:
         return None
-    load = window[7]
-    if load.reloc or load.mnemonic != "mov" \
-            or load.raw[:1] != b"\xa1" or len(load.raw) != 3:
+    for raw, want in ((b"\x03\xc1", "add"), (b"\x13\xd3", "adc")):
+        if pos >= total or insns[pos].reloc \
+                or insns[pos].mnemonic != want \
+                or insns[pos].raw != raw:
+            return None
+        pos += 1
+    if pos >= total or insns[pos].reloc \
+            or insns[pos].mnemonic != "mov" \
+            or len(insns[pos].raw) != 3 \
+            or insns[pos].raw[:1] != b"\xa3":
         return None
-    store = window[11]
-    if store.reloc or store.mnemonic != "mov" \
-            or len(store.raw) != 3 or store.raw[:1] != b"\xa3":
+    dst = int.from_bytes(insns[pos].raw[1:3], "little")
+    if mem != dst:
         return None
-    dst = int.from_bytes(store.raw[1:3], "little")
-    if int.from_bytes(load.raw[1:3], "little") != dst:
-        return None
-    return dst, int.from_bytes(first.raw[1:3], "little"), \
-        sum(len(ins.raw) for ins in window)
-
+    pos += 1
+    return dst, lim, callee, \
+        sum(len(ins.raw) for ins in insns[index:pos])
 
 def _widened_minteger(insns: List[Insn], index: int
                       ) -> Optional[Tuple[int, str, int, int]]:
@@ -3682,21 +3694,29 @@ def _widened_byteprod(insns: List[Insn], index: int
 
 def _stashed_random(insns: List[Insn], index: int,
                     helpers: Dict[int, HelperShape]
-                    ) -> Optional[Tuple[str, int, int, int]]:
-    """(kind, value, doublings, byte length) for a stashed Random call.
+                    ) -> Optional[Tuple[str, int, int, Tuple, int]]:
+    """(kind, value, doublings, callee, byte length) for a stashed call.
 
     Item 4 long-expression parts catalog, shared by the
-    Random-bearing long stores and Write values (probes
-    MONSTR/MONFREE in build/tmp/monstr_probe.py,
-    build/tmp/monfree_probe.py): a constant limit
-    (`mov ax, L`) or a variable one (`mov ax, [V]` with at
-    most one doubling `shl ax, 1`, rendering `V * 2`),
-    pushed and called, the Word result zero-extended
-    (`xor dx, dx`) and stashed (`mov cx, ax ; mov bx, dx`)
-    for a 32-bit combine. The helper matches by
-    fingerprint, not offset; every setup instruction is
-    absolute, so any reloc there rejects (only the far
-    call itself carries one).
+    Random-bearing long stores and Write values: a constant
+    limit (`mov ax, L`) or a variable one (`mov ax, [V]`
+    with at most one doubling `shl ax, 1`, rendering
+    `V * 2`), pushed and called, the Word result
+    zero-extended (`xor dx, dx`) and stashed
+    (`mov cx, ax ; mov bx, dx`) for a 32-bit combine.
+
+    The call transfer is signature-wide (probe SIGRAND in
+    build/tmp/sigrand_probe.py: user far and near
+    `function (Word): Word` callees lower the identical
+    surroundings; only the transfer differs): `callee` is
+    ("helper", name) for a fingerprinted far helper,
+    ("far", offset) for any other far target,
+    ("manual", target) for `push cs` plus a near call,
+    ("near", target) for a bare near call. Callers render
+    only callees they can name and decline the rest with
+    cause (unit/near callees need signature recovery).
+    Every setup instruction is absolute, so any reloc
+    there rejects (only a far call itself carries one).
     """
     pos = index
     total = len(insns)
@@ -3732,10 +3752,26 @@ def _stashed_random(insns: List[Insn], index: int,
     if pos >= total:
         return None
     call = insns[pos]
-    if call.mnemonic != "lcall" or call.far_call is None:
-        return None
-    found = helpers.get(call.far_call[1])
-    if found is None or found.name != "random_limit":
+    callee: Tuple
+    if call.mnemonic == "lcall" and call.far_call is not None:
+        found = helpers.get(call.far_call[1])
+        callee = ("helper", found.name) if found is not None \
+            else ("far", call.far_call[1])
+    elif call.mnemonic == "push" and call.raw == b"\x0e" \
+            and not call.reloc and pos + 1 < total \
+            and insns[pos + 1].mnemonic == "call" \
+            and not insns[pos + 1].reloc \
+            and insns[pos + 1].raw[:1] == b"\xE8" \
+            and len(insns[pos + 1].raw) == 3:
+        # Same-segment far call (probe FC): `push cs`
+        # synthesizes the return segment for a near call.
+        callee = ("manual", insns[pos + 1].branch_target)
+        pos += 1
+    elif call.mnemonic == "call" and not call.reloc \
+            and call.raw[:1] == b"\xE8" \
+            and len(call.raw) == 3:
+        callee = ("near", call.branch_target)
+    else:
         return None
     pos += 1
     for raw in (b"\x31\xd2", b"\x8b\xc8", b"\x8b\xda"):
@@ -3746,14 +3782,14 @@ def _stashed_random(insns: List[Insn], index: int,
                 or insns[pos].raw != raw:
             return None
         pos += 1
-    return kind, value, doublings, \
+    return kind, value, doublings, callee, \
         sum(len(ins.raw) for ins in insns[index:pos])
 
 
 def long_sub_random_assign(insns: List[Insn], index: int,
                            helpers: Dict[int, HelperShape]
                            ) -> Optional[Tuple]:
-    """(dst, m_op, m_mem, m_const, r_kind, r_val, r_shl, byteoff, factor, length) for long minus-Random-minus-byteprod stores.
+    """(dst, m_op, m_mem, m_const, r_kind, r_val, r_shl, r_callee, byteoff, factor, length) for long minus-Random-minus-byteprod stores.
 
     Item 4 statement catalog. One TPC right-first long
     combine over shared parts: a widened byte product
@@ -3774,10 +3810,12 @@ def long_sub_random_assign(insns: List[Insn], index: int,
     `m_op` is "", "+" or "-" (see _widened_minteger);
     `r_kind` is "imm" or "mem" with `r_shl` doublings (see
     _stashed_random); `factor` is the byte-side multiplier
-    (see _widened_byteprod). The caller checks the
-    destination and M side name Integers and the byte
-    names a Byte; constants render signed like every
-    Integer immediate.
+    (see _widened_byteprod); `r_callee` names the call
+    transfer (see _stashed_random). The caller renders only
+    the helper callee and declines the rest with cause;
+    it checks the destination and M side name Integers and
+    the byte names a Byte; constants render signed like
+    every Integer immediate.
     """
     apart = _widened_byteprod(insns, index)
     if apart is None:
@@ -3809,7 +3847,7 @@ def long_sub_random_assign(insns: List[Insn], index: int,
     rpart = _stashed_random(insns, pos, helpers)
     if rpart is None:
         return None
-    r_kind, r_val, r_shl, rlen = rpart
+    r_kind, r_val, r_shl, r_callee, rlen = rpart
     if not skip(rlen):
         return None
     mpart = _widened_minteger(insns, pos)
@@ -3832,7 +3870,7 @@ def long_sub_random_assign(insns: List[Insn], index: int,
     dst = int.from_bytes(insns[pos].raw[1:3], "little")
     pos += 1
     return dst, m_op, m_mem, m_const, r_kind, r_val, r_shl, \
-        byteoff, factor, \
+        r_callee, byteoff, factor, \
         sum(len(ins.raw) for ins in insns[index:pos])
 
 
@@ -4147,8 +4185,8 @@ def or_chain(insns: List[Insn], index: int,
 
 def random_call(insns: List[Insn], index: int,
                 helpers: Dict[int, HelperShape]
-                ) -> Optional[Tuple[int, int, bool, int, int]]:
-    """(var offset, limit, limit-is-var, addend, byte length) for Random.
+                ) -> Optional[Tuple[int, int, bool, int, Tuple, int]]:
+    """(var offset, limit, limit-is-var, addend, callee, byte length) for Random.
 
     Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is what
@@ -4159,16 +4197,25 @@ def random_call(insns: List[Insn], index: int,
         mov ax, N    ; push ax            (constant limit)
         - or -
         push word ptr [V]                 (variable limit)
-        call far Random-limit helper
+        call (any signature-wide transfer)
         [inc ax]*                          (each `+ 1`, probe R3)
         [add ax, C]                       (`+ C`, probe RNDADD)
         mov word ptr [W], ax | mov byte ptr [B], al
 
-    The helper is matched by fingerprint (see helpers.py), not by
-    offset, since System offsets move per program. The far call
-    carries a relocated segment word (the loader rewrites it), but
-    the argument setup and result store are plain code, so a
-    relocated instruction there means the bytes are not this shape.
+    The call transfer is signature-wide (probe SIGRAND in
+    build/tmp/sigrand_probe.py: user far and near
+    `function (Word): Word` callees lower the identical
+    surroundings; only the transfer differs): the returned
+    `callee` is ("helper", name) for a fingerprinted far
+    helper, ("far", offset) for any other far target,
+    ("manual", target) for `push cs` plus a near call,
+    ("near", target) for a bare near call. Callers render
+    only the helper callee and decline the rest with cause
+    (unit and near callees need signature recovery).
+    The far call carries a relocated segment word (the
+    loader rewrites it), but the argument setup and result
+    store are plain code, so a relocated instruction there
+    means the bytes are not this shape.
     The addend is the inc chain plus the add immediate (`+ 2` is
     the two-inc form, probe R4); the destination width rides
     along untouched (word and byte stores share the 3-byte form),
@@ -4203,13 +4250,38 @@ def random_call(insns: List[Insn], index: int,
         push = rest[0]
         rest = rest[1:]
     if not rest or rest[0].far_call is None \
-            or rest[0].mnemonic != "lcall":
+            and rest[0].mnemonic != "lcall" \
+            and rest[0].mnemonic != "call" \
+            and rest[0].raw != b"\x0e":
         return None
-    found = helpers.get(rest[0].far_call[1])
-    if found is None or found.name != "random_limit":
+    head = rest[0]
+    callee: Tuple
+    if head.mnemonic == "lcall" and head.far_call is not None:
+        found = helpers.get(head.far_call[1])
+        callee = ("helper", found.name) if found is not None \
+            else ("far", head.far_call[1])
+        used = [insns[index], head] if is_var \
+            else [insns[index], push, head]
+        rest = rest[1:]
+    elif head.mnemonic == "push" and head.raw == b"\x0e" \
+            and not head.reloc and len(rest) > 1 \
+            and rest[1].mnemonic == "call" \
+            and not rest[1].reloc \
+            and rest[1].raw[:1] == b"\xE8" \
+            and len(rest[1].raw) == 3:
+        callee = ("manual", rest[1].branch_target)
+        used = [insns[index], head, rest[1]] if is_var \
+            else [insns[index], push, head, rest[1]]
+        rest = rest[2:]
+    elif head.mnemonic == "call" and not head.reloc \
+            and head.raw[:1] == b"\xE8" \
+            and len(head.raw) == 3:
+        callee = ("near", head.branch_target)
+        used = [insns[index], head] if is_var \
+            else [insns[index], push, head]
+        rest = rest[1:]
+    else:
         return None
-    used = [insns[index], rest[0]] if is_var else [insns[index], push, rest[0]]
-    rest = rest[1:]
     addend = 0
     while rest and rest[0].mnemonic == "inc" and not rest[0].reloc \
             and rest[0].raw == b"\x40":
@@ -4228,7 +4300,7 @@ def random_call(insns: List[Insn], index: int,
     var_off = int.from_bytes(rest[0].raw[1:3], "little")
     used.append(rest[0])
     length = sum(len(ins.raw) for ins in used)
-    return var_off, limit, is_var, addend, length
+    return var_off, limit, is_var, addend, callee, length
 
 
 def random_add_call(insns: List[Insn], index: int,
@@ -5424,7 +5496,10 @@ def write_stmt(insns: List[Insn], index: int,
         # mov bx, [L+2] ; call long_mul` (probe LONGMUL in
         # build/tmp/longmul_probe.py: `I * L` in both orders
         # canonicalizes to this shape) - an Integer times a
-        # carved LongInt, pushed dx:ax.
+        # carved LongInt, pushed dx:ax. Operator-special by
+        # proof (probe SIGMUL in build/tmp/sigmul_probe.py:
+        # user LongInt functions take stack args, the core
+        # takes registers), so the helper gate stands.
         if pos + 10 <= total:
             window = insns[pos:pos + 8]
             first, second, third, fourth = \

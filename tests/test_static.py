@@ -4680,7 +4680,8 @@ def test_word_arith_shapes(bombki_analysis):
     lr_shapes = {0xBE4: HelperShape("random_limit", 2, False, "")}
     lr = at("a1 70 00 d1 e0 50 9a e4 0b 71 1c 31 d2 8b c8 8b da "
             "a1 d4 01 99 03 c1 13 d3 a3 d4 01")
-    assert long_random_assign(lr, 0, lr_shapes) == (0x1D4, 0x70, 28)
+    assert long_random_assign(lr, 0, lr_shapes) == \
+        (0x1D4, 0x70, ("helper", "random_limit"), 28)
     assert long_random_assign(lr, 1, lr_shapes) is None
     mz_shapes = parse_mz(data)
     sys_seg = bombki_analysis[2]
@@ -4688,9 +4689,23 @@ def test_word_arith_shapes(bombki_analysis):
     game_helpers = shape_offsets(
         mz_shapes.image[sys_seg * 16:sys_end * 16])
     assert long_random_assign(body, idx[0xEFD3], game_helpers) == \
-        (0x1D4, 0x70, 28)
-    # Long-sub-Random stores compose shared parts (probe
-    # MONFREE in build/tmp/monfree_probe.py): a widened
+        (0x1D4, 0x70, ("helper", "random_limit"), 28)
+    # Signature-wide slots (probe SIGRAND in
+    # build/tmp/sigrand_probe.py): user far and near
+    # (Word)->Word callees lower the identical long shape;
+    # only the transfer differs. The qualifiers render
+    # just the helper - the grammar carries the callee.
+    rshapes = {0xBE4: HelperShape("random_limit", 2, False, "")}
+    near_shapes = dict(rshapes)
+    near_call = at("a17000" "d1e0" "50" "e80300" "31d2" "8bc8"
+                   "8bda" "a1d401" "99" "03c1" "13d3" "a3d401")
+    assert long_random_assign(near_call, 0, near_shapes) == \
+        (0x1D4, 0x70, ("near", 12), 26)
+    manual_call = at("a17000" "d1e0" "50" "0e" "e80300" "31d2"
+                     "8bc8" "8bda" "a1d401" "99" "03c1" "13d3"
+                     "a3d401")
+    assert long_random_assign(manual_call, 0, near_shapes) == \
+        (0x1D4, 0x70, ("manual", 13), 27)
     # Integer side, a stashed Random, a widened byte
     # product, one right-first combine. Game anchors: the
     # 0x37E2 plain monster (sub, const limit, factor 5).
@@ -4708,32 +4723,45 @@ def test_word_arith_shapes(bombki_analysis):
     assert _widened_byteprod(at("a05c02988bf0d1e0d1e099"), 0) == \
         (0x25C, 4, 11)
     assert _widened_byteprod(at("a05c02988bf001f099"), 0) is None
-    rshapes = {0xBE4: HelperShape("random_limit", 2, False, "")}
     assert _stashed_random(
         at("b83200509ae40b711c31d28bc88bda"), 0,
-        rshapes) == ("imm", 50, 0, 15)
+        rshapes) == ("imm", 50, 0, ("helper", "random_limit"), 15)
     assert _stashed_random(
         at("a17000d1e0509ae40b711c31d28bc88bda"), 0,
-        rshapes) == ("mem", 0x70, 1, 17)
+        rshapes) == ("mem", 0x70, 1, ("helper", "random_limit"), 17)
     assert _stashed_random(
         at("b83200509a0000711c31d28bc88bda"), 0,
-        rshapes) is None
+        rshapes) == ("imm", 50, 0, ("far", 0), 15)
     monster = at("a05c02988bf0d1e0d1e001f0995250b8320050"
                  "9ae40b711c31d28bc88bdaa1d4012dfa0099"
                  "03c113d3595b2bc11bd3a3d401")
     assert long_sub_random_assign(monster, 0, rshapes) == \
-        (0x1D4, "-", 0x1D4, 250, "imm", 50, 0, 0x25C, 5, 50)
+        (0x1D4, "-", 0x1D4, 250, "imm", 50, 0, ("helper", "random_limit"),
+         0x25C, 5, 50)
     assert long_sub_random_assign(monster, 1, rshapes) is None
     variant = at("a05c02988bf0d1e001f0995250a17000d1e050"
                  "9ae40b711c31d28bc88bdaa1d401050a009903c1"
                  "13d3595b2bc11bd3a3d401")
     assert long_sub_random_assign(variant, 0, rshapes) == \
-        (0x1D4, "+", 0x1D4, 10, "mem", 0x70, 1, 0x25C, 3, 50)
+        (0x1D4, "+", 0x1D4, 10, "mem", 0x70, 1, ("helper", "random_limit"),
+         0x25C, 3, 50)
     _, _, test_pre_insns = _pre_entry_segments(
         split.pre_entry, set(pre_relocs))
     assert long_sub_random_assign(
         test_pre_insns[0x36F4], 89, game_helpers) == \
-        (0x1D4, "-", 0x1D4, 250, "imm", 50, 0, 0x25C, 5, 50)
+        (0x1D4, "-", 0x1D4, 250, "imm", 50, 0, ("helper", "random_limit"),
+         0x25C, 5, 50)
+    # Non-helper callees decline at qualify time (signature-wide
+    # slot, probe SIGRAND; unit and near callees like OTCHLAN
+    # 0D57:66A7 need signature recovery first).
+    from tpdecomp.reconstruct import _qualify_plain_lsubrand_sites
+    user_shape = (0x1D4, "-", 0x1D4, 250, "imm", 50, 0,
+                  ("near", 0x100), 0x25C, 5, 50)
+    assert _qualify_plain_lsubrand_sites(
+        {0x100: user_shape},
+        {0x1D4: ("G01D4", "integer"),
+         0x25C: ("B025C", "byte")},
+        set(), [(0, 0x1000)], {0}) == {}
     # Raw recognizer totals per region, kind-agnostic, long first.
     mz = parse_mz(data)
     groups = [list(split.body)]
@@ -5216,10 +5244,13 @@ def test_random_call_shapes(bombki_analysis):
 
     Probes RND1/RNDF in build/tmp/random_probe.py prove the codegen:
     `mov ax, N; push ax` (constant) or `push [V]` (variable) for the
-    limit, one far call to the fingerprinted helper, an optional
-    single `inc ax` for `+ 1`, and `mov [W], ax`. `+ 2` compiles to
-    two incs (probe R4) and long-scaled results start with
-    `xor dx, dx`; neither converts.
+    limit, one call, an optional single `inc ax` for `+ 1`, and
+    `mov [W], ax`. `+ 2` compiles to two incs (probe R4) and
+    long-scaled results start with `xor dx, dx`; neither converts.
+    The call transfer is signature-wide (probe SIGRAND in
+    build/tmp/sigrand_probe.py: user far and near
+    `function (Word): Word` callees lower identically); the
+    grammar carries the callee and only the helper renders.
     """
     from tpdecomp.disasm import random_call
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -5234,32 +5265,54 @@ def test_random_call_shapes(bombki_analysis):
             sites.append((split.body[n].addr,) + got)
     assert len(sites) == 20
     assert sum(1 for site in sites if site[4]) == 2   # `+ 1`
-    assert {site[5] for site in sites} == {12, 13}
-    assert (0xB19A, 0x19E, 5, False, 0, 12) in sites
-    assert (0xC8A1, 0x19E, 3, False, 1, 13) in sites
-    assert (0xF2CC, 0x180, 0x64, False, 1, 13) in sites
+    assert {site[6] for site in sites} == {12, 13}
+    assert (0xB19A, 0x19E, 5, False, 0,
+            ("helper", "random_limit"), 12) in sites
+    assert (0xC8A1, 0x19E, 3, False, 1,
+            ("helper", "random_limit"), 13) in sites
+    assert (0xF2CC, 0x180, 0x64, False, 1,
+            ("helper", "random_limit"), 13) in sites
     assert all(site[3] is False for site in sites)  # no var limits here
+    assert all(site[5] == ("helper", "random_limit")
+               for site in sites)
     shapes = {0xBE4: HelperShape("random_limit", 2, False, "")}
     call = bytes.fromhex("9a e4 0b 71 1c")
     var = list(disassemble(bytes.fromhex("ff 36 34 12") + call
                            + bytes.fromhex("a3 78 56"), 0, set()))
-    assert random_call(var, 0, shapes) == (0x5678, 0x1234, True, 0, 12)
+    assert random_call(var, 0, shapes) == (
+        0x5678, 0x1234, True, 0, ("helper", "random_limit"), 12)
     incinc = list(disassemble(bytes.fromhex("b8 14 00 50") + call
                               + bytes.fromhex("40 40 a3 78 56"), 0, set()))
     # `+ 2` is the two-inc form (probe R4) and now converts.
-    assert random_call(incinc, 0, shapes) == (0x5678, 20, False, 2, 14)
+    assert random_call(incinc, 0, shapes) == (
+        0x5678, 20, False, 2, ("helper", "random_limit"), 14)
     addform = list(disassemble(bytes.fromhex("b8 14 00 50") + call
                                + bytes.fromhex("05 14 00 a3 78 56"),
                                0, set()))
     # `+ 20` is the add form (probe RNDADD).
-    assert random_call(addform, 0, shapes) == (0x5678, 20, False, 20, 15)
+    assert random_call(addform, 0, shapes) == (
+        0x5678, 20, False, 20, ("helper", "random_limit"), 15)
     scaled = list(disassemble(bytes.fromhex("b8 14 00 50") + call
                               + bytes.fromhex("31 d2 8b c8"), 0, set()))
     assert random_call(scaled, 0, shapes) is None
     plain = list(disassemble(bytes.fromhex("b8 14 00 50") + call
                              + bytes.fromhex("a3 78 56"), 0, set()))
-    assert random_call(plain, 0, shapes) == (0x5678, 20, False, 0, 12)
-    assert random_call(plain, 0, {}) is None
+    assert random_call(plain, 0, shapes) == (
+        0x5678, 20, False, 0, ("helper", "random_limit"), 12)
+    # Unfingerprinted far targets still match the grammar -
+    # the qualifier, not the shape, owns the helper gate.
+    assert random_call(plain, 0, {}) == (
+        0x5678, 20, False, 0, ("far", 0xBE4), 12)
+    # Same-signature user transfers (probe SIGRAND): bare
+    # near call and push-cs plus near call.
+    near = list(disassemble(bytes.fromhex("b8 14 00 50 e80300")
+                            + bytes.fromhex("a3 78 56"), 0, set()))
+    assert random_call(near, 0, shapes) == (
+        0x5678, 20, False, 0, ("near", 10), 10)
+    manual = list(disassemble(bytes.fromhex("b8 14 00 50 0e e80300")
+                              + bytes.fromhex("a3 78 56"), 0, set()))
+    assert random_call(manual, 0, shapes) == (
+        0x5678, 20, False, 0, ("manual", 11), 11)
     moved = list(disassemble(bytes.fromhex("b8 14 00 50") + call
                              + bytes.fromhex("a3 78 56"), 0, {0}))
     assert random_call(moved, 0, shapes) is None

@@ -1437,7 +1437,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         got = random_call(split.body, n, helpers)
         if got is None:
             continue
-        var_off, limit, is_var, _, _ = got
+        var_off, limit, is_var, _, callee, _ = got
+        if callee != ("helper", "random_limit"):
+            continue
         if var_names.get(var_off, ("", ""))[1] not in ("word", "integer"):
             continue
         if is_var and var_names.get(limit, ("", ""))[1] \
@@ -1453,7 +1455,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         gate_word_names, file_targets, file_spans)
     assert len(qualified_randoms) == 9
     assert sources["BOMBKI"].count(":= Random(") == 29
-    for address, (_, _, _, _, length) in sorted(qualified_randoms.items()):
+    for address, (_, _, _, _, _, length) in sorted(qualified_randoms.items()):
         base = anchored(address, 7)
         expected_rnd = bytearray(split.pre_entry[address:address + length])
         expected_rnd[5:7] = tpc_helpers["random_limit"].to_bytes(
@@ -1462,15 +1464,19 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         assert bytes(rebuilt.image[base:base + length]) == expected_rnd, \
             f"random site {address:04X}h"
     converted += random_converted + len(qualified_randoms)
-    # Body LongInt-plus-Random assignments (see long_random_assign):
+    # Body Integer-plus-Random assignments (see long_random_assign):
     # the widened addend stores low-only, but the interior Random
     # call still moves its single helper fixup to TPC's System.
+    # The slot is signature-wide (probe SIGRAND); only the helper
+    # callee renders, like below.
     long_random_converted = 0
     for n in range(len(split.body)):
         got = long_random_assign(split.body, n, helpers)
         if got is None:
             continue
-        dst, lim, _ = got
+        dst, lim, callee, _ = got
+        if callee != ("helper", "random_limit"):
+            continue
         if var_names.get(dst, ("", ""))[1] != "integer":
             continue
         if var_names.get(lim, ("", ""))[1] != "integer":

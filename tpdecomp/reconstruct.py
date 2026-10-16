@@ -679,15 +679,15 @@ def _longdiv_sites(data: bytes, relocs: Set[int],
 
 def _random_sites(data: bytes, relocs: Set[int],
                   helpers: Dict[int, HelperShape]
-                  ) -> Dict[int, Tuple[int, int, bool, int, int]]:
+                  ) -> Dict[int, Tuple[int, int, bool, int, Tuple, int]]:
     """Random-assignment sites of a pre-entry.
 
     Returns `sites` mapping a site's first address to its
-    (destination, limit, limit-is-var, addend, byte length) per
-    disasm.random_call.
+    (destination, limit, limit-is-var, addend, callee, byte
+    length) per disasm.random_call.
     """
     _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int, bool, int, int]] = {}
+    sites: Dict[int, Tuple[int, int, bool, int, Tuple, int]] = {}
     for _, group in sorted(insns.items()):
         for n in range(len(group)):
             got = random_call(group, n, helpers)
@@ -823,20 +823,25 @@ def _qualify_longdiv_sites(
 
 
 def _qualify_random_sites(
-        random_sites: Dict[int, Tuple[int, int, bool, int, int]],
+        random_sites: Dict[int, Tuple[int, int, bool, int, Tuple, int]],
         word_names: Dict[int, Tuple[str, str]],
         targets: Set[int], spans: list
-        ) -> Dict[int, Tuple[int, int, bool, int, int]]:
+        ) -> Dict[int, Tuple[int, int, bool, int, Tuple, int]]:
     """Random-assignment sites safe to convert, shared by emitter and gate.
 
     The destination must name a modeled Word/Integer global, and
     a variable limit must name one too (mirrors _body_items).
+    The call slot is signature-wide (probe SIGRAND in
+    build/tmp/sigrand_probe.py); only the helper callee
+    converts - unit and near callees need signature recovery.
     """
-    return {addr: (var_off, limit, is_var, addend, length)
-            for addr, (var_off, limit, is_var, addend, length)
+    return {addr: (var_off, limit, is_var, addend, callee, length)
+            for addr, (var_off, limit, is_var, addend, callee,
+                       length)
             in _qualify_shape_sites(random_sites, targets, spans).items()
             if var_off in word_names
-            and (not is_var or limit in word_names)}
+            and (not is_var or limit in word_names)
+            and callee == ("helper", "random_limit")}
 
 
 def _qualify_file_sites(
@@ -1201,7 +1206,13 @@ def _qualify_plain_lsubrand_sites(
         if not any(s0 <= addr < s1 for s0, s1 in plain_ranges):
             continue
         (dst, m_op, m_mem, m_const, r_kind, r_val, r_shl,
-         byteoff, factor, length) = site
+         r_callee, byteoff, factor, length) = site
+        if r_callee != ("helper", "random_limit"):
+            # Signature-wide slot (probe SIGRAND in
+            # build/tmp/sigrand_probe.py); only the helper
+            # callee renders - unit and near callees (like
+            # OTCHLAN 0D57:66A7) need signature recovery.
+            continue
         dentry = var_names.get(dst)
         mentry = var_names.get(m_mem)
         bentry = var_names.get(byteoff)
@@ -3194,7 +3205,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      readints: Optional[Dict[int, Tuple[int, Tuple[str, int], bool, int]]] = None,
                      longdivs: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      long_names: Optional[Dict[int, str]] = None,
-                     randoms: Optional[Dict[int, Tuple[int, int, bool, int, int]]] = None,
+                     randoms: Optional[Dict[int, Tuple[int, int, bool, int, Tuple, int]]] = None,
                      trivial: Optional[Dict[int, Tuple[str, str, int]]] = None,
                      arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                      chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None,
@@ -3680,7 +3691,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             rsite = randoms.get(i.addr) if randoms else None
             if rsite is not None and rsite[0] in (word_names or {}) \
                     and (not rsite[2] or rsite[1] in (word_names or {})):
-                var_off, limit, is_var, addend, length = rsite
+                var_off, limit, is_var, addend, callee, length = rsite
                 limit_text = word_names[limit][0] if is_var else str(limit)
                 plus = f" + {addend}" if addend else ""
                 statement = (f"  {word_names[var_off][0]} := "
@@ -4744,7 +4755,7 @@ def _asm_groups_once(data: bytes,
     bareread_sites: Dict[int, Tuple[int, int]] = {}
     readint_sites: Dict[int, Tuple[int, Tuple[str, int], bool, int]] = {}
     longdiv_sites: Dict[int, Tuple[int, int, int]] = {}
-    random_pre_sites: Dict[int, Tuple[int, int, bool, int, int]] = {}
+    random_pre_sites: Dict[int, Tuple[int, int, bool, int, Tuple, int]] = {}
     trivial_pre_sites: Dict[int, Tuple[str, str, int]] = {}
     file_sites: Dict[int, Tuple[str, int, int, int]] = {}
     file_hoisted: Set[int] = set()
@@ -5709,7 +5720,13 @@ def _body_items(split: Split, labels: Dict[int, str],
         got = random_call(split.body, pos, helpers)
         if got is None:
             return "next"
-        var_off, limit, is_var, inc, length = got
+        var_off, limit, is_var, inc, callee, length = got
+        if callee != ("helper", "random_limit"):
+            # Signature-wide slot (probe SIGRAND in
+            # build/tmp/sigrand_probe.py); only the helper
+            # callee renders - unit and near callees need
+            # signature recovery, so those shapes stay bytes.
+            return "next"
         entry = var_names.get(var_off)
         if entry is None or entry[1] not in ("word", "integer"):
             return "next"
@@ -5898,12 +5915,19 @@ def _body_items(split: Split, labels: Dict[int, str],
         if rendered is None and helpers is not None:
             got_lr = long_random_assign(split.body, pos, helpers)
             if got_lr is not None:
-                dst, lim, length = got_lr
+                dst, lim, callee, length = got_lr
                 dentry = var_names.get(dst)
                 lentry = var_names.get(lim)
-                if dentry is not None and dentry[1] == "integer" \
+                if callee == ("helper", "random_limit") \
+                        and dentry is not None \
+                        and dentry[1] == "integer" \
                         and lentry is not None \
                         and lentry[1] == "integer":
+                    # Signature-wide slot (probe SIGRAND in
+                    # build/tmp/sigrand_probe.py); only the
+                    # helper callee renders - unit and near
+                    # callees need signature recovery, so
+                    # those shapes stay bytes.
                     rendered = (dentry[0],
                                 f"{dentry[0]} + "
                                 f"Random({lentry[0]} * 2)", length)

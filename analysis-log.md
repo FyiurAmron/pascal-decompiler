@@ -5827,3 +5827,50 @@ and (25, 0) throughout and are omitted.
   spans, emission rides the pre-entry listing, the
   interior Random call moves one fixup in the
   full-link gate. Demand 4 to 3, 0BE4 zero.
+- Signature-wide lowerings 2026-10-17: two batteries prove
+  helper-gated shapes are signature shapes. SIGRAND
+  (build/tmp/sigrand_probe.py): user `function (Word):
+  Word` (far and near) in `I := I + F(G * 2)` lowers the
+  exact long shape (limit setup, call, xor-zero, cx/bx
+  stash, cwd, add/adc, low store) - only the transfer
+  differs (System lcall vs push-cs-plus-near-call vs bare
+  near call). So the random_limit gates in random_call,
+  _stashed_random, long_random_assign and the randsub
+  Write group gate a signature slot, not helper magic.
+  SIGSTR (build/tmp/sigstr_probe.py): user
+  `function (string, string): Boolean` (near and far)
+  marshals string args byte-identically
+  (`mov di ; push ; push` x2) - only the transfer and
+  the result test differ (flags/jcc for str_eq vs
+  `or al,al`/jcc for Boolean). Write/Read arms stay
+  exempt (compiler magic, per design).
+- Signature-wide call slots 2026-10-17: helper-gated shapes
+  are signature shapes, proven by construction. SIGRAND
+  (build/tmp/sigrand_probe.py): user far and near
+  `function (Word): Word` callees lower the identical
+  long-store surroundings (limit setup, call, xor-zero,
+  cx/bx stash, cwd, add/adc, low store) and the
+  identical plain `W := F(N)` shape - only the transfer
+  differs (System lcall vs push-cs-plus-near vs bare
+  near). SIGSTR (build/tmp/sigstr_probe.py): user near
+  and far `function (string, string): Boolean` callees
+  marshal string args byte-identically - only transfer
+  plus result test differ (flags/jcc vs or-al/jcc).
+  SIGMUL (build/tmp/sigmul_probe.py) proves the other
+  direction: user (LongInt, LongInt) functions take
+  stack args while the long_mul core takes registers,
+  so lmul stays operator-special (gates stand, reason
+  now in code). Write/Read arms stay exempt as compiler
+  magic. Census (build/tmp/sigcensus.py): BOMBKI slots
+  all call helpers (160 str_eq, 3 random_limit, zero
+  gaps); OTCHLAN adds two R-slots calling 0D57:66A7
+  (queued behind its signature recovery) and 36
+  unit-local string setups (param-blocked cross-unit
+  family). Implemented: signature-wide transfers with
+  callee-out tuples and qualifier dispatch (helper
+  renders, the rest declines with cause) for
+  _stashed_random, long_random_assign and random_call;
+  str_eq_cmp documented with the dispatch design
+  (arbitration blast radius outweighs zero convertible
+  sites); randsub-interior and random add/sub combos
+  queued (unprobed with user callees).

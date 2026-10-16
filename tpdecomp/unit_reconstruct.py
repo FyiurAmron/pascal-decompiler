@@ -2517,7 +2517,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         hit = random_call(instructions, pos, ctx.helpers)
         if hit is None:
             return "next"
-        var_off, limit, is_var, addend, byte_length = hit
+        var_off, limit, is_var, addend, callee, byte_length = hit
+        if callee != ("helper", "random_limit"):
+            # Signature-wide slot (probe SIGRAND); only the
+            # helper callee renders - unit and near callees
+            # need signature recovery. Abort like an
+            # unnameable operand so smaller rows never carve
+            # the shape.
+            return "abort"
         stop = take(pos, byte_length)
         if stop is None:
             return "abort"
@@ -4288,7 +4295,9 @@ def unit_var_evidence(data: bytes, paragraph: int
                 # A byte store evidences nothing new (this walk
                 # reports word/integer kinds only); the limit, when
                 # variable, evidences independently of the store.
-                var_off, limit, is_var, addend, byte_length = hit
+                # Widths are signature properties, so every callee
+                # evidences alike (probe SIGRAND).
+                var_off, limit, is_var, addend, callee, byte_length = hit
                 total, sub = 0, pos
                 while total < byte_length:
                     total += len(body[sub].raw)
