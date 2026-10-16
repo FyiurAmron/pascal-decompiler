@@ -5710,3 +5710,10 @@ and (25, 0) throughout and are omitted.
   accepts imm16 across the non-negative range now (the
   imm8 arms stay dormant). Three more chunk statements
   convert; demand 87 to 78.
+- Signed-byte arithmetic values 2026-10-16: game
+  `mov al,[B] ; cbw ; add ax,0017h` is
+  `ShortInt(B) + 23` (probe BYTEAR in
+  build/tmp/bytear_probe.py banks add/sub imm16 forms
+  byte-exact). The shared grammar accepts cbw-widened
+  byte memorands in add/sub, rendered through ShortInt.
+  One chunk statement converts; demand 78 to 75.

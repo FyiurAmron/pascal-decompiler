@@ -1337,3 +1337,12 @@ toolchains for every non-negative value (probes ADDENC
 and the WWIDE2 rerun refute the imm8-only reading).
 Game BOMBKI converts three more chunk statements;
 demand 87 to 78.
+
+## Signed-byte arithmetic Write values (TP 7.0)
+
+`mov al, [B] ; cbw` followed by add/sub immediates
+widens like the cbw group, then computes (probe BYTEAR
+in build/tmp/bytear_probe.py banks the forms
+byte-for-byte); memorands render through ShortInt.
+Game BOMBKI converts one chunk statement; demand 78
+to 75.

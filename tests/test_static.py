@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2344, 2999)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2345, 2983)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -3755,7 +3755,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 600
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 601
     # 106 pre-entry plus body then-block compares plus 27
     # `WYJSCIE ... goto LF5C2` dispatch (stale goto indexes
     # once dissolved them all; re-resolved by site, the late
@@ -3786,7 +3786,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 600
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 601
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" not in text
@@ -6441,7 +6441,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 78
+    assert len(calls) == 75
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -6471,7 +6471,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 15, "0701": 28, "05DD": 15, "0789": 14,
+        "0291": 14, "0701": 28, "05DD": 14, "0789": 13,
         "09D7": 3,
         "0BE4": 3,
     }
@@ -7443,7 +7443,7 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
     multi = _qualify_chunk_write_stmts(
         sw, text_names, {**lits, **swl}, var_names, targets, spans)
-    assert len(multi) == 138
+    assert len(multi) == 139
     want = {
         0x0883: "  WriteLn('SMACZNY POLANY LIKIEREM PACZEK', G01A0:10);",
         0x0DCB: "  WriteLn('JESTES NA PIERWSZYM LEVELU A DO NASTEPNEGO "
@@ -7458,6 +7458,8 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
         "G007C div 10);",)
     assert multi[0x2E0A][0] == (
         "  WriteLn(G007E, G018C * G021A);",)
+    assert multi[0x2C29][0] == (
+        "  WriteLn(G007E, ShortInt(B024C[16]) + 23);",)
     # Overlong statements fold (listing limit 120); the
     # continuation rides along and both lines hold.
     folded = "    WriteLn('CWICZYSZ POWRACANIE - PRAWDOPODOBIENSTWO " \

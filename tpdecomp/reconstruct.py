@@ -1258,9 +1258,16 @@ def _computed_text(group, var_names
         if tag == "imm":
             return (str(val - 0x10000 if val >= 0x8000 else val), None)
         entry = var_names.get(val)
-        if entry is None or entry[1] != "integer":
+        if entry is None:
             return None
-        return (entry[0], val)
+        if entry[1] == "integer":
+            return (entry[0], val)
+        # Signed array bytes render through ShortInt (probe
+        # CBWCAST in build/tmp/cbwcast_probe.py banks the
+        # widening; BYTEAR the arithmetic use).
+        if entry[1] == "byte":
+            return (f"ShortInt({entry[0]})", val)
+        return None
 
     def binary(left_op, right_op, operator):
         left = operand(left_op)

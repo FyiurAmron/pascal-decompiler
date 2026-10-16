@@ -849,7 +849,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # Writes, and 112 string-compare conditions. The main
     # block's own Write/WriteLn statements convert the same
     # way (item 4, _body_write_sites), taking the source
-    # tallies to 597 WriteLn and 45 mixed-arity Writes (one
+    # tallies to 598 WriteLn and 45 mixed-arity Writes (one
     # through the chunk multi-write path, two LongInt-pair
     # plus fourteen ShortInt-cast chunk writes new);
     # every helper call moves its fixup to TPC's System
@@ -895,7 +895,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
     assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 600
+                          sources["BOMBKI"], re.M)) == 601
     # Fused `and` headers keep every condition text once, so
     # condition tallies count occurrences in non-or `if` lines
     # (game literals never hold ` or ` or ` and `, verified;
@@ -1143,7 +1143,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
              **file_literals, **stmt_write_literals},
             var_names, file_targets, file_spans).items()
         if not in_plain_span(addr)}
-    assert len(chunk_write_stmts) == 123
+    assert len(chunk_write_stmts) == 124
     # Chunk ReadLn/Read converts through the shared read shapes
     # (item 4, probes RD/RD1/RDBARE): the readln and closer
     # forms in chunks, the bare form in its plain span. Each

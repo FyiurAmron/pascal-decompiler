@@ -4786,6 +4786,19 @@ def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
                 return ("shl4", int.from_bytes(first[1:3], "little"))
             if second == b"\x40" and third == b"\x40":
                 return ("inc2", int.from_bytes(first[1:3], "little"))
+        if first[:1] == b"\xa0" and len(first) == 3 \
+                and second == b"\x98":
+            # Signed-byte memorand (probe BYTEAR in
+            # build/tmp/bytear_probe.py): `mov al, [mem8] ;
+            # cbw` widens like the cbw group, then plain
+            # add/sub immediates (imm16 on both toolchains).
+            left = ("byte", int.from_bytes(first[1:3], "little"))
+            right = _arith_operand(third, "sub")
+            if right is not None:
+                return ("sub", left, right)
+            right = _arith_operand(third, "add")
+            if right is not None:
+                return ("add", left, right)
         return None
     if len(raws) == 4:
         first, second, third, fourth = raws
