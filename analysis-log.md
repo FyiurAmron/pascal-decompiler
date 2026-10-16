@@ -5899,3 +5899,20 @@ and (25, 0) throughout and are omitted.
   function-hood the only consistent story. Unblocks: a
   Word-result entries rule plus cross-unit
   function-in-expression rendering for the two R-slots.
+- Word-result functions 2026-10-17: probe FUNCRES in
+  build/tmp/funcres_probe.py shows TPC materializes
+  scalar function results as `mov [bp-N],ax ;
+  mov ax,[bp-N]` at teardown (Word and Integer
+  identically), while procedures end bare - so the
+  idiom declares a function and its absence keeps a
+  procedure. `_word_result_idiom` plus the extended
+  `_result_decl_text` spell OTCHLAN 0D57:66A7 as
+  `function P66A7(A0: Word): Word` (structural signature:
+  retf 2, AX from a computed local, two Word-using
+  callers; the temp is fed by Random, fixing Word -
+  Integer twins would need caller-cwd evidence none
+  shows). Blast radius is one flip (the only other
+  idiom site is the string function, slot-guarded);
+  the OTCHLAN link gate holds. The two R-slot call
+  sites still wait on cross-unit function-in-expression
+  rendering, now fully unblocked on names+signature.

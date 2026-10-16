@@ -1403,3 +1403,15 @@ ARTOP3). Shared part decoders (`_widened_minteger`,
 in `long_sub_random_assign`; the plain-piece qualifier
 is the first plain numeric family. Game BOMBKI converts
 its monster; demand 4 to 3, Random helpers zero.
+
+## Word-result functions (TP 7.0)
+
+Spans ending with a computed local stored and reloaded
+to AX (`mov [bp-N],ax ; mov ax,[bp-N]`, probe FUNCRES
+in build/tmp/funcres_probe.py) declare scalar-result
+functions; procedures never show the reload. Word and
+Integer lower identically, so the rule spells Word
+(all observed callers zero-extend; the gate guards
+every converted caller). Game OTCHLAN declares
+`function P66A7(A0: Word): Word`; its call sites await
+cross-unit function-in-expression rendering.

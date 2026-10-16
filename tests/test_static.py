@@ -3457,18 +3457,47 @@ def test_calldef_chain_renders_call():
 
 
 def test_result_slot_declares_function():
-    """String-result slots declare functions.
+    """String-result slots declare functions; the exit idiom declares Word.
 
     A hidden string-result slot renders its procedure as
-    a `function` returning string; anything else stays a
-    procedure.
+    a `function` returning string; a scalar-result exit
+    idiom (`mov [bp-N],ax ; mov ax,[bp-N]` at teardown,
+    probe FUNCRES) renders `Word`; anything else stays a
+    procedure. Game anchor: OTCHLAN 0D57:66A7.
     """
     from tpdecomp.reconstruct import ParamSlot
-    from tpdecomp.unit_reconstruct import _result_decl_text
+    from tpdecomp.unit_reconstruct import _result_decl_text, \
+        _word_result_idiom
+    from tpdecomp.disasm import disassemble
     slots = (ParamSlot(10, 4, False, "string", None, False, True),
              ParamSlot(6, 2, False, "Word", None, False, False))
-    assert _result_decl_text(slots) == "string"
-    assert _result_decl_text(slots[1:]) is None
+    assert _result_decl_text(slots, []) == "string"
+    assert _result_decl_text(slots[1:], []) is None
+    idiom = list(disassemble(bytes.fromhex("8946fe8b46fe"), 0, set()))
+    assert _word_result_idiom(idiom) is True
+    assert _result_decl_text(slots[1:], idiom) == "Word"
+    bare = list(disassemble(bytes.fromhex("8946fea35200"), 0, set()))
+    assert _word_result_idiom(bare) is False
+    assert _result_decl_text(slots[1:], bare) is None
+    split = list(disassemble(bytes.fromhex("8946fe8b46fc"), 0, set()))
+    assert _word_result_idiom(split) is False
+
+
+@pytest.mark.slow
+def test_p66a7_declares_word_function():
+    """OTCHLAN 0D57:66A7 declares `function P66A7(A0: Word): Word`.
+
+    Structural signature: one Word param (retf 2), AX loaded
+    from a computed local at teardown, two callers using AX
+    as a Word value. The declaration unblocks its call sites
+    once cross-unit function-in-expression rendering lands.
+    Full bundle build (census mode skips param recovery).
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    assert "function P66A7(A0: Word): Word;" in \
+        bundle["TPD0D57.PAS"]
 
 
 def test_scrub_var_evidence_keeps_honest():

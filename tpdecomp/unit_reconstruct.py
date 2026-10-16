@@ -663,18 +663,56 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
     return None
 
 
-def _result_decl_text(slots: Tuple) -> Optional[str]:
-    """Return-type suffix for string-function callees, else None.
+def _word_result_idiom(instructions: Sequence[Insn]) -> bool:
+    """Scalar-result exit idiom at a body end, else False.
+
+    The last two body instructions store AX to a frame
+    local and reload it (`mov [bp-N], ax ; mov ax, [bp-N]`
+    with one negative displacement). Probe FUNCRES in
+    build/tmp/funcres_probe.py: TPC materializes scalar
+    function results this way (Word and Integer alike),
+    while procedures end with a bare store or computation
+    and never reload-after-store; no procedure in the four
+    game units matches. The span shell already guarantees
+    the standard far epilogue after the body (nonstandard
+    tails keep the OMF path), and frame-local addressing
+    excludes frameless spans; relocated instructions never
+    do.
+    """
+    if len(instructions) < 2:
+        return False
+    store, load = instructions[-2:]
+    if store.reloc or store.mnemonic != "mov" \
+            or len(store.raw) != 3 or store.raw[:2] != b"\x89\x46" \
+            or store.raw[2] < 0x80:
+        return False
+    if load.reloc or load.mnemonic != "mov" \
+            or load.raw != b"\x8b\x46" + store.raw[2:]:
+        return False
+    return True
+
+
+def _result_decl_text(slots: Tuple, instructions: Sequence[Insn]
+                      ) -> Optional[str]:
+    """Return-type suffix for function callees, else None.
 
     A hidden string-result slot declares its procedure as
     a `function` returning string (game 0D57:6912, probe
-    R1 in build/tmp/funcresult_probe.py); anything else
-    stays a procedure. Only string results spell - other
-    result kinds have no observed callers.
+    R1 in build/tmp/funcresult_probe.py); a scalar-result
+    exit idiom (see _word_result_idiom, probe FUNCRES in
+    build/tmp/funcres_probe.py, game 0D57:66A7) declares
+    `Word` - Word and Integer lower identically, and every
+    observed idiom caller zero-extends, so an
+    Integer-idiom function would need caller-cwd evidence
+    none shows (the trial-link gate guards each converted
+    caller, so a future misdeclaration breaks loudly,
+    never silently). Anything else stays a procedure.
     """
     for slot in slots:
         if getattr(slot, "is_result", False):
             return "string" if slot.typename == "string" else None
+    if _word_result_idiom(instructions):
+        return "Word"
     return None
 
 
@@ -6484,7 +6522,7 @@ def reconstruct_linked_unit(
         source_lines = [line.text for line in source_ids]
         procedures.append(procedure)
         headers.append(param_decl_text(slots))
-        functs.append(_result_decl_text(slots))
+        functs.append(_result_decl_text(slots, instructions))
         var_sections.append(var_decls)
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)
