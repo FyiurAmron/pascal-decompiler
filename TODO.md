@@ -88,22 +88,35 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    shipped splice already used pre-entry offsets. OTCHLAN splices 2 of 39 spans
    (095B plus the earlier 3EED); the OTCHLAN trial-link gate
    (build/tmp/gate_otchlan.py) links clean, diffs 2374 -> 1900, match 0.9778 ->
-   0.9822. Remaining, in demand order:
+   0.9822. Remaining, in demand order (census 0D57 41/49,
+   13ED 10/15, 17C6 7/11):
    - Frame-relative locals and parameters ([bp-N] and [bp+...]): per-span row
      coverage for the remaining bodies: row family 2b remainder (shl-indexed and
      `les [di+D]` forms, word-counter index chains, indexed str_eq sides), row
-     family 3 (`lea`-fed and computed-index compare sides), record-element
-     tables (stride-clustering sweep landed; game 0x46C1 yields to the
-     proven 0x457B table) with folded-base indexed stores, a 30E2 Insert
-     row, file-helper Crt rows, and 0D57:1B83 unit-side params
-     (physical-unit param recovery is its own stage).
-   - Caller-locals model for cross-unit call emission (13ED:3645 const-plus-lea
-     args, 0D57:1F34 far args); sites stay BASM until args name locals.
-   - Frame string locals from call-arg evidence for the file-helper Write/Read
-     rows (274E WriteLn(F, local)).
-   - Chain-depth dataflow for threaded Copy/Append leftovers (dest persists
-     across cores; 2F05).
-   - 1A17 and other unit-side targets (entries program, not fingerprints).
+     family 3 (`lea`-fed compare sides; computed-index sides need the table
+     below), record-element tables (stride-clustering sweep landed; game
+     0x46C1 yields to the proven 0x457B table, and the 0x31CA table is
+     undeclareable - main owns G31DC Integer in shared DS, proven by its decl
+     plus native uses, so 329D/3475/3776/0058 computed table-pointers stay
+     BASM) with folded-base indexed stores, a 30E2 Insert row (016E needs it
+     plus carving), file-helper Crt rows, and frame-word call args (landed;
+     3E3E waits on its result chain, done).
+   - Caller-locals model: same-unit interfaces, const/lea/word args, and
+     call-arg string evidence all landed (345B, 5C66); left is cross-unit
+     call emission (13ED:3645 const-plus-lea args blocking 274E/157F/0C22/0FD6,
+     whose callee 3654 converted via the +2 premise below; 0D57:1F34 far
+     args). Sites stay BASM until args name locals.
+   - Unaligned param-copy temps: game +2 offsets (seven sites, all units)
+     resisted eleven falsification probes (open/word/sized/OpenString/array
+     params, both toolchains, param orders, locals packing); shipped on the
+     quotient-plus-offset-exact-slots premise with the functioning-game
+     constraint recorded - revisit only with a reproducing toolchain.
+   - Chain-depth dataflow for threaded leftovers (dest persists across cores;
+     2F05 done via dead slots, 3E3E via call-definers): nested string results
+     (596A composes two function-result temps), threaded dests without pushed
+     src (5DDE, 1F43-part, 230C).
+   - Entries program landed (span starts name procedures, forwards carry
+     params, string functions declare results); 1A17 decodes through it.
    - 4CBD write-abort triage (44 TextColor sites wait on its 0x930-byte sized
      frame).
    - Main-decoder call-with-arguments rendering (before any converting span
@@ -113,6 +126,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - str_eq-family hoisting in `_plain_spans` (item-2 wiring; units already have
      it).
    - 0D57/13ED split-uses decode (host-cycle rule).
+   - Global word carving (evidence scrub landed: odd/string-embedded evidence
+     no longer vetoes refinement; G31E4/G586A declare once in the host):
+     remaining carve-plus rows are 016E (byte pairs + Insert), 55D9/5DDE
+     (index + chains), 072F/1ADF (record fields + mul).
 
 ## Future goals
 
