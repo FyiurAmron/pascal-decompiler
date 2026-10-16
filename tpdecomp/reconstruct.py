@@ -5714,6 +5714,41 @@ def _body_items(split: Split, labels: Dict[int, str],
                     continue
                 sn = 8
                 if scond == "<>":
+                    # je-over-jmp FAR lowering (probe GOTOP2
+                    # in build/tmp/gotop2_probe.py):
+                    # `je MID ; jmp FAR` is
+                    # `if S <> 'lit' then goto FAR` - the
+                    # mirror of GOTOP's jne-over-jmp below.
+                    # The target must name a live label (its
+                    # Pascal definition rides the num-goto
+                    # target block); near joins stay on the
+                    # COND3 if-fold below.
+                    nxt = split.body[n + 8] \
+                        if n + 8 < len(split.body) else None
+                    if nxt is not None and nxt.mnemonic == "jmp" \
+                            and nxt.raw[:1] == b"\xe9" \
+                            and len(nxt.raw) == 3 \
+                            and not nxt.reloc \
+                            and nxt.branch_target is not None \
+                            and nxt.branch_target > nxt.addr \
+                            and abs(nxt.branch_target - nxt.end) > 127 \
+                            and nxt.branch_target in labels \
+                            and starget == nxt.end:
+                        # COND3's if-fold below would claim this
+                        # shape as `if = ...` (taken-meaning
+                        # kept); the header wins ties as before,
+                        # goto only on its decline.
+                        consider(n, f"{sentry[0]} = "
+                                    f"{_pas_string_literal(text)}",
+                                 nxt.branch_target,
+                                 slen + len(nxt.raw), 9)
+                        if first not in candidates:
+                            goto_candidates[first] = (
+                                f"{sentry[0]} <> "
+                                f"{_pas_string_literal(text)}",
+                                nxt.branch_target,
+                                slen + len(nxt.raw))
+                        continue
                     # je-over-jmp far lowering (taken-meaning kept):
                     # `je MID; jmp JOIN` tests equality into the
                     # body, mirroring num_cond's over form (probe
@@ -6028,6 +6063,9 @@ def _body_items(split: Split, labels: Dict[int, str],
     num_goto_targets = {target for (_, target, _)
                         in num_goto_sites.values()}
     num_labeled: Set[int] = set()
+    goto_mid_targets = {target for (_, target, _)
+                        in goto_sites.values()
+                        if target != body_end}
     open_ifs: List[int] = []
     for i in split.body:
         while open_ifs and open_ifs[-1] == i.addr:
@@ -6058,6 +6096,14 @@ def _body_items(split: Split, labels: Dict[int, str],
                                defs=(i.addr,), refs=(i.addr,),
                                plabel=True))
             num_labeled.add(i.addr)
+        if i.addr in goto_mid_targets and i.addr not in num_labeled:
+            # A dispatch-goto mid-body target gains the same
+            # stacked Pascal definition (the `=` path only
+            # ever targets body_end, whose label the tail
+            # declares; probe GOTOP2 covers the `<>` form).
+            items.append(_Line(f"  {_pascal_label_name(i.addr)}:",
+                               defs=(i.addr,), refs=(i.addr,),
+                               plabel=True))
         if i.addr in repeat_tops:
             # A pure marker: the label (if any) and any site also
             # starting here emit below, in order.

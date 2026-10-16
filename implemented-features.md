@@ -1271,3 +1271,13 @@ chain, inflating every F5C2 tail past the Error-124 cap
 and reverting wrong lines. Game BOMBKI converts 27
 `if G0564='WYJSCIE' then goto LF5C2` dispatch gotos;
 demand 186 to 159.
+
+## Not-equal dispatch goto (TP 7.0)
+
+`je MID ; jmp FAR` after str_eq is
+`if S <> 'lit' then goto FAR` (probe GOTOP2 in
+build/tmp/gotop2_probe.py banks near and far lowerings);
+the target needs a live label for its stacked Pascal
+definition. The `<>` path yields to COND3's if-fold when
+it takes the site and commits goto only on its decline.
+Game BOMBKI converts one site; demand 159 to 158.

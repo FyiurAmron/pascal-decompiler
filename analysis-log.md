@@ -5608,3 +5608,15 @@ and (25, 0) throughout and are omitted.
   7.01, link byte-exact); demand 186 to 159 (09D7 31 to
   4). The two remaining F5C2 tails plus two other-target
   sites stay raw.
+- Not-equal dispatch goto 2026-10-16: game 0xF1E0
+  (`je MID ; jmp FAR`) is `if S <> 'lit' then goto FAR`
+  (probe GOTOP2 in build/tmp/gotop2_probe.py banks both
+  near (degenerate same-target) and far lowerings under
+  7.01). The `<>` path yields to COND3's if-fold when it
+  takes the site (shared honesty first) and commits goto
+  only on its decline, so neighboring if-headers stand.
+  Mid-body targets gain stacked Pascal definitions
+  through the num-goto target block. One site converts
+  (`UZYJ SCROLL POWROT ... goto LF2D9`); demand 159 to
+  158 (09D7 4 to 3). The two early F5C2 tails and the
+  string-plus-numeric compound still wait.
