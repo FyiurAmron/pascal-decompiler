@@ -5630,3 +5630,16 @@ and (25, 0) throughout and are omitted.
   jmp`), near and far. The shape needs conditional-taken
   with no terminal transfer; no tried form produces it.
   Awaits a source form, not a verdict.
+- Mul-shape hunt 2026-10-16: five falsifying probes bank
+  the 0789 residue (build/tmp/mulw_probe.py,
+  build/tmp/mulnar_probe.py, build/tmp/mulmem_probe.py,
+  build/tmp/mulkonst_probe.py, build/tmp/longfirst_probe.py).
+  `(10*G) div 1` matches the game mul+cwd bytes exactly
+  (fold leaves vestigial cwd) but its only site shares a
+  statement with a Random call inside dx-shape long
+  arithmetic, so the group ships nothing alone and stays
+  out. imul-cx (`mov ax,[7C]; cwd; mov cx,000A; imul cx`)
+  matches no tried form (const orders, narrowing both
+  sides, typed const, LongInt-first which takes helpers).
+  div forms need cwd-carrying lowering (`G div 10`
+  emits none). Awaits source forms.
