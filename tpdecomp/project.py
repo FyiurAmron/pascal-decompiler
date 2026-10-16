@@ -1070,6 +1070,21 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     global_items = _var_items(data, main_split, main_relocs)
     decoded_units: Dict[int, UnitSource] = {}
     partial_sources: Dict[int, Tuple[str, int, int, Optional[str]]] = {}
+    # Recovered unit interfaces for declaration synthesis and
+    # cross-unit callers: (paragraph, offset) -> (name, params
+    # text, result or None, argument words), from each unit's
+    # own recovered headers (Word results need probe FUNCRES).
+    # Library signatures always win; recovered fills only gaps
+    # where the stock catalogue is silent (user P-numbers).
+    recovered_ifaces: Dict[Tuple[int, int],
+                           Tuple[str, str, Optional[str], int]] = {}
+
+    def _harvest_ifaces(paragraph: int, emission) -> None:
+        if emission is None:
+            return
+        for off, name, header, funct, argwords in emission.signatures:
+            recovered_ifaces[(paragraph, off)] = (
+                name, header, funct, argwords)
     if global_items:
         candidates = []
         for paragraph, entries in unit_entries.items():
@@ -1184,6 +1199,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if partial is not None:
                 partial_sources[paragraph] = (
                     partial.source, entry[0], entry[1], entry[2])
+                _harvest_ifaces(paragraph, partial)
         # Entries TPC provides itself stay undeclared: the standard
         # files (application Texts are always Assigned; the pair never is)
         # and foreign-unit data inside filler gaps (see
@@ -1217,7 +1233,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     # OMF path is unchanged and parked units
                     # still report their share.
                     guest_hits: list = []
-                    reconstruct_linked_unit(
+                    _harvest_ifaces(paragraph, reconstruct_linked_unit(
                         data, paragraph, code_units[paragraph][0], [],
                         code_units, unit_entries, refined_items,
                         sigs=seg_sigs, skip_vars=skip_vars,
@@ -1226,10 +1242,25 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         table_layouts=table_layouts,
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
-                        span_census=guest_hits)
+                        span_census=guest_hits))
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
                     collect_partial(paragraph, [])
+                else:
+                    # Gate builds need recovered interfaces too
+                    # (interface declarations must name function
+                    # results); harvest from a partial build and
+                    # discard the text like census does.
+                    _harvest_ifaces(paragraph, reconstruct_linked_unit(
+                        data, paragraph, code_units[paragraph][0], [],
+                        code_units, unit_entries, refined_items,
+                        sigs=seg_sigs, skip_vars=skip_vars,
+                        pointer_layouts=pointer_layouts,
+                        string_caps=string_caps,
+                        table_layouts=table_layouts,
+                        record_layouts=record_layouts,
+                        file_offsets=file_offsets,
+                        partial=True))
                 continue
             # Members of a merged group stay OMF-backed too:
             # decoding half a unit would orphan the other
@@ -1238,7 +1269,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if paragraph in merged_members:
                 if census is not None:
                     guest_hits = []
-                    reconstruct_linked_unit(
+                    _harvest_ifaces(paragraph, reconstruct_linked_unit(
                         data, paragraph, code_units[paragraph][0], [],
                         code_units, unit_entries, refined_items,
                         sigs=seg_sigs, skip_vars=skip_vars,
@@ -1247,10 +1278,21 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         table_layouts=table_layouts,
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
-                        span_census=guest_hits)
+                        span_census=guest_hits))
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
                     collect_partial(paragraph, [])
+                else:
+                    _harvest_ifaces(paragraph, reconstruct_linked_unit(
+                        data, paragraph, code_units[paragraph][0], [],
+                        code_units, unit_entries, refined_items,
+                        sigs=seg_sigs, skip_vars=skip_vars,
+                        pointer_layouts=pointer_layouts,
+                        string_caps=string_caps,
+                        table_layouts=table_layouts,
+                        record_layouts=record_layouts,
+                        file_offsets=file_offsets,
+                        partial=True))
                 continue
             deps = list(dict.fromkeys(
                 demoted.get(target, code_units[target][0])
@@ -1285,6 +1327,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                                data, paragraph, hits or [])
             if emission is not None:
                 decoded_units[paragraph] = emission
+                _harvest_ifaces(paragraph, emission)
                 if host_name is None:
                     host_name = code_units[paragraph][0]
                     host_para = paragraph
@@ -1331,6 +1374,33 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 
     unit_sources = {}
     objects = {}
+
+    def _extra_decl(start_para: int, true_unit: str, extra: str,
+                    suffix: str, in_entries: bool) -> str:
+        """Interface/external declaration for one extra public.
+
+        Stock library signatures always win; a recovered
+        function (params plus a result, probe FUNCRES) fills
+        gaps where the stock catalogue is silent (user
+        P-numbers like 0D57:66A7) so cross-unit callers can
+        name it with arguments. Anything else keeps the
+        historical bare spelling exactly.
+        """
+        lib = signature_text(true_unit, extra)
+        if lib:
+            return f"procedure {extra}{lib}; {suffix};\n"
+        if in_entries:
+            off = next((o for o, n in
+                        unit_entries.get(start_para, {}).items()
+                        if n == extra), None)
+            rec = recovered_ifaces.get((start_para, off)) \
+                if off is not None else None
+            if rec is not None and rec[2] is not None:
+                _, header, funct, _ = rec
+                return f"function {extra}{header}: {funct}; " \
+                    f"{suffix};\n"
+            return f"procedure {extra}; {suffix};\n"
+        return f"procedure {extra};\n"
     for start_para in compile_order:
         unit_name, symbol = code_units[start_para]
         if start_para in decoded_units:
@@ -1426,14 +1496,12 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 # would not recompile against this unit.
                 true_unit = renamed_patch[start_para][0]
             declarations = "".join(
-                f"procedure {extra}"
-                f"{signature_text(true_unit, extra)}; far;\n"
-                if extra in entry_names
-                else f"procedure {extra};\n"
+                _extra_decl(start_para, true_unit, extra, "far",
+                            extra in entry_names)
                 for extra in extras)
             external_declarations = "".join(
-                f"procedure {extra}"
-                f"{signature_text(true_unit, extra)}; external;\n"
+                _extra_decl(start_para, true_unit, extra, "external",
+                            True)
                 for extra in extras)
             stock_note = ""
             if kinds.get(start_para) in ("unit", "system"):
@@ -1505,7 +1573,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               far_names=far_names, progress=progress,
                               unit_entries=unit_entries,
                               global_unit=host_name, demoted=demoted,
-                              sigs=seg_sigs)
+                              sigs=seg_sigs,
+                              unit_ifaces=recovered_ifaces)
     unit_sources = {stem: _fold_long_headers(source)
                     for stem, source in unit_sources.items()}
     files: Dict[str, Union[str, bytes]] = {

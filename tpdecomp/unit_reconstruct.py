@@ -63,6 +63,12 @@ class UnitSource:
     entries: Tuple[int, ...]
     procedures: Tuple[str, ...]
     global_size: int
+    signatures: Tuple[Tuple[int, str, str, Optional[str], int], ...] = ()
+    """Recovered interfaces: (offset, name, params text, result or
+    None, argument words) per span, for interface synthesis and
+    cross-unit callers. Params text and result come from the same
+    headers/functs the unit itself emits; argument words sum the
+    value slots (a far-pointer slot counts two)."""
 
 
 @dataclass(frozen=True)
@@ -6357,6 +6363,7 @@ def reconstruct_linked_unit(
                                          pops)
     headers: List[str] = []
     functs: List[Optional[str]] = []
+    sig_info: Dict[int, tuple] = {}
     var_sections: List[List[Tuple[str, str, int]]] = []
 
     def partial_fallback(procedure: str, insns: Sequence[Insn],
@@ -6523,6 +6530,7 @@ def reconstruct_linked_unit(
         procedures.append(procedure)
         headers.append(param_decl_text(slots))
         functs.append(_result_decl_text(slots, instructions))
+        sig_info[start] = (procedure, headers[-1], functs[-1], slots)
         var_sections.append(var_decls)
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)
@@ -6621,4 +6629,11 @@ def reconstruct_linked_unit(
     text, _, _ = reindent_plan("\n".join(lines) + "\n", 127)
     return UnitSource(text,
                       tuple(start for start, _ in analysis.spans),
-                      tuple(procedures), global_size)
+                      tuple(procedures), global_size,
+                      tuple((start, procedure, header, funct,
+                             sum(s.size for s in slots
+                                 if not getattr(s, "is_result", False))
+                             // 2)
+                            for start, (procedure, header, funct,
+                                        slots)
+                            in sorted(sig_info.items())))

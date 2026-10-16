@@ -5916,3 +5916,22 @@ and (25, 0) throughout and are omitted.
   the OTCHLAN link gate holds. The two R-slot call
   sites still wait on cross-unit function-in-expression
   rendering, now fully unblocked on names+signature.
+- Cross-unit function calls 2026-10-17: OTCHLAN 0D57:66A7
+  recovered as `function (Word): Word` now renders at its
+  call sites. Probes SIGCALL/SIGCALL2 bank `W := F(N) + C`
+  (const, pushed-variable and bare forms) and the
+  `L := L - F(N)` long-sub combiner with user far callees
+  byte-exact. New machinery: UnitSource.signatures flow
+  recovered (params, result) per span into project.py,
+  which synthesizes function interface/external
+  declarations (stock signatures always win) and threads
+  the map to the main chunk qualifiers
+  (`_qualify_chunk_unitcall_sites` over random_call,
+  `_qualify_chunk_lsubcall_sites` over the new
+  long_sub_call_assign combiner reusing _stashed_random).
+  Eight P66A7 expression sites convert in both modes;
+  the link gate holds. Deliberately out: byte and frame
+  destinations (need array/frame models), nested-call
+  limits, compare-use of results, the 4CBD big expression
+  (frame/index decode first), and the 30E2 long-sub
+  (its pair carves word+word - carving theater).

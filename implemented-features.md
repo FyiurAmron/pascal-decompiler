@@ -1415,3 +1415,16 @@ Integer lower identically, so the rule spells Word
 every converted caller). Game OTCHLAN declares
 `function P66A7(A0: Word): Word`; its call sites await
 cross-unit function-in-expression rendering.
+
+## Cross-unit function calls in expressions (TP 7.0)
+
+A far call to a recovered Word-function entry with one
+pushed word renders as `F(N)` inside assignments:
+`W := F(N) + C` (any addend incl. bare) and
+`L := L - F(N)` (LongInt pair). Probes SIGCALL and
+SIGCALL2 bank all members byte-exact with user
+callees; recovered interfaces flow from unit builds
+into interface synthesis (stock first) and chunk
+qualifiers. Game OTCHLAN converts eight P66A7 sites;
+the 30E2 long-sub waits on carving, the rest on
+frame/index models.

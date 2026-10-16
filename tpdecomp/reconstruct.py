@@ -20,7 +20,8 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
                      long_arith_assign, long_div_assign,
-                     long_random_assign, long_sub_random_assign,
+                     long_random_assign, long_sub_call_assign,
+                     long_sub_random_assign,
                      num_cond, or_chain, random_call, randomize_call,
                      read_bare_call, read_int_call, read_str_call,
                      readln_call,
@@ -704,16 +705,39 @@ def _lsubrand_sites(data: bytes, relocs: Set[int],
 
     Returns `sites` mapping a site's first address to its
     disasm.long_sub_random_assign tuple (dst, m_op, m_mem,
-    m_const, r_kind, r_val, r_shl, byteoff, factor, byte
-    length): `I := M +/- C + Random(L) - F * ShortInt(B)`
-    with a widened M side, a constant or variable Random
-    limit, and a shifted byte product, storing low-only.
+    m_const, r_kind, r_val, r_shl, r_callee, byteoff,
+    factor, byte length): `I := M +/- C + Random(L) -
+    F * ShortInt(B)` with a widened M side, a constant or
+    variable Random limit, and a shifted byte product,
+    storing low-only.
     """
     _, _, insns = _pre_entry_segments(data, relocs)
     sites: Dict[int, Tuple] = {}
     for _, group in sorted(insns.items()):
         for n in range(len(group)):
             got = long_sub_random_assign(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+    return sites
+
+
+def _lsubcall_sites(data: bytes, relocs: Set[int],
+                    helpers: Dict[int, HelperShape]
+                    ) -> Dict[int, Tuple]:
+    """Long-sub-call sites of a pre-entry.
+
+    Returns `sites` mapping a site's first address to its
+    disasm.long_sub_call_assign tuple (dst offset, limit
+    kind, limit value, callee, byte length): `L := L -
+    F(N)` with a stashed call result, a LongInt pair load,
+    `sub`/`sbb`, and a pair store.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = long_sub_call_assign(group, n, helpers)
             if got is None:
                 continue
             sites[group[n].addr] = got
@@ -1213,6 +1237,19 @@ def _qualify_plain_lsubrand_sites(
             # callee renders - unit and near callees (like
             # OTCHLAN 0D57:66A7) need signature recovery.
             continue
+        if r_kind not in ("imm", "mem"):
+            # Pushed-variable limits combine only in the
+            # call-assign family below (probe SIGCALL2);
+            # this shape banks constant and doubled-variable
+            # limits (probe MONFREE).
+            continue
+        if (r_kind == "imm" and r_shl != 0) or \
+                (r_kind == "mem" and r_shl != 1):
+            # Unprobed limit scalings (constant-doubled and
+            # plain-variable limits combine only in other
+            # families); the banked members use unscaled
+            # constants and once-doubled variables.
+            continue
         dentry = var_names.get(dst)
         mentry = var_names.get(m_mem)
         bentry = var_names.get(byteoff)
@@ -1238,6 +1275,137 @@ def _qualify_plain_lsubrand_sites(
         if len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, ())
+    return qualified
+
+
+def _unit_callee_name(unit_entries, recovered, callee):
+    """(name, kind) for a unit function callee, else None.
+
+    Shared by the call-in-expression qualifiers below: the
+    callee must be a far call into a unit_entries-named
+    procedure whose recovered interface (probe FUNCRES)
+    declares a Word function taking exactly one pushed
+    word. Helpers stay on their own rows; manual and near
+    transfers, procedures, and unknown signatures decline.
+    `kind` is "unit" (project-internal fixup move).
+    """
+    if not isinstance(callee, tuple) or len(callee) != 3 \
+            or callee[0] != "far":
+        return None
+    seg, off = callee[1], callee[2]
+    name = (unit_entries.get(seg) or {}).get(off)
+    if name is None:
+        return None
+    rec = recovered.get((seg, off))
+    if rec is None or rec[2] != "Word" or rec[3] != 1:
+        return None
+    return name, "unit"
+
+
+def _qualify_chunk_unitcall_sites(
+        sites: Dict[int, Tuple],
+        var_names: Dict[int, Tuple[str, str]],
+        unit_entries: Dict[int, Dict[int, str]],
+        recovered: Dict[Tuple[int, int], Tuple],
+        targets: Set[int], spans: list,
+        plain: Set[int]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """Unit function calls in plain assignments, in chunks.
+
+    Item 4: the chunk analogue of random_call over the
+    shared grammar (constant, pushed-variable and
+    inc/add-adjusted limits all banked): `W := F(N) + C`
+    with a recovered Word-function callee (probes SIGCALL/
+    SIGCALL2 in build/tmp/sigcall_probe.py,
+    build/tmp/sigcall2_probe.py - user far callees lower
+    the identical surroundings). Helpers stay on the
+    helper rows; only chunk addresses land here.
+    Returns {addr: ((statement,), byte length, (kind,))}.
+    """
+    plain_ranges = [s for s in spans if s[0] in plain]
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, site in _qualify_shape_sites(
+            sites, targets, spans).items():
+        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
+            continue
+        (var_off, limit, is_var, addend, callee, length) = site
+        named = _unit_callee_name(unit_entries, recovered, callee)
+        if named is None:
+            continue
+        name, kind = named
+        dentry = var_names.get(var_off)
+        if dentry is None or dentry[1] not in ("word", "integer"):
+            continue
+        if is_var:
+            lentry = var_names.get(limit)
+            if lentry is None or lentry[1] not in ("word",
+                                                   "integer"):
+                continue
+            limit_text = lentry[0]
+        else:
+            limit_text = str(limit)
+        plus = f" + {addend}" if addend else ""
+        statement = (f"  {dentry[0]} := {name}({limit_text})"
+                     f"{plus};")
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, (kind,))
+    return qualified
+
+
+def _qualify_chunk_lsubcall_sites(
+        sites: Dict[int, Tuple],
+        var_names: Dict[int, Tuple[str, str]],
+        unit_entries: Dict[int, Dict[int, str]],
+        recovered: Dict[Tuple[int, int], Tuple],
+        targets: Set[int], spans: list,
+        plain: Set[int]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """Unit function calls in long-subtract assigns, in chunks.
+
+    Item 4: one TPC right-first long combine over shared
+    parts (see disasm.long_sub_call_assign): `L := L -
+    F(N)` with a recovered Word-function callee (probe
+    SIGCALL in build/tmp/sigcall_probe.py for the const
+    limit, SIGCALL2 in build/tmp/sigcall2_probe.py for the
+    pushed-variable one). Helper callees render `Random`
+    through the same shape (control probed alongside);
+    only chunk addresses land here.
+    Returns {addr: ((statement,), byte length, (kind,))}.
+    """
+    plain_ranges = [s for s in spans if s[0] in plain]
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, site in _qualify_shape_sites(
+            sites, targets, spans).items():
+        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
+            continue
+        (dst, kind, value, callee, length) = site
+        if callee == ("helper", "random_limit"):
+            fname, fkind = "Random", "helper"
+        else:
+            named = _unit_callee_name(unit_entries, recovered,
+                                      callee)
+            if named is None:
+                continue
+            fname, fkind = named
+        dentry = var_names.get(dst)
+        if dentry is None or dentry[1] != "longint":
+            continue
+        if kind == "imm":
+            limit_text = str(value)
+        elif kind == "varpush":
+            lentry = var_names.get(value)
+            if lentry is None or lentry[1] not in ("word",
+                                                   "integer"):
+                continue
+            limit_text = lentry[0]
+        else:
+            continue
+        statement = (f"  {dentry[0]} := {dentry[0]} - "
+                     f"{fname}({limit_text});")
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, (fkind,))
     return qualified
 
 
@@ -3214,7 +3382,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_nums: Optional[Dict[int, Tuple[str, int, int]]] = None,
                      chunk_reads: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_assigns: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
-                     plain_lsubrands: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None
+                     plain_lsubrands: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
+                     chunk_funcalls: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -3518,6 +3687,21 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # path reads as `S := 'lit'`), same advance
                 # pattern as chunk writes above.
                 statements, length, _ = astmt
+                lines.append(_Line(statements[0], nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    return advance
+            fstmt = chunk_funcalls.get(i.addr) if chunk_funcalls else None
+            if fstmt is not None:
+                # Unit function calls in expressions (item 4): the
+                # statement pre-rendered at qualify time over a
+                # shared call-slot grammar with a recovered
+                # callee, same advance pattern as above.
+                statements, length, _ = fstmt
                 lines.append(_Line(statements[0], nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
                 advance, total = idx, 0
@@ -4660,6 +4844,7 @@ def _asm_groups(data: bytes,
                 unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                 arrays: Optional[Dict[int, Tuple[str, int]]] = None,
+                unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
                ) -> Tuple[List[List[_Line]], List[List[_Line]],
                           Dict[int, str]]:
     """(pre-entry chunk groups, body groups, param headers).
@@ -4684,7 +4869,8 @@ def _asm_groups(data: bytes,
         try:
             return _asm_groups_once(data, code_units, far_names,
                                     var_names, progress, unit_entries,
-                                    sigs, arrays, skip)
+                                    sigs, arrays, skip,
+                                    unit_ifaces=unit_ifaces)
         except _BlockedByFarGoto as blocked:
             fresh = set(blocked.addrs) - skip
             if not fresh:
@@ -4702,6 +4888,7 @@ def _asm_groups_once(data: bytes,
                      sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                      arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                      goto_skip: Optional[Set[int]] = None,
+                     unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
                     ) -> Tuple[List[List[_Line]], List[List[_Line]],
                                Dict[int, str]]:
     """One _asm_groups attempt; `goto_skip` leaves heads as bytes.
@@ -4849,6 +5036,24 @@ def _asm_groups_once(data: bytes,
                 _lsubrand_sites(split.pre_entry, pre_entry_relocs,
                                 helpers),
                 var_names or {}, targets, spans, plain_spans)
+            # Unit function calls in expressions convert in
+            # chunks through shared call-slot grammars (item 4,
+            # probes SIGCALL/SIGCALL2): plain `W := F(N) + C`
+            # over random_call, long `L := L - F(N)` over
+            # long_sub_call_assign. Only recovered Word
+            # functions taking one pushed word land here.
+            chunk_funcalls = {}
+            if unit_ifaces:
+                chunk_funcalls.update(_qualify_chunk_unitcall_sites(
+                    _random_sites(split.pre_entry, pre_entry_relocs,
+                                  helpers),
+                    var_names or {}, unit_entries or {},
+                    unit_ifaces, targets, spans, plain_spans))
+                chunk_funcalls.update(_qualify_chunk_lsubcall_sites(
+                    _lsubcall_sites(split.pre_entry, pre_entry_relocs,
+                                    helpers),
+                    var_names or {}, unit_entries or {},
+                    unit_ifaces, targets, spans, plain_spans))
             chunk_writes = {
                 addr: site for addr, site in _qualify_writeln_sites(
                     writeln_sites, text_names, literals,
@@ -4998,7 +5203,8 @@ def _asm_groups_once(data: bytes,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
             chunk_conds=chunk_conds, chunk_nums=chunk_num_conds,
             chunk_reads=chunk_reads, chunk_assigns=chunk_assigns,
-            plain_lsubrands=plain_lsubrands)
+            plain_lsubrands=plain_lsubrands,
+            chunk_funcalls=chunk_funcalls)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -5036,7 +5242,8 @@ def _asm_groups_once(data: bytes,
         chunk_nums=chunk_num_conds,
         chunk_reads=chunk_reads,
         chunk_assigns=chunk_assigns,
-        plain_lsubrands=plain_lsubrands) if split.pre_entry else []
+        plain_lsubrands=plain_lsubrands,
+        chunk_funcalls=chunk_funcalls) if split.pre_entry else []
     pre_param_ends: FrozenSet[int] = frozenset()
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     pre_headers: Dict[int, str] = {}
@@ -8295,6 +8502,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 global_unit: Optional[str] = None,
                 demoted: Optional[Dict[int, str]] = None,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
+                unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
                ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -8347,7 +8555,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             data, code_units, offsets,
             var_names, progress,
             unit_entries, sigs,
-            arrays=arrays)
+            arrays=arrays, unit_ifaces=unit_ifaces)
         # Statement conversion and chunking orphan labels: drop
         # definitions no emitted line references before anything
         # reads declarations or emits text below.

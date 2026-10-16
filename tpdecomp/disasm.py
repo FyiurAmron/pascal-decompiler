@@ -3701,7 +3701,10 @@ def _stashed_random(insns: List[Insn], index: int,
     Random-bearing long stores and Write values: a constant
     limit (`mov ax, L`) or a variable one (`mov ax, [V]`
     with at most one doubling `shl ax, 1`, rendering
-    `V * 2`), pushed and called, the Word result
+    `V * 2`), or a pushed variable (`push word ptr [V]`,
+    probe SIGCALL2 in build/tmp/sigcall2_probe.py - no
+    doubling follows a self-pushed limit), pushed and
+    called, the Word result
     zero-extended (`xor dx, dx`) and stashed
     (`mov cx, ax ; mov bx, dx`) for a 32-bit combine.
 
@@ -3710,7 +3713,7 @@ def _stashed_random(insns: List[Insn], index: int,
     `function (Word): Word` callees lower the identical
     surroundings; only the transfer differs): `callee` is
     ("helper", name) for a fingerprinted far helper,
-    ("far", offset) for any other far target,
+    ("far", segment, offset) for any other far target,
     ("manual", target) for `push cs` plus a near call,
     ("near", target) for a bare near call. Callers render
     only callees they can name and decline the rest with
@@ -3736,19 +3739,31 @@ def _stashed_random(insns: List[Insn], index: int,
         kind = "mem"
         value = int.from_bytes(insns[pos].raw[1:3], "little")
         pos += 1
+    elif pos < total and not insns[pos].reloc \
+            and insns[pos].mnemonic == "push" \
+            and len(insns[pos].raw) == 4 \
+            and insns[pos].raw[:2] == b"\xff\x36":
+        # Pushed variable limit (probe SIGCALL2 in
+        # build/tmp/sigcall2_probe.py): the push carries the
+        # limit itself, so no doubling follows it.
+        kind = "varpush"
+        value = int.from_bytes(insns[pos].raw[2:4], "little")
+        pos += 1
     else:
         return None
     doublings = 0
-    if pos < total and not insns[pos].reloc \
+    if kind != "varpush" and pos < total \
+            and not insns[pos].reloc \
             and insns[pos].mnemonic == "shl" \
             and insns[pos].raw == b"\xd1\xe0":
         doublings = 1
         pos += 1
-    if pos >= total or insns[pos].reloc \
-            or insns[pos].mnemonic != "push" \
-            or insns[pos].raw != b"\x50":
-        return None
-    pos += 1
+    if kind != "varpush":
+        if pos >= total or insns[pos].reloc \
+                or insns[pos].mnemonic != "push" \
+                or insns[pos].raw != b"\x50":
+            return None
+        pos += 1
     if pos >= total:
         return None
     call = insns[pos]
@@ -3756,7 +3771,7 @@ def _stashed_random(insns: List[Insn], index: int,
     if call.mnemonic == "lcall" and call.far_call is not None:
         found = helpers.get(call.far_call[1])
         callee = ("helper", found.name) if found is not None \
-            else ("far", call.far_call[1])
+            else ("far", call.far_call[0], call.far_call[1])
     elif call.mnemonic == "push" and call.raw == b"\x0e" \
             and not call.reloc and pos + 1 < total \
             and insns[pos + 1].mnemonic == "call" \
@@ -3871,6 +3886,92 @@ def long_sub_random_assign(insns: List[Insn], index: int,
     pos += 1
     return dst, m_op, m_mem, m_const, r_kind, r_val, r_shl, \
         r_callee, byteoff, factor, \
+        sum(len(ins.raw) for ins in insns[index:pos])
+
+
+def long_sub_call_assign(insns: List[Insn], index: int,
+                           helpers: Dict[int, HelperShape]
+                           ) -> Optional[Tuple]:
+    """(dst offset, limit kind, limit value, callee, byte length) for `L := L - F(N)`.
+
+    Item 4 statement catalog. One TPC right-first long
+    combine over shared parts: a stashed call (constant or
+    pushed-variable limit - probes SIGCALL/SIGCALL2 in
+    build/tmp/sigcall_probe.py,
+    build/tmp/sigcall2_probe.py), a LongInt pair load,
+    `sub`/`sbb`, pair store:
+
+        <random> ; mov ax, [L] ; mov dx, [L+2] ;
+        sub ax, cx ; sbb dx, bx ;
+        mov [L], ax ; mov [L+2], dx
+
+    `lim_kind` is "imm" or "varpush" (doubled-variable
+    limits combine only in the randsub Write values, and
+    the sub-minus form with them is unprobed); `callee`
+    names the call transfer (see _stashed_random). The
+    load and store name the same pair. The caller renders
+    helper callees as `Random` and recovered unit functions
+    by name, declining the rest with cause; it checks the
+    pair names a LongInt and a variable limit names a
+    word-or-Integer global.
+    """
+    rpart = _stashed_random(insns, index, helpers)
+    if rpart is None:
+        return None
+    kind, value, doublings, callee, rlen = rpart
+    if kind not in ("imm", "varpush") or doublings != 0:
+        return None
+    pos = index
+    total = len(insns)
+
+    def skip(byte_length: int) -> bool:
+        nonlocal pos
+        seen = 0
+        while pos < total and seen < byte_length:
+            seen += len(insns[pos].raw)
+            pos += 1
+        return seen == byte_length
+
+    def expect(mnemonic: str, raw: bytes) -> bool:
+        ins = insns[pos]
+        return not ins.reloc and ins.mnemonic == mnemonic \
+            and ins.raw == raw
+
+    if not skip(rlen):
+        return None
+    if pos + 1 >= total:
+        return None
+    load_lo, load_hi = insns[pos], insns[pos + 1]
+    if load_lo.reloc or load_lo.mnemonic != "mov" \
+            or len(load_lo.raw) != 3 \
+            or load_lo.raw[:1] != b"\xa1":
+        return None
+    if load_hi.reloc or load_hi.mnemonic != "mov" \
+            or len(load_hi.raw) != 4 \
+            or load_hi.raw[:2] != b"\x8b\x16":
+        return None
+    dst = int.from_bytes(load_lo.raw[1:3], "little")
+    if int.from_bytes(load_hi.raw[2:4], "little") != dst + 2:
+        return None
+    pos += 2
+    for raw, want in ((b"\x2b\xc1", "sub"), (b"\x1b\xd3", "sbb")):
+        if pos >= total or not expect(want, raw):
+            return None
+        pos += 1
+    if pos + 1 >= total:
+        return None
+    store_lo, store_hi = insns[pos], insns[pos + 1]
+    if store_lo.reloc or store_lo.mnemonic != "mov" \
+            or len(store_lo.raw) != 3 \
+            or store_lo.raw != b"\xa3" + dst.to_bytes(2, "little"):
+        return None
+    if store_hi.reloc or store_hi.mnemonic != "mov" \
+            or len(store_hi.raw) != 4 \
+            or store_hi.raw != b"\x89\x16" + (dst + 2).to_bytes(
+                2, "little"):
+        return None
+    pos += 2
+    return dst, kind, value, callee, \
         sum(len(ins.raw) for ins in insns[index:pos])
 
 
@@ -4207,7 +4308,7 @@ def random_call(insns: List[Insn], index: int,
     `function (Word): Word` callees lower the identical
     surroundings; only the transfer differs): the returned
     `callee` is ("helper", name) for a fingerprinted far
-    helper, ("far", offset) for any other far target,
+    helper, ("far", segment, offset) for any other far target,
     ("manual", target) for `push cs` plus a near call,
     ("near", target) for a bare near call. Callers render
     only the helper callee and decline the rest with cause
@@ -4259,7 +4360,7 @@ def random_call(insns: List[Insn], index: int,
     if head.mnemonic == "lcall" and head.far_call is not None:
         found = helpers.get(head.far_call[1])
         callee = ("helper", found.name) if found is not None \
-            else ("far", head.far_call[1])
+            else ("far", head.far_call[0], head.far_call[1])
         used = [insns[index], head] if is_var \
             else [insns[index], push, head]
         rest = rest[1:]

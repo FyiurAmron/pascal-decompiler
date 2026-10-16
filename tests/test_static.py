@@ -4760,7 +4760,7 @@ def test_word_arith_shapes(bombki_analysis):
         rshapes) == ("mem", 0x70, 1, ("helper", "random_limit"), 17)
     assert _stashed_random(
         at("b83200509a0000711c31d28bc88bda"), 0,
-        rshapes) == ("imm", 50, 0, ("far", 0), 15)
+        rshapes) == ("imm", 50, 0, ("far", 0x1C71, 0), 15)
     monster = at("a05c02988bf0d1e0d1e001f0995250b8320050"
                  "9ae40b711c31d28bc88bdaa1d4012dfa0099"
                  "03c113d3595b2bc11bd3a3d401")
@@ -5331,7 +5331,7 @@ def test_random_call_shapes(bombki_analysis):
     # Unfingerprinted far targets still match the grammar -
     # the qualifier, not the shape, owns the helper gate.
     assert random_call(plain, 0, {}) == (
-        0x5678, 20, False, 0, ("far", 0xBE4), 12)
+        0x5678, 20, False, 0, ("far", 0x1C71, 0xBE4), 12)
     # Same-signature user transfers (probe SIGRAND): bare
     # near call and push-cs plus near call.
     near = list(disassemble(bytes.fromhex("b8 14 00 50 e80300")
@@ -7636,6 +7636,103 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     assert "{ code-referenced Pascal short string at 0397h }" not in main
     assert "TPD1BC4.G024A - 150" in main
     assert "TPD1BC4.G01AC * 4" in main
+
+
+def test_chunk_funcall_shapes(otchlan_bundle):
+    """Unit function calls in expressions convert in chunks.
+
+    Item 4 over shared call-slot grammars: plain
+    `W := F(N) + C` over random_call (constant,
+    pushed-variable and inc/add-adjusted limits all
+    banked), long `L := L - F(N)` over
+    long_sub_call_assign, each with a recovered
+    Word-function callee taking one pushed word (probes
+    SIGCALL/SIGCALL2 in build/tmp/sigcall_probe.py,
+    build/tmp/sigcall2_probe.py - user far callees lower
+    the identical surroundings; only the transfer
+    differs). Helper callees stay on the helper rows;
+    procedures, unknown signatures and other arities
+    decline. Game anchors: eight P66A7 expression sites
+    plus the 30E2 long-sub grammar hit (its pair waits on
+    carving).
+    """
+    from tpdecomp.disasm import disassemble, long_sub_call_assign, \
+        random_call
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import _pre_entry_segments, \
+        _qualify_chunk_lsubcall_sites, \
+        _qualify_chunk_unitcall_sites, analyse
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    art, split, system_seg, _, pre_relocs = analyse(data)
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:dict(
+            mz.relocation_segment_ranges())[system_seg] * 16])
+    var_names = {0x5888: ("G5888", "integer"),
+                 0x589E: ("G589E", "integer"),
+                 0x58A8: ("G58A8", "longint")}
+    entries = {0x0D57: {0x66A7: "P66A7"}}
+    recovered = {(0x0D57, 0x66A7): ("P66A7", "(A0: Word)",
+                                    "Word", 1)}
+    spans = [(0, 0x10000)]
+    call = bytes.fromhex("9a a7 66 57 0d")
+    # Plain helper and unit forms share the grammar; only
+    # the qualifier dispatches by callee.
+    helper = list(disassemble(
+        bytes.fromhex("b8 02 00 50") + call
+        + bytes.fromhex("05 10 00 a3 88 58"), 0, set()))
+    assert random_call(helper, 0, helpers) is not None
+    assert _qualify_chunk_unitcall_sites(
+        {0x100: random_call(helper, 0, helpers)}, var_names,
+        entries, {}, set(), spans, set()) == {}
+    got = _qualify_chunk_unitcall_sites(
+        {0x100: random_call(helper, 0, helpers)}, var_names,
+        entries, recovered, set(), spans, set())
+    assert [line for lines, _, _ in got.values()
+            for line in lines] == [
+        "  G5888 := P66A7(2) + 16;"]
+    varlim = list(disassemble(
+        bytes.fromhex("ff 36 9e 58") + call
+        + bytes.fromhex("a3 88 58"), 0, set()))
+    got = _qualify_chunk_unitcall_sites(
+        {0x100: random_call(varlim, 0, helpers)}, var_names,
+        entries, recovered, set(), spans, set())
+    assert [line for lines, _, _ in got.values()
+            for line in lines] == ["  G5888 := P66A7(G589E);"]
+    # Long-sub grammar pins (probe SIGCALL/SIGCALL2).
+    ashape = list(disassemble(
+        bytes.fromhex("b8 64 00 50") + call
+        + bytes.fromhex("31 d2 8b c8 8b da a1 a8 58 8b 16 aa 58"
+                        " 2b c1 1b d3 a3 a8 58 89 16 aa 58"),
+        0, set()))
+    assert long_sub_call_assign(ashape, 0, helpers) == \
+        (0x58A8, "imm", 100, ("far", 0x0D57, 0x66A7), 33)
+    assert long_sub_call_assign(ashape, 2, helpers) is None
+    got = _qualify_chunk_lsubcall_sites(
+        {0x100: long_sub_call_assign(ashape, 0, helpers)},
+        var_names, entries, recovered, set(), spans, set())
+    assert [line for lines, _, _ in got.values()
+            for line in lines] == [
+        "  G58A8 := G58A8 - P66A7(100);"]
+    # The game long-sub site matches the grammar; its pair
+    # is carved word+word, so the qualifier declines it
+    # (a Word declaration could never reproduce the long
+    # combine - carving theater).
+    _, _, test_pre_insns = _pre_entry_segments(
+        split.pre_entry, set(pre_relocs))
+    group = test_pre_insns[0x30E2]
+    at = next(i for i, ins in enumerate(group)
+              if ins.addr == 0x3181)
+    assert long_sub_call_assign(group, at, helpers)[0] == 0x58A8
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    for line in ("TPD0CFB.G5888 := P66A7(2) + 16;",
+                 "TPD0CFB.G1048 := P66A7(100);",
+                 "TPD0CFB.G0302 := P66A7(2);",
+                 "TPD0CFB.G0C12 := P66A7(35) + 70;"):
+        assert line in main
+    assert sum(1 for line in main.splitlines()
+               if "P66A7(" in line and ":=" in line) == 8
 
 
 def test_chunk_read_family(bombki_bundle, bombki_analysis):

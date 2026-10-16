@@ -102,7 +102,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      plus carving), file-helper Crt rows, and frame-word call args (landed;
      3E3E waits on its result chain, done).
    - Caller-locals model: same-unit interfaces, const/lea/word args, and
-     call-arg string evidence all landed (345B, 5C66); left is cross-unit
+     call-arg string evidence all landed (345B, 5C66); unit-function
+     expression calls with recovered 1-word signatures land too
+     (0D57:66A7 sites); left is cross-unit
      call emission (13ED:3645 const-plus-lea args blocking 274E/157F/0C22/0FD6,
      whose callee 3654 converted via the +2 premise below; 0D57:1F34 far
      args). Sites stay BASM until args name locals.
