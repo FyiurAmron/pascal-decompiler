@@ -5874,3 +5874,28 @@ and (25, 0) throughout and are omitted.
   (arbitration blast radius outweighs zero convertible
   sites); randsub-interior and random add/sub combos
   queued (unprobed with user callees).
+- Calls-vs-arithmetic split 2026-10-17: arithmetic shapes
+  stay specific (the compiler optimizes expressions
+  directly - folding, strength reduction - so each form
+  needs its own probe), but function-call sequences
+  generalize across callees (the compiler only marshals
+  arguments per convention and never rewrites them).
+  Rule of thumb going forward: a new arithmetic shape
+  gets a probe of its own; a new call slot gets a
+  same-signature probe plus callee dispatch, with
+  rendering gated on callee signature proof (helper
+  fingerprints are that proof for library functions;
+  recovered signatures for the rest).
+- 0D57:66A7 Word-result gap 2026-10-17: the R-slot census
+  leads to a unit function the entries declare as
+  `procedure P66A7(A0: Word)` while two call sites use
+  its AX result (zero-extended into long math) and it
+  loads AX from a computed local immediately before
+  `retf 2`. Entries recover string-function results
+  only (P6912 is the sole function in all units) - Word
+  results have no rule, so this is a systematic gap, not
+  counter-evidence. A procedure reading is unspellable
+  (no Pascal names AX after a procedure call), leaving
+  function-hood the only consistent story. Unblocks: a
+  Word-result entries rule plus cross-unit
+  function-in-expression rendering for the two R-slots.
