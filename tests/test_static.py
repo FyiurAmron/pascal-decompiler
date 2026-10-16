@@ -576,7 +576,7 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (39, 49, "shapes")
+    assert census["TPD0D57.PAS"] == (40, 49, "shapes")
     assert census["TPD13ED.PAS"] == (10, 15, "shapes")
     assert census["TPD17C6.PAS"] == (7, 11, "shapes")
 
@@ -3175,6 +3175,31 @@ def test_param_call_names_const_arg():
     assert shapes is not None
     assert shapes.flats[0x300][1] == ["  P0400('pomoc');"]
     assert shapes.order == [0x42]
+
+
+def test_callarg_depths_evidence_strings():
+    """Call-argument depths evidence strings (game 0D57:5CAA).
+
+    A `lea` far arm of a parsed call evidences a string
+    local at its depth; global and constant arms stay out,
+    and unparseable sequences contribute nothing.
+    """
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import sweep_callarg_strings
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    analysis = analyse_unit(data, 0xD57)
+    mz = parse_mz(data)
+    base = 0xD57 * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    spans = {s: disassemble(seg[s:e], s, set())
+             for s, e in analysis.spans}
+    start = next(s for s in spans if 0x5CAA in
+                 {i.addr for i in spans[s]})
+    rets = {0x47F5: 10}
+    all_starts = {s for s, _ in analysis.spans}
+    got = sweep_callarg_strings(spans[start], all_starts, rets, 0xD57)
+    assert 0x204 in got
+    assert sweep_callarg_strings(spans[start], set(), {}, 0xD57) == set()
 
 
 def test_str_eq_cmp_shape_recognised(bombki_analysis):

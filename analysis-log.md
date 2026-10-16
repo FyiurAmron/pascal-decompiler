@@ -5471,3 +5471,10 @@ and (25, 0) throughout and are omitted.
   39/49 (345B `P1B83('pomoc')` against the converted
   callee's forward). Static 310 green, DOSBox 80/2
   green.
+- Call-argument string evidence 2026-10-16: `lea` far
+  arms of parsed calls evidence string locals (probe F1
+  in build/tmp/callarg_probe.py banks the Boolean,
+  const-string, and frame-local arm order with the
+  manual-far `push cs`). 0D57 39/49 to 40/49 (5C66
+  `P47F5(True, 'rozkazy:', L516)`). Static 311 green,
+  DOSBox 80/2 green.

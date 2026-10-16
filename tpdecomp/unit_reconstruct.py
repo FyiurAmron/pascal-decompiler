@@ -5297,6 +5297,44 @@ def sweep_frame_files(instructions: Sequence[Insn],
     return found
 
 
+def sweep_callarg_strings(instructions: Sequence[Insn],
+                          spans: Set[int], ret_of: Dict[int, int],
+                          paragraph: Optional[int]
+                          ) -> Set[int]:
+    """Frame-string depths passed as call arguments.
+
+    Item 6 statement catalog. Scans one span body for
+    parsed calls (see call_with_args) with `lea` far arms:
+    the arm evidences a string local at its depth -
+    capacities never matter for an address, only the kind
+    (see _param_arg_text). The partition declares them;
+    rows resolve arguments through the declaration.
+    Global and constant arms stay out (the variable table
+    and the run own them).
+    """
+    found: Set[int] = set()
+    span_set = set(spans)
+    for pos in range(len(instructions)):
+        try:
+            hit = call_with_args(instructions, pos, span_set,
+                                 ret_of, paragraph)
+        except Exception:
+            hit = None
+        if hit is None:
+            continue
+        _, args, _ = hit
+        for kind, _, at in args:
+            if kind != "far":
+                continue
+            try:
+                arm = lea_str_arm(instructions, at)
+            except Exception:
+                arm = None
+            if arm is not None:
+                found.add(arm[0])
+    return found
+
+
 def sweep_string_op_depths(instructions: Sequence[Insn],
                            helpers: dict
                            ) -> Set[int]:
@@ -5393,7 +5431,8 @@ def sweep_file_offsets(data: bytes, paragraphs: Sequence[int],
 def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             caps: Optional[Dict[int, int]] = None,
                             op_depths: Optional[Set[int]] = None,
-                            file_depths: Optional[Set[int]] = None
+                            file_depths: Optional[Set[int]] = None,
+                            arg_depths: Optional[Set[int]] = None
                             ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
     """(decls, locals_map) partitioning the locals area, else None.
 
@@ -5512,14 +5551,16 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     # bounded copy evidences the length byte exactly like a
     # length store (see sweep_frame_caps - FF is the open
     # maxlen, never a capacity); string-operand depths (see
-    # sweep_string_op_depths) evidence the kind the same
+    # sweep_string_op_depths) and call-argument depths (see
+    # sweep_callarg_strings) evidence the kind the same
     # exact way.
     ff_len = {depth for depth, capacity in (caps or {}).items()
               if capacity == 0xFF}
     sized_at = {depth for depth, capacity in (caps or {}).items()
                 if capacity != 0xFF}
     kept: List[int] = []
-    for depth in sorted((stored | ff_len | (op_depths or set()))
+    for depth in sorted((stored | ff_len | (op_depths or set())
+                         | (arg_depths or set()))
                         & used):
         if depth in sized_at:
             # Exact sized evidence wins over the open
@@ -6098,6 +6139,8 @@ def reconstruct_linked_unit(
             recovered[start] = ()
     callee_params = {start: slots for start, slots in recovered.items()
                      if slots is not None}
+    callee_rets = {start: sum(s.size for s in slots if not s.is_result)
+                   for start, slots in callee_params.items()}
     for procedure, start, end, instructions, needs, sub_sp, ret, \
             body_start, body_end, needs_rec in middles:
         if needs_rec:
@@ -6131,10 +6174,13 @@ def reconstruct_linked_unit(
         frame_caps = sweep_frame_caps(instructions, helper_map)
         op_depths = sweep_string_op_depths(instructions, helper_map)
         file_depths = sweep_frame_files(instructions, helper_map)
+        arg_depths = sweep_callarg_strings(instructions, starts,
+                                           callee_rets, paragraph)
         part = _partition_frame_locals(instructions, sub_sp, temps,
                                        caps=frame_caps,
                                        op_depths=op_depths,
-                                       file_depths=file_depths)
+                                       file_depths=file_depths,
+                                       arg_depths=arg_depths)
         if part is None:
             var_decls: List[Tuple[str, str, int]] = [] if not array else [
                 ("Frame", f"array[0..{array - 1}] of Byte", array)]
