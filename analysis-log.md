@@ -5676,3 +5676,17 @@ and (25, 0) throughout and are omitted.
   call rides a dedicated tally line in the bundle gate).
   One chunk statement converts
   (`G018C * G021A`); demand 137 to 133 (07BD zero).
+- Chunk string assignment 2026-10-16: the bounded-copy
+  shape (`mov di,lit ; ... ; call str-insert-core`) is
+  shared with Insert source-passing (probe INS-NEXT banks
+  `Insert('JA', S, 255)` byte-exact) - one shared reading
+  everywhere per the established str_const_assign
+  (probes ASGSTR/MIXU), so chunk sites render
+  `S := 'lit'`. A dedicated chunk_assigns map mirrors
+  chunk writes (span/jump qualification, ownership
+  hoisting); the plain path keeps its arm (0x381F renders
+  `G0564 := 'PAMIETAJ'` there). BOMBKI converts one chunk
+  site (`G0564 := 'JA'`, span04's 2B75h record hoists);
+  OTCHLAN main converts twelve. Demand unchanged (0900
+  already zero); non-FF maxlen sites (OTCHLAN 46x100)
+  wait on sized-dest modeling with the parked unit work.

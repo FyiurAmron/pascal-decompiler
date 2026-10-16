@@ -1112,6 +1112,41 @@ def _qualify_chunk_bareread_sites(
     return qualified
 
 
+def _qualify_chunk_assign_sites(
+        sites: Dict[int, Tuple[int, int, int, int]],
+        literals: Dict[int, bytes],
+        string_names: Dict[int, str],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """String-assignment sites safe to convert in chunks.
+
+    Item 4: the chunk analogue of the plain assign arm over
+    the shared str_const_assign shape (probes ASGSTR/MIXU in
+    build/tmp/strassign_probe.py): the destination must name
+    a string variable, the literal a known record at maxlen
+    0xFF, no jump may land inside the shape, and the shape
+    must sit within one procedure span. Plain pieces keep
+    the plain path, so callers filter to chunk addresses
+    (like chunk_writes); hoisting drops only fully-owned
+    literals at the call site, never here.
+    Returns {addr: ((statement,), byte length, (literal,))}.
+    """
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, (var_off, lit_off, maxlen, length) in \
+            _qualify_shape_sites(sites, targets, spans).items():
+        if maxlen != 0xFF or var_off not in string_names:
+            continue
+        text = literals.get(lit_off)
+        if text is None:
+            continue
+        statement = (f"  {string_names[var_off]} := "
+                     f"{_pas_string_literal(text)};")
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, (lit_off,))
+    return qualified
+
+
 def _qualify_chunk_write_stmts(
         sites: Dict[int, Tuple[int, tuple, bool, int]],
         text_names: Dict[int, str], literals: Dict[int, bytes],
@@ -3012,7 +3047,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_stmts: Optional[Dict[int, Tuple[str, int, tuple]]] = None,
                      chunk_conds: Optional[Dict[int, Tuple[str, int, int]]] = None,
                      chunk_nums: Optional[Dict[int, Tuple[str, int, int]]] = None,
-                     chunk_reads: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None
+                     chunk_reads: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
+                     chunk_assigns: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -3284,6 +3320,22 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # statement pre-rendered at qualify time, same
                 # advance pattern as chunk writes above.
                 statements, length, _ = rstmt
+                lines.append(_Line(statements[0], nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    return advance
+            astmt = chunk_assigns.get(i.addr) if chunk_assigns else None
+            if astmt is not None:
+                # Chunk string assignment (item 4): the statement
+                # pre-rendered at qualify time over the shared
+                # str_const_assign shape (same bytes the plain
+                # path reads as `S := 'lit'`), same advance
+                # pattern as chunk writes above.
+                statements, length, _ = astmt
                 lines.append(_Line(statements[0], nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
                 advance, total = idx, 0
@@ -4517,6 +4569,7 @@ def _asm_groups_once(data: bytes,
     cond_sites: Dict[int, Tuple[int, int, int, int, str]] = {}
     readln_sites: Dict[int, Tuple[int, int, int, int]] = {}
     readstr_sites: Dict[int, Tuple[int, int, int, int]] = {}
+    readstr_sites: Dict[int, Tuple[int, int, int, int]] = {}
     bareread_sites: Dict[int, Tuple[int, int]] = {}
     readint_sites: Dict[int, Tuple[int, Tuple[str, int], bool, int]] = {}
     longdiv_sites: Dict[int, Tuple[int, int, int]] = {}
@@ -4653,6 +4706,21 @@ def _asm_groups_once(data: bytes,
                     targets, spans).items()
                 if not any(s0 <= addr < s1
                            for s0, s1 in plain_ranges)})
+            # Chunk string assignment converts through the shared
+            # str_const_assign shape (item 4, probes ASGSTR/MIXU;
+            # the same bytes the plain path reads as `S := 'lit'`
+            # - one shared reading everywhere). Its source record
+            # hoists on ownership exactly like chunk-write
+            # literals.
+            chunk_assigns = {
+                addr: site for addr, site in _qualify_chunk_assign_sites(
+                    assign_sites, literals,
+                    string_names, targets, spans).items()
+                if not any(s0 <= addr < s1
+                           for s0, s1 in plain_ranges)}
+            for lit in _owned_chunk_literals(
+                    chunk_assigns, pre_insns, hoisted, write_hoisted):
+                write_hoisted.add(lit)
             # Chunk numeric-compare ifs convert through the shared
             # num_cond shape (item 4); plain pieces have no numeric
             # family yet (future work), so only chunk sites land
@@ -4737,7 +4805,7 @@ def _asm_groups_once(data: bytes,
             trivial=trivial_pre_sites,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
             chunk_conds=chunk_conds, chunk_nums=chunk_num_conds,
-            chunk_reads=chunk_reads)
+            chunk_reads=chunk_reads, chunk_assigns=chunk_assigns)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -4773,7 +4841,8 @@ def _asm_groups_once(data: bytes,
         chunk_stmts=chunk_write_stmts,
         chunk_conds=chunk_conds,
         chunk_nums=chunk_num_conds,
-        chunk_reads=chunk_reads) if split.pre_entry else []
+        chunk_reads=chunk_reads,
+        chunk_assigns=chunk_assigns) if split.pre_entry else []
     pre_param_ends: FrozenSet[int] = frozenset()
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     pre_headers: Dict[int, str] = {}

@@ -1308,3 +1308,14 @@ LONGMUL in build/tmp/longmul_probe.py banks `I * L`
 byte-for-byte in both orders); the shared grammar gains
 an `lmul` group with renderer and both qualifiers. Game
 BOMBKI converts one chunk statement; demand 137 to 133.
+
+## Chunk string assignment (TP 7.0)
+
+`S := 'lit'` converts in chunks through the shared
+str_const_assign shape (probes ASGSTR/MIXU; the same
+bytes the plain path reads - one shared reading
+everywhere, so a same-shaped Insert source does not
+get its own family). Span/jump qualification plus
+ownership hoisting mirror chunk writes. Game BOMBKI
+converts one chunk site, OTCHLAN main twelve; no
+demand change (helper already zero).

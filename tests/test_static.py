@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2324, 3355)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2326, 3344)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -3748,8 +3748,8 @@ def test_plain_span16_converts_ifs(bombki_text):
     Ten spans are plain now; span16 contributes 51 WriteLn, 12 mixed
     Write, and 68 conditions (106 `=` to 6 `<>` overall). Its 64-record
     run leaves the db listing, including the twelve 5FBDh uses of the
-    mixed Write shape. Span04's run still needs a third family, so its
-    2B75h record stays.
+    mixed Write shape; span04's 2B75h record hoists for the Insert
+    statement, and 27 WYJSCIE dispatch gotos convert.
     """
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -3768,7 +3768,8 @@ def test_plain_span16_converts_ifs(bombki_text):
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
-    assert "{ code-referenced Pascal short string at 2B75h }" in text
+    assert "{ code-referenced Pascal short string at 2B75h }" not in text
+    assert "  G0564 := 'JA';" in text.splitlines()
 
 
 def test_plain_span05_converts_writeln_and_assign(bombki_text):
@@ -3776,8 +3777,8 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
 
     The run's eight records regenerate in first-use order across both
     statement kinds, so the piece becomes a plain procedure and its
-    records leave the db listing (span04's run still needs a third
-    family, so its 2B75h record stays).
+    records leave the db listing (span04's 2B75h record hoists for
+    the Insert statement).
     """
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -3787,7 +3788,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 586
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
-    assert "{ code-referenced Pascal short string at 2B75h }" in text
+    assert "{ code-referenced Pascal short string at 2B75h }" not in text
 
 
 def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
@@ -6439,7 +6440,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 133
+    assert len(calls) == 132
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -6471,7 +6472,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
     assert dict(demand) == {
         "0291": 29, "0701": 45, "05DD": 29, "0789": 23,
         "09D7": 3,
-        "0BE4": 3, "0900": 1,
+        "0BE4": 3,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
     assert "_TPD1C71.PAS" not in bundle
@@ -7531,6 +7532,57 @@ def test_chunk_read_family(bombki_bundle, bombki_analysis):
     assert main.count("ReadLn(TPD1BC4.G0564);") == 49
     assert main.count("Read(TPD1BC4.G007E, TPD1BC4.G0264);") == 1
     assert "  ReadLn;" in main.splitlines()
+
+
+def test_chunk_assign_family(bombki_bundle, bombki_analysis):
+    """Pre-entry string assignment converts in chunks.
+
+    Item 4 over the shared str_const_assign shape (probes
+    ASGSTR/MIXU in build/tmp/strassign_probe.py): the dest
+    must name a string variable, the literal a known record
+    at maxlen 0xFF, no jump may land inside, and the shape
+    must sit within one procedure span. Plain pieces keep
+    the plain path (0x381F renders `G0564 := 'PAMIETAJ'`
+    there); only chunk sites land in chunk_assigns, and the
+    source record hoists on ownership like chunk-write
+    literals (span04's 2B75h record leaves the db listing).
+    The demand ratchet pins the totals.
+    """
+    from tpdecomp.reconstruct import _strassign_sites, \
+        _pre_entry_segments, _procedure_spans, \
+        _qualify_chunk_assign_sites, _var_items, _var_name_map, \
+        _byte_cell_names
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    art, split, system_seg, _, pre_relocs = bombki_analysis
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[system_seg]
+    helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
+    sites, lits = _strassign_sites(split.pre_entry, pre_relocs, helpers)
+    assert len(sites) == 2
+    var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
+    for off, entry in _byte_cell_names(
+            _var_items(data, split, pre_relocs), "").items():
+        var_names.setdefault(off, entry)
+    string_names = {o: n for o, (n, k) in var_names.items()
+                    if k == "string"}
+    spans = _procedure_spans(split.pre_entry)
+    targets = {i.branch_target for i in split.body
+               if i.branch_target is not None}
+    _, _, pre_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
+    for insns in pre_insns.values():
+        for i in insns:
+            if i.branch_target is not None:
+                targets.add(i.branch_target)
+    qualified = _qualify_chunk_assign_sites(
+        sites, lits, string_names, targets, spans)
+    assert len(qualified) == 2
+    by_addr = {a: s for a, (s, _, _) in qualified.items()}
+    assert by_addr[0x2BAB] == ("  G0564 := 'JA';",)
+    assert by_addr[0x381F] == ("  G0564 := 'PAMIETAJ';",)
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "  TPD1BC4.G0564 := 'JA';" in main.splitlines()
+    assert "{ code-referenced Pascal short string at 2B75h }" \
+        not in main
 
 
 def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):

@@ -24,7 +24,8 @@ from tpdecomp.reconstruct import (
     _file_sites,
     _longdiv_sites, _plain_spans,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
-    _qualify_chunk_bareread_sites, _qualify_chunk_readln_sites,
+    _qualify_chunk_assign_sites, _qualify_chunk_bareread_sites,
+    _qualify_chunk_readln_sites,
     _qualify_chunk_strread_sites, _qualify_chunk_write_stmts,
     _qualify_file_sites, _qualify_longdiv_sites, _qualify_random_sites,
     _qualify_read_sites, _qualify_writeln_sites, _random_sites,
@@ -1491,6 +1492,16 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # ReadLn(file) in its plain span (two fixups: terminator,
     # IOResult).
     converted += 3 * (len(chunk_readlns) + len(chunk_strreads)) + 2
+    # Chunk string assignments (item 4, probes ASGSTR/MIXU):
+    # the bounded-copy core moves one fixup each.
+    chunk_assigns = {
+        addr: site for addr, site in _qualify_chunk_assign_sites(
+            assign_sites, {**w_literals, **a_literals, **m_literals,
+                           **c_literals, **file_literals},
+            gate_string_names, file_targets, file_spans).items()
+        if not in_plain_span(addr)}
+    assert len(chunk_assigns) == 1
+    converted += len(chunk_assigns)
     # Body string-compare statements (see str_eq_cmp): the setup and
     # jump carry no fixups, so each moves exactly one - the equality
     # call, System to System. Pre-entry sites are counted above with
