@@ -1165,7 +1165,7 @@ def _body_write_sites(
     operand widens with `xor dx, dx`, not `cdq` - probe W5),
     and every computed group renders through _computed_text
     (sub/mul/shl shapes, probe WWIDE; anything else stays an
-    opaque long* that never converts). The taken range must span the shape's exact byte length
+    opaque long* pending its lowering). The taken range must span the shape's exact byte length
     with no label inside (a branch into the middle would lose its
     target) and the rendered line must fit TPC's 127-column limit
     (probe LL).

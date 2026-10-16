@@ -6150,8 +6150,8 @@ def reconstruct_linked_unit(
     type_lines: List[str] = []
     for kind, off, _ in carved_items:
         # Pointer cells carve with their layouts (see
-        # sweep_pointer_fields): a layout-less or
-        # undeclareable pointer fails here exactly as in
+        # sweep_pointer_fields): a layout-less pointer fails
+        # closed here exactly as in
         # _global_record below, so the declaration can never
         # dangle.
         if kind != "pointer":

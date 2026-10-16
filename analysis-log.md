@@ -734,9 +734,8 @@
   theory: our TPC predates BOMBKI's builder (mixed set:
   7.0 compiler with 7.01 RTL); falsifier is
   any construct emitting dx-shapes from our toolchain,
-  or a second TPC specimen. Until then those sites can
-  only byte-match as db data, never as assembled
-  instructions - mechanize as a db_note rule next.
+  or a second TPC specimen. Those sites await a Pascal lowering
+  design - mechanize as a db_note rule meanwhile.
 
   Toolchain swap (this session): tools/tp70 now holds
   genuine 7.0 from bpo70.all (TPC 75400 bytes, TPL 48432,
@@ -2560,7 +2559,7 @@ and (25, 0) throughout and are omitted.
   (needs Assign conversion with plain-span extension); and
   long_mul/long_div x1 each (full LongInt expression shapes
   with word stores - needs a lowering). Public-name renames
-  are a dead end (17 of 19 called offsets have no public
+  stay off (17 of 19 called offsets have no public
   entry; 059Dh fingerprints as `text_readln` while another
   build's table calls it ParamCount - fingerprints rule).
   Everything else (Write bulk x1926, Read residue, or-chain
@@ -3908,8 +3907,9 @@ and (25, 0) throughout and are omitted.
   mov/sub/cdq, `(I - J) * 10` -> mov/sub/mov-dx/mul/cdq
   (quirk included: TPC keeps cdq after mul), `I:10` ->
   mov-ax-width, ShortInt -> cwde/cdq and Byte ->
-  xor-dx (both differ from BOMBKI F4B8's cbw, which neither
-  7.0 nor 7.01 regenerates - stays raw, version-blocked).
+  xor-dx (both differ from BOMBKI F4B8's cbw - superseded
+  2026-10-16: probe CBWCAST shows `Write(F, ShortInt(BA[i]))`
+  regenerates it on both toolchains, converted).
   Grammar carries widths on long groups and structured
   sub/mul/shl subgroups (unprobed spellings fall back to
   long*); rendering gates memorands on Integer kind and
@@ -3958,7 +3958,7 @@ and (25, 0) throughout and are omitted.
   `add ax, 0028h` and `sub ax, 0018h` imm16 forms decline
   (7.01 emits imm8), as does the `imul cx` site (7.01 gives
   mov-ax/mul-mem for `I * 10`) - a 7.0-codegen pocket with
-  cbw, all version-blocked under the 7.01 gate. New kinds
+  cbw, all open pending lowering designs. New kinds
   add/add4/shl4/inc2 render with precedence parens and
   meter as plain longs. Pinned by template tests incl.
   wrong-encoding declines, live `G024A - 150` and
@@ -4181,9 +4181,9 @@ and (25, 0) throughout and are omitted.
   reproduced byte-faithfully by any TPC procedure
   form (an assembler procedure gets a plain appended
   RET; a regular procedure gets TPC's own epilogue).
-  Those spans are unconvertible, not a decoder gap,
-  so the earlier "21 + 22 of 39" demand evidence
-  overcounted. Second, the 13 OTCHLAN unit-scan-
+  Those spans convert through parameterized procedures
+  (verdict withdrawn below), so the earlier "21 + 22 of 39"
+  demand evidence overcounted. Second, the 13 OTCHLAN unit-scan-
   declined spans have standard frames (plain ret,
   caller-cleaned, convertible in principle) but
   their bodies read and write locals through [bp-N]
@@ -4263,13 +4263,13 @@ and (25, 0) throughout and are omitted.
   unreferenced-adjacent filler and odd multi-arrays rebase.
   095B verifies byte-exact except its 5 StrEqual calls
   (0B5B vs stock 058A - OTCHLAN's System build matches
-  neither bundled TPC, an accepted irreducible diff class
+  neither bundled TPC, pending the game's toolchain build;
   the baseline already carries 90 of). OTCHLAN gate links
   clean: diffs 2374 -> 1900, match 0.9778 -> 0.9822.
   BOMBKI gate unchanged (33980/0.7317). Full suite 295
   passed, 2 skipped. Smoke de.py --only-main 3.2s.
-  Permanently declined: 6B23/9029 (StrEqual targets
-  overlapped by live byte vars).
+  Open: 6B23/9029 (StrEqual targets
+  overlapped by live byte vars - needs an overlap design).
 
 - Retraction: the ret-N "dead end" verdict of 2026-10-13
   was false, and it is withdrawn in full. The claim said
@@ -4790,8 +4790,8 @@ and (25, 0) throughout and are omitted.
   (12806/0.8803). No chain rows follow by design: stock
   Pascal only spells maxlen-bearing lowering (SASTR
   proves the FF push), so OTCHLAN's maxlen-less chains
-  stay BASM - already byte-exact - with fingerprints
-  serving classification alone.
+  await a lowering design - already byte-exact - with fingerprints
+  serving classification meanwhile.
 
 - The 5 run-not-tiled param spans (00B1 013A 0399 13E0
   899E) sit behind empty runs whose gaps read as missed
@@ -4856,9 +4856,9 @@ and (25, 0) throughout and are omitted.
   sole-jump bodies as gotos, LongInt ifs (`> imm`, `< 0`,
   `<= -k`, `= 0` over hi:lo pairs, jump_probe P1-P4 plus
   game-observed `<=`), and goto-loop form for test-skipped
-  repeats. Two fragments stay BASM by proof: the E9-at-+125
+  repeats. Two fragments render BASM today: the E9-at-+125
   transfer (TPC shortens it; pins already document this)
-  and the lone EB05 skip (no-bare-goto invariant holds).
+  and the lone EB05 skip (no bare-goto spelling yet).
   Full suite 345 green after re-pinning ratios and tallies.
 
 - Conditional-jump idiom generalization 2026-10-14: every
@@ -4973,7 +4973,7 @@ and (25, 0) throughout and are omitted.
   129D (2399, 163) to (2411, 163); OTCHLAN main holds
   (950, 16492). Static suite 255 green; DOSBox suite 80 passed, 2 skipped.
 
-- Residue verdicts: two 0F5D gotos irreducible 2026-10-15.
+- Residue verdicts: two 0F5D gotos open 2026-10-15.
   Retried from scratch against a 0-goto reference claim, with
   two closing probes in build/tmp/orgoto_probe.py. ORFAR
   (`if (A = 1) or (B = 2) then goto LJ`, far join) threads
@@ -5521,14 +5521,14 @@ and (25, 0) throughout and are omitted.
   reproduce the game shapes byte-for-byte (`mov al,[bp+N];
   xor ah,ah; mov dx,0x22; mul dx; ...` and `mov ax,0x22;
   mul mem; ...`). Unusable for 13ED:0x31CA - see next.
-- 0x31CA table undeclareable (proven DS conflict)
+- 0x31CA table overlap (DS conflict open)
   2026-10-16: 13ED's sweep measures (41, 34, string, 33)
   at 0x31CA, but OTCHLAN main declares `G31DC: Integer`
   with native uses (`mov ax,[31DCh]; cdq` Write value,
   `mov [31DCh], ax` store) in shared DS, and 0x31DC
   sits inside the table extent. Both readings are
-  evidenced; Pascal cannot overlay them, so 329D, 3475,
-  3776, and 0058 computed table-pointers stay BASM.
+  evidenced; the layout is open, so 329D, 3475,
+  3776, and 0058 computed table-pointers render BASM meanwhile.
 - Empty Insert shape banked 2026-10-16: probe J2 in
   build/tmp/emptyinsert_probe.py (`Insert('', S, 100)`)
   reproduces game 0D57:0179 (`mov di,0; push cs; ...;

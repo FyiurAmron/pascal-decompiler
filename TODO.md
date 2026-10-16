@@ -51,20 +51,20 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      either bundled toolchain (TPC 7.0 and 7.01 both place StrEqual at 058Ah and
      StackCheck at 02CDh; OTCHLAN has 0B5Bh/0530h - probe
      build/tmp/helper70_probe.py), so regenerated helper calls carry a 2-byte
-     offset diff each: accepted as irreducible (the baseline already carries
-     90), never as layout.
+     offset diff each pending the game's toolchain build; the baseline
+     carries 90.
 
 4. Statement patterns to native Pascal with probe-verified codegen, one pattern
    family at a time. Each pattern needs a TPC probe proving byte-match plus
    anchored tests; every converted group trial-links through the bundle gate,
    which has the last word over the Error-124 estimate. Runtime-helper entry
    shapes live in `tpdecomp/helpers.py`.
-   - Body `Write`/`WriteLn` residue: sub/mul/shl values and explicit widths
-     convert (4 computed statements; the `cbw` byte site regenerates under
-     neither toolchain and stays raw). Chunk multi-group writes convert too (96
-     statements, owned drops only), incl. add/sub-imm, shl x2 and inc-pair
-     values. Left: imul-cx, 3-operand combos and wrong-encoding imm16s (a
-     7.0-codegen pocket with cbw - version-blocked under the 7.01 gate).
+   - Body `Write`/`WriteLn` residue: sub/mul/shl values, explicit widths,
+     LongInt pairs and ShortInt-cast bytes convert. Chunk multi-group writes
+     convert too (127 statements, owned drops only), incl. add/sub-imm, shl
+     x2, inc-pair, LongInt-pair and ShortInt-cast values. Left: imul-cx,
+     3-operand combos and wrong-encoding imm16/dx-shape values (open: needs
+     a lowering design).
    - Longint/shift/mul/div: no coherent family (body sites are blocked-write
      argument promotions; unit residue is singletons). Queued behind demand.
    - Loops escaping their outers (main block; unit near-form exits landed):
@@ -95,10 +95,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      `les [di+D]` forms, word-counter index chains, indexed str_eq sides), row
      family 3 (`lea`-fed compare sides; computed-index sides need the table
      below), record-element tables (stride-clustering sweep landed; game
-     0x46C1 yields to the proven 0x457B table, and the 0x31CA table is
-     undeclareable - main owns G31DC Integer in shared DS, proven by its decl
-     plus native uses, so 329D/3475/3776/0058 computed table-pointers stay
-     BASM) with folded-base indexed stores, a 30E2 Insert row (016E needs it
+     0x46C1 yields to the proven 0x457B table, and the 0x31CA table extent
+     overlaps main's G31DC Integer in shared DS (both evidenced by decl
+     plus native uses - layout open), 329D/3475/3776/0058 computed
+     table-pointers included) with folded-base indexed stores, a 30E2 Insert row (016E needs it
      plus carving), file-helper Crt rows, and frame-word call args (landed;
      3E3E waits on its result chain, done).
    - Caller-locals model: same-unit interfaces, const/lea/word args, and

@@ -154,7 +154,7 @@ def test_pre_entry_region_with_located_procedure_is_labeled_code():
     # push bp; mov bp,sp ... mov sp,bp; pop bp; ret. The epilogue
     # uses TPC's own `89 EC` encoding (probe FR: `mov sp, bp`
     # assembles as 89 EC, so the 8B direction needs db instead -
-    # see test_noncanonical_direction_stays_data).
+    # see test_noncanonical_direction_emits_data).
     data = b"\x55\x89\xE5" + b"\xB8\x01\x00\x50\x58" * 8 + b"\x89\xEC\x5D\xC3"
     assert _pascal_string_runs(data) == []
     lines = _pre_entry_listing(data)
@@ -1564,8 +1564,8 @@ def test_write_stmt_width_and_computed_shapes(bombki_analysis):
     Unprobed spellings (`shl ax, 2`, register subtractands)
     fall back to the opaque long* form. BOMBKI carries all
     four probed shapes live (one sub, one mul, one shl, one
-    const-sub); the `cbw` byte site matches nothing under
-    either toolchain (both emit `cwde`) and stays raw.
+    const-sub); BOMBKI's `cbw` byte sites convert through the
+    ShortInt-cast spelling (probe CBWCAST).
     """
     from tpdecomp.disasm import write_stmt
     from tpdecomp.helpers import HelperShape
@@ -4497,12 +4497,13 @@ def test_unit_var_evidence_129d(bombki_analysis):
     assert refine_global_items([("string", 0x100, 9)], {0x100: "word"}) is None
 
 
-def test_noncanonical_direction_stays_data():
+def test_noncanonical_direction_emits_data():
     """Reg-reg moves TPC would re-encode keep exact bytes as db.
 
     Probes DU/DU8 in build/tmp/dualmov_probe.py: TPC always emits
-    the direction-bit-clear form, so a set bit with two registers
-    never assembles back. Canonical forms and memory operands are
+    the direction-bit-clear form for this spelling, so the set-bit
+    form keeps exact bytes as db; a Pascal lowering is open.
+    Canonical forms and memory operands are
     unaffected.
     """
     from tpdecomp.disasm import Insn, db_note
@@ -4769,8 +4770,8 @@ def test_repeat_end_shapes(bombki_analysis):
     mem-imm equality (29 `jne`, one `je`); relational, reg-mem
     and byte far exits take the same skeleton over every taken
     jump (probes RPFAR6/RPFARSI6/RPFARRM/RPFARBYT/RPFARNOT in
-    build/tmp/repfar_probe.py). The main loop stays BASM - its
-    range would pin the split.
+    build/tmp/repfar_probe.py). The main loop renders BASM today -
+    its range would pin the split (needs a split-safe loop form).
     """
     from tpdecomp.disasm import disassemble, repeat_bool_end, \
         repeat_cond_end
@@ -5439,8 +5440,8 @@ def test_trivial_pre_sites_name_otchlan_textcolor(otchlan_analysis):
     the shared shape-plus-signature rule (entries name the
     target, the Crt signature corroborates one argument of
     two popped bytes - the frameless leaf reads
-    `ss:[bx + 4]` and pops `retf 2`, so frame recovery can
-    never see it). The shared span/jump qualifier keeps all
+    `ss:[bx + 4]` and pops `retf 2`, so frame recovery does
+    not see it). The shared span/jump qualifier keeps all
     64; unit-less maps record nothing, and a variable
     argument without a Word/Integer name never records
     (its site stays BASM like the main block's).

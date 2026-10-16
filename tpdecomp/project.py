@@ -97,8 +97,8 @@ def _propagate_eq_integers(data: bytes, paragraphs: List[int],
     common idiom, so all skip jumps count, not just
     equality), so an Integer-known side evidences Integer for
     the other. Only word/unknown targets upgrade; longint/text/string
-    members and byte arrays never do (their compares stay
-    bytes). Main body plus decoded units feed the scan
+    members and byte arrays await their compare lowerings (their compares
+    stay bytes meanwhile). Main body plus decoded units feed the scan
     (pre-entry keeps its own gates); units the emitter rejects
     stay out, so the evidence never outruns it - same bar as
     unit_var_evidence. Bounded by the offset count (each round

@@ -233,8 +233,8 @@ repeat_exit_text helper (repeat_cond_text keeps the mem-imm
 spelling), with unit-side top/body rules in a
 shared `loop_ok` closure, which admits procedure-exit
 jumps. The 129D exit whose top label joins from outside
-stays bytes (its joiner never converts: mixed word/integer
-operands widen). ReadKey is unobserved in every
+stays bytes today (its joiner awaits a mixed-operand
+lowering: mixed word/integer operands widen). ReadKey is unobserved in every
 segment: nothing to convert.
 
 Repeat loops convert in the main block (29 numeric exits plus
