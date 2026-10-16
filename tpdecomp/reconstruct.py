@@ -20,7 +20,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
                      long_arith_assign, long_div_assign,
-                     long_random_assign,
+                     long_random_assign, long_sub_random_assign,
                      num_cond, or_chain, random_call, randomize_call,
                      read_bare_call, read_int_call, read_str_call,
                      readln_call,
@@ -697,6 +697,29 @@ def _random_sites(data: bytes, relocs: Set[int],
     return sites
 
 
+def _lsubrand_sites(data: bytes, relocs: Set[int],
+                    helpers: Dict[int, HelperShape]
+                    ) -> Dict[int, Tuple]:
+    """Long-sub-Random sites of a pre-entry.
+
+    Returns `sites` mapping a site's first address to its
+    disasm.long_sub_random_assign tuple (dst, m_op, m_mem,
+    m_const, r_kind, r_val, r_shl, byteoff, factor, byte
+    length): `I := M +/- C + Random(L) - F * ShortInt(B)`
+    with a widened M side, a constant or variable Random
+    limit, and a shifted byte product, storing low-only.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = long_sub_random_assign(group, n, helpers)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+    return sites
+
+
 def _trivial_pre_sites(data: bytes, relocs: Set[int],
                        unit_entries: Optional[Dict[int, Dict[int, str]]],
                        sigs: Optional[Dict[int, Dict[int, "Signature"]]],
@@ -1148,6 +1171,62 @@ def _qualify_chunk_assign_sites(
         if len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, (lit_off,))
+    return qualified
+
+
+def _qualify_plain_lsubrand_sites(
+        sites: Dict[int, Tuple],
+        var_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list,
+        plain: Set[int]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """Long-sub-Random sites safe to convert in plain pieces.
+
+    Item 4: the first plain numeric family (plain pieces had
+    no numeric family yet) over the shared
+    long_sub_random_assign shape (probe MONFREE in
+    build/tmp/monfree_probe.py): the destination and M side
+    must name Integers, the byte a Byte cell rendered
+    ShortInt, a variable Random limit an Integer, no jump
+    may land inside the shape, the shape must sit within
+    one procedure span, and the rendered line fits 120
+    columns. Only plain-span addresses land here (chunk
+    pieces keep the chunk families, like chunk_writes).
+    Returns {addr: ((statement,), byte length, ())}.
+    """
+    plain_ranges = [s for s in spans if s[0] in plain]
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, site in _qualify_shape_sites(
+            sites, targets, spans).items():
+        if not any(s0 <= addr < s1 for s0, s1 in plain_ranges):
+            continue
+        (dst, m_op, m_mem, m_const, r_kind, r_val, r_shl,
+         byteoff, factor, length) = site
+        dentry = var_names.get(dst)
+        mentry = var_names.get(m_mem)
+        bentry = var_names.get(byteoff)
+        rentry = var_names.get(r_val) if r_kind == "mem" \
+            else ("", "integer")
+        if dentry is None or dentry[1] != "integer":
+            continue
+        if mentry is None or mentry[1] != "integer":
+            continue
+        if bentry is None or bentry[1] != "byte":
+            continue
+        if r_kind == "mem" and (rentry is None
+                                or rentry[1] != "integer"):
+            continue
+        const = m_const - 0x10000 if m_const >= 0x8000 \
+            else m_const
+        mtext = mentry[0] + (f" {m_op} {const}" if m_op else "")
+        rtext = str(r_val) if r_kind == "imm" \
+            else rentry[0] + (" * 2" if r_shl else "")
+        statement = (f"  {dentry[0]} := {mtext} + "
+                     f"Random({rtext}) - {factor} * "
+                     f"ShortInt({bentry[0]});")
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, ())
     return qualified
 
 
@@ -3123,7 +3202,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_conds: Optional[Dict[int, Tuple[str, int, int]]] = None,
                      chunk_nums: Optional[Dict[int, Tuple[str, int, int]]] = None,
                      chunk_reads: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
-                     chunk_assigns: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None
+                     chunk_assigns: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
+                     plain_lsubrands: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -3318,6 +3398,22 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 # The 30 instructions of the shape are consumed here.
                 return idx + 30
+            lshit = plain_lsubrands.get(i.addr) \
+                if plain_lsubrands else None
+            if lshit is not None:
+                # Long-sub-Random stores in plain pieces (item 4):
+                # the statement pre-rendered at qualify time over
+                # the shared long_sub_random_assign shape, consumed
+                # by byte length like the arms below.
+                statements, length, _ = lshit
+                lines.append(_Line(statements[0], nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    return advance
             whit = word_const_assign(i) if in_plain else None
             # `_var_name_map` also carries Text, string, and Integer
             # entries for other statements; a word store never targets
@@ -4732,6 +4828,16 @@ def _asm_groups_once(data: bytes,
             # only chunk sites land here); each hoists its own
             # literal and drops its db record like an Assign name.
             plain_ranges = [s for s in spans if s[0] in plain_spans]
+            # Long-sub-Random stores convert in plain pieces
+            # through the shared long_sub_random_assign shape
+            # (item 4, probe MONFREE): the first plain numeric
+            # family, so only plain sites land here, mirroring
+            # the chunk filters below. No literals ride along,
+            # so nothing hoists.
+            plain_lsubrands = _qualify_plain_lsubrand_sites(
+                _lsubrand_sites(split.pre_entry, pre_entry_relocs,
+                                helpers),
+                var_names or {}, targets, spans, plain_spans)
             chunk_writes = {
                 addr: site for addr, site in _qualify_writeln_sites(
                     writeln_sites, text_names, literals,
@@ -4880,7 +4986,8 @@ def _asm_groups_once(data: bytes,
             trivial=trivial_pre_sites,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
             chunk_conds=chunk_conds, chunk_nums=chunk_num_conds,
-            chunk_reads=chunk_reads, chunk_assigns=chunk_assigns)
+            chunk_reads=chunk_reads, chunk_assigns=chunk_assigns,
+            plain_lsubrands=plain_lsubrands)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -4917,7 +5024,8 @@ def _asm_groups_once(data: bytes,
         chunk_conds=chunk_conds,
         chunk_nums=chunk_num_conds,
         chunk_reads=chunk_reads,
-        chunk_assigns=chunk_assigns) if split.pre_entry else []
+        chunk_assigns=chunk_assigns,
+        plain_lsubrands=plain_lsubrands) if split.pre_entry else []
     pre_param_ends: FrozenSet[int] = frozenset()
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     pre_headers: Dict[int, str] = {}
@@ -5799,6 +5907,8 @@ def _body_items(split: Split, labels: Dict[int, str],
                     rendered = (dentry[0],
                                 f"{dentry[0]} + "
                                 f"Random({lentry[0]} * 2)", length)
+        if rendered is None:
+            got_zero = word_zero_assign(split.body, pos)
         if rendered is None:
             got_zero = word_zero_assign(split.body, pos)
             if got_zero is not None:

@@ -3591,6 +3591,251 @@ def long_random_assign(insns: List[Insn], index: int,
         sum(len(ins.raw) for ins in window)
 
 
+def _widened_minteger(insns: List[Insn], index: int
+                      ) -> Optional[Tuple[int, str, int, int]]:
+    """(mem, op, const, byte length) for a widened Integer operand.
+
+    Item 4 long-expression parts catalog, shared by the
+    Random-bearing long stores (probes LONGASG/MONFREE in
+    build/tmp/longasg_probe.py, build/tmp/monfree_probe.py):
+    `mov ax, [J]`, an optional `sub`/`add ax, imm16`, then
+    `cwd` - an Integer (minus/plus a constant) widened late
+    to dx:ax for a mixed 32-bit combine (probe ARTOP3).
+    `op` is "", "+" or "-" (`const` 0 when absent). Every
+    instruction is absolute, so any reloc rejects.
+    """
+    if index + 2 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov" \
+            or len(first.raw) != 3 or first.raw[:1] != b"\xa1":
+        return None
+    op = ""
+    const = 0
+    pos = index + 1
+    if pos < len(insns) and not insns[pos].reloc \
+            and insns[pos].mnemonic in ("sub", "add") \
+            and len(insns[pos].raw) == 3 \
+            and insns[pos].raw[:1] in (b"\x2d", b"\x05"):
+        op = "-" if insns[pos].raw[:1] == b"\x2d" else "+"
+        const = int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 1
+    if pos >= len(insns) or insns[pos].reloc \
+            or insns[pos].mnemonic != "cdq" \
+            or insns[pos].raw != b"\x99":
+        return None
+    pos += 1
+    return int.from_bytes(first.raw[1:3], "little"), op, const, \
+        sum(len(ins.raw) for ins in insns[index:pos])
+
+
+def _widened_byteprod(insns: List[Insn], index: int
+                      ) -> Optional[Tuple[int, int, int]]:
+    """(byte off, factor, byte length) for a widened byte product.
+
+    Item 4 long-expression parts catalog, shared by the
+    Random-bearing long stores (probe MONFREE in
+    build/tmp/monfree_probe.py): `mov al, [B] ; cbw ;
+    mov si, ax`, one or two `shl ax, 1`, an optional
+    `add ax, si`, then `cwd` - `factor * ShortInt(B)` (2,
+    3, 4, or 5 from the shift/add pattern, like the dxshl
+    Write values) widened late to dx:ax. Every instruction
+    is absolute, so any reloc rejects.
+    """
+    if index + 3 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov" \
+            or len(first.raw) != 3 or first.raw[:1] != b"\xa0":
+        return None
+    second, third = insns[index + 1], insns[index + 2]
+    if second.reloc or second.mnemonic != "cwde" \
+            or second.raw != b"\x98":
+        return None
+    if third.reloc or third.mnemonic != "mov" \
+            or third.raw != b"\x8b\xf0":
+        return None
+    pos = index + 3
+    shifts = 0
+    while pos < len(insns) and shifts < 2 \
+            and not insns[pos].reloc \
+            and insns[pos].mnemonic == "shl" \
+            and insns[pos].raw == b"\xd1\xe0":
+        shifts += 1
+        pos += 1
+    if shifts == 0:
+        return None
+    factor = 1 << shifts
+    if pos < len(insns) and not insns[pos].reloc \
+            and insns[pos].mnemonic == "add" \
+            and insns[pos].raw == b"\x01\xf0":
+        factor += 1
+        pos += 1
+    if pos >= len(insns) or insns[pos].reloc \
+            or insns[pos].mnemonic != "cdq" \
+            or insns[pos].raw != b"\x99":
+        return None
+    pos += 1
+    return int.from_bytes(first.raw[1:3], "little"), factor, \
+        sum(len(ins.raw) for ins in insns[index:pos])
+
+
+def _stashed_random(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape]
+                    ) -> Optional[Tuple[str, int, int, int]]:
+    """(kind, value, doublings, byte length) for a stashed Random call.
+
+    Item 4 long-expression parts catalog, shared by the
+    Random-bearing long stores and Write values (probes
+    MONSTR/MONFREE in build/tmp/monstr_probe.py,
+    build/tmp/monfree_probe.py): a constant limit
+    (`mov ax, L`) or a variable one (`mov ax, [V]` with at
+    most one doubling `shl ax, 1`, rendering `V * 2`),
+    pushed and called, the Word result zero-extended
+    (`xor dx, dx`) and stashed (`mov cx, ax ; mov bx, dx`)
+    for a 32-bit combine. The helper matches by
+    fingerprint, not offset; every setup instruction is
+    absolute, so any reloc there rejects (only the far
+    call itself carries one).
+    """
+    pos = index
+    total = len(insns)
+    kind: str
+    value: int
+    if pos < total and not insns[pos].reloc \
+            and insns[pos].mnemonic == "mov" \
+            and len(insns[pos].raw) == 3 \
+            and insns[pos].raw[:1] == b"\xb8":
+        kind = "imm"
+        value = int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 1
+    elif pos < total and not insns[pos].reloc \
+            and insns[pos].mnemonic == "mov" \
+            and len(insns[pos].raw) == 3 \
+            and insns[pos].raw[:1] == b"\xa1":
+        kind = "mem"
+        value = int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 1
+    else:
+        return None
+    doublings = 0
+    if pos < total and not insns[pos].reloc \
+            and insns[pos].mnemonic == "shl" \
+            and insns[pos].raw == b"\xd1\xe0":
+        doublings = 1
+        pos += 1
+    if pos >= total or insns[pos].reloc \
+            or insns[pos].mnemonic != "push" \
+            or insns[pos].raw != b"\x50":
+        return None
+    pos += 1
+    if pos >= total:
+        return None
+    call = insns[pos]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "random_limit":
+        return None
+    pos += 1
+    for raw in (b"\x31\xd2", b"\x8b\xc8", b"\x8b\xda"):
+        if pos >= total:
+            return None
+        want = "xor" if raw == b"\x31\xd2" else "mov"
+        if insns[pos].reloc or insns[pos].mnemonic != want \
+                or insns[pos].raw != raw:
+            return None
+        pos += 1
+    return kind, value, doublings, \
+        sum(len(ins.raw) for ins in insns[index:pos])
+
+
+def long_sub_random_assign(insns: List[Insn], index: int,
+                           helpers: Dict[int, HelperShape]
+                           ) -> Optional[Tuple]:
+    """(dst, m_op, m_mem, m_const, r_kind, r_val, r_shl, byteoff, factor, length) for long minus-Random-minus-byteprod stores.
+
+    Item 4 statement catalog. One TPC right-first long
+    combine over shared parts: a widened byte product
+    pushed across the call, a stashed Random, a widened
+    Integer side, `add`/`adc` combine, pop, `sub`/`sbb`,
+    low-only store (probe MONFREE in
+    build/tmp/monfree_probe.py banks the
+    `I - 250 + Random(50) - 5 * ShortInt(B)` member
+    byte-exact - TPC widens each mixed pair to 32-bit,
+    probe ARTOP3):
+
+        <byteprod> ; push dx ; push ax ;
+        <random> ; <minteger> ;
+        add ax, cx ; adc dx, bx ;
+        pop cx ; pop bx ; sub ax, cx ; sbb dx, bx ;
+        mov [dst], ax
+
+    `m_op` is "", "+" or "-" (see _widened_minteger);
+    `r_kind` is "imm" or "mem" with `r_shl` doublings (see
+    _stashed_random); `factor` is the byte-side multiplier
+    (see _widened_byteprod). The caller checks the
+    destination and M side name Integers and the byte
+    names a Byte; constants render signed like every
+    Integer immediate.
+    """
+    apart = _widened_byteprod(insns, index)
+    if apart is None:
+        return None
+    byteoff, factor, alen = apart
+    pos = index
+    total = len(insns)
+
+    def skip(byte_length: int) -> bool:
+        """Advance `pos` past `byte_length` bytes, else False."""
+        nonlocal pos
+        total_seen = 0
+        while pos < total and total_seen < byte_length:
+            total_seen += len(insns[pos].raw)
+            pos += 1
+        return total_seen == byte_length
+
+    def expect(mnemonic: str, raw: bytes) -> bool:
+        ins = insns[pos]
+        return not ins.reloc and ins.mnemonic == mnemonic \
+            and ins.raw == raw
+
+    if not skip(alen):
+        return None
+    for raw in (b"\x52", b"\x50"):
+        if pos >= total or not expect("push", raw):
+            return None
+        pos += 1
+    rpart = _stashed_random(insns, pos, helpers)
+    if rpart is None:
+        return None
+    r_kind, r_val, r_shl, rlen = rpart
+    if not skip(rlen):
+        return None
+    mpart = _widened_minteger(insns, pos)
+    if mpart is None:
+        return None
+    m_mem, m_op, m_const, mlen = mpart
+    if not skip(mlen):
+        return None
+    for raw, want in ((b"\x03\xc1", "add"), (b"\x13\xd3", "adc"),
+                      (b"\x59", "pop"), (b"\x5b", "pop"),
+                      (b"\x2b\xc1", "sub"), (b"\x1b\xd3", "sbb")):
+        if pos >= total or not expect(want, raw):
+            return None
+        pos += 1
+    if pos >= total or insns[pos].reloc \
+            or insns[pos].mnemonic != "mov" \
+            or len(insns[pos].raw) != 3 \
+            or insns[pos].raw[:1] != b"\xa3":
+        return None
+    dst = int.from_bytes(insns[pos].raw[1:3], "little")
+    pos += 1
+    return dst, m_op, m_mem, m_const, r_kind, r_val, r_shl, \
+        byteoff, factor, \
+        sum(len(ins.raw) for ins in insns[index:pos])
+
+
 def near_call_pair(insns: List[Insn], index: int,
                    span_starts: Set[int]
                    ) -> Optional[Tuple[int, int]]:

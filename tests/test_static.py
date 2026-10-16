@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2373, 2525)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2374, 2500)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -4613,7 +4613,10 @@ def test_word_arith_shapes(bombki_analysis):
     """
     from tpdecomp.disasm import (disassemble, long_arith_assign,
                                  long_random_assign,
-                                 word_arith_assign, word_zero_assign)
+                                 long_sub_random_assign,
+                                 word_arith_assign, word_zero_assign,
+                                 _stashed_random, _widened_byteprod,
+                                 _widened_minteger)
 
     def at(hexbytes):
         return disassemble(bytes.fromhex(hexbytes), 0, set())
@@ -4686,6 +4689,51 @@ def test_word_arith_shapes(bombki_analysis):
         mz_shapes.image[sys_seg * 16:sys_end * 16])
     assert long_random_assign(body, idx[0xEFD3], game_helpers) == \
         (0x1D4, 0x70, 28)
+    # Long-sub-Random stores compose shared parts (probe
+    # MONFREE in build/tmp/monfree_probe.py): a widened
+    # Integer side, a stashed Random, a widened byte
+    # product, one right-first combine. Game anchors: the
+    # 0x37E2 plain monster (sub, const limit, factor 5).
+    assert _widened_minteger(at("a1d4012dfa0099"), 0) == \
+        (0x1D4, "-", 250, 7)
+    assert _widened_minteger(at("a1d40199"), 0) == \
+        (0x1D4, "", 0, 4)
+    assert _widened_minteger(at("a1d401050a0099"), 0) == \
+        (0x1D4, "+", 10, 7)
+    assert _widened_minteger(at("a1d4012dfa00"), 0) is None
+    assert _widened_byteprod(
+        at("a05c02988bf0d1e0d1e001f099"), 0) == (0x25C, 5, 13)
+    assert _widened_byteprod(at("a05c02988bf0d1e001f099"), 0) == \
+        (0x25C, 3, 11)
+    assert _widened_byteprod(at("a05c02988bf0d1e0d1e099"), 0) == \
+        (0x25C, 4, 11)
+    assert _widened_byteprod(at("a05c02988bf001f099"), 0) is None
+    rshapes = {0xBE4: HelperShape("random_limit", 2, False, "")}
+    assert _stashed_random(
+        at("b83200509ae40b711c31d28bc88bda"), 0,
+        rshapes) == ("imm", 50, 0, 15)
+    assert _stashed_random(
+        at("a17000d1e0509ae40b711c31d28bc88bda"), 0,
+        rshapes) == ("mem", 0x70, 1, 17)
+    assert _stashed_random(
+        at("b83200509a0000711c31d28bc88bda"), 0,
+        rshapes) is None
+    monster = at("a05c02988bf0d1e0d1e001f0995250b8320050"
+                 "9ae40b711c31d28bc88bdaa1d4012dfa0099"
+                 "03c113d3595b2bc11bd3a3d401")
+    assert long_sub_random_assign(monster, 0, rshapes) == \
+        (0x1D4, "-", 0x1D4, 250, "imm", 50, 0, 0x25C, 5, 50)
+    assert long_sub_random_assign(monster, 1, rshapes) is None
+    variant = at("a05c02988bf0d1e001f0995250a17000d1e050"
+                 "9ae40b711c31d28bc88bdaa1d401050a009903c1"
+                 "13d3595b2bc11bd3a3d401")
+    assert long_sub_random_assign(variant, 0, rshapes) == \
+        (0x1D4, "+", 0x1D4, 10, "mem", 0x70, 1, 0x25C, 3, 50)
+    _, _, test_pre_insns = _pre_entry_segments(
+        split.pre_entry, set(pre_relocs))
+    assert long_sub_random_assign(
+        test_pre_insns[0x36F4], 89, game_helpers) == \
+        (0x1D4, "-", 0x1D4, 250, "imm", 50, 0, 0x25C, 5, 50)
     # Raw recognizer totals per region, kind-agnostic, long first.
     mz = parse_mz(data)
     groups = [list(split.body)]
@@ -6475,18 +6523,19 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 4
+    assert len(calls) == 3
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
     """Per-helper demand behind the 1869 ratchet, plus the unit retained.
 
     All Write-family helpers read zero (0291/0701/05DD/0789
-    plus char/Read arms converted whole); what remains is
-    string equality, StackCheck prologues in assembler
-    chunks, and single-digit Random residue. Conversions
-    update this ledger entry by entry; while any entry is
-    nonzero the TPD1C71 PAS+OBJ pair stays in the bundle.
+    plus char/Read arms converted whole) and the last Random
+    site converted through the plain long-sub-Random shape;
+    what remains is string equality and StackCheck prologues
+    in assembler chunks. Conversions update this ledger entry
+    by entry; while any entry is nonzero the TPD1C71 PAS+OBJ
+    pair stays in the bundle.
     """
     import re
     from collections import Counter
@@ -6502,7 +6551,6 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 demand[match.group(1)] += 1
     assert dict(demand) == {
         "09D7": 3,
-        "0BE4": 1,
     }
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
     assert "_TPD1C71.PAS" not in bundle

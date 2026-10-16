@@ -5809,3 +5809,21 @@ and (25, 0) throughout and are omitted.
   carries those ranges. Parked by measurement, not by
   verdict; the EQMID `=`-mid-body arm is unneeded (no
   such sites exist) and stays out.
+- Long-sub-Random monster 2026-10-16: pre-entry 0x37E2
+  (22 raw pushes/calls) is cast-free
+  `I := I - 250 + Random(50) - 5 * ShortInt(B)`
+  (probe MONFREE in build/tmp/monfree_probe.py banks it
+  byte-exact - TPC widens each mixed Integer/Word pair,
+  probe ARTOP3, evaluating right-first). Built as shared
+  parts, not one fixed window: `_widened_minteger`
+  (load, optional add/sub, late cwd),
+  `_widened_byteprod` (cbw, si stash, 1-2 shifts,
+  optional add-back, late cwd; factors 2-5),
+  `_stashed_random` (const or doubled variable limit,
+  call, xor-zero, cx/bx stash), composed once by
+  `long_sub_random_assign` (push, combine, pop,
+  subtract, low store). First plain numeric family
+  (plain pieces had none): qualifier filters plain
+  spans, emission rides the pre-entry listing, the
+  interior Random call moves one fixup in the
+  full-link gate. Demand 4 to 3, 0BE4 zero.

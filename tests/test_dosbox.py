@@ -23,11 +23,13 @@ from tpdecomp.reconstruct import (
     _cond_sites,
     _file_sites,
     _longdiv_sites, _plain_spans,
+    _lsubrand_sites,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
     _qualify_chunk_assign_sites, _qualify_chunk_bareread_sites,
     _qualify_chunk_readln_sites,
     _qualify_chunk_strread_sites, _qualify_chunk_write_stmts,
-    _qualify_file_sites, _qualify_longdiv_sites, _qualify_random_sites,
+    _qualify_file_sites, _qualify_longdiv_sites,
+    _qualify_plain_lsubrand_sites, _qualify_random_sites,
     _qualify_read_sites, _qualify_writeln_sites, _random_sites,
     _readint_sites, _readln_sites, _readstr_sites, _strassign_sites,
     _var_items,
@@ -1332,6 +1334,25 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         expected_div[18:20] = system_para.to_bytes(2, "little")
         assert bytes(rebuilt.image[base:base + length]) == expected_div, \
             f"div site {address:04X}h"
+    # Plain long-sub-Random stores (see long_sub_random_assign):
+    # the widened sides store low-only, but the interior
+    # Random call still moves its single helper fixup to
+    # TPC's System segment, mirroring the body long-random
+    # tally. The call sits 19 bytes into the shape.
+    qualified_lsubrands = _qualify_plain_lsubrand_sites(
+        _lsubrand_sites(split.pre_entry, pre_relocs, helpers),
+        var_names, file_targets, file_spans, plain)
+    assert sorted(qualified_lsubrands) == [0x37E2]
+    assert "TPD1BC4.G01D4 := TPD1BC4.G01D4 - 250 + Random(50) - " \
+        "5 * ShortInt(TPD1BC4.B024C[16]);" in sources["BOMBKI"]
+    for address, (_, length, _) in sorted(qualified_lsubrands.items()):
+        base = anchored(address, 22)
+        expected_lsr = bytearray(split.pre_entry[address:address + length])
+        expected_lsr[20:22] = tpc_helpers["random_limit"].to_bytes(
+            2, "little")
+        expected_lsr[22:24] = system_para.to_bytes(2, "little")
+        assert bytes(rebuilt.image[base:base + length]) == expected_lsr, \
+            f"lsubrand site {address:04X}h"
     # Per-target check over the whole main segment (the body
     # sites shift with the dropped startup glue, so only counts
     # travel): every resolved far call links against its unit's
@@ -1577,6 +1598,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # arm, closer, IOResult); the div-assign moves its one core
     # call.
     converted += 3 * len(qualified_reads) + len(qualified_divs)
+    # Plain long-sub-Random stores move their one interior
+    # Random call each.
+    converted += len(qualified_lsubrands)
     # Randomize moves its one core call from the blob to TPC's
     # System segment (probe RANDRKEY: one bare far call). The
     # main-start bare ReadKey converts through the existing Crt

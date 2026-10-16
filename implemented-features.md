@@ -1388,3 +1388,18 @@ MONFREE in build/tmp/monfree_probe.py banks it
 byte-for-byte cast-free; TPC widens the mixed
 Integer/Word pair, probe ARTOP3). Game BOMBKI converts
 one body site; demand 5 to 4.
+
+## Long-sub-Random stores in plain pieces (TP 7.0)
+
+`I := I - C + Random(L) - F * ShortInt(B)` evaluates
+right-first: the byte product (factor 2-5 from the
+shift/add pattern) pushes across the call, the Word
+Random result stash-combines with the widened Integer
+side, pop-subtract, low-only store (probe MONFREE in
+build/tmp/monfree_probe.py banks it byte-for-byte,
+cast-free via mixed Word/Integer widening, probe
+ARTOP3). Shared part decoders (`_widened_minteger`,
+`_widened_byteprod`, `_stashed_random`) compose once
+in `long_sub_random_assign`; the plain-piece qualifier
+is the first plain numeric family. Game BOMBKI converts
+its monster; demand 4 to 3, Random helpers zero.
