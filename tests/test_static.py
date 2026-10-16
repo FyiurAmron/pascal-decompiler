@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2326, 3344)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2341, 3044)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -965,7 +965,7 @@ def test_large_executable_chunk_procedures_fit_metric(name):
 
 
 @pytest.mark.parametrize("name, markers, begin", [
-    ("BOMBKI.EXE", 21, [3, 10, 18, 19]),
+    ("BOMBKI.EXE", 22, [3, 10, 19]),
     ("OTCHLAN.EXE", 3, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 16,
                         17, 18]),
 ])
@@ -1267,8 +1267,7 @@ def _pre_entry_unit_scan(data, analysis):
     ("BOMBKI.EXE", 19,
      [0x16EF, 0x1C2A, 0x36F4, 0x39BE, 0x3E8E, 0x43A5, 0x4ADD,
       0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36, 0x68BC],
-     {("unit-scan-declined", 3), ("literal-run-owned-elsewhere", 1),
-      ("literal-run-not-tiled", 1)}),
+     {("unit-scan-declined", 4), ("literal-run-owned-elsewhere", 1)}),
     ("OTCHLAN.EXE", 39, [0x095B, 0x2440, 0x3255, 0x396E, 0x3EED,
      0x4919],
      {("unit-scan-declined", 23), ("literal-run-not-tiled", 7),
@@ -1434,7 +1433,7 @@ def test_writeln_call_shape_recognised(bombki_analysis):
                 sites.append((insns[n].addr,) + got)
     assert len(sites) == 230
     assert {site[3] for site in sites} == {28}
-    assert sum(1 for site in sites if site[2] in records) == 225
+    assert sum(1 for site in sites if site[2] in records) == 230
     assert all(site[1] <= 0x800 for site in sites)      # data-segment file
     # Piece 0Bh: six sites, one literal, the run's only record.
     piece = [(addr, file_off, lit) for addr, file_off, lit, _ in sites
@@ -3754,7 +3753,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 586
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 597
     # 106 pre-entry plus body then-block compares plus 27
     # `WYJSCIE ... goto LF5C2` dispatch (stale goto indexes
     # once dissolved them all; re-resolved by site, the late
@@ -3785,7 +3784,7 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 586
+    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 597
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" not in text
@@ -6440,7 +6439,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 132
+    assert len(calls) == 87
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
@@ -6470,7 +6469,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {
-        "0291": 29, "0701": 45, "05DD": 29, "0789": 23,
+        "0291": 18, "0701": 28, "05DD": 18, "0789": 17,
         "09D7": 3,
         "0BE4": 3,
     }
@@ -7442,7 +7441,7 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     w, lits = _writeln_sites(split.pre_entry, pre_relocs, helpers)
     multi = _qualify_chunk_write_stmts(
         sw, text_names, {**lits, **swl}, var_names, targets, spans)
-    assert len(multi) == 129
+    assert len(multi) == 135
     want = {
         0x0883: "  WriteLn('SMACZNY POLANY LIKIEREM PACZEK', G01A0:10);",
         0x0DCB: "  WriteLn('JESTES NA PIERWSZYM LEVELU A DO NASTEPNEGO "
@@ -7678,7 +7677,7 @@ def test_chunk_numeric_if_family(bombki_bundle, bombki_analysis):
     end = dict(mz.relocation_segment_ranges())[system_seg]
     helpers = shape_offsets(mz.image[system_seg * 16:end * 16])
     sw = _num_cond_sites(split.pre_entry, pre_relocs, helpers)
-    assert len(sw) == 310
+    assert len(sw) == 311
     var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
     for off, entry in _byte_cell_names(
             _var_items(data, split, pre_relocs), "").items():
@@ -7692,7 +7691,7 @@ def test_chunk_numeric_if_family(bombki_bundle, bombki_analysis):
             if i.branch_target is not None:
                 targets.add(i.branch_target)
     qualified = _qualify_chunk_num_conds(sw, var_names, targets, spans)
-    assert len(qualified) == 274
+    assert len(qualified) == 275
     main = bombki_bundle["BOMBKI.PAS"]
     assert "  if TPD1BC4.G0060 = 0 then begin\n" \
         "    WriteLn('NIE MASZ ZADNEJ OCHRONY');\n" \
@@ -10196,9 +10195,9 @@ def test_chunk_writeln_demand_and_disjointness(bombki_analysis):
     plain_ranges = [s for s in spans if s[0] in plain]
     chunk = {a: s for a, s in qualified.items()
              if not any(s0 <= a < s1 for s0, s1 in plain_ranges)}
-    assert len(chunk) == 81
+    assert len(chunk) == 86
     chunk_lits = {lit for _, lit, _ in chunk.values()}
-    assert len(chunk_lits) == 81
+    assert len(chunk_lits) == 83
     assert not (chunk_lits & hoisted)
     others = ({s[1] for s in a.values()} | {s[2] for s in m.values()}
               | {s[1] for s in c.values()})

@@ -1319,3 +1319,13 @@ get its own family). Span/jump qualification plus
 ownership hoisting mirror chunk writes. Game BOMBKI
 converts one chunk site, OTCHLAN main twelve; no
 demand change (helper already zero).
+
+## Code-referenced string runs win ties (TP 7.0)
+
+`mov di` plus push arms loading an address prove game
+code treats it as data, so runs containing such starts
+outrank accidental longer chains in table selection
+(the previously accepted preferred_starts channel, fed
+from a preliminary disassembly). Nothing new is
+admitted and unreferenced runs keep their order. Game
+BOMBKI demand 132 to 87.

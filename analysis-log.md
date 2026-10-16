@@ -5690,3 +5690,13 @@ and (25, 0) throughout and are omitted.
   OTCHLAN main converts twelve. Demand unchanged (0900
   already zero); non-FF maxlen sites (OTCHLAN 46x100)
   wait on sized-dest modeling with the parked unit work.
+- Code-referenced string runs win ties 2026-10-16: game
+  0x85E9's run lost selection to a count-14 accidental
+  chain through a length-80 'P' byte, hiding a dozen
+  Write literals. The unused preferred_starts channel now
+  carries mov-di-loaded addresses (evidence the game
+  treats them as data): referenced chains outrank
+  accidental longer ones, nothing new admitted, order
+  otherwise unchanged. Demand 132 to 87 (0291 29 to 18,
+  0701 45 to 28, 05DD 29 to 18, 0789 23 to 17);
+  OTCHLAN census holds.

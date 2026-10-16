@@ -2963,9 +2963,27 @@ def _pre_entry_segments_cached(data: bytes,
     claimed = {off for start, end in spans for off in range(start, end)}
     if code_offsets:
         claimed |= code_offsets
+    # Prefer runs containing code-loaded addresses: a `mov di`
+    # plus push arm proves game code treats the address as data,
+    # so a referenced chain outranks an accidental longer one
+    # (game 0x85E9 outranks the 0x8600 length-80 accident).
+    # Unreferenced runs keep their existing order (all counts
+    # zero), and nothing new is admitted - only re-ranked.
+    preferred: Set[int] = set()
+    try:
+        whole = disassemble(bytes(data), 0,
+                            set(code_offsets) if code_offsets else set())
+        for pos, ins in enumerate(whole):
+            if ins.mnemonic == "mov" and ins.raw[:1] == b"\xbf" \
+                    and len(ins.raw) == 3 and not ins.reloc \
+                    and pos + 1 < len(whole) \
+                    and whole[pos + 1].mnemonic == "push":
+                preferred.add(int.from_bytes(ins.raw[1:3], "little"))
+    except Exception:
+        preferred = set()
     segments: List[Tuple[str, int, int, object]] = []
     pos = 0
-    for run_start, strings in _pascal_string_runs(data, claimed):
+    for run_start, strings in _pascal_string_runs(data, claimed, preferred):
         if run_start > pos:
             segments.append(("gap", pos, run_start, None))
         for string_start, text in strings:
