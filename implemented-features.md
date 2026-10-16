@@ -1090,3 +1090,151 @@ column: 100% covered spans read green, blocked ones
 red, like the size/diffs/relocs link columns (green on
 100%, red below; size merges orig/linked space-padded
 with ` / ` separators; `pas` header reads `pas`).
+
+## ReadLn rows and capacities for local dests (TP 7.0)
+
+`ReadLn(F, local)` renders through frame locals (a
+`lea` dest arm plus the read triple, probes RL1/RL2 in
+build/tmp/readlocal_probe.py): global dests carry
+maxlens into string caps, frame dests into frame caps,
+like bounded copies. Game 0x2E3A opens at FF through
+the read evidence, unblocking its str_eq site.
+
+## Assign rows for file vars (TP 7.0)
+
+`Assign(F, name)` renders through Text variables plus
+hoisted literals (game 0D57:1A42 'tn.dat'); skipped
+bytes pool to BASM, so Reset sites need no row to flip.
+Env-gated gate-debug prints that slipped into an earlier
+commit were removed in the same slice.
+
+## String-compare repeat rows for frame locals (TP 7.0)
+
+A frame-local `str_eq` closed by a backward jump
+renders `until L = 'lit';` (probes R1/R2 in
+build/tmp/repeatstr_probe.py: TPC lowers `until =` to
+helper-call plus backward `jne`, `until <>` to `je`;
+polarity per EQB). The then-if row yields backward
+targets to it, mirroring the numeric if/repeat split.
+
+## Frame Text variables for Assign file arms (TP 7.0)
+
+Assign file arms evidence Text locals
+(sweep_frame_files over assign_local_call sites); the
+partition places 256-byte Text regions with open-string
+rules, overlaps degrading to pad. `Assign(L258,
+'book.dat')` renders through the declaration (game
+13ED:3905, 3A2D; 17C6:2F05 waits on its chain).
+
+## Global string-compare repeat rows (TP 7.0)
+
+A variable-side `str_eq` closed by a backward jump
+renders `until S = 'lit';` (probe R3 in
+build/tmp/repeatstr_probe.py: the global arm lowers the
+same way). The global then-if row yields backward
+targets to it. In-loop forward-exit jumps landing on
+the until address balance with a trailing label (game
+149A).
+
+## Chain temps in dead named slots (TP 7.0)
+
+A chain accumulator may reuse a slot with no reads
+outside the chain: earlier reads belong to a previous
+incarnation the definer honestly destroys, later reads
+would consume garbage; redefinitions via another
+definer or assignback dest stay honest, param temps
+and named string/Text extents still veto (game
+17C6:2F05 shares its slot across definers; 0D57:1F43
+commits its first chain but waits on a computed
+append, 13ED:3654 on the param-copy variant).
+
+## Unaligned param-copy temp depths (TP 7.0)
+
+Temp slots pack in parameter order with true sizes
+(W9: an array value temp shifts later string temps;
+sized params take unaligned even tops with a length
+clamp), so the recognizer drops its 256-alignment
+demand while the row's quotient numbering stands.
+Game 13ED:365B copies to 0x102/0x202 with no clamp -
+no stock program reproduces the +2 (eleven probes:
+open/word/sized/OpenString/array params, both
+toolchains, param orders, locals packing); shipped on
+the quotient-plus-offset-exact-slots premise with the
+functioning-game constraint recorded.
+
+## Forward exits tolerated in repeat loops (TP 7.0)
+
+A forward jump out of a repeat body past the until no
+longer vetoes the loop (probe G1 in
+build/tmp/gotoexit_probe.py: TPC keeps the
+`cmp/jne/jmp`-out nesting with a backward `jne`
+until). The goto rows own the transfer; gates
+arbitrate the join (game 1B92's exit pools as labeled
+BASM).
+
+## Chains opening at conditional entries (TP 7.0)
+
+A branch from outside may open a chain (then-block
+bodies, game 0D57:4FD0) but never its middle (probe H1
+in build/tmp/condchain_probe.py: TPC keeps the jump
+into the chain start). The emitter labels the BASM
+entry jump to the converted start.
+
+## Unit-wide callee interfaces for caller rows (TP 7.0)
+
+Every body's recovered slots feed _SpanCtx.params, so
+the caller-arg row activates for units (const-string
+and caller-frame-string arguments were already
+spelled; only the interface table was empty). Game
+0D57:345B renders `P1B83('pomoc');` against the
+converted callee's forward. Unknown targets fall
+through instead of aborting.
+
+## Call-argument evidence for frame strings (TP 7.0)
+
+`lea` far arms of parsed calls evidence string locals
+(probe F1 in build/tmp/callarg_probe.py banks the
+Boolean, const-string, and frame-local arm order with
+the manual-far `push cs`). Game 0D57:5C66 renders
+`P47F5(True, 'rozkazy:', L516)`.
+
+## Frame-Integer Write values (TP 7.0)
+
+`mov ax, [bp-N]` feeding `cdq` upgrades the slot to
+Integer (probe W9 in build/tmp/writelong_probe.py,
+like W5 globally); the Write grammar parses the
+frame-long group and the unit renderer spells the
+local. No census change yet (0FD6/3FA6 wait on their
+calls); partial output gains native WriteLns.
+
+## Frame-word call arguments (TP 7.0)
+
+Self-contained `push word [bp+-N]` counts as a word
+argument (probe A1 in build/tmp/wordarg_probe.py
+banks the exact bytes); `[bp+N]` names caller
+parameters through their slots, `[bp-N]`
+word/integer/byte locals. Bare register pushes still
+decline. No census change yet (0D57:3E3E's callee
+takes a hidden string result).
+
+## String-function calls open chains (TP 7.0)
+
+A string-function call defines a chain accumulator
+(probe R1 in build/tmp/funcresult_probe.py banks the
+result-pointer threading: the call leaves its result
+arm on the stack like copy/append cores). The definer
+renders the call through the callee interface;
+string-result callees declare as functions. Game
+0D57:3E3E renders `L14 := P6912(A0) + ';'`.
+
+## Evidence scrubbing unblocks refinement (TP 7.0)
+
+The shared word/integer refinement failed closed on
+~70 over-evidenced offsets (odd stores are element
+accesses, in-string stores are string surgery),
+vetoing every honest cell. Scrubbing to even offsets
+in filler/word/integer coverings lets it succeed: the
+host declares G31E4/G586A/G586C once, guests qualify.
+No census change (their spans wait on chains and
+tables); attribution advances past the word_const
+vetoes.
