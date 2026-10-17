@@ -6231,3 +6231,30 @@ and (25, 0) throughout and are omitted.
   converted pieces also qualify as plain. Test:
   test_chunk_word_arith_assigns (synthetic qualifier cases +
   BOMBKI anchors); ratio pin moved to (2511, 1811).
+
+- Trivial shape families 2026-10-17 (TODO emission round, separate
+  commit): the five remaining trivial spellings convert in the
+  main's chunks through one merged map (the
+  _qualify_chunk_longarith/_word_const/_byte_const/_word_zero/
+  _word_copy_sites qualifiers over new scanners, mirroring the
+  body arms): `G := N`, `Bxxxx[i] := N`, `G := 0`, `A := B`,
+  `L := 0` / `L +/- C` / `L + V`, each probe-backed (wordasg,
+  BYTEMATRIX, ARTOP/ARTOP2, WC, HALFSTORE). BOMBKI converts the
+  startup constant run (byte cell included), the coin counter
+  bump, a copy and the monster-death zero stores; ledger
+  unchanged (23411 diffs), ratio pin moves to (2551, 1673).
+  OTCHLAN exposed a structural hazard: one byte store inside
+  the asm-only head piece flipped the piece to begin-mode,
+  re-encoding its asm-local labels as Pascal ones and turning
+  16 short jumps near (+16 bytes, Crt1 to para 0x1B58, +1522
+  diffs). Fixed generally: `_unshape_asm_only_span_stmts`
+  dissolves shape statements (`_Line.shape_insns`, carried by
+  the arith and merged families) back to their instructions in
+  spans with no other statement and outside the plain set,
+  applied to both the probe and fresh emissions. OTCHLAN's
+  pins hold (Crt1 back at 0x1B57; diffs 40639 vs the 40632
+  baseline - the known unit-data placement divergence flavor,
+  like every other converted family there); BOMBKI untouched.
+  Tests: test_chunk_trivial_shapes (synthetic qualifier cases
+  plus BOMBKI anchors); word-store count pin 202 -> 226; both
+  ratio pins moved. Full suite green (425 passed, 2 skipped).

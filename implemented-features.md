@@ -1634,3 +1634,34 @@ included; statements recompile to the same bytes (probe
 ARTOP), so the diff ledger is unchanged (23411) while the
 render loses 269 asm lines (2080 -> 1811) as converted pieces
 also qualify as plain.
+
+## Trivial pre-entry shapes (TP 7.0)
+
+The remaining trivial spellings convert in the main's chunks
+through one merged family, every arm probe-backed: `G := N`
+over word_const_assign (probe wordasg; the value signs by the
+destination kind like the body arm, joined LongInt cells
+decline), `Bxxxx[i] := N` over byte_const_assign (probe
+BYTEMATRIX; modeled byte cells only - `_byte_cell_names`
+supplies the names), `G := 0` over word_zero_assign (probe
+ARTOP), `A := B` over word_copy (probe WC), and `L := 0` /
+`L +/- C` / `L + V` over long_arith_assign (probes
+ARTOP/ARTOP2, a variable addend sharing the shape's extension
+kind). Map priority keeps LongInt zeros whole. BOMBKI converts
+its startup constant run (the byte cell included), coin-counter
+bumps, copies and monster-death zero stores with the diff
+ledger unchanged.
+
+One structural guard rides along: a statement makes its piece
+a `begin...end` procedure, and an `assembler;` piece must not
+gain its first statement from these families - the mode flip
+re-encodes its asm-local labels as Pascal ones, turning short
+jumps near (OTCHLAN's head piece held one byte-store site and
+grew 16 bytes, moving its Crt1 link paragraph up one).
+`_unshape_asm_only_span_stmts` dissolves shape statements (see
+`_Line.shape_insns`) back to their instructions inside spans
+that hold no other statement and lie outside the plain set, so
+the flip never happens; OTCHLAN's layout pins hold and its
+small remaining delta over the baseline is the known
+unit-data placement divergence, shared with every other
+converted family there.

@@ -792,7 +792,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2511, 1811)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2551, 1673)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -1125,7 +1125,8 @@ def test_body_word_stores_become_pascal_statements(bombki_text, bombki_analysis)
     Every body C7 06 site with a word-typed global becomes
     `Gxxxx := N;` (Integer targets render high-bit values
     negative); without var names nothing converts. Pre-entry
-    stores in plain pieces convert the same way. Stores nested
+    stores convert in plain pieces the same way and in chunks
+    through the merged trivial-shape family (item 4). Stores nested
     in committed chunk-`if` bodies also render - the chunk's
     straight-line check vetted the body, so plain shapes
     re-arm there (BOMBKI's ladder stores `G0062 := 10..16;`).
@@ -1143,7 +1144,7 @@ def test_body_word_stores_become_pascal_statements(bombki_text, bombki_analysis)
     found = re.findall(r"^\s+(G[0-9A-F]+) := (.+);$", text, re.M)
     words = [(name, value) for name, value in found
              if re.fullmatch(r"-?\d+", value)]
-    assert len(words) == 202
+    assert len(words) == 226
     assert ("G01D6", "11") in words
     assert ("G017E", "-10") in words
     assert ("G0066", "500") in words
@@ -4896,6 +4897,84 @@ def test_chunk_word_arith_assigns(bombki_bundle):
     assert "TPD129D.G0194 := TPD129D.G0194 - 1;" in main
 
 
+def test_chunk_trivial_shapes(bombki_bundle):
+    """Pre-entry constant, zero, copy and LongInt shapes: statements.
+
+    The merged chunk family renders one statement per site:
+    `G := N` over word_const_assign (probe wordasg; the value
+    signs by the destination kind exactly as the body arm),
+    `Bxxxx[i] := N` over byte_const_assign (probe BYTEMATRIX;
+    modeled byte cells only), `G := 0` over word_zero_assign
+    (probe ARTOP), `A := B` over word_copy (probe WC), and
+    `L := 0` / `L +/- C` / `L + V` over long_arith_assign
+    (probes ARTOP/ARTOP2; the variable addend must share the
+    extension kind the shape used). All arms keep the shared
+    label/span gates and decline plain pieces; joined LongInt
+    cells never render as halves. BOMBKI anchors: the coin
+    counter bump, the startup constant run (byte cell
+    included), a copy, and the monster-death zero stores.
+    """
+    from tpdecomp.reconstruct import (
+        _qualify_chunk_byte_const_sites, _qualify_chunk_longarith_sites,
+        _qualify_chunk_word_const_sites, _qualify_chunk_word_copy_sites,
+        _qualify_chunk_word_zero_sites)
+
+    def rendered(got):
+        return [line for lines, _, _ in got.values() for line in lines]
+
+    var_names = {0x52: ("G0052", "integer"),
+                 0x54: ("G0054", "word"),
+                 0x1A4: ("G01A4", "longint"),
+                 0x25C: ("B024C[16]", "shortint"),
+                 0x60: ("S0060", "string")}
+    spans = [(0, 0x10000)]
+    assert rendered(_qualify_chunk_word_const_sites(
+        {0x100: (0x52, 0x8000, 6)}, var_names, set(), spans, set())) \
+        == ["  G0052 := -32768;"]
+    assert rendered(_qualify_chunk_word_const_sites(
+        {0x100: (0x54, 0x8000, 6)}, var_names, set(), spans, set())) \
+        == ["  G0054 := 32768;"]
+    assert rendered(_qualify_chunk_byte_const_sites(
+        {0x100: (0x25C, 1, 5)}, var_names, set(), spans, set())) \
+        == ["  B024C[16] := 1;"]
+    assert _qualify_chunk_byte_const_sites(
+        {0x100: (0x60, 1, 5)}, var_names, set(), spans, set()) == {}
+    assert rendered(_qualify_chunk_word_zero_sites(
+        {0x100: (0x54, 5)}, var_names, set(), spans, set())) \
+        == ["  G0054 := 0;"]
+    assert _qualify_chunk_word_zero_sites(
+        {0x100: (0x1A4, 5)}, var_names, set(), spans, set()) == {}
+    assert rendered(_qualify_chunk_word_copy_sites(
+        {0x100: (0x52, 0x54, 6)}, var_names, set(), spans, set())) \
+        == ["  G0052 := G0054;"]
+    assert _qualify_chunk_word_copy_sites(
+        {0x100: (0x1A4, 0x54, 6)}, var_names, set(), spans, set()) == {}
+    assert rendered(_qualify_chunk_longarith_sites(
+        {0x100: (0x1A4, 0x1A4, "=", None, True, None, 8)}, var_names,
+        set(), spans, set())) == ["  G01A4 := 0;"]
+    assert rendered(_qualify_chunk_longarith_sites(
+        {0x101: (0x1A4, 0x1A4, "-", 480, True, None, 20)}, var_names,
+        set(), spans, set())) == ["  G01A4 := G01A4 - 480;"]
+    assert rendered(_qualify_chunk_longarith_sites(
+        {0x102: (0x1A4, 0x54, "+", None, False, "word", 19)}, var_names,
+        set(), spans, set())) == ["  G01A4 := G01A4 + G0054;"]
+    assert _qualify_chunk_longarith_sites(
+        {0x103: (0x1A4, 0x52, "+", None, False, "word", 19)}, var_names,
+        set(), spans, set()) == {}
+    assert _qualify_chunk_word_zero_sites(
+        {0x100: (0x54, 5)}, var_names, {0x102}, spans, set()) == {}
+    assert _qualify_chunk_word_const_sites(
+        {0x100: (0x54, 1, 6)}, var_names,
+        set(), [(0x100, 0x110)], {0x100}) == {}
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "TPD129D.G021A := TPD129D.G021A + 30;" in main
+    assert "TPD129D.G021A := TPD129D.G021A + TPD129D.G019E;" in main
+    assert "TPD129D.G019C := 50;" in main
+    assert "TPD129D.B024C[16] := 1;" in main
+    assert "TPD129D.G01AC := TPD129D.G01AE;" in main
+    assert "TPD129D.G0668 := 0;" in main
+
+
 def test_num_cond_shapes(bombki_analysis):
     """Numeric then-only ifs: cmp plus skip jump, join past the header.
 
@@ -7457,7 +7536,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2511", "1811", "58.1"]
+    assert rows["BOMBKI.PAS"][:3] == ["2551", "1673", "60.4"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
