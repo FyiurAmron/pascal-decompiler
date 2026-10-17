@@ -223,6 +223,25 @@ def _pas_string_literal(text: bytes) -> str:
 STANDARD_INPUT = 0x06A2
 STANDARD_OUTPUT = 0x07A2
 
+_COMMENTS = True
+
+
+def set_comments(enabled: bool) -> None:
+    """Enable or disable emitted `{ ... }` notes process-wide.
+
+    The CLI --no-comments flag turns them off; the notes never
+    carry bytes or declarations (see code_ratio), so the compiled
+    result is unchanged.
+    """
+    global _COMMENTS
+    _COMMENTS = bool(enabled)
+
+
+def comments_enabled() -> bool:
+    """Whether `{ ... }` notes are emitted (CLI --no-comments)."""
+    return _COMMENTS
+
+
 
 def _file_argument(name: str, offset: int) -> str:
     """Source text for a file operand, with trailing comma and space.
@@ -3622,7 +3641,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             lines.append(_Line(f"{indent}{labels[pos]}:", defs=(pos,)))
 
     def put_note(text: str) -> None:
-        lines.append(_Line(text, is_comment=True))
+        if _COMMENTS:
+            lines.append(_Line(text, is_comment=True))
 
     def byte_items(start: int, end: int) -> List[str]:
         return [_data_byte(byte) for byte in data[start:end]]
@@ -4729,8 +4749,8 @@ def _data_fallback(ins: Insn, max_line: int = 120,
     the raw bytes are kept as data.
     """
     note = "label in another asm statement, emitted as data"
-    out = [_Line(_comment_line("    ", ins.text, note, max_line),
-                 is_comment=True)]
+    out = ([_Line(_comment_line("    ", ins.text, note, max_line),
+                  is_comment=True)] if _COMMENTS else [])
     for line in _db_lines([_data_byte(b) for b in ins.raw]):
         line.span = span
         out.append(line)
@@ -5593,9 +5613,9 @@ def _insn_lines(i: Insn, labels: Dict[int, str],
                                         unit_entries),
                       nbytes=len(i.raw), insn=i)]
     if note is not None:
-        return ([_Line(_comment_line("    ", i.text, note, 120),
-                       is_comment=True)]
-                + _db_lines([_data_byte(b) for b in i.raw]))
+        out = ([_Line(_comment_line("    ", i.text, note, 120),
+                      is_comment=True)] if _COMMENTS else [])
+        return out + _db_lines([_data_byte(b) for b in i.raw])
     refs = ((i.branch_target,) if i.branch_target is not None
             and i.branch_target in labels else ())
     return [_Line("    " + basm(i, labels, system_seg, None,
@@ -8879,14 +8899,15 @@ def _var_layout(base: int, data_size: int,
 def _emit_var_section(
         items: List[Tuple[str, int, int]]) -> str:
     common_types = gap_filler_types(items)
-    lines = [
-        "var",
-        "  { Synthetic globals reproduce the original data-segment layout;",
-        "    names encode original ds offsets. TPC 7.0 starts",
-        "    data at ds:0052h with file I/O and ds:0050h otherwise.",
-        "    F names mark unreferenced gaps; their types are layout-only",
-        "    placeholders, not recovered declarations. }",
-    ]
+    lines = ["var"]
+    if _COMMENTS:
+        lines += [
+            "  { Synthetic globals reproduce the original data-segment layout;",
+            "    names encode original ds offsets. TPC 7.0 starts",
+            "    data at ds:0052h with file I/O and ds:0050h otherwise.",
+            "    F names mark unreferenced gaps; their types are layout-only",
+            "    placeholders, not recovered declarations. }",
+        ]
     for kind, off, size in items:
         if kind == "filler":
             type_name = common_types.get(size) or gap_filler_type(size)
@@ -9369,21 +9390,24 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             progress(f"var: {len(var_items)} entries"
                      if var_items else "var: none")
 
-    out: List[str] = [f"{{ tpdecomp: reconstructed from {os.path.basename(name)} (Turbo Pascal {art.version}) }}"]
-    if far_names and far_names.source and far_names.sha256:
+    out: List[str] = []
+    if _COMMENTS:
+        out.append(f"{{ tpdecomp: reconstructed from {os.path.basename(name)} (Turbo Pascal {art.version}) }}")
+    if _COMMENTS and far_names and far_names.source and far_names.sha256:
         out.append(f"{{ System routine names from {os.path.basename(far_names.source)}"
                    f" sha256:{far_names.sha256} }}")
-    if split.matched:
-        out.append("{ dropped synthetic code: System init call, main frame (push/pop bp), "
-                   "stack check, Halt epilogue }")
-    else:
-        out.append("{ WARNING: compiler glue pattern not recognised; whole block kept }")
-    if split.pre_entry:
-        if pre_groups:
-            out.append("{ pre-entry code-segment bytes are emitted in the "
-                       "procedure blocks below }")
-        elif body_groups:
-            out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
+    if _COMMENTS:
+        if split.matched:
+            out.append("{ dropped synthetic code: System init call, main frame (push/pop bp), "
+                       "stack check, Halt epilogue }")
+        else:
+            out.append("{ WARNING: compiler glue pattern not recognised; whole block kept }")
+        if split.pre_entry:
+            if pre_groups:
+                out.append("{ pre-entry code-segment bytes are emitted in the "
+                           "procedure blocks below }")
+            elif body_groups:
+                out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
     out.append(f"program {_pascal_ident(name)};")
     if code_units:
         # TPC links units in reverse uses order (probe V1: reversed

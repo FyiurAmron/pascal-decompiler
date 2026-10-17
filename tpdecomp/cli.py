@@ -13,7 +13,7 @@ from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
 from .ledger import doc_only_name, link_ledger, unit_stock_marker
 from .project import reconstruct_bundle
-from .reconstruct import code_ratio, reconstruct
+from .reconstruct import code_ratio, reconstruct, set_comments
 from .tpu import load_system_symbols
 
 
@@ -427,6 +427,8 @@ def main(argv=None) -> int:
                     help="re-extract library signatures instead of reusing the build cache")
     ap.add_argument("--no-ledger", action="store_true",
                     help="skip the link-and-compare ledger (bundle mode only)")
+    ap.add_argument("--no-comments", action="store_true",
+                    help="emit no `{ ... }` explanatory notes (bytes unchanged)")
     ap.add_argument("-y", "--yes", action="store_true",
                     help="record detected stock-unit patches without asking")
     ap.add_argument("-n", "--no", action="store_true",
@@ -448,6 +450,8 @@ def main(argv=None) -> int:
                  "--only-main for single-file output)")
     if not a.only_main and a.output:
         ap.error("--output needs --only-main (the bundle writes into --project-dir)")
+    if a.no_comments:
+        set_comments(False)
     symbols = load_system_symbols() if a.system_names else None
     start = time.monotonic()
     if a.force_extract_signatures:
