@@ -19,6 +19,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      byte_add_word, byte_const_assign, byte_self_arith,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
+                     _TAKEN_TO_SKIP,
                      long_arith_assign, long_const_assign, long_div_assign,
                      long_random_assign, long_sub_call_assign,
                      long_sub_random_assign,
@@ -1072,14 +1073,19 @@ def _qualify_chunk_num_conds(
     inversion). A site converts when its operands render
     (word/integer kinds with matching jump signedness,
     immediates, ShortInt casts), no jump lands inside the
-    shape, the shape sits within one procedure span, and the
-    header fits TPC's 127-column limit (probe LL). Plain
+    shape, the shape sits within one procedure span, and each
+    form fits TPC's 127-column limit (probe LL). Plain
     pieces keep their own (nonexistent - future work) path,
     so callers filter to chunk addresses; straight-line
-    bodies are verified at emission (jump bodies stay raw).
-    Returns {addr: (header, byte length, jump target)}.
+    bodies are verified at emission (jump bodies take the
+    goto twin).
+    Returns {addr: (header, goto line, byte length, jump target)}:
+    `header` is the structured `if ... then` text, `goto line` the
+    taken-meaning `if ... then goto L;` twin for bodies the
+    structured row cannot take (their jump content lies inside the
+    cascade), both through the shared if_cond_text rules.
     """
-    qualified: Dict[int, Tuple[str, int, int]] = {}
+    qualified: Dict[int, tuple] = {}
     for addr, got in sites.items():
         form, a, b, is_imm, width, jcc, target, length = got
         if any(addr < t < addr + length for t in targets):
@@ -1098,7 +1104,27 @@ def _qualify_chunk_num_conds(
         line = f"  if {text} then"
         if len(line) > 127:
             continue
-        qualified[addr] = (line, length, target)
+        goto_text = None
+        if jcc != "je-over":
+            # The taken meaning: the jump the site itself
+            # writes (TAKEN-table spelling through the shared
+            # skip renderer, no duplicated kind rules).
+            taken = if_cond_text(
+                (form, a, b, is_imm, width,
+                 _TAKEN_TO_SKIP[jcc], target, length),
+                var_names, "")
+            if taken is not None:
+                goto_text = (f"  if {taken} then goto "
+                             f"{_pascal_label_name(target)};")
+                if len(goto_text) > 127:
+                    goto_text = None
+        if goto_text is None and jcc != "je-over":
+            # Neither form spells: no structured render (the
+            # body may carry jumps) and no goto twin - keep
+            # the site out of the map entirely so it cannot
+            # strand its compare as a half-converted step.
+            continue
+        qualified[addr] = (line, goto_text, length, target)
     return qualified
 
 
@@ -3434,7 +3460,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      chunk_stmts: Optional[Dict[int, Tuple[str, int, tuple]]] = None,
                      chunk_conds: Optional[Dict[int, Tuple[str, int, int]]] = None,
-                     chunk_nums: Optional[Dict[int, Tuple[str, int, int]]] = None,
+                     chunk_nums: Optional[Dict[int, Tuple[str, str, int, int]]] = None,
                      chunk_reads: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_assigns: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      plain_lsubrands: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
@@ -3531,6 +3557,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     placed_done: set = set()
     cond_labeled: set = set()
     cond_targets = {target for _, _, target in (chunk_conds or {}).values()}
+    cond_targets |= {target for _, _, _, target in
+                     (chunk_nums or {}).values()}
 
     def put_label(pos: int) -> None:
         if pos in placed and pos not in placed_done:
@@ -3862,11 +3890,15 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     return advance
             wnum = chunk_nums.get(i.addr) if chunk_nums else None
             if wnum is not None:
-                # Numeric-compare ifs in chunks (item 4): bodies
-                # without jumps render structured (`if A rel B
-                # then begin ... end;`); bodies carrying jumps
-                # stay raw (no numeric goto-form exists here).
-                header, length, target = wnum
+                # Numeric-compare ifs in chunks (item 4): a
+                # straight-line body renders structured
+                # (`if A rel B then begin ... end;`); a body
+                # carrying jumps else renders the taken-meaning
+                # goto (`if A rel' B then goto L;`) - BOMBKI's
+                # cascade iff compares jump straight to the next
+                # cascade head, labeled the way the string-con
+                # goto rows label theirs.
+                header, goto_stmt, length, target = wnum
                 sub = idx
                 total = 0
                 while sub < len(insns) and total < length:
@@ -3896,6 +3928,17 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                             first = emit_one(first, True)
                         lines.append(_Line("  end;", stmt=True))
                         return sub
+                    if goto_stmt is not None:
+                        lines.append(_Line(
+                            goto_stmt, nbytes=length, stmt=True,
+                            span=(i.addr, i.addr + length),
+                            refs=(target,)))
+                        advance, total = idx, 0
+                        while advance < len(insns) and total < length:
+                            total += len(insns[advance].raw)
+                            advance += 1
+                        if total == length:
+                            return advance
             wsite = chunk_writes.get(i.addr) if chunk_writes else None
             if wsite is not None and wsite[0] in text_names \
                     and wsite[1] in literals:

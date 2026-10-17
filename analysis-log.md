@@ -6003,3 +6003,24 @@ and (25, 0) throughout and are omitted.
   family conversions (47 pascal lines move); ratio pins and the
   word-store pin move with them. Full suite 423 passed,
   2 skipped. BOMBKI smoke 1.4s (baseline 2026-10-05: 13.0s).
+- Numeric goto-if twin 2026-10-17: the chunk num_cond rows
+  carried only the structured `if A rel B then begin...end`
+  form; a body carrying any jump declined the row even when its
+  operands all named (BOMBKI's cascade: `cmp [190h],0Ah; jle
+  L0767` with the next rung's `jge` inside sat as BASM beside a
+  declared G0190). `_qualify_chunk_num_conds` now stores both
+  forms: the structured header plus the taken-meaning
+  `if A rel' B then goto L;` twin built through the shared
+  if_cond_text with `_TAKEN_TO_SKIP`-swapped jumps (the same
+  rules far repeats and or-rungs already use; je-over sites keep
+  the structured form, their goto twin needs the label-at-body
+  spelling). The emitter renders the structured form for
+  straight bodies, the goto twin otherwise; num targets join
+  cond_targets so the shared labels place like the string-con
+  goto rows. OTCHLAN: 458 pre-entry statements turned Pascal
+  (935 to 1098 in the --only-main render), label symbols grow
+  the main OMF (+144 B, TPU minted layout moves one step:
+  Crt1.TPU para 0x1B76 to 0x1B7F); BOMBKI: cascade ladders from
+  0x746 render as `if G <= N then goto` chains. All byte gates
+  green; ledger pins updated. BOMBKI smoke 1.4s (baseline
+  2026-10-05: 13.0s).

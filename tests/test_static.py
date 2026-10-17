@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2421, 2427)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2499, 2220)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -7391,7 +7391,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             extra[tokens[0]] = tokens[1:]
     assert rows["TPD129D.PAS"][:3] == ["2348", "0", "100.0"]
     assert rows["TPD129D.PAS"][3:6] == ["37488", "/", "37488"]
-    assert rows["TPD129D.PAS"][6] == "12FB"
+    assert rows["TPD129D.PAS"][6] == "1303"
     assert rows["TPD129D.PAS"][7] == "0"
     assert rows["TPD129D.PAS"][8:11] == ["1288", "/", "1288"]
     assert rows["TPD129D.PAS"][11:14] == ["33", "/", "33"]
@@ -7400,7 +7400,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2421", "2427", "49.9"]
+    assert rows["BOMBKI.PAS"][:3] == ["2499", "2220", "53.0"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8417,8 +8417,8 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} [<>=]+ "
                              r"TPD1BC4\.G[0-9A-F]{4}", line))
               for line in if_lines)
-    assert const == 172
-    assert var == 29
+    assert const == 221
+    assert var == 36
     assert "  if TPD1BC4.G005A = 14 then" in main
     assert "  if TPD1BC4.G019C > 0 then" in main
     assert "  if TPD1BC4.G019E < 7 then" in main
