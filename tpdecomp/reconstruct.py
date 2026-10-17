@@ -947,16 +947,12 @@ def _qualify_writeln_sites(
     return qualified
 
 
-def _owned_chunk_literals(chunk_write_stmts: Dict[int, Tuple[str, int, tuple]],
-                            pre_insns, hoisted: Set[int],
-                            write_hoisted: Set[int]) -> Set[int]:
-    """Chunk multi-write literals safe to hoist (drop their db).
+def _literal_namers(pre_insns) -> Dict[int, List[int]]:
+    """`mov di, X` + `push cs` sites naming code-segment string records.
 
-    A literal drops only with every `mov di` + `push cs` namer
-    inside a converted statement range; anything already
-    hoisted stays out of the way. A staying record doubles the
-    TPC-pooled copy - safe, like body drops. Shared by the
-    bundle build and the no-raw-namers test.
+    The far-string-pointer setup shape (see _code_string_uses): only
+    `push cs` loads count, data-segment setups push ds instead.
+    Shared by the write and cond ownership helpers.
     """
     refs: Dict[int, List[int]] = {}
     for group in pre_insns.values():
@@ -968,6 +964,21 @@ def _owned_chunk_literals(chunk_write_stmts: Dict[int, Tuple[str, int, tuple]],
                 refs.setdefault(
                     int.from_bytes(ins.raw[1:3], "little"), []).append(
                         ins.addr)
+    return refs
+
+
+def _owned_chunk_literals(chunk_write_stmts: Dict[int, Tuple[str, int, tuple]],
+                            pre_insns, hoisted: Set[int],
+                            write_hoisted: Set[int]) -> Set[int]:
+    """Chunk multi-write literals safe to hoist (drop their db).
+
+    A literal drops only with every `mov di` + `push cs` namer
+    inside a converted statement range; anything already
+    hoisted stays out of the way. A staying record keeps a db
+    copy beside the TPC-pooled one. Shared by the bundle build
+    and the no-raw-namers test.
+    """
+    refs = _literal_namers(pre_insns)
     ranges = [(addr, addr + length)
               for addr, (_, length, _) in chunk_write_stmts.items()]
     owned: Set[int] = set()
@@ -980,6 +991,37 @@ def _owned_chunk_literals(chunk_write_stmts: Dict[int, Tuple[str, int, tuple]],
                     any(s <= p < e for s, e in ranges)
                     for p in positions):
                 owned.add(lit)
+    return owned
+
+
+def _owned_cond_literals(chunk_conds: Dict[int, Tuple[str, int, int]],
+                         cond_sites: Dict[int, Tuple[int, int, int, int, str]],
+                         pre_insns, skip: Set[int]) -> Set[int]:
+    """Chunk string-compare literals safe to hoist (drop their db).
+
+    Every converted site names its literal in a Pascal
+    statement, so TPC pools the record; a db copy would double
+    it in place (BOMBKI's chunk-cond conversions doubled the
+    SYF and GARNITUR records right after the TPD_CODE_PREFIX_00
+    prologue, shifting every later byte). A literal drops only
+    with every `mov di` + `push cs` namer inside a converted
+    chunk-cond range, like the write helper; literals already
+    hoisted by another family, or shared with a raw site, stay
+    listed.
+    """
+    refs = _literal_namers(pre_insns)
+    ranges = [(addr, addr + length)
+              for addr, (_, length, _) in chunk_conds.items()]
+    owned: Set[int] = set()
+    for addr in chunk_conds:
+        literal = cond_sites[addr][1]
+        if literal in skip or literal in owned:
+            continue
+        positions = refs.get(literal, [])
+        if positions and all(
+                any(s <= p < e for s, e in ranges)
+                for p in positions):
+            owned.add(literal)
     return owned
 
 
@@ -1004,8 +1046,10 @@ def _qualify_chunk_cond_sites(
     pieces keep their structured-if path, so callers filter
     to chunk addresses (like chunk_writes); the target label
     stays referenced, so no else machinery is needed
-    whatever follows. Literals never hoist here (body conds
-    double freely - see the doubled LISTA records).
+    whatever follows. Literals hoist like chunk writes when every
+    namer converted (see _owned_cond_literals): TPC pools the
+    record the statement names, so a db copy would double it in
+    place.
     Returns {addr: (statement, byte length, jump target)}.
     """
     qualified: Dict[int, Tuple[str, int, int]] = {}
@@ -5094,6 +5138,7 @@ def _asm_groups_once(data: bytes,
     file_hoisted: Set[int] = set()
     chunk_writes: Dict[int, Tuple[int, int, int]] = {}
     write_hoisted: Set[int] = set()
+    cond_hoisted: Set[int] = set()
     helpers: Dict[int, HelperShape] = {}
     literals: Dict[int, bytes] = {}
     record_text: Dict[int, bytes] = {}
@@ -5288,13 +5333,20 @@ def _asm_groups_once(data: bytes,
             # Chunk string-compare goto-ifs convert through the
             # shared str_eq_cmp shape (item 4); plain pieces keep
             # their structured-if path, so only chunk sites land
-            # here. Literals never hoist (body conds double freely).
+            # here. Fully-owned literals hoist through the same
+            # ownership rule as chunk writes (see
+            # _owned_cond_literals): the statement names the
+            # record, so TPC pools it and a db copy would double
+            # it in place.
             chunk_conds = {
                 addr: site for addr, site in _qualify_chunk_cond_sites(
                     cond_sites, string_names, literals,
                     targets, spans).items()
                 if not any(s0 <= addr < s1
                            for s0, s1 in plain_ranges)}
+            cond_hoisted = _owned_cond_literals(
+                chunk_conds, cond_sites, pre_insns,
+                hoisted | write_hoisted)
             # Numeric Reads qualify the same way (modeled Word
             # destination, Text file), and the LongInt div-assign
             # needs a modeled LongInt destination and Integer
@@ -5343,7 +5395,7 @@ def _asm_groups_once(data: bytes,
             far_names=far_names, writeln=writeln_sites, literals=literals,
             text_names=text_names,
             hoisted=hoisted | file_hoisted | write_hoisted
-            | body_write_drops,
+            | cond_hoisted | body_write_drops,
             plain=plain_spans,
             unit_entries=unit_entries, assign=assign_sites,
             string_names=string_names, mixed=mixed_sites,
@@ -5382,7 +5434,7 @@ def _asm_groups_once(data: bytes,
         far_names=far_names, writeln=writeln_sites, literals=literals,
         text_names=text_names,
         hoisted=hoisted | file_hoisted | write_hoisted
-        | body_write_drops,
+        | cond_hoisted | body_write_drops,
         plain=plain_spans, unit_entries=unit_entries,
         assign=assign_sites, string_names=string_names,
         mixed=mixed_sites, int_names=int_names,
@@ -5608,6 +5660,152 @@ def _if_cond_parts(line: _Line, excluded: Set[str]) -> Optional[List[str]]:
     return [stripped[len("if "):-len(" then")]]
 
 
+_GOTO_LINE_RE = re.compile(r"^if (.+) then goto (L[0-9A-F]{4});$")
+
+_NEGATED_OPERATORS = {"<>": "=", "=": "<>", "<=": ">", ">=": "<",
+                      "<": ">=", ">": "<="}
+
+
+def _negated_condition(cond: str) -> Optional[str]:
+    """The complement of a single binary condition, else None.
+
+    Only a plain `<operand> <op> <operand>` comparison negates:
+    exactly one top-level operator token must appear, operator
+    text inside quoted literals never counts (doubled
+    apostrophes keep the quote parity intact), and parentheses
+    or folded `and`/`or` chains decline - the goto-pair fusion
+    needs one conjunct, which an or-chain's complement is not.
+    """
+    if cond.startswith("("):
+        return None
+    hits = [m for m in re.finditer(r"(<>|<=|>=|<|>|=)", cond)
+            if cond[m.start() - 1:m.start()] == " "
+            and cond[m.end():m.end() + 1] == " "]
+    if len(hits) != 1:
+        return None
+    hit = hits[0]
+    if cond[:hit.start()].count("'") % 2 == 1:
+        return None
+    return (cond[:hit.start()].rstrip() + " " + _NEGATED_OPERATORS[hit.group(1)]
+            + " " + cond[hit.end():].lstrip())
+
+
+def _goto_pair_fusion_at(items: List[_Line], idx: int,
+                         def_index: Dict[int, int],
+                         excluded: Set[str]
+                         ) -> Optional[Tuple[int, List[str], List[int],
+                                             Tuple[int, ...], int,
+                                             Optional[Tuple[int, int]], float]]:
+    """One label-sharing goto-pair fusion at `idx`, else None.
+
+    Matches `[if C1 then goto L;]... [if C then]` where the
+    label `L` is defined right after the last condition's body
+    (braced, or the single statement _elide_braces leaves in
+    body pieces): the original compiler threaded each false
+    branch directly to `L`, while TPC compiles `if C then
+    goto L` as an inverted skip plus `jmp L` (probe GOTOP), so
+    the pair costs two bytes per rung. The fused header keeps
+    the inner header's line; the goto lines drop; the label
+    definition line stays (kept jumps may still name it -
+    `_drop_dead_plabels` removes only true orphans). Conditions
+    must negate singly (see _negated_condition) and the merged
+    header must fit the strict listing width.
+    """
+    line = items[idx]
+    if line.insn is not None or line.is_comment or line.defs \
+            or not line.stmt or len(line.refs) != 1:
+        return None
+    stripped = line.text.strip()
+    head = _GOTO_LINE_RE.match(stripped)
+    if head is None:
+        return None
+    target = line.refs[0]
+    first = _negated_condition(head.group(1))
+    if first is None:
+        return None
+    parts = [first]
+    gotos = [idx]
+    nbytes = line.nbytes
+    spans = [line.span]
+    k = idx + 1
+    while k < len(items):
+        nxt = items[k]
+        nxt_head = (_GOTO_LINE_RE.match(nxt.text.strip())
+                    if nxt.insn is None and not nxt.is_comment
+                    and not nxt.defs and nxt.stmt else None)
+        if nxt_head is None or nxt.refs != (target,):
+            break
+        neg = _negated_condition(nxt_head.group(1))
+        if neg is None:
+            return None
+        parts.append(neg)
+        gotos.append(k)
+        nbytes += nxt.nbytes
+        spans.append(nxt.span)
+        k += 1
+    if k + 1 >= len(items):
+        return None
+    inner = items[k]
+    inner_parts = _if_cond_parts(inner, excluded)
+    if inner_parts is None:
+        return None
+    pos = k + 1
+    if items[pos].text.strip() == "begin":
+        depth = 1
+        pos += 1
+        while pos < len(items):
+            cand = items[pos]
+            if cand.stmt and not cand.is_comment and cand.insn is None:
+                body_text = cand.text.strip()
+                if body_text == "begin":
+                    depth += 1
+                elif body_text == "end;":
+                    depth -= 1
+                    if depth == 0:
+                        break
+            pos += 1
+        else:
+            return None
+    else:
+        # Single-statement body (body pieces only, post-elision):
+        # one leaf line, never a structure opener.
+        leaf = items[pos]
+        if (not (leaf.stmt or leaf.call_to is not None)
+                or (leaf.insn is None and leaf.text.strip() in
+                    ("begin", "end;", "asm", "repeat"))):
+            return None
+    if pos + 1 >= len(items):
+        return None
+    lab = items[pos + 1]
+    if not lab.plabel or lab.defs != (target,) \
+            or lab.text.strip() != f"L{target:04X}:":
+        return None
+    parts.extend(inner_parts)
+    indent = inner.text[:len(inner.text) - len(inner.text.lstrip())]
+    merged = indent + "if " + " and ".join(f"({part})" for part in parts) \
+        + " then"
+    if len(merged) > 120:
+        return None
+    refs: Tuple[int, ...] = inner.refs
+    for gone in gotos:
+        for ref in items[gone].refs:
+            if ref != target and ref not in refs:
+                refs = refs + (ref,)
+    nbytes += inner.nbytes
+    spans.append(inner.span)
+    span: Optional[Tuple[int, int]] = None
+    for candidate in spans:
+        if candidate is not None:
+            span = candidate if span is None else (
+                min(span[0], candidate[0]), max(span[1], candidate[1]))
+    removed = sum(_line_cost(items[gone], def_index, gone) for gone in gotos)
+    removed += _line_cost(inner, def_index, k)
+    base = nbytes + 1.5 + _cond_extra(
+        "if " + " and ".join(f"({part})" for part in parts) + " then")
+    base += 2.0 * len(refs)
+    return (k, parts, gotos, refs, nbytes, span, removed - base)
+
+
 def _fuse_and_ifs(items: List[_Line], excluded: Set[str]) -> None:
     """Fuse nested `if...then begin...end` into `and` chains, in place.
 
@@ -5665,6 +5863,9 @@ def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
     adjacency (labels, comments and any other line in the seams
     veto), the inner body arbitrary and preserved. Headers are
     plain or already-fused `and` chains, never or-chain lines.
+    Label-sharing goto pairs ride the same return contract through
+    _goto_pair_fusion_at (the fused header replaces the inner
+    header's line).
     Returns the outer index, the joint conjunct list, doomed
     line positions, refs union, byte sum, spanned range and the
     carried metric that keeps the split model exact.
@@ -5673,6 +5874,9 @@ def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
         return bool(line.stmt) and not line.is_comment \
             and line.insn is None and not line.defs \
             and line.text.strip() == word
+    pair = _goto_pair_fusion_at(items, idx, def_index, excluded)
+    if pair is not None:
+        return pair
     if idx + 5 >= len(items):
         return None
     outer, obeg, inner, ibeg = (items[idx], items[idx + 1],
@@ -8931,6 +9135,31 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                               reverse=True)
                 for pos in drop:
                     del pre_groups[index][pos]
+        # A checked statement piece regenerates its epilogue too:
+        # TPC appends `pop bp; ret` after the body (the piece's
+        # own RET was trimmed at the span end), so a leftover
+        # original `pop bp` line would double it. Drop the line
+        # only when it is the piece's last spanned line and its
+        # byte is followed by the trimmed RET - a plain piece
+        # already lost its epilogue (see _mark_plain) and any
+        # other `pop bp` is real body code the appended epilogue
+        # does not cover.
+        if check is not None:
+            for index in list(checked):
+                group = pre_groups[index]
+                if group and group[0].plain:
+                    continue
+                tail = [pos for pos, line in enumerate(group)
+                        if line.span is not None]
+                if len(tail) < 2:
+                    continue
+                line = group[tail[-1]]
+                if line.insn is None or line.insn.raw != b"\x5d":
+                    continue
+                end = line.span[1]
+                if end < len(split.pre_entry) \
+                        and split.pre_entry[end] == 0xC3:
+                    del group[tail[-1]]
         # Stack checking is on by default: emit transitions only.
         state = True
         located_spans: List[Tuple[int, int]] = []
