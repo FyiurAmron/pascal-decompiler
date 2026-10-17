@@ -15,10 +15,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      linear order from the top; the goto-chain classes are fixed (chunk-cond
      db copies, label-sharing pairs with head wrappers, `goto A` + asm
      `jmp B` merges, and-goto ladders, head-less runs with inserted braces,
-     regenerated `pop bp`). Residual: four 873Eh ladder rungs (original is
-     the inverted if-else pair `jcc then; jcc else`, no TPC fold reachable);
-     a missing ~281-byte block at B508h; shifted record runs at 8BA3h/8E34h;
-     AEFCh 'POWROT', D81Ch immediate and the F5C3h frame tail.
+     regenerated `pop bp`). Residual: four 873Eh ladder rungs (the original
+     is the inverted if-else pair `jcc then; jcc else` - needs then/else
+     restructuring; TPC never folds a goto's last conjunct); the
+     8C00h-0xBD00h layout reorder (split pieces each hoist their own
+     literal pool, so EXIT/MODE/WYJSCIE runs repeat - fewer/smarter cuts
+     needed); AEFCh 'POWROT', D81Ch immediate and the F5C3h frame tail.
    - Drop the TPD1C71 System-equivalent segment: the linker provides System
      implicitly in every build, so convert every raw `call TPDR1C71 + xxxx` site
      to the Pascal statement lowering to that helper (demand ledger in

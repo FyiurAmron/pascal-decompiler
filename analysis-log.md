@@ -6140,9 +6140,18 @@ and (25, 0) throughout and are omitted.
   Crt1.TPU pin 1B5Eh -> 1B57h. Full suite green (423 passed).
   Residual: four ladder rungs at 873E/FD/5C,8777 whose original
   shape is the inverted if-else pair (`jcc then-addr; jcc
-  else-addr`, no terminal jmp - probes show TPC never folds a
-  goto's last conjunct, so the original source wrote those as
-  `if (C) or (D) then <then> else <else>`); a ~281-byte block at
-  B508h missing from the rebuild (matching record-run shifts at
-  8BA3h/8E34h); the AEFC 'POWROT' record; D81Ch (one-byte
-  immediate) and the F5C3h frame tail.
+  else-addr`, no terminal jmp). Probes G2-G6
+  (build/tmp/andpair_probe.py rounds) show TPC never folds a
+  goto's last conjunct under any `{$O}`/toolchain (5.5/7.0/7.01
+  alike) but the inverted if-else `if (C) or (D) then <then>
+  else <else>` lowers to exactly that pair (probe G6), so the
+  original source used the inverted else; the fix needs
+  then/else restructuring, not a peephole. The 0x8C00-0xBD00
+  block reorder is NOT missing content (`mov [6a],32` anchors
+  exist at 94E1h/97A8h/BD69h in the rebuild): the synthetic
+  split pieces each hoist their own literal pool, so the
+  EXIT/MODE/WYJSCIE/POLNOC/POLODNIE runs repeat at 8BAC/8F2B/
+  9921/9C4A instead of the original's single 8CA0h run plus the
+  later per-procedure pools; the parts need fewer/smarter cuts
+  (TODO item 1). Left: AEFCh 'POWROT' record, D81Ch immediate,
+  the F5C3h frame tail.
