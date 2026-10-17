@@ -6043,3 +6043,30 @@ and (25, 0) throughout and are omitted.
   host unit's lump fills the program-block window at ds:0050h..).
   Unit ordering shown for two sibling units only; deeper uses
   chains await the carve probes.
+- Var-carve 2026-10-17: the corrected user-data order is realized.
+  `_var_carve_partition` (project.py) decides every cell's home before
+  emission: main-only cells own the data prefix (bare names in the main
+  var section), cells from the first unit reference on host in one unit -
+  the one with unit-only cells - via `fields_range` in
+  reconstruct_linked_unit. Guests gain host uses edges (self-edge
+  exclusion fixes Error 4), name maps switch prefix per cell, and an
+  undecoded host falls back to `_no_carve=True`. BOMBKI: cut ds:017Eh,
+  TPD129D hosts ds:017Eh..08A1h; all five unit rows now rebuild 0-diff,
+  TPD1BC4 goes code-only (1200 bytes, para 1303) and links ahead of
+  TPD129D (para 134E); the main row keeps its long-standing 62928 vs
+  64560 delta (49192 diff bytes, fixup renumbering refreshed; the extra
+  frame block at file 0x22748 sits in the main image tail and predates
+  the carve). Mapping discipline note: reconstruction PAS renders for
+  the main differ from the pre-carve baseline only by the synthetic var
+  section, unit renames, three line-length-driven wraps, and one extra
+  `and` fusion (byte-neutral per the fusion probes); main TPU row
+  striped 0 still holds. Tests: static and DOSBox pins refreshed
+  (ratio 2520/2220/53.2, TPD129D row 2457 at para 134E, TPD1BC4 row 49,
+  link-order pin becomes the explicit [4035, 4942, 4867, 7383]) as the
+  carve is a legitimate link reorder; `pytest -m ""` green (423 passed).
+  Side finding: OTCHLAN's var-section flavors diverge - the bundle main
+  stays varless (model rejection, cells host in TPD0CFB, G00C4 first)
+  while `--only-main` derives a main section from the image alone
+  (F0052 gap filler then G00C4); recorded as a TODO alignment item and
+  documented in implemented-features.md. OTCHLAN smoke 3.5s; BOMBKI
+  --only-main smoke 2.0s (baseline 2026-10-05: 13.0s).

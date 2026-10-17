@@ -87,8 +87,13 @@
   declaration. The packed unit-global record needs no per-field alignment. The derivation bails
   out without a section when the image does not fit the model (a reference outside the data
   segment, a reference strictly inside a 256-byte variable or a longint other than its high
-  half, an odd word reference, or overlapping variables) - OTCHLAN is rejected because its
-  far-pointer pushes are var parameters naming small records and arrays. Verified for BOMBKI:
+  half, an odd word reference, or overlapping variables) - the bundle main rejects OTCHLAN on
+  these grounds (its far-pointer pushes are var parameters naming small records and arrays),
+  so the bundle keeps it varless and the surviving cells host in unit TPD0CFB; the single-file
+  `--only-main` render, which rebuilds this section from the image alone, currently still
+  derives an OTCHLAN section (an unreferenced-gap filler F0052 spanning ds:0052h..00C3h, then
+  G00C4 first) - the two render flavors disagree for OTCHLAN until that path aligns. Verified
+  for BOMBKI:
   the emitted section (23 Word, 72 Integer, 2 LongInt, 2 string, 3 Text, one 23-byte
   array, 11 fillers, contiguous ds:0052h..ds:08A1h) matches the hand-derived reference exactly, a probe program
   declaring exactly these variables places all 127 referenced offsets at their original ds
@@ -108,8 +113,38 @@
   previously stated either order. Consequence for the bundle: today's host-lump emission stays
   byte-identical only while the main program declares no own globals, because the host unit's
   lump then occupies exactly the program-block window at ds:0050h..; per-owner var homes must
-  follow the order above. The unit ordering is shown for two sibling units with no cross-uses;
+  follow the order above (realized 2026-10-17 through the var carve, next bullet; mains the
+  model rejects - OTCHLAN - stay on the host lump with no main var section). The unit ordering
+  is shown for two sibling units with no cross-uses;
   deeper chains await their own probe.
+
+- The var carve lands those per-owner homes (2026-10-17). `_var_carve_partition`
+  in `tpdecomp/project.py` decides every cell's home before any emission: cells
+  only the main references own the data prefix and stay main globals (bare
+  names, declared in the main var section), and everything from the first
+  unit-referenced cell hosts in one unit - chosen as the unit holding unit-only
+  cells, so a unit whose code already sits at its original paragraph keeps it -
+  whose interface then declares the hosted range as plain var cells
+  (`fields_range` filters `reconstruct_linked_unit`'s var and type emission to
+  that window). Guests gain uses edges to the host (the host is excluded from
+  its own self-edge, the Error-4 fix), name maps keep full coverage with a
+  per-cell prefix switch, and the main block keeps a tail filler when the
+  model window ends short of the carve cut. Vetoes leave the bundle on the
+  host-lump shape unchanged (a unit-referenced cell below the cut, a
+  straddling cell, a second unit-only owner, the host inside the unit's own
+  dependency set, or undecodable references); an undecoded host reruns the
+  reconstruction without the carve (`_no_carve=True`). BOMBKI cuts at
+  ds:017Eh: the main owns ds:0050h..017Dh (Integers G0052h..G0062h, filler
+  F0064, words 0066h..006Ah and Integers through 007Ch with filler F0072, one
+  256-byte Text at 007Eh) and TPD129D hosts ds:017Eh..08A1h as interface vars
+  (including the 208-byte array B024C and the unit-only cells). All five unit
+  rows rebuild 0-diff byte-exact; TPD1BC4 loses its data (code-only, 1200
+  bytes) and links ahead of TPD129D again (paras 1303/134E swapped), the
+  guests name cells `TPD129D.`-qualified, and the main row carries its
+  long-standing 62928-vs-64560 segment delta unchanged (49192 diff bytes with
+  refreshed fixup numbering). Unit-render byte invisibility holds: which unit
+  declares a cell does not move bytes as long as the tiling (offsets, extents,
+  block order) is preserved.
 
 ## Native statements in pre-entry procedures (TP 7.0)
 

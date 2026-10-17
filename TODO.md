@@ -58,6 +58,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    anchored tests; every converted group trial-links through the bundle gate,
    which has the last word over the Error-124 estimate. Runtime-helper entry
    shapes live in `tpdecomp/helpers.py`.
+   - Align the OTCHLAN var-section flavors: the bundle main stays varless
+     (the model rejects it) while the `--only-main` single-file render
+     derives a main section (F0052 gap filler, G00C4 first) - either teach
+     the single-file path the same rejection or document the divergence as
+     intended.
    - Body `Write`/`WriteLn` residue: sub/mul/shl values, explicit widths,
      LongInt pairs and ShortInt-cast bytes convert. Chunk multi-group writes
      convert too (137 statements, owned drops only), incl. add/sub-imm, shl
