@@ -11,7 +11,13 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      (currently two) via the calibrated Error-124 split plus far-goto feedback -
      a single merged part cannot link (forced merges genuinely Error124). Every
      db byte is live original content: nothing is dropped. Main size trends down
-     to 62928.
+     to 62928 (64000 as of 2026-10-17, diff bytes 42691). Byte-fight runs in
+     linear order from the top; the first three insertion classes are fixed
+     (chunk-cond db copies, label-sharing goto pairs, regenerated `pop bp`).
+     Residual branch-shape sites (18): head-wrapped chains, interleaved-body
+     chains needing nested emission, non-if bodies needing begin/end inserts,
+     `goto A` + asm `jmp B` merges, and-goto ladders, plus the later-region
+     insertions past 8BA3h (WYJSCIE/MODE record runs, alignment-masked).
    - Drop the TPD1C71 System-equivalent segment: the linker provides System
      implicitly in every build, so convert every raw `call TPDR1C71 + xxxx` site
      to the Pascal statement lowering to that helper (demand ledger in

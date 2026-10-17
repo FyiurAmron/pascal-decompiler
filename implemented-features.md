@@ -1489,3 +1489,51 @@ join - consecutive pushes also spell adjacent word
 arguments, so push-only proves nothing). Game OTCHLAN
 fuses six inits, converts the 30E2 long-sub call on the
 joined pair, and unlocks four Write conversions on it.
+
+## Chunk-cond literals hoist on ownership (TP 7.0)
+
+A converted chunk string-compare site names its
+literal in the Pascal statement, so TPC pools the
+record; a `db` copy would double it in place (BOMBKI's
+`03 'SYF'` and `08 'GARNITUR'` landed right after the
+`TPD_CODE_PREFIX_00` prologue, shifting every later
+main byte). `_owned_cond_literals` shares the
+`mov di` + `push cs` namer scan with the chunk-write
+helper: a literal drops only with every namer inside a
+converted chunk-cond range, so records shared with raw
+sites stay listed. BOMBKI drops 37 record copies
+(SYF/GARNITUR plus the CZLOWIEK..CZAROMIL, ZABIJ,
+PATRZ and LISTA runs); TPC regenerates each at its
+original offset.
+
+## Label-sharing goto pairs fuse back to and chains (TP 7.0)
+
+The original compiler threads every false branch of
+`if (A) and (B) then S` directly to the common end,
+while the render's goto form costs an inverted skip
+plus `jmp L` per rung (the GOTOP lowering). Adjacent
+`if C then goto L;` lines before a structured header
+whose label follows its body fuse back into one
+parenthesized chain (`_goto_pair_fusion_at`,
+`_negated_condition`): each condition flips operators
+outside quoted literals and or-chains decline. Probe
+ANDPAIR (build/tmp/andpair_probe.py) banks the direct
+lowering for numeric `<`/`<=` ladders, equality pairs,
+string-compare pairs, and triple chains - all branch
+straight to the common end, never skip-plus-jump.
+BOMBKI fuses 27 rungs; the label definition line stays
+for other jumpers and `_drop_dead_plabels` removes
+true orphans.
+
+## Regenerated epilogues drop from checked pieces (TP 7.0)
+
+A `{$S+}` statement piece regenerates `pop bp; ret`
+after its body (the span's own RET was trimmed at the
+piece end), so a kept original `pop bp` line doubles
+it. The checked-piece pass drops that line when it is
+the group's last spanned line and the data byte right
+after its span is the trimmed RET (`C3`); plain pieces
+already lost their epilogue to _mark_plain, and any
+other `pop bp` is body code the appended epilogue does
+not cover. BOMBKI drops nine doubled sites, the first
+clean one at main:1404h.

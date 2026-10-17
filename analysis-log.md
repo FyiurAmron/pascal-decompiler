@@ -6070,3 +6070,44 @@ and (25, 0) throughout and are omitted.
   (F0052 gap filler then G00C4); recorded as a TODO alignment item and
   documented in implemented-features.md. OTCHLAN smoke 3.5s; BOMBKI
   --only-main smoke 2.0s (baseline 2026-10-05: 13.0s).
+
+- BOMBKI main byte-fight, first insertion classes 2026-10-17:
+  walk the aligned main diff in linear order (orig 62928 vs
+  rebuilt, image-base aligned; the fixup words differ until the
+  layout converges and are skipped as renumbering). First
+  divergence main:0744h, a 13-byte literal run (`03 'SYF'` +
+  `08 'GARNITUR'`) right after the TPD_CODE_PREFIX_00 prologue:
+  the chunk-cond conversion named the records in Pascal, so TPC
+  pooled them at their original 02AFh/02DBh offsets, while the
+  old rule kept a `db` copy too. `_owned_cond_literals` extends
+  the chunk-write ownership rule (shared `_literal_namers`
+  scan): 37 record copies drop across the SYF/GARNITUR,
+  CZLOWIEK, ZABIJ, PATRZ and LISTA runs; every drop verified by
+  the no-raw-namers invariant and the shifted-record scan.
+  Second class: label-sharing goto pairs. The original threads
+  every false branch of `if (A) and (B) then S` straight to the
+  common end; the render's `if C then goto L` costs an inverted
+  skip plus `jmp L` (GOTOP lowering) = +2 per rung. 27 rungs
+  fuse back to parenthesized `and` chains through
+  `_goto_pair_fusion_at` + `_negated_condition`; probe ANDPAIR
+  (build/tmp/andpair_probe.py) banks the direct lowering for
+  numeric ladders, equality pairs, string pairs and triples.
+  Third class: a `{$S+}` statement piece regenerates `pop bp;
+  ret` (the span RET was trimmed at the piece end), so the kept
+  original `pop bp` line doubled it (first clean site
+  main:1404h, previously hidden under the +13 shift). The
+  checked-piece pass now drops that line when it is the group's
+  last spanned line and the next data byte is the trimmed C3;
+  nine sites. Net: main 64550 -> 64000, main diff bytes 49192 ->
+  42691, ratio 2520/2220/53.2 -> 2464/2132/53.6; unit rows stay
+  0-diff; TPD129D para 134E -> 132B, link order
+  [4035,4942,4867,7383] -> [4000,4907,4832,7348]; OTCHLAN
+  Crt1.TPU linked para pin 1B7Fh -> 1B5Eh (its main shrank).
+  Full suite green (420 passed, 2 skipped after pins).
+  Residual branch-shape sites (18): head-wrapped chains
+  (`if H then begin goto...`), interleaved-body chains needing
+  nested emission, non-if bodies needing begin/end inserts,
+  `goto A` + asm `jmp B` merges (`if <neg C> then goto B`), the
+  level-ladder and-goto pairs, plus the later-region insertions
+  past 8BA3h whose difflib alignment is masked by repeated
+  WriteLn bodies.
