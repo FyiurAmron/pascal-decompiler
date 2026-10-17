@@ -443,7 +443,7 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     assert "Crt1.TPU" in names and "Crt1.PAS" not in names
     assert "_Crt1.PAS" not in names
     row = next(row for row in rows or [] if row.filename == "Crt1.TPU")
-    assert row.linked_para == 0x1B7F
+    assert row.linked_para == 0x1B5E
     assert row.orig_size == 1568 and row.linked_size == 1584
     sources = {fn[:-4]: c for fn, c in bundle.items()
                if fn.endswith(".PAS")}
@@ -1674,7 +1674,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # (now code-only, 1200 bytes) links ahead of it; the swap is
     # legitimate while para/segment order stays otherwise stable.
     ordered = [linked_segments[para] for para in sorted(linked_segments)]
-    assert ordered == [4035, 4942, 4867, 7383]
+    assert ordered == [4000, 4907, 4832, 7348]
     ranges = original.relocation_segment_ranges()[1:]
     crt_entries = {0x01CC: "ClrScr", 0x0263: "TextColor",
                    0x027D: "TextBackground", 0x02A8: "Delay",

@@ -783,12 +783,16 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     for its assembler bytes), and `_elide_braces` deletes
     single-leaf begin/end pairs outright. Nested-`if` to `and`
     fusion drops Pascal lines only (each fusion removes the
-    inner header/begin/end trio, metric carried so splits hold).
+    inner header/begin/end trio, metric carried so splits hold);
+    label-sharing goto pairs fuse the same way, chunk-cond
+    literals hoist without db copies (asm shrinks with the
+    records), and checked statement pieces drop the regenerated
+    `pop bp` line.
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2520, 2220)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2464, 2132)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -7381,7 +7385,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             extra[tokens[0]] = tokens[1:]
     assert rows["TPD129D.PAS"][:3] == ["2457", "0", "100.0"]
     assert rows["TPD129D.PAS"][3:6] == ["37488", "/", "37488"]
-    assert rows["TPD129D.PAS"][6] == "134E"
+    assert rows["TPD129D.PAS"][6] == "132B"
     assert rows["TPD129D.PAS"][7] == "0"
     assert rows["TPD129D.PAS"][8:11] == ["1288", "/", "1288"]
     assert rows["TPD129D.PAS"][11:14] == ["33", "/", "33"]
@@ -7390,7 +7394,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2520", "2220", "53.2"]
+    assert rows["BOMBKI.PAS"][:3] == ["2464", "2132", "53.6"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
