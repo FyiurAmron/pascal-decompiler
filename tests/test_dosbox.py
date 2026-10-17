@@ -1579,8 +1579,11 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # (item 4, _qualify_chunk_cond_sites - the tallies above
     # count G0564 only): each moves the same single
     # equality-call fixup.
+    # Empty-literal compares (`G0264 = ''`, probe LEN2) lower to a
+    # direct length-byte test with no equality call, so they move
+    # no fixup and stay out of the tally.
     other_strif = sum(
-        line.count("TPD129D.G0264 <> '") + line.count("TPD129D.G0264 = '")
+        len(re.findall(r"TPD129D\.G0264 (?:<>|=) '(?!')", line))
         for line in if_lines)
     assert other_strif == 4
     converted += other_strif

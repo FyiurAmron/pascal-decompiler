@@ -792,7 +792,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2446, 2120)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2442, 2080)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -5123,12 +5123,13 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
         "    (ShortInt(B024C[3]) > 60) and (ShortInt(B024C[4]) > 60);" in src
     assert "  until (G020C > 32) and (G020E > 32) and (G0210 > 32);" in src
     # Length-byte sites render inline (probes LENNE/LENEQ/SEMP):
-    # emptiness tests as Length() conditions, clearings as
+    # emptiness tests as the empty literal (probe LEN2: `S = ''`
+    # lowers exactly like `Length(S) = 0`), clearings as
     # empty-string assignments.
     assert sum(1 for line in src.splitlines()
-               if "Length(G0264)" in line) == 2
+               if ("G0264 = ''" in line or "G0264 <> ''" in line)) == 2
     assert "if (G0564 = 'UZYJ KOMPLET') and (G0216 <= -10) and " \
-        "(Length(G0264) = 0) then begin" in [line.strip() for line in src.splitlines()]
+        "(G0264 = '') then begin" in [line.strip() for line in src.splitlines()]
     assert sum(1 for line in src.splitlines()
                if line.strip() == "G0264 := '';") == 2
 
@@ -7394,7 +7395,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2446", "2120", "53.6"]
+    assert rows["BOMBKI.PAS"][:3] == ["2442", "2080", "54.0"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8051,7 +8052,7 @@ def test_chunk_numeric_if_family(bombki_bundle, bombki_analysis):
             if i.branch_target is not None:
                 targets.add(i.branch_target)
     qualified = _qualify_chunk_num_conds(sw, var_names, targets, spans)
-    assert len(qualified) == 275
+    assert len(qualified) == 293
     main = bombki_bundle["BOMBKI.PAS"]
     assert "  if G0060 = 0 then begin\n" \
         "    WriteLn('NIE MASZ ZADNEJ OCHRONY');\n" \
@@ -8419,7 +8420,7 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"(?:TPD129D\.)?G[0-9A-F]{4} [<>=]+ "
                              r"(?:TPD129D\.)?G[0-9A-F]{4}", line))
               for line in if_lines)
-    assert const == 221
+    assert const == 226
     assert var == 36
     assert "  if G005A = 14 then" in main
     assert "  if TPD129D.G019C > 0 then" in main
@@ -8491,7 +8492,7 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
         "{ call 0x4f53 -- label in another asm statement, "
         "emitted as data }") == 8
     assert "{ jmp 0x5650 -- label in another asm statement, " in main
-    assert len(re.findall(r"^label ", main, re.M)) == 18
+    assert len(re.findall(r"^label ", main, re.M)) == 17
 
 
 def test_split_statements_convert_cross_mark_jump():
