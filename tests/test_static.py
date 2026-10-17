@@ -580,7 +580,7 @@ def test_unit_span_census_reports_progress():
     assert census["TPD0CFB.PAS"] == (1, 1, None)
     assert census["TPD0D57.PAS"] == (41, 49, "shapes")
     assert census["TPD13ED.PAS"] == (10, 15, "shapes")
-    assert census["TPD17C6.PAS"] == (7, 11, "shapes")
+    assert census["TPD17C6.PAS"] == (8, 11, "shapes")
 
 
 def test_audit_comment_wraps_partial_text():
@@ -608,7 +608,7 @@ def test_audit_comment_wraps_partial_text():
 def test_parked_wrappers_carry_partial_reconstruction():
     """OTCHLAN parked units embed their partial reconstruction.
 
-    17C6 (7/11) names a converted procedure inside the
+    17C6 (8/11) names a converted procedure inside the
     audit comment while braces stay balanced; fully
     decoded 0CFB carries no comment.
     """
@@ -617,7 +617,7 @@ def test_parked_wrappers_carry_partial_reconstruction():
     census: dict = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
     src = bundle["TPD17C6.PAS"]
-    assert ("{ Partial reconstruction: 7/11 spans convert "
+    assert ("{ Partial reconstruction: 8/11 spans convert "
             "(first gate: shapes);" in src)
     assert "procedure P02C6(A0: string);" in src
     assert src.count("{") == src.count("}")

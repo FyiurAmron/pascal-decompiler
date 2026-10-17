@@ -5960,3 +5960,29 @@ and (25, 0) throughout and are omitted.
   3-site demand ledger); the CLI table pins now match the
   current bundle metrics and token layout, including the
   spans column. No behavior change.
+- Cross-unit param-call emission 2026-10-17: `call_with_args`
+  gains a cross-paragraph `lcall` arm (caller-supplied
+  `cross_bytes`, key seg<<16|off, encoded target returned) and
+  tolerates the call instruction's own segment fixup (every real
+  far call carries it; TPC regenerates from the unit reference).
+  `attempt_param_call` decodes the key, spells unit-qualified
+  callees (`TPD13ED.P3645('w', L768)`), and records the callee
+  in `_SpanShapes.crossed`; `reconstruct_linked_unit` builds the
+  cross maps from recovered interfaces gated on uses-named units
+  and observed entries, aggregates `UnitSource.cross_calls`.
+  project.py pre-harvests every candidate through partial drives
+  (census drives return None on any failure, so `partial=True` is
+  the only mode whose signatures assemble) so paragraph order
+  cannot hide a callee; externals spell recovered params exactly
+  when a compiled render exists (`hot_cross` from decoded
+  units), keeping the main's pre-existing bare `P0004;` render
+  legal. Tail-aware `_fold_long_headers` fix (the 129-char
+  8-param external, P180C). 17C6 7/11 to 8/11 (span 1570: three
+  P3645 sites plus its 1F34 calls through 0D57 recovery), host
+  TPD0CFB three P3E2F sites from `asm call` to native calls,
+  byte-verified by the DOSBox link gates. Census pins moved to
+  8/11; TODO caller-locals item updated. Remaining on the row:
+  AL-result condition use (P3645 returns Boolean - recovery plus
+  `or al, al; je` rows), 1F34 far args, 3466 recovery for
+  0FC7/3F97 callsites. BOMBKI smoke 1.4s (baseline 2026-10-05:
+  BOMBKI 13.0s).

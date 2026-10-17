@@ -558,6 +558,16 @@ def _fold_long_headers(source: str) -> str:
                 chunk = "  " + piece
             else:
                 chunk += ("" if chunk == head else " ") + piece
+        # The tail closes the final line: when it would push the
+        # chunk past the limit, move the last parameter onto a
+        # continuation of its own. (A recovered 8-parameter
+        # external, OTCHLAN TPD0D57.P15, exceeded the check that
+        # only looked at pieces.)
+        if len(chunk) + len(tail) > 127 and chunk != head \
+                and chunk != "  " + params[-1]:
+            cut = chunk.rsplit(" ", 1)
+            out.append(cut[0])
+            chunk = "  " + cut[1]
         out.append(chunk + tail)
     return "\n".join(out)
 
@@ -1072,19 +1082,28 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     partial_sources: Dict[int, Tuple[str, int, int, Optional[str]]] = {}
     # Recovered unit interfaces for declaration synthesis and
     # cross-unit callers: (paragraph, offset) -> (name, params
-    # text, result or None, argument words), from each unit's
-    # own recovered headers (Word results need probe FUNCRES).
-    # Library signatures always win; recovered fills only gaps
-    # where the stock catalogue is silent (user P-numbers).
+    # text, result or None, argument words, recovered slots),
+    # from each unit's own recovered headers (Word results need
+    # probe FUNCRES). Library signatures always win; recovered
+    # fills only gaps where the stock catalogue is silent (user
+    # P-numbers). The slots re-spell cross-unit caller arguments
+    # slot-exactly (see reconstruct_linked_unit's cross maps).
     recovered_ifaces: Dict[Tuple[int, int],
-                           Tuple[str, str, Optional[str], int]] = {}
+                           Tuple[str, str, Optional[str], int, tuple]] = {}
+    # (paragraph, offset) cross callees whose renders came out of
+    # a COMPILED unit (decoded emissions only): their externals
+    # spell the recovered params (see _extra_decl); audit-only
+    # contributions never sharpen a declaration, because the
+    # pre-existing bare/asm call sites would not recompile.
+    hot_cross: Set[Tuple[int, int]] = set()
 
     def _harvest_ifaces(paragraph: int, emission) -> None:
         if emission is None:
             return
-        for off, name, header, funct, argwords in emission.signatures:
+        for off, name, header, funct, argwords, callee_slots \
+                in emission.signatures:
             recovered_ifaces[(paragraph, off)] = (
-                name, header, funct, argwords)
+                name, header, funct, argwords, tuple(callee_slots))
     if global_items:
         candidates = []
         for paragraph, entries in unit_entries.items():
@@ -1195,7 +1214,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 table_layouts=table_layouts,
                 record_layouts=record_layouts,
                 file_offsets=file_offsets,
-                partial=True)
+                partial=True, cross_ifaces=recovered_ifaces,
+                dep_paras=frozenset(dependencies.get(paragraph, ())))
             if partial is not None:
                 partial_sources[paragraph] = (
                     partial.source, entry[0], entry[1], entry[2])
@@ -1221,6 +1241,26 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 skip_vars = _undeclared_data(data, main_split, main_relocs,
                                              refined_items, app_paras,
                                              foreign_paras, helpers)
+        # Recovered interfaces of every candidate unit, harvested
+        # up front so cross-unit call sites in earlier paragraphs
+        # see callees paragraph order would not have reached
+        # (0D57 calls 13ED:3645 while paragraph order runs 0D57
+        # first; item 5 cross-unit call emission). The drive is
+        # partial (not census): a partially failing span list
+        # still returns a UnitSource whose signatures carry every
+        # converted span's recovered slots, which census mode
+        # never assembles (it returns None on any failure).
+        for paragraph in ordered:
+            _harvest_ifaces(paragraph, reconstruct_linked_unit(
+                data, paragraph, code_units[paragraph][0], [],
+                code_units, unit_entries, refined_items,
+                sigs=seg_sigs, skip_vars=skip_vars,
+                pointer_layouts=pointer_layouts,
+                string_caps=string_caps,
+                table_layouts=table_layouts,
+                record_layouts=record_layouts,
+                file_offsets=file_offsets,
+                partial=True))
         for paragraph in ordered:
             # A guest naming the host's vars closes a uses cycle
             # when the host already calls it (1BC4h calls Crt): such
@@ -1242,7 +1282,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         table_layouts=table_layouts,
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
-                        span_census=guest_hits))
+                        span_census=guest_hits,
+                        cross_ifaces=recovered_ifaces,
+                dep_paras=frozenset(dependencies.get(paragraph, ()))))
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
                     collect_partial(paragraph, [])
@@ -1260,7 +1302,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         table_layouts=table_layouts,
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
-                        partial=True))
+                        partial=True, cross_ifaces=recovered_ifaces,
+                dep_paras=frozenset(dependencies.get(paragraph, ()))))
                 continue
             # Members of a merged group stay OMF-backed too:
             # decoding half a unit would orphan the other
@@ -1278,7 +1321,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         table_layouts=table_layouts,
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
-                        span_census=guest_hits))
+                        span_census=guest_hits,
+                        cross_ifaces=recovered_ifaces,
+                dep_paras=frozenset(dependencies.get(paragraph, ()))))
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
                     collect_partial(paragraph, [])
@@ -1292,7 +1337,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         table_layouts=table_layouts,
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
-                        partial=True))
+                        partial=True, cross_ifaces=recovered_ifaces,
+                dep_paras=frozenset(dependencies.get(paragraph, ()))))
                 continue
             deps = list(dict.fromkeys(
                 demoted.get(target, code_units[target][0])
@@ -1321,13 +1367,18 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 string_caps=string_caps, table_layouts=table_layouts,
                 record_layouts=record_layouts,
                 file_offsets=file_offsets,
-                span_census=hits)
+                span_census=hits, cross_ifaces=recovered_ifaces,
+                dep_paras=frozenset(dependencies.get(paragraph, ())))
             if census is not None:
                 _record_census(census, code_units[paragraph][0],
                                data, paragraph, hits or [])
             if emission is not None:
                 decoded_units[paragraph] = emission
                 _harvest_ifaces(paragraph, emission)
+                # Compiled statements: their cross-unit callees'
+                # externals spell the recovered params (see
+                # _extra_decl) so every rendered call recompiles.
+                hot_cross.update(emission.cross_calls)
                 if host_name is None:
                     host_name = code_units[paragraph][0]
                     host_para = paragraph
@@ -1379,12 +1430,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     suffix: str, in_entries: bool) -> str:
         """Interface/external declaration for one extra public.
 
-        Stock library signatures always win; a recovered
-        function (params plus a result, probe FUNCRES) fills
-        gaps where the stock catalogue is silent (user
-        P-numbers like 0D57:66A7) so cross-unit callers can
-        name it with arguments. Anything else keeps the
-        historical bare spelling exactly.
+        Stock library signatures always win; recovered
+        interfaces fill gaps where the stock catalogue is
+        silent (user P-numbers like 0D57:66A7) so cross-unit
+        callers can name them with arguments: a recovered
+        function spells its params plus result (probe
+        FUNCRES), a recovered procedure spells its params -
+        its cross-unit call sites push exactly those slots
+        (see reconstruct_linked_unit's cross maps). Anything
+        else keeps the historical bare spelling exactly.
         """
         lib = signature_text(true_unit, extra)
         if lib:
@@ -1396,9 +1450,16 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             rec = recovered_ifaces.get((start_para, off)) \
                 if off is not None else None
             if rec is not None and rec[2] is not None:
-                _, header, funct, _ = rec
-                return f"function {extra}{header}: {funct}; " \
+                return f"function {extra}{rec[1]}: {rec[2]}; " \
                     f"{suffix};\n"
+            if rec is not None and rec[1] \
+                    and (start_para, off) in hot_cross:
+                # Recovered procedure params, hot from a rendered
+                # cross-unit call site: every compiled call to
+                # this public pushes exactly these slots. Consumers
+                # outside the compiled text never sharpen the
+                # declaration (bare and asm call sites predate).
+                return f"procedure {extra}{rec[1]}; {suffix};\n"
             return f"procedure {extra}; {suffix};\n"
         return f"procedure {extra};\n"
     for start_para in compile_order:

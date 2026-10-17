@@ -63,12 +63,19 @@ class UnitSource:
     entries: Tuple[int, ...]
     procedures: Tuple[str, ...]
     global_size: int
-    signatures: Tuple[Tuple[int, str, str, Optional[str], int], ...] = ()
+    signatures: Tuple[Tuple[int, str, str, Optional[str], int, tuple],
+                      ...] = ()
     """Recovered interfaces: (offset, name, params text, result or
-    None, argument words) per span, for interface synthesis and
-    cross-unit callers. Params text and result come from the same
-    headers/functs the unit itself emits; argument words sum the
-    value slots (a far-pointer slot counts two)."""
+    None, argument words, recovered slots) per span, for interface
+    synthesis and cross-unit callers. Params text and result come
+    from the same headers/functs the unit itself emits; argument
+    words sum the value slots (a far-pointer slot counts two);
+    the slots re-spell caller arguments for cross-unit calls."""
+    cross_calls: Tuple[Tuple[int, int], ...] = ()
+    """Cross-unit callees the param-call row committed against
+    (see _SpanShapes.crossed): the bundle spells their externals
+    with the recovered params only for units whose statements
+    compile (decoded emissions), never audit-only partials."""
 
 
 @dataclass(frozen=True)
@@ -386,6 +393,20 @@ class _SpanCtx:
     # temp-base depth -> value-string parameter name for
     # compiler-copied params (see attempt_param_copy): temp
     # references render as the parameter.
+    cross_bytes: Dict[int, int] = field(default_factory=dict)
+    # (seg << 16 | off) -> callee-popped bytes for cross-unit
+    # recovered callees (see reconstruct_linked_unit): the
+    # param-call row's cross-paragraph lcall arm stays dormant
+    # without an entry.
+    cross_slots: Dict[Tuple[int, int], Tuple] = field(
+        default_factory=dict)
+    # (seg, off) -> recovered ParamSlot tuple of the cross-unit
+    # callee: slot kinds re-spell arguments exactly like the
+    # same-paragraph row.
+    cross_names: Dict[Tuple[int, int], str] = field(
+        default_factory=dict)
+    # (seg, off) -> unit-qualified Pascal callee name the
+    # wrapper's uses resolves.
 
 
 @dataclass
@@ -404,6 +425,11 @@ class _SpanShapes:
     repeats: Dict[int, Tuple[int, int, str]] = field(default_factory=dict)
     gotos: Dict[int, Tuple[int, str, int]] = field(default_factory=dict)
     order: List[int] = field(default_factory=list)
+    crossed: Set[Tuple[int, int]] = field(default_factory=set)
+    # (seg, off) callees the cross-unit param-call row committed:
+    # the bundle layer spells their externals with the recovered
+    # params exactly when this unit's statements compile (see
+    # _extra_decl).
 
 
 def _walk_stop(instructions: Sequence[Insn], pos: int,
@@ -3585,27 +3611,43 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_param_call(pos):
         # Push sequences then a near call, a manual-far `push
         # cs` plus call, or a same-paragraph `lcall` to a
-        # recovered-parameter span (the shared call_with_args
-        # family): `Pxxxx(args);` with each argument spelled
-        # from its slot. Unnameable arguments (caller locals,
-        # computed values, reals) fall through to BASM;
-        # never aborts except the shared undefined-target
-        # guard below.
-        if not ctx.params or pos >= len(instructions):
+        # recovered-parameter span, or a cross-paragraph `lcall`
+        # to a recovered cross-unit callee (the shared
+        # call_with_args family): `Pxxxx(args);` - cross targets
+        # qualified through their owning unit - with each
+        # argument spelled from its slot. Unnameable arguments
+        # (caller locals, computed values, reals) fall through
+        # to BASM; never aborts except the shared
+        # undefined-target guard below.
+        if not (ctx.params or ctx.cross_slots) \
+                or pos >= len(instructions):
             return "next"
         from .reconstruct import _pas_string_literal
         first = instructions[pos]
         try:
             hit = call_with_args(instructions, pos, span_set,
-                                 ret_of, ctx.paragraph)
+                                 ret_of, ctx.paragraph,
+                                 cross_bytes=ctx.cross_bytes)
         except Exception:
             hit = None
         if hit is None:
             return "next"
         target, args, byte_length = hit
-        slots = ctx.params.get(target)
-        if slots is None:
-            return "next"
+        if target >= 1 << 16:
+            # Cross-unit callee: the encoded key decodes to the
+            # callee's segment and offset; the call renders
+            # unit-qualified (see _span_ctx.cross_names) and the
+            # argument slots are the callee's own recovered ones.
+            seg, off = target >> 16, target & 0xFFFF
+            slots = ctx.cross_slots.get((seg, off))
+            callee = ctx.cross_names.get((seg, off))
+            if slots is None or callee is None:
+                return "next"
+        else:
+            slots = ctx.params.get(target)
+            if slots is None:
+                return "next"
+            callee = f"P{target:04X}"
         declarable = [s for s in slots
                       if not s.is_link and not s.is_result]
         stop = take(pos, byte_length)
@@ -3637,15 +3679,30 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 cursor += 3
         if not ok or len(items) != len(declarable):
             return "next"
-        observed = ctx.entries.get(ctx.paragraph, {})
-        if target not in observed and target >= ctx.body_start - 3:
-            # An unobserved target names no interface: pool
-            # the call (the gates strand its literals if any)
-            # instead of failing the span around it.
-            return "next"
-        lines = _fold_call(f"  P{target:04X}(", items, closer=");")
+        if target >= 1 << 16:
+            # Cross-unit callee: the owning unit's observed
+            # entries name the public (a missing entry pools
+            # the call - the wrapper declares only observed
+            # publics).
+            if (target & 0xFFFF) not in ctx.entries.get(
+                    target >> 16, {}):
+                return "next"
+        else:
+            observed = ctx.entries.get(ctx.paragraph, {})
+            if target not in observed and \
+                    target >= ctx.body_start - 3:
+                # An unobserved target names no interface: pool
+                # the call (the gates strand its literals if
+                # any) instead of failing the span around it.
+                return "next"
+        lines = _fold_call(f"  {callee}(", items, closer=");")
         if any(len(line) > _STATEMENT_CAP for line in lines):
             return "next"
+        if target >= 1 << 16:
+            # The cross render's external must spell the same
+            # params: record the callee so the bundle layer
+            # matches its declaration (unit cross_calls).
+            found.crossed.add((seg, off))
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, lines)
         return ("commit", stop)
@@ -6094,6 +6151,10 @@ def reconstruct_linked_unit(
         file_offsets: Optional[Set[int]] = None,
         span_census: Optional[list] = None,
         partial: bool = False,
+        cross_ifaces: Optional[Dict[Tuple[int, int],
+                                    Tuple[str, str, Optional[str],
+                                          int, tuple]]] = None,
+        dep_paras: FrozenSet[int] = frozenset(),
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -6244,7 +6305,46 @@ def reconstruct_linked_unit(
         # callers add, kind "byte" no other consumer honors.
         variables.setdefault(off, entry)
 
+    # Cross-unit recovered callees (item 5): a caller `lcall`
+    # into another unit's span renders only when that callee
+    # recovered a plain slot list (no static link, no hidden
+    # result - both would need push forms other rows own), its
+    # unit names in this unit's uses (the wrapper must link the
+    # reference), and it is an observed entry of its unit. The
+    # byte map encodes (seg << 16 | off) so the shared
+    # call_with_args contract stays integer-keyed; the
+    # same-paragraph arm precedes it there.
+    cross_bytes: Dict[int, int] = {}
+    cross_slots: Dict[Tuple[int, int], Tuple] = {}
+    cross_names: Dict[Tuple[int, int], str] = {}
+    uses_names = set(dependencies) | set(interface_deps)
+    # Dependencies flow per paragraph as well (guest and merged
+    # drives pass [] as the names audit-only): the cross gate
+    # reads both spellings - a para is a dependency when the
+    # wrapper's uses maps name it, so recovered cross callees
+    # render only where the compiled wrapper can resolve them.
+    for target in dep_paras:
+        if target in code_units:
+            uses_names.add(code_units[target][0])
+    if cross_ifaces:
+        for (seg, off), rec in sorted(cross_ifaces.items()):
+            if seg == paragraph or seg not in code_units \
+                    or off not in unit_entries.get(seg, {}):
+                continue
+            if code_units[seg][0] not in uses_names:
+                continue
+            _, _, _, argwords, callee_slots = rec
+            if any(getattr(s, "is_link", False)
+                   or getattr(s, "is_result", False)
+                   for s in callee_slots):
+                continue
+            key = (seg, off)
+            cross_slots[key] = tuple(callee_slots)
+            cross_bytes[(seg << 16) | off] = argwords * 2
+            cross_names[key] = f"{code_units[seg][0]}.P{off:04X}"
+
     procedures: List[str] = []
+    unit_crossed: Set[Tuple[int, int]] = set()
     bodies: List[Tuple[List[str], Dict[int, str]]] = []
     needs_check: List[bool] = []
     span_bodies: List[Tuple[str, int, int, List[Insn],
@@ -6466,7 +6566,10 @@ def reconstruct_linked_unit(
                        string_caps=string_caps,
                        frame_caps=frame_caps, slots=slots,
                        table_layouts=tables,
-                       record_layouts=record_tables)
+                       record_layouts=record_tables,
+                       cross_bytes=cross_bytes,
+                       cross_slots=cross_slots,
+                       cross_names=cross_names)
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             # BASM fallback: vetoes demoted to pooling. Every
@@ -6483,6 +6586,7 @@ def reconstruct_linked_unit(
                 if partial:
                     partial_fallback(procedure, instructions, needs)
                 continue
+        unit_crossed.update(shapes.crossed)
         # A far relocation must remain an assembler instruction to
         # preserve its segment fixup. Reject any target the current
         # bundle cannot name safely. A far call into this same
@@ -6633,7 +6737,8 @@ def reconstruct_linked_unit(
                       tuple((start, procedure, header, funct,
                              sum(s.size for s in slots
                                  if not getattr(s, "is_result", False))
-                             // 2)
+                             // 2, slots)
                             for start, (procedure, header, funct,
                                         slots)
-                            in sorted(sig_info.items())))
+                            in sorted(sig_info.items())),
+                      tuple(sorted(unit_crossed)))

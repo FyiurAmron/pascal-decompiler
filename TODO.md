@@ -104,10 +104,16 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - Caller-locals model: same-unit interfaces, const/lea/word args, and
      call-arg string evidence all landed (345B, 5C66); unit-function
      expression calls with recovered 1-word signatures land too
-     (0D57:66A7 sites); left is cross-unit
-     call emission (13ED:3645 const-plus-lea args blocking 274E/157F/0C22/0FD6,
-     whose callee 3654 converted via the +2 premise below; 0D57:1F34 far
-     args). Sites stay BASM until args name locals.
+     (0D57:66A7 sites); cross-unit param-call emission landed: cross-paragraph
+     `lcall` matches recovered callees (key seg<<16|off), renders unit-qualified
+     (`TPD13ED.P3645('w', L768)`), pre-harvested from partial drives so
+     paragraph order cannot hide a callee; externals spell recovered params
+     exactly when a compiled render exists (hot cross set), 17C6 7/11 to 8/11
+     (1570: three P3645 sites; its 1F34 calls also name through 0D57's recovery),
+     host TPD0CFB three P3E2F sites went native over `asm call` (DOSBox-gated).
+     Left on the row: callee result use (P3645 returns in AL; `or al, al; je`
+     callsites need the Boolean-recovery + condition rows), 0D57:1F34 far args,
+     and 0FC7/3F97's 3466 callsites (3466 recovery open).
    - Unaligned param-copy temps: game +2 offsets (seven sites, all units)
      resisted eleven falsification probes (open/word/sized/OpenString/array
      params, both toolchains, param orders, locals packing); shipped on the

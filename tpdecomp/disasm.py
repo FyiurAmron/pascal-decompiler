@@ -4042,6 +4042,7 @@ def call_with_args(insns: List[Insn], index: int,
                    ret_bytes: Dict[int, int],
                    paragraph: Optional[int] = None,
                    shapes_only: bool = False,
+                   cross_bytes: Optional[Dict[int, int]] = None,
                    ) -> Optional[Tuple[int, List[Tuple[str, int, int]], int]]:
     """(target, args, byte length) for a near call with arguments.
 
@@ -4100,7 +4101,16 @@ def call_with_args(insns: List[Insn], index: int,
     while pos < total:
         ins = insns[pos]
         if ins.reloc and not shapes_only:
-            return None
+            # A true `lcall seg:off` carries its target segment
+            # fixup on the call instruction itself (TPC emits the
+            # fixup and regenerates it from the unit or same-unit
+            # reference on recompile) - the far-call branches
+            # below validate it, so let it through; anything else
+            # stays bytes.
+            if not (ins.mnemonic == "lcall" and len(ins.raw) == 5
+                    and ins.far_call is not None
+                    and (paragraph is not None or cross_bytes)):
+                return None
         # Bare near call ends the sequence.
         if ins.mnemonic == "call" and ins.raw[:1] == b"\xE8" \
                 and len(ins.raw) == 3:
@@ -4137,23 +4147,34 @@ def call_with_args(insns: List[Insn], index: int,
             return None
         # True far call into the same paragraph: the main-code
         # shape for unit procedures (`lcall seg:off` after the
-        # same pushed arguments). Cross-paragraph targets never
-        # match here (no recovered signatures span paragraphs).
-        # Relocated (every real far call carries its segment
-        # fixup) - the bytes still decode, and TPC regenerates
-        # the fixup from the unit reference.
+        # same pushed arguments). Relocated (every real far call
+        # carries its segment fixup) - the bytes still decode,
+        # and TPC regenerates the fixup from the unit reference.
+        # A cross-paragraph target matches only through
+        # `cross_bytes` (recovered cross-unit callee pop counts,
+        # key seg << 16 | off), returning the encoded target so
+        # callers disambiguate by range; the trailing contract
+        # stays (target, args, length) with target <= 0xFFFF
+        # meaning same-paragraph.
         if ins.mnemonic == "lcall" and len(ins.raw) == 5 \
-                and ins.far_call is not None \
-                and paragraph is not None:
+                and ins.far_call is not None:
             seg, off = ins.far_call
-            if seg != paragraph or off not in span_starts:
-                return None
-            want = ret_bytes.get(off)
-            if want is None or pushed != want or not args:
-                return None
-            length = sum(len(insns[k].raw)
-                         for k in range(index, pos + 1))
-            return off, args, length
+            if seg == paragraph and off in span_starts:
+                want = ret_bytes.get(off)
+                if want is None or pushed != want or not args:
+                    return None
+                length = sum(len(insns[k].raw)
+                             for k in range(index, pos + 1))
+                return off, args, length
+            if cross_bytes is not None:
+                key = (seg << 16) | off
+                want = cross_bytes.get(key)
+                if want is None or pushed != want or not args:
+                    return None
+                length = sum(len(insns[k].raw)
+                             for k in range(index, pos + 1))
+                return key, args, length
+            return None
         # Far-pointer arg: setup + push seg + push off.
         if pos + 2 < total:
             setup, seg, off = insns[pos], insns[pos + 1], insns[pos + 2]
