@@ -6,6 +6,16 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 ## Remaining work
 
 - Emission polish round 2:
+  - Shortenable near jumps as `jmp near ptr L` (probes
+    nearjmp5/6/7: forces E9 where a plain label jump shortens;
+    `jne near ptr` is Error 155; 9 BOMBKI pre sites, 14+3
+    OTCHLAN, 10 BOMBKI body goto-converted ones). The db-note
+    class converts once the label interplay is right: shared
+    targets need the plain name and refs (the 501Ah jccs), and
+    asm-only pieces with cross-span users or defs need the whole
+    group dissolved (OTCHLAN 053F/Exx 3 class); the body's ten
+    are goto-converted and Pascal statements cannot carry
+    `near ptr`.
   - Flip the ShortInt byte-run default (`set_conservative_bytes(
     False)`): re-measured 2026-10-18 - the renderers decline the
     `shortint` kind, so declined sites fall back to asm and the

@@ -868,6 +868,16 @@
   so near jumps within 127+16 of their target stay
   exact bytes as db data (the margin covers local
   non-uniformity; uniform shifts preserve distances).
+  CORRECTION 2026-10-18: the override claim is wrong -
+  bare `near`/`short` are rejected, but `jmp near ptr L`
+  compiles and keeps E9 at both short and backward ranges
+  (build/tmp/nearjmp5_probe.py, nearjmp6_probe.py). A
+  plain written-near `jmp L` does shorten, so
+  `shortenable_jump`'s refusals stay right for plain
+  spellings; jccs have no such form (nearjmp7, Error
+  155). Conversion of the db-note class is parked in
+  TODO (label interplay: shared targets and asm-only
+  pieces).
   Same-length re-encodings need nothing (mov dx,ax as
   89C2 for 8BD0, add ax,dx as 01D0 for 03C2).
   The port differs from the branch: chunks are called
@@ -6342,3 +6352,22 @@ and (25, 0) throughout and are omitted.
   the statement spelling. trivial_call's docstring updated
   (the main no longer restricts itself to signature-backed
   entries). Full suite green (429 passed, 2 skipped).
+
+- Near-jump override contested 2026-10-18: the analysis-log's
+  "there is no near/short override syntax (both are rejected)"
+  claim is wrong. Probes: bare `jmp near L` = Error 5, `jmp short
+  L` = Error 3, but `jmp near ptr L` compiles and FORCES the near
+  encoding where a plain `jmp L` shortens - 9-byte forward and
+  backward ranges both stay E9 (nearjmp5/6_probe.py);
+  `jne near ptr L` is Error 155 (nearjmp7). A plain written-near
+  `jmp L` in short range becomes EB, which also corrects
+  _try_pascal_label's "near forms stay near" phrasing. So
+  `shortenable_jump`'s refusals remain right for plain spellings,
+  and the db-note class (9 BOMBKI pre-entry sites, 14+3 OTCHLAN,
+  10 BOMBKI body goto-converted) is convertible with `near ptr`.
+  An implementation attempt (register forced targets as plabels,
+  post-process the shared users' names/refs, guard asm-only
+  pieces) reached byte-neutral BOMBKI (22315, nine sites) but
+  broke OTCHLAN's label machinery (Error 3/82 on the 531F/501Ah
+  shared-target classes), so it was reverted; the approach and
+  the blockers are recorded in TODO.

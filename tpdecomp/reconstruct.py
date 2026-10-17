@@ -4998,9 +4998,14 @@ def _try_pascal_label(items: List[_Line], idx: int,
 
     A BASM jump may target a procedure-scoped Pascal label across
     `asm...end` statements (probes V1/V2/V3 and LP2 in
-    build/tmp/label_*_probe.py: short forms stay short, near forms
-    stay near with the exact displacement), while an asm-local `@L`
-    reference across statements is Error 82. Converts only jumps
+    build/tmp/label_*_probe.py), while an asm-local `@L`
+    reference across statements is Error 82. Caveat, contested
+    and re-probed 2026-10-18: TPC emits the SHORTEST encoding for
+    a label jump, so a near-written `jmp L` inside ~127 bytes
+    becomes EB (build/tmp/nearjmp_probe.py); only `jmp near ptr
+    L` keeps E9 (build/tmp/nearjmp6_probe.py) - hence the
+    `shortenable_jump` refusals below still apply to plain
+    spellings. Converts only jumps
     (calls cannot target labels) TPC would not re-encode, whose
     target line sits in the same items list: the label prefixes
     that line, every live `@L` reference to the target takes the
