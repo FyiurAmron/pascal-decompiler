@@ -4126,7 +4126,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
         index = 0
         while index < len(insns):
             index = emit_one(index)
-    _fuse_and_ifs(lines, set())
+    _fuse_and_ifs(lines, set(), data)
     _fuse_then_begin(lines)
     return lines
 
@@ -5662,6 +5662,27 @@ def _if_cond_parts(line: _Line, excluded: Set[str]) -> Optional[List[str]]:
 
 _GOTO_LINE_RE = re.compile(r"^if (.+) then goto (L[0-9A-F]{4});$")
 
+
+def _orig_direct_branch(data, line: _Line) -> bool:
+    """Whether the original bytes `line` covers end in a direct branch.
+
+    Converted goto rows carry the original shape whole: an original
+    split lowering (`jcc +2; jmp L`) leaves the jmp's opcode in the
+    last bytes, while the direct forms end in a jcc - a genuine goto
+    source keeps its own two bytes and must not fuse. `data` is the
+    pre-entry byte source (the body path passes None, where rows
+    key off emitted stray bytes instead; the guard degrades to
+    accept).
+    """
+    if data is None or line.span is None:
+        return True
+    lo, hi = line.span
+    if hi - 3 >= lo and hi <= len(data) and data[hi - 3] == 0xE9:
+        return False
+    if hi - 2 >= lo and hi <= len(data) and data[hi - 2] == 0xEB:
+        return False
+    return True
+
 _NEGATED_OPERATORS = {"<>": "=", "=": "<>", "<=": ">", ">=": "<",
                       "<": ">=", ">": "<="}
 
@@ -5690,9 +5711,227 @@ def _negated_condition(cond: str) -> Optional[str]:
             + " " + cond[hit.end():].lstrip())
 
 
+def _goto_jmp_merge_at(items: List[_Line], idx: int,
+                       def_index: Dict[int, int], data=None
+                       ) -> Optional[Tuple[int, List[str], List[int],
+                                           Tuple[int, ...], int,
+                                           Optional[Tuple[int, int]], float]]:
+    """`if C then goto A; <asm jmp B>; A:` -> `if <neg C> then goto B;`.
+
+    The render splits TPC's goto lowering `j<inv C> +len(jmp);
+    jmp B` when the jump is kept as data (shortenable) or as a
+    plain asm line: the fall-through then walks a short jump to
+    `A` past the near jump, two bytes the original does not
+    carry (BOMBKI's CWICZ and POWROT ladders). Folding both back
+    into one goto restores the single lowering; the asm bytes
+    drop and the `A` definition stays for any other jumper.
+    """
+    line = items[idx]
+    if line.insn is not None or line.is_comment or line.defs \
+            or not line.stmt or len(line.refs) != 1:
+        return None
+    head = _GOTO_LINE_RE.match(line.text.strip())
+    if head is None:
+        return None
+    neg = _negated_condition(head.group(1))
+    if neg is None or not _orig_direct_branch(data, line):
+        return None
+    a = line.refs[0]
+    j = idx + 1
+    target: Optional[int] = None
+    nbytes = line.nbytes
+    spans = [line.span]
+    drop: List[int] = []
+    while j < len(items):
+        cand = items[j]
+        if cand.plabel and cand.defs == (a,) \
+                and cand.text.strip() == f"L{a:04X}:":
+            break
+        if cand.defs or cand.plabel or cand.stmt or cand.call_to is not None:
+            return None
+        if cand.insn is not None:
+            if cand.insn.mnemonic != "jmp" or len(cand.refs) != 1:
+                return None
+            target = cand.refs[0]
+        elif cand.is_comment:
+            found = re.search(r"jmp 0x([0-9a-f]+)", cand.text)
+            if found is not None:
+                target = int(found.group(1), 16)
+        elif not _is_db_line(cand):
+            return None
+        drop.append(j)
+        nbytes += cand.nbytes
+        spans.append(cand.span)
+        j += 1
+    if j >= len(items) or target is None or not drop:
+        return None
+    if nbytes - line.nbytes not in (2, 3):
+        return None
+    if a == target:
+        return None
+    # The target needs its definition line somewhere: the Pascal
+    # name may still stack over an asm `@L` definition (the
+    # declaration machinery adds the Pascal def later), so any
+    # def line for the address qualifies.
+    if not any(other.defs == (target,) for other in items):
+        return None
+    indent = line.text[:len(line.text) - len(line.text.lstrip())]
+    merged = f"{indent}if {neg} then goto L{target:04X};"
+    if len(merged) > 120:
+        return None
+    span: Optional[Tuple[int, int]] = None
+    for candidate in spans:
+        if candidate is not None:
+            span = candidate if span is None else (
+                min(span[0], candidate[0]), max(span[1], candidate[1]))
+    removed = _line_cost(line, def_index, idx)
+    removed += sum(_line_cost(items[gone], def_index, gone) for gone in drop)
+    refs: Tuple[int, ...] = (target,)
+    base = nbytes + 1.5 + _cond_extra(f"if {neg} then") + 2.0 * len(refs)
+    return (idx, [neg], drop, refs, nbytes, span, removed - base, merged,
+            None)
+
+
+def _goto_and_fusion_at(items: List[_Line], idx: int,
+                        def_index: Dict[int, int], data=None
+                        ) -> Optional[Tuple[int, List[str], List[int],
+                                            Tuple[int, ...], int,
+                                            Optional[Tuple[int, int]], float,
+                                            Optional[str]]]:
+    """`if X then goto L1; if Y then goto L2; L1:` -> one and-goto.
+
+    The original and-goto threads the first conjunct's false
+    branch directly to the join point and folds the last
+    conjunct's true jump into its own conditional (probe
+    ANDGOTO in build/tmp/andgoto_probe.py), while the render's
+    two gotos cost an inverted skip plus `jmp` each. Fusing back
+    to `if (<neg X>) and (Y) then goto L2;` restores the direct
+    pair; the stacked label definition stays for other jumpers.
+    """
+    first = items[idx]
+    if first.insn is not None or first.is_comment or first.defs \
+            or not first.stmt or len(first.refs) != 1:
+        return None
+    head = _GOTO_LINE_RE.match(first.text.strip())
+    if head is None:
+        return None
+    neg = _negated_condition(head.group(1))
+    if neg is None or idx + 2 >= len(items) \
+            or not _orig_direct_branch(data, first):
+        return None
+    second = items[idx + 1]
+    if second.insn is not None or second.is_comment or second.defs \
+            or not second.stmt or len(second.refs) != 1:
+        return None
+    head2 = _GOTO_LINE_RE.match(second.text.strip())
+    if head2 is None:
+        return None
+    y = head2.group(1)
+    if y.startswith("("):
+        return None
+    join = first.refs[0]
+    far = second.refs[0]
+    lab = items[idx + 2]
+    if not lab.plabel or lab.defs != (join,) \
+            or lab.text.strip() != f"L{join:04X}:":
+        return None
+    indent = first.text[:len(first.text) - len(first.text.lstrip())]
+    merged = f"{indent}if ({neg}) and ({y}) then goto L{far:04X};"
+    if len(merged) > 120:
+        return None
+    refs: Tuple[int, ...] = (far,)
+    nbytes = first.nbytes + second.nbytes
+    span: Optional[Tuple[int, int]] = None
+    for candidate in (first.span, second.span):
+        if candidate is not None:
+            span = candidate if span is None else (
+                min(span[0], candidate[0]), max(span[1], candidate[1]))
+    removed = _line_cost(first, def_index, idx)
+    removed += _line_cost(second, def_index, idx + 1)
+    base = nbytes + 1.5 + _cond_extra(f"if ({neg}) and ({y}) then")
+    base += 2.0 * len(refs)
+    return (idx, [neg, y], [idx + 1], refs, nbytes, span, removed - base,
+            merged, None)
+
+
+def _goto_head_fusion(items: List[_Line], idx: int, k: int, target: int,
+                      head_parts: List[str], goto_parts: List[str],
+                      gotos: List[int], nbytes: int,
+                      spans: List[Optional[Tuple[int, int]]],
+                      def_index: Dict[int, int]
+                      ) -> Optional[Tuple[int, List[str], List[int],
+                                          Tuple[int, ...], int,
+                                          Optional[Tuple[int, int]], float]]:
+    """Fuse a head wrapper with the goto run before a separated region.
+
+    Shape `[if H then][begin][if C1 then goto L;]...[R][tail][end;]
+    [L:]`: a region `R` separates the run from the tail, so the
+    tail cannot join the conjunct list (its condition would
+    evaluate before `R`, reordering bytes). The head's braces
+    carry the fused statement instead: the head's line becomes
+    `if (H) and (C1')...`, `R` and the tail ride inside it, only
+    the gotos drop. Every false branch still targets the label's
+    byte, and the head's brace pair keeps the metric positions.
+    """
+    n = idx - 2
+    # The head's closer is the first `end;` at depth zero past the
+    # run; the label (or another closer) must follow it.
+    q = k
+    depth = 0
+    lab_idx = None
+    while q < len(items):
+        cand = items[q]
+        if cand.stmt and not cand.is_comment and cand.insn is None:
+            body_text = cand.text.strip()
+            if body_text == "begin":
+                depth += 1
+            elif body_text == "end;":
+                if depth == 0:
+                    lab_idx = q + 1
+                    break
+                depth -= 1
+        q += 1
+    while lab_idx is not None:
+        if lab_idx >= len(items):
+            lab_idx = None
+            break
+        nxt = items[lab_idx]
+        if nxt.stmt and not nxt.is_comment and nxt.insn is None \
+                and nxt.text.strip() == "end;":
+            lab_idx += 1
+            continue
+        break
+    if lab_idx is None or lab_idx >= len(items):
+        return None
+    lab = items[lab_idx]
+    if not lab.plabel or lab.defs != (target,) \
+            or lab.text.strip() != f"L{target:04X}:":
+        return None
+    parts = list(head_parts) + list(goto_parts)
+    indent = items[n].text[:len(items[n].text) - len(items[n].text.lstrip())]
+    merged = indent + "if " + " and ".join(f"({part})" for part in parts) \
+        + " then"
+    if len(merged) > 120:
+        return None
+    refs: Tuple[int, ...] = items[n].refs
+    nbytes += items[n].nbytes
+    spans.append(items[n].span)
+    span: Optional[Tuple[int, int]] = None
+    for candidate in spans:
+        if candidate is not None:
+            span = candidate if span is None else (
+                min(span[0], candidate[0]), max(span[1], candidate[1]))
+    removed = sum(_line_cost(items[gone], def_index, gone) for gone in gotos)
+    removed += _line_cost(items[n], def_index, n)
+    base = nbytes + 1.5 + _cond_extra(
+        "if " + " and ".join(f"({part})" for part in parts) + " then")
+    base += 2.0 * len(refs)
+    return (n, parts, gotos, refs, nbytes, span, removed - base, None, None)
+
+
 def _goto_pair_fusion_at(items: List[_Line], idx: int,
                          def_index: Dict[int, int],
-                         excluded: Set[str]
+                         excluded: Set[str], data=None
                          ) -> Optional[Tuple[int, List[str], List[int],
                                              Tuple[int, ...], int,
                                              Optional[Tuple[int, int]], float]]:
@@ -5721,7 +5960,7 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
         return None
     target = line.refs[0]
     first = _negated_condition(head.group(1))
-    if first is None:
+    if first is None or not _orig_direct_branch(data, line):
         return None
     parts = [first]
     gotos = [idx]
@@ -5736,7 +5975,7 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
         if nxt_head is None or nxt.refs != (target,):
             break
         neg = _negated_condition(nxt_head.group(1))
-        if neg is None:
+        if neg is None or not _orig_direct_branch(data, nxt):
             return None
         parts.append(neg)
         gotos.append(k)
@@ -5748,6 +5987,71 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
     inner = items[k]
     inner_parts = _if_cond_parts(inner, excluded)
     if inner_parts is None:
+        # A region separates the goto chain from the label's body:
+        # the head wrapper's braces carry the fused statement
+        # (`if (H) and (C1') then begin R...; <tail> end;`), so the
+        # tail stays a nested statement and only the gotos drop.
+        if idx >= 2 and items[idx - 1].text.strip() == "begin":
+            head = items[idx - 2]
+            head_parts = _if_cond_parts(head, excluded)
+            if head_parts is not None:
+                return _goto_head_fusion(
+                    items, idx, k, target, head_parts, parts, gotos,
+                    nbytes, spans, def_index)
+        # Head-less arm with a region before the label: the original
+        # was a structured body (`if A then goto L; R; L:` came from
+        # the direct `jcc L; R; L`). Braces are inserted around `R`
+        # and the run fuses into `if (<conjuncts>) then begin R end;`.
+        lab_idx = None
+        q = k
+        depth = 0
+        while q < len(items):
+            cand = items[q]
+            if cand.plabel and cand.defs == (target,) \
+                    and cand.text.strip() == f"L{target:04X}:":
+                if depth == 0:
+                    lab_idx = q
+                break
+            if cand.stmt and not cand.is_comment and cand.insn is None:
+                body_text = cand.text.strip()
+                if body_text == "begin":
+                    depth += 1
+                elif body_text == "end;":
+                    if depth == 0:
+                        return None
+                    depth -= 1
+                elif body_text == "repeat":
+                    depth += 1
+                elif body_text.startswith("until "):
+                    if depth == 0:
+                        return None
+                    depth -= 1
+            if cand.stmt and not cand.is_comment \
+                    and len(cand.refs) == 1 and cand.refs[0] == target \
+                    and _GOTO_LINE_RE.match(cand.text.strip()):
+                return None
+            q += 1
+        if lab_idx is None or lab_idx <= k:
+            return None
+        indent = line.text[:len(line.text) - len(line.text.lstrip())]
+        parts_text = " and ".join(f"({part})" for part in parts) \
+            if len(parts) > 1 else parts[0]
+        merged = indent + "if " + parts_text + " then"
+        if len(merged) > 120:
+            return None
+        begin_line = _Line(indent + "  begin", stmt=True)
+        end_line = _Line(indent + "end;", stmt=True)
+        span: Optional[Tuple[int, int]] = None
+        for candidate in spans:
+            if candidate is not None:
+                span = candidate if span is None else (
+                    min(span[0], candidate[0]), max(span[1], candidate[1]))
+        removed = sum(_line_cost(items[gone], def_index, gone)
+                      for gone in gotos)
+        base = nbytes + 1.5 + _cond_extra(merged) + 7.0
+        return (idx, parts, [g for g in gotos if g != idx], (), nbytes,
+                span, removed - base, merged,
+                (begin_line, end_line, items[lab_idx]))
         return None
     pos = k + 1
     if items[pos].text.strip() == "begin":
@@ -5776,7 +6080,23 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
             return None
     if pos + 1 >= len(items):
         return None
-    lab = items[pos + 1]
+    # Trailing closers of enclosing structured gates stay in place
+    # (their `end;` lines emit nothing), so the label may sit past
+    # them: `if H then begin <pair> end; L:` keeps H's braces as
+    # the fused statement's, and every false branch still targets
+    # the label's byte.
+    q = pos + 1
+    while q < len(items):
+        closer = items[q]
+        if closer.stmt and not closer.is_comment \
+                and closer.insn is None \
+                and closer.text.strip() == "end;":
+            q += 1
+            continue
+        break
+    if q >= len(items):
+        return None
+    lab = items[q]
     if not lab.plabel or lab.defs != (target,) \
             or lab.text.strip() != f"L{target:04X}:":
         return None
@@ -5803,10 +6123,10 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
     base = nbytes + 1.5 + _cond_extra(
         "if " + " and ".join(f"({part})" for part in parts) + " then")
     base += 2.0 * len(refs)
-    return (k, parts, gotos, refs, nbytes, span, removed - base)
+    return (k, parts, gotos, refs, nbytes, span, removed - base, None, None)
 
 
-def _fuse_and_ifs(items: List[_Line], excluded: Set[str]) -> None:
+def _fuse_and_ifs(items: List[_Line], excluded: Set[str], data=None) -> None:
     """Fuse nested `if...then begin...end` into `and` chains, in place.
 
     A braced `if` whose body is exactly one braced `if` becomes a
@@ -5832,28 +6152,41 @@ def _fuse_and_ifs(items: List[_Line], excluded: Set[str]) -> None:
                 def_index[target] = idx
         i = len(items) - 1
         while i >= 0:
-            outer = _and_fusion_at(items, i, def_index, excluded)
+            outer = _and_fusion_at(items, i, def_index, excluded,
+                                   data)
             if outer is None:
                 i -= 1
                 continue
-            o_hdr, parts, drop, refs, nbytes, span, extra = outer
+            (o_hdr, parts, drop, refs, nbytes, span, extra, text,
+             insert) = outer
             fused = items[o_hdr]
-            fused.text = (" " * (len(fused.text) - len(fused.text.lstrip()))
-                          + "if " + " and ".join(f"({part})" for part in parts)
-                          + " then")
+            if text is None:
+                text = (" " * (len(fused.text) - len(fused.text.lstrip()))
+                        + "if " + " and ".join(f"({part})" for part in parts)
+                        + " then")
+                fused.and_parts = tuple(parts)
+            fused.text = text
             fused.nbytes = nbytes
             fused.refs = refs
             fused.span = span
-            fused.and_parts = tuple(parts)
             fused.extra_cost = extra
             for pos in sorted(drop, reverse=True):
                 del items[pos]
+            if insert is not None:
+                begin_line, end_line, before = insert
+                at = next((i2 for i2, ln in enumerate(items)
+                           if ln is before), None)
+                if at is not None:
+                    items.insert(at, end_line)
+                fused_at = next(i2 for i2, ln in enumerate(items)
+                                if ln is fused)
+                items.insert(fused_at + 1, begin_line)
             changed = True
             i = o_hdr - 1
 
 
 def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
-                   excluded: Set[str]
+                   excluded: Set[str], data=None
                    ) -> Optional[Tuple[int, List[str], List[int],
                                        Tuple[int, ...], int,
                                        Optional[Tuple[int, int]], float]]:
@@ -5874,9 +6207,15 @@ def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
         return bool(line.stmt) and not line.is_comment \
             and line.insn is None and not line.defs \
             and line.text.strip() == word
-    pair = _goto_pair_fusion_at(items, idx, def_index, excluded)
+    pair = _goto_pair_fusion_at(items, idx, def_index, excluded, data)
     if pair is not None:
         return pair
+    merged = _goto_jmp_merge_at(items, idx, def_index, data)
+    if merged is not None:
+        return merged
+    andgoto = _goto_and_fusion_at(items, idx, def_index, data)
+    if andgoto is not None:
+        return andgoto
     if idx + 5 >= len(items):
         return None
     outer, obeg, inner, ibeg = (items[idx], items[idx + 1],
@@ -5937,7 +6276,8 @@ def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
     base = nbytes + 1.5 + _cond_extra(
         "if " + " and ".join(f"({part})" for part in parts) + " then")
     base += 2.0 * len(refs)
-    return (idx, parts, doomed, refs, nbytes, span, removed - base)
+    return (idx, parts, doomed, refs, nbytes, span, removed - base, None,
+            None)
 
 
 def _goto_merged_id(text: str, head: _Line, jmp: _Line) -> _Line:
