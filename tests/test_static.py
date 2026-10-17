@@ -792,7 +792,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2442, 2080)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2511, 1811)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -4842,6 +4842,60 @@ def test_word_arith_shapes(bombki_analysis):
     assert counts["units"] == [22, 66, 199]
 
 
+def test_chunk_word_arith_assigns(bombki_bundle):
+    """Pre-entry word arithmetic: chunk statements over ARTOP shapes.
+
+    The chunk family reads the shared word_arith_assign site map
+    (test_word_arith_shapes maps the shapes) and renders
+    `G := G +/- N` and `G := A +/- B`: constants sign by the
+    destination kind (the unit emitter's attempt_word_arith rule),
+    variable addends must share the source's kind (mixed pairs
+    widen under TPC, probe ARTOP3), and both ends must be modeled
+    word/Integer variables. Jump targets inside the shape, plain
+    pieces and lines past 120 columns keep the arms as data (the
+    shared _qualify_shape_sites gates). BOMBKI anchors: the
+    top-of-code counter, an inc/dec pair spelling, and a
+    unit-variable addend.
+    """
+    from tpdecomp.reconstruct import _qualify_chunk_arith_sites
+    var_names = {0x52: ("G0052", "integer"),
+                 0x54: ("G0054", "word"),
+                 0x56: ("G0056", "word")}
+    got = _qualify_chunk_arith_sites(
+        {0x100: (0x52, 0x52, "+", 0x8000, True, 9)}, var_names,
+        set(), [(0, 0x10000)], set())
+    assert [line for lines, _, _ in got.values() for line in lines] \
+        == ["  G0052 := G0052 + -32768;"]
+    got = _qualify_chunk_arith_sites(
+        {0x100: (0x54, 0x54, "+", 0x8000, True, 9)}, var_names,
+        set(), [(0, 0x10000)], set())
+    assert [line for lines, _, _ in got.values() for line in lines] \
+        == ["  G0054 := G0054 + 32768;"]
+    same = {0x100: (0x56, 0x54, "+", 0x56, False, 10)}
+    got = _qualify_chunk_arith_sites(same, var_names,
+                                     set(), [(0, 0x10000)], set())
+    assert [line for lines, _, _ in got.values() for line in lines] \
+        == ["  G0056 := G0054 + G0056;"]
+    # Mixed kinds widen (ARTOP3), unknown ends and interior
+    # jump targets are not safe, plain pieces keep their arms.
+    assert _qualify_chunk_arith_sites(
+        {0x100: (0x52, 0x52, "+", 0x56, False, 10)}, var_names,
+        set(), [(0, 0x10000)], set()) == {}
+    assert _qualify_chunk_arith_sites(
+        {0x100: (0x52, 0x99, "+", 1, True, 7)}, var_names,
+        set(), [(0, 0x10000)], set()) == {}
+    assert _qualify_chunk_arith_sites(
+        {0x100: (0x52, 0x52, "+", 1, True, 7)}, var_names,
+        {0x102}, [(0, 0x10000)], set()) == {}
+    assert _qualify_chunk_arith_sites(
+        {0x100: (0x52, 0x52, "+", 1, True, 7)}, var_names,
+        set(), [(0x100, 0x110)], {0x100}) == {}
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "G0062 := G0062 + 4;" in main
+    assert "TPD129D.G01C8 := TPD129D.G01C8 + TPD129D.G018C;" in main
+    assert "TPD129D.G0194 := TPD129D.G0194 - 1;" in main
+
+
 def test_num_cond_shapes(bombki_analysis):
     """Numeric then-only ifs: cmp plus skip jump, join past the header.
 
@@ -7403,7 +7457,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2442", "2080", "54.0"]
+    assert rows["BOMBKI.PAS"][:3] == ["2511", "1811", "58.1"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).

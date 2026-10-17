@@ -6213,3 +6213,21 @@ and (25, 0) throughout and are omitted.
   G0100/G0200 strings, ^T0300 pointer, the F-filler lists).
   BOMBKI ledger unchanged (main diffs 23411, all units 0-diff);
   full suite green (423 passed, 2 skipped).
+
+- Pre-entry word arithmetic 2026-10-17 (TODO emission round):
+  the chunk families now read `word_arith_assign` sites
+  (`_arith_sites` over the pre-entry groups, the units'
+  recognizer) through `_qualify_chunk_arith_sites`, rendering
+  `G := G +/- N;` / `G := A +/- B;` with the unit emitter's
+  rules (constants signed by the destination kind, same-kind
+  variable addends, 120-column cap, shared
+  `_qualify_shape_sites` gates). BOMBKI: 110 raw pre-entry
+  shapes, 69 convert (the rest gated on unknown/mixed names,
+  plain spans, or line length); the `B024C[9] < 0` body's
+  counter is now `G0062 := G0062 + 4;`. Byte-neutral by
+  construction (probe ARTOP banks the shape): the de.py
+  project-diff stays 23411 and the DOSBox bundle gate is
+  green; the render drops 269 asm lines (2080 -> 1811) as the
+  converted pieces also qualify as plain. Test:
+  test_chunk_word_arith_assigns (synthetic qualifier cases +
+  BOMBKI anchors); ratio pin moved to (2511, 1811).

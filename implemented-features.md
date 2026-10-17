@@ -1615,3 +1615,22 @@ cell kind) ships with `--conservative-bytes` /
 still the default pending the unit-side consumer sweep
 and a +32-byte main deviation (render diff = exactly the
 cast suppressions) - see TODO.
+
+## Pre-entry word arithmetic (TP 7.0)
+
+The chunk families take `G := G +/- N;` and `G := A +/- B;`
+over the units' `word_arith_assign` shapes (`mov ax, [src]`
+plus add/sub immediate, inc/dec pair, or same-shape variable
+addend, then `mov [dst], ax`): `_arith_sites` scans the
+pre-entry groups and `_qualify_chunk_arith_sites` renders one
+statement per site, both ends modeled word/Integer variables,
+constants signed by the destination kind (the unit
+`attempt_word_arith` rule), variable addends same-kind
+(mixed pairs widen, probe ARTOP3), line fits 120 columns, no
+jump inside the shape, one non-plain span (shared
+`_qualify_shape_sites` gates). BOMBKI has 110 raw pre-entry
+shapes and 69 convert - the `B024C[9] < 0` body's counter
+included; statements recompile to the same bytes (probe
+ARTOP), so the diff ledger is unchanged (23411) while the
+render loses 269 asm lines (2080 -> 1811) as converted pieces
+also qualify as plain.

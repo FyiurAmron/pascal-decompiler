@@ -6,11 +6,6 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 ## Remaining work
 
 - Emission polish round 2:
-  - Trivial pre-entry arithmetic: `mov ax, [G] ; add ax, N ;
-    mov [G], ax` stays assembler in pre-entry pieces (26 sites in
-    BOMBKI, e.g. the `B024C[9] < 0` body) - port the units'
-    `word_arith_assign` row into the pre-entry chunk families
-    (`G := G + N;`, probe ARTOP banks the shape).
   - Long-compare residue in the main: no goto twin for long rows
     (relation names, unprobed lowering), the far forms the units
     handle (`attempt_long_far`, LN10) are not wired in, so 18
