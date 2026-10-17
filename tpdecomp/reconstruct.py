@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, List, Optional, Seq
 from .detect import Artifact, detect
 from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
+                     long_cond,
                      byte_add_word, byte_const_assign, byte_self_arith,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
@@ -1084,8 +1085,10 @@ def _num_cond_sites(data: bytes, relocs: Set[int],
                       ) -> Dict[int, tuple]:
     """Numeric compare-and-skip sites of a pre-entry.
 
-    Returns {addr: num_cond hit} for the mem/reg short forms
-    (see disasm.num_cond); je-over far lowerings stay out
+    Returns {addr: num_cond hit} for the mem/reg short forms and
+    the hi:lo long compares (see disasm.num_cond; the long rows
+    render through the modeled LongInt pair, so units and main
+    share the idiom); je-over far lowerings stay out
     (dispatch/far machinery owns them). Callers qualify and
     filter like the other site maps.
     """
@@ -1095,8 +1098,15 @@ def _num_cond_sites(data: bytes, relocs: Set[int],
         for n in range(len(group)):
             if group[n].reloc:
                 continue
-            got = num_cond(group, n)
-            if got is None or got[0] not in ("mem", "reg"):
+            # The hi:lo LongInt shapes are tried first: their first
+            # `cmp hi ; jcc` pair also matches the short mem form,
+            # which would otherwise return the slice as a plain
+            # bodyless compare and strand the idiom (probe LN10
+            # family; the units converted it all along).
+            got = long_cond(group, n)
+            if got is None or got[0] != "long":
+                got = num_cond(group, n)
+            if got is None or got[0] not in ("mem", "reg", "long"):
                 continue
             sites[group[n].addr] = got
     return sites
@@ -1149,10 +1159,12 @@ def _qualify_chunk_num_conds(
         if len(line) > 127:
             continue
         goto_text = None
-        if jcc != "je-over":
+        if jcc != "je-over" and form != "long":
             # The taken meaning: the jump the site itself
             # writes (TAKEN-table spelling through the shared
-            # skip renderer, no duplicated kind rules).
+            # skip renderer, no duplicated kind rules). Long
+            # rows carry relation names, not mnemonics, and
+            # their shape is consumed whole - no goto twin.
             taken = if_cond_text(
                 (form, a, b, is_imm, width,
                  _TAKEN_TO_SKIP[jcc], target, length),
@@ -1162,7 +1174,7 @@ def _qualify_chunk_num_conds(
                              f"{_pascal_label_name(target)};")
                 if len(goto_text) > 127:
                     goto_text = None
-        if goto_text is None and jcc != "je-over":
+        if goto_text is None and jcc != "je-over" and form != "long":
             # Neither form spells: no structured render (the
             # body may carry jumps) and no goto twin - keep
             # the site out of the map entirely so it cannot
