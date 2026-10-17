@@ -6155,3 +6155,34 @@ and (25, 0) throughout and are omitted.
   later per-procedure pools; the parts need fewer/smarter cuts
   (TODO item 1). Left: AEFCh 'POWROT' record, D81Ch immediate,
   the F5C3h frame tail.
+
+- Emission optimizations 2026-10-17: three byte-neutral
+  renderer changes plus one gated model change, probes in
+  build/tmp/condidiom_probe.py rounds and SCAST:
+  (1) zero length tests render as the empty literal (`S = ''`
+  / `S <> ''`, probe LEN2: identical jne/je rows; `> 0`/`<= 0`
+  keep Length() - they lower to jbe/ja); three BOMBKI sites.
+  (2) disasm.long_cond takes priority over num_cond's short mem
+  form in the main's pre-entry scan (the units always used it):
+  BOMBKI's `cmp -1/jl/jg/cmp -0Ah/ja` money compare becomes
+  `if G021E <= -10 then begin ... end;`, byte-neutral (ledger
+  diffs unchanged); long rows get no goto twin and the rung
+  target sits at the shape end, so the label veto stays quiet.
+  (3) `--no-comments` + `reconstruct.set_comments` gate every
+  note (headers/regions/instructions/var comments); patch
+  audit markers stay. (4) ShortInt byte-run reading: probes
+  SCAST show every casted use (signed compare, equality,
+  Write, Read, store) compiles byte-identically with ShortInt
+  elements and no cast; BYTECMP already showed signed jumps
+  never target Bytes. `_signed_byte_refs` (signed-jump
+  evidence) intersected with `_safe_byte_refs` (compare/plain
+  mov uses only) marks runs, which then declare
+  `array[..] of ShortInt` with cast-free accesses; any other
+  use shape keeps the Byte reading. The machinery ships behind
+  `--conservative-bytes`; the conservative reading remains the
+  default because the unit-side renderers still reject the
+  shortint kind (TPD129D +16 bytes, 8712 diffs when flipped)
+  and the main shows an unexplained +32-byte deviation whose
+  render diff is exactly the cast suppressions. Full suite
+  green (423 passed) with the default; BOMBKI smoke 1.7s,
+  ledger diffs unchanged at 23411.

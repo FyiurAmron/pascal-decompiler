@@ -1552,3 +1552,56 @@ already lost their epilogue to _mark_plain, and any
 other `pop bp` is body code the appended epilogue does
 not cover. BOMBKI drops nine doubled sites, the first
 clean one at main:1404h.
+
+## Empty-literal length tests (TP 7.0)
+
+Zero tests on a string's length byte render as the empty
+literal instead of `Length()`: `Length(S) = 0` becomes
+`S = ''` (skips with jne) and `Length(S) <> 0` becomes
+`S <> ''` (skips with je), exactly the `Length()` rows
+(probe LEN2 in build/tmp/condidiom_probe.py rounds;
+`Length(S) > 0`/`<= 0` skip with jbe/ja and keep the
+Length() spelling). BOMBKI and TPD129D convert three
+sites byte-neutrally.
+
+## LongInt compares in the main pre-entry (TP 7.0)
+
+The hi:lo LongInt if recognizer (disasm.long_cond) took
+priority over the short mem form in the main's pre-entry
+site scan (the units' scan already used it): the shape's
+leading `cmp hi ; jcc` pair also matched a plain bodyless
+compare, which stranded the idiom as assembler bytes.
+Long rows get no goto twin (they carry relation names,
+not mnemonics; the shape is consumed whole), and the
+internal rung target sits at the shape's end so the
+label veto never fires. BOMBKI converts one site
+(`if G021E <= -10 then`, the `cmp -1 ; jl ; jg ; cmp
+-0Ah ; ja` shape) byte-neutrally; 18 further long sites
+qualify but keep their bytes where the emitter declines.
+
+## Comment controls (TP 7.0)
+
+`--no-comments` suppresses every explanatory `{ ... }`
+note (headers, region notes, instruction notes, var
+comments) without touching bytes, declarations or the
+`{ patch ... }` audit markers. The module-level
+`reconstruct.set_comments` toggle gates the same paths
+for library users; `comments_enabled()` reads it.
+
+## ShortInt byte-run reading (TP 7.0)
+
+A byte run whose cells are referenced only by compare and
+plain mov shapes and carry signed-jump evidence is a
+ShortInt element run, not a Byte array: the declaration
+becomes `array[..] of ShortInt` and accesses drop the
+`ShortInt(...)` cast (probe SCAST: signed compares,
+equality, Write, Read and stores all compile
+byte-identically; BYTECMP proves signed jumps never
+target Bytes). Cells with any other use shape keep the
+Byte reading, cast and all. The machinery (`_signed_byte_refs`
++ `_safe_byte_refs` + the shbytes run kind + the shortint
+cell kind) ships with `--conservative-bytes` /
+`set_conservative_bytes`; the conservative reading is
+still the default pending the unit-side consumer sweep
+and a +32-byte main deviation (render diff = exactly the
+cast suppressions) - see TODO.

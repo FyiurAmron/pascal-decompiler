@@ -5,6 +5,23 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 ## Remaining work
 
+- Emission polish round 2:
+  - Trivial pre-entry arithmetic: `mov ax, [G] ; add ax, N ;
+    mov [G], ax` stays assembler in pre-entry pieces (26 sites in
+    BOMBKI, e.g. the `B024C[9] < 0` body) - port the units'
+    `word_arith_assign` row into the pre-entry chunk families
+    (`G := G + N;`, probe ARTOP banks the shape).
+  - Unit comments: unit PAS files carry no notes (no header,
+    no `{ ds:.. }` var comments, no instruction notes); mirror
+    the main's comment emission in unit_reconstruct (respecting
+    the new `--no-comments` flag).
+  - Flip the ShortInt byte-run default (`set_conservative_bytes(
+    False)`): patch the unit-side renderers for the `shortint`
+    kind (decl + acceptance checks), then chase the +32-byte
+    main deviation (render diff = exactly the cast suppressions;
+    candidate: an unprobed value/compare shape on the cells).
+    `--conservative-bytes` keeps today's byte-perfect reading.
+
 1. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal (driven by item 4).
    - Main segment (original 62928 bytes): keep the fewest trial-linked parts
