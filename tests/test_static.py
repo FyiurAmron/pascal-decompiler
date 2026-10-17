@@ -8413,6 +8413,23 @@ def test_chunk_numeric_if_family(bombki_bundle, bombki_analysis):
         "  end;" in main
 
 
+def test_otchlan_var_section_flavors(otchlan_bundle, otchlan_text):
+    """The single-file and bundle mains declare different var flavors.
+
+    The bundle main is carved against the host unit's record
+    (`var_carve`), so OTCHLAN's main stays varless where the units
+    own the data bytes; a `--only-main` render has no host and
+    derives the pre-entry's own section (F0052 gap filler, G00C4
+    first). Intended divergence, pinned here: the single-file render
+    is a self-contained preview, not a linkable part (see the
+    comment at the emission site in reconstruct()).
+    """
+    assert "\nvar\n" in otchlan_text
+    assert "  F0052: array[0..113] of Byte;" in otchlan_text
+    assert "  G00C4: Word;" in otchlan_text
+    assert "\nvar\n" not in otchlan_bundle["OTCHLAN.PAS"]
+
+
 def test_ledger_uses_tpu_row():
     """Minted unit TPUs carry the ledger row; wrappers stay silent.
 

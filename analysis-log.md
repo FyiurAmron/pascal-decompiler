@@ -6371,3 +6371,46 @@ and (25, 0) throughout and are omitted.
   broke OTCHLAN's label machinery (Error 3/82 on the 531F/501Ah
   shared-target classes), so it was reverted; the approach and
   the blockers are recorded in TODO.
+
+- TODO item 4 close-out 2026-10-18: the statement-pattern item's
+  convertible work is complete. Resolved/verified: the OTCHLAN
+  var-section flavor divergence is intended and documented - the
+  single-file render has no host and derives the pre-entry's own
+  section (F0052 filler, G00C4 first), while the bundle main is
+  carved against the host's record and stays varless; pinned by
+  test_otchlan_var_section_flavors with the comment at the emission
+  site. Re-verified before deleting the Write-residue bullet: zero
+  Write_*/Random_*/Str_* helper names across all BOMBKI and OTCHLAN
+  renders, 661 native Write/WriteLn statements in BOMBKI's main. Remaining
+  sub-bullets are blocked with reasons, not convertible work:
+  LongInt/shift/mul/div has no coherent family (blocked-write
+  argument promotions; unit singletons; queued behind demand), and
+  the loops-escaping-their-outers residue needs unit-gotoif
+  machinery, a byte kind for byte chains, computed-compare support,
+  or is doctrine (the bool-helper alias).
+
+- TODO item 4 residuals, contested and counted 2026-10-18: the
+  earlier "no family left to convert" wording was wrong - leftover
+  instances exist. Census against the current renders (asm blocks,
+  mnemonics shl/shr/mul/div/adc/sbb): BOMBKI's main carries 3 shl,
+  12 sbb, 5 adc, 2 idiv, 1 mul. CORRECTION: OTCHLAN's main counts
+  (175 shl, 144 mul, 8 adc, 4 sbb) are item 3's unfinished
+  conversion, not unit asm; the units' figures (D57 81/23,
+  13ED 11/44, 17C6 29/78) are the parked/partial spans of items
+  2/6. Two BOMBKI classes dissected:
+  (1) the 25Dh cell block - `B024C[17] := B024C[17] + G018C*3 - 9`
+  (the *3 strength-reduced via si/shift), blocked by the missing
+  byte-var kind AND by the original's reverse-ModRM encodings
+  (8B F0 / 8B D0 / 03 C2; our assembler canonicalizes to
+  89 C6 / 89 C2 / 01 D0) that no probed 7.01 spelling reproduces
+  (the 2026-10-05 different-compiler attribution is a working
+  theory, not a fact; bytes stay db'd inline); (2) plain-
+  piece numeric/LongInt ifs - 109 qualified sites (96 short, 13
+  long/far LN10) that the chunk arm converts but the plain arm
+  never did. A trial plain-arm family (same rows, straight-body
+  structured/else twin) converted ~357 asm lines but regressed
+  the ledger 22315 -> 26139 even after excluding the long rows:
+  statements inside plain pieces re-order the piece's literal
+  pool (the 8C00h-0xBD00h layout hazard), so the plain arm needs
+  the record/hoist machinery first. Trial reverted; TODO's
+  residual note now carries the counts and blockers.

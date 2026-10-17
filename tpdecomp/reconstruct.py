@@ -10265,6 +10265,15 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                         for line in group if line.stmt)
             progress(f"groups: {len(pre_groups)} pre-entry, "
                      f"{len(body_groups)} body, {stmts} statements")
+        # Without a host unit (the single-file render, or a bundle
+        # with no carved host) the main declares the pre-entry's own
+        # cells: a self-contained preview must read sanely. The
+        # bundle's main is carved against the host's record
+        # (`var_carve` above), so it stays varless where the units
+        # own the bytes - OTCHLAN's `--only-main` render derives
+        # F0052/G00C4 while the bundle main has no var section
+        # (test_otchlan_var_section_flavors pins the intended
+        # divergence).
         if global_unit is None and var_items and var_items[0][1] == 0x52 \
                 and not _visible_file_io(pre_groups, body_groups):
             var_items = [("pad", 0x50, 2)] + var_items

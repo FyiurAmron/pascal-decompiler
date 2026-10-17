@@ -90,23 +90,41 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    anchored tests; every converted group trial-links through the bundle gate,
    which has the last word over the Error-124 estimate. Runtime-helper entry
    shapes live in `tpdecomp/helpers.py`.
-   - Align the OTCHLAN var-section flavors: the bundle main stays varless
-     (the model rejects it) while the `--only-main` single-file render
-     derives a main section (F0052 gap filler, G00C4 first) - either teach
-     the single-file path the same rejection or document the divergence as
-     intended.
-   - Body `Write`/`WriteLn` residue: sub/mul/shl values, explicit widths,
-     LongInt pairs and ShortInt-cast bytes convert. Chunk multi-group writes
-     convert too (137 statements, owned drops only), incl. add/sub-imm, shl
-     x2, inc-pair, LongInt-pair, ShortInt-cast, div-1-fold, long-mul,
-     random-minus and direction-bit dx values. No Write-value residue
-     remains (all Write-family helpers read zero, no opaque long
-     values in output).
-   - Longint/shift/mul/div: no coherent family (body sites are blocked-write
-     argument promotions; unit residue is singletons). Queued behind demand.
-   - Loops escaping their outers (main block; unit near-form exits landed):
-     residues are labeled entry (needs unit-gotoif machinery), byte chains (no
-     byte kind), computed compares, and one bool-helper alias (doctrine).
+   - Residual instances, counted against the current renders (each
+     with a named blocker). BOMBKI's main asm carries 3 shl, 12 sbb,
+     5 adc, 2 idiv, 1 mul; OTCHLAN's main (175 shl, 144 mul, 8 adc,
+     4 sbb) is item 3's unfinished conversion, and the units' asm
+     (D57 81 shl/23 mul, 13ED 11/44, 17C6 29/78) is parked/partial
+     spans (items 2/6) - neither is an item-4 family:
+     - Plain-piece numeric/LongInt ifs: 109 qualified sites in
+       BOMBKI's main (96 short rows, 13 long/far LN10 rows) stay
+       asm. The chunk arm converts the same rows; wiring the plain
+       arm converted 357 asm lines but regressed the ledger
+       22315 -> 26139 (even with the long rows excluded: statements
+       inside a plain piece re-order its literal pool - the
+       8C00h-0xBD00h layout item), so it was reverted. The long far
+       forms thread transfers through the header, which only the
+       structured chunk path carries. Needs the plain-piece
+       record/hoist machinery first.
+     - Byte-variable arithmetic (the byte-kind gap example):
+       BOMBKI's B024C[17] block is `B024C[17] := B024C[17] +
+       G018C*3 - 9` (the original compiler strength-reduced *3 into
+       si/shift temps). Two blockers: no byte-var kind models the
+       cell, and the original's three reverse-ModRM encodings
+       (8B F0 mov si,ax / 8B D0 mov dx,ax / 03 C2 add ax,dx) have
+       no probed 7.01 spelling - our assembler's canonical forms
+       are 89 C6 / 89 C2 / 01 D0 - at 27 such sites (log
+       2026-10-05; the different-compiler attribution there is a
+       working theory, not a fact). The bytes stay db'd inline, and
+       a converted statement would recompile with canonical forms,
+       so the block stays asm.
+     - Longint/shift/mul/div standalone: no coherent family (body
+       sites are blocked-write argument promotions; unit residue is
+       singletons). Queued behind demand.
+     - Loops escaping their outers (main block; unit near-form exits
+       landed): labeled entry (needs unit-gotoif machinery), byte
+       chains (no byte kind), computed compares, one bool-helper
+       alias (doctrine).
 
 5. Calls and units.
    - OTCHLAN entry rebasing (blocked on item 3's remaining image/entry work

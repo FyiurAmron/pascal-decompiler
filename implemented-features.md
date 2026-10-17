@@ -1737,3 +1737,15 @@ conversions carry `shape_insns`, so `assembler;` pieces dissolve
 them back to `call Pxxxx` exactly as the fallback arm would
 (note-bearing far relocs dissolve to their db bytes), keeping
 OTCHLAN's byte diff at its 40573 baseline.
+
+## Var-section flavors (single-file vs bundle)
+
+The single-file render and the bundle's main declare different
+var flavors by design. A `--only-main` render has no host unit,
+so it derives the pre-entry's own section (a self-contained
+preview must read sanely; OTCHLAN derives `F0052` gap filler and
+`G00C4` first). The bundle's main is carved against the host
+unit's record (`var_carve`), so wherever the units own the data
+bytes the main stays varless (OTCHLAN's bundle main has no var
+section). test_otchlan_var_section_flavors pins both flavors;
+the emission site carries the comment.
