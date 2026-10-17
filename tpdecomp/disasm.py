@@ -3591,6 +3591,80 @@ def long_arith_assign(insns: List[Insn], index: int
         sum(len(ins.raw) for ins in window)
 
 
+def expr_store_assign(insns: List[Insn], index: int) -> Optional[Tuple]:
+    """(dst, first, ops, byte length) for a word expression store, else None.
+
+    Item 4 statement catalog. `first` is ("imm", value) or ("var",
+    offset); `ops` is a tuple of ("mul", offset) / ("shl2", None) /
+    ("add", imm) / ("sub", imm) / ("addv", offset) / ("subv",
+    offset). The shapes are what TPC emits per source spelling
+    (probes EXPR/EXPR2 in build/tmp/expr_probe.py and
+    expr2_probe.py):
+
+        mov ax, imm16 ; mul [v] ; add [w] ; mov [d], ax
+            (D := C * V + W - C rides only on mul)
+        mov ax, [s] ; add [u] ; add [v] ; sub imm ; mov [d], ax
+            (D := S + U + V - C, any mix of the ops repeating)
+        mov ax, [s] ; shl ax, 1 ; add [w] ; sub imm ;
+            mov [d], ax                       (D := S * 2 + W - C)
+        mov ax, [s] ; mul [v] ; mov [d], ax   (A * B)
+        mov ax, [s] ; shl ax, 1 ; mov [d], ax (A * 2)
+
+    TPC reorders a leading constant onto the variable (`C + A`
+    compiles to the variable-first form, probe EXPR), so an imm
+    first term followed by anything but `mul` declines: those
+    bytes never come from TPC. All operands are absolute data
+    addresses, so any relocated instruction declines. The caller
+    checks the kinds (same-kind operands only: a mixed
+    word/integer chain widens to 32 bits, probes ARTOP3/EXPR2)
+    and renders the source spelling back. The one-op forms share
+    their opening pair with the shorter word shapes, so the
+    caller claims this where they do not.
+    """
+    if index + 2 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov":
+        return None
+    if first.raw[:1] == b"\xb8" and len(first.raw) == 3:
+        start: Tuple[str, Optional[int]] = (
+            "imm", int.from_bytes(first.raw[1:3], "little"))
+    elif first.raw[:1] == b"\xa1" and len(first.raw) == 3:
+        start = ("var", int.from_bytes(first.raw[1:3], "little"))
+    else:
+        return None
+    ops: List[Tuple[str, Optional[int]]] = []
+    pos = index + 1
+    while pos < len(insns) and len(ops) <= 8:
+        ins = insns[pos]
+        if ins.reloc:
+            return None
+        raw = ins.raw
+        if raw[:1] == b"\xa3":
+            if len(raw) != 3 or not ops:
+                return None
+            if start[0] == "imm" and ops[0][0] != "mul":
+                return None
+            return (int.from_bytes(raw[1:3], "little"), start, tuple(ops),
+                    ins.end - first.addr)
+        if raw[:1] == b"\x05" and len(raw) == 3:
+            ops.append(("add", int.from_bytes(raw[1:3], "little")))
+        elif raw[:1] == b"\x2d" and len(raw) == 3:
+            ops.append(("sub", int.from_bytes(raw[1:3], "little")))
+        elif raw[:2] == b"\x03\x06" and len(raw) == 4:
+            ops.append(("addv", int.from_bytes(raw[2:4], "little")))
+        elif raw[:2] == b"\x2b\x06" and len(raw) == 4:
+            ops.append(("subv", int.from_bytes(raw[2:4], "little")))
+        elif raw[:2] == b"\xd1\xe0" and len(raw) == 2:
+            ops.append(("shl2", None))
+        elif raw[:2] == b"\xf7\x26" and len(raw) == 4:
+            ops.append(("mul", int.from_bytes(raw[2:4], "little")))
+        else:
+            return None
+        pos += 1
+    return None
+
+
 def long_random_assign(insns: List[Insn], index: int,
                        helpers: Dict[int, HelperShape]
                        ) -> Optional[Tuple]:

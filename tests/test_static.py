@@ -792,7 +792,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2576, 1663)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2580, 1636)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -4975,6 +4975,71 @@ def test_chunk_trivial_shapes(bombki_bundle):
     assert "TPD129D.G0668 := 0;" in main
 
 
+def test_chunk_expr_stores(bombki_bundle, bombki_analysis):
+    """Multi-op word expression stores render as Pascal expressions.
+
+    Probes EXPR/EXPR2 in build/tmp/expr_probe.py and
+    expr2_probe.py bank every spelling: `D := C * V + W`
+    (constant-first mul), `D := S + U + V - C` chains,
+    `D := S * 2 + W - C` (shl 1), `A * B`, `A * 2`; TPC reorders
+    a leading `+` constant onto the variable, so the recognizer
+    admits an imm first term only onto `mul`. Same-kind operands
+    only (a mixed word/integer chain widens to 32 bits, probe
+    EXPR2); constant addends sign by the destination kind. The
+    game anchors below are the four pasted bodies; the ledger
+    holds (statements recompile to the same bytes).
+    """
+    from tpdecomp.disasm import disassemble, expr_store_assign
+    from tpdecomp.reconstruct import _qualify_chunk_expr_sites
+
+    def at(hexbytes):
+        return disassemble(bytes.fromhex(hexbytes), 0, set())
+
+    mul = at("b8 0a 00 f7 26 c4 01 03 06 c2 01 a3 6e 00")
+    assert expr_store_assign(mul, 0) == \
+        (0x6E, ("imm", 10), (("mul", 0x1C4), ("addv", 0x1C2)), 14)
+    chain = at("a1 ce 01 03 06 8c 01 03 06 90 01 2d 05 00 a3 ce 01")
+    assert expr_store_assign(chain, 0) == \
+        (0x1CE, ("var", 0x1CE),
+         (("addv", 0x18C), ("addv", 0x190), ("sub", 5)), 17)
+    dbl = at("a1 8c 01 d1 e0 03 06 78 00 2d 03 00 a3 78 00")
+    assert expr_store_assign(dbl, 0) == \
+        (0x78, ("var", 0x18C),
+         (("shl2", None), ("addv", 0x78), ("sub", 3)), 15)
+    # A leading constant with a non-mul op never comes from TPC.
+    assert expr_store_assign(at("b8 0a 00 05 0a 00 a3 50 00"), 0) is None
+    # A copy has no ops; one-op forms still match.
+    assert expr_store_assign(at("a1 52 00 a3 50 00"), 0) is None
+    assert expr_store_assign(at("a1 52 00 f7 26 54 00 a3 50 00"), 0) == \
+        (0x50, ("var", 0x52), (("mul", 0x54),), 10)
+    var_names = {0x6E: ("G006E", "word"), 0x1C4: ("G01C4", "word"),
+                 0x1C2: ("G01C2", "word"),
+                 0x1CE: ("G01CE", "word"), 0x18C: ("G018C", "word"),
+                 0x190: ("G0190", "word"),
+                 0x78: ("G0078", "word")}
+    got = _qualify_chunk_expr_sites(
+        {0x100: (0x6E, ("imm", 10), (("mul", 0x1C4),
+                                     ("addv", 0x1C2)), 14)},
+        var_names, set(), [(0, 0x10000)], set())
+    assert [line for lines, _, _ in got.values() for line in lines] \
+        == ["  G006E := 10 * G01C4 + G01C2;"]
+    # Mixed kinds widen (probe ARTOP3/EXPR2): a Word operand under
+    # an Integer destination declines.
+    mixed = dict(var_names)
+    mixed[0x6E] = ("G006E", "integer")
+    assert _qualify_chunk_expr_sites(
+        {0x100: (0x6E, ("imm", 10), (("mul", 0x1C4),
+                                     ("addv", 0x1C2)), 14)},
+        mixed, set(), [(0, 0x10000)], set()) == {}
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "G006E := 10 * TPD129D.G01C4 + TPD129D.G01C2;" in main
+    assert ("TPD129D.G01CE := TPD129D.G01CE + TPD129D.G018C + "
+            "TPD129D.G0190 - 5;") in main
+    assert "G0078 := TPD129D.G018C * 2 + G0078 - 3;" in main
+    assert ("TPD129D.G01C6 := TPD129D.G01C6 + TPD129D.G018C + "
+            "TPD129D.G0190 - 14;") in main
+
+
 def test_trivial_jump_conversion():
     """Lone asm jumps render as `goto` statements (probes V1-V3, LP2).
 
@@ -7603,7 +7668,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2576", "1663", "60.8"]
+    assert rows["BOMBKI.PAS"][:3] == ["2580", "1636", "61.2"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).

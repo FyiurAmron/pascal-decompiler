@@ -1685,3 +1685,20 @@ original's nested shape (BOMBKI's 873Eh ladders), and the main
 diff ledger drops from 23411 to 22315 in one step (OTCHLAN
 40632 -> 40573, its layout pins untouched). BOMBKI converts 14
 lone jumps, OTCHLAN 149.
+
+## Multi-op word expressions (TP 7.0)
+
+The chunk families take whole arithmetic chains: `G := 10 * A + B`
+(constant-first mul), `G := G + A + B - 5` (multi-term chains),
+`G := A * 2 + G - 3` (doubled term), and the one-op forms the
+shorter arms do not take (`A * B`, `A * 2`). Probes EXPR/EXPR2 in
+build/tmp/expr_probe.py and expr2_probe.py bank every spelling:
+TPC reorders a leading `+` constant onto the variable (`10 + A`
+compiles variable-first), so the recognizer admits an imm first
+term only onto `mul` - those other bytes never come from TPC.
+Same-kind operands only: a mixed word/integer chain widens to 32
+bits (probes ARTOP3/EXPR2), constant addends sign by the
+destination kind, and a variable term must share the
+destination's kind. BOMBKI converts the four pasted bodies (the
+counter bump, the training chains, the doubled-term stores) with
+the diff ledger unchanged at 22315.

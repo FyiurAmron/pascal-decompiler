@@ -24,6 +24,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      long_arith_assign, long_const_assign, long_div_assign,
                      long_random_assign, long_sub_call_assign,
                      long_sub_random_assign,
+                     expr_store_assign,
                      num_cond, or_chain, random_call, randomize_call,
                      read_bare_call, read_int_call, read_str_call,
                      readln_call,
@@ -936,6 +937,25 @@ def _long_arith_sites(data: bytes, relocs: Set[int]
     return sites
 
 
+def _expr_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
+    """Word expression-store sites of a pre-entry: (dst, first, ops, len).
+
+    The disasm.expr_store_assign shapes (probes EXPR/EXPR2 in
+    build/tmp/expr_probe.py and expr2_probe.py): constant-mul
+    chains, multi-term add/sub chains, doubled terms and the
+    single-op forms the shorter families do not take. The caller
+    checks the operand kinds (same-kind only) and renders.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = expr_store_assign(group, n)
+            if got is not None:
+                sites[group[n].addr] = got
+    return sites
+
+
 def _trivial_pre_sites(data: bytes, relocs: Set[int],
                        unit_entries: Optional[Dict[int, Dict[int, str]]],
                        sigs: Optional[Dict[int, Dict[int, "Signature"]]],
@@ -1498,6 +1518,75 @@ def _qualify_chunk_word_copy_sites(
                 or sentry[1] not in ("word", "integer"):
             continue
         statement = f"  {dentry[0]} := {sentry[0]};"
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, ())
+    return qualified
+
+
+def _qualify_chunk_expr_sites(
+        sites: Dict[int, Tuple],
+        var_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list,
+        plain: Set[int]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """Word expression stores safe to convert in chunks.
+
+    Item 4 over the shared expr_store_assign shape (probes
+    EXPR/EXPR2): `D := C * V + W`, `D := S + U + V - C`,
+    `D := S * 2 + W - C`, `A * B` and `A * 2`, rendered back in
+    the byte order TPC emitted. The destination and every
+    variable operand must share one word/Integer kind (a mixed
+    chain widens to 32 bits, probes ARTOP3/EXPR2), a leading
+    constant stays raw (the recognizer admits it only onto
+    `mul`, so it fits a Word destination; Integer destinations
+    decline high values), and constant addends sign by the
+    destination kind like the other arithmetic arms. Only chunk
+    addresses land here; the shared label/span gates apply.
+    """
+    plain_ranges = [s for s in spans if s[0] in plain]
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, site in _qualify_shape_sites(
+            sites, targets, spans).items():
+        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
+            continue
+        dst, start, ops, length = site
+        dentry = var_names.get(dst)
+        if dentry is None or dentry[1] not in ("word", "integer"):
+            continue
+        kind = dentry[1]
+        parts: List[str] = []
+        if start[0] == "imm":
+            value = start[1]
+            if kind == "integer" and value >= 0x8000:
+                continue
+            parts.append(str(value))
+        else:
+            sentry = var_names.get(start[1])
+            if sentry is None or sentry[1] != kind:
+                continue
+            parts.append(sentry[0])
+        ok = True
+        for op, arg in ops:
+            if op in ("mul", "addv", "subv"):
+                ventry = var_names.get(arg)
+                if ventry is None or ventry[1] != kind:
+                    ok = False
+                    break
+                parts.append((" * " if op == "mul" else
+                              " + " if op == "addv" else " - ")
+                             + ventry[0])
+            elif op == "shl2":
+                parts.append(" * 2")
+            else:
+                value = arg
+                if kind == "integer" and value >= 0x8000:
+                    value -= 0x10000
+                parts.append((" + " if op == "add" else " - ")
+                             + str(value))
+        if not ok:
+            continue
+        statement = f"  {dentry[0]} := " + "".join(parts) + ";"
         if len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, ())
@@ -5772,6 +5861,9 @@ def _asm_groups_once(data: bytes,
             # halves. Plain pieces keep their arms.
             chunk_shapes: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
             for table in (
+                    _qualify_chunk_expr_sites(
+                        _expr_sites(split.pre_entry, pre_entry_relocs),
+                        var_names or {}, targets, spans, plain_spans),
                     _qualify_chunk_longarith_sites(
                         _long_arith_sites(split.pre_entry,
                                           pre_entry_relocs),

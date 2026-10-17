@@ -6277,3 +6277,22 @@ and (25, 0) throughout and are omitted.
   in BOMBKI's sources, 145 in OTCHLAN's main-only render; five
   G0564 cond-goto lines now render braced (pair fusion); ratio
   pins (2576, 1663). Full suite green (426 passed, 2 skipped).
+
+- Multi-op word expressions 2026-10-17 (emission round): chains
+  convert through disasm.expr_store_assign (probes EXPR/EXPR2 in
+  build/tmp/expr_probe.py and expr2_probe.py): `D := C * V + W`,
+  `D := S + U + V - C`, `D := S * 2 + W - C`, `A * B`, `A * 2`.
+  Probe findings: TPC reorders a leading `+` constant onto the
+  variable (`10 + A` banks variable-first), so an imm first term
+  is admitted only onto `mul`; same-kind Integer chains stay
+  16-bit while mixed word/integer chains widen to 32 bits
+  (ARTOP3/EXPR2); `* 2` is `shl ax, 1`; Integer multiplication
+  uses the unsigned `F7 /4` form too. Qualified via the same
+  kind rules as the other arithmetic arms (constants signed by
+  the destination kind); BOMBKI converts the four pasted bodies
+  (the `G006E := 10 * ...` mul, both training chains, the
+  doubled-term store) with the ledger unchanged (22315) and asm
+  lines 1663 -> 1636; OTCHLAN untouched (40573). Test:
+  test_chunk_expr_stores (recognizer + qualifier cases and the
+  four anchors); ratio pins moved to (2580, 1636). Full suite
+  green (427 passed, 2 skipped).
