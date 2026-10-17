@@ -792,7 +792,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2580, 1636)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2657, 1471)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -7064,7 +7064,7 @@ def test_stock_entries_promote_to_real_names(bombki_bundle, bombki_segments):
     assert "procedure ClrScr; far;" in stub
     assert "procedure P01CC" not in stub
     assert "procedure P000D; far;" in stub  # init keeps no proc name
-    assert "\n    call ClrScr" in bundle["BOMBKI.PAS"]
+    assert "\n  ClrScr;" in bundle["BOMBKI.PAS"]
 
 
 @pytest.mark.slow
@@ -7179,23 +7179,28 @@ def test_body_unit_calls_become_pascal_statements(bombki_bundle):
 
     Bare far calls to interface-declared unit entries lower to
     `Pxxxx;` (probe FARCALL in build/tmp/: identical far
-    transfer either way). System, demoted, and undeclared
-    targets keep their existing forms.
+    transfer either way). The pre-entry pieces convert the same
+    way now: signature-less game-unit entries convert on shape
+    alone (the units' rule; the bundle gate verifies every
+    conversion), so the pinned count covers body and pre-entry
+    calls alike. System, demoted, and undeclared targets keep
+    their existing forms.
     """
     import re
     mainsrc = bombki_bundle["BOMBKI.PAS"]
     stmts = [line.strip() for line in mainsrc.splitlines()
              if re.match(r"^P[0-9A-F]{4};$", line.strip())]
-    assert len(stmts) == 92
+    assert len(stmts) == 168
     declared = set()
-    for unit in ("TPD0F5D.PAS", "TPD129D.PAS"):
+    for name, text in bombki_bundle.items():
+        if not name.endswith(".PAS") or not isinstance(text, str):
+            continue
         declared.update(
             m.group(1) for m in re.finditer(
-                r"^procedure (P[0-9A-F]{4});$",
-                bombki_bundle[unit], re.M))
+                r"^procedure (P[0-9A-F]{4});$", text, re.M))
     for stmt in stmts:
         assert stmt[:-1] in declared
-    assert "    call ClrScr" in mainsrc.splitlines()
+    assert "  ClrScr;" in mainsrc.splitlines()
 
 
 @pytest.mark.slow
@@ -7739,7 +7744,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2580", "1636", "61.2"]
+    assert rows["BOMBKI.PAS"][:3] == ["2657", "1471", "64.4"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8931,7 +8936,7 @@ def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
     # The main owns the ds:0052..017E pool after the carve.
     assert "\nvar\n" in main
     assert "TPD129D.G0564" in main
-    assert "call P022B" in main
+    assert "P022B;" in main
     assert "TPDR1BC4 + 022Bh" not in main
     frameless_unit = bundle["_TPD1C0F.PAS"]
     for offset, entry in ((0x01CC, "ClrScr"), (0x0263, "TextColor"),

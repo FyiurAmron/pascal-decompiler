@@ -6319,3 +6319,26 @@ and (25, 0) throughout and are omitted.
 - TODO bookkeeping 2026-10-18: the `--no-comments` test-coverage
   bullet removed (the test landed in the long-twin commit); the
   emission-round list now holds only the ShortInt flip sweep.
+- Trivial far calls in the main 2026-10-17/18: the bridge's
+  chunks now render far calls as Pascal statements. The
+  signature-less path needed three fixes: (1) arity: the bridge
+  confirms the callee against the ACTIVE interface - OMF-backed
+  units declare their externals bare, and their harvested
+  signatures describe the audit copy, so project.reconstruct_
+  bundle builds a zeroed `bridge_ifaces` copy for the main's
+  check only (source-emitted units keep the real headers; the
+  expression-funcall families keep reading the unfiltered map);
+  (2) a preceding `push` declines the shape (adjacent setup
+  belongs to the call - the units' rule, 13ED:3CFB pushed at a
+  0-param routine); (3) the new statements carry `shape_insns`,
+  so asm-only spans dissolve them back to `call Pxxxx` (OTCHLAN
+  would otherwise re-lay: +1560 diffs), and the dissolution
+  mirrors the fallback arm exactly (note-bearing far relocs to
+  db bytes, bundled-segment calls keep the linkable spelling,
+  else plain asm). Result: BOMBKI 76 asm call lines -> 168
+  statements (P022B;, P0046;, P00FA;, P12D4;, ClrScr;), ledger
+  unchanged (22315); OTCHLAN compiles at its 40573 baseline with
+  Crt1 at 0x1B57; the bundle gate's P022B assertion moved to
+  the statement spelling. trivial_call's docstring updated
+  (the main no longer restricts itself to signature-backed
+  entries). Full suite green (429 passed, 2 skipped).

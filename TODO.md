@@ -7,14 +7,17 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 
 - Emission polish round 2:
   - Flip the ShortInt byte-run default (`set_conservative_bytes(
-    False)`): patch the unit-side renderers for the `shortint`
-    kind (decl + acceptance checks), then chase the +32-byte
-    main deviation (render diff = exactly the cast suppressions;
-    candidate: an unprobed value/compare shape on the cells).
-    The `ShortInt(B024C[d])` casts and the Byte decls disappear
-    with the flip; widening the safe use-shape classes past
-    compare/plain-mov needs probes per family.
-    `--conservative-bytes` keeps today's byte-perfect reading.
+    False)`): re-measured 2026-10-18 - the renderers decline the
+    `shortint` kind, so declined sites fall back to asm and the
+    pieces re-lay (TPD129D 0 -> 8712 diffs, BOMBKI 22315 ->
+    47806). The sweep: accept `shortint` in every byte-cell
+    acceptance check (`if_cond_text`'s byte branch, the unit
+    attempts, the byte-fed/value rows), drop the `ShortInt(...)`
+    casts for shortint-kind cells at the ~12 cast sites, and add
+    `Byte(cell)` for the UNSIGNED rows (a ShortInt-typed element
+    compares signed where the original jumps unsigned - unprobed,
+    needs a row-wise probe first). Only then does the flip become
+    byte-neutral; `--conservative-bytes` keeps today's reading.
 
 1. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal (driven by item 4).

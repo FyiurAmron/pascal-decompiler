@@ -842,9 +842,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                 break
         return delta
     # The observed 1BC4h far entry is exposed by its discovered unit
-    # procedure name; BASM uses that public directly instead of a base
-    # symbol plus a numeric offset.
-    assert "call P022B" in sources["BOMBKI"]
+    # procedure name; the rendered call names that public directly
+    # instead of a base symbol plus a numeric offset.
+    assert "P022B;" in sources["BOMBKI"]
     # The call itself keeps its bytes; only its segment word
     # follows the link (anchored at that word's own reloc; body
     # _C splits grow the main segment, so the unit paragraphs

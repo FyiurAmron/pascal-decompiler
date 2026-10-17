@@ -1814,13 +1814,16 @@ def trivial_call(insns: List[Insn], index: int,
     System helpers - never match. Extracted signatures (see
     extract_signatures_from_tpus.py) corroborate the declaration count
     and callee cleanup below; routines without one convert on
-    shape alone when `custom` holds. (Callers without a splitter
+    shape alone when `custom` holds. Callers without a splitter
     verify every conversion through the whole-segment gate, so
-    units pass `custom=True`; the main block's link machinery
-    already renders unit calls address-first, and statement marks
-    would destabilize its Error-124 split, so it converts only
-    signature-backed entries. Either way the same procedure
-    serves every library - no unit is special-cased.)
+    units pass `custom=True`. The main block's bridge passes it
+    too: its signature-less conversions must confirm the callee's
+    arity against the active interface (`bridge_ifaces` in
+    reconstruct; OMF-backed units declare their externals bare,
+    so only bare shapes land there) and keep out of `assembler;`
+    pieces (see _unshape_asm_only_span_stmts). Either way the
+    same procedure serves every library - no unit is
+    special-cased.
     Rendering against the variable model is the caller's job -
     all stock parameters here are unsigned, so no signed
     adjustment ever applies.

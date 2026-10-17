@@ -960,6 +960,9 @@ def _trivial_pre_sites(data: bytes, relocs: Set[int],
                        unit_entries: Optional[Dict[int, Dict[int, str]]],
                        sigs: Optional[Dict[int, Dict[int, "Signature"]]],
                        word_names: Dict[int, Tuple[str, str]],
+                       custom: bool = False,
+                       ifaces: Optional[Dict[Tuple[int, int],
+                                            Tuple]] = None
                        ) -> Dict[int, Tuple[str, str, int]]:
     """Trivial far-call sites of a pre-entry: (name, arg, length).
 
@@ -983,10 +986,45 @@ def _trivial_pre_sites(data: bytes, relocs: Set[int],
     sites: Dict[int, Tuple[str, str, int]] = {}
     for _, group in sorted(insns.items()):
         for n in range(len(group)):
-            got = trivial_call(group, n, unit_entries, sigs or {})
+            got = trivial_call(group, n, unit_entries, sigs or {},
+                               custom=custom)
             if got is None:
                 continue
             name, args, length = got
+            if custom and ifaces is not None:
+                # Signature-less entries: the bridge's calls must
+                # confirm the arity against the callee's active
+                # declaration (the unit's rule - see
+                # unit_reconstruct.attempt_trivial: a caller may push
+                # a word at a routine that takes none). Stock
+                # signatures carry their own checks above; OMF-backed
+                # units declare their externals bare, so their
+                # zeroed bridge entries admit bare calls only.
+                callee = None
+                for k in range(n, len(group)):
+                    if group[k].far_call is not None:
+                        callee = group[k].far_call
+                        break
+                sig = (sigs or {}).get(callee[0], {}).get(callee[1]) \
+                    if callee is not None else None
+                if sig is None:
+                    entry = ifaces.get(callee) if callee is not None \
+                        else None
+                    if entry is None:
+                        continue
+                    _, _, _, argwords, slots = entry
+                    if argwords != (0 if not args else 1):
+                        continue
+                    if args:
+                        declared = [s for s in slots
+                                    if not s.is_link and not s.is_result]
+                        if len(declared) != 1 or declared[0].is_var \
+                                or declared[0].size > 2:
+                            continue
+            if n > 0 and group[n - 1].mnemonic == "push":
+                # A preceding push belongs to this call (argument
+                # setup is adjacent); the shape would strand it.
+                continue
             arg_text = trivial_arg_text(args, word_names)
             if arg_text is None:
                 continue
@@ -4020,7 +4058,10 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
                                   data: bytes, labels: Dict[int, str],
                                   system_seg: Optional[int],
                                   far_names: Optional["SystemSymbols"],
-                                  plain: Set[int]) -> List[_Line]:
+                                  plain: Set[int],
+                                  code_units: Optional[
+                                      Dict[int, Tuple[str, str]]] = None
+                                  ) -> List[_Line]:
     """Dissolve shape statements that would flip an asm-only span.
 
     A statement makes its piece a `begin...end` procedure (see the
@@ -4058,10 +4099,25 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
             else None
         if line.shape_insns is not None and containing not in flips:
             for i in line.shape_insns:
+                # Mirror the fallback arm: a note-bearing transfer
+                # (a far reloc that cannot assemble) dissolves to
+                # its db bytes, a bundled-segment call keeps the
+                # linkable asm spelling, everything else is a
+                # plain asm line.
+                note = db_note(i, labels, system_seg, far_names)
+                if note is not None and i.far_call is None:
+                    out.append(_Line(
+                        _comment_line("", i.text, note, 120),
+                        is_comment=True))
+                    out.extend(_data_fallback(i, span=(i.addr, i.end)))
+                    continue
+                bundled = i.far_call is not None and code_units \
+                    and i.far_call[0] in code_units
                 refs = ((i.branch_target,)
                         if i.branch_target is not None
                         and i.branch_target in labels else ())
-                out.append(_Line(basm(i, labels, system_seg, None,
+                out.append(_Line(basm(i, labels, system_seg,
+                                      code_units if bundled else None,
                                       far_names),
                                  nbytes=len(i.raw), refs=refs, insn=i,
                                  span=(i.addr, i.end)))
@@ -4715,7 +4771,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             if i.mnemonic == "db":
                 run_db(i.addr, i.end, byte_items)
                 return idx + 1
-            tsite = trivial.get(i.addr) if (usable and trivial) else None
+            tsite = trivial.get(i.addr) if trivial else None
             if tsite is not None:
                 # Trivial far calls to signature-backed unit
                 # entries: the shape plus signatures above
@@ -4732,8 +4788,10 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     total += len(insns[advance].raw)
                     advance += 1
                 if total == length:
-                    lines.append(_Line(statement, nbytes=length, stmt=True,
-                                       span=(i.addr, i.addr + length)))
+                    lines.append(_Line(
+                        statement, nbytes=length, stmt=True,
+                        span=(i.addr, i.addr + length),
+                        shape_insns=tuple(insns[idx:advance])))
                     return advance
             if i.far_call is not None and code_units \
                     and i.far_call[0] in code_units:
@@ -5669,8 +5727,10 @@ def _asm_groups(data: bytes,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                 arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                 unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
-               ) -> Tuple[List[List[_Line]], List[List[_Line]],
-                          Dict[int, str]]:
+                bridge_ifaces: Optional[
+                    Dict[Tuple[int, int], Tuple]] = None,
+                ) -> Tuple[List[List[_Line]], List[List[_Line]],
+                           Dict[int, str]]:
     """(pre-entry chunk groups, body groups, param headers).
 
     Empty when there is no code; a single combined body group when
@@ -5694,7 +5754,8 @@ def _asm_groups(data: bytes,
             return _asm_groups_once(data, code_units, far_names,
                                     var_names, progress, unit_entries,
                                     sigs, arrays, skip,
-                                    unit_ifaces=unit_ifaces)
+                                    unit_ifaces=unit_ifaces,
+                                    bridge_ifaces=bridge_ifaces)
         except _BlockedByFarGoto as blocked:
             fresh = set(blocked.addrs) - skip
             if not fresh:
@@ -5713,6 +5774,8 @@ def _asm_groups_once(data: bytes,
                      arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                      goto_skip: Optional[Set[int]] = None,
                      unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
+                     bridge_ifaces: Optional[
+                         Dict[Tuple[int, int], Tuple]] = None,
                     ) -> Tuple[List[List[_Line]], List[List[_Line]],
                                Dict[int, str]]:
     """One _asm_groups attempt; `goto_skip` leaves heads as bytes.
@@ -6049,7 +6112,9 @@ def _asm_groups_once(data: bytes,
             # span with no labelable middle, like all families.
             trivial_pre_sites = _qualify_shape_sites(
                 _trivial_pre_sites(split.pre_entry, pre_entry_relocs,
-                                   unit_entries, sigs, word_names),
+                                   unit_entries, sigs, word_names,
+                                   custom=True,
+                                   ifaces=bridge_ifaces or unit_ifaces),
                 targets, spans)
     # Body Write/WriteLn sites (item 4): the main block
     # lowers the same shapes the pre-entry pieces convert
@@ -6089,7 +6154,7 @@ def _asm_groups_once(data: bytes,
             chunk_shapes=chunk_shapes)
     pre_items = _unshape_asm_only_span_stmts(
         pre_items, split.pre_entry, labels, system_seg, far_names,
-        plain_spans)
+        plain_spans, code_units)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -6134,7 +6199,7 @@ def _asm_groups_once(data: bytes,
         chunk_shapes=chunk_shapes) if split.pre_entry else []
     pre_fresh = _unshape_asm_only_span_stmts(
         pre_fresh, split.pre_entry, labels, system_seg, far_names,
-        plain_spans) if split.pre_entry else []
+        plain_spans, code_units) if split.pre_entry else []
     pre_param_ends: FrozenSet[int] = frozenset()
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     pre_headers: Dict[int, str] = {}
@@ -10101,6 +10166,8 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 demoted: Optional[Dict[int, str]] = None,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                 unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
+                bridge_ifaces: Optional[
+                    Dict[Tuple[int, int], Tuple]] = None,
                 refined_items: Optional[Sequence[Tuple[str, int, int]]] = None,
                 var_carve: Optional[Tuple[int, int, str]] = None,
                 ) -> str:
@@ -10181,7 +10248,8 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             data, code_units, offsets,
             var_names, progress,
             unit_entries, sigs,
-            arrays=arrays, unit_ifaces=unit_ifaces)
+            arrays=arrays, unit_ifaces=unit_ifaces,
+            bridge_ifaces=bridge_ifaces)
         # Statement conversion and chunking orphan labels: drop
         # definitions no emitted line references before anything
         # reads declarations or emits text below.

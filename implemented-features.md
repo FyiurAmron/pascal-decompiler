@@ -1717,3 +1717,23 @@ tracked is gone in practice: all 18 BOMBKI long rows (the
 873Eh ladder among them) convert structurally after the
 trivial-jump conversions let the re-run fusions restructure
 them; the far LN10 forms ride the same structured path.
+
+## Trivial far calls in the main (TP 7.0)
+
+The main's chunks now convert trivial far calls to Pascal
+statements (`P022B;`, `P0046;`, `P00FA;`, `ClrScr;`), not just
+the body: BOMBKI renders 168 call statements where 76 asm
+`call` lines stood, with the diff ledger unchanged (22315).
+Signature-backed entries keep the extracted-signature checks;
+signature-less game-unit entries convert on shape alone the
+way the units do (`custom=True`), but the bridge confirms the
+arity against the callee's active interface: OMF-backed units
+declare their externals bare, so `project.reconstruct_bundle`
+routes a zeroed copy (`bridge_ifaces`) at the main's check and
+only bare calls land there (the units' own rule: a caller may
+push a word at a routine that takes none). A preceding `push`
+declines the shape (adjacent setup belongs to the call). The
+conversions carry `shape_insns`, so `assembler;` pieces dissolve
+them back to `call Pxxxx` exactly as the fallback arm would
+(note-bearing far relocs dissolve to their db bytes), keeping
+OTCHLAN's byte diff at its 40573 baseline.

@@ -1812,12 +1812,22 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         host_para = next((para for para in decoded_units if para == 0x1BC4),
                          next(iter(decoded_units)))
         host_name = code_units[host_para][0]
+    # OMF-backed units declare their externals bare (see the
+    # wrapper texts): a caller sees no parameters there, so the
+    # main's arity check (see _trivial_pre_sites) must not read
+    # the audit copy's recovered slots for them. Source-emitted
+    # units keep the real headers.
+    main_ifaces = {
+        key: (0 if False else (entry[0], entry[1], entry[2], 0, ()))
+        if key[0] not in decoded_units else entry
+        for key, entry in recovered_ifaces.items()}
     main_source = reconstruct(data, name, code_units=code_units,
                               far_names=far_names, progress=progress,
                               unit_entries=unit_entries,
                               global_unit=host_name, demoted=demoted,
                               sigs=seg_sigs,
                               unit_ifaces=recovered_ifaces,
+                              bridge_ifaces=main_ifaces,
                               refined_items=refined_items
                               if var_carve is not None else None,
                               var_carve=(var_carve[0], var_carve[1],
