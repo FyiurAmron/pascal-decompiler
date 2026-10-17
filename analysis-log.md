@@ -5953,3 +5953,10 @@ and (25, 0) throughout and are omitted.
   (three status Writes plus `exp` WriteLn, all with
   Integer cwd-widened args). P66A7 expression sites
   8 -> 9. The trial-link gates hold.
+- Slow-pin refresh 2026-10-17: three slow static pins had
+  gone stale behind conversions. `text_readln` (059Dh)
+  converts everywhere, so the far-names test now pins a
+  surviving raw transfer (09D7h StrEqual, matching the
+  3-site demand ledger); the CLI table pins now match the
+  current bundle metrics and token layout, including the
+  spans column. No behavior change.

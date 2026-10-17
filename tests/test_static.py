@@ -1004,13 +1004,13 @@ def test_far_names_name_system_calls(bombki_text):
     from tpdecomp.tpu import SystemSymbols
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     plain = bombki_text
-    assert "System.ParamCount" not in plain
-    syms = SystemSymbols({0x59D: "ParamCount"})
+    assert "System.StrEqual" not in plain
+    syms = SystemSymbols({0x9D7: "StrEqual"})
     named = reconstruct(data, "BOMBKI.EXE", far_names=syms)
-    assert "{ lcall 0x1c71, 0x59d -- far transfer to System.ParamCount" in named
+    assert "{ lcall 0x1c71, 0x9d7 -- far transfer to System.StrEqual" in named
     assert "sha256" not in named
     proven = reconstruct(data, "BOMBKI.EXE", far_names=SystemSymbols(
-        {0x59D: "ParamCount"}, source="/x/TURBO.TPL", sha256="ab" * 32))
+        {0x9D7: "StrEqual"}, source="/x/TURBO.TPL", sha256="ab" * 32))
     assert "{ System routine names from TURBO.TPL sha256:" in proven
     # names are comments only: strip them and the sources match
     strip = lambda text: "\n".join(
@@ -7385,16 +7385,19 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             rows[tokens[0]] = tokens[1:]
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"][:3] == ["2408", "168", "93.5"]
-    assert rows["TPD129D.PAS"][3:8] == ["37488", "37488", "12E7", "0",
-                                       "1288/1288"]
-    assert rows["TPD0F5D.PAS"][:3] == ["588", "8", "98.7"]
+    assert rows["TPD129D.PAS"][:3] == ["2348", "0", "100.0"]
+    assert rows["TPD129D.PAS"][3:6] == ["37488", "/", "37488"]
+    assert rows["TPD129D.PAS"][6] == "12FB"
+    assert rows["TPD129D.PAS"][7] == "0"
+    assert rows["TPD129D.PAS"][8:11] == ["1288", "/", "1288"]
+    assert rows["TPD129D.PAS"][11:14] == ["33", "/", "33"]
+    assert rows["TPD0F5D.PAS"][:3] == ["561", "0", "100.0"]
     assert rows["TPD1BC4.PAS"][:3] == ["199", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
-    assert rows["_TPD1C0F.PAS"][8:] == [
+    assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2269", "4140", "35.4"]
-    assert len(rows["BOMBKI.PAS"]) == 8
+    assert rows["BOMBKI.PAS"][:3] == ["2374", "2500", "48.7"]
+    assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
     cores = [line.split("  [")[0].rstrip() for line in report.splitlines()
@@ -7417,8 +7420,8 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
         tokens = line.split()
         if tokens and tokens[0].endswith(".PAS"):
             rows[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"] == ["2408", "168", "93.5", "-", "-",
-                                   "-", "-", "-/-"]
+    assert rows["TPD129D.PAS"] == ["2348", "0", "100.0", "-", "-",
+                                   "-", "-", "33", "/", "33"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
     assert "System" not in rows
