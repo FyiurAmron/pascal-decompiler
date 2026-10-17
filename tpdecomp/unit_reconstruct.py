@@ -45,7 +45,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -154,6 +154,10 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
     names: Dict[int, Tuple[str, str]] = {}
     common_types = gap_filler_types(items)
     cursor = base
+    notes = comments_enabled()
+
+    def note(text: str) -> str:
+        return f" {text}" if notes else ""
     for kind, offset, size in items:
         if kind == "pad" and offset == 0x50 and base == 0x52:
             continue
@@ -166,7 +170,8 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
             type_name = common_types.get(gap) or gap_filler_type(gap)
             if type_name is None:
                 type_name = f"array[0..{gap - 1}] of Byte"
-            fields.append(f"  F{cursor:04X}: {type_name};")
+            fields.append(f"  F{cursor:04X}: {type_name};"
+                          + note(f"{{ unreferenced gap at ds:{cursor:04X}h }}"))
         if kind in ("word", "integer", "longint", "string", "text"):
             name = f"G{offset:04X}"
             # Compare- and capacity-evidenced short strings
@@ -251,7 +256,13 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
             or (kind == "filler" and all(
                 o in skip for o in range(offset, offset + size)))
         if not dropped:
-            fields.append(f"  {name}: {type_name};")
+            if kind == "filler":
+                fields.append(f"  {name}: {type_name};"
+                              + note(f"{{ unreferenced gap at"
+                                     f" ds:{offset:04X}h }}"))
+            else:
+                fields.append(f"  {name}: {type_name};"
+                              + note(f"{{ ds:{offset:04X}h }}"))
         cursor = offset + size
     if cursor == base or not fields:
         return None
@@ -325,8 +336,12 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
             if abs(disp) > 127:
                 lines.append(rendered_line(ins))
                 continue
-        note = db_note(ins, rendered, system_seg)
-        if note is not None and ins.far_call is None:
+        db_reason = db_note(ins, rendered, system_seg)
+        if db_reason is not None and ins.far_call is None:
+            if comments_enabled():
+                lines.append(_Line(
+                    _comment_line("    ", ins.text, db_reason, 120),
+                    is_comment=True))
             lines.append(_Line(f"    {_raw_db(ins)}", stmt=True,
                                nbytes=len(ins.raw)))
             continue
@@ -6714,6 +6729,11 @@ def reconstruct_linked_unit(
         return None
 
     lines: List[str] = []
+    if comments_enabled():
+        source_name, version = source_context()
+        if source_name:
+            lines.append(f"{{ tpdecomp: reconstructed from {source_name} "
+                         f"(Turbo Pascal {version}) }}")
     lines.append(f"unit {unit_name};")
     lines.append("interface")
     if interface_deps:
@@ -6730,6 +6750,14 @@ def reconstruct_linked_unit(
             lines.append("type")
             lines.extend(type_lines)
         lines.append("var")
+        if comments_enabled():
+            lines.extend([
+                "  { Synthetic globals reproduce the original data-segment layout;",
+                "    names encode original ds offsets. TPC 7.0 starts",
+                "    data at ds:0052h with file I/O and ds:0050h otherwise.",
+                "    F names mark unreferenced gaps; their types are layout-only",
+                "    placeholders, not recovered declarations. }",
+            ])
         lines.extend(fields)
     order_index = {start: pos for pos, (start, _)
                  in enumerate(analysis.spans)}

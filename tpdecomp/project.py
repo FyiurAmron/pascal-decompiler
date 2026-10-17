@@ -1,6 +1,7 @@
 """Multi-file TP 7.0 reconstruction for linked executable segments."""
 from __future__ import annotations
 
+import os
 import re
 import struct
 from typing import (TYPE_CHECKING, Callable, Dict, List, Optional, Sequence,
@@ -12,7 +13,8 @@ from .extract_signatures_from_tpus import signature_text, signatures_for, signat
 from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import (_collect_ds_refs, _pascal_ident, _undeclared_data,
-                          _var_items, _verified_code, analyse, reconstruct)
+                          _var_items, _verified_code, analyse, reconstruct,
+                             set_source_context)
 from .segments import (analyse_unit, proc_name, qualify_segments,
                        unit_init_entries)
 from .stockunits import (PatchedUnit, identify_stock_unit,
@@ -613,13 +615,15 @@ def _audit_comment(source: str, converted: int, total: int,
     nonzero) - the linked bytes never change either way.
     Empty source yields the banner alone.
     """
-    changed = sum(line.count("}") for line in source.splitlines())
+    changed = sum(line.count("{") + line.count("}")
+                  for line in source.splitlines())
     banner = (f"{{ Partial reconstruction: {converted}/{total} "
               f"spans convert (first gate: {gate}); OBJ-backed "
               f"audit copy, not compiled"
               + (f"; braces substituted: {changed}" if changed else "")
               + ". }")
-    body = [line.replace("}", "]") for line in source.splitlines()]
+    body = [line.replace("{", "[").replace("}", "]")
+            for line in source.splitlines()]
     if not body:
         return banner + "\n"
     return banner + "\n{ " + "\n".join(body) + "\n}\n"
@@ -765,6 +769,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         raise ValueError("project bundles are currently supported for EXE inputs")
     if artifact.version != "7.0":
         raise NotImplementedError("multi-segment project bundles currently require TP 7.0")
+    set_source_context(os.path.basename(name), artifact.version)
 
     mz = parse_mz(data)
     ranges = mz.relocation_segment_ranges()

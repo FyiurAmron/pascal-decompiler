@@ -16,10 +16,6 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     handle (`attempt_long_far`, LN10) are not wired in, so 18
     further sites qualify through the map but keep assembler
     bytes where the structured path declines.
-  - Unit comments: unit PAS files carry no notes (no header,
-    no `{ ds:.. }` var comments, no instruction notes); mirror
-    the main's comment emission in unit_reconstruct (respecting
-    the new `--no-comments` flag).
   - `--no-comments` test coverage: pins exist for the default
     renders only; add one asserting a no-comment render carries
     no `{` note lines while staying byte-identical.

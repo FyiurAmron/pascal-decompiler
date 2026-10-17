@@ -242,6 +242,20 @@ def comments_enabled() -> bool:
     return _COMMENTS
 
 
+_SOURCE_CONTEXT: Tuple[str, str] = ("", "")
+
+
+def set_source_context(name: str, version: str) -> None:
+    """Source name/version for unit file headers (see reconstruct_bundle)."""
+    global _SOURCE_CONTEXT
+    _SOURCE_CONTEXT = (name, version)
+
+
+def source_context() -> Tuple[str, str]:
+    """(source basename, Turbo Pascal version) for the unit headers."""
+    return _SOURCE_CONTEXT
+
+
 _CONSERVATIVE_BYTES = True
 
 

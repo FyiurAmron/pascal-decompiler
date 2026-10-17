@@ -1919,15 +1919,15 @@ def test_global_record_sized_strings():
         ("string", 0x100, 256), ("string", 0x200, 101)])
     assert names[0x100] == ("G0100", "string")
     assert names[0x200] == ("G0200", "string")
-    assert "  G0100: string;" in packed
-    assert "  G0200: string[100];" in packed
+    assert "  G0100: string; { ds:0100h }" in packed
+    assert "  G0200: string[100]; { ds:0200h }" in packed
     assert size == 0x200 + 101 - 0x52
     layouts = {0x300: {0: ("string", 8)}}
     packed, names, _ = _global_record(
         [("filler", 0x200, 0x100), ("pointer", 0x300, 4)],
         base=0x200, pointer_layouts=layouts)
     assert names[0x300] == ("G0300", "pointer")
-    assert "  G0300: ^T0300;" in packed
+    assert "  G0300: ^T0300; { ds:0300h }" in packed
     assert _global_record(
         [("pointer", 0x300, 4)], base=0x300,
         pointer_layouts={}) is None
@@ -2227,8 +2227,8 @@ def test_unchecked_opens_unskip_app_texts():
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
     src = bundle["TPD0CFB.PAS"]
-    assert "  G5A02: Text;" in src.splitlines()
-    assert "  G5902: Text;" in src.splitlines()
+    assert "  G5A02: Text; { ds:5A02h }" in src.splitlines()
+    assert "  G5902: Text; { ds:5902h }" in src.splitlines()
 
 
 def test_trivial_call_rejects_extra_args():
@@ -2324,7 +2324,7 @@ def test_data_tables_declare_exact_arrays():
     packed, names, _ = _global_record(
         carved, table_layouts=tables)
     assert names[0x457B] == ("G457B", "table")
-    assert "  G457B: array[0..10] of string[30];" in packed
+    assert "  G457B: array[0..10] of string[30]; { ds:457Bh }" in packed
     assert _global_record(
         [("table", 0x300, 341)], base=0x300,
         table_layouts={}) is None
@@ -2445,7 +2445,7 @@ def test_record_cells_carve_and_declare():
     packed, names, _ = _global_record(carved, base=0x300,
                                       record_layouts=records)
     assert names[0x300] == ("G0300", "record")
-    assert "  G0300: array[0..1] of T0300;" in packed
+    assert "  G0300: array[0..1] of T0300; { ds:0300h }" in packed
     assert _global_record([("record", 0x300, 30)], base=0x300,
                           record_layouts={}) is None
     tables = {0x300: (2, 15, "word", None)}
@@ -3958,9 +3958,14 @@ def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
         ("filler", 0x52, 1), ("filler", 0x53, 2),
         ("filler", 0x55, 4), ("filler", 0x59, 3),
     ], base=0x52)
-    assert packed == ["  F0052: Byte;", "  F0053: Integer;",
-                      "  F0055: LongInt;",
-                      "  F0059: array[0..2] of Byte;"]
+    assert packed == ["  F0052: Byte;"
+                      " { unreferenced gap at ds:0052h }",
+                      "  F0053: Integer;"
+                      " { unreferenced gap at ds:0053h }",
+                      "  F0055: LongInt;"
+                      " { unreferenced gap at ds:0055h }",
+                      "  F0059: array[0..2] of Byte;"
+                      " { unreferenced gap at ds:0059h }"]
     assert names == {}
     assert size == 10
 
@@ -3968,8 +3973,11 @@ def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
         ("integer", 0x52, 2), ("integer", 0x54, 2),
         ("word", 0x56, 2), ("filler", 0x58, 2),
     ], base=0x52)
-    assert implicit == ["  G0052: Integer;", "  G0054: Integer;",
-                        "  G0056: Word;", "  F0058: Integer;"]
+    assert implicit == ["  G0052: Integer; { ds:0052h }",
+                        "  G0054: Integer; { ds:0054h }",
+                        "  G0056: Word; { ds:0056h }",
+                        "  F0058: Integer;"
+                        " { unreferenced gap at ds:0058h }"]
 
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text

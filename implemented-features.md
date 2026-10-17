@@ -1587,6 +1587,16 @@ comments) without touching bytes, declarations or the
 `{ patch ... }` audit markers. The module-level
 `reconstruct.set_comments` toggle gates the same paths
 for library users; `comments_enabled()` reads it.
+Unit reconstructions carry the same notes: the file
+header (source basename + version from
+`reconstruct.set_source_context`, set by
+`reconstruct_bundle`), the `{ ds:XXXXh }` /
+`{ unreferenced gap ... }` var comments, and the
+`{ <insn> -- reason }` notes wherever `db_note` keeps an
+instruction as data. Parked units wrap their text in an
+audit comment, so `_audit_comment` substitutes both brace
+kinds (`{`->`[`, `}`->`]`, counted in its banner) and the
+wrapper stays one balanced Pascal comment.
 
 ## ShortInt byte-run reading (TP 7.0)
 

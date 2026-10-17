@@ -6186,3 +6186,30 @@ and (25, 0) throughout and are omitted.
   render diff is exactly the cast suppressions. Full suite
   green (423 passed) with the default; BOMBKI smoke 1.7s,
   ledger diffs unchanged at 23411.
+
+- Unit comments 2026-10-17 (TODO emission round): unit
+  reconstructions now carry the main's note kinds, all behind
+  `comments_enabled`: the file header (source basename +
+  Turbo Pascal version through the new
+  `reconstruct.set_source_context`, set by
+  `reconstruct_bundle` with the input basename), the
+  `{ ds:XXXXh }` / `{ unreferenced gap at ds:XXXXh }` field
+  comments in `_global_record` (filler items take the gap
+  spelling, mirroring `_emit_var_section`), the
+  synthetic-globals header block on the hosting unit, and the
+  `{ <insn> -- reason }` notes wherever the unit asm emitter's
+  `db_note` keeps an instruction as data (the note was computed
+  and discarded before). OTCHLAN's parked units now embed 118-136
+  such notes; BOMBKI's units are statement-only, so they carry
+  just the header and var comments. Side effect handled: parked
+  units wrap their text in the `_audit_comment` wrapper, and the
+  notes' closing braces were being substituted to `]` by the old
+  single-kind substitution (banner count jumped to 136);
+  `_audit_comment` now substitutes both brace kinds
+  (`{`->`[`, `}`->`]`, count = both) so the wrapper stays one
+  balanced comment and the notes read `[ ... ]` inside it.
+  Test pins updated: unit field lists now assert the commented
+  spellings (G5A02/G5902 Text, G457B table, G0300 record,
+  G0100/G0200 strings, ^T0300 pointer, the F-filler lists).
+  BOMBKI ledger unchanged (main diffs 23411, all units 0-diff);
+  full suite green (423 passed, 2 skipped).
