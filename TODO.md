@@ -11,15 +11,26 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     BOMBKI, e.g. the `B024C[9] < 0` body) - port the units'
     `word_arith_assign` row into the pre-entry chunk families
     (`G := G + N;`, probe ARTOP banks the shape).
+  - Long-compare residue in the main: no goto twin for long rows
+    (relation names, unprobed lowering), the far forms the units
+    handle (`attempt_long_far`, LN10) are not wired in, so 18
+    further sites qualify through the map but keep assembler
+    bytes where the structured path declines.
   - Unit comments: unit PAS files carry no notes (no header,
     no `{ ds:.. }` var comments, no instruction notes); mirror
     the main's comment emission in unit_reconstruct (respecting
     the new `--no-comments` flag).
+  - `--no-comments` test coverage: pins exist for the default
+    renders only; add one asserting a no-comment render carries
+    no `{` note lines while staying byte-identical.
   - Flip the ShortInt byte-run default (`set_conservative_bytes(
     False)`): patch the unit-side renderers for the `shortint`
     kind (decl + acceptance checks), then chase the +32-byte
     main deviation (render diff = exactly the cast suppressions;
     candidate: an unprobed value/compare shape on the cells).
+    The `ShortInt(B024C[d])` casts and the Byte decls disappear
+    with the flip; widening the safe use-shape classes past
+    compare/plain-mov needs probes per family.
     `--conservative-bytes` keeps today's byte-perfect reading.
 
 1. BOMBKI whole-image byte-perfection.
