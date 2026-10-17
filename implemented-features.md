@@ -1523,7 +1523,22 @@ string-compare pairs, and triple chains - all branch
 straight to the common end, never skip-plus-jump.
 BOMBKI fuses 27 rungs; the label definition line stays
 for other jumpers and `_drop_dead_plabels` removes
-true orphans.
+true orphans. Three sibling shapes ride the same
+machinery: a head wrapper keeps its braces and only the
+inner run drops (`if H then begin <run> <region> end;`
+- the head line carries the conjuncts); `if C then goto
+A; <asm jmp B>; A:` folds to `if <neg C> then goto B;`
+(the split lowering's short jump past the kept near
+jump); and `if X then goto L1; if Y then goto L2; L1:`
+folds to the and-goto `if (<neg X>) and (Y) then goto
+L2;` (probe ANDGOTO banks the direct false branch plus
+the last conjunct's jump). A head-less run followed by
+a region before its label inserts one `begin`/`end;`
+pair (`_elide_braces` never leaves needless braces
+there). Every candidate first passes the
+direct-branch guard: the converted row's original
+bytes must end in a jcc, so a genuine goto source (its
+own `jcc skip; jmp` bytes inside the row) never fuses.
 
 ## Regenerated epilogues drop from checked pieces (TP 7.0)
 

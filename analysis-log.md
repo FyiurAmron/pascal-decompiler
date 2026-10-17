@@ -6111,3 +6111,38 @@ and (25, 0) throughout and are omitted.
   level-ladder and-goto pairs, plus the later-region insertions
   past 8BA3h whose difflib alignment is masked by repeated
   WriteLn bodies.
+
+- BOMBKI main byte-fight, second round 2026-10-17: the residual
+  branch-shape sites after the first round (18) decompose into
+  goto-chain variants, all folded back to the original direct
+  forms: head-wrapped chains keep the head's braces while the
+  inner run drops its `then goto` (CWICZ KOPAC becomes a
+  four-conjunct and-chain); `if C then goto A; <asm jmp B>; A:`
+  collapses to `if <neg C> then goto B;` (the CWICZ/POWROT
+  ladders' `jl 0x287C; jmp near` form returns, -2 each);
+  `if X then goto L1; if Y then goto L2; L1:` folds to the
+  and-goto `if (<neg X>) and (Y) then goto L2;` (the level
+  ladder's `jl NEXT; je FAR` pairs); and head-less runs with a
+  region before their label insert one begin/end pair
+  (`if G017E = 0 then begin ... end;`, the
+  `if (G0194 > 0) and (G01CE < 85) then begin ... end;` pair).
+  A hard safety lesson: the first F1 attempt straddled a
+  `repeat ... until` boundary (the label sat past the loop's
+  `until`) and broke the bundle (Error 113); the region scans
+  now track repeat/until like begin/end and decline at loop
+  level. All four matchers require the direct-branch guard -
+  the row's original bytes must end in a jcc, so a genuine goto
+  source (whose row covers its own `jcc +2; jmp`) never fuses.
+  Net: main 64000 -> 63936, diff bytes 42691 -> 23411 (the
+  layout shifts collapsed whole regions of pointer noise); unit
+  rows stay 0-diff; TPD129D para 132B -> 1327, link order
+  [4000, 4907, 4832, 7348] -> [3996, 4903, 4828, 7344]; OTCHLAN
+  Crt1.TPU pin 1B5Eh -> 1B57h. Full suite green (423 passed).
+  Residual: four ladder rungs at 873E/FD/5C,8777 whose original
+  shape is the inverted if-else pair (`jcc then-addr; jcc
+  else-addr`, no terminal jmp - probes show TPC never folds a
+  goto's last conjunct, so the original source wrote those as
+  `if (C) or (D) then <then> else <else>`); a ~281-byte block at
+  B508h missing from the rebuild (matching record-run shifts at
+  8BA3h/8E34h); the AEFC 'POWROT' record; D81Ch (one-byte
+  immediate) and the F5C3h frame tail.
