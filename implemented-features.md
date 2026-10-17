@@ -1425,6 +1425,16 @@ pushed word renders as `F(N)` inside assignments:
 SIGCALL2 bank all members byte-exact with user
 callees; recovered interfaces flow from unit builds
 into interface synthesis (stock first) and chunk
-qualifiers. Game OTCHLAN converts eight P66A7 sites;
-the 30E2 long-sub waits on carving, the rest on
-frame/index models.
+qualifiers. Game OTCHLAN converts nine P66A7 sites;
+the rest wait on frame/index models.
+
+## LongInt constant assignment (TP 7.0)
+
+Two adjacent `mov word ptr` stores to a joined pair's
+halves spell `L := N` with the signed 32-bit value
+(probe LCONST). Reads in plain pieces, chunks, and the
+body; the carver owns the join (only load-backed pairs
+join - consecutive pushes also spell adjacent word
+arguments, so push-only proves nothing). Game OTCHLAN
+fuses six inits, converts the 30E2 long-sub call on the
+joined pair, and unlocks four Write conversions on it.

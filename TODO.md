@@ -129,7 +129,9 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      it).
    - 0D57/13ED split-uses decode (host-cycle rule).
    - Global word carving (evidence scrub landed: odd/string-embedded evidence
-     no longer vetoes refinement; G31E4/G586A declare once in the host):
+     no longer vetoes refinement; G31E4/G586A declare once in the host;
+     LongInt joins need load evidence now - push-only pairs stay words,
+     game 58A8 joins, 5884/5886 stay Integers):
      remaining carve-plus rows are 016E (byte pairs + Insert), 55D9/5DDE
      (index + chains), 072F/1ADF (record fields + mul).
 

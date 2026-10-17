@@ -313,6 +313,35 @@ def word_const_assign(ins: Insn) -> Optional[Tuple[int, int]]:
     return (addr, value)
 
 
+def long_const_assign(group: Sequence[Insn], idx: int
+                      ) -> Optional[Tuple[int, int, int]]:
+    """(data offset, signed value, length) for a LongInt `L := N`.
+
+    Item 4 statement catalog: TPC lowers a constant LongInt
+    assignment to two adjacent `mov word ptr` stores to the
+    pair halves, lo first (probe LCONST in
+    build/tmp/lconst_probe.py: 1000, -1 and 100000 all spell
+    one mov-pair; raw bytes decide). Either half relocated
+    (a loader-fixed value, not a plain assignment) declines.
+    The value is the combined halves as signed 32-bit; the
+    carver (not this grammar) decides whether the offsets
+    are one LongInt - adjacent word inits match too.
+    """
+    if idx + 1 >= len(group):
+        return None
+    first = word_const_assign(group[idx])
+    second = word_const_assign(group[idx + 1])
+    if first is None or second is None:
+        return None
+    if second[0] != first[0] + 2:
+        return None
+    value = first[1] | (second[1] << 16)
+    if value >= 0x80000000:
+        value -= 0x100000000
+    return (first[0], value,
+            len(group[idx].raw) + len(group[idx + 1].raw))
+
+
 def byte_const_assign(ins: Insn) -> Optional[Tuple[int, int]]:
     """(data offset, value) for `mov byte ptr [imm16], imm8`, else None.
 

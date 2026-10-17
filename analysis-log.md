@@ -5935,3 +5935,21 @@ and (25, 0) throughout and are omitted.
   limits, compare-use of results, the 4CBD big expression
   (frame/index decode first), and the 30E2 long-sub
   (its pair carves word+word - carving theater).
+- LongInt const inits + load-required carve 2026-10-17:
+  probe LCONST banks `L := N` as one adjacent mov-pair
+  (1000, -1, 100000). Grammar long_const_assign (signed
+  32-bit value) reads in all three emission paths (plain
+  pre-entry arm, chunk map, body arith row). The carver
+  now tags pair evidence (push vs load) and joins only
+  load-backed pairs: consecutive pushes also spell
+  adjacent word arguments, so push-only proves nothing -
+  falsified live by game 5884/5886 (a seven-push
+  call-arg chain; the program reads [5884] widened
+  through cwd, an Integer use). Single flip (58A8 joins;
+  5884/5886 stay Integers; BOMBKI untouched). OTCHLAN
+  fuses six inits (58A8 x2, 1256 x2, 1262 x2), converts
+  the 30E2 long-sub (`G58A8 := G58A8 - P66A7(100)`),
+  and unlocks four Write conversions on the joined pair
+  (three status Writes plus `exp` WriteLn, all with
+  Integer cwd-widened args). P66A7 expression sites
+  8 -> 9. The trial-link gates hold.

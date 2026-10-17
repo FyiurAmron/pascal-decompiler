@@ -19,7 +19,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      byte_add_word, byte_const_assign, byte_self_arith,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
-                     long_arith_assign, long_div_assign,
+                     long_arith_assign, long_const_assign, long_div_assign,
                      long_random_assign, long_sub_call_assign,
                      long_sub_random_assign,
                      num_cond, or_chain, random_call, randomize_call,
@@ -744,6 +744,27 @@ def _lsubcall_sites(data: bytes, relocs: Set[int],
     return sites
 
 
+def _longconst_sites(data: bytes, relocs: Set[int]
+                     ) -> Dict[int, Tuple[int, int, int]]:
+    """LongInt constant-init sites of a pre-entry.
+
+    Returns `sites` mapping a site's first address to its
+    disasm.long_const_assign tuple (pair offset, signed
+    32-bit value, byte length): two adjacent C7 stores to
+    lo, lo+2. The qualifier gates on a joined LongInt
+    pair; adjacent word inits match here but never land.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple[int, int, int]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = long_const_assign(group, n)
+            if got is None:
+                continue
+            sites[group[n].addr] = got
+    return sites
+
+
 def _trivial_pre_sites(data: bytes, relocs: Set[int],
                        unit_entries: Optional[Dict[int, Dict[int, str]]],
                        sigs: Optional[Dict[int, Dict[int, "Signature"]]],
@@ -1406,6 +1427,40 @@ def _qualify_chunk_lsubcall_sites(
         if len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, (fkind,))
+    return qualified
+
+
+def _qualify_chunk_longconst_sites(
+        sites: Dict[int, Tuple[int, int, int]],
+        var_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list,
+        plain: Set[int]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """LongInt constant inits safe to convert in chunks.
+
+    Item 4: the chunk analogue of the plain lconst arm over
+    the shared long_const_assign shape (probe LCONST in
+    build/tmp/lconst_probe.py): the pair offset must name a
+    joined LongInt, no jump may land inside the shape, the
+    shape must sit within one procedure span, and the line
+    fits 120 columns. Only chunk addresses land here (plain
+    pieces keep the plain arm, like chunk_writes).
+    Returns {addr: ((statement,), byte length, ())}.
+    """
+    plain_ranges = [s for s in spans if s[0] in plain]
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, site in _qualify_shape_sites(
+            sites, targets, spans).items():
+        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
+            continue
+        lo, value, length = site
+        dentry = var_names.get(lo)
+        if dentry is None or dentry[1] != "longint":
+            continue
+        statement = f"  {dentry[0]} := {value};"
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, ())
     return qualified
 
 
@@ -3383,7 +3438,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_reads: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_assigns: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      plain_lsubrands: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
-                     chunk_funcalls: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None
+                     chunk_funcalls: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
+                     chunk_longconsts: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -3594,6 +3650,25 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     advance += 1
                 if total == length:
                     return advance
+            lconst = long_const_assign(insns, idx) if in_plain else None
+            if lconst is not None and lconst[0] in (long_names or {}):
+                # LongInt constant init (probe LCONST): two
+                # adjacent C7 stores to a joined pair's halves
+                # spell `L := N` with the signed 32-bit value.
+                # Runs ahead of the word arm: without it the
+                # first half-store would render a word line the
+                # declaration can no longer back.
+                _, value, length = lconst
+                lines.append(_Line(
+                    f"  {long_names[lconst[0]]} := {value};",
+                    nbytes=length, stmt=True,
+                    span=(i.addr, i.addr + length)))
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    return advance
             whit = word_const_assign(i) if in_plain else None
             # `_var_name_map` also carries Text, string, and Integer
             # entries for other statements; a word store never targets
@@ -3702,6 +3777,21 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # shared call-slot grammar with a recovered
                 # callee, same advance pattern as above.
                 statements, length, _ = fstmt
+                lines.append(_Line(statements[0], nbytes=length, stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    return advance
+            lcstmt = chunk_longconsts.get(i.addr) if chunk_longconsts else None
+            if lcstmt is not None:
+                # LongInt constant inits in chunks (item 4): the
+                # statement pre-rendered at qualify time over the
+                # shared long_const_assign shape against a joined
+                # pair, same advance pattern as above.
+                statements, length, _ = lcstmt
                 lines.append(_Line(statements[0], nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
                 advance, total = idx, 0
@@ -5054,6 +5144,14 @@ def _asm_groups_once(data: bytes,
                                     helpers),
                     var_names or {}, unit_entries or {},
                     unit_ifaces, targets, spans, plain_spans))
+            # Chunk LongInt constant inits convert through the
+            # shared long_const_assign shape (item 4, probe
+            # LCONST; the same bytes the plain path reads as
+            # `L := N` - one shared reading everywhere). Only
+            # joined pairs land; adjacent word inits decline.
+            chunk_longconsts = _qualify_chunk_longconst_sites(
+                _longconst_sites(split.pre_entry, pre_entry_relocs),
+                var_names or {}, targets, spans, plain_spans)
             chunk_writes = {
                 addr: site for addr, site in _qualify_writeln_sites(
                     writeln_sites, text_names, literals,
@@ -5204,7 +5302,8 @@ def _asm_groups_once(data: bytes,
             chunk_conds=chunk_conds, chunk_nums=chunk_num_conds,
             chunk_reads=chunk_reads, chunk_assigns=chunk_assigns,
             plain_lsubrands=plain_lsubrands,
-            chunk_funcalls=chunk_funcalls)
+            chunk_funcalls=chunk_funcalls,
+            chunk_longconsts=chunk_longconsts)
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
@@ -5243,7 +5342,8 @@ def _asm_groups_once(data: bytes,
         chunk_reads=chunk_reads,
         chunk_assigns=chunk_assigns,
         plain_lsubrands=plain_lsubrands,
-        chunk_funcalls=chunk_funcalls) if split.pre_entry else []
+        chunk_funcalls=chunk_funcalls,
+        chunk_longconsts=chunk_longconsts) if split.pre_entry else []
     pre_param_ends: FrozenSet[int] = frozenset()
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     pre_headers: Dict[int, str] = {}
@@ -6119,6 +6219,19 @@ def _body_items(split: Split, labels: Dict[int, str],
                             and ventry[1] == (sext or ""):
                         rendered = (entry[0],
                                     f"{entry[0]} + {ventry[0]}", length)
+        if rendered is None:
+            got_lconst = long_const_assign(split.body, pos)
+            if got_lconst is not None:
+                lodst, value, length = got_lconst
+                entry = var_names.get(lodst)
+                if entry is not None and entry[1] == "longint":
+                    # LongInt constant init (probe LCONST in
+                    # build/tmp/lconst_probe.py): two adjacent C7
+                    # stores to a joined pair spell `L := N`. The
+                    # carver owns the join (load evidence wins an
+                    # overlap); adjacent word inits never name a
+                    # longint, so they fall through to word arms.
+                    rendered = (entry[0], str(value), length)
         if rendered is None and helpers is not None:
             got_lr = long_random_assign(split.body, pos, helpers)
             if got_lr is not None:
@@ -7803,11 +7916,18 @@ def _collect_ds_refs(code: List[Insn]):
     return word_refs, byte_refs, sites
 
 
-def _longint_pairs(code: List[Insn]) -> Set[Tuple[int, int]]:
-    """Adjacent word references that move together as one
-    32-bit value: consecutive pair pushes, or paired
-    loads into two different registers."""
-    pairs: Set[Tuple[int, int]] = set()
+def _longint_pairs(code: List[Insn]
+                   ) -> Dict[Tuple[int, int], FrozenSet[str]]:
+    """Adjacent word references moving as one 32-bit value.
+
+    Each pair maps to its evidence kinds: "push" for
+    consecutive pair pushes, "load" for paired loads into
+    two different registers. The layout below joins only
+    load-backed pairs (see _var_layout): consecutive
+    pushes also spell adjacent word arguments, so
+    push-only proves nothing.
+    """
+    pairs: Dict[Tuple[int, int], Set[str]] = {}
     n = len(code)
     load = re.compile(
         r"^mov (ax|bx|cx|dx|si|di), "
@@ -7823,7 +7943,8 @@ def _longint_pairs(code: List[Insn]) -> Set[Tuple[int, int]]:
                 a, b = (int(m1.group(1), 16),
                         int(m2.group(1), 16))
                 if abs(a - b) == 2:
-                    pairs.add((min(a, b), max(a, b)))
+                    pairs.setdefault((min(a, b), max(a, b)),
+                                     set()).add("push")
         m1 = load.match(code[i].text)
         if m1:
             m2 = load.match(code[i + 1].text)
@@ -7831,8 +7952,10 @@ def _longint_pairs(code: List[Insn]) -> Set[Tuple[int, int]]:
                 a, b = (int(m1.group(2), 16),
                         int(m2.group(2), 16))
                 if abs(a - b) == 2:
-                    pairs.add((min(a, b), max(a, b)))
-    return pairs
+                    pairs.setdefault((min(a, b), max(a, b)),
+                                     set()).add("load")
+    return {pair: frozenset(kinds)
+            for pair, kinds in pairs.items()}
 
 
 def _integer_refs(code: List[Insn]) -> Set[int]:
@@ -7983,7 +8106,7 @@ def _shortstring_cmps(code: List[Insn],
 def _var_layout(base: int, data_size: int,
                 word_refs: Set[int], byte_refs: Set[int],
                 push_offs: Set[int],
-                longints: Set[Tuple[int, int]],
+                longints: Dict[Tuple[int, int], FrozenSet[str]],
                 strings: Set[int],
                 integers: Set[int],
                 shortstrings: Set[int] = frozenset()):
@@ -8028,19 +8151,31 @@ def _var_layout(base: int, data_size: int,
                for lo, (_, size) in vars_.items()):
             continue                # keep the wider claim
         vars_[off] = ("string", extent)
-    for lo, _ in longints:
+    for (lo, _hi), mine in longints.items():
         if not base <= lo < data_size \
                 or lo + 4 > data_size:
             continue
         if any(lo < ref < lo + 4 and ref != lo + 2
                for ref in refs):
             continue
-        if any(lo2 < lo + 4 and lo < lo2 + 4
-               for lo2, _ in longints if lo2 != lo):
-            continue                # chained pair pushes share
-                                    # bytes (multi-word args, not
-                                    # 32-bit values); adjacent
-                                    # pairs do not intersect
+        rivals = [lo2 for (lo2, _), kinds in longints.items()
+                  if lo2 != lo and lo2 < lo + 4 and lo < lo2 + 4]
+        if "load" not in mine:
+            continue                # consecutive pushes also
+                                    # spell adjacent word arguments
+                                    # (game 5884/5886: a seven-push
+                                    # call-arg chain, and the program
+                                    # reads [5884] widened through
+                                    # cwd - an Integer use no LongInt
+                                    # reproduces), so push-only proves
+                                    # nothing; only a load-backed pair
+                                    # joins
+        if any("load" in longints[(lo2, lo2 + 2)]
+               for lo2 in rivals
+               if (lo2, lo2 + 2) in longints):
+            continue                # two load-backed pairs share
+                                    # a half: genuinely ambiguous,
+                                    # both stay words
         vars_[lo] = ("longint", 4)
     covered: Set[int] = set()
     for off, (_, size) in vars_.items():

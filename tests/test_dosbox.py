@@ -358,11 +358,15 @@ def test_otchlan_bundle_links_split_units():
     assert "TPD13ED.TPU" in rebuilt
     assert "Crt1.TPU" in rebuilt
     # Recovered Word-function interface plus its call sites:
-    # eight P66A7 expression statements in the main block.
+    # nine P66A7 expression statements in the main block
+    # (eight plain assigns plus the long-sub, whose pair
+    # joins on load evidence), and fused LongInt inits.
     assert "function P66A7(A0: Word): Word;" in sources["TPD0D57"]
     assert sum(1 for line in sources["OTCHLAN"].splitlines()
-               if "P66A7(" in line and ":=" in line) == 8
+               if "P66A7(" in line and ":=" in line) == 9
     assert "TPD0CFB.G5888 := P66A7(2) + 16;" in sources["OTCHLAN"]
+    assert "TPD0CFB.G58A8 := TPD0CFB.G58A8 - P66A7(100);" in sources["OTCHLAN"]
+    assert sources["OTCHLAN"].count("TPD0CFB.G58A8 := 1000;") == 2
     order = [name for _, name in sorted(
         parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1")).segments.items())]
     assert order == ["Otchlan", "TPD0CFB", "TPD17C6", "TPD0D57",

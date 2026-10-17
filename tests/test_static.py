@@ -3893,9 +3893,12 @@ def test_packed_pushes_withdraw_instead_of_failing_model(otchlan_analysis):
     None on the first inner reference, starving every converter
     (main sat at 46 Pascal lines). Withdrawn claims stay
     modeled through their word/byte refs; isolated blocks keep
-    their kinds, and chained pair-pushes sharing bytes never
-    become longints (0x58AA stays a word; the adjacent 0x5884
-    pair stands). Compare-evidenced short strings still claim
+    their kinds, and only load-backed pairs join (the
+    load-backed 0x58A8 pair covers its push-only 0x58AA
+    rival; push-only 0x5884/0x5886 stay Integers - the
+    program reads [5884] widened through cwd, an Integer
+    use no LongInt reproduces). Compare-evidenced short
+    strings still claim
     a reference-bounded string (0x216, 0x1B0), and Write-arm
     evidence keeps files files (0x5A02 is text).
     """
@@ -3911,8 +3914,10 @@ def test_packed_pushes_withdraw_instead_of_failing_model(otchlan_analysis):
     assert model[0x01B0] == "string"
     assert model[0x01AE] == "word"
     assert model[0x1256] == "longint"
-    assert model[0x58AA] == "word"
-    assert model[0x5884] == "longint"
+    assert model[0x58A8] == "longint"
+    assert 0x58AA not in model
+    assert model[0x5884] == "integer"
+    assert model[0x5886] == "integer"
 
 
 def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
@@ -7715,10 +7720,10 @@ def test_chunk_funcall_shapes(otchlan_bundle):
     assert [line for lines, _, _ in got.values()
             for line in lines] == [
         "  G58A8 := G58A8 - P66A7(100);"]
-    # The game long-sub site matches the grammar; its pair
-    # is carved word+word, so the qualifier declines it
-    # (a Word declaration could never reproduce the long
-    # combine - carving theater).
+    # The game long-sub site matches the grammar and its
+    # pair joins (load evidence wins the overlap - see
+    # test_long_const_carve_join below), so the full
+    # pipeline renders the longest line of the family.
     _, _, test_pre_insns = _pre_entry_segments(
         split.pre_entry, set(pre_relocs))
     group = test_pre_insns[0x30E2]
@@ -7729,10 +7734,99 @@ def test_chunk_funcall_shapes(otchlan_bundle):
     for line in ("TPD0CFB.G5888 := P66A7(2) + 16;",
                  "TPD0CFB.G1048 := P66A7(100);",
                  "TPD0CFB.G0302 := P66A7(2);",
-                 "TPD0CFB.G0C12 := P66A7(35) + 70;"):
+                 "TPD0CFB.G0C12 := P66A7(35) + 70;",
+                 "TPD0CFB.G58A8 := TPD0CFB.G58A8 - P66A7(100);"):
         assert line in main
     assert sum(1 for line in main.splitlines()
-               if "P66A7(" in line and ":=" in line) == 8
+               if "P66A7(" in line and ":=" in line) == 9
+
+
+def test_long_const_carve_join(otchlan_bundle):
+    """Load-backed pairs join; LongInt inits render everywhere.
+
+    Item 4 over the shared long_const_assign shape (probe
+    LCONST in build/tmp/lconst_probe.py: 1000, -1 and
+    100000 all spell one adjacent mov-pair, lo first): the
+    pair offset must name a joined LongInt, and the value
+    is the halves as signed 32-bit. Plain pieces read it
+    in the pre-entry arm, chunks through
+    _qualify_chunk_longconst_sites, the body through the
+    arith row - one shared reading everywhere. The carver
+    joins only load-backed pairs (game 58A8: every use is
+    pair-shaped, zero counter-evidence); consecutive
+    pushes also spell adjacent word arguments, so
+    push-only proves nothing (game 5884/5886: a
+    seven-push call-arg chain, falsified by a cwd-widened
+    Integer read of [5884]). Game anchors: the
+    58A8/1256/1262 inits fuse, and the 30E2 long-sub
+    converts now that its pair is one LongInt.
+    """
+    from tpdecomp.disasm import Insn, disassemble, long_const_assign
+    from tpdecomp.reconstruct import _qualify_chunk_longconst_sites, \
+        _var_items, analyse
+    pair = list(disassemble(
+        bytes.fromhex("c7 06 a8 58 e8 03 c7 06 aa 58 00 00"),
+        0, set()))
+    assert long_const_assign(pair, 0) == (0x58A8, 1000, 12)
+    neg = list(disassemble(
+        bytes.fromhex("c7 06 54 00 ff ff c7 06 56 00 ff ff"),
+        0, set()))
+    assert long_const_assign(neg, 0) == (0x54, -1, 12)
+    big = list(disassemble(
+        bytes.fromhex("c7 06 58 00 a0 86 c7 06 5a 00 01 00"),
+        0, set()))
+    assert long_const_assign(big, 0) == (0x58, 100000, 12)
+    staggered = list(disassemble(
+        bytes.fromhex("c7 06 82 58 0f 00 c7 06 84 58 14 00"),
+        0, set()))
+    # Staggered word inits match the grammar too - the
+    # carver, not the shape, owns the join (see below).
+    assert long_const_assign(staggered, 0) == (0x5882, 1310735, 12)
+    gap = list(disassemble(
+        bytes.fromhex("c7 06 a8 58 e8 03 90 c7 06 aa 58 00 00"),
+        0, set()))
+    assert long_const_assign(gap, 0) is None
+    reloc = list(pair)
+    reloc[1] = Insn(reloc[1].addr, reloc[1].raw, reloc[1].mnemonic,
+                    reloc[1].text, reloc=True)
+    assert long_const_assign(reloc, 0) is None
+    # Word offsets match the grammar but never land: only a
+    # joined LongInt renders.
+    var_names = {0x5882: ("G5882", "word"),
+                 0x58A8: ("G58A8", "longint")}
+    assert _qualify_chunk_longconst_sites(
+        {0x100: (0x5882, 0x14000F, 12)}, var_names,
+        set(), [(0, 0x10000)], set()) == {}
+    got = _qualify_chunk_longconst_sites(
+        {0x100: (0x58A8, 1000, 12)}, var_names,
+        set(), [(0, 0x10000)], set())
+    assert [line for lines, _, _ in got.values()
+            for line in lines] == ["  G58A8 := 1000;"]
+    # Carve: OTCHLAN 58A8 joins on load evidence, its
+    # push-only rival stays covered, push-only 5884/5886
+    # stay Integers, BOMBKI is untouched.
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    art, split, _, _, pre_relocs = analyse(data)
+    items = {off: kind
+             for kind, off, _ in _var_items(data, split, pre_relocs)}
+    assert items[0x58A8] == "longint"
+    assert 0x58AA not in items
+    assert items[0x58AC] == "integer"
+    assert items[0x5884] == "integer"
+    assert items[0x5886] == "integer"
+    bdata = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    _, bsplit, _, _, bpre = analyse(bdata)
+    bitems = {off: kind for kind, off, _ in
+              _var_items(bdata, bsplit, bpre)}
+    assert sorted(off for off, kind in bitems.items()
+                  if kind == "longint") == [0x21A, 0x21E]
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert main.count("TPD0CFB.G58A8 := 1000;") == 2
+    assert "TPD0CFB.G58A8 := TPD0CFB.G58A8 - P66A7(100);" in main
+    assert "TPD0CFB.G1256 := 90;" in main
+    assert "TPD0CFB.G1262 := 1450;" in main
+    assert "G58AA :=" not in main and "G1258 :=" not in main
+    assert "1310740" not in main
 
 
 def test_chunk_read_family(bombki_bundle, bombki_analysis):
