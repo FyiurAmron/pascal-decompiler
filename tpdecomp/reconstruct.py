@@ -9004,6 +9004,9 @@ def _emit_var_section(
             "    F names mark unreferenced gaps; their types are layout-only",
             "    placeholders, not recovered declarations. }",
         ]
+    def note(text: str) -> str:
+        return f" {text}" if _COMMENTS else ""
+
     for kind, off, size in items:
         if kind == "filler":
             type_name = common_types.get(size) or gap_filler_type(size)
@@ -9015,42 +9018,39 @@ def _emit_var_section(
             if type_name is None:
                 type_name = f"array[0..{size - 1}] of Byte"
             lines.append(f"  F{off:04X}: {type_name};"
-                         f" {{ unreferenced gap at ds:{off:04X}h }}")
+                         + note(f"{{ unreferenced gap at ds:{off:04X}h }}"))
         elif kind == "word":
-            lines.append("  G%04X: Word; { ds:%04Xh }"
-                         % (off, off))
+            lines.append(f"  G{off:04X}: Word;" + note(f"{{ ds:{off:04X}h }}"))
         elif kind == "pad":
-            lines.append("  P%04X: Word; { pads TPC's ds:0050h base to"
-                         " ds:0052h when no transfer is visible }"
-                         % (off,))
+            lines.append(f"  P{off:04X}: Word;"
+                         + note("{ pads TPC's ds:0050h base to"
+                                " ds:0052h when no transfer is visible }"))
         elif kind == "integer":
-            lines.append("  G%04X: Integer; { ds:%04Xh }"
-                         % (off, off))
+            lines.append(f"  G{off:04X}: Integer;"
+                         + note(f"{{ ds:{off:04X}h }}"))
         elif kind == "longint":
-            lines.append("  G%04X: LongInt; { ds:%04Xh }"
-                         % (off, off))
+            lines.append(f"  G{off:04X}: LongInt;"
+                         + note(f"{{ ds:{off:04X}h }}"))
         elif kind == "string":
             if size == 256:
-                lines.append("  G%04X: string; { ds:%04Xh }"
-                             % (off, off))
+                lines.append(f"  G{off:04X}: string;"
+                             + note(f"{{ ds:{off:04X}h }}"))
             else:
                 # Compare-evidenced short string (see
                 # _shortstring_cmps): capacity bounds the
                 # next reference, since the runtime
                 # content is unobservable.
-                lines.append("  G%04X: string[%d]; { ds:%04Xh }"
-                             % (off, size - 1, off))
+                lines.append(f"  G{off:04X}: string[{size - 1}];"
+                             + note(f"{{ ds:{off:04X}h }}"))
         elif kind == "text":
-            lines.append("  G%04X: Text; { ds:%04Xh }"
-                         % (off, off))
+            lines.append(f"  G{off:04X}: Text;"
+                         + note(f"{{ ds:{off:04X}h }}"))
         elif kind == "shbytes":
-            lines.append("  B%04X: array[0..%d] of ShortInt;"
-                         " { ds:%04Xh }" % (off, size - 1,
-                                              off))
+            lines.append(f"  B{off:04X}: array[0..{size - 1}] of ShortInt;"
+                         + note(f"{{ ds:{off:04X}h }}"))
         else:
-            lines.append("  B%04X: array[0..%d] of Byte;"
-                         " { ds:%04Xh }" % (off, size - 1,
-                                              off))
+            lines.append(f"  B{off:04X}: array[0..{size - 1}] of Byte;"
+                         + note(f"{{ ds:{off:04X}h }}"))
     return "\n".join(lines) + "\n"
 
 
