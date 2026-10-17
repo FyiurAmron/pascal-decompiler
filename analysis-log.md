@@ -6024,3 +6024,22 @@ and (25, 0) throughout and are omitted.
   0x746 render as `if G <= N then goto` chains. All byte gates
   green; ledger pins updated. BOMBKI smoke 1.4s (baseline
   2026-10-05: 13.0s).
+- Corrected data-segment order 2026-10-17: the two-unit layout
+  probe (build/tmp/q1probe, TPC 7.01 `tpc /M /GD`, proberun2.py)
+  settled the user-data order: System blob ds:0000h..004Eh, the
+  program's own globals from ds:0050h, then the used units' data
+  in reverse uses order, then System's implicit Input/Output
+  (100h each) and interrupt-save words. Evidence: under
+  `uses QPROBV, QPROBU` the map listed QPROBU's UA/UB at
+  ds:0052h/0054h and QPROBV's VA/VB at 0056h/0058h; swapping the
+  uses clause flipped exactly the two unit blocks (VA/VB to
+  0052h/0054h, UA/UB to 0056h/0058h) while the program's M stayed
+  at 0050h and Input stayed at 005Ah, so the order is
+  uses-clause-driven, not link order. The earlier session claim
+  of units' data preceding the program's globals was never
+  documented in the repo and is wrong; implemented-features.md
+  now records the corrected order plus the host-lump invariant
+  (byte identity today requires an empty main var block - the
+  host unit's lump fills the program-block window at ds:0050h..).
+  Unit ordering shown for two sibling units only; deeper uses
+  chains await the carve probes.

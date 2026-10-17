@@ -95,6 +95,22 @@
   addresses under TPC 7.0, and the listing with and without the section rebuilds
   byte-identical executables (zero-initialized data is omitted from the MZ image).
 
+- TPC 7.0 lays the user data out in a fixed order, probe-verified 2026-10-17 against TPC 7.01
+  with the two-unit probe in `build/tmp/q1probe` (run twice with the uses list swapped): the
+  System data blob first (OvrCodeList through FileMode, ds:0000h..004Eh), then the program's own
+  globals from ds:0050h/0052h, then the used units' data in reverse uses order - the last unit
+  named in the uses clause contributes first. Under `uses QPROBV, QPROBU` the map listed QPROBU's
+  words at ds:0052h/0054h and QPROBV's at 0056h/0058h; swapping to `uses QPROBU, QPROBV` flipped
+  the two blocks while the program's own `M` stayed at ds:0050h, so the order is driven by the
+  uses clause, not by link order. The implicit Input/Output file cells (100h bytes each) and
+  System's interrupt-save words follow all user data (Input at ds:005Ah in the probe). The
+  inverse order (units' data before the program's own globals) is wrong; no repo document had
+  previously stated either order. Consequence for the bundle: today's host-lump emission stays
+  byte-identical only while the main program declares no own globals, because the host unit's
+  lump then occupies exactly the program-block window at ds:0050h..; per-owner var homes must
+  follow the order above. The unit ordering is shown for two sibling units with no cross-uses;
+  deeper chains await their own probe.
+
 ## Native statements in pre-entry procedures (TP 7.0)
 
 A pre-entry piece can become a plain Pascal procedure when every record in its
