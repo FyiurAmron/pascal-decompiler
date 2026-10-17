@@ -242,6 +242,24 @@ def comments_enabled() -> bool:
     return _COMMENTS
 
 
+_CONSERVATIVE_BYTES = True
+
+
+def set_conservative_bytes(enabled: bool) -> None:
+    """Keep byte runs as `array[..] of Byte` (CLI --conservative-bytes).
+
+    The ShortInt run reading is implemented (probe SCAST: every
+    casted use compiles byte-identically without the cast) but
+    the default stays conservative until two blockers resolve:
+    the unit-side consumer sweep (unit renderers still reject
+    the `shortint` kind) and a +32-byte main deviation whose
+    render diff is exactly the cast suppressions (see TODO).
+    Pass False to enable the reading for tests.
+    """
+    global _CONSERVATIVE_BYTES
+    _CONSERVATIVE_BYTES = bool(enabled)
+
+
 
 def _file_argument(name: str, offset: int) -> str:
     """Source text for a file operand, with trailing comma and space.
@@ -1381,7 +1399,7 @@ def _qualify_plain_lsubrand_sites(
             continue
         if mentry is None or mentry[1] != "integer":
             continue
-        if bentry is None or bentry[1] != "byte":
+        if bentry is None or bentry[1] not in ("byte", "shortint"):
             continue
         if r_kind == "mem" and (rentry is None
                                 or rentry[1] != "integer"):
@@ -1391,9 +1409,11 @@ def _qualify_plain_lsubrand_sites(
         mtext = mentry[0] + (f" {m_op} {const}" if m_op else "")
         rtext = str(r_val) if r_kind == "imm" \
             else rentry[0] + (" * 2" if r_shl else "")
+        btext = bentry[0] if bentry[1] == "shortint" \
+            else f"ShortInt({bentry[0]})"
         statement = (f"  {dentry[0]} := {mtext} + "
                      f"Random({rtext}) - {factor} * "
-                     f"ShortInt({bentry[0]});")
+                     f"{btext};")
         if len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, ())
@@ -1631,7 +1651,8 @@ def _qualify_chunk_write_stmts(
                 # build/tmp/cbwcast_probe.py): the cell names
                 # `Bxxxx[i]` of kind "byte", rendered cast.
                 entry = var_names.get(part[1])
-                if entry is None or entry[1] != "byte":
+                if entry is None \
+                        or entry[1] not in ("byte", "shortint"):
                     parts = []
                     break
                 width = part[2] if len(part) > 2 else 0
@@ -1692,7 +1713,10 @@ def _computed_text(group, var_names
             return (entry[0], val)
         # Signed array bytes render through ShortInt (probe
         # CBWCAST in build/tmp/cbwcast_probe.py banks the
-        # widening; BYTEAR the arithmetic use).
+        # widening; BYTEAR the arithmetic use). ShortInt cells
+        # need no cast (probe SCAST).
+        if entry[1] == "shortint":
+            return (entry[0], val)
         if entry[1] == "byte":
             return (f"ShortInt({entry[0]})", val)
         return None
@@ -1886,7 +1910,8 @@ def _body_write_sites(
                 metric.append(("long", group[1]))
             elif kind == "cbw":
                 entry = var_names.get(group[1])
-                if entry is None or entry[1] != "byte":
+                if entry is None \
+                        or entry[1] not in ("byte", "shortint"):
                     parts = []
                     break
                 width = group[2] if len(group) > 2 else 0
@@ -6942,14 +6967,16 @@ def _body_items(split: Split, labels: Dict[int, str],
         bhit = byte_const_assign(split.body[pos])
         if bhit is not None:
             entry = var_names.get(bhit[0])
-            if entry is not None and entry[1] == "byte":
+            if entry is not None \
+                    and entry[1] in ("byte", "shortint"):
                 rendered = (entry[0], str(bhit[1]), 5)
         if rendered is None:
             bs = byte_self_arith(split.body, pos)
             if bs is not None:
                 off, oper, arg, blen = bs
                 entry = var_names.get(off)
-                if entry is not None and entry[1] == "byte":
+                if entry is not None \
+                    and entry[1] in ("byte", "shortint"):
                     rendered = (entry[0],
                                 f"ShortInt({entry[0]}) {oper} {arg}",
                                 blen)
@@ -6965,7 +6992,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                         and stored is not None \
                         and stored[1] in ("word", "integer") \
                         and bentry is not None \
-                        and bentry[1] == "byte":
+                        and bentry[1] in ("byte", "shortint"):
                     rendered = (stored[0],
                                 f"{entry[0]} + ShortInt({bentry[0]})",
                                 blen)
@@ -8735,13 +8762,76 @@ def _shortstring_cmps(code: List[Insn],
     return found
 
 
+def _safe_byte_refs(code: List[Insn]) -> Set[int]:
+    """Byte offsets referenced only by compare and plain mov shapes.
+
+    The ShortInt reading is prove-verified only where a cast was
+    the decoration: compares (any form), value loads into al/ax,
+    stores of al, and immediate stores (probes SCAST covers the
+    signed compare, equality, Write, Read and assign lowerings).
+    Any other shape - byte arithmetic, mul/div inputs, inc/dec -
+    keeps the cell's run on the Byte reading, cast and all, so
+    no unprobed family changes bytes.
+    """
+    safe: Set[int] = set()
+    unsafe: Set[int] = set()
+    for ins in code:
+        if "byte ptr [" not in ins.text:
+            continue
+        m = re.search(r"\[(0x[0-9a-f]+)\]", ins.text)
+        if m is None:
+            continue
+        off = int(m.group(1), 16)
+        ok = False
+        if ins.mnemonic == "cmp":
+            ok = True
+        elif ins.mnemonic == "mov":
+            if re.fullmatch(r"mov (al|ax), byte ptr \[0x[0-9a-f]+\]",
+                            ins.text):
+                ok = True
+            elif re.fullmatch(
+                    r"mov byte ptr \[0x[0-9a-f]+\], "
+                    r"(al|0x[0-9a-f]+|-?\d+)", ins.text):
+                ok = True
+        (safe if ok else unsafe).add(off)
+    return safe - unsafe
+
+
+def _signed_byte_refs(code: List[Insn]) -> Set[int]:
+    """Byte offsets compared through signed jumps.
+
+    `cmp byte ptr [off], imm` directly followed by jg/jge/jl/jle
+    proves the cell is signed: TPC never emits signed jumps for a
+    Byte operand (probes BYTECMP in build/tmp/condidiom_probe.py),
+    so a run whose cells carry such evidence is a ShortInt run
+    (probe SCAST: every casted use compiles byte-identically with
+    ShortInt elements and no cast). Other compare shapes stay
+    unproven and keep the Byte reading.
+    """
+    out: Set[int] = set()
+    for i, ins in enumerate(code):
+        if ins.mnemonic != "cmp" or "byte ptr [" not in ins.text \
+                or i + 1 >= len(code):
+            continue
+        m = re.search(r"\[(0x[0-9a-f]+)\]", ins.text)
+        if m is None:
+            continue
+        nxt = code[i + 1]
+        if nxt.mnemonic in ("jg", "jge", "jl", "jle") and not nxt.reloc:
+            out.add(int(m.group(1), 16))
+    return out
+
+
+
 def _var_layout(base: int, data_size: int,
                 word_refs: Set[int], byte_refs: Set[int],
                 push_offs: Set[int],
                 longints: Dict[Tuple[int, int], FrozenSet[str]],
                 strings: Set[int],
                 integers: Set[int],
-                shortstrings: Set[int] = frozenset()):
+                shortstrings: Set[int] = frozenset(),
+                signed_bytes: Set[int] = frozenset(),
+                banned_bytes: Set[int] = frozenset()):
     """Ordered (kind, offset, size) declarations, or None
     when the references do not fit the variable model.
 
@@ -8836,7 +8926,11 @@ def _var_layout(base: int, data_size: int,
               if off in integers]
     spans += [(off, 2, "word") for off in words
               if off not in integers]
-    spans += [(start, end - start, "bytes")
+    spans += [(start, end - start,
+               "shbytes" if any(o in signed_bytes
+                                for o in range(start, end))
+               and not any(o in banned_bytes
+                           for o in range(start, end)) else "bytes")
               for start, end in arrays]
     spans.sort()
     items: List[Tuple[str, int, int]] = []
@@ -8860,13 +8954,15 @@ def _var_layout(base: int, data_size: int,
     refs = word_refs | byte_refs | push_offs
     merged: List[Tuple[str, int, int]] = []
     for kind, off, size in items:
-        if kind == "filler" and merged and merged[-1][0] == "bytes" \
+        if kind == "filler" and merged \
+                and merged[-1][0] in ("bytes", "shbytes") \
                 and merged[-1][1] + merged[-1][2] == off \
                 and not any(off <= ref < off + size for ref in refs):
             prev_kind, prev_off, prev_size = merged[-1]
             merged[-1] = (prev_kind, prev_off, prev_size + size)
             continue
-        if kind == "bytes" and merged and merged[-1][0] == "bytes" \
+        if kind in ("bytes", "shbytes") and merged \
+                and merged[-1][0] in ("bytes", "shbytes") \
                 and merged[-1][1] + merged[-1][2] == off:
             # Adjacent byte runs join (the filler between them,
             # if any, already merged above): one run, one base.
@@ -8881,7 +8977,7 @@ def _var_layout(base: int, data_size: int,
     pos = 0
     while pos < len(items):
         kind, off, size = items[pos]
-        if kind == "bytes" and size > 1 and off % 2 \
+        if kind in ("bytes", "shbytes") and size > 1 and off % 2 \
                 and pos > 0 \
                 and items[pos - 1][0] == "filler" \
                 and items[pos - 1][1] + items[pos - 1][2] == off:
@@ -8947,6 +9043,10 @@ def _emit_var_section(
         elif kind == "text":
             lines.append("  G%04X: Text; { ds:%04Xh }"
                          % (off, off))
+        elif kind == "shbytes":
+            lines.append("  B%04X: array[0..%d] of ShortInt;"
+                         " { ds:%04Xh }" % (off, size - 1,
+                                              off))
         else:
             lines.append("  B%04X: array[0..%d] of Byte;"
                          " { ds:%04Xh }" % (off, size - 1,
@@ -8971,10 +9071,17 @@ def _var_items(data: bytes, split: Split,
     longints = _longint_pairs(code)
     strings = _classify_256(code, sites)
     integers = _integer_refs(code)
+    signed_bytes: Set[int] = set()
+    banned_bytes: Set[int] = set()
+    if not _CONSERVATIVE_BYTES:
+        safe = _safe_byte_refs(code)
+        banned_bytes = byte_refs - safe
+        signed_bytes = _signed_byte_refs(code) & safe
     return _var_layout(base, data_size, word_refs,
                        byte_refs, push_offs, longints,
                        strings, integers,
-                       _shortstring_cmps(code, sites))
+                       _shortstring_cmps(code, sites),
+                       signed_bytes, banned_bytes)
 
 
 def _var_name_map(items, global_unit: Optional[str] = None,
@@ -9032,7 +9139,8 @@ def _byte_arrays(items, prefix: str = "",
     """
     return {off: (f"{'' if cut is not None and off < cut else prefix}B{off:04X}",
                   size)
-            for kind, off, size in items if kind == "bytes"}
+            for kind, off, size in items
+            if kind in ("bytes", "shbytes")}
 
 
 def _byte_cell_names(items, prefix: str = "",
@@ -9049,8 +9157,10 @@ def _byte_cell_names(items, prefix: str = "",
     bare.
     """
     return {off + i: (f"{'' if cut is not None and off < cut else prefix}"
-                      f"B{off:04X}[{i}]", "byte")
-            for kind, off, size in items if kind == "bytes"
+                      f"B{off:04X}[{i}]",
+                      "shortint" if kind == "shbytes" else "byte")
+            for kind, off, size in items
+            if kind in ("bytes", "shbytes")
             for i in range(size)}
 
 

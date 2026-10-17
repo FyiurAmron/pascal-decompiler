@@ -13,7 +13,8 @@ from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
 from .ledger import doc_only_name, link_ledger, unit_stock_marker
 from .project import reconstruct_bundle
-from .reconstruct import code_ratio, reconstruct, set_comments
+from .reconstruct import (code_ratio, reconstruct, set_comments,
+                          set_conservative_bytes)
 from .tpu import load_system_symbols
 
 
@@ -429,6 +430,9 @@ def main(argv=None) -> int:
                     help="skip the link-and-compare ledger (bundle mode only)")
     ap.add_argument("--no-comments", action="store_true",
                     help="emit no `{ ... }` explanatory notes (bytes unchanged)")
+    ap.add_argument("--conservative-bytes", action="store_true",
+                    help="keep byte runs as Byte arrays instead of "
+                         "ShortInt element arrays")
     ap.add_argument("-y", "--yes", action="store_true",
                     help="record detected stock-unit patches without asking")
     ap.add_argument("-n", "--no", action="store_true",
@@ -452,6 +456,8 @@ def main(argv=None) -> int:
         ap.error("--output needs --only-main (the bundle writes into --project-dir)")
     if a.no_comments:
         set_comments(False)
+    if a.conservative_bytes:
+        set_conservative_bytes(True)
     symbols = load_system_symbols() if a.system_names else None
     start = time.monotonic()
     if a.force_extract_signatures:

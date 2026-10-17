@@ -2514,6 +2514,22 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
             if b == 0 and rel in ("=", "<>"):
                 return f"{prefix}{entry[0]} {rel} ''"
             return f"Length({prefix}{entry[0]}) {rel} {b}"
+        if entry[1] == "shortint":
+            # ShortInt cells need no cast: the plain spelling
+            # compiles byte-identically to the casted Byte form
+            # (probe SCAST: signed compares, equality, Write,
+            # Read and stores all match). Equality constants
+            # past 0x7F cannot render in range and decline;
+            # unsigned ordering rows have no observed sites on
+            # signed cells and decline so the bytes stay.
+            if signed is None:
+                if b > 0x7F:
+                    return None
+                return f"{prefix}{entry[0]} {rel} {b}"
+            if signed == "s":
+                value = b if b < 0x80 else b - 0x100
+                return f"{prefix}{entry[0]} {rel} {value}"
+            return None
         if entry[1] == "byte":
             # Byte cells compare widened to signed Integer:
             # TPC 7.01 emits unsigned jumps for Byte operands
