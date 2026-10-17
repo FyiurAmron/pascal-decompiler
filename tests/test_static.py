@@ -788,7 +788,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2374, 2500)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2421, 2427)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2348, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
@@ -1116,13 +1116,16 @@ def test_far_gotoif_pins_name_its_head(monkeypatch):
 
 
 def test_body_word_stores_become_pascal_statements(bombki_text, bombki_analysis):
-    """BOMBKI body: 89 stores convert, names and signs exact.
+    """BOMBKI body: numeric word stores convert, names and signs exact.
 
     Every body C7 06 site with a word-typed global becomes
     `Gxxxx := N;` (Integer targets render high-bit values
     negative); without var names nothing converts. Pre-entry
-    stores in plain pieces convert the same way (43 more).
-    Zero assignments (`xor ax, ax` plus store) add 23 more
+    stores in plain pieces convert the same way. Stores nested
+    in committed chunk-`if` bodies also render - the chunk's
+    straight-line check vetted the body, so plain shapes
+    re-arm there (BOMBKI's ladder stores `G0062 := 10..16;`).
+    Zero assignments (`xor ax, ax` plus store) add more
     numeric-valued lines; wider arithmetic carries variable
     right-hand sides and is pinned with its own family test.
     """
@@ -1136,12 +1139,13 @@ def test_body_word_stores_become_pascal_statements(bombki_text, bombki_analysis)
     found = re.findall(r"^\s+(G[0-9A-F]+) := (.+);$", text, re.M)
     words = [(name, value) for name, value in found
              if re.fullmatch(r"-?\d+", value)]
-    assert len(words) == 155
+    assert len(words) == 202
     assert ("G01D6", "11") in words
     assert ("G017E", "-10") in words
     assert ("G0066", "500") in words
+    assert ("G0062", "10") in words
     assert ("G0564", "'PAMIETAJ'") in found
-    assert sum(1 for name, _ in words if name == "G01D6") == 90
+    assert sum(1 for name, _ in words if name == "G01D6") == 91
 
 
 def test_narrow_write_shapes_are_write_stmt_subset(bombki_analysis):
@@ -7396,7 +7400,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2374", "2500", "48.7"]
+    assert rows["BOMBKI.PAS"][:3] == ["2421", "2427", "49.9"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).

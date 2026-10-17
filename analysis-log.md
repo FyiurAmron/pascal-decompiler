@@ -5986,3 +5986,20 @@ and (25, 0) throughout and are omitted.
   `or al, al; je` rows), 1F34 far args, 3466 recovery for
   0FC7/3F97 callsites. BOMBKI smoke 1.4s (baseline 2026-10-05:
   BOMBKI 13.0s).
+- Chunk-body plain re-arm 2026-10-17: the main decoder's
+  structured `if` rows (chunk cond/num plus the plain csite path)
+  committed their header and walked the body through `emit_one`,
+  which kept dispatching with the group-level `in_plain` flag -
+  so every plain family (word/byte/LongInt constant stores,
+  Write/ReadLn, assigns) was dead inside committed bodies and
+  their statements stayed BASM while their variables looked
+  unreferenced in the output (BOMBKI: `mov word ptr [62h]`,
+  0Ah/0Bh/... : the ladder's five stores inside chunk-`if`
+  bodies, with `G0062: Integer` already declared). `emit_one`
+  now takes `nested=True` from the three committed-structure
+  body loops; the chunk's straight-line vet covers the whole
+  body (no jump, no return), so the plain rows self-select
+  identically to statement level. BOMBKI renders `G0062 := 10;`
+  family conversions (47 pascal lines move); ratio pins and the
+  word-store pin move with them. Full suite 423 passed,
+  2 skipped. BOMBKI smoke 1.4s (baseline 2026-10-05: 13.0s).

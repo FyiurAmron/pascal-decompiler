@@ -3582,8 +3582,20 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             continue
         insns = code_insns[start]
         in_plain = bool(plain) and start in plain
-        def emit_one(idx):
-            """Emit insns[idx]; returns the next index. Appends to lines."""
+        def emit_one(idx, nested: bool = False):
+            """Emit insns[idx]; returns the next index. Appends to lines.
+
+            `nested` re-arms the plain shape families inside a
+            structured body a chunk row already committed: the
+            chunk's straight-line check vetted every byte of the
+            body (no jump, no return), so the plain rows'
+            address-keyed shapes self-select exactly the same way
+            they do at statement level. Without it, a plain family
+            such as the word constant store (`mov word ptr [62h]`,
+            BOMBKI) strands inside every chunk `if` body and its
+            variable stays invisible to readers.
+            """
+            usable = in_plain or nested
             i = insns[idx]
             if i.addr in cond_targets and i.addr not in cond_labeled:
                 # A converted chunk goto's target gains its Pascal
@@ -3598,8 +3610,9 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             put_label(i.addr)
             # A statement can only live in a plain procedure, and only a
             # plain procedure's records are hoisted; every other piece
-            # keeps the shape as data (see _plain_spans).
-            site = writeln.get(i.addr) if in_plain else None
+            # keeps the shape as data (see _plain_spans). Committed
+            # structured bodies re-arm it (see the nested note above).
+            site = writeln.get(i.addr) if usable else None
             if site is not None and site[0] in text_names \
                     and site[1] in literals:
                 file_off, literal, length = site
@@ -3609,7 +3622,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 # The 11 instructions of the shape are consumed here.
                 return idx + 11
-            asite = assign.get(i.addr) if in_plain else None
+            asite = assign.get(i.addr) if usable else None
             if asite is not None and asite[0] in string_names \
                     and asite[1] in literals and asite[2] == 0xFF:
                 var_off, literal, _, length = asite
@@ -3619,7 +3632,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 # The 9 instructions of the shape are consumed here.
                 return idx + 9
-            msite = mixed.get(i.addr) if in_plain else None
+            msite = mixed.get(i.addr) if usable else None
             if msite is not None and msite[0] in text_names \
                     and msite[2] in literals and msite[1] in int_names \
                     and msite[3] in int_names:
@@ -3650,7 +3663,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     advance += 1
                 if total == length:
                     return advance
-            lconst = long_const_assign(insns, idx) if in_plain else None
+            lconst = long_const_assign(insns, idx) if usable else None
             if lconst is not None and lconst[0] in (long_names or {}):
                 # LongInt constant init (probe LCONST): two
                 # adjacent C7 stores to a joined pair's halves
@@ -3669,7 +3682,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     advance += 1
                 if total == length:
                     return advance
-            whit = word_const_assign(i) if in_plain else None
+            whit = word_const_assign(i) if usable else None
             # `_var_name_map` also carries Text, string, and Integer
             # entries for other statements; a word store never targets
             # those, and rendering against one would be wrong, so the
@@ -3684,7 +3697,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    nbytes=len(i.raw), stmt=True,
                                    span=(i.addr, i.end)))
                 return idx + 1
-            csite = conds.get(i.addr) if in_plain else None
+            csite = conds.get(i.addr) if usable else None
             if csite is not None and csite[0] in string_names \
                     and csite[1] in literals:
                 var_off, literal, target, length, cond = csite
@@ -3698,10 +3711,10 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # for the safety rules keeping it inside this span).
                 sub = idx + 8
                 while sub < len(insns) and insns[sub].addr < target:
-                    sub = emit_one(sub)
+                    sub = emit_one(sub, True)
                 lines.append(_Line("  end;", stmt=True))
                 return sub
-            rsite = readln.get(i.addr) if (in_plain and readln) else None
+            rsite = readln.get(i.addr) if (usable and readln) else None
             if rsite is not None and rsite[0] in text_names \
                     and rsite[1] in string_names and rsite[2] == 0xFF:
                 file_off, str_off, _, length = rsite
@@ -3711,7 +3724,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    span=(i.addr, i.addr + length)))
                 # The 11 instructions of the shape are consumed here.
                 return idx + 11
-            bsite = bareread.get(i.addr) if (in_plain and bareread) else None
+            bsite = bareread.get(i.addr) if (usable and bareread) else None
             if bsite is not None and bsite[0] in text_names:
                 file_off, length = bsite
                 arg = _file_argument(text_names[file_off], file_off)
@@ -3834,7 +3847,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                         sub = idx + 8
                         while sub < len(insns) \
                                 and insns[sub].addr < target:
-                            sub = emit_one(sub)
+                            sub = emit_one(sub, True)
                         lines.append(_Line("  end;", stmt=True))
                         return sub
                 statement, length, target = wcond
@@ -3880,7 +3893,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                             span=(i.addr, i.addr + length)))
                         lines.append(_Line("  begin", stmt=True))
                         while first < sub:
-                            first = emit_one(first)
+                            first = emit_one(first, True)
                         lines.append(_Line("  end;", stmt=True))
                         return sub
             wsite = chunk_writes.get(i.addr) if chunk_writes else None
@@ -3981,7 +3994,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             if i.mnemonic == "db":
                 run_db(i.addr, i.end, byte_items)
                 return idx + 1
-            tsite = trivial.get(i.addr) if (in_plain and trivial) else None
+            tsite = trivial.get(i.addr) if (usable and trivial) else None
             if tsite is not None:
                 # Trivial far calls to signature-backed unit
                 # entries: the shape plus signatures above

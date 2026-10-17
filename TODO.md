@@ -104,7 +104,10 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    - Caller-locals model: same-unit interfaces, const/lea/word args, and
      call-arg string evidence all landed (345B, 5C66); unit-function
      expression calls with recovered 1-word signatures land too
-     (0D57:66A7 sites); cross-unit param-call emission landed: cross-paragraph
+     (0D57:66A7 sites); plain statement rows re-arm inside committed
+     chunk-`if` bodies (BOMBKI's G0062 ladder stores were stranded
+     there and their var stayed invisible to readers); cross-unit
+     param-call emission landed: cross-paragraph
      `lcall` matches recovered callees (key seg<<16|off), renders unit-qualified
      (`TPD13ED.P3645('w', L768)`), pre-harvested from partial drives so
      paragraph order cannot hide a callee; externals spell recovered params
