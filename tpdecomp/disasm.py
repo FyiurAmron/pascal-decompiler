@@ -2506,6 +2506,13 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
             # probe LENREL) render the same way, since a
             # length is a byte range. Signed Length jumps
             # have no observed sites and stay bytes.
+            # The zero tests read idiomatically as the empty
+            # literal instead (probe LEN2: `S = ''` skips
+            # with jne and `S <> ''` with je, exactly the
+            # Length() rows; `> 0`/`<= 0` skip with jbe/ja
+            # and keep Length()).
+            if b == 0 and rel in ("=", "<>"):
+                return f"{prefix}{entry[0]} {rel} ''"
             return f"Length({prefix}{entry[0]}) {rel} {b}"
         if entry[1] == "byte":
             # Byte cells compare widened to signed Integer:
