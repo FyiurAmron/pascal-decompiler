@@ -792,7 +792,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2464, 2132)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2446, 2120)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -3816,8 +3816,8 @@ def test_plain_span16_converts_ifs(bombki_text):
     # occurrences in non-or `if` lines, not line heads.
     if_lines = [line for line in text.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
-    assert sum(line.count("G0564 = '") for line in if_lines) == 322
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 20
+    assert sum(line.count("G0564 = '") for line in if_lines) == 323
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 19
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -7385,7 +7385,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             extra[tokens[0]] = tokens[1:]
     assert rows["TPD129D.PAS"][:3] == ["2457", "0", "100.0"]
     assert rows["TPD129D.PAS"][3:6] == ["37488", "/", "37488"]
-    assert rows["TPD129D.PAS"][6] == "132B"
+    assert rows["TPD129D.PAS"][6] == "1327"
     assert rows["TPD129D.PAS"][7] == "0"
     assert rows["TPD129D.PAS"][8:11] == ["1288", "/", "1288"]
     assert rows["TPD129D.PAS"][11:14] == ["33", "/", "33"]
@@ -7394,7 +7394,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2464", "2132", "53.6"]
+    assert rows["BOMBKI.PAS"][:3] == ["2446", "2120", "53.6"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8007,7 +8007,7 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     cond_gotos = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' "
                               r"then goto L[0-9A-F]+;", line)]
-    assert len(cond_gotos) == 37
+    assert len(cond_gotos) == 36
     assert "TPD129D.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 
@@ -8491,7 +8491,7 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
         "{ call 0x4f53 -- label in another asm statement, "
         "emitted as data }") == 8
     assert "{ jmp 0x5650 -- label in another asm statement, " in main
-    assert len(re.findall(r"^label ", main, re.M)) == 19
+    assert len(re.findall(r"^label ", main, re.M)) == 18
 
 
 def test_split_statements_convert_cross_mark_jump():

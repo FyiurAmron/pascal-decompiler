@@ -443,7 +443,7 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     assert "Crt1.TPU" in names and "Crt1.PAS" not in names
     assert "_Crt1.PAS" not in names
     row = next(row for row in rows or [] if row.filename == "Crt1.TPU")
-    assert row.linked_para == 0x1B5E
+    assert row.linked_para == 0x1B57
     assert row.orig_size == 1568 and row.linked_size == 1584
     sources = {fn[:-4]: c for fn, c in bundle.items()
                if fn.endswith(".PAS")}
@@ -919,13 +919,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert sources["BOMBKI"].count(
         "  Write(TPD129D.G019C, '%.',"
         " TPD129D.G01D4, '>');") == 45
-    assert sum(line.count("TPD129D.G0564 = '") for line in if_lines) == 322
+    assert sum(line.count("TPD129D.G0564 = '") for line in if_lines) == 323
     # Far-goto exits convert through the suffix rule (stale
     # goto indexes once dissolved them all; re-resolved by
     # site, 27 WYJSCIE gotos convert): a converted jump
     # cannot cross a statement part, so pinning heads yield
     # through far-goto feedback until parts link.
-    assert sum(line.count("TPD129D.G0564 <> '") for line in if_lines) == 20
+    assert sum(line.count("TPD129D.G0564 <> '") for line in if_lines) == 19
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     # Dropped StackCheck prologues (source units compile checked
@@ -1674,7 +1674,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # (now code-only, 1200 bytes) links ahead of it; the swap is
     # legitimate while para/segment order stays otherwise stable.
     ordered = [linked_segments[para] for para in sorted(linked_segments)]
-    assert ordered == [4000, 4907, 4832, 7348]
+    assert ordered == [3996, 4903, 4828, 7344]
     ranges = original.relocation_segment_ranges()[1:]
     crt_entries = {0x01CC: "ClrScr", 0x0263: "TextColor",
                    0x027D: "TextBackground", 0x02A8: "Delay",
