@@ -6296,3 +6296,26 @@ and (25, 0) throughout and are omitted.
   test_chunk_expr_stores (recognizer + qualifier cases and the
   four anchors); ratio pins moved to (2580, 1636). Full suite
   green (427 passed, 2 skipped).
+
+- Long-cond guard twins 2026-10-17 (emission round close-out):
+  long rows can now carry the taken-meaning goto twin. Probe
+  LONGTWIN (build/tmp/longtwin_probe.py) banks all six relations'
+  cascades plus the guard's transfer (`if L >= 480 then goto JOIN`
+  is the ge row plus `jmp JOIN`), so the twin names the body's
+  transfer via the new `_cond_jump_targets` map; rows without a
+  transfer keep the structured header alone. The qualifier now
+  returns a 5-tuple (header, goto line, length, jump target, twin
+  target); the emission references the twin target. Empirically
+  all 18 BOMBKI long rows convert through the structured path
+  already (the residue the TODO named dissolved with the
+  goto-ladder restructuring), so the corpus renders unchanged
+  (diff 22315) and the twin is pinned synthetically
+  (test_long_cond_goto_twin). `--no-comments` gained
+  test_no_comments_render_is_code_identical: comment spans
+  stripped from both renders leave identical code, notes absent,
+  `{$S-}` and patch markers intact. TODO's long-compare item
+  closed.
+
+- TODO bookkeeping 2026-10-18: the `--no-comments` test-coverage
+  bullet removed (the test landed in the long-twin commit); the
+  emission-round list now holds only the ShortInt flip sweep.

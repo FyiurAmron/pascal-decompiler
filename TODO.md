@@ -6,14 +6,6 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 ## Remaining work
 
 - Emission polish round 2:
-  - Long-compare residue in the main: no goto twin for long rows
-    (relation names, unprobed lowering), the far forms the units
-    handle (`attempt_long_far`, LN10) are not wired in, so 18
-    further sites qualify through the map but keep assembler
-    bytes where the structured path declines.
-  - `--no-comments` test coverage: pins exist for the default
-    renders only; add one asserting a no-comment render carries
-    no `{` note lines while staying byte-identical.
   - Flip the ShortInt byte-run default (`set_conservative_bytes(
     False)`): patch the unit-side renderers for the `shortint`
     kind (decl + acceptance checks), then chase the +32-byte

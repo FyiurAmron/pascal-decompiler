@@ -1301,6 +1301,25 @@ def _num_cond_sites(data: bytes, relocs: Set[int],
     return sites
 
 
+def _cond_jump_targets(data: bytes, relocs: Set[int]) -> Dict[int, int]:
+    """{jump-site address: branch target} for a pre-entry.
+
+    The long goto twin needs the body's transfer: a long row's own
+    target is the skip destination, while the twinned source
+    (`if L rel C then goto J;`) jumps to J - the guard's transfer
+    (probe LONGTWIN in build/tmp/longtwin_probe.py banks every
+    relation's cascade plus that transfer, the game's guard-chain
+    idiom).
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, int] = {}
+    for _, group in sorted(insns.items()):
+        for ins in group:
+            if ins.mnemonic == "jmp" and ins.branch_target is not None:
+                sites[ins.addr] = ins.branch_target
+    return sites
+
+
 def _qualify_chunk_arith_sites(
         sites: Dict[int, Tuple[int, int, str, int, bool, int]],
         var_names: Dict[int, Tuple[str, str]],
@@ -1596,8 +1615,9 @@ def _qualify_chunk_expr_sites(
 def _qualify_chunk_num_conds(
         sites: Dict[int, tuple],
         var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list
-        ) -> Dict[int, Tuple[str, int, int]]:
+        targets: Set[int], spans: list,
+        body_jumps: Optional[Dict[int, int]] = None
+        ) -> Dict[int, Tuple[str, Optional[str], int, int, int]]:
     """Numeric compare ifs safe to convert in chunks.
 
     Item 4: pre-entry `if A rel B then begin ... end;` over
@@ -1614,11 +1634,16 @@ def _qualify_chunk_num_conds(
     so callers filter to chunk addresses; straight-line
     bodies are verified at emission (jump bodies take the
     goto twin).
-    Returns {addr: (header, goto line, byte length, jump target)}:
-    `header` is the structured `if ... then` text, `goto line` the
-    taken-meaning `if ... then goto L;` twin for bodies the
-    structured row cannot take (their jump content lies inside the
-    cascade), both through the shared if_cond_text rules.
+    Returns {addr: (header, goto line, byte length, jump target,
+    twin target)}: `header` is the structured `if ... then` text,
+    `goto line` the taken-meaning `if ... then goto L;` twin for
+    bodies the structured row cannot take (their jump content lies
+    inside the cascade), both through the shared if_cond_text
+    rules. Long rows carry relation names rather than mnemonics:
+    their twin lands only when the body opens with a transfer
+    (the guard-chain idiom - probe LONGTWIN in
+    build/tmp/longtwin_probe.py), naming that transfer's target;
+    other long rows keep the structured header alone.
     """
     qualified: Dict[int, tuple] = {}
     for addr, got in sites.items():
@@ -1640,7 +1665,17 @@ def _qualify_chunk_num_conds(
         if len(line) > 127:
             continue
         goto_text = None
-        if jcc != "je-over" and form != "long":
+        twin_target = target
+        if form == "long" and body_jumps is not None:
+            transfer = body_jumps.get(addr + length)
+            if transfer is not None:
+                goto_text = (f"  if {text} then goto "
+                             f"{_pascal_label_name(transfer)};")
+                if len(goto_text) > 127:
+                    goto_text = None
+                else:
+                    twin_target = transfer
+        elif form != "long" and jcc != "je-over":
             # The taken meaning: the jump the site itself
             # writes (TAKEN-table spelling through the shared
             # skip renderer, no duplicated kind rules). Long
@@ -1661,7 +1696,8 @@ def _qualify_chunk_num_conds(
             # the site out of the map entirely so it cannot
             # strand its compare as a half-converted step.
             continue
-        qualified[addr] = (line, goto_text, length, target)
+        qualified[addr] = (line, goto_text, length, target,
+                           twin_target)
     return qualified
 
 
@@ -4164,7 +4200,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     placed_done: set = set()
     cond_labeled: set = set()
     cond_targets = {target for _, _, target in (chunk_conds or {}).values()}
-    cond_targets |= {target for _, _, _, target in
+    cond_targets |= {target for _, _, _, target, _ in
                      (chunk_nums or {}).values()}
 
     def put_label(pos: int) -> None:
@@ -4540,7 +4576,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # cascade iff compares jump straight to the next
                 # cascade head, labeled the way the string-con
                 # goto rows label theirs.
-                header, goto_stmt, length, target = wnum
+                header, goto_stmt, length, target, twin_target = wnum
                 sub = idx
                 total = 0
                 while sub < len(insns) and total < length:
@@ -4574,7 +4610,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                         lines.append(_Line(
                             goto_stmt, nbytes=length, stmt=True,
                             span=(i.addr, i.addr + length),
-                            refs=(target,)))
+                            refs=(twin_target,)))
                         advance, total = idx, 0
                         while advance < len(insns) and total < length:
                             total += len(insns[advance].raw)
@@ -5957,11 +5993,14 @@ def _asm_groups_once(data: bytes,
             # here. Straight-line bodies are verified at emission;
             # bodies with jumps stay raw (no numeric goto-form in
             # chunks).
+            cond_jumps = _cond_jump_targets(split.pre_entry,
+                                             pre_entry_relocs)
             chunk_num_conds = {
                 addr: site for addr, site in _qualify_chunk_num_conds(
                     _num_cond_sites(split.pre_entry, pre_entry_relocs,
                                     helpers),
-                    var_names or {}, targets, spans).items()
+                    var_names or {}, targets, spans,
+                    cond_jumps).items()
                 if not any(s0 <= addr < s1
                            for s0, s1 in plain_ranges)}
             # Chunk string-compare goto-ifs convert through the

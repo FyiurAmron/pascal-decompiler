@@ -5040,6 +5040,33 @@ def test_chunk_expr_stores(bombki_bundle, bombki_analysis):
             "TPD129D.G0190 - 14;") in main
 
 
+def test_long_cond_goto_twin():
+    """Long guard rows render a goto twin (probe LONGTWIN).
+
+    A long row whose body opens with a transfer (the guard-chain
+    idiom `if L rel C then goto J;`) gets the taken-meaning twin
+    naming that transfer's target; the twinned source recompiles
+    to the same cascade plus the transfer (probe LONGTWIN in
+    build/tmp/longtwin_probe.py banks all six relations with the
+    transfer). Rows without a body transfer and calls without the
+    jump map keep the structured header alone.
+    """
+    from tpdecomp.reconstruct import _qualify_chunk_num_conds
+    var_names = {0x50: ("L0050", "longint")}
+    row = ("long", 0x50, 480, True, 2, "ge", 0x200, 16)
+    spans = [(0, 0x1000)]
+    got = _qualify_chunk_num_conds({0x100: row}, var_names, set(),
+                                   spans, {0x110: 0x300})
+    header, goto, length, target, twin_target = got[0x100]
+    assert header == "  if L0050 >= 480 then"
+    assert goto == "  if L0050 >= 480 then goto L0300;"
+    assert (length, target, twin_target) == (16, 0x200, 0x300)
+    assert _qualify_chunk_num_conds({0x100: row}, var_names, set(),
+                                    spans, {})[0x100][1] is None
+    assert _qualify_chunk_num_conds({0x100: row}, var_names, set(),
+                                    spans)[0x100][1] is None
+
+
 def test_trivial_jump_conversion():
     """Lone asm jumps render as `goto` statements (probes V1-V3, LP2).
 
@@ -7632,6 +7659,50 @@ def test_entry_renames_unique_link_wide():
         {(4, "P0000"): "P0000_U0004"}
     assert _entry_renames([2, 4], {2: {0: "P0000"},
                                    4: {1: "P0001"}}) == {}
+
+
+def test_no_comments_render_is_code_identical(bombki_bundle):
+    """--no-comments strips notes without touching any code line.
+
+    The CLI flag (set_comments) removes every explanatory note:
+    the file headers, the `{ code at ... }` region markers, the
+    instruction notes and the inline var comments. `{$S+}/{$S-}`
+    directives and the `{ patch ... }` audit markers stay. Removing
+    all comment spans from both renders leaves identical code, so
+    the switch cannot change a compiled byte; the parked-unit audit
+    wrapper is a wrapper (not a note) and survives as it is.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.reconstruct import set_comments
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    set_comments(False)
+    try:
+        plain = reconstruct_bundle(data, "BOMBKI.EXE")
+    finally:
+        set_comments(True)
+
+    def strip(source):
+        lines = []
+        in_comment = False
+        for line in source.splitlines():
+            buf = ""
+            for ch in line:
+                if in_comment:
+                    if ch == "}":
+                        in_comment = False
+                elif ch == "{":
+                    in_comment = True
+                else:
+                    buf += ch
+            lines.append(buf.rstrip())
+        return [line for line in lines if line.strip()]
+
+    for name, default in bombki_bundle.items():
+        if not name.endswith(".PAS") or not isinstance(default, str):
+            continue
+        assert strip(plain[name]) == strip(default), name
+    assert "{ ds:" not in plain["TPD129D.PAS"]
+    assert "{$S-}" in plain["BOMBKI.PAS"]
 
 
 @pytest.mark.slow

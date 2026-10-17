@@ -1702,3 +1702,18 @@ destination kind, and a variable term must share the
 destination's kind. BOMBKI converts the four pasted bodies (the
 counter bump, the training chains, the doubled-term stores) with
 the diff ledger unchanged at 22315.
+
+## Long-cond guard twins and the long residue (TP 7.0)
+
+The long rows' goto twin landed: a long row whose body opens with
+a transfer (the guard-chain idiom `if L rel C then goto J;`) now
+carries the taken-meaning twin naming that transfer's target
+(`_cond_jump_targets` supplies the body jump), so bodies with
+transfers convert where only the structured path used to
+decline. Probe LONGTWIN in build/tmp/longtwin_probe.py banks
+every relation's cascade plus the transfer; rows without a body
+transfer keep the structured header alone. The residue the TODO
+tracked is gone in practice: all 18 BOMBKI long rows (the
+873Eh ladder among them) convert structurally after the
+trivial-jump conversions let the re-run fusions restructure
+them; the far LN10 forms ride the same structured path.
