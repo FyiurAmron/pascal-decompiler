@@ -4455,6 +4455,48 @@ def unit_var_evidence(data: bytes, paragraph: int
     return evidence
 
 
+def unit_data_refs(data: bytes, paragraph: int
+                   ) -> Optional[Set[int]]:
+    """Bare ds-referenced data offsets from one unit's spans.
+
+    Same evidence stream as unit_var_evidence (every located span
+    disassembles cleanly) but the result is the reference set, not
+    kinds: the var-carve partition uses it to pick each data cell's
+    home unit (see reconstruct_bundle). Push sites count as well -
+    a `mov di, imm / push ds / push di` triad names a Text or
+    string cell exactly where the model took it from.
+    """
+    from .reconstruct import analyse, _collect_ds_refs
+
+    mz = parse_mz(data)
+    analysis = analyse_unit(data, paragraph)
+    art, _, system_seg, _, _ = analyse(data)
+    if art.version != "7.0" or system_seg is None:
+        return None
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return None
+    relocs: Set[int] = {offset for seg, offset in mz.relocs
+                        if seg == paragraph}
+    base = paragraph * 16
+    segment = mz.image[base:base + analysis.size]
+    insns: List[Insn] = []
+    for start, end in analysis.spans:
+        body_start, body_end = start + 3, end - 2
+        body = disassemble(segment[body_start:body_end], body_start,
+                           {o for o in relocs
+                            if body_start <= o < body_end})
+        if not body or body[0].addr != body_start \
+                or body[-1].end != body_end:
+            return None
+        if any(left.end != right.addr
+               for left, right in zip(body, body[1:])):
+            return None
+        insns.extend(body)
+    word_refs, byte_refs, sites = _collect_ds_refs(insns)
+    return word_refs | byte_refs | {off for off, _ in sites}
+
+
 def sweep_pointer_fields(
         data: bytes, paragraphs: Sequence[int],
         main_insns: Sequence["Insn"]
@@ -6155,6 +6197,7 @@ def reconstruct_linked_unit(
                                     Tuple[str, str, Optional[str],
                                           int, tuple]]] = None,
         dep_paras: FrozenSet[int] = frozenset(),
+        fields_range: Optional[Tuple[int, int]] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -6262,13 +6305,19 @@ def reconstruct_linked_unit(
             string_caps),
         tables, record_tables), file_offs)
     type_lines: List[str] = []
-    for kind, off, _ in carved_items:
+    # With fields_range set only this unit's own block's cells
+    # (pointer/record declares included) belong to these lines.
+    for kind, off, size in carved_items:
         # Pointer cells carve with their layouts (see
         # sweep_pointer_fields): a layout-less pointer fails
         # closed here exactly as in
         # _global_record below, so the declaration can never
         # dangle.
         if kind != "pointer":
+            continue
+        if fields_range is not None and not (
+                fields_range[0] <= off
+                and off + size <= fields_range[1]):
             continue
         layout = layouts.get(off)
         got = pointer_type_decl(off, layout) \
@@ -6277,11 +6326,15 @@ def reconstruct_linked_unit(
             note_span(None, "layouts")
             return None
         type_lines.extend(got[1])
-    for kind, off, _ in carved_items:
+    for kind, off, size in carved_items:
         # Record cells carve with their layouts (see
         # sweep_record_tables): same dangling rule as
         # pointers above.
         if kind != "record":
+            continue
+        if fields_range is not None and not (
+                fields_range[0] <= off
+                and off + size <= fields_range[1]):
             continue
         record_layout = record_tables.get(off)
         got = record_type_decl(off, record_layout[2]) \
@@ -6290,7 +6343,20 @@ def reconstruct_linked_unit(
             note_span(None, "layouts")
             return None
         type_lines.extend(got[1])
-    global_record = _global_record(carved_items, skip=skip_vars,
+    # The var-carve splits the shared record into one block per
+    # home (see reconstruct_bundle): this unit declares only the
+    # cells inside its own byte range, while the name maps below
+    # stay complete so foreign cells still resolve qualified.
+    if fields_range is not None:
+        lo, hi = fields_range
+        block_items = [item for item in carved_items
+                       if item[1] >= lo and item[1] + item[2] <= hi]
+        fields_base = lo
+    else:
+        block_items = carved_items
+        fields_base = 0x52
+    global_record = _global_record(block_items, base=fields_base,
+                                   skip=skip_vars,
                                    pointer_layouts=layouts,
                                    table_layouts=tables,
                                    record_layouts=record_tables)

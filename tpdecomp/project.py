@@ -3,29 +3,32 @@ from __future__ import annotations
 
 import re
 import struct
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple, Union
+from typing import (TYPE_CHECKING, Callable, Dict, List, Optional, Sequence,
+                    Set, Tuple, Union)
 
 from .detect import detect
 from .disasm import Insn, JCC_SKIP, disassemble
 from .extract_signatures_from_tpus import signature_text, signatures_for, signatures_for_segment
 from .mz import parse_mz
 from .omf import make_binary_object
-from .reconstruct import (_pascal_ident, _undeclared_data, _var_items, analyse,
-                          reconstruct)
+from .reconstruct import (_collect_ds_refs, _pascal_ident, _undeclared_data,
+                          _var_items, _verified_code, analyse, reconstruct)
 from .segments import (analyse_unit, proc_name, qualify_segments,
                        unit_init_entries)
 from .stockunits import (PatchedUnit, identify_stock_unit,
-                           match_stock_code, patched_unit_code,
-                           scan_stock_windows, stock_entry_names,
-                           whole_code_hits, window_entry_names)
+                         match_stock_code, patched_unit_code,
+                         scan_stock_windows, stock_entry_names,
+                         whole_code_hits, window_entry_names)
 from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
-                                refine_global_items, scrub_var_evidence,
-                                sweep_data_tables, sweep_file_offsets,
-                                sweep_pointer_fields, sweep_record_tables,
-                                sweep_string_capacities, unit_var_evidence)
+                               refine_global_items, scrub_var_evidence,
+                               sweep_data_tables, sweep_file_offsets,
+                               sweep_pointer_fields, sweep_record_tables,
+                               sweep_string_capacities, unit_data_refs,
+                               unit_var_evidence)
 
 if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
+    from .reconstruct import Split
     from .stockunits import StockCodeHit
     from .tpu import SystemSymbols
 
@@ -622,13 +625,128 @@ def _audit_comment(source: str, converted: int, total: int,
     return banner + "\n{ " + "\n".join(body) + "\n}\n"
 
 
+def _var_carve_partition(data: bytes,
+                         global_items: Sequence[Tuple[str, int, int]],
+                         main_split: "Split",
+                         main_relocs: Set[int],
+                         ordered: List[int],
+                         kinds: Dict[int, str],
+                         demoted: Optional[Dict[int, str]],
+                         renamed: Dict[int, str],
+                         dependencies: Dict[int, Set[int]],
+                         ) -> Optional[Tuple[int, int, int]]:
+    """Per-cell ownership split of the synthetic data record.
+
+    Cells only the main code references own the data prefix; one
+    unit hosts everything from the first unit-referenced cell on.
+    Evidence comes from the same bare-ds reference stream both
+    sides derive cells from (word/byte operands plus the
+    pointer-push triads; see _collect_ds_refs and
+    unit_data_refs). Returns None (the historical host-lump
+    shape) unless the evidence tiles cleanly:
+
+    - the first unit-referenced cell opens the shared range and
+      every cell before it is main-only (or unreferenced filler),
+    - no main-only cell straddles or trails past the cut,
+    - exactly one candidate unit carries unit-only cells (most
+      references inside the range wins otherwise, earliest use
+      order breaks ties),
+    - no reference source sits in the host's own dependency set,
+      which would close the var edge into a uses cycle.
+
+    The layout holds byte-exactly while TPC links the host's
+    block right after the main's own (System blob, program
+    globals, units' data in reverse uses order; probes q1probe
+    2026-10-17, BVEP in build/tmp/carve for the backward var
+    edge).
+    """
+    from .unit_reconstruct import unit_data_refs
+
+    if not global_items:
+        return None
+    word, byte, sites = _collect_ds_refs(
+        _verified_code(main_split, main_relocs))
+    main_refs = word | byte | {off for off, _ in sites}
+    model_end = max(off + size for _, off, size in global_items)
+    unit_refs: Dict[int, Set[int]] = {}
+    for paragraph in ordered:
+        if kinds.get(paragraph) != "unit" or paragraph in demoted \
+                or paragraph in renamed:
+            continue
+        refs = unit_data_refs(data, paragraph)
+        if refs:
+            unit_refs[paragraph] = refs
+    if not unit_refs:
+        return None
+
+    def covers(lo: int, hi: int, pool: Set[int]) -> bool:
+        return any(lo <= ref < hi for ref in pool)
+
+    top = None
+    for kind, off, size in global_items:
+        tags = {para for para, refs in unit_refs.items()
+                if covers(off, off + size, refs)}
+        if tags:
+            top = off
+            break
+    if top is None:
+        return None
+    for kind, off, size in global_items:
+        if off >= top:
+            continue
+        if covers(off, off + size, main_refs) \
+                and any(covers(off, off + size, refs)
+                        for refs in unit_refs.values()):
+            return None
+        if any(covers(off, off + size, refs)
+               for refs in unit_refs.values()):
+            return None
+        if off + size > top:
+            return None
+    only_counts: Dict[int, int] = {}
+    share_counts: Dict[int, int] = {}
+    for kind, off, size in global_items:
+        if off < top:
+            continue
+        tags = {para for para, refs in unit_refs.items()
+                if covers(off, off + size, refs)}
+        if not tags:
+            continue
+        if len(tags) == 1:
+            para = next(iter(tags))
+            only_counts[para] = only_counts.get(para, 0) + 1
+        for para in tags:
+            share_counts.setdefault(para, 0)
+            share_counts[para] += 1
+    if only_counts:
+        owner = max(only_counts,
+                    key=lambda para: (only_counts[para],
+                                      -ordered.index(para)))
+    elif share_counts:
+        owner = max(share_counts,
+                    key=lambda para: (share_counts[para],
+                                      -ordered.index(para)))
+    else:
+        return None
+    sources = {para for para, refs in unit_refs.items()
+               if any(covers(off, off + size, refs)
+                      for kind, off, size in global_items
+                      if off >= top)}
+    sources.discard(owner)
+    if any(source in dependencies.get(owner, ())
+           for source in sources):
+        return None
+    return (top, model_end, owner)
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
                        patch_dirs=None,
                        census: Optional[Dict[str, Tuple[int, int,
                                                         Optional[str]]]] = None,
-                      ) -> Dict[str, Union[str, bytes]]:
+                       _no_carve: bool = False,
+                       ) -> Dict[str, Union[str, bytes]]:
     """Return a compilable multi-file TP 7.0 project with linked code segments.
 
     The main program is reconstructed as Pascal (see reconstruct()); opaque
@@ -1072,12 +1190,25 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         merged_members.update(group)
 
     # Source-decode every unit whose literal runs and far procedures
-    # pass the conservative emitter. The title unit keeps hosting the
-    # program's synthetic data layout when it decodes (main already
-    # names it); otherwise the first decoded unit hosts. Guests
-    # reference the host vars qualified and gain a uses edge to it.
+    # pass the conservative emitter. The var-carve decides each
+    # data cell's home before any emission: cells only the main
+    # references own the data prefix (declared plainly in the main
+    # block), and one unit hosts everything from the first
+    # unit-referenced cell on. TPC links that unit's data block
+    # right after the main's own (probe-verified order: System
+    # blob, program globals, then units' data in reverse uses
+    # order; the carve host must be the first named unit to
+    # declare a var block), so a non-empty earlier block would
+    # shift every later cell - the carve therefore keys on the
+    # one host, and guests reference it qualified. Without a
+    # clean tiling (unit-only cells outside the host range, main
+    # cells past the cut, cyclic var edges) the historical
+    # host-lump shape runs instead. Guests reference the shared
+    # vars qualified and gain a uses edge to the host.
     _, main_split, system_seg, _, main_relocs = analyse(data)
     global_items = _var_items(data, main_split, main_relocs)
+    var_carve: Optional[Tuple[int, int, int]] = None
+    refined_items: Optional[List[Tuple[str, int, int]]] = None
     decoded_units: Dict[int, UnitSource] = {}
     partial_sources: Dict[int, Tuple[str, int, int, Optional[str]]] = {}
     # Recovered unit interfaces for declaration synthesis and
@@ -1105,6 +1236,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             recovered_ifaces[(paragraph, off)] = (
                 name, header, funct, argwords, tuple(callee_slots))
     if global_items:
+        carve_probe = not _no_carve
         candidates = []
         for paragraph, entries in unit_entries.items():
             if paragraph in demoted:
@@ -1141,8 +1273,22 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         if 0x1BC4 in ordered:
             ordered.remove(0x1BC4)
             ordered.insert(0, 0x1BC4)
+        # The var-carve decides the shares before any emission; a
+        # None keeps the historical host-lump shape below.
+        var_carve = None if _no_carve else _var_carve_partition(
+            data, global_items, main_split, main_relocs, ordered,
+            kinds, demoted, renamed, dependencies)
+
+        def _fields_range(paragraph: int) -> Optional[Tuple[int, int]]:
+            if var_carve is not None and paragraph == var_carve[2]:
+                return (var_carve[0], var_carve[1])
+            return None
+
         host_name: Optional[str] = None
         host_para: Optional[int] = None
+        if var_carve is not None:
+            host_para = var_carve[2]
+            host_name = code_units[host_para][0]
         # Unit-evidenced word/integer kinds refine filler gaps upfront
         # so every emission (host included) shares one record. Units
         # the host-to-be would cycle on stay out of the evidence.
@@ -1215,6 +1361,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 record_layouts=record_layouts,
                 file_offsets=file_offsets,
                 partial=True, cross_ifaces=recovered_ifaces,
+                fields_range=_fields_range(paragraph),
                 dep_paras=frozenset(dependencies.get(paragraph, ())))
             if partial is not None:
                 partial_sources[paragraph] = (
@@ -1284,7 +1431,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         file_offsets=file_offsets,
                         span_census=guest_hits,
                         cross_ifaces=recovered_ifaces,
-                dep_paras=frozenset(dependencies.get(paragraph, ()))))
+                        fields_range=_fields_range(paragraph),
+                        dep_paras=frozenset(dependencies.get(paragraph, ()))))
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
                     collect_partial(paragraph, [])
@@ -1303,7 +1451,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
                         partial=True, cross_ifaces=recovered_ifaces,
-                dep_paras=frozenset(dependencies.get(paragraph, ()))))
+                        fields_range=_fields_range(paragraph),
+                        dep_paras=frozenset(dependencies.get(paragraph, ()))))
                 continue
             # Members of a merged group stay OMF-backed too:
             # decoding half a unit would orphan the other
@@ -1323,7 +1472,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         file_offsets=file_offsets,
                         span_census=guest_hits,
                         cross_ifaces=recovered_ifaces,
-                dep_paras=frozenset(dependencies.get(paragraph, ()))))
+                        fields_range=_fields_range(paragraph),
+                        dep_paras=frozenset(dependencies.get(paragraph, ()))))
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
                     collect_partial(paragraph, [])
@@ -1338,7 +1488,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
                         partial=True, cross_ifaces=recovered_ifaces,
-                dep_paras=frozenset(dependencies.get(paragraph, ()))))
+                        fields_range=_fields_range(paragraph),
+                        dep_paras=frozenset(dependencies.get(paragraph, ()))))
                 continue
             deps = list(dict.fromkeys(
                 demoted.get(target, code_units[target][0])
@@ -1355,7 +1506,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 deps = list(dict.fromkeys(
                     demoted.get(target, code_units[target][0])
                     for target in sorted(impl)))
-            if host_name is not None and host_name not in deps:
+            if host_name is not None and host_para != paragraph \
+                    and host_name not in deps:
                 deps = deps + [host_name]
             hits: Optional[list] = [] if census is not None else None
             emission = reconstruct_linked_unit(
@@ -1368,6 +1520,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 record_layouts=record_layouts,
                 file_offsets=file_offsets,
                 span_census=hits, cross_ifaces=recovered_ifaces,
+                fields_range=_fields_range(paragraph),
                 dep_paras=frozenset(dependencies.get(paragraph, ())))
             if census is not None:
                 _record_census(census, code_units[paragraph][0],
@@ -1382,7 +1535,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 if host_name is None:
                     host_name = code_units[paragraph][0]
                     host_para = paragraph
-                elif host_para is not None:
+                elif host_para is not None and paragraph != host_para:
+                    # A guest gains the host uses edge; the host
+                    # already resolves its own record in scope
+                    # (a self-edge is Error 4 Duplicate).
                     dependencies[paragraph].add(host_para)
             else:
                 # Failed real emission: the census entry above
@@ -1391,6 +1547,23 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         for paragraph, emission in decoded_units.items():
             for entry_name in unit_entries[paragraph].values():
                 extra_publics[paragraph].pop(entry_name, None)
+        if carve_probe and var_carve is not None \
+                and var_carve[2] not in decoded_units:
+            # The host failed the conservative emitter: guests'
+            # qualified names would reference a unit that never
+            # became Pascal. Re-run with the historical
+            # host-lump shape.
+            if progress is not None:
+                progress("var carve: host did not decode; "
+                         "keeping the shared record in a single "
+                         "unit")
+            return reconstruct_bundle(
+                data, name, far_names=far_names, progress=progress,
+                patch_dirs=patch_dirs, census=census, _no_carve=True)
+        if carve_probe and var_carve is not None:
+            if progress is not None:
+                progress(f"var carve: main block to ds:{var_carve[0]:04X}, "
+                         f"{code_units[var_carve[2]][0]} hosts the rest")
 
     # TPC resolves OMF external names while compiling a unit, so dependencies
     # must appear earlier in the bundle's source order. Order by
@@ -1626,7 +1799,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             extra_publics=extra_publics[start_para] or None)
 
     host_name = None
-    if decoded_units:
+    if var_carve is not None:
+        # The carve host stands: its block tiles the shared record.
+        host_para = var_carve[2]
+        host_name = code_units[host_para][0]
+    elif decoded_units:
         host_para = next((para for para in decoded_units if para == 0x1BC4),
                          next(iter(decoded_units)))
         host_name = code_units[host_para][0]
@@ -1635,7 +1812,12 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               unit_entries=unit_entries,
                               global_unit=host_name, demoted=demoted,
                               sigs=seg_sigs,
-                              unit_ifaces=recovered_ifaces)
+                              unit_ifaces=recovered_ifaces,
+                              refined_items=refined_items
+                              if var_carve is not None else None,
+                              var_carve=(var_carve[0], var_carve[1],
+                                         host_name)
+                              if var_carve is not None else None)
     unit_sources = {stem: _fold_long_headers(source)
                     for stem, source in unit_sources.items()}
     files: Dict[str, Union[str, bytes]] = {

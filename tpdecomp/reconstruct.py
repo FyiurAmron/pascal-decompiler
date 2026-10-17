@@ -8400,7 +8400,8 @@ def _var_items(data: bytes, split: Split,
                        _shortstring_cmps(code, sites))
 
 
-def _var_name_map(items, global_unit: Optional[str] = None
+def _var_name_map(items, global_unit: Optional[str] = None,
+                  cut: Optional[int] = None
                   ) -> Dict[int, Tuple[str, str]]:
     """Data offset -> (Pascal name, kind) for scalar variables.
 
@@ -8418,7 +8419,19 @@ def _var_name_map(items, global_unit: Optional[str] = None
     foreign data numerically, so no statement can dangle.
     """
     prefix = f"{global_unit}." if global_unit else ""
-    return {off: (f"{prefix}G{off:04X}", kind)
+    if cut is None:
+        return {off: (f"{prefix}G{off:04X}", kind)
+                for kind, off, size in items
+                if (kind in ("word", "integer") and size == 2)
+                or (kind == "longint" and size == 4)
+                or (kind == "pointer" and size == 4)
+                or (kind == "table")
+                or (kind == "record")
+                or kind in ("text", "string")}
+    # Var-carve partition: cells the main block owns (below cut)
+    # render bare in main code; cells above the cut stay
+    # host-qualified (see reconstruct_bundle).
+    return {off: (f"{'' if off < cut else prefix}G{off:04X}", kind)
             for kind, off, size in items
             if (kind in ("word", "integer") and size == 2)
             or (kind == "longint" and size == 4)
@@ -8428,7 +8441,8 @@ def _var_name_map(items, global_unit: Optional[str] = None
             or kind in ("text", "string")}
 
 
-def _byte_arrays(items, prefix: str = "") -> Dict[int, Tuple[str, int]]:
+def _byte_arrays(items, prefix: str = "",
+                 cut: Optional[int] = None) -> Dict[int, Tuple[str, int]]:
     """Byte-array members for indexed rendering: base -> (name, size).
 
     Only `bytes`-kind items qualify (dense-evidence arrays, probe
@@ -8436,13 +8450,16 @@ def _byte_arrays(items, prefix: str = "") -> Dict[int, Tuple[str, int]]:
     index. Names match `_global_record` exactly (B + zero-padded
     hex, holding element 0 at the base), qualified with `prefix`
     like `_var_name_map` so cross-unit references render the same
-    way scalar ones do.
+    way scalar ones do. `cut` spells the var-carve split: cells
+    below it are main-owned and render bare.
     """
-    return {off: (f"{prefix}B{off:04X}", size)
+    return {off: (f"{'' if cut is not None and off < cut else prefix}B{off:04X}",
+                  size)
             for kind, off, size in items if kind == "bytes"}
 
 
-def _byte_cell_names(items, prefix: str = ""
+def _byte_cell_names(items, prefix: str = "",
+                     cut: Optional[int] = None
                      ) -> Dict[int, Tuple[str, str]]:
     """Per-offset ("Bx[i]", "byte") entries for byte arrays.
 
@@ -8450,9 +8467,12 @@ def _byte_cell_names(items, prefix: str = ""
     models (see if_cond_text): element names without any
     model-specific decoration beyond `prefix`, kind "byte"
     which no word/integer consumer honors. Callers merge with
-    setdefault so scalar entries always win.
+    setdefault so scalar entries always win. `cut` spells the
+    var-carve split: cells below it are main-owned and render
+    bare.
     """
-    return {off + i: (f"{prefix}B{off:04X}[{i}]", "byte")
+    return {off + i: (f"{'' if cut is not None and off < cut else prefix}"
+                      f"B{off:04X}[{i}]", "byte")
             for kind, off, size in items if kind == "bytes"
             for i in range(size)}
 
@@ -8694,7 +8714,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 demoted: Optional[Dict[int, str]] = None,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                 unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
-               ) -> str:
+                refined_items: Optional[Sequence[Tuple[str, int, int]]] = None,
+                var_carve: Optional[Tuple[int, int, str]] = None,
+                ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
     `far_names` names System segment offsets in comments (an
@@ -8726,20 +8748,46 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     var_names: Optional[Dict[int, Tuple[str, str]]] = None
     if prof.dialect == "asm":
         var_items = _var_items(data, split, pre_relocs)
+        cut: Optional[int] = None
+        if var_carve is not None:
+            # Bundle mode with the var-carve landed (see
+            # reconstruct_bundle): the main block owns the prefix
+            # below the cut and declares it plainly; everything
+            # from the first unit-referenced cell on stays
+            # host-qualified. Cells come from the bundle's
+            # refined record so every emitter shares one model;
+            # its shape must match the internal derivation.
+            cut, _, _ = var_carve
+            assert refined_items is not None, \
+                "var_carve needs refined_items"
+            var_items = list(refined_items)
+            extract = [item for item in var_items
+                       if item[1] < cut]
+            extract_end = max((item[1] + item[2]
+                               for item in extract), default=0x50)
+            # The main block must tile exactly to the cut, so a
+            # gap before the first unit-owned cell pads it.
+            if extract_end < cut:
+                extract.append(("filler", extract_end,
+                                cut - extract_end))
+            var_section = _emit_var_section(extract)
         if var_items:
             if global_unit is None:
                 var_section = _emit_var_section(var_items)
-            var_names = _var_name_map(var_items, global_unit)
+            var_names = _var_name_map(var_items, global_unit, cut=cut)
         arrays = _byte_arrays(
             var_items,
-            f"{global_unit}." if global_unit else "") if var_items else {}
+            f"{global_unit}." if global_unit else "",
+            cut=cut) if var_items else {}
         if var_items:
             # Same byte-cell rule as the unit models (see
             # _byte_cell_names): names come pre-qualified here
-            # since main consumers add no prefix.
+            # since main consumers add no prefix; below the
+            # carve cut they are main-owned and render bare.
             for off, entry in _byte_cell_names(
                     var_items,
-                    f"{global_unit}." if global_unit else "").items():
+                    f"{global_unit}." if global_unit else "",
+                    cut=cut).items():
                 var_names.setdefault(off, entry)
         offsets = far_names.offsets if far_names else None
         pre_groups, body_groups, pre_headers = _asm_groups(
