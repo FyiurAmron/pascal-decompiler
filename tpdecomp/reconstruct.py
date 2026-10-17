@@ -6068,8 +6068,82 @@ def _asm_groups_once(data: bytes,
                                                  _BLOCK_EXTRA) if g]
     pre_final = []
     for group in pre_groups:
-        pre_final.extend(g for g in _split_statements(group, progress) if g)
+        parts = [g for g in _split_statements(group, progress) if g]
+        for part in parts:
+            _goto_trivial_jumps(part)
+            # A converted goto joins its header line the way the
+            # earlier emission passes left it (the merge the
+            # fusions apply to native goto statements).
+            _fuse_and_ifs(part, set())
+            _fuse_then_begin(part)
+        pre_final.extend(parts)
+    for part in body_groups:
+        _goto_trivial_jumps(part)
+        _fuse_and_ifs(part, set())
+        _fuse_then_begin(part)
     return pre_final, body_groups, pre_headers
+def _goto_trivial_jumps(group: List[_Line]) -> None:
+    """Spell plain asm jumps as `goto` statements, in place.
+
+    A jump whose target already carries a Pascal label in the same
+    statement part compiles to the same bytes as its asm line (the
+    original bytes came from a TPC-compiled goto; short stays short
+    and near stays near in the same layout, see the V1/V2/V3 and LP2
+    probes), and `TPC shortens near jumps` gates out the near forms
+    that would re-encode (`shortenable_jump`, the same rule
+    _try_pascal_label applies). Only pieces already in `begin` mode
+    convert: an `assembler;` piece must not gain its first statement
+    here (the mode flip re-encodes asm-local labels as Pascal ones -
+    see _unshape_asm_only_span_stmts). A conversion must not sever an
+    asm-local `@L` pair: such a pair spans one asm run, and a new
+    statement cut between its halves is Error 82. Pieces are their
+    own statement parts by this point, so the target's plabel
+    definition must sit in the same list.
+    """
+    if not group or group[0].plain:
+        return
+    if not any(line.stmt for line in group):
+        return
+    defs: Dict[int, int] = {}
+    for idx, line in enumerate(group):
+        if line.plabel:
+            for target in (line.defs or ()):
+                defs[target] = idx
+    if not defs:
+        return
+    local: Dict[str, int] = {}
+    users: List[Tuple[int, str]] = []
+    for idx, line in enumerate(group):
+        text = line.text.strip()
+        if text.startswith("@L") and text.endswith(":"):
+            local[text[2:-1]] = idx
+            continue
+        for token in re.findall(r"@L([0-9A-F]{4})", text):
+            users.append((idx, token))
+    pairs = [(user, local[token]) for user, token in users
+             if token in local]
+    for idx, line in enumerate(group):
+        ins = line.insn
+        if ins is None or ins.mnemonic != "jmp" \
+                or ins.branch_target is None \
+                or ins.branch_target not in defs \
+                or shortenable_jump(ins):
+            continue
+        if not line.text.strip().startswith("jmp"):
+            continue
+        if any((user < idx < defin) or (defin < idx < user)
+               for user, defin in pairs):
+            # The new statement cut must not sever an asm-local
+            # pair: promoting it here would rewrite only the users
+            # this list can see (the splitter's own promotions run
+            # on the whole piece), so a straddling pair keeps the
+            # jump as asm instead.
+            continue
+        line.text = f"  goto {_pascal_label_name(ins.branch_target)};"
+        line.stmt = True
+        line.refs = (ins.branch_target,)
+
+
 def _piece_entries(groups: List[List[_Line]]) -> Tuple[Dict[int, int],
                                                        Dict[int, int]]:
     """Map the addresses that enter a span piece to its index.

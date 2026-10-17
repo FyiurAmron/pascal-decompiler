@@ -30,13 +30,12 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      (currently two) via the calibrated Error-124 split plus far-goto feedback -
      a single merged part cannot link (forced merges genuinely Error124). Every
      db byte is live original content: nothing is dropped. Main size trends down
-     to 62928 (63936 as of 2026-10-17, diff bytes 23411). Byte-fight runs in
+     to 62928 (63936 as of 2026-10-17, diff bytes 22315). Byte-fight runs in
      linear order from the top; the goto-chain classes are fixed (chunk-cond
      db copies, label-sharing pairs with head wrappers, `goto A` + asm
      `jmp B` merges, and-goto ladders, head-less runs with inserted braces,
-     regenerated `pop bp`). Residual: four 873Eh ladder rungs (the original
-     is the inverted if-else pair `jcc then; jcc else` - needs then/else
-     restructuring; TPC never folds a goto's last conjunct); the
+     regenerated `pop bp`, and the 873Eh ladder rungs now restructure
+     through the trivial-jump conversions plus the re-run fusions); the
      8C00h-0xBD00h layout reorder (split pieces each hoist their own
      literal pool, so EXIT/MODE/WYJSCIE runs repeat - fewer/smarter cuts
      needed); AEFCh 'POWROT', D81Ch immediate and the F5C3h frame tail.

@@ -6258,3 +6258,22 @@ and (25, 0) throughout and are omitted.
   Tests: test_chunk_trivial_shapes (synthetic qualifier cases
   plus BOMBKI anchors); word-store count pin 202 -> 226; both
   ratio pins moved. Full suite green (425 passed, 2 skipped).
+
+- Trivial jumps and re-run fusions 2026-10-17 (byte-fight): lone asm
+  jumps whose target carries a Pascal label now render as `goto`
+  statements (per part, `_goto_trivial_jumps`; probes V1/V2/V3 and
+  LP2 back the identical re-encoding; guards: labels also carrying
+  calls, shortenable near forms, asm-only pieces, severed @L
+  pairs). Re-running `_fuse_and_ifs`/`_fuse_then_begin` on the
+  final parts then restructures the goto ladders into the
+  original's nested shape: BOMBKI's diff drops 23411 -> 22315
+  (-1096; the 873Eh ladder rungs resolve), OTCHLAN 40632 ->
+  40573 with its layout pins untouched (Crt1 at 0x1B57). An
+  attempted straddle promotion (promoting an @L pair so the new
+  cut is legal) was removed: the splitter's own promotion sees
+  only insn-ref users, so a text-only user stayed @L while the
+  definition was dropped, breaking OTCHLAN with Error 82 - the
+  pair keeps its asm form instead. Counts pinned: 14 bare gotos
+  in BOMBKI's sources, 145 in OTCHLAN's main-only render; five
+  G0564 cond-goto lines now render braced (pair fusion); ratio
+  pins (2576, 1663). Full suite green (426 passed, 2 skipped).

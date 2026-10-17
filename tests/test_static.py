@@ -792,7 +792,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2551, 1673)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2576, 1663)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -4975,6 +4975,66 @@ def test_chunk_trivial_shapes(bombki_bundle):
     assert "TPD129D.G0668 := 0;" in main
 
 
+def test_trivial_jump_conversion():
+    """Lone asm jumps render as `goto` statements (probes V1-V3, LP2).
+
+    A BASM jump and the `goto` statement re-encode identically
+    (short stays short, near stays near with the exact
+    displacement, and the original bytes came from a
+    TPC-compiled goto in the same layout), so a jump whose
+    target already carries a Pascal label in its statement part
+    converts and the asm block disappears. Guards: a piece with
+    no statements keeps its asm (the mode flip would re-encode
+    asm-local labels - see _unshape_asm_only_span_stmts), a jump
+    TPC would shorten keeps asm (`shortenable_jump`), and a pair
+    a new statement cut would sever keeps asm (Error 82, and the
+    splitter's own promotions own that rewrite).
+    """
+    from tpdecomp.reconstruct import _Line, _goto_trivial_jumps
+    from tpdecomp.disasm import Insn
+
+    def jump_line(addr, target, raw=b"\xE9\x00\x80"):
+        raw = bytearray(raw)
+        if len(raw) == 3:
+            disp = (target - (addr + 3)) & 0xFFFF
+            raw[1:3] = disp.to_bytes(2, "little")
+        else:
+            disp = (target - (addr + 2)) & 0xFF
+            raw[1] = disp
+        return _Line(f"    jmp L{target:04X}", nbytes=len(raw),
+                     insn=Insn(addr, bytes(raw), "jmp",
+                               f"0x{target:X}", branch_target=target))
+
+    hdr = _Line("  if G0052 = 1 then", nbytes=8, stmt=True)
+    far_def = _Line("  L1000:", defs=(0x1000,), refs=(0x1000,), plabel=True)
+    group = [hdr, far_def, jump_line(0x200, 0x1000)]
+    _goto_trivial_jumps(group)
+    assert group[2].text == "  goto L1000;"
+    assert group[2].stmt and group[2].refs == (0x1000,)
+    # A short jump converts the same way (TPC never re-encodes EB).
+    group = [hdr, far_def, jump_line(0x200, 0x1000, raw=b"\xEB\x00")]
+    _goto_trivial_jumps(group)
+    assert group[2].text == "  goto L1000;"
+    # A near jump TPC would shorten keeps its asm form.
+    near_def = _Line("  L0210:", defs=(0x210,), refs=(0x210,), plabel=True)
+    group = [hdr, near_def, jump_line(0x200, 0x210)]
+    _goto_trivial_jumps(group)
+    assert group[2].text.strip().startswith("jmp")
+    # An asm-only piece keeps asm: no statement may flip it.
+    group = [far_def, jump_line(0x200, 0x1000)]
+    _goto_trivial_jumps(group)
+    assert group[1].text.strip().startswith("jmp")
+    # An asm-local pair spanning the new cut keeps asm (Error 82).
+    group = [hdr, far_def,
+             _Line("    jmp @L0300", nbytes=3,
+                    insn=Insn(0x1F0, b"\xE9\x00\x01", "jmp", "0x300",
+                              branch_target=0x300)),
+             jump_line(0x200, 0x1000),
+             _Line("    @L0300:", nbytes=0)]
+    _goto_trivial_jumps(group)
+    assert group[3].text.strip().startswith("jmp")
+
+
 def test_num_cond_shapes(bombki_analysis):
     """Numeric then-only ifs: cmp plus skip jump, join past the header.
 
@@ -6937,30 +6997,37 @@ def test_bundle_progress_callback_reports_kinds(bombki_bundle):
 
 def test_no_bare_gotos_in_reconstruction(
         bombki_bundle, bombki_text, otchlan_text):
-    """Unpaired bare transfers convert to source gotos; paired ones stay asm.
+    """Lone asm jumps become bare gotos; paired ones fuse to structure.
 
-    A bare jump with no pairing conditional jump directly
-    above it is a source-level goto (probe IE3 in
-    build/tmp/ifelse_probe.py: a then-only if plus an explicit
-    goto over a labeled single lowers the skip onto the goto
-    statement itself). Compiler-generated transfers always
-    ride directly behind their jump, so those stay assembler:
-    main keeps them as asm (or dissolves cross-part ones to
-    data) and units keep paired ones the same way. The 0F5D
-    loot tail is no bare goto: it reads as the then-tail of
-    the `if G01D2 = 0 then <loot> end else begin G01D2 := 0;
+    A jump whose target carries a Pascal label in the same
+    statement part converts to a `goto Lxxxx;` statement: the
+    BASM form and the goto re-encode identically (probes V1/V2/V3
+    and LP2 keep short/near forms with the exact displacement, and
+    the original bytes came from a TPC-compiled goto in the first
+    place), so the ledger holds while the asm block disappears.
+    Labels that also carry calls, jumps TPC would shorten, jumps
+    inside `assembler;` pieces (`_unshape_asm_only_span_stmts`
+    covers the siblings), and pairs a new statement cut would
+    sever keep the asm form. Adjacent goto pairs still fuse back
+    into structure through the re-run fusions (the 873Eh ladders),
+    so the bare lines that remain are the converted lone jumps:
+    14 in BOMBKI's sources, 145 in OTCHLAN's main-only render.
+    The 0F5D loot tail is no bare goto: it reads as the then-tail
+    of the `if G01D2 = 0 then <loot> end else begin G01D2 := 0;
     end` it regenerates (probes NEST1-NEST4 in
-    build/tmp/nestfar_probe.py), so no bare `goto L` remains
-    in any backend.
+    build/tmp/nestfar_probe.py).
     """
     import re
-    sources = [text for name, text in bombki_bundle.items()
-               if name.endswith(".PAS")]
-    sources += [bombki_text, otchlan_text]
-    bare = [line.strip() for text in sources
-            for line in text.splitlines()
-            if re.match(r"^goto L[0-9A-F]+\s*;", line.strip())]
-    assert bare == []
+
+    def count(text):
+        return len([line for line in text.splitlines()
+                    if re.match(r"^goto L[0-9A-F]+\s*;", line.strip())])
+
+    assert count(bombki_bundle["BOMBKI.PAS"]) == 14
+    assert count(bombki_text) == 14
+    assert count(otchlan_text) == 145
+    assert all(count(text) == 0 for name, text in bombki_bundle.items()
+               if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
 
 def test_then_goto_peephole_collapses_main_guards(bombki_bundle):
@@ -7536,7 +7603,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2551", "1673", "60.4"]
+    assert rows["BOMBKI.PAS"][:3] == ["2576", "1663", "60.8"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8149,7 +8216,12 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     cond_gotos = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' "
                               r"then goto L[0-9A-F]+;", line)]
-    assert len(cond_gotos) == 36
+    # Five of these now render as braced bodies: the trivial-jump
+    # conversions feed the pair fusion (see
+    # _goto_trivial_jumps and the re-run fusions), which rewrites
+    # the surrounding goto ladders into the original's nested
+    # shape (the 873Eh ladders; -1096 diff bytes).
+    assert len(cond_gotos) == 31
     assert "TPD129D.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 

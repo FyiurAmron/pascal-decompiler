@@ -1665,3 +1665,23 @@ the flip never happens; OTCHLAN's layout pins hold and its
 small remaining delta over the baseline is the known
 unit-data placement divergence, shared with every other
 converted family there.
+
+## Trivial jumps and re-run fusions (TP 7.0)
+
+A jump whose target carries a Pascal label in its statement part
+converts to a `goto Lxxxx;` statement: BASM jumps and gotos
+re-encode identically (probes V1/V2/V3 and LP2: short stays
+short, near stays near with the exact displacement) and the
+original bytes came from a TPC-compiled goto in the same
+layout, so the ledger holds while the asm block disappears.
+The asm form stays for labels that also carry calls, jumps TPC
+would shorten (`shortenable_jump`), jumps inside `assembler;`
+pieces (the mode flip would re-encode their asm-local labels)
+and pairs a new statement cut would sever (Error 82). The
+conversion unlocks the label-sharing pair machinery on the
+promoted jumps: re-running `_fuse_and_ifs`/`_fuse_then_begin`
+on the final parts rewrites the goto ladders into the
+original's nested shape (BOMBKI's 873Eh ladders), and the main
+diff ledger drops from 23411 to 22315 in one step (OTCHLAN
+40632 -> 40573, its layout pins untouched). BOMBKI converts 14
+lone jumps, OTCHLAN 149.
