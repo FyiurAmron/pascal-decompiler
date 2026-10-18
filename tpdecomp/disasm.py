@@ -430,6 +430,192 @@ def byte_add_word(insns: List[Insn], index: int
             len(load.raw) + len(ext.raw) + len(add.raw) + len(store.raw))
 
 
+def byte_arith_test(insns: List[Insn], index: int
+                    ) -> Optional[Tuple[str, int, int, int, str, int, int]]:
+    """(kind, byte offset, imm, word offset, jcc, target, length).
+
+    Item 4 statement catalog: computed comparisons of a word
+    variable against a signed-byte expression, the disjunct guards
+    of BOMBKI's level-up chain (vision:
+    build/tmp/vision_872e_dispatch.md; probes OR4-OR9 in
+    build/tmp/vn_orofands_probe.py):
+
+        mov al, [B] ; cwde ; add ax, N ; cmp ax, [W] ; jcc
+        mov al, [B] ; cwde ; mov dx, ax ; mov al, [B] ; cwde ;
+        add ax, N ; add ax, dx ; cmp ax, [W] ; jcc
+
+    kind is "add" (`B + N`) or "dbl" (`B + N + B`; the direction
+    doubles through the dx save because `2 * B + N` compiles a
+    six-byte-shorter shl run, probe OR5, while `B + N + B` and
+    `(B + N) + B` both reproduce the save form, OR8/OR9). The
+    comparison reads `(expr) rel W` through the jcc. Relocs never
+    qualify.
+    """
+    if index + 4 > len(insns):
+        return None
+    first, second = insns[index:index + 2]
+    if first.reloc or first.mnemonic != "mov" or first.raw[:1] != b"\xA0" \
+            or len(first.raw) != 3:
+        return None
+    if second.reloc or second.raw != b"\x98":
+        return None
+    byte_off = int.from_bytes(first.raw[1:3], "little")
+    pos = index + 2
+    kind = "add"
+    if pos + 4 <= len(insns) and insns[pos].raw == b"\x8B\xD0" \
+            and not insns[pos].reloc:
+        # doubled term: mov dx, ax ; mov al, [B] ; cwde ; ...
+        pos += 1
+        if pos + 1 >= len(insns):
+            return None
+        load = insns[pos]
+        ext = insns[pos + 1]
+        if load.reloc or load.mnemonic != "mov" \
+                or load.raw[:1] != b"\xA0" or len(load.raw) != 3:
+            return None
+        if ext.reloc or ext.raw != b"\x98":
+            return None
+        if int.from_bytes(load.raw[1:3], "little") != byte_off:
+            return None
+        kind = "dbl"
+        pos += 2
+    add = insns[pos] if pos < len(insns) else None
+    if add is None or add.reloc or add.mnemonic != "add" \
+            or add.raw[:1] != b"\x05" or len(add.raw) != 3:
+        return None
+    imm = int.from_bytes(add.raw[1:3], "little")
+    pos += 1
+    if kind == "dbl":
+        link = insns[pos] if pos < len(insns) else None
+        if link is None or link.reloc or link.raw != b"\x03\xC2":
+            return None
+        pos += 1
+    cmp_ins = insns[pos] if pos < len(insns) else None
+    jcc = insns[pos + 1] if pos + 1 < len(insns) else None
+    if cmp_ins is None or jcc is None:
+        return None
+    if cmp_ins.reloc or cmp_ins.mnemonic != "cmp" \
+            or cmp_ins.raw[:2] != b"\x3B\x06" or len(cmp_ins.raw) != 4:
+        return None
+    if jcc.reloc or len(jcc.raw) != 2 or jcc.branch_target is None:
+        return None
+    word_off = int.from_bytes(cmp_ins.raw[2:4], "little")
+    length = sum(len(x.raw) for x in insns[index:pos + 2])
+    return (kind, byte_off, imm, word_off,
+            jcc.mnemonic or "", jcc.branch_target, length)
+
+
+def or_ands_chain(insns: List[Insn], index: int
+                  ) -> Optional[Tuple[List[List[Tuple]], int, int, int]]:
+    """(disjuncts, body, end, byte length) for an or-of-ands if.
+
+    Item 4 statement catalog (BOMBKI 872Eh vision:
+    build/tmp/vision_872e_dispatch.md; probes OR1-OR4 in
+    build/tmp/vn_orofands_probe.py): a compound `if (a and b) or
+    (c and d) ... then begin BODY end` compiles its guards as a run
+    where, inside a disjunct, each guard's true edge moves to the next
+    guard (or into the shared body for the disjunct's last guard) and
+    every guard's false edge goes to the next disjunct (or to the
+    body's end for the last disjunct). The last false edge may be a
+    jmp placed between guards.
+
+    Returns the disjuncts as lists of (kind, tuple, role, length)
+    where kind is "num" (num_cond) or "arith" (byte_arith_test) and
+    role is "true" when the recorded jcc is the guard's true edge,
+    plus the body start, the end address, and the chain's byte length
+    (start to body, guard transfers included). None unless the run
+    closes with at least two disjuncts, every disjunct keeps one false
+    target, the true edges chain in address order, and the body and
+    end sit after the last guard.
+    """
+    if index < 0 or index >= len(insns):
+        return None
+    guards: List[Tuple[int, str, Tuple, str, int, int, int]] = []
+    pos = index
+    while pos < len(insns):
+        got = num_cond(insns, pos)
+        kind = "num"
+        if got is None or got[0] not in ("mem", "reg") \
+                or JCC_TAKEN.get(got[5]) is None \
+                and JCC_SKIP.get(got[5]) is None:
+            got = byte_arith_test(insns, pos)
+            kind = "arith"
+        if got is None:
+            break
+        if kind == "num":
+            jcc = got[5]
+            target = got[6]
+            length = got[7]
+        else:
+            jcc = got[4]
+            target = got[5]
+            length = got[6]
+        if jcc in ("je-over",) or target is None:
+            break
+        nxt = pos
+        total = 0
+        while nxt < len(insns) and total < length:
+            total += len(insns[nxt].raw)
+            nxt += 1
+        if total != length or nxt >= len(insns):
+            return None
+        ft = insns[nxt].addr
+        ft_eff = ft
+        if insns[nxt].mnemonic == "jmp" and not insns[nxt].reloc \
+                and insns[nxt].branch_target is not None:
+            ft_eff = insns[nxt].branch_target
+        guards.append((insns[pos].addr, kind, got, jcc, target,
+                       ft_eff, length))
+        pos = nxt
+        if insns[nxt].mnemonic == "jmp":
+            pos = nxt + 1
+    if len(guards) < 2 or pos >= len(insns):
+        return None
+    body = insns[pos].addr
+    entries: List[Tuple] = []
+    for k, (addr, kind, got, jcc, target, ft_eff, length) in enumerate(guards):
+        nxt_addr = guards[k + 1][0] if k + 1 < len(guards) else None
+        if target == body or (nxt_addr is not None and target == nxt_addr):
+            true_exit, false_exit = target, ft_eff
+        elif ft_eff == body or (nxt_addr is not None
+                                and ft_eff == nxt_addr):
+            true_exit, false_exit = ft_eff, target
+        else:
+            return None
+        if true_exit == false_exit:
+            return None
+        role = "true" if target == true_exit else "false"
+        entries.append((addr, kind, got, role, true_exit, false_exit,
+                        length))
+    disjuncts: List[List[Tuple]] = []
+    k = 0
+    end = None
+    while k < len(entries):
+        first_false = entries[k][5]
+        run: List[Tuple] = []
+        while True:
+            if k >= len(entries):
+                return None
+            addr, kind, got, role, true_exit, false_exit, length = entries[k]
+            if false_exit != first_false:
+                return None
+            run.append((kind, got, role, length))
+            k += 1
+            if true_exit == body:
+                break
+            if k >= len(entries) or entries[k][0] != true_exit:
+                return None
+        disjuncts.append(run)
+        if k < len(entries) and entries[k][0] == first_false:
+            continue
+        end = first_false
+        if k != len(entries):
+            return None
+    if end is None or len(disjuncts) < 2 or end <= body:
+        return None
+    return (disjuncts, body, end, body - guards[0][0])
+
+
 def byte_expr_word(insns: List[Insn], index: int
                    ) -> Optional[Tuple[int, Optional[int], int, str, int, int]]:
     """(byte offset, mul, word offset, op, arg, byte length), else None.

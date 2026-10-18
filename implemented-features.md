@@ -1857,3 +1857,35 @@ asm/data, bytes exact), and an array-based native conversion
 would decline for runs <= 32 bytes. No such instance is
 modelled: all collected byte accesses are constant offsets, and
 the large runs (OTCHLAN's 208-5464-byte buffers) stay arrays.
+
+Or-of-ands compound ifs render natively. BOMBKI's 872Eh
+pre-entry piece is one compound if - an `or` of `and` disjuncts
+feeding a shared body (the level-up block) - not a goto ladder:
+probes OR1-OR4 (build/tmp/vn_orofands_probe.py, 7.0 and 7.01
+identical) compile each disjunct as a direct false exit to the
+next disjunct plus a direct `je` into the body, exactly the
+artifact's two-byte pairs. disasm gained `byte_arith_test` (the
+computed guards `B + N` and `B + N + B`) and `or_ands_chain`
+(linear guard walk of `num_cond`/`byte_arith_test` tests,
+per-guard true/false classification, disjunct segmentation,
+body/end/length); `_or_ands_sites` keeps only the earliest start
+per body/end pair, because every later guard re-detects as a
+shorter valid chain whose missing conjuncts would compile a
+different guard run, and `_qualify_or_ands_sites` renders the
+multi-line header plus body in the chunk path (newlines inside
+the statement are irrelevant to the compiler, so each line stays
+within the listing width). The doubled threshold must be spelled
+`B + 735 + B` (OR8/OR9 compile the artifact's dx-save
+double-load; `2 * B + 735` compiles a six-byte-shorter
+`shl ax, 1` run, OR5, and `B + B + 735` accumulates in the
+other order, OR6). The artifact's far last-disjunct false exit
+produces TPC's jump-on-true plus jmp-false forms; the natural
+source regenerates them. BOMBKI 873Fh..8BA3h now links
+byte-identically (the diff tool's first run moves 0873Fh ->
+08BA4h; ledger 22315 -> 22307, diff tool 21307 -> 21299), bare
+gotos drop 9 -> 7 and two const conditions leave the non-or `if`
+tally. The piece's level-up body keeps two asm blocks for its
+subtraction expressions (4 reverse-ModRM db notes) and the
+OBLADOWANY tail keeps 2 more: a separate family. A scan of
+BOMBKI's and OTCHLAN's pre-entry code finds exactly one site
+(BOMBKI 8738h); OTCHLAN has none.

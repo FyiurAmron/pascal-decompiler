@@ -18,7 +18,7 @@ from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      long_cond,
                      byte_add_word, byte_const_assign, byte_self_arith,
-                     byte_expr_word,
+                     byte_expr_word, or_ands_chain,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
                      _TAKEN_TO_SKIP,
@@ -1434,6 +1434,144 @@ def _qualify_chunk_byteexpr_sites(
         if len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, ())
+    return qualified
+
+
+_JCC_REL = {"je": "=", "jne": "<>", "jl": "<", "jle": "<=",
+            "jg": ">", "jge": ">=", "jb": "<", "jbe": "<=",
+            "ja": ">", "jae": ">="}
+_REL_FLIP = {"<": ">", "<=": ">=", ">": "<", ">=": "<=",
+             "=": "=", "<>": "<>"}
+_REL_NOT = {"<": ">=", "<=": ">", ">": "<=", ">=": "<",
+            "=": "<>", "<>": "="}
+
+
+def _arith_guard_text(got: Tuple, role: str,
+                      var_names: Dict[int, Tuple[str, str]],
+                      prefix: str) -> Optional[str]:
+    """Condition text for one byte_arith_test guard, or None.
+
+    The compiled compare is `(expr) rel [W]` with rel the jcc's taken
+    meaning; the guard's conjunct is that meaning for a true-role jcc
+    and its complement for a false-role jcc. The text always reads
+    `[W] op expr` (the flipped relation), matching the artifact and
+    probes OR4.
+    """
+    kind, byte_off, imm, word_off, jcc, _target, _length = got
+    rel = _JCC_REL.get(jcc)
+    bentry = var_names.get(byte_off)
+    wentry = var_names.get(word_off)
+    if rel is None or bentry is None or wentry is None:
+        return None
+    if bentry[1] not in ("byte", "shortint"):
+        return None
+    if wentry[1] not in ("word", "integer"):
+        return None
+    if role == "false":
+        rel = _REL_NOT[rel]
+    expr = (f"{prefix}{bentry[0]} + {imm}" if kind == "add"
+            else f"{prefix}{bentry[0]} + {imm} + {prefix}{bentry[0]}")
+    return f"{prefix}{wentry[0]} {_REL_FLIP[rel]} {expr}"
+
+
+def _or_ands_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
+    """Or-of-ands compound-if chains of a pre-entry (see disasm).
+
+    Every later guard of a run also starts a valid shorter chain
+    (its first disjunct drops the earlier conjuncts), so only the
+    earliest start per body/end pair is kept: that is the head
+    whose exits the ladder actually threads, and rendering any
+    interior tail would compile a different guard run.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    best: Dict[Tuple[int, int], Tuple[int, Tuple]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = or_ands_chain(group, n)
+            if got is None:
+                continue
+            key = (got[1], got[2])
+            addr = group[n].addr
+            if key not in best or addr < best[key][0]:
+                best[key] = (addr, got)
+    return {addr: got for addr, got in best.values()}
+
+
+def _qualify_or_ands_sites(
+        sites: Dict[int, Tuple],
+        var_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list, plain: Set[int]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, int, int]]:
+    """Or-of-ands chains safe to convert in chunks.
+
+    Item 4 over the shared or_ands_chain shape (BOMBKI 872Eh
+    vision: build/tmp/vision_872e_dispatch.md; probes OR1-OR4): every
+    guard and both edges must render from the
+    named cells/words within one span, the chain's interior may only
+    be targeted by the chain itself, and every condition line fits
+    the listing width. Only chunk addresses land here.
+    """
+    plain_ranges = [s for s in spans if s[0] in plain]
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, int, int]] = {}
+    for addr, site in sites.items():
+        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
+            continue
+        disjuncts, body, end, length = site
+        span_ok = any(s0 <= addr and end <= s1 for s0, s1 in spans)
+        if not span_ok:
+            continue
+        internal = set()
+        for run in disjuncts:
+            for kind, got, _role, _length in run:
+                if kind == "num":
+                    _form, _a, _b, _imm, _w, jcc, target, _l = got
+                else:
+                    jcc = got[4]
+                    target = got[5]
+                internal.add(target)
+        interior = {t for t in targets if addr < t < body}
+        if not interior <= internal:
+            continue
+        parts: List[str] = []
+        ok = True
+        for run in disjuncts:
+            terms: List[str] = []
+            for kind, got, role, _length in run:
+                if kind == "num":
+                    form, a, b, is_imm, width, jcc, target, glen = got
+                    if role == "true":
+                        skip = _TAKEN_TO_SKIP.get(jcc)
+                        if skip is None:
+                            ok = False
+                            break
+                        text = if_cond_text(
+                            (form, a, b, is_imm, width, skip,
+                             target, glen), var_names, "")
+                    else:
+                        text = if_cond_text(got, var_names, "")
+                else:
+                    text = _arith_guard_text(got, role, var_names, "")
+                if text is None:
+                    ok = False
+                    break
+                terms.append(f"({text})")
+            if not ok:
+                break
+            parts.append(" and ".join(terms))
+        if not ok or len(parts) < 2:
+            continue
+        cond_lines: List[str] = []
+        for n, part in enumerate(parts):
+            head = "if " if n == 0 else "  or "
+            last = n == len(parts) - 1
+            line = head + part + (" then" if last else "")
+            if len(line) > 118:
+                ok = False
+                break
+            cond_lines.append(line)
+        if not ok:
+            continue
+        qualified[addr] = (tuple(cond_lines), body, end, length)
     return qualified
 
 
@@ -4254,7 +4392,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_funcalls: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_longconsts: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_ariths: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
-                     chunk_shapes: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None
+                     chunk_shapes: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
+                     or_ands: Optional[Dict[int, Tuple[Tuple[str, ...], int, int, int]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -4515,6 +4654,32 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    nbytes=len(i.raw), stmt=True,
                                    span=(i.addr, i.end)))
                 return idx + 1
+            oa = or_ands.get(i.addr) if or_ands else None
+            if oa is not None:
+                # Or-of-ands compound if (872Eh vision, probes OR1-OR4):
+                # the guard run renders as one multi-line condition; the
+                # compiler regenerates the disjunct threading, so the
+                # two-byte `je BODY` edges fall out by themselves.
+                cond_lines, body, end, length = oa
+                first = True
+                for text in cond_lines:
+                    lines.append(_Line("  " + text, nbytes=length if first
+                                       else 0, stmt=True,
+                                       span=(i.addr, body) if first else None,
+                                       cont=not first))
+                    first = False
+                lines.append(_Line("  begin", stmt=True))
+                sub = idx
+                total = 0
+                while sub < len(insns) and total < length:
+                    total += len(insns[sub].raw)
+                    sub += 1
+                if total != length or sub >= len(insns):
+                    return idx + 1
+                while sub < len(insns) and insns[sub].addr < end:
+                    sub = emit_one(sub, True)
+                lines.append(_Line("  end;", stmt=True))
+                return sub
             csite = conds.get(i.addr) if usable else None
             if csite is not None and csite[0] in string_names \
                     and csite[1] in literals:
@@ -6173,6 +6338,9 @@ def _asm_groups_once(data: bytes,
             ):
                 for addr, hit in table.items():
                     chunk_shapes.setdefault(addr, hit)
+            or_ands = _qualify_or_ands_sites(
+                _or_ands_sites(split.pre_entry, pre_entry_relocs),
+                var_names or {}, targets, spans, plain_spans)
             chunk_writes = {
                 addr: site for addr, site in _qualify_writeln_sites(
                     writeln_sites, text_names, literals,
@@ -6342,7 +6510,7 @@ def _asm_groups_once(data: bytes,
             chunk_funcalls=chunk_funcalls,
             chunk_longconsts=chunk_longconsts,
             chunk_ariths=chunk_ariths,
-            chunk_shapes=chunk_shapes)
+            chunk_shapes=chunk_shapes, or_ands=or_ands)
     pre_items = _unshape_asm_only_span_stmts(
         pre_items, split.pre_entry, labels, system_seg, far_names,
         plain_spans, code_units)
@@ -6389,7 +6557,8 @@ def _asm_groups_once(data: bytes,
         chunk_funcalls=chunk_funcalls,
         chunk_longconsts=chunk_longconsts,
         chunk_ariths=chunk_ariths,
-        chunk_shapes=chunk_shapes) if split.pre_entry else []
+        chunk_shapes=chunk_shapes, or_ands=or_ands) \
+        if split.pre_entry else []
     pre_fresh = _unshape_asm_only_span_stmts(
         pre_fresh, split.pre_entry, labels, system_seg, far_names,
         plain_spans, code_units) if split.pre_entry else []

@@ -787,12 +787,14 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     label-sharing goto pairs fuse the same way, chunk-cond
     literals hoist without db copies (asm shrinks with the
     records), and checked statement pieces drop the regenerated
-    `pop bp` line.
+    `pop bp` line. The 872Eh or-of-ands compound if replaces a
+    disjunct goto ladder with one multi-line header (its guard
+    jumps and their asm blocks disappear).
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2648, 1399)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2632, 1381)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2478, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -7108,7 +7110,11 @@ def test_no_bare_gotos_in_reconstruction(
     sever keep the asm form. Adjacent goto pairs still fuse back
     into structure through the re-run fusions (the 873Eh ladders),
     so the bare lines that remain are the converted lone jumps:
-    9 in BOMBKI's sources, 140 in OTCHLAN's single-file render.
+    7 in BOMBKI's sources, 140 in OTCHLAN's single-file render.
+    The 872Eh or-of-ands compound if (probes OR1-OR4 in
+    build/tmp/vn_orofands_probe.py) dissolves two more: its
+    disjunct ladder's exit jumps regenerate from the rendered
+    condition.
     The near `and`-chain heads (BOMBKI 27D5h, 291Ch, 445Dh,
     5F07h and OTCHLAN siblings) dissolve their compiler-generated
     transfers into the natural wrapper instead: the transfer is
@@ -7125,8 +7131,8 @@ def test_no_bare_gotos_in_reconstruction(
         return len([line for line in text.splitlines()
                     if re.match(r"^goto L[0-9A-F]+\s*;", line.strip())])
 
-    assert count(bombki_bundle["BOMBKI.PAS"]) == 9
-    assert count(bombki_text) == 9
+    assert count(bombki_bundle["BOMBKI.PAS"]) == 7
+    assert count(bombki_text) == 7
     assert count(otchlan_text) == 140
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
@@ -7756,7 +7762,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2648", "1399", "65.4"]
+    assert rows["BOMBKI.PAS"][:3] == ["2632", "1381", "65.6"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8828,7 +8834,9 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     # tallies count occurrences in non-or `if` lines; plain
     # line-head matching would miss fused conjuncts. Goto
     # statements carry their conditions the same way (3 more
-    # here), so the tally counts all rendered conditions.
+    # here), so the tally counts all rendered conditions. The
+    # 872Eh or-of-ands header keeps its later disjuncts on `or`
+    # lines, so two const conditions drop out of this tally.
     if_lines = [line for line in main.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
     const = sum(len(re.findall(r"(?:TPD129D\.)?G[0-9A-F]{4} [<>=]+ -?\d+", line))
@@ -8836,7 +8844,7 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"(?:TPD129D\.)?G[0-9A-F]{4} [<>=]+ "
                              r"(?:TPD129D\.)?G[0-9A-F]{4}", line))
               for line in if_lines)
-    assert const == 226
+    assert const == 224
     assert var == 36
     assert "  if G005A = 14 then" in main
     assert "  if TPD129D.G019C > 0 then" in main

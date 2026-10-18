@@ -16,28 +16,24 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     byte-identical), so the render emits the natural chain and
     the compiler regenerates the transfer (BOMBKI 291Ch first
     asm block, then the plain pieces' 3E8Eh/4F53h/548Ah/68BCh
-    heads: 9 -> 3 pre db-note sites). Left: the numeric
-    dispatch rungs: the construct is IDENTIFIED (2026-10-18) -
-    the region is one or-of-ands compound if with a body, and
-    its disjuncts compile exactly to the artifact's
-    `jl NEXT ; cmp byte [B],1 ; je BODY` pair on both recorded
-    toolchains (probes OR1-OR4 in
-    build/tmp/vn_orofands_probe.py; vision:
-    build/tmp/vision_872e_dispatch.md). Pending: the
-    or-of-ands rendering family (each disjunct an and-chain,
-    its true threaded directly to the body) in the pre-entry
-    paths. Tried and falsified as readings: and-goto folding,
-    nested ifs, twin goto rows, case forms (their dispatch je
-    goes to branch relays or needs register selectors), or
-    chains, exit, ranges - all two-jump or relay forms (VN1-VN8,
-    L1-L5, CG1-CG4, BC1-BC6, CS1-CS5, EX1; ANDGOTO,
-    VN_ANDGOTO2 in build/tmp/vn_andgoto2_probe.py);
-    the wrapper trial dropped the notes to 1 in the dispatch
-    piece but raised the diffs 21307 -> 22400 against those
-    rows, reverted) - the same piece also carries the
-    reverse-ModRM arith, so both await a source form rather
-    than another fusion, 14+3 OTCHLAN, 10 BOMBKI body
-    goto-converted ones
+    heads: 9 -> 3 pre db-note sites). The numeric dispatch
+    rungs are DONE (2026-10-18): the 872Eh region renders as one
+    or-of-ands compound if (`byte_arith_test` and `or_ands_chain`
+    in disasm, `_qualify_or_ands_sites` in reconstruct; probes
+    OR1-OR9 in build/tmp/vn_orofands_probe.py; vision:
+    build/tmp/vision_872e_dispatch.md), and BOMBKI 873Fh..8BA3h
+    links byte-identically (diff tool first run 0873Fh -> 08BA4h,
+    21307 -> 21299; ledger 22315 -> 22307; scan finds no other
+    site in BOMBKI's pre-entry code and none in OTCHLAN's).
+    Left in that piece: the level-up body keeps two asm blocks
+    for its subtraction expressions (4 reverse-ModRM db notes;
+    the OBLADOWANY tail keeps 2 more - a separate family).
+    Falsified readings of these rows (and-goto folding, nested
+    ifs, twin goto rows, case forms, or chains, exit, ranges;
+    VN1-VN8, L1-L5, CG1-CG4, BC1-BC6, CS1-CS5, EX1, ANDGOTO,
+    VN_ANDGOTO2) are recorded in analysis-log.md. Remaining
+    `near ptr` sites: 3 pre-entry db-note sites (2A4Ah, 2AE7h,
+    745Ch), 14+3 OTCHLAN, 10 BOMBKI body goto-converted ones
     (Pascal statements cannot carry `near ptr`; shared targets
     need the plain name and refs, the 501Ah jccs; asm-only
     pieces with cross-span users or defs need the whole group
@@ -49,7 +45,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      (currently two) via the calibrated Error-124 split plus far-goto feedback -
      a single merged part cannot link (forced merges genuinely Error124). Every
      db byte is live original content: nothing is dropped. Main size trends down
-     to 62928 (63936 as of 2026-10-17, diff bytes 22315). Byte-fight runs in
+     to 62928 (63936 as of 2026-10-17, diff bytes 22307). Byte-fight runs in
      linear order from the top; the goto-chain classes are fixed (chunk-cond
      db copies, label-sharing pairs with head wrappers, `goto A` + asm
      `jmp B` merges, and-goto ladders, head-less runs with inserted braces,

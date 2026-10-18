@@ -6651,3 +6651,45 @@ and (25, 0) throughout and are omitted.
   fix is the or-of-ands rendering family (each disjunct an
   and-chain, its true threaded directly to the body), after
   which the 872Eh..8BA4h diff run should collapse.
+
+- Or-of-ands family implemented 2026-10-18: the identified
+  construct now renders and links byte-identically. disasm
+  gained byte_arith_test (the computed disjunct guards `mov
+  al, [B] ; cwde ; add ax, N` and the doubled `mov dx, ax`
+  save form) and or_ands_chain (walks a linear guard run of
+  num_cond/byte_arith_test tests, classifies each jcc as its
+  guard's true or false edge from whether its target is the
+  next guard or the body, segments the disjuncts, returns
+  disjuncts/body/end/length). reconstruct's _or_ands_sites
+  keeps only the earliest start per body/end pair - every
+  later guard re-detects as a shorter valid chain (a sub-run
+  from 8740h finds 5 disjuncts but has dropped the `G >= 700`
+  conjunct), so only the head may render - and
+  _qualify_or_ands_sites requires named cells/words, one span,
+  and interior targets coming only from the chain; the chunk
+  emitter writes the multi-line header, `begin`, the body
+  statements and `end;`.
+  Spelling probes (build/tmp/vn_orofands_probe.py, both
+  toolchains): OR8/OR9, `B + 735 + B` and `(B + 735) + B`,
+  compile the artifact's double-load form (`mov dx, ax` save,
+  `add ax, 0x2df`, `add ax, dx`) byte-for-byte; OR5,
+  `2 * B + 735`, compiles a six-byte-shorter `shl ax, 1` run
+  and cannot match; OR6, `B + B + 735`, accumulates the other
+  way (`add ax, dx` before `add ax, 0x2df`). The first attempt
+  rendered the OR5 spelling: the real build then differed at
+  8746h with the body six bytes early (diff tool 21307 ->
+  22217); switching to the OR8 spelling restored it and
+  collapsed the region. The artifact's far last-disjunct false
+  exit makes TPC emit jump-on-true plus jmp-false (`jg +3;
+  E9` / `jle BODY; E9`), which the natural source regenerates
+  - no jump fold is involved.
+  Measured: BOMBKI 873Fh..8BA3h now links byte-identically
+  (the diff tool's first run moves 0873Fh -> 08BA4h; total
+  21307 -> 21299, runs 2743 -> 2735), ledger 22315 -> 22307,
+  CLI row 2632/1381/65.6 with diff field 22307, OTCHLAN
+  unchanged at 40568 (its pre-entry scan finds no site), bare
+  gotos 9 -> 7, non-or `if` const tally 226 -> 224; full suite
+  green after the pin updates. The level-up body still keeps
+  two asm blocks for its subtraction expressions (4
+  reverse-ModRM db notes) and the OBLADOWANY tail keeps 2
+  more: a separate family.
