@@ -71,18 +71,18 @@ class Config:
     `conservative_bytes` forces every byte cell to the Byte kind
     instead of the evidence kinds; `elide_begin_end` picks the
     single-statement body layout: `none` keeps the begin-end
-    block, `next-line` (the default) drops the block and keeps
-    the statement on its own line, `same-line` joins it onto the
-    header when the line still fits (no bytes change either
-    way); `toolchains` lists the compilers the bundle ledger
-    tries, best first.
+    block, `next-line` drops it and keeps the statement on its
+    own line, `same-line` (the default) joins it onto the header
+    when the line still fits (no bytes change either way);
+    `toolchains` lists the compilers the bundle ledger tries,
+    best first.
     """
 
     comments: bool = True
-    system_names: bool = False
+    system_names: bool = True
     scalar_bytes: bool = True
     conservative_bytes: bool = False
-    elide_begin_end: str = "next-line"
+    elide_begin_end: str = "same-line"
     toolchains: Tuple[str, ...] = DEFAULT_TOOLCHAINS
 
 

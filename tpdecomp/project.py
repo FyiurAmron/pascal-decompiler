@@ -96,7 +96,7 @@ def _propagate_eq_integers(data: bytes, paragraphs: List[int],
 
     A plain `mov ax, [A]` / `cmp ax, [B]` / short conditional
     triple with no widening traffic proves same-kindness (probe
-    MIXEQ in build/tmp/mixeq_probe.py: mixed Integer/Word
+    MIXEQ in probes/py/mixeq_probe.py: mixed Integer/Word
     equality widens to 32 bits in both orders and relations;
     probes COND1/COND2 map the same reg-mem shape for every
     common idiom, so all skip jumps count, not just
@@ -181,7 +181,7 @@ def _demote_unreferenced_system(
     the main program's System far-call target, or a TPL-verified
     code window (`qualify_segments`). Both routes have only ever
     produced System (stock or foreign-build) - pristine stock Crt
-    provably stays unit (build/tmp/crtscope_probe.py), so the
+    provably stays unit (probes/py/crtscope_probe.py), so the
     doc-only header names the System unit outright.
 
     The linker provides the standard library implicitly: every
@@ -529,7 +529,7 @@ def _strongly_connected(dependencies: Dict[int, Set[int]]) -> List[List[int]]:
 def _fold_long_headers(source: str) -> str:
     """Wrap overlong procedure headers, whitespace-only.
 
-    A recovered 21-parameter entry (OTCHLAN 0CFB) exceeds
+    A recovered 21-parameter entry exceeds
     TPC's 127-column Error 11 limit on one line; headers
     carry no string literals, so splitting the parameter
     list at "; " boundaries with 2-space continuations is
@@ -566,7 +566,7 @@ def _fold_long_headers(source: str) -> str:
         # The tail closes the final line: when it would push the
         # chunk past the limit, move the last parameter onto a
         # continuation of its own. (A recovered 8-parameter
-        # external, OTCHLAN TPD0D57.P15, exceeded the check that
+        # external exceeded the check that
         # only looked at pieces.)
         if len(chunk) + len(tail) > 127 and chunk != head \
                 and chunk != "  " + params[-1]:
@@ -1048,8 +1048,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # (Crt) - the bundle name has no library record, and
     # without this every stock-named entry of a patched unit
     # loses backing (the main block converts trivial calls
-    # only signature-backed, so e.g. OTCHLAN's TextColor
-    # sites stay BASM while BOMBKI's identical ones convert).
+    # only signature-backed, so byte-identical sites can
+    # still differ in conversion between builds).
     # Corroboration stays shape-first: signatures only confirm
     # the observed argument count and callee cleanup, and a
     # patch that changed either would already mismatch them.
@@ -1415,8 +1415,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # Recovered interfaces of every candidate unit, harvested
         # up front so cross-unit call sites in earlier paragraphs
         # see callees paragraph order would not have reached
-        # (0D57 calls 13ED:3645 while paragraph order runs 0D57
-        # first; item 5 cross-unit call emission). The drive is
+        # (one unit's calls target a later paragraph while
+        # paragraph order runs its own first; item 5
+        # cross-unit call emission). The drive is
         # partial (not census): a partially failing span list
         # still returns a UnitSource whose signatures carry every
         # converted span's recovered slots, which census mode
@@ -1629,7 +1630,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 
         Stock library signatures always win; recovered
         interfaces fill gaps where the stock catalogue is
-        silent (user P-numbers like 0D57:66A7) so cross-unit
+        silent (user P-numbers) so cross-unit
         callers can name them with arguments: a recovered
         function spells its params plus result (probe
         FUNCRES), a recovered procedure spells its params -

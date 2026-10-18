@@ -3,7 +3,7 @@
 Whitespace only. This never adds, removes, or reorders a line, so
 compiled bytes are untouched (TPC ignores leading whitespace
 outside the 127-column Error 11 limit, probe LL in
-build/tmp/linelen_probe.py) - and it never dedents, so
+probes/py/linelen_probe.py) - and it never dedents, so
 hand-placed alignment the structural model cannot see (indented
 `WriteLn` continuations from `_fold_call`, wrapped `label`
 declarations) survives untouched.

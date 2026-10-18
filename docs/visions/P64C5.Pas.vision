@@ -1,0 +1,17 @@
+{ VISION - P64C5 'PATRZ PRZEPUSTKA' dispatch (corrected).
+  One check split in two: `LongVar <= -10` lowers hi-half
+  (`cmp hi,-1; jl BODY; jle NEXT; jmp JOIN`) plus lo-half
+  (`cmp lo,-10; jbe BODY; jmp JOIN`) - probe LN10 reproduces
+  the threading exactly, both toolchains. [21E]/[220] are the
+  lo/hi halves of one Longint (they load/store as a pair
+  elsewhere). Common idiom: plain two-disjunct `and` with the
+  string test, like the ZNISZCZ/UZYJ CHLEB neighbors. }
+    if (TPD1BC4.G0564 = 'PATRZ PRZEPUSTKA') and (LongVar <= -10) then begin
+      WriteLn('|========================|');
+      WriteLn('| Niniejszym zaswiadczam |');
+      WriteLn('|  Iz osoba posiadajaca  |');
+      WriteLn('|      Ten dokument      |');
+      WriteLn('|   Ukonczyla pozytywnie |');
+      WriteLn('| Jeden z moich quest'#162'w  |');
+      WriteLn('|========================|');
+    end;

@@ -2,7 +2,7 @@
 
 Recompile these sources against any TP 7 build and compare the
 emitted System helper offsets: identical helpers mean an
-identical RTL. Recorded 2026-10-03 (see analysis-log.md):
+identical RTL. Recorded 2026-10-03 (see docs/analysis-log.md):
 
 - 7.0 (tools/tp70): shl-value 07C1, shr-value 07A8,
   shl-assign 0595, shr-assign 057C; range 029F (di 0/7/8),

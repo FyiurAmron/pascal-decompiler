@@ -215,10 +215,11 @@ def test_large_executable_pre_entry_data_is_compiled_and_wrapped(
     text = bombki_text if name == "BOMBKI.EXE" else otchlan_text
     assert needle in text
     assert "0E0h" in text  # high byte encoded as numeric
-    # TPC 7.0 rejects source lines over 127 chars
-    # (Error 11); the listing wraps at 120
+    # TPC 7.0 rejects source lines over 127 chars (Error 11);
+    # same-line body joins stay under the limit, and the
+    # pre-entry listing wraps at 120.
     for line in text.splitlines():
-        assert len(line) <= 120, line
+        assert len(line) <= 126, line
 
 
 def test_string_listing_emits_pascal_punctuation_literally():
@@ -880,21 +881,22 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     jumps and their asm blocks disappear), and the mixed far/near
     `and` heads (BOMBKI 29C1h/2A5Eh/7826h) fold their guard
     ladders the same way (probes MX1/MX2 in
-    build/tmp/vn_mxchain_probe.py), and the level-up body's two
+    probes/py/vn_mxchain_probe.py), and the level-up body's two
     subtraction assignments render naturally (probes SB1/SB2/
-    SB5/SB8 in build/tmp/vn_subprobe.py), including the scaled
+    SB5/SB8 in probes/py/vn_subprobe.py), including the scaled
     difference in the body (probes WT1-WT3 in
-    build/tmp/vn_wordmul_probe.py), exit-targeted jumps
-    read `Exit` (probes in build/tmp/exit*_probe.py), the
+    probes/py/vn_wordmul_probe.py), exit-targeted jumps
+    read `Exit` (probes in probes/py/exit*_probe.py), the
     string heads folding their begin-end bodies into early exits,
-    and single-statement bodies drop their begin-end block
-    ([output] elide_begin_end, probe COSTBEGIN - Pascal lines
-    only).
+    and single-statement bodies drop their begin-end block and
+    the default `same-line` layout joins the statement onto its
+    header ([output] elide_begin_end, probe COSTBEGIN - Pascal
+    lines only).
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2470, 1318)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2180, 1318)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2478, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -1080,7 +1082,7 @@ def test_body_calls_cover_pieces_and_begin_calls_the_rest(name, markers,
     """Every piece is referenced: a body call keeps it alive.
 
     TPC drops an unreferenced `assembler;` procedure (probe,
-    keep_probe, analysis-log.md 2026-10-04), while each extra
+    keep_probe, docs/analysis-log.md 2026-10-04), while each extra
     `begin` call adds 3 bytes to the main block - enough of them
     push the paragraph after it out of alignment and change every
     bundled segment's relocated words. So a main-block call to a
@@ -1243,7 +1245,12 @@ def test_body_word_stores_become_pascal_statements(bombki_text, bombki_analysis)
     plain = _body_items(split, {}, None, None, None, None, None)
     assert not [line for line in plain if line.stmt]
     text = bombki_text
-    found = re.findall(r"^\s+(G[0-9A-F]+) := (.+);$", text, re.M)
+    # A same-line body join can move a store onto its header
+    # (`... then Gxxxx := N;`), so match the statement wherever
+    # it starts.
+    found = re.findall(
+        r"(?:^\s+|then |else |do |:\s*)(G[0-9A-F]+) := (.+);$",
+        text, re.M)
     words = [(name, value) for name, value in found
              if re.fullmatch(r"-?\d+", value)]
     assert len(words) == 226
@@ -1667,7 +1674,7 @@ def test_write_stmt_general_shapes(bombki_analysis):
 def test_write_stmt_width_and_computed_shapes(bombki_analysis):
     """Explicit widths and Integer-arithmetic long values.
 
-    Probes WWIDE (build/tmp/wwide_probe.py) prove each shape:
+    Probes WWIDE (probes/py/wwide_probe.py) prove each shape:
     `Write(f, I:10)` keeps `mov ax, imm16` for the width,
     `A - B` is mov/sub, `(A - B) * N` adds `mov dx, N ; mul
     dx` under the same `cdq` tail, and `A * 2` is `shl ax, 1`.
@@ -1851,10 +1858,10 @@ def test_les_ptr_load_shapes():
     """Far-pointer loads: absolute, indexed, and fielded (probes M/N).
 
     `les di, [P]` (C4 3E) and `les di, [di+D]` (C4 BD, probes
-    M1/M2 in build/tmp/les2_probe.py) name the pointer offset
+    M1/M2 in probes/py/les2_probe.py) name the pointer offset
     and indexedness; an immediately following `add di, F`
     names the record-field offset (probes N1/N3 in
-    build/tmp/les3_probe.py). Anything else - other
+    probes/py/les3_probe.py). Anything else - other
     destinations, other modrms, relocated bytes - stays out.
     """
     absolute = [Insn(0, bytes.fromhex("c43e5000"), "les", "di, [0x50]")]
@@ -1877,8 +1884,8 @@ def test_les_ptr_load_shapes():
 def test_ptr_str_assign_through_pointer():
     """`P^.F := 'literal'`: literal arm plus far destination.
 
-    Probes N1/N3/Q1 in build/tmp/les3_probe.py and
-    build/tmp/nfull_dump.py: the Insert-assign with the
+    Probes N1/N3/Q1 in probes/py/les3_probe.py and
+    probes/py/nfull_dump.py: the Insert-assign with the
     destination arriving via `les` (`push es` instead of
     `push ds`). OTCHLAN-anchored: 0D57's four record-field
     assigns name pointers 0x304C/0x3050 with unanimous
@@ -1926,7 +1933,7 @@ def test_ptr_str_source_and_store_shapes():
     The source spelling loads far and assigns into an
     ordinary near string variable; the byte store is `les`
     plus `mov byte es:[di+d], imm8` (probe N2 in
-    build/tmp/les3_probe.py).
+    probes/py/les3_probe.py).
     """
     helpers = {0x716: HelperShape("str_insert", 0, False, "")}
     source = [Insn(0, bytes.fromhex("c43e5000"), "les", "di, [0x50]"),
@@ -2087,7 +2094,7 @@ def test_lea_str_arm_and_assign_shapes():
     bounded-copy call assign through it (game sites
     0D57:14C6/1840, 13ED:2C2A - the first arm reads as the
     source, the second as the destination, probe T2 in
-    build/tmp/strstmt_probe.py for the order).
+    probes/py/strstmt_probe.py for the order).
     """
     arm = [Insn(0, bytes.fromhex("8dbe00ff"), "lea",
                 "di, [bp - 0x100]"),
@@ -2374,7 +2381,7 @@ def test_table_bounds_and_uses_shapes():
 
     Equality compares against a byte/word counter observe
     the bound (0-based tables hold bound + 1 - probe B1 in
-    build/tmp/arraybase_probe.py proves 1-based folds the
+    probes/py/arraybase_probe.py proves 1-based folds the
     base instead); index chains scale (`mov al ; xor ;
     mov dx,K ; mul ; mov di,ax`, optional `add di,BASE`).
     Anything else - relational jumps, relocated bytes,
@@ -3336,7 +3343,7 @@ def test_cdq_promotes_frame_integer():
 
     A word slot loaded into AX for a sign-extending
     `cdq` upgrades to Integer (probe W9 in
-    build/tmp/writelong_probe.py, like W5 globally);
+    probes/py/writelong_probe.py, like W5 globally);
     other loads and Byte slots stay put.
     """
     from tpdecomp.disasm import Insn
@@ -3910,7 +3917,9 @@ def test_plain_span16_converts_ifs(bombki_text):
     import re
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     text = bombki_text
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 615
+    # The default `same-line` join can put a call on its `if ...
+    # then` header, so count the statement anywhere.
+    assert len(re.findall(r"\bWriteLn\(", text)) == 615
     # 106 pre-entry plus body then-block compares plus 27
     # `WYJSCIE ... goto LF5C2` dispatch (stale goto indexes
     # once dissolved them all; re-resolved by site, the late
@@ -3949,7 +3958,9 @@ def test_plain_span05_converts_writeln_and_assign(bombki_text):
     text = bombki_text
     assert text.count("  G0564 := 'PAMIETAJ';") == 1
     assert text.count("  G0564 := 'ZDOLNOSCI';") == 1
-    assert len(re.findall(r"^\s+WriteLn\(", text, re.M)) == 615
+    # The default `same-line` join can put a call on its `if ...
+    # then` header, so count the statement anywhere.
+    assert len(re.findall(r"\bWriteLn\(", text)) == 615
     assert "string at 36EBh" not in text
     assert "string at 356Fh" not in text
     assert "{ code-referenced Pascal short string at 2B75h }" not in text
@@ -4099,7 +4110,7 @@ def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
 def test_word_const_assign_shape():
     """C7 06 recognizer: synthetic shapes plus BOMBKI-anchored sites.
 
-    Probe build/tmp/wordasg_probe.py proves plain Pascal `GW := N`
+    Probe probes/py/wordasg_probe.py proves plain Pascal `GW := N`
     emits the same C7 06 bytes as the assembler spelling, so the
     shape catalogues as `Gxxxx := N;`. Emission stays deferred:
     pieces carry db far-calls no Pascal procedure can express.
@@ -4124,7 +4135,7 @@ def test_word_const_assign_shape():
 def test_word_copy_shape():
     """A1/A3 pair recognizer: synthetic shapes plus BOMBKI-anchored sites.
 
-    Probe WC in build/tmp/wordcopy_goto_probe.py proves plain Pascal
+    Probe WC in probes/py/wordcopy_goto_probe.py proves plain Pascal
     `W := W` emits exactly `mov ax, [src]` plus `mov [dst], ax`
     for Word and Integer pairs alike, so the pair catalogues as
     `Gdst := Gsrc;`. Relocated words and longer shapes opening
@@ -4150,13 +4161,13 @@ def test_word_copy_shape():
 def test_or_chain_shape(bombki_analysis):
     """`or` of string equalities: je-run plus terminal jne, one header.
 
-    Probe ORN in build/tmp/bool_probe.py proves TPC threads an `or`
+    Probe ORN in probes/py/bool_probe.py proves TPC threads an `or`
     of equalities as je-to-then per disjunct with the last disjunct
     jumping to the join on inequality. BOMBKI 129Dh carries seven
     such chains (10, 14, 6, 3, 13, 8, and 5 disjuncts); 0F5Dh and
     1BC4h carry none, so the plain-condition path there is
     untouched. The long ones thread distance-driven far forms
-    (probe STROR in build/tmp/stror_probe.py): far rungs ride
+    (probe STROR in probes/py/stror_probe.py): far rungs ride
     skip plus transfer to the head, and a far join threads the
     terminal taken-to-head plus transfer.
     """
@@ -4185,7 +4196,7 @@ def test_or_chain_shape(bombki_analysis):
     assert or_chain(body, 8, helpers) is None
     assert or_chain(first, 0, helpers) is None
     # Distance-driven far forms (probe STROR in
-    # build/tmp/stror_probe.py): far rungs ride skip plus
+    # probes/py/stror_probe.py): far rungs ride skip plus
     # transfer to the head, near rungs stay bare taken, and a
     # far join threads the terminal taken-to-head plus
     # transfer.
@@ -4252,7 +4263,7 @@ def test_or_chain_shape(bombki_analysis):
 def test_num_or_chain_shape():
     """`or` of numeric equalities: je-rungs plus terminal skip, one header.
 
-    Probe JEOR/JEOR3 in build/tmp/jeorfull_probe.py proves TPC
+    Probe JEOR/JEOR3 in probes/py/jeorfull_probe.py proves TPC
     threads an `or` of equalities as je-to-body per disjunct with
     a final skip-to-join and no trailing jump. The recognizer
     takes (n - 1) je-rungs sharing one body plus the terminal,
@@ -4314,7 +4325,7 @@ def test_num_or_chain_shape():
             nop(body)]
     assert num_or_chain(over, 0) is None
     # Relational rungs (probe ORREL in
-    # build/tmp/condidiom_probe.py): `ja BODY` rungs with a
+    # probes/py/condidiom_probe.py): `ja BODY` rungs with a
     # `jbe JOIN` terminal thread the same way as equality.
     def ja(addr, target):
         return Insn(addr, bytes([0x77, (target - addr - 2) & 0xFF]),
@@ -4333,7 +4344,7 @@ def test_num_or_chain_shape():
 
 
     # Distance-driven far forms (probes OR24/ORMIX2 in
-    # build/tmp/or24_probe.py and build/tmp/orfar2_probe.py):
+    # probes/py/or24_probe.py and probes/py/orfar2_probe.py):
     # far rungs thread skip plus transfer to the body, near
     # rungs stay bare taken, and a far join threads the
     # terminal taken-to-body plus transfer.
@@ -4362,7 +4373,7 @@ def test_num_or_chain_shape():
 def test_arith_test_shapes():
     """Computed compares: mul and sub prefixes plus short jump.
 
-    Probes MULIF/MULREP/SUBFAR in build/tmp/arith_probe.py:
+    Probes MULIF/MULREP/SUBFAR in probes/py/arith_probe.py:
     `mov ax, N; mul [V]; cmp ax, [W]; jcc` reads `N * V rel
     W` and `mov ax, [A]; sub ax, N; cmp ax, [B]; jcc` reads
     `(A - N) rel B`, each rendered skip-meaning for if-skips
@@ -4409,7 +4420,7 @@ def test_arith_test_shapes():
 def test_far_and_chain_shape():
     """Far-body `and` chains: taken-to-NEXT rungs plus E9 transfers.
 
-    Probes AFAR/AFAR125 in build/tmp/andfar_probe.py fix the
+    Probes AFAR/AFAR125 in probes/py/andfar_probe.py fix the
     threading TPC uses when the join stays past short range
     from every test: each rung jumps taken-meaning into the
     next test over its own E9 transfer to the shared join,
@@ -4471,7 +4482,7 @@ def test_far_and_chain_shape():
 def test_bare_goto_converts_unpaired_transfer():
     """A bare transfer with no pairing jump commits a source goto.
 
-    Probe IE3 in build/tmp/ifelse_probe.py: the transfer
+    Probe IE3 in probes/py/ifelse_probe.py: the transfer
     follows a converted then-body (no conditional jump above
     it), targets the procedure end, and regenerates EB there,
     so the row commits `Exit` through the shared goto
@@ -4500,7 +4511,7 @@ def test_bare_goto_converts_unpaired_transfer():
 def test_guard_goto_flips_to_far_then():
     """A lone guard-goto with a far straight body flips to a then-block.
 
-    Probe TF15 in build/tmp/thenfar_probe.py: a then-block
+    Probe TF15 in probes/py/thenfar_probe.py: a then-block
     past short range lowers far (`cmp; taken BODY; jmp JOIN`
     with an E9 transfer), so a lone `if C then goto` whose
     transfer is E9, whose join sits past short range from
@@ -4538,7 +4549,7 @@ def test_guard_goto_flips_to_far_then():
 def test_flipped_guard_with_tail_and_single_reads_else():
     """A flipped body ending in a tail over a single reads if/else.
 
-    Probes NEST1-NEST4 in build/tmp/nestfar_probe.py: a nested
+    Probes NEST1-NEST4 in probes/py/nestfar_probe.py: a nested
     then-only at the end of a far then-block lowers its skip
     onto the then-tail, and the tail jumps over the else - so
     a flip body ending with a short jump over a straight-line
@@ -4579,7 +4590,7 @@ def test_or_rung_text_taken_meaning():
 
     A rung jumps to the body when its disjunct holds, so `ja`
     renders `>` and `je` renders `=` (probe ORREL in
-    build/tmp/condidiom_probe.py); unmapped jumps stay bytes.
+    probes/py/condidiom_probe.py); unmapped jumps stay bytes.
     """
     from tpdecomp.disasm import or_rung_text
     assert or_rung_text(("mem", 0, 10, True, 1, "ja", 0, 0),
@@ -4607,7 +4618,7 @@ def test_unit_numeric_or_pairs_convert(bombki_bundle):
     to a far join reread as the then-block it regenerates),
     so the pins compare stripped lines. Two more ladders use
     distance-driven far forms (probes OR24/ORMIX2 in
-    build/tmp/or24_probe.py and build/tmp/orfar2_probe.py):
+    probes/py/or24_probe.py and probes/py/orfar2_probe.py):
     far rungs thread skip plus transfer to the body, and a
     far join threads the terminal taken-to-body plus transfer.
     """
@@ -4678,7 +4689,7 @@ def test_unit_var_evidence_129d(bombki_analysis):
 def test_noncanonical_direction_emits_data():
     """Reg-reg moves TPC would re-encode keep exact bytes as db.
 
-    Probes DU/DU8 in build/tmp/dualmov_probe.py: TPC always emits
+    Probes DU/DU8 in probes/py/dualmov_probe.py: TPC always emits
     the direction-bit-clear form for this spelling, so the set-bit
     form keeps exact bytes as db; a Pascal lowering is open.
     Canonical forms and memory operands are
@@ -4698,7 +4709,7 @@ def test_noncanonical_direction_emits_data():
 def test_read_int_call_shapes(bombki_analysis):
     """Numeric `Read`/`ReadLn`: 85 sites, file plus int arm plus store.
 
-    Probe RD701 in build/tmp/rd701_probe.py proves the shape: file
+    Probe RD701 in probes/py/rd701_probe.py proves the shape: file
     setup, the integer arm, a word/byte/LongInt store, the Write
     closer (Read) or ReadLn terminator, and IOResult. BOMBKI reads
     integers through its own 072D arm; the stock toolchain reads
@@ -4758,8 +4769,8 @@ def test_read_int_call_shapes(bombki_analysis):
 def test_word_arith_shapes(bombki_analysis):
     """Word/long assignment operators: inline load-op-store shapes.
 
-    Probes ARTOP/ARTOP2 in build/tmp/artop_probe.py and
-    build/tmp/artop2_probe.py prove each spelling: `W := 0` is
+    Probes ARTOP/ARTOP2 in probes/py/artop_probe.py and
+    probes/py/artop2_probe.py prove each spelling: `W := 0` is
     xor-plus-store (the C7 06 form stays word_const_assign),
     `W := A + 1` is inc (never the mem-form `Inc`), `+/-2`
     double inc/dec, larger consts add/sub immediates, and the
@@ -4833,7 +4844,7 @@ def test_word_arith_shapes(bombki_analysis):
     assert long_arith_assign(body, idx[0xC970]) == \
         (0x21A, 0x21A, "=", None, True, None, 8)
     # Long-plus-Random stores (probe MONFREE in
-    # build/tmp/monfree_probe.py): cast-free `I :=
+    # probes/py/monfree_probe.py): cast-free `I :=
     # I + Random(G * 2)` banks byte-exact - TPC widens the
     # mixed Integer/Word pair (probe ARTOP3) - with xor-zero
     # extension and set-bit stash forms, low-only store.
@@ -4852,7 +4863,7 @@ def test_word_arith_shapes(bombki_analysis):
     assert long_random_assign(body, idx[0xEFD3], game_helpers) == \
         (0x1D4, 0x70, ("helper", "random_limit"), 28)
     # Signature-wide slots (probe SIGRAND in
-    # build/tmp/sigrand_probe.py): user far and near
+    # probes/py/sigrand_probe.py): user far and near
     # (Word)->Word callees lower the identical long shape;
     # only the transfer differs. The qualifiers render
     # just the helper - the grammar carries the callee.
@@ -5088,7 +5099,7 @@ def test_chunk_trivial_shapes(bombki_bundle):
 def test_chunk_expr_stores(bombki_bundle, bombki_analysis):
     """Multi-op word expression stores render as Pascal expressions.
 
-    Probes EXPR/EXPR2 in build/tmp/expr_probe.py and
+    Probes EXPR/EXPR2 in probes/py/expr_probe.py and
     expr2_probe.py bank every spelling: `D := C * V + W`
     (constant-first mul), `D := S + U + V - C` chains,
     `D := S * 2 + W - C` (shl 1), `A * B`, `A * 2`; TPC reorders
@@ -5157,7 +5168,7 @@ def test_long_cond_goto_twin():
     idiom `if L rel C then goto J;`) gets the taken-meaning twin
     naming that transfer's target; the twinned source recompiles
     to the same cascade plus the transfer (probe LONGTWIN in
-    build/tmp/longtwin_probe.py banks all six relations with the
+    probes/py/longtwin_probe.py banks all six relations with the
     transfer). Rows without a body transfer and calls without the
     jump map keep the structured header alone.
     """
@@ -5240,7 +5251,7 @@ def test_trivial_jump_conversion():
 def test_num_cond_shapes(bombki_analysis):
     """Numeric then-only ifs: cmp plus skip jump, join past the header.
 
-    Probes COND1/COND2 in build/tmp/cond1_probe.py and
+    Probes COND1/COND2 in probes/py/cond1_probe.py and
     cond2_probe.py map every lowering: `if W = C` compares in
     memory and skips with jne, `if W1 = W2` loads then compares
     with `3b 06`, relationals skip unsigned (ja/jae/jb/jbe) for
@@ -5317,7 +5328,7 @@ def test_num_cond_shapes(bombki_analysis):
 def test_repeat_end_shapes(bombki_analysis):
     """Repeat loops: boolean-call and exit-plus-back-jump ends.
 
-    Probe REP1 in build/tmp/rep1_probe.py maps both lowerings:
+    Probe REP1 in probes/py/rep1_probe.py maps both lowerings:
     near bodies test inline with a backward jump, far bodies
     skip forward past the back-jump (always short - it only
     clears the 3-byte transfer). R1 is a boolean call tested
@@ -5327,7 +5338,7 @@ def test_repeat_end_shapes(bombki_analysis):
     mem-imm equality (29 `jne`, one `je`); relational, reg-mem
     and byte far exits take the same skeleton over every taken
     jump (probes RPFAR6/RPFARSI6/RPFARRM/RPFARBYT/RPFARNOT in
-    build/tmp/repfar_probe.py). The main loop renders BASM today -
+    probes/py/repfar_probe.py). The main loop renders BASM today -
     its range would pin the split (needs a split-safe loop form).
     """
     from tpdecomp.disasm import disassemble, repeat_bool_end, \
@@ -5389,8 +5400,8 @@ def test_repeat_end_shapes(bombki_analysis):
 def test_repeat_cond_near_end_shape():
     """Near-form numeric repeat exits: continue-tests to one top.
 
-    Probes REPCOND/REPROWS in build/tmp/repcond_probe.py and
-    build/tmp/reprows_probe.py fix every row: `repeat body
+    Probes REPCOND/REPROWS in probes/py/repcond_probe.py and
+    probes/py/reprows_probe.py fix every row: `repeat body
     until COND` with a near body tests inline as
     continue-while-not-done per disjunct (`cmp` plus a backward
     jump), `and`-chained disjuncts falling through to the exit.
@@ -5449,7 +5460,7 @@ def test_repeat_cond_near_end_shape():
     hitb = repeat_cond_near_end(bytecmp, 0)
     assert hitb is not None and len(hitb[0]) == 1
     # Far terminal (probes RAND/RANDFAR in
-    # build/tmp/repand_probe.py): the last disjunct jumps
+    # probes/py/repand_probe.py): the last disjunct jumps
     # taken-meaning to the forward exit past a far E9 back to
     # top.
     exit = 0x181
@@ -5492,10 +5503,10 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
     through ShortInt, probes BYTECAST/RPT/NEG10). Far exits
     (`cmp ; jcc exit ; jmp top`, probe REP1) convert over every
     common idiom through the taken-meaning table (probes
-    RPFAR6/RPFARSI6 in build/tmp/repfar_probe.py): the three
+    RPFAR6/RPFARSI6 in probes/py/repfar_probe.py): the three
     single-test signed exits below plus the two equality ones.
     Transfer-terminated exits (probes RAND/RANDFAR in
-    build/tmp/repand_probe.py, game sites 84/1413/85xx) fold
+    probes/py/repand_probe.py, game sites 84/1413/85xx) fold
     their last disjunct the same way: `until`-`and` takes a
     taken-to-exit plus E9-back-to-top terminal, and
     `until`-`or` takes bare taken-to-exit rungs plus the same
@@ -5540,7 +5551,7 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
 def test_close_call_shapes(bombki_analysis):
     """`Close(f)`: file setup, close core, I/O check, no store.
 
-    Probe RD701 in build/tmp/rd701_probe.py proves `Close(f)`
+    Probe RD701 in probes/py/rd701_probe.py proves `Close(f)`
     compiles to exactly this (and Eof/Eoln/SeekEof to their own
     arms, which the game never calls). Both BOMBKI sites close the
     disk file.
@@ -5577,7 +5588,7 @@ def test_close_call_shapes(bombki_analysis):
 def test_assign_reset_rewrite_call_shapes(bombki_analysis):
     """`Assign`/`Reset`/`Rewrite` on Text files: setups plus cores.
 
-    Probe FILEIO in build/tmp/fileio_probe.py proves the shapes:
+    Probe FILEIO in probes/py/fileio_probe.py proves the shapes:
     Assign aims a `push cs` name pointer at the Assign core with
     no trailing check; Reset and Rewrite share the open body
     through distinct entries (0364h and 0369h in BOMBKI - the
@@ -5627,7 +5638,7 @@ def test_assign_reset_rewrite_call_shapes(bombki_analysis):
     assert opens == [(0x7E, True, 15), (0x7E, False, 15)]
     """push-cs-plus-call recognizer: synthetic shapes, BOMBKI-anchored.
 
-    Probe FC in build/tmp/farcall_probe.py proves calling a
+    Probe FC in probes/py/farcall_probe.py proves calling a
     same-unit far procedure compiles to `push cs` plus a near call
     (TPC's manual far call), so the pair catalogues as `Pxxxx;`.
     Bare near calls and mid-span targets never match.
@@ -5678,13 +5689,13 @@ def test_word_const_assign_bombki_sites(bombki_analysis):
 def test_random_call_shapes(bombki_analysis):
     """`W := Random(N)[+1]`: 20 BOMBKI body sites plus synthetic forms.
 
-    Probes RND1/RNDF in build/tmp/random_probe.py prove the codegen:
+    Probes RND1/RNDF in probes/py/random_probe.py prove the codegen:
     `mov ax, N; push ax` (constant) or `push [V]` (variable) for the
     limit, one call, an optional single `inc ax` for `+ 1`, and
     `mov [W], ax`. `+ 2` compiles to two incs (probe R4) and
     long-scaled results start with `xor dx, dx`; neither converts.
     The call transfer is signature-wide (probe SIGRAND in
-    build/tmp/sigrand_probe.py: user far and near
+    probes/py/sigrand_probe.py: user far and near
     `function (Word): Word` callees lower identically); the
     grammar carries the callee and only the helper renders.
     """
@@ -5752,7 +5763,7 @@ def test_random_call_shapes(bombki_analysis):
     moved = list(disassemble(bytes.fromhex("b8 14 00 50") + call
                              + bytes.fromhex("a3 78 56"), 0, {0}))
     assert random_call(moved, 0, shapes) is None
-    # Random sums (probe RNDFULL in build/tmp/min1610_probe.py):
+    # Random sums (probe RNDFULL in probes/py/min1610_probe.py):
     # `W := Random(N) + Random(ShortInt(B))` evaluates right
     # to left, so the byte-fed call leads in bytes.
     from tpdecomp.disasm import random_add_call
@@ -5924,7 +5935,7 @@ def test_trivial_call_shapes(bombki_analysis):
     One procedure serves every library unit: bare calls, `mov ax,
     imm` / direct `push [w]` for word args, `mov al, imm` /
     `mov al, [b]` (low byte, even of a word) for byte args
-    (probes CRT/CRTU in build/tmp/crtcall_probe.py prove every
+    (probes CRT/CRTU in probes/py/crtcall_probe.py prove every
     form). The setup bytes are the arity - no catalogue is
     consulted to select the shape; the name resolves from the
     call address, and extracted signatures (see extract_signatures_from_tpus.py)
@@ -6082,7 +6093,7 @@ def test_trivial_arg_text_renders_shared_forms():
 def test_randomize_call_shape(bombki_analysis):
     """A bare far call to the Randomize core is `Randomize;`.
 
-    Probe RANDRKEY in build/tmp/randrkey_probe.py compiles a bare
+    Probe RANDRKEY in probes/py/randrkey_probe.py compiles a bare
     `Randomize;` to one far call whose target fingerprints as the
     game's 0C79h core (DOS-clock seed of RandSeed, no args). The
     helper is matched by fingerprint, never by offset; any other
@@ -6116,9 +6127,9 @@ def test_repeat_cond_text_shared():
     live in one helper used by the main block and the units:
     every common idiom renders through the taken-to-skip
     complement (probes RPFAR6/RPFARSI6 in
-    build/tmp/repfar_probe.py), including byte cells, which
+    probes/py/repfar_probe.py), including byte cells, which
     render plain like the `if` rows (probe BYTEREL in
-    build/tmp/condidiom_probe.py).
+    probes/py/condidiom_probe.py).
     """
     from tpdecomp.disasm import repeat_cond_text
     assert repeat_cond_text(("G", "word"), 2, 5, "jne") == "G <> 5"
@@ -6144,7 +6155,7 @@ def test_repeat_cond_text_shared():
 def test_repeat_bool_far_end_shape():
     """Far boolean repeat exit: jne-over plus backward jmp.
 
-    Probe REPEATFAR in build/tmp/repeatfar_probe.py proves a
+    Probe REPEATFAR in probes/py/repeatfar_probe.py proves a
     body past the short-jump range closes `repeat..until` with
     `jne`-over plus near `jmp`-back (the 1BC4 tune loop at
     0x498) - the short repeat (`je`-back, see repeat_bool_end)
@@ -6210,7 +6221,7 @@ def test_body_crt_statements_emit(bombki_text, bombki_bundle):
 def test_readln_call_shapes(bombki_analysis):
     """`ReadLn(Text, s)`: 30 body sites, 19 pre-entry, synthetic rejects.
 
-    Probes RD/RD1 in build/tmp/read_probe.py prove the 29-byte shape:
+    Probes RD/RD1 in probes/py/read_probe.py prove the 29-byte shape:
     file setup, string setup, `mov ax, 0FFh` maxlen, the string arm,
     the terminator, and IOResult. Every BOMBKI site reads the Input
     file into the same string with full maxlen. Plain `Read(f, s)`
@@ -6328,12 +6339,11 @@ def test_body_strassign_emit(bombki_text, bombki_analysis):
     """The single body string assignment emits as Pascal.
 
     One `str_const_assign` site sits in the body (0xECA7,
-    `G0564 := 'ZDOLNOSCI'`, probe WLBODY in
-    build/tmp/wlbody_probe.py); it moves exactly one fixup
+    `G0564 := 'ZDOLNOSCI'`, probe WLBODY); it moves exactly one fixup
     (the bounded-copy call, System to System), pinned in the
     bundle gate. Body WriteLn/Write shapes use the same
     recognizers but stay bytes: their pooled literals overflow
-    the 64KB code segment (see analysis-log.md).
+    the 64KB code segment (see docs/analysis-log.md).
     """
     from tpdecomp.disasm import str_const_assign
     from tpdecomp.helpers import shape_offsets
@@ -6372,7 +6382,7 @@ def test_body_readln_statements_emit(bombki_text):
 def test_body_or_chains_emit(bombki_bundle, bombki_analysis):
     """Body `or` chains emit as (folded) `if` headers.
 
-    Probe ORCHAIN in build/tmp/orchain_probe.py: plain `or` of
+    Probe ORCHAIN in probes/py/orchain_probe.py: plain `or` of
     `=` disjuncts lowers to `je`-to-body per disjunct plus a
     `jne`-to-join terminal with fallthrough into the single
     body - the game shape at F57F (2 disjuncts, one line) and
@@ -6507,7 +6517,7 @@ def test_unit_strings_catalogue_unit_literal_pools(bombki_segments, otchlan_segm
     add only anchored records: 17C6 gains `+`/`-`/`tst`,
     0D57 twenty menu/config fragments, 13ED seven - BOMBKI
     gains none. Length-0 records (probe E2 in
-    build/tmp/emptystr_probe.py: a `''` literal operand pools
+    probes/py/emptystr_probe.py: a `''` literal operand pools
     `db 0`) anchor the same way: 0D57 and 13ED gain one each
     (their tiling-blocking `00` bytes, both `mov di` loaded).
     """
@@ -7000,7 +7010,7 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     helper call; converting its site to Pascal/named form lets
     TPC emit the call against implicit System itself (no BASM
     spelling names System+offset - freshly probed in
-    build/tmp/sysdrop_probe.py: `uses System` is Duplicate
+    probes/py/sysdrop_probe.py: `uses System` is Duplicate
     identifier, `unit System` needs SYSTEM.TPS, a bare
     `external` without an OBJ is Error 46). The count below
     must never grow; at zero `_demote_unreferenced_system`
@@ -7213,12 +7223,14 @@ def test_no_bare_gotos_in_reconstruction(
     sever keep the asm form. Adjacent goto pairs still fuse back
     into structure through the re-run fusions (the 873Eh ladders),
     so the bare lines that remain are the converted lone jumps:
-    7 in BOMBKI's sources, 131 in OTCHLAN's single-file render.
+    7 in BOMBKI's sources, 140 in OTCHLAN's single-file render
+    (counted anywhere on the line: the default `same-line` layout
+    joins a lone jump onto its `if ... then` header).
     The 872Eh or-of-ands compound if (probes OR1-OR4 in
-    build/tmp/vn_orofands_probe.py) dissolves two more: its
+    probes/py/vn_orofands_probe.py) dissolves two more: its
     disjunct ladder's exit jumps regenerate from the rendered
     condition. The mixed far/near `and` heads (probes MX1/MX2 in
-    build/tmp/vn_mxchain_probe.py) dissolve nine OTCHLAN rows and
+    probes/py/vn_mxchain_probe.py) dissolve nine OTCHLAN rows and
     the BOMBKI CWICZ ladders the same way.
     The near `and`-chain heads (BOMBKI 27D5h, 291Ch, 445Dh,
     5F07h and OTCHLAN siblings) dissolve their compiler-generated
@@ -7228,17 +7240,19 @@ def test_no_bare_gotos_in_reconstruction(
     The 0F5D loot tail is no bare goto: it reads as the then-tail
     of the `if G01D2 = 0 then <loot> end else begin G01D2 := 0;
     end` it regenerates (probes NEST1-NEST4 in
-    build/tmp/nestfar_probe.py).
+    probes/py/nestfar_probe.py).
     """
     import re
 
     def count(text):
-        return len([line for line in text.splitlines()
-                    if re.match(r"^goto L[0-9A-F]+\s*;", line.strip())])
+        # Count the statement wherever it starts: a same-line
+        # body join can attach a lone jump to its `if ... then`
+        # header.
+        return len(re.findall(r"\bgoto L[0-9A-F]{4};", text))
 
     assert count(bombki_bundle["BOMBKI.PAS"]) == 7
     assert count(bombki_text) == 7
-    assert count(otchlan_text) == 131
+    assert count(otchlan_text) == 140
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -7311,8 +7325,10 @@ def test_body_unit_calls_become_pascal_statements(bombki_bundle):
     """
     import re
     mainsrc = bombki_bundle["BOMBKI.PAS"]
-    stmts = [line.strip() for line in mainsrc.splitlines()
-             if re.match(r"^P[0-9A-F]{4};$", line.strip())]
+    # A same-line body join can attach a call to its `if ... then`
+    # header; match the statement wherever it starts.
+    stmts = re.findall(
+        r"(?:^\s+|then |else |do |:\s*)(P[0-9A-F]{4});", mainsrc, re.M)
     assert len(stmts) == 168
     declared = set()
     for name, text in bombki_bundle.items():
@@ -7322,17 +7338,25 @@ def test_body_unit_calls_become_pascal_statements(bombki_bundle):
             m.group(1) for m in re.finditer(
                 r"^procedure (P[0-9A-F]{4});$", text, re.M))
     for stmt in stmts:
-        assert stmt[:-1] in declared
+        assert stmt in declared
     assert "  ClrScr;" in mainsrc.splitlines()
 
 
 @pytest.mark.slow
-def test_cli_project_dir_writes_bundle(tmp_path, bombki_bundle):
-    """`de.py --project-dir` writes the same bundle the API returns."""
+def test_cli_project_dir_writes_bundle(tmp_path):
+    """`de.py --project-dir` writes the same bundle the API returns.
+
+    The run takes the shipped defaults, so the expected render is
+    the API called the way the CLI calls it: the default config
+    names TP 7.0 System routines (`system_names = yes`), which
+    adds the symbol-note header comment to the main source.
+    """
     from tpdecomp.cli import main
     from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.tpu import load_system_symbols
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    bundle = bombki_bundle
+    bundle = reconstruct_bundle(data, "BOMBKI.EXE",
+                                far_names=load_system_symbols())
     out = tmp_path / "bundle"
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix(), "--no-ledger"]) == 0
@@ -7867,7 +7891,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2470", "1318", "65.2"]
+    assert rows["BOMBKI.PAS"][:3] == ["2180", "1318", "62.3"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8126,8 +8150,8 @@ def test_chunk_funcall_shapes(otchlan_bundle):
     banked), long `L := L - F(N)` over
     long_sub_call_assign, each with a recovered
     Word-function callee taking one pushed word (probes
-    SIGCALL/SIGCALL2 in build/tmp/sigcall_probe.py,
-    build/tmp/sigcall2_probe.py - user far callees lower
+    SIGCALL/SIGCALL2 in probes/py/sigcall_probe.py,
+    probes/py/sigcall2_probe.py - user far callees lower
     the identical surroundings; only the transfer
     differs). Helper callees stay on the helper rows;
     procedures, unknown signatures and other arities
@@ -8219,7 +8243,7 @@ def test_long_const_carve_join(otchlan_bundle):
     """Load-backed pairs join; LongInt inits render everywhere.
 
     Item 4 over the shared long_const_assign shape (probe
-    LCONST in build/tmp/lconst_probe.py: 1000, -1 and
+    LCONST in probes/py/lconst_probe.py: 1000, -1 and
     100000 all spell one adjacent mov-pair, lo first): the
     pair offset must name a joined LongInt, and the value
     is the halves as signed 32-bit. Plain pieces read it
@@ -8370,7 +8394,7 @@ def test_chunk_assign_family(bombki_bundle, bombki_analysis):
     """Pre-entry string assignment converts in chunks.
 
     Item 4 over the shared str_const_assign shape (probes
-    ASGSTR/MIXU in build/tmp/strassign_probe.py): the dest
+    ASGSTR/MIXU in probes/py/strassign_probe.py): the dest
     must name a string variable, the literal a known record
     at maxlen 0xFF, no jump may land inside, and the shape
     must sit within one procedure span. Plain pieces keep
@@ -8472,13 +8496,13 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     assert sample.endswith(" then goto L0CEF;")
     main = bombki_bundle["BOMBKI.PAS"]
     # Straight-line bodies render structured (non-inverted), and a
-    # single-statement body drops its begin-end block ([output]
-    # elide_begin_end).
+    # single-statement body drops its begin-end block and joins
+    # its header ([output] elide_begin_end).
     import re
-    assert "  if TPD129D.G0264 = 'SYF' then\n" \
-        "    WriteLn('MASZ NA SOBIE KOMPLET UBRAN FIRMY \"SYF\"');\n" \
-        "  if TPD129D.G0264 = 'GARNITUR' then\n" \
-        "    WriteLn('MASZ NA SOBIE GRANITUR Z KOLCAMI ');" in main
+    assert "  if TPD129D.G0264 = 'SYF' then " \
+        "WriteLn('MASZ NA SOBIE KOMPLET UBRAN FIRMY \"SYF\"');\n" \
+        "  if TPD129D.G0264 = 'GARNITUR' then " \
+        "WriteLn('MASZ NA SOBIE GRANITUR Z KOLCAMI ');" in main
     cond_gotos = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' "
                               r"then goto L[0-9A-F]+;", line)]
@@ -8490,7 +8514,7 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     # Every one of the family's targets is the main block's
     # regenerated exit, so the rows now read as early exits
     # (see _rewrite_exits; probes YG1/XP1 in
-    # build/tmp/exit2_probe.py: `goto L_exit` and `Exit` lower to
+    # probes/py/exit2_probe.py: `goto L_exit` and `Exit` lower to
     # the same pair into the epilogue).
     assert cond_gotos == []
     cond_exits = [line for line in main.splitlines()
@@ -8542,19 +8566,19 @@ def test_chunk_numeric_if_family(bombki_bundle, bombki_analysis):
     qualified = _qualify_chunk_num_conds(sw, var_names, targets, spans)
     assert len(qualified) == 293
     main = bombki_bundle["BOMBKI.PAS"]
-    assert "  if G0060 = 0 then\n" \
-        "    WriteLn('NIE MASZ ZADNEJ OCHRONY');\n" in main
+    assert "  if G0060 = 0 then " \
+        "WriteLn('NIE MASZ ZADNEJ OCHRONY');\n" in main
 
 
 def test_elide_begin_end_switch(bombki_bundle):
     """`elide_begin_end = none` restores the begin-end block bodies.
 
     All layouts compile byte-identically (probe COSTBEGIN), so
-    the choice is spelling: the default (`next-line`) drops the
-    block around a one-statement body and keeps the statement on
-    its own line; `none` keeps the block; `same-line` joins the
-    statement onto its header while the line stays under 127
-    columns (see the join test below).
+    the choice is spelling: the default (`same-line`) drops the
+    block around a one-statement body and joins the statement
+    onto its header while the line stays under 127 columns;
+    `next-line` keeps the statement on its own line; `none`
+    keeps the block (see the join test below).
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import set_elide_begin_end
@@ -8563,20 +8587,21 @@ def test_elide_begin_end_switch(bombki_bundle):
     try:
         bundle = reconstruct_bundle(data, "BOMBKI.EXE")
     finally:
-        set_elide_begin_end("next-line")
+        set_elide_begin_end("same-line")
     main = bundle["BOMBKI.PAS"]
     assert "  if G0060 = 0 then begin\n" \
         "    WriteLn('NIE MASZ ZADNEJ OCHRONY');\n" \
         "  end;" in main
     assert "  if G0060 = 0 then\n" not in main
     # goto bodies elide too (the bare goto row is what the pair
-    # fusions read); the default render keeps them bare.
+    # fusions read); the default render joins them onto the
+    # header.
     assert "    if TPD129D.G018C <= 10 then begin\n" \
         "      goto L291C;\n" \
         "    end;" in main
     default_main = bombki_bundle["BOMBKI.PAS"]
-    assert "    if TPD129D.G018C <= 10 then\n" \
-        "      goto L291C;" in default_main
+    assert "    if TPD129D.G018C <= 10 then " \
+        "goto L291C;" in default_main
 
 
 def test_elide_begin_end_same_line_join():
@@ -8596,7 +8621,7 @@ def test_elide_begin_end_same_line_join():
     try:
         _elide_begin_end(lines)
     finally:
-        set_elide_begin_end("next-line")
+        set_elide_begin_end("same-line")
     assert [line.text for line in lines] == ["  if A then B := 1;"]
     assert lines[0].nbytes == 16
     assert lines[0].extra_cost > 0.0
@@ -8608,7 +8633,7 @@ def test_elide_begin_end_same_line_join():
     try:
         _elide_begin_end(lines)
     finally:
-        set_elide_begin_end("next-line")
+        set_elide_begin_end("same-line")
     assert [line.text for line in lines] == ["  if A then", long_body]
 
 
@@ -8859,10 +8884,10 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     # 41 `or` headers plus 196 `and`-fused headers (each fusion
     # drops its inner header, so `if` lines fall 700 to 490)
     # plus 5 far-body `and`-chain headers (probe AFAR in
-    # build/tmp/andfar_probe.py: taken-to-NEXT rungs with E9
+    # probes/py/andfar_probe.py: taken-to-NEXT rungs with E9
     # transfers fold guard-goto pairs into one header) plus 6
     # distance-driven string `or` chains (probe STROR in
-    # build/tmp/stror_probe.py).
+    # probes/py/stror_probe.py).
     assert sum(1 for line in unit.splitlines() if " or " in line
                and line.strip().startswith("if ")) == 41
     assert len(re.findall(r"^\s*if \(.*\) and \(.*\) then( begin)?$",
@@ -8872,11 +8897,11 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     # `until (G01D8 = 0) or (G01D6 = 1000)`) plus three
     # single-test far-form relational exits
     # (`until G01F0/G020A > 32`, `until G0244 < 84` - probes
-    # RPFARSI6 in build/tmp/repfar_probe.py) plus one
+    # RPFARSI6 in probes/py/repfar_probe.py) plus one
     # three-way or-exit (`until (G019C < 1) or (G01B0 < 1) or
     # (G01D2 = 1)`) plus the multiply-tested exit
     # (`until 10 * G01C0 > G0224` - probe MULREP in
-    # build/tmp/arith_probe.py) plus three far-rung
+    # probes/py/arith_probe.py) plus three far-rung
     # retry-loop until-ands (game sites L0104/L0285/L05CC -
     # the retry gotos fold into the until, so only
     # single-line untils tally here); the other
@@ -9065,7 +9090,7 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     An asm-local `@L` reference cannot cross an `asm...end` boundary
     (Error 82), so the splitter used to db every crosser; a
     procedure-scoped Pascal label carries jumps across freely
-    (probes V1/V2/V3/LP2 in build/tmp/label_*_probe.py). Survivors
+    (probes V1/V2/V3/LP2 in probes/py/label_*_probe.py). Survivors
     stay db only where labels cannot go: calls, jumps TPC would
     shorten, and cross-procedure targets.
     """
@@ -9235,9 +9260,8 @@ def test_helper_shapes_bombki_system():
     against stock 7.01 output (probe RND1); the Read pair verifies
     against a stock 7.01 Read/ReadLn link (probes RD/RD1) with
     per-link words masked. The Read-integer arm verifies against a
-    stock 7.01 maximal link (probe MAXREF in
-    build/tmp/maxref_probe.py) and a minimal integer-Read link
-    (probe RDINT in build/tmp/rdint_probe.py) with its System-data
+    stock 7.01 maximal link (probe MAXREF) and a minimal integer-Read link
+    (probe RDINT in probes/py/rdint_probe.py) with its System-data
     pointer masked; the Close and LongInt cores verify
     byte-identically against the maximal link. Names are working
     labels; probes promote each to the Pascal construct it serves.
@@ -9436,7 +9460,7 @@ def test_stock_long_to_string_core():
 
     `str_of_long` takes a dx:ax value, a width word and a
     dest pointer plus maxlen (probes S1/S2 in
-    build/tmp/str124e_probe.py: same bytes as OTCHLAN at
+    probes/py/str124e_probe.py: same bytes as OTCHLAN at
     0x124E; BOMBKI links no Str); `retf 0xc` pops the
     full dozen. The fingerprint hits nowhere else in
     either System segment (zero-spurious gate).
@@ -9907,7 +9931,7 @@ def test_pascal_string_runs_admits_anchored_shorts():
     assert _pascal_string_runs(bytes.fromhex("0100"),
                                anchored_starts={0}) == []
     assert _pascal_string_runs(blob, anchored_starts={99}) == []
-    # Length-0 records (probe E2 in build/tmp/emptystr_probe.py:
+    # Length-0 records (probe E2 in probes/py/emptystr_probe.py:
     # a `''` literal operand pools `db 0`): an anchored `00`
     # byte joins as one empty record; unanchored it stays out,
     # and a code-offset gate on its own byte still vetoes it.
@@ -9953,7 +9977,7 @@ def test_anchored_empty_strings_tile_0d57_13ed_gaps():
     """0D57's and 13ED's untiled gaps are one empty literal each.
 
     A single `00` byte (a `''` literal operand - probe E2 in
-    build/tmp/emptystr_probe.py pools exactly `db 0`) sits
+    probes/py/emptystr_probe.py pools exactly `db 0`) sits
     ahead of each segment's final string run, both `mov di`
     loaded through a `push cs` Write arm - so unit_strings
     anchors both, and each segment's last gap tiles exactly
@@ -10163,7 +10187,7 @@ def test_partition_frame_locals_names_exact_strings(otchlan_analysis):
     L514/L770/L1282 (A overlaps the param temp, D has no
     far-use - both degrade to pad); byte/word counters
     evidence scalar slots (L257/L1026/L1541 bytes, L1540
-    word - probe F1 in build/tmp/framelocal_probe.py);
+    word - probe F1 in probes/py/framelocal_probe.py);
     gaps become even arrays and single Bytes in depth order,
     and the books balance to the locals size exactly.
     Anything inexact degrades, never fatals - the trial link
@@ -10339,7 +10363,7 @@ def test_expr_chain_renders_concat_assign():
 
     A concat-def into a scratch temp, an accumulator append,
     and a maxlen assignback (probes Q3 in
-    build/tmp/strexpr_probe.py) commit as a single
+    probes/py/strexpr_probe.py) commit as a single
     `Dst := Src + Lit;` flat consuming the whole chain
     range; without the closing assignback everything pools
     as BASM.
@@ -10742,7 +10766,7 @@ def test_param_cond_spells_boolean_param():
 def test_param_cond_spells_all_idioms():
     """A param cmp/jcc commits every common idiom with skip polarity.
 
-    Probes PARREL/PARREL2/PARREL3 in build/tmp/parrel_probe.py:
+    Probes PARREL/PARREL2/PARREL3 in probes/py/parrel_probe.py:
     a Word `> 10` skips with jbe, an Integer `<= 10` with jg, a
     Char `> 'm'` with jbe, and equality skips with jne for `=`
     (`if C = 'x'` is `cmp; jne`, never `je`). Negative Integer

@@ -91,7 +91,7 @@ class PreEntrySpan:
     with `sub sp, N` after the check: the splice keeps the prologue
     middle and epilogue explicit under `$S-` (TPC regenerates only the
     bare frame and `pop bp; ret`, probes P1/P2/P3 in
-    build/tmp/epilogue_probe.py), dropping the raw frame and final
+    probes/py/epilogue_probe.py), dropping the raw frame and final
     pop instead of the `$S+` check-pair drop - so no check-offset
     agreement is needed and locals stay undeclared.  `has_params`
     marks `[bp+N]` accesses the zero-parameter wrapper could not
@@ -144,7 +144,7 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
     Byte-identical layout to the packed spelling holds while
     no odd-start multi-byte item exists (TPC word-aligns those;
     none observed - probe VARLAYOUT in
-    build/tmp/varlayout_probe.py pins the equivalence shape,
+    probes/py/varlayout_probe.py pins the equivalence shape,
     the bundle gate proves the bytes). Offsets in `skip` emit
     no field (standard files TPC links itself, foreign-unit
     filler the owner provides) but still advance the cursor and
@@ -346,8 +346,8 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
         # A shortener jump to a resolved label renders as a
         # plain jmp - but only when the original displacement
         # never fit a byte: trial link proved TPC 7.01 emits EB
-        # where the input has E9 at |disp| <= 127 (129D @573D
-        # disp +126, 0F5D @3296 disp +125), shifting every later
+        # where the input has E9 at |disp| <= 127 (two analyzed
+        # sites sit at disp +125/+126), shifting every later
         # byte. The bundle gate verifies the encoding each link.
         if ins.branch_target is not None and shortenable_jump(ins) \
                 and ins.branch_target in rendered:
@@ -483,7 +483,7 @@ def _walk_stop(instructions: Sequence[Insn], pos: int,
 
 
 # Source lines in emitted units may run to TPC's own 127-column
-# limit (probe LL in build/tmp/linelen_probe.py: 127 compiles,
+# limit (probe LL in probes/py/linelen_probe.py: 127 compiles,
 # 128 is Error 11). Data `db` lines keep the codebase's 120.
 _STATEMENT_CAP = 127
 
@@ -496,8 +496,8 @@ def _fold_call(opener: str, items: List[str], closer: str = ");",
     A single line stands while it fits the single cap (existing
     output is byte- and text-stable); longer lists fold after the
     trailing separator with indented continuations. Folding is
-    byte-transparent (probes FLD in build/tmp/fold_probe.py and the
-    OR arm of build/tmp/bool_probe.py), and every emitted line stays
+    byte-transparent (probes FLD in probes/py/fold_probe.py and the
+    OR arm of probes/py/bool_probe.py), and every emitted line stays
     under the cap, so over-long single items still fail the caller.
     Callers whose listing wraps below TPC's limit pass a lower
     single cap (the reindent pass only ever adds indentation).
@@ -606,7 +606,7 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
     memory words, and caller frame words (`push word
     [bp+N]` names a caller parameter through its slot,
     `[bp-N]` a word/integer/byte local - probe A1 in
-    build/tmp/wordarg_probe.py); far slots spell global
+    probes/py/wordarg_probe.py); far slots spell global
     string/text pointers, owned string literals (noted
     into `order` like every other literal use), and caller
     frame locals: a `lea` destination through `push ss`
@@ -737,11 +737,11 @@ def _word_result_idiom(instructions: Sequence[Insn]) -> bool:
     The last two body instructions store AX to a frame
     local and reload it (`mov [bp-N], ax ; mov ax, [bp-N]`
     with one negative displacement). Probe FUNCRES in
-    build/tmp/funcres_probe.py: TPC materializes scalar
+    probes/py/funcres_probe.py: TPC materializes scalar
     function results this way (Word and Integer alike),
     while procedures end with a bare store or computation
     and never reload-after-store; no procedure in the four
-    game units matches. The span shell already guarantees
+    analyzed units matches. The span shell already guarantees
     the standard far epilogue after the body (nonstandard
     tails keep the OMF path), and frame-local addressing
     excludes frameless spans; relocated instructions never
@@ -765,10 +765,10 @@ def _result_decl_text(slots: Tuple, instructions: Sequence[Insn]
     """Return-type suffix for function callees, else None.
 
     A hidden string-result slot declares its procedure as
-    a `function` returning string (game 0D57:6912, probe
-    R1 in build/tmp/funcresult_probe.py); a scalar-result
+    a `function` returning string (probe R1 in
+    probes/py/funcresult_probe.py); a scalar-result
     exit idiom (see _word_result_idiom, probe FUNCRES in
-    build/tmp/funcres_probe.py, game 0D57:66A7) declares
+    probes/py/funcres_probe.py) declares
     `Word` - Word and Integer lower identically, and every
     observed idiom caller zero-extends, so an
     Integer-idiom function would need caller-cwd evidence
@@ -913,7 +913,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         allowed, nothing else may jump, return, or land from
         outside the shape), a forward join past 122 (a nearer
         join recompiles transferless - probes G117/G122 vs
-        G126/G131 in build/tmp/gap_probe.py), and no
+        G126/G131 in probes/py/gap_probe.py), and no
         committed range strictly crossing the new block
         (shared with loop_ok). Callers check the transfer
         encoding and the taken-meaning text themselves; weak
@@ -957,8 +957,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # the join would strand the emitter (its body range
         # crosses ours, and `or` emission fails past its
         # target): void on any or match crossing join.
-        # Observed: a string or-chain headed exactly at a
-        # flipped join in 129D, whose emission dies. Other
+        # Observed: one string or-chain headed exactly at a
+        # flipped join, whose emission dies. Other
         # shapes crossing join are unobserved; the existing
         # rows share that exposure, so only ors gate here.
         end_pos = by_addr.get(join, len(instructions))
@@ -1007,7 +1007,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         with a jump over a straight-line single statement: the
         body then reads as a then-block and [else_start, join)
         as its else (probes NEST1-NEST4 in
-        build/tmp/nestfar_probe.py - a nested then-only at the
+        probes/py/nestfar_probe.py - a nested then-only at the
         end of a far then-block lowers its skip onto the
         then-tail, and the tail jumps over the else). The
         reading is byte- and meaning-identical to the plain
@@ -1091,12 +1091,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return False
 
         def _loop_exit_ok(target: int) -> bool:
-            # A forward exit from the loop body (game
-            # 0D57:1C74 `jmp 0x1CC1` past the until): the
+            # A forward exit from the loop body (an analyzed
+            # `jmp` past the until): the
             # goto rows own the transfer and the gates
             # arbitrate the join - the emitter balances a
             # trailing label the same way it does a stop
-            # landing (see 0D57:149A). Anything backward,
+            # landing. Anything backward,
             # past the body, or landing mid-instruction
             # stays out.
             return target > stop_addr and target in by_addr
@@ -1303,7 +1303,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             for got in disjuncts:
                 # Every disjunct - rungs and terminal alike -
                 # jumps taken-meaning into the chain (probes
-                # AFAR/AFAR125 in build/tmp/andfar_probe.py),
+                # AFAR/AFAR125 in probes/py/andfar_probe.py),
                 # so all render through or_rung_text.
                 text = or_rung_text(got, ctx.variables,
                                     ctx.prefix)
@@ -1405,7 +1405,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # epilogue for a trailing condition); anything else -
         # including an empty body - stays unconverted. A
         # loop-closing compare belongs to the repeat row below
-        # (game 0D57:17B6); fall through like the local
+        # (an analyzed site); fall through like the local
         # if/repeat split.
         if target <= header_stop:
             return "next"
@@ -1449,8 +1449,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     if gtarget != ctx.body_end:
                         # Guard-to-then flip, like the numeric
                         # goto row (probe STRFAR in
-                        # build/tmp/thenfar_probe.py, gap probes
-                        # G117/G122/G126 in build/tmp/gap_probe.py):
+                        # probes/py/thenfar_probe.py, gap probes
+                        # G117/G122/G126 in probes/py/gap_probe.py):
                         # a string guard with an E9 transfer past
                         # 122 and a straight-line block is the
                         # far-then it regenerates.
@@ -1521,7 +1521,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         header_stop = instructions[stop - 1].end
         if target <= header_stop:
             # A loop-closing compare belongs to the repeat
-            # row below (game 0D57:5431); fall through like
+            # row below (an analyzed site); fall through like
             # the numeric if/repeat split.
             return "next"
         if target != ctx.body_end and target not in by_addr:
@@ -1538,7 +1538,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         first = instructions[pos]
         # A computed compare (`10 * V rel W`, `(A - N) rel B`)
         # with a skip to a near then-block (probes MULIF in
-        # build/tmp/arith_probe.py): then-only, like the
+        # probes/py/arith_probe.py): then-only, like the
         # numeric ifs. A weak shape: failures fall through to
         # later shapes.
         try:
@@ -1586,10 +1586,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_arith_far(pos):
         first = instructions[pos]
         # A computed compare with skip-past plus an E9
-        # transfer (probe SUBFAR in build/tmp/arith_probe.py):
+        # transfer (probe SUBFAR in probes/py/arith_probe.py):
         # taken-first far-then, like the guard-to-then flip,
-        # with an optional then-tail plus single else (game
-        # site 1325). Anything failing keeps the bare
+        # with an optional then-tail plus single else (an
+        # analyzed site). Anything failing keeps the bare
         # guard-goto below.
         try:
             got = arith_test(instructions, pos)
@@ -1652,7 +1652,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_repeat_arith(pos):
         first = instructions[pos]
         # A computed compare with backward continue jumps
-        # (probe MULREP in build/tmp/arith_probe.py):
+        # (probe MULREP in probes/py/arith_probe.py):
         # `repeat body until MUL/SUB-rel` with a near top,
         # like the near-form numeric exits. A weak shape:
         # failures fall through to later shapes.
@@ -1726,7 +1726,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_local_if(pos):
         # A frame-local compare-and-skip (probe F1 in
-        # build/tmp/framelocal_probe.py): the tuple follows
+        # probes/py/framelocal_probe.py): the tuple follows
         # num_cond conventions, so the condition renders
         # through if_cond_text against a depth-keyed view of
         # the locals map, and commits through the shared
@@ -1750,7 +1750,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_param_copy(pos):
         # A compiler-copied value-string parameter (probes
-        # V1/V2 in build/tmp/valstr_probe.py): the sequence
+        # V1/V2 in probes/py/valstr_probe.py): the sequence
         # drops - TPC regenerates it from the parameter
         # declaration - and its temp depth records the
         # parameter for temp references below. The param
@@ -1850,8 +1850,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         return False
 
     def _temp_dead_slot(depth: int, pos: int, stop: int) -> bool:
-        # A slot doubling as chain scratch (game 0D57:1FA4
-        # reuses 0x50E, game 13ED:3694 L406's): never a
+        # A slot doubling as chain scratch (an analyzed site
+        # reuses the chain's own scratch): never a
         # param temp (live by definition) nor inside a
         # named string/Text extent (the definer would
         # corrupt it), and never read outside the chain -
@@ -1996,7 +1996,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 if opos is None or opos >= stop:
                     return "next"
                 # Outside entries may only open the chain
-                # (a then-block body, game 0D57:4FD0) - never
+                # (a then-block body) - never
                 # its middle, which has no source position.
                 if opos < pos and mid > pos:
                     return "next"
@@ -2066,7 +2066,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_indexed_assign(pos):
         first = instructions[pos]
         # A table-assign through a scaled index (probe W1 in
-        # build/tmp/tableidx_probe.py, game 17C6:0320):
+        # probes/py/tableidx_probe.py):
         # literal, index chain, explicit base, maxlen, and
         # the bounded-copy call. Dormant without a matching
         # table layout (factor and capacity agree); the
@@ -2105,8 +2105,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_str_num(pos):
         first = instructions[pos]
         # A `Str(v, s)` conversion through the bounded core
-        # (probes S1/S2 in build/tmp/str124e_probe.py, game
-        # 17C6:15D4): dx:ax value, zero width, destination,
+        # (probes S1/S2 in probes/py/str124e_probe.py):
+        # dx:ax value, zero width, destination,
         # maxlen, and the fingerprinted call. Values spell a
         # LongInt global pair or a zero/sign-extended word
         # (Word through `xor`, Integer through `cdq`) or
@@ -2169,7 +2169,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_local_repeat(pos):
         # A single-test frame-local repeat exit (probe F1 in
-        # build/tmp/framelocal_probe.py: `cmp; jne TOP` closes
+        # probes/py/framelocal_probe.py: `cmp; jne TOP` closes
         # a counter loop): the fallthrough meaning exits, so
         # the until text renders exactly like the then-if
         # condition above. Weak like the repeat exits;
@@ -2205,7 +2205,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_str_repeat(pos):
         # A string-compare repeat exit (probes R1/R2 in
-        # build/tmp/repeatstr_probe.py, game 0D57:5431):
+        # probes/py/repeatstr_probe.py):
         # the frame-local equality shape closed by a
         # backward jump renders `until` exactly like the
         # then-if condition above (`jne` means `=`, `je`
@@ -2245,7 +2245,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         return ("commit", stop)
 
     def attempt_str_eq_repeat(pos):
-        # A global string-compare repeat exit (game 0D57:17B6):
+        # A global string-compare repeat exit (analyzed site):
         # the variable-side equality shape closed by a
         # backward jump renders `until` exactly like the
         # then-if condition above (`jne` means `=`, `je`
@@ -2319,7 +2319,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_long_far(pos):
         first = instructions[pos]
         # A far taken-first LongInt `<=` (probe LN10 in
-        # build/tmp/longle10_probe.py, game site 1610): one
+        # probes/py/longle10_probe.py): one
         # check split in hi/lo halves, each threading
         # taken-to-BODY plus a far transfer to JOIN. Near
         # forms belong to long_if above (their spans carry no
@@ -2444,8 +2444,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_lea_assign(pos):
         first = instructions[pos]
-        # A frame-tier string assignment (game sites
-        # 0D57:14C6/1840 and 13ED:2C2A): two address arms
+        # A frame-tier string assignment (analyzed sites):
+        # two address arms
         # with at least one frame-tier side (see
         # lea_str_assign), resolved through temps and
         # named locals. Destination capacities check
@@ -2516,8 +2516,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_ptr_assign(pos):
         first = instructions[pos]
         # A through-pointer string-constant assignment
-        # (probes N1/N3/Q1 in build/tmp/les3_probe.py,
-        # build/tmp/nfull_dump.py and build/tmp/q1_dump.py):
+        # (probes N1/N3/Q1 in probes/py/les3_probe.py,
+        # probes/py/nfull_dump.py and probes/py/q1_dump.py):
         # the literal arm matches str_const_assign, the
         # destination arrives far. Dormant without a carved
         # pointer cell and a field layout (see
@@ -2552,7 +2552,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_ptr_source(pos):
         first = instructions[pos]
         # A through-pointer string source (probe Q1 in
-        # build/tmp/q1_dump.py: `S := P^` loads far): the
+        # probes/py/q1_dump.py: `S := P^` loads far): the
         # destination is an ordinary near string variable.
         # Dormant without a carved pointer cell and a string
         # field at 0 (see sweep_pointer_fields); the
@@ -2589,7 +2589,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_ptr_store(pos):
         first = instructions[pos]
         # A through-pointer byte store (probe N2 in
-        # build/tmp/les3_probe.py: `P^[9] := 0` is `les` plus
+        # probes/py/les3_probe.py: `P^[9] := 0` is `les` plus
         # `mov byte es:[di+d], imm8`). Dormant without a
         # carved pointer cell and a byte field at the combined
         # offset (see sweep_pointer_fields).
@@ -2660,7 +2660,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_random_add(pos):
         first = instructions[pos]
         # A sum of two Random calls with a byte-fed left call
-        # (probe RNDFULL in build/tmp/min1610_probe.py):
+        # (probe RNDFULL in probes/py/min1610_probe.py):
         # `W := Random(N) + Random(ShortInt(B))` evaluates
         # right to left, so the byte-fed call leads in bytes.
         # A weak shape like random_call: failures fall through
@@ -2879,7 +2879,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         stop = take(pos, byte_length)
         # A far boolean repeat exit (`repeat body until
         # <bool>`, probe REPEATFAR in
-        # build/tmp/repeatfar_probe.py): the boolean name
+        # probes/py/repeatfar_probe.py): the boolean name
         # resolves from the call address (never matched by
         # name) - anything else falls through to the plain
         # call below.
@@ -2902,7 +2902,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         _, _, _, _, _, top, exit, endlen = got
         stop = take(pos, endlen)
         # A numeric repeat exit (`repeat body until A <> N`,
-        # probe REP1 in build/tmp/rep1_probe.py): the same
+        # probe REP1 in probes/py/rep1_probe.py): the same
         # exit shape the main block converts (see R2), with
         # the same taken-meaning and signedness rules (see
         # repeat_exit_text). A shortenable back-jump would
@@ -3090,7 +3090,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 # `then goto` through the short jump itself
                 # and far ones through skip-over plus transfer
                 # (probes ORGOTO/ORINEQ in
-                # build/tmp/orgoto2_probe.py - even a near
+                # probes/py/orgoto2_probe.py - even a near
                 # or-goto keeps its shared transfer, so bare
                 # taken-chains are independent guard-gotos).
                 mirror_ok = False
@@ -3105,10 +3105,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             # block past short range reads as the far-then
             # `if TAKEN(C) then begin ... end` it regenerates
             # (probes TF15/STRFAR/INTFAR in
-            # build/tmp/thenfar_probe.py plus G117/G122/G126
-            # in build/tmp/gap_probe.py - joins past 122
-            # thread taken plus transfer (game E9s at
-            # 129D disp +126 and 0F5D disp +125), skip-only
+            # probes/py/thenfar_probe.py plus G117/G122/G126
+            # in probes/py/gap_probe.py - joins past 122
+            # thread taken plus transfer (analyzed E9 sites
+            # at +126/+125 displacement), skip-only
             # at or below 122, so the flip is exact past it;
             # anything failing keeps today's goto below).
             jmp = instructions[stop - 1]
@@ -3151,11 +3151,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_if_else_near(pos):
         first = instructions[pos]
-        # Near then-else (game site 1399): `cmp` plus skip to
+        # Near then-else (an analyzed site): `cmp` plus skip to
         # ELSE with a straight-line body ending in a tail jump
         # over a straight-line single. TPC lowers a near
         # if/else with the skip straight to the else body
-        # (probes IE1/IE2 in build/tmp/ifelse_probe.py) -
+        # (probes IE1/IE2 in probes/py/ifelse_probe.py) -
         # unlike a then-only plus source goto, whose skip
         # lands onto the goto itself (probe IE3) and which
         # the straight-line else check below declines, since
@@ -3204,7 +3204,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_bare_goto(pos):
         first = instructions[pos]
         # A bare transfer with no pairing conditional jump
-        # (probe IE3 in build/tmp/ifelse_probe.py: a then-only
+        # (probe IE3 in probes/py/ifelse_probe.py: a then-only
         # if plus an explicit source goto over a labeled single
         # statement lowers the skip onto the goto statement
         # itself, unlike a true else which skips straight to
@@ -3278,7 +3278,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # Far calls in the bridge link against other units'
         # declarations (see _splice_pre_entry_unit_spans): without
         # a signature the shape alone cannot know the arity
-        # (13ED's P3CFB takes none, yet callers push a word),
+        # (an analyzed entry takes none, yet callers push a word),
         # so only signature-backed entries convert here - the
         # rest stay BASM, byte-exact as before. Physical units
         # keep converting on shape alone (custom=True): their
@@ -3294,7 +3294,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # The shape must own every consecutive push behind
         # it: pushes emit adjacently before their call, so
         # unclaimed ones are further arguments this shape
-        # cannot spell (0D57:3E2F takes two, yet the last
+        # cannot spell (an analyzed site takes two, yet the last
         # push plus call matches 1-argument and the bare
         # call matches 0-argument) - converting would strand
         # them and unbalance the stack. Claimed (converted)
@@ -3574,7 +3574,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # rows), with the condition spelled from the slot
         # through the shared skip-meaning table - every common
         # idiom (`= <> > < <= >=`, probes PARREL/PARREL2 in
-        # build/tmp/parrel_probe.py: a Word `> 10` skips with
+        # probes/py/parrel_probe.py: a Word `> 10` skips with
         # jbe, an Integer `<= 10` with jg, a Char `> 'm'` with
         # jbe). Anything else falls through; never aborts.
         if not ctx.slots or pos + 1 >= len(instructions):
@@ -4135,8 +4135,8 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                  if addr not in used}
     # Dead label definitions drop before peephole/fusion: they
     # filter after anyway, but chain-internal dead labels (a far
-    # string-plus-long `and` like 129D 1610, whose inner test
-    # and body open on branch targets) would veto the text
+    # string-plus-long `and` whose inner test and body open on
+    # branch targets) would veto the text
     # fusion that removes the nesting. Live labels stay and
     # still veto, preserving external gotos.
     source_ids = [line for line in source_ids
@@ -4469,7 +4469,7 @@ def unit_var_evidence(data: bytes, paragraph: int
                 continue
             # A far-pointer load evidences Pointer for its
             # data offset (probes M1/M2 in
-            # build/tmp/les2_probe.py: typed-pointer access
+            # probes/py/les2_probe.py: typed-pointer access
             # loads `les di, [P]`): only absolute loads
             # evidence (an indexed `les di, [di+D]` names an
             # array base, whose modeling is future work).
@@ -4552,8 +4552,8 @@ def sweep_pointer_fields(
 
     Item 6 statement catalog. Sweeps unit spans plus the main
     body with the pointer recognizers (probes M/N/Q in
-    build/tmp/les2_probe.py, build/tmp/les3_probe.py,
-    build/tmp/q1_dump.py, build/tmp/nfull_dump.py): an
+    probes/py/les2_probe.py, probes/py/les3_probe.py,
+    probes/py/q1_dump.py, probes/py/nfull_dump.py): an
     Insert-assign destination evidences a string field with
     its maxlen capacity, an Insert-assign whole-pointee
     source evidences an uncapable string field, and an
@@ -4668,11 +4668,11 @@ def pointer_type_decl(offset: int,
 
     Item 6 statement catalog. A sole whole-pointee string
     field declares `T.... = string[N]` (probe Q1 in
-    build/tmp/q1_dump.py names its capacity type the same
+    probes/py/q1_dump.py names its capacity type the same
     way); anything else declares a packed record tiling
     [0, extent) with string/byte fields at their evidenced
     offsets and Byte fillers between (probes N1/N2/N3 in
-    build/tmp/les3_probe.py: `string[28]` at 9 plus
+    probes/py/les3_probe.py: `string[28]` at 9 plus
     `string[8]` at 0 tile 38 bytes exactly). A field without
     capacity, an overlap, or an empty layout declines - the
     rows decline on the pointer instead of guessing a type.
@@ -4764,8 +4764,8 @@ def sweep_string_capacities(
     Item 6 statement catalog. Sweeps unit spans plus the main
     body for Insert-assign shapes with a near `mov di`
     destination (probes ASGSTR/MIXU in
-    build/tmp/strassign_probe.py) and ReadLn shapes with
-    one (probes RD/RD1 in build/tmp/read_probe.py): the copy's maxlen is the
+    probes/py/strassign_probe.py) and ReadLn shapes with
+    one (probes RD/RD1 in probes/py/read_probe.py): the copy's maxlen is the
     destination's declared capacity (0xFF for open strings),
     compiler-airtight like any evidence kind. Two capacities
     for one offset, or a static data reference inside the
@@ -5874,7 +5874,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
             used.add(-disp)
     # Scalar locals: `[bp-N]` accesses with byte/word
     # width evidence plain data slots (probe F1 in
-    # build/tmp/framelocal_probe.py: counters compare and
+    # probes/py/framelocal_probe.py: counters compare and
     # store through bare `[bp-N]` operands). Width-2 slots
     # upgrade to Integer on a signed jump over a word
     # compare, exactly like the main model's integer rule -
@@ -5916,7 +5916,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     for first, second in zip(body, body[1:]):
         # A `mov ax, [bp-N]` feeding `cdq` promotes signed:
         # only an Integer regenerates it (probe W9 in
-        # build/tmp/writelong_probe.py, like W5 globally).
+        # probes/py/writelong_probe.py, like W5 globally).
         if first.reloc or second.reloc \
                 or first.mnemonic != "mov" or second.raw != b"\x99" \
                 or len(first.raw) not in (3, 4) \
@@ -6255,7 +6255,7 @@ def reconstruct_linked_unit(
     framed StackCheck pair (`xor ax, ax` plus the far call every
     checked span agrees on) drops it and compiles under the
     ambient `{$S+}` instead (probe STACKCHECK in
-    build/tmp/stackcheck_probe.py: TPC generates the identical
+    probes/py/stackcheck_probe.py: TPC generates the identical
     prologue itself); directives are transitions only, since the
     default needs no emitting. `globals_host` names the unit
     hosting the shared synthetic data record; None hosts it here
@@ -6500,7 +6500,7 @@ def reconstruct_linked_unit(
     # from the declared locals). Recovery runs only where a
     # frame access or a popped byte count needs it - no
     # currently-converting span does, so their path is
-    # untouched and BOMBKI 0F5D never pays for the scan.
+    # untouched and the scan stays off the hot path.
     middles: List[Tuple[str, int, int, List[Insn], bool, int, int,
                         int, int, bool]] = []
     for procedure, start, end, full, span_off, check_end, sub_end, \
@@ -6519,7 +6519,7 @@ def reconstruct_linked_unit(
             # Only a span that was exactly frame, check and
             # epilogue may stand empty: an empty checked
             # procedure regenerates all three (probe STACKCHECK
-            # in build/tmp/stackcheck_probe.py); anything else
+            # in probes/py/stackcheck_probe.py); anything else
             # keeps the OMF path.
             if not cut or sub_end != epi_start:
                 note_span(start, "empty")
@@ -6775,7 +6775,7 @@ def reconstruct_linked_unit(
     if host == unit_name:
         # Plain vars, visible to guests and main through standard
         # qualification: one holder keeps the shared data-segment
-        # tiling exact (see analysis-log.md 2026-10-08).
+        # tiling exact (see docs/analysis-log.md 2026-10-08).
         if type_lines:
             # Pointer pointee types precede the var block (see
             # pointer_type_decl): TPC lays no bytes for them.

@@ -304,10 +304,11 @@ def set_scalar_bytes(enabled: bool) -> None:
 # Single-statement bodies drop their begin-end block (see
 # _elide_begin_end): the block is structure, not bytes, and the
 # bare body saves the pair and an indent level. `[output]
-# elide_begin_end` picks `none` (keep the block), `next-line`
-# (the default) or `same-line` (join the statement onto the
-# header while the line still fits).
-_ELIDE_BEGIN_END = "next-line"
+# elide_begin_end` picks `none` (keep the block), `next-line` or
+# `same-line` (the default: join the statement onto the header
+# while the line still fits). The module default mirrors the
+# shipped config file.
+_ELIDE_BEGIN_END = "same-line"
 _ELIDE_MODES = ("none", "next-line", "same-line")
 
 
@@ -336,7 +337,7 @@ def _file_argument(name: str, offset: int) -> str:
     Output, while the explicit form would name a file nothing ever
     opens in the rebuild (the original openers are dead bytes in
     the rebuild). A probe proves the forms compile identically apart from
-    the file word (build/tmp/read_probe.py RD4). Any other known
+    the file word (probes/py/read_probe.py RD4). Any other known
     Text file keeps its explicit argument.
     """
     if offset in (STANDARD_INPUT, STANDARD_OUTPUT):
@@ -711,7 +712,7 @@ def _file_sites(data: bytes, relocs: Set[int],
     Returns (sites, literals): `sites` maps a site's first address
     to (kind, file offset, name offset or Rewrite flag, byte
     length) per disasm.assign_call and disasm.reset_rewrite_call
-    (probes FILEIO in build/tmp/fileio_probe.py); `literals`
+    (probes FILEIO in probes/py/fileio_probe.py); `literals`
     holds the record text of every Assign name that names an
     actual string record, exactly as for the WriteLn family so
     the maps merge. Close carries no name; Reset/Rewrite carry
@@ -899,7 +900,7 @@ def _word_const_sites(data: bytes, relocs: Set[int]
     """Word constant-init sites of a pre-entry: (offset, value, length).
 
     The disasm.word_const_assign shape (probe wordasg in
-    build/tmp/wordasg_probe.py): the plain Pascal `G := N`
+    probes/py/wordasg_probe.py): the plain Pascal `G := N`
     spelling. The value stays raw unsigned here; the qualifier
     signs it by the destination kind.
     """
@@ -918,7 +919,7 @@ def _byte_const_sites(data: bytes, relocs: Set[int]
     """Byte constant-store sites of a pre-entry: (offset, value, length).
 
     The disasm.byte_const_assign shape (probe BYTEMATRIX in
-    build/tmp/bytematrix_probe.py): `B[i] := N` compiles to the
+    probes/py/bytematrix_probe.py): `B[i] := N` compiles to the
     C6 06 store. The value is the raw unsigned byte.
     """
     _, _, insns = _pre_entry_segments(data, relocs)
@@ -936,7 +937,7 @@ def _word_zero_sites(data: bytes, relocs: Set[int]
     """`W := 0` sites of a pre-entry: (offset, byte length).
 
     The disasm.word_zero_assign pair (probe ARTOP in
-    build/tmp/artop_probe.py). A LongInt zero opens with the
+    probes/py/artop_probe.py). A LongInt zero opens with the
     same pair, so the caller claims the long arm first.
     """
     _, _, insns = _pre_entry_segments(data, relocs)
@@ -954,7 +955,7 @@ def _word_copy_sites(data: bytes, relocs: Set[int]
     """`A := B` sites of a pre-entry: (dst, src, byte length).
 
     The disasm.word_copy pair (probe WC in
-    build/tmp/wordcopy_goto_probe.py): `mov ax, [src]` plus
+    probes/py/wordcopy_goto_probe.py): `mov ax, [src]` plus
     `mov [dst], ax`.
     """
     _, _, insns = _pre_entry_segments(data, relocs)
@@ -973,7 +974,7 @@ def _long_arith_sites(data: bytes, relocs: Set[int]
     """LongInt arithmetic sites of a pre-entry.
 
     The disasm.long_arith_assign shapes (probes ARTOP/ARTOP2 in
-    build/tmp/artop_probe.py): `L := 0`, `L := L +/- C` and
+    probes/py/artop_probe.py): `L := 0`, `L := L +/- C` and
     `L := L + V` with the addend extension the shape used. The
     caller checks the destination and addend kinds.
     """
@@ -992,7 +993,7 @@ def _expr_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
     """Word expression-store sites of a pre-entry: (dst, first, ops, len).
 
     The disasm.expr_store_assign shapes (probes EXPR/EXPR2 in
-    build/tmp/expr_probe.py and expr2_probe.py): constant-mul
+    probes/py/expr_probe.py and expr2_probe.py): constant-mul
     chains, multi-term add/sub chains, doubled terms and the
     single-op forms the shorter families do not take. The caller
     checks the operand kinds (same-kind only) and renders.
@@ -1126,9 +1127,9 @@ def _qualify_read_sites(
 
     The file must name a Text variable and the destination a
     modeled Word/Integer global, a byte cell (per-cell scalar or
-    array member, probes ARRSTORE in build/tmp/arrstore_probe.py),
+    array member, probes ARRSTORE in probes/py/arrstore_probe.py),
     or a modeled LongInt global (the store pair lands dx:ax, probe
-    RDLONG in build/tmp/rdlong_probe.py). Byte destinations
+    RDLONG in probes/py/rdlong_probe.py). Byte destinations
     outside arrays stay unconverted: byte vars are unmodeled.
     """
     qualified: Dict[int, Tuple[int, Tuple[str, int], bool, int]] = {}
@@ -1175,7 +1176,7 @@ def _qualify_random_sites(
     The destination must name a modeled Word/Integer global, and
     a variable limit must name one too (mirrors _body_items).
     The call slot is signature-wide (probe SIGRAND in
-    build/tmp/sigrand_probe.py); only the helper callee
+    probes/py/sigrand_probe.py); only the helper callee
     converts - unit and near callees need signature recovery.
     """
     return {addr: (var_off, limit, is_var, addend, callee, length)
@@ -1224,7 +1225,7 @@ def _qualify_writeln_sites(
     record, no jump may land inside the shape, the shape must sit
     within one procedure span (pieces cut at span ends), and the
     rendered line must fit TPC's 127-column limit (probe LL in
-    build/tmp/ll_probe.py). Unlike plain pieces there is no
+    probes/py/linelen_probe.py). Unlike plain pieces there is no
     whole-run rule: each site hoists only its own literal, and
     chunk literals are disjoint from every other family's
     (measured per input, pinned by the no-raw-namers test).
@@ -1331,8 +1332,8 @@ def _qualify_chunk_cond_sites(
 
     Item 4: pre-entry `if S = '<lit>' then goto L` over the
     shared str_eq_cmp shape (probe EQB in
-    build/tmp/eqpolar_probe.py pins the polarity; the GOTOP
-    probe in build/tmp/goto_probe.py plus two linked
+    probes/py/eqpolar_probe.py pins the polarity; the GOTOP
+    probe in probes/py/goto_probe.py plus two linked
     instances prove the goto lowering regenerates). A site
     converts when its variable names a string, its literal
     names a known record, no jump lands inside the shape, the
@@ -1414,7 +1415,7 @@ def _cond_jump_targets(data: bytes, relocs: Set[int]) -> Dict[int, int]:
     The long goto twin needs the body's transfer: a long row's own
     target is the skip destination, while the twinned source
     (`if L rel C then goto J;`) jumps to J - the guard's transfer
-    (probe LONGTWIN in build/tmp/longtwin_probe.py banks every
+    (probe LONGTWIN in probes/py/longtwin_probe.py banks every
     relation's cascade plus that transfer, the game's guard-chain
     idiom).
     """
@@ -1449,7 +1450,7 @@ def _qualify_chunk_wordsub_sites(
     """Subtraction assignments safe to convert in chunks.
 
     Item 4 over the shared word_sub_byte_assign shape (probes
-    SB1/SB2/SB5/SB8 in build/tmp/vn_subprobe.py): `G := G - C - B`,
+    SB1/SB2/SB5/SB8 in probes/py/vn_subprobe.py): `G := G - C - B`,
     `G := G - B - C`, `G := G - 2 * B - C` and `G := G - C - 2 * B`
     with a named word destination and a named byte cell (the
     reverse-ModRM `mov dx, ax`/`sub ax, dx` forms are the natural
@@ -1498,7 +1499,7 @@ def _qualify_chunk_wordmul_sites(
     """Scaled-difference subtractions safe to convert in chunks.
 
     Item 4 over the shared word_sub_mul_assign shape (probes
-    WT1/WT2/WT3 in build/tmp/vn_wordmul_probe.py): `G := G -
+    WT1/WT2/WT3 in probes/py/vn_wordmul_probe.py): `G := G -
     (A - B) * N` with three named words; the difference-first
     spelling is the one the mul lowering banks. Only chunk
     addresses land here.
@@ -1535,7 +1536,7 @@ def _qualify_chunk_byteexpr_sites(
     """Widened byte-destination expressions safe to convert in chunks.
 
     Item 4 over the shared byte_expr_word shape (probes
-    AR1/AR6/AR7 in build/tmp/vn_modrm_probe.py): `B := B + W op C`
+    AR1/AR6/AR7 in probes/py/vn_modrm_probe.py): `B := B + W op C`
     and `B := B + W * 3 op C` with a named byte cell and an
     Integer addend (a Word addend compiles a different chain,
     probe AR6, so only Integer kinds qualify). Only chunk
@@ -1627,7 +1628,7 @@ def _qualify_chunk_exit_pairs(
     """Exit pairs safe to convert, into `if <inverse> then Exit;`.
 
     Item 4 over num_cond's je-over tuple (probes YG1/XP1 and
-    ZA/ZB in build/tmp/exit*_probe.py: the early-exit statement
+    ZA/ZB in probes/py/exit*_probe.py: the early-exit statement
     and the far-join nested if compile the same
     jcc-over-transfer pair): the transfer's target must be the
     site's OWN piece's regenerated epilogue (a shared epilogue
@@ -1689,9 +1690,9 @@ def _qualify_or_ands_sites(
     """Or-of-ands chains safe to convert in chunks.
 
     Item 4 over the shared or_ands_chain shape (BOMBKI 872Eh
-    vision: build/tmp/vision_872e_dispatch.md; probes OR1-OR4, plus
+    vision: docs/visions/vision_872e_dispatch.md; probes OR1-OR4, plus
     the mixed far/near `and` of MX1/MX2 in
-    build/tmp/vn_mxchain_probe.py): every guard and both edges must
+    probes/py/vn_mxchain_probe.py): every guard and both edges must
     render from the named cells/words within one span, the chain's
     interior may only be targeted by the chain itself, and every
     condition line fits the listing width. Only chunk addresses land
@@ -1771,7 +1772,7 @@ def _qualify_chunk_arith_sites(
 
     Item 4: `G := G +/- N` and `G := A +/- B` over the shared
     word_arith_assign shape (probe ARTOP in
-    build/tmp/artop_probe.py banks both spellings and the
+    probes/py/artop_probe.py banks both spellings and the
     inc/dec pair for 1/2): both ends must name word/Integer
     variables, a constant renders signed by the destination
     kind, and a variable addend must share the source's kind
@@ -2083,7 +2084,7 @@ def _qualify_chunk_num_conds(
     rules. Long rows carry relation names rather than mnemonics:
     their twin lands only when the body opens with a transfer
     (the guard-chain idiom - probe LONGTWIN in
-    build/tmp/longtwin_probe.py), naming that transfer's target;
+    probes/py/longtwin_probe.py), naming that transfer's target;
     other long rows keep the structured header alone.
     """
     qualified: Dict[int, tuple] = {}
@@ -2151,7 +2152,7 @@ def _qualify_chunk_readln_sites(
 
     Item 4: the chunk analogue of the body readln arm over
     the shared readln_call shape (probes RD/RD1 in
-    build/tmp/read_probe.py). A site converts when its file
+    probes/py/read_probe.py). A site converts when its file
     names a Text variable, its string names a string
     variable at maxlen 0xFF, no jump lands inside the
     shape, and the shape sits within one procedure span.
@@ -2182,7 +2183,7 @@ def _qualify_chunk_strread_sites(
 
     Item 4: the closer-form twin of _qualify_chunk_readln_sites
     over disasm.read_str_call (probe RDBARE in
-    build/tmp/rdbare_probe.py banks the read-str/closer/
+    probes/py/rdbare_probe.py banks the read-str/closer/
     IOResult lowering). Same naming, maxlen, span, and jump
     rules; renders `Read(` instead of `ReadLn(`.
     Returns {addr: ((statement,), byte length, ())}.
@@ -2209,7 +2210,7 @@ def _qualify_chunk_bareread_sites(
     """Bare ReadLn(file) sites safe to convert in chunks.
 
     Item 4 over disasm.read_bare_call (probe RDBARE in
-    build/tmp/rdbare_probe.py): the file setup plus the
+    probes/py/rdbare_probe.py): the file setup plus the
     ReadLn terminator and IOResult with no string arm. The
     file must name a Text variable; same span and jump
     rules as its siblings.
@@ -2239,7 +2240,7 @@ def _qualify_chunk_assign_sites(
 
     Item 4: the chunk analogue of the plain assign arm over
     the shared str_const_assign shape (probes ASGSTR/MIXU in
-    build/tmp/strassign_probe.py): the destination must name
+    probes/py/strassign_probe.py): the destination must name
     a string variable, the literal a known record at maxlen
     0xFF, no jump may land inside the shape, and the shape
     must sit within one procedure span. Plain pieces keep
@@ -2275,7 +2276,7 @@ def _qualify_plain_lsubrand_sites(
     Item 4: the first plain numeric family (plain pieces had
     no numeric family yet) over the shared
     long_sub_random_assign shape (probe MONFREE in
-    build/tmp/monfree_probe.py): the destination and M side
+    probes/py/monfree_probe.py): the destination and M side
     must name Integers, the byte a Byte cell rendered
     ShortInt, a variable Random limit an Integer, no jump
     may land inside the shape, the shape must sit within
@@ -2294,7 +2295,7 @@ def _qualify_plain_lsubrand_sites(
          r_callee, byteoff, factor, length) = site
         if r_callee != ("helper", "random_limit"):
             # Signature-wide slot (probe SIGRAND in
-            # build/tmp/sigrand_probe.py); only the helper
+            # probes/py/sigrand_probe.py); only the helper
             # callee renders - unit and near callees (like
             # OTCHLAN 0D57:66A7) need signature recovery.
             continue
@@ -2379,8 +2380,8 @@ def _qualify_chunk_unitcall_sites(
     shared grammar (constant, pushed-variable and
     inc/add-adjusted limits all banked): `W := F(N) + C`
     with a recovered Word-function callee (probes SIGCALL/
-    SIGCALL2 in build/tmp/sigcall_probe.py,
-    build/tmp/sigcall2_probe.py - user far callees lower
+    SIGCALL2 in probes/py/sigcall_probe.py,
+    probes/py/sigcall2_probe.py - user far callees lower
     the identical surroundings). Helpers stay on the
     helper rows; only chunk addresses land here.
     Returns {addr: ((statement,), byte length, (kind,))}.
@@ -2429,8 +2430,8 @@ def _qualify_chunk_lsubcall_sites(
     Item 4: one TPC right-first long combine over shared
     parts (see disasm.long_sub_call_assign): `L := L -
     F(N)` with a recovered Word-function callee (probe
-    SIGCALL in build/tmp/sigcall_probe.py for the const
-    limit, SIGCALL2 in build/tmp/sigcall2_probe.py for the
+    SIGCALL in probes/py/sigcall_probe.py for the const
+    limit, SIGCALL2 in probes/py/sigcall2_probe.py for the
     pushed-variable one). Helper callees render `Random`
     through the same shape (control probed alongside);
     only chunk addresses land here.
@@ -2482,7 +2483,7 @@ def _qualify_chunk_longconst_sites(
 
     Item 4: the chunk analogue of the plain lconst arm over
     the shared long_const_assign shape (probe LCONST in
-    build/tmp/lconst_probe.py): the pair offset must name a
+    probes/py/lconst_probe.py): the pair offset must name a
     joined LongInt, no jump may land inside the shape, the
     shape must sit within one procedure span, and the line
     fits 120 columns. Only chunk addresses land here (plain
@@ -2569,7 +2570,7 @@ def _qualify_chunk_write_stmts(
                 parts.append(entry[0] + (f":{width}" if width else ""))
             elif kind == "cbw":
                 # Signed array byte (probe CBWCAST in
-                # build/tmp/cbwcast_probe.py): the cell names
+                # probes/py/cbwcast_probe.py): the cell names
                 # `Bxxxx[i]` of kind "byte", rendered cast.
                 entry = var_names.get(part[1])
                 if entry is None \
@@ -2634,7 +2635,7 @@ def _computed_text(group, var_names
         if entry[1] == "integer":
             return (entry[0], val)
         # Signed array bytes render through ShortInt (probe
-        # CBWCAST in build/tmp/cbwcast_probe.py banks the
+        # CBWCAST in probes/py/cbwcast_probe.py banks the
         # widening; BYTEAR the arithmetic use). ShortInt cells
         # need no cast (probe SCAST).
         if entry[1] == "shortint":
@@ -3022,7 +3023,7 @@ def _pascal_string_runs_cached(
                     anchored.append((start, end, count))
                 continue
             # A length-0 record (probe E2 in
-            # build/tmp/emptystr_probe.py: a `''` literal
+            # probes/py/emptystr_probe.py: a `''` literal
             # operand pools `db 0`, referenced through the
             # same `mov di` plus `push cs` arm as any
             # literal): only a `push cs` anchored start
@@ -3144,7 +3145,7 @@ class Frame:
     the offsets together with `param_bytes` give the exact slot boundaries.
     String and `var` parameters read as 4: TPC passes both as far pointers
     (`lds`/`les`, with the caller pushing segment and offset). Verified
-    against TPC 7.0 output with known signatures (analysis-log.md,
+    against TPC 7.0 output with known signatures (docs/analysis-log.md,
     2026-10-04).
     """
     params: List[Tuple[int, int]]
@@ -3657,7 +3658,7 @@ def frame_temp_bytes(slots: Sequence[ParamSlot]) -> Optional[int]:
     """Stack bytes TPC reserves for value-string temporaries.
 
     A by-value string parameter is copied into a callee-side
-    temporary sized maxlen + 1 (probe FRM in build/tmp/frm_probe.py:
+    temporary sized maxlen + 1 (probe FRM in probes/py/frm_probe.py:
     open strings take 256, `string[20]` takes 22 - the whole
     frame stays even); every other slot kind (`var`, scalars,
     LongInt, hidden results) reserves nothing beyond its own
@@ -4179,7 +4180,7 @@ class _Line:
     1.9 per label definition + 2 per reference to a label defined later
     + 2 per short backward jump (a jump opcode 0x70-0x7F/0xE0-0xE3/0xEB
     referencing a label defined earlier - probes 12, 18, 19 in
-    analysis-log.md). `defs`/`refs` hold label targets.
+    docs/analysis-log.md). `defs`/`refs` hold label targets.
     """
     text: str
     nbytes: int = 0
@@ -4845,7 +4846,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             xsite = exit_pairs.get(i.addr) if exit_pairs else None
             if xsite is not None:
                 # Free-standing exit pair (probes YG1/XP1, ZA/ZB in
-                # build/tmp/exit*_probe.py): `cmp ; je +3 ; jmp EXIT`
+                # probes/py/exit*_probe.py): `cmp ; je +3 ; jmp EXIT`
                 # is the early exit's lowering, so it reads as
                 # `if <inverse> then Exit;` here.
                 statements, length, _ = xsite
@@ -5097,7 +5098,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # (the jcc's target is the transfer's own end). The
                 # transfer is TPC's compact lowering, emitted exactly
                 # when the inverted jcc misses rel8 (probes V15/V16
-                # in build/tmp/vn_chain_probe.py: fused and nested
+                # in probes/py/vn_chain_probe.py: fused and nested
                 # spellings byte-identical at every size), so the
                 # natural statement runs to the transfer's target
                 # and the compiler regenerates the head form. It is
@@ -5131,7 +5132,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                         # The transfer lands on this piece's own
                         # regenerated epilogue: `if S = 'x' then
                         # Exit;` lowers to the same pair (probes
-                        # YG1/XP1 in build/tmp/exit2_probe.py), and
+                        # YG1/XP1 in probes/py/exit2_probe.py), and
                         # the body keeps its statements unindented.
                         lines.append(_Line(
                             f"  if {string_names[var_off]} {cond} "
@@ -5428,7 +5429,7 @@ _STMT_TARGET = 32700.0
 
 # Charges beyond the byte and per-line terms _Line documents, measured
 # with TPC 7.0 probes (build/tmp/stmtmetric[234]_probe.py, findings in
-# analysis-log.md 2026-10-05, recalibrated by COSTASM/COSTDB/COSTSTMT
+# docs/analysis-log.md 2026-10-05, recalibrated by COSTASM/COSTDB/COSTSTMT
 # in 2026-10-09):
 #
 # - A converted Pascal statement costs more than its emitted bytes and
@@ -5579,12 +5580,12 @@ def _try_pascal_label(items: List[_Line], idx: int,
 
     A BASM jump may target a procedure-scoped Pascal label across
     `asm...end` statements (probes V1/V2/V3 and LP2 in
-    build/tmp/label_*_probe.py), while an asm-local `@L`
+    probes/py/label_*_probe.py), while an asm-local `@L`
     reference across statements is Error 82. Caveat, contested
     and re-probed 2026-10-18: TPC emits the SHORTEST encoding for
     a label jump, so a near-written `jmp L` inside ~127 bytes
-    becomes EB (build/tmp/nearjmp_probe.py); only `jmp near ptr
-    L` keeps E9 (build/tmp/nearjmp6_probe.py) - hence the
+    becomes EB (probes/py/nearjmp_probe.py); only `jmp near ptr
+    L` keeps E9 (probes/py/nearjmp6_probe.py) - hence the
     `shortenable_jump` refusals below still apply to plain
     spellings. Converts only jumps
     (calls cannot target labels) TPC would not re-encode, whose
@@ -6174,7 +6175,7 @@ def _rewrite_exits(group: List[_Line],
     `pop bp; ret` (see _mark_plain) and the main block's peeled
     glue (see split_main). A `goto` naming one of them - bare or
     as an `if ... then goto L;` row - and `Exit;` compile to the
-    same bytes (probes YG1/XP1 in build/tmp/exit2_probe.py: both
+    same bytes (probes YG1/XP1 in probes/py/exit2_probe.py: both
     lower to the jcc-over-transfer pair into the epilogue), so the
     exit spellings read as early exits and their labels drop
     (see _drop_dead_plabels).
@@ -6729,7 +6730,7 @@ def _asm_groups_once(data: bytes,
             # Numeric Reads qualify the same way (modeled Word
             # destination, Text file), and the LongInt div-assign
             # needs a modeled LongInt destination and Integer
-            # source (probe RDPLAIN in build/tmp/readplain_probe.py
+            # source (probe RDPLAIN in probes/py/readplain_probe.py
             # pins both templates).
             readint_sites = _qualify_read_sites(
                 _readint_sites(split.pre_entry, pre_entry_relocs,
@@ -6882,8 +6883,8 @@ def _asm_groups_once(data: bytes,
     _mark_plain(split.pre_entry, pre_groups, plain_spans)
     pre_headers: Dict[int, str] = {}
     if split.pre_entry and os.environ.get("TPDECOMP_PREENTRY_UNIT"):
-        # Experimental pseudo-unit route (build/tmp/preentry_scan_api.py
-        # pins the scan; gated by env var until the trial-link verdict).
+        # Experimental pseudo-unit route (the pre-entry scan API pins
+        # the scan; gated by env var until the trial-link verdict).
         from .unit_reconstruct import scan_pre_entry_spans
         scan = scan_pre_entry_spans(
             split.pre_entry, pre_entry_relocs, helpers,
@@ -7342,7 +7343,7 @@ def _goto_and_fusion_at(items: List[_Line], idx: int,
     drops the intermediate transfer. The fused text still lowers
     the last conjunct as an inverted skip plus a (short) `jmp`,
     not the original's direct conditional past the transfer:
-    probes ANDGOTO and VN_ANDGOTO2 (build/tmp/vn_andgoto2_probe.py,
+    probes ANDGOTO and VN_ANDGOTO2 (probes/py/vn_andgoto2_probe.py,
     7.01: folded and nested spellings both `jne +2; eb`, never
     `je L`) keep that miss open - the dispatch pieces' direct
     `je` rows await a source form. The stacked label definition
@@ -7690,7 +7691,7 @@ def _fuse_and_ifs(items: List[_Line], excluded: Set[str], data=None) -> None:
     A braced `if` whose body is exactly one braced `if` becomes a
     single `if (A) and (B) then` over the inner body; chains
     flatten over fixpoint passes. Probes ANDMATRIX (in
-    build/tmp/andmatrix_probe.py and the inline round below)
+    probes/py/andmatrix_probe.py and the inline round below)
     prove the parenthesized lowering byte-identical to nesting
     for every polarity, relation, string compare and depth, so
     only or-chain headers (unprobed combinations) stay nested.
@@ -8188,7 +8189,7 @@ def _body_items(split: Split, labels: Dict[int, str],
         var_off, limit, is_var, inc, callee, length = got
         if callee != ("helper", "random_limit"):
             # Signature-wide slot (probe SIGRAND in
-            # build/tmp/sigrand_probe.py); only the helper
+            # probes/py/sigrand_probe.py); only the helper
             # callee renders - unit and near callees need
             # signature recovery, so those shapes stay bytes.
             return "next"
@@ -8384,7 +8385,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 entry = var_names.get(lodst)
                 if entry is not None and entry[1] == "longint":
                     # LongInt constant init (probe LCONST in
-                    # build/tmp/lconst_probe.py): two adjacent C7
+                    # probes/py/lconst_probe.py): two adjacent C7
                     # stores to a joined pair spell `L := N`. The
                     # carver owns the join (load evidence wins an
                     # overlap); adjacent word inits never name a
@@ -8402,7 +8403,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                         and lentry is not None \
                         and lentry[1] == "integer":
                     # Signature-wide slot (probe SIGRAND in
-                    # build/tmp/sigrand_probe.py); only the
+                    # probes/py/sigrand_probe.py); only the
                     # helper callee renders - unit and near
                     # callees need signature recovery, so
                     # those shapes stay bytes.
@@ -8570,7 +8571,7 @@ def _body_items(split: Split, labels: Dict[int, str],
     # cuts its begin/end apart (see _split_statements).
     if_sites: Dict[int, Tuple[str, int, int]] = {}
     # Goto dispatch sites (`if S = 'lit' then goto END`,
-    # probe GOTOP in build/tmp/goto_probe.py): the
+    # probe GOTOP in probes/py/goto_probe.py): the
     # jne-over-jmp far lowering consumes its header plus
     # the jmp, the target is the body end, and the last
     # group carries the Pascal label every goto references.
@@ -8583,12 +8584,12 @@ def _body_items(split: Split, labels: Dict[int, str],
     num_goto_sites: Dict[int, Tuple[str, int, int]] = {}
     num_goto_taken: Dict[int, List[Insn]] = {}
     num_goto_idx: Dict[int, int] = {}
-    # Body string assignment (`S := 'lit'`, probe WLBODY in
-    # build/tmp/wlbody_probe.py): the 19-byte bounded-copy shape.
+    # Body string assignment (`S := 'lit'`, probe WLBODY): the
+    # 19-byte bounded-copy shape.
     # The statement carries no label references, so the splitter
     # only re-cuts on its metric. (Body WriteLn/Write shapes use
     # the same recognizers, but their pooled literals overflow
-    # the 64KB code segment - see analysis-log.md; only the
+    # the 64KB code segment - see docs/analysis-log.md; only the
     # single assignment fits the remaining budget.)
     strassign_sites: Dict[int, Tuple[str, str, int]] = {}
     if var_names is not None:
@@ -8702,7 +8703,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 sn = 8
                 if scond == "<>":
                     # je-over-jmp FAR lowering (probe GOTOP2
-                    # in build/tmp/gotop2_probe.py):
+                    # in probes/py/gotop2_probe.py):
                     # `je MID ; jmp FAR` is
                     # `if S <> 'lit' then goto FAR` - the
                     # mirror of GOTOP's jne-over-jmp below.
@@ -9315,7 +9316,7 @@ def _body_items(split: Split, labels: Dict[int, str],
         if goto_line_idx:
             # The dispatch gotos reference a procedure-scoped
             # label at the body end (probe GOTOP in
-            # build/tmp/goto_probe.py): the label opens the
+            # probes/py/goto_probe.py): the label opens the
             # final statement part, so every goto edge stays
             # inside one part (Error 82 keeps a label local
             # to its part).
@@ -9858,7 +9859,7 @@ def _splice_pre_entry_unit_spans(
         # _trim_piece already removed it; discard it defensively if a
         # reference made the raw line survive.  An explicit frame
         # drops the final pop too (TPC appends `pop bp; ret`
-        # itself, probe P1 in build/tmp/epilogue_probe.py).  A
+        # itself, probe P1 in probes/py/epilogue_probe.py).  A
         # parameterized wrapper likewise drops the `pop bp; ret N`
         # tail: declared parameters regenerate the callee-cleaned
         # epilogue (every PARAM corpus routine ends
@@ -10319,7 +10320,7 @@ def _signed_byte_refs(code: List[Insn]) -> Set[int]:
 
     `cmp byte ptr [off], imm` directly followed by jg/jge/jl/jle
     proves the cell is signed: TPC never emits signed jumps for a
-    Byte operand (probes BYTECMP in build/tmp/condidiom_probe.py),
+    Byte operand (probes BYTECMP in probes/py/condidiom_probe.py),
     so a run whose cells carry such evidence is a ShortInt run
     (probe SCAST: every casted use compiles byte-identically with
     ShortInt elements and no cast). Other compare shapes stay
@@ -10465,7 +10466,7 @@ def _var_layout(base: int, data_size: int,
     # Merge unreferenced-adjacent byte runs: a filler holding
     # no reference joins neighbouring byte runs into one maximal
     # run, so no lone filler byte (which pads under TPC, see the
-    # triple/chain probes in build/tmp/*probe.py) precedes an
+    # triple/chain probes in probes/py/*probe.py) precedes an
     # array. Multi-byte runs take their exact size anywhere and
     # 1-byte runs pack, so only alignment of words/strings (even
     # enforced) and odd-start multi-byte arrays (rebased below)
@@ -10704,7 +10705,7 @@ def _byte_arrays(items, prefix: str = "",
     """Byte-array members for indexed rendering: base -> (name, size).
 
     Only `bytes`-kind items qualify (dense-evidence arrays, probe
-    ARRSTORE in build/tmp/arrstore_probe.py); `filler` gaps never
+    ARRSTORE in probes/py/arrstore_probe.py); `filler` gaps never
     index. Names match `_global_record` exactly (B + zero-padded
     hex, holding element 0 at the base), qualified with `prefix`
     like `_var_name_map` so cross-unit references render the same
@@ -10770,7 +10771,7 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
     Foreign data: filler-model offsets referenced from library
     segments with no application reference anywhere (Crt data at
     0x68e in one analyzed binary; probe
-    LINKORDER in build/tmp/linkorder_probe.py owns the DGROUP
+    LINKORDER in probes/py/linkorder_probe.py owns the DGROUP
     order that puts each owner's bytes at these offsets). Only
     filler entries drop, whole-interval: anything application code
     references stays declared, so the layout can only lose bytes
@@ -11143,14 +11144,14 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # _trim_piece) lets the appended byte replace it instead of shifting
         # the code that follows. A Pascal `const` would need a string-value
         # use to be emitted at all, which would cost code bytes (probe,
-        # analysis-log.md 2026-10-04). A spliced parameterized span
+        # docs/analysis-log.md 2026-10-04). A spliced parameterized span
         # instead declares its recovered parameters on the wrapper
         # (see _splice_pre_entry_unit_spans headers): TPC
         # regenerates the bare frame and the callee-cleaned
         # `ret N` epilogue from the header alone. Stack checking stays off for the
         # wrappers, except plain procedures whose prologue pair
         # regenerates under the ambient `{$S+}` (probe NEARCHECK in
-        # build/tmp/nearcheck_probe.py): directives are transitions
+        # probes/py/nearcheck_probe.py): directives are transitions
         # only, since the default needs no emitting; the main block
         # turns it back on (its own startup keeps the check, matching
         # the original's entry sequence).
@@ -11316,7 +11317,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # call here. Body _C splits grow the main segment past the
         # original's size envelope, so following paragraphs move;
         # the bundle gate maps them by unit name instead of identity
-        # (see analysis-log.md 2026-10-04 and 2026-10-08).
+        # (see docs/analysis-log.md 2026-10-04 and 2026-10-08).
         called = {line.call_to for group in body_groups
                   for line in group if line.call_to is not None}
         # TPC drops a procedure that nothing calls (probe KEEP), so

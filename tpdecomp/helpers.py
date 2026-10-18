@@ -16,8 +16,8 @@ are byte-identical across programs of one build (verified for 5
 of the original 7 against tests/fixtures/tp70/*.EXE; the string
 pair has no fixture coverage, and the 3 Write arms verify against
 stock 7.01 output; the Read pair and the Read-integer arm verify
-against stock 7.01 links in build/tmp/maxref_probe.py and
-build/tmp/rdint_probe.py with per-link words masked, and the
+against stock 7.01 maximal and RDINT links
+(probes/py/rdint_probe.py) with per-link words masked, and the
 Close and LongInt cores verify byte-identically against the
 maximal link). Names are working labels with observed
 behavior, not toolchain symbols; probes promote each to the
@@ -74,7 +74,7 @@ _SHAPES: List[tuple] = [
      "LongInt multiply core: dx:ax times cx:bx (probe RD701;"
      " Test8086 check plus 386 path shown, 286 loop follows;"
      " operator-special by proof (probe SIGMUL in"
-     " build/tmp/sigmul_probe.py: a user (LongInt, LongInt)"
+     " probes/py/sigmul_probe.py: a user (LongInt, LongInt)"
      " function takes stack args while the core takes"
      " registers, so the lmul shape keys on the operator"
      " convention, not the signature)"),
@@ -83,7 +83,7 @@ _SHAPES: List[tuple] = [
     ("fc8bdc8cda36c47f0836c57704acaa8a", "str_copy", 4, False,
      "Short-string assign worker: dest := src full copy"
      " (probes SASTR/SYSS on stock 7.01, same bytes in"
-     " OTCHLAN at 0A6Ah). Frameless stack-arg convention:"
+     " a linked RTL variant). Frameless stack-arg convention:"
      " dest and src ride [bx+8]/[bx+4] but only `retf 4`"
      " pops - the dest stays for chained appends, and the"
      " chain balances through its final core or the frame"
@@ -91,13 +91,13 @@ _SHAPES: List[tuple] = [
     ("fc8bdc8cda36c47f0836c57704268a0d", "str_append", 4, False,
      "Short-string append worker: dest += src with 255-cap"
      " (probes SASTR/SYSS on stock 7.01, same bytes in"
-     " OTCHLAN at 0AE9h). Same frameless chaining"
+     " a linked RTL variant). Same frameless chaining"
      " convention as str_copy: dest rides beneath the"
      " caller's own args until the chain's final core."),
     ("fc8bdc8cda36c47f0c36c577088a0432", "str_copy_fn", 8, False,
      "Copy(s, index, count) string-function core: result"
      " through a hidden pointer pushed first (probe SYSS2"
-     " on stock 7.01, same bytes in OTCHLAN at 0AA8h), src"
+     " on stock 7.01, same bytes in a linked RTL variant), src"
      " plus index/count after it; `retf 8` pops the user"
      " args while the frame teardown reclaims the result"
      " (the FS2 rule in recover_params). Index clamps"
@@ -105,15 +105,15 @@ _SHAPES: List[tuple] = [
     ("fc8bdc36c47f06b001aa368a4704aaca", "str_of_char", 2, False,
      "Char-to-string core: S := c stores [1][byte] through a"
      " hidden dest pointer (probe CHSTR on stock 7.01, same"
-     " bytes in OTCHLAN at 0B86h and BOMBKI at 0A02h)."
+     " bytes in both analyzed builds)."
      " Frameless stack-arg convention like str_copy: `retf 2`"
      " pops the byte while the dest persists for chains, so"
      " pops counts the nominal 2 only"),
     ("558bec83ec208b460e8b56108d7e0016", "str_of_long", 12, True,
      "LongInt-to-string core: Str(v, s) takes dx:ax value, a"
      " width word (0 default), dest pointer and maxlen"
-     " (probes S1/S2 in build/tmp/str124e_probe.py: same"
-     " bytes in OTCHLAN at 124Eh; BOMBKI links no Str)."
+     " (probes S1/S2 in probes/py/str124e_probe.py: same"
+     " bytes in one analyzed build; the other links no Str)."
      " Framed convention: `retf 0xc` pops value, width,"
      " dest and maxlen alike."),
 ]
@@ -121,7 +121,7 @@ _SHAPES: List[tuple] = [
 # (16-byte core at entry + 3, name, pops, framed, note) for helpers
 # whose entry instruction carries a link-dependent word: Random's
 # seed-fetch near call sits at entry, so only the 16 bytes after it
-# are stable across links (probe build/tmp/random_probe.py: same
+# are stable across links (probe probes/py/random_probe.py: same
 # relative displacement in both links, but only the core is pinned).
 _SHAPES_INNER = [
     ("8bdc8bca36f767048bc18bca36f76704", "random_limit", 2, False,
@@ -133,7 +133,7 @@ _SHAPES_INNER = [
 # mask bytes are "00" (never compared), the rest "ff". The Read
 # pair carries a per-link conversion-subroutine pointer in
 # `mov ax, imm16` plus near-call displacements (probes RD/RD1 in
-# build/tmp/read_probe.py: same skeleton, different words).
+# probes/py/read_probe.py: same skeleton, different words).
 _SHAPES_MASKED = [
     # Linked bytes at 06C6h: 55 8B EC C4 5E 0C B8 E9 06 8B 4E 06 8B 7E 08 8B;
     # the probe link has 58 06 in place of E9 06.
@@ -146,7 +146,7 @@ _SHAPES_MASKED = [
      "ReadLn terminator: file pointer only, skips to end of line"),
     # Linked bytes at 072Dh: 55 8B EC 83 EC 20 C4 5E 06 B8 64 07 B9 20 00 8D;
     # the minimal link has 6C 06 in place of 64 07 (probe RDINT in
-    # build/tmp/rdint_probe.py: same arm, same 23-byte call shape,
+    # probes/py/rdint_probe.py: same arm, same 23-byte call shape,
     # per-link System-data pointer).
     ("558bec83ec20c45e06b86407b920008d",
      "ffffffffffffffffffff0000ffffffff", "text_read_int", 0, True,
@@ -154,37 +154,37 @@ _SHAPES_MASKED = [
      " (probe RD701; byte stores take al the same way)"),
     # Linked bytes at 0C79h: B4 2C CD 21 89 0E 3E 00 89 16 40 00 CB;
     # the minimal link agrees through the retf, then diverges into
-    # whatever follows (probe RANDRKEY in build/tmp/randrkey_probe.py:
+    # whatever follows (probe RANDRKEY in probes/py/randrkey_probe.py:
     # `Randomize;` is one bare far call). Only the 13 body bytes
     # are pinned; RandSeed lives at fixed data offsets either way.
     ("b42ccd21890e3e0089164000cb000000",
      "ffffffffffffffffffffffffff000000", "randomize", 0, False,
      "Randomize core: seeds RandSeed from the DOS clock, no args"),
-    # OTCHLAN's RTL (System at 1BAEh) is a third build variant:
-    # identical skeletons with relocated data words (see
-    # analysis-log.md 2026-10-13: its StrEqual sits at 0B5Bh
-    # against stock 058Ah). No stock probe can emit these
-    # bytes; homology plus WriteLn-triple call-site context
-    # (always `WriteStr; WriteLn-term; check`, probes WL1/CC3
-    # for the stock spelling) plus the trial-link gate carry
-    # them. Linked bytes at 0840h: BE D6 00 where stock has
-    # BE 50 00 (the terminator's data word).
+    # A third RTL build variant carries identical skeletons with
+    # relocated data words (see docs/analysis-log.md 2026-10-13:
+    # its StrEqual offset moves against stock like the rest). No
+    # stock probe can emit these bytes; homology plus
+    # WriteLn-triple call-site context (always `WriteStr;
+    # WriteLn-term; check`, probes WL1/CC3 for the stock
+    # spelling) plus the trial-link gate carry them. Linked
+    # bytes: BE D6 00 where stock has BE 50 00 (the terminator's
+    # data word).
     ("558becc45e06b80200bed6008cdae858",
      "ffffffffffffffffffff0000ffffffff", "text_writeln", 4, True,
-     "WriteLn terminator, OTCHLAN-RTL spelling: file pointer"
+     "WriteLn terminator, linked-RTL spelling: file pointer"
      " only; the data word moves per link"),
-    # Linked bytes at 04F4h: C2 00 where stock has 3C 00
-    # (InOutRes lives at ds:00C2h in OTCHLAN's layout) and a
-    # relocated error-path displacement.
+    # Linked bytes: C2 00 where stock has 3C 00 (InOutRes sits
+    # at a different data offset in that variant's layout) and
+    # a relocated error-path displacement.
     ("833ec200007501cba1c200e90dfc8bf4",
      "ffff0000ffffffff0000ff0000ffffff", "io_check", 0, False,
-     "InOutRes check after I/O, OTCHLAN-RTL spelling"),
-    # Linked bytes at 0861h: C2 where stock has 3C (same
-    # InOutRes move); the closer's worker call sits past
-    # the window either way.
+     "InOutRes check after I/O, linked-RTL spelling"),
+    # Linked bytes: C2 where stock has 3C (same InOutRes
+    # move); the closer's worker call sits past the window
+    # either way.
     ("558becc45e0626837f1a00740a833ec2",
      "ffffffffffffffffffffffffffffff00", "text_write_close", 4, True,
-     "Write(f, ...) closer, OTCHLAN-RTL spelling: pops the"
+     "Write(f, ...) closer, linked-RTL spelling: pops the"
      " file pointer"),
 ]
 

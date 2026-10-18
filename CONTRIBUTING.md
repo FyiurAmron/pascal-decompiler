@@ -2,8 +2,10 @@
 
 ## Docs
 
-- `analysis-log.md` records findings.
-- `implemented-features.md` lists implemented features.
+- `docs/analysis-log.md` records findings.
+- `docs/implemented-features.md` lists implemented features.
+- `docs/visions/` holds the construct and routine visions (the
+  hypothesis first, the probe evidence behind it).
 - `TODO.md` is the maintained active work queue; keep it current as work lands.
 
 ## Branch workflow
@@ -41,6 +43,32 @@ concrete offsets, paragraphs, or segments belong in `tests/`
 and `build/tmp/` probes, which cite the probe behind each
 shape or rule. Branching stays on structural properties, so
 every application takes the same code paths.
+
+## Probes
+
+Compiler probes with synthetic inputs live in `probes/py/` and are
+committed: the persistent archive of what was tested against the
+real compilers, cited by `docs/analysis-log.md`,
+`docs/implemented-features.md`, and the source docstrings. New
+probes are written there, never under `build/`, and land in the
+same commit as the feature or finding that cites them. A probe
+that needs a specific test binary, or a render or rebuild of one,
+is application-specific analysis and belongs in `tests/` or
+`build/tmp/`, not in the committed archive.
+- One script per probe battery; the docstring states the
+  hypothesis, the case names, and the two toolchains when both
+  matter. Batteries that needed their own working files keep a
+  subdirectory (`probes/py/carve/`, `probes/py/q1probe/`, ...).
+- Cite from shipped code and docs as `probes/py/<name>.py`; a
+  probe must stay runnable from the repository root (`python3
+  probes/py/<name>.py`), bootstrapping paths from
+  `Path(__file__).resolve().parents[2]` (one more `parents` step
+  per subdirectory) or the working directory, never absolute
+  paths.
+- Sweeps run in bounded batches through `probes/run_py_probes.py`
+  (see its docstring). Runtime output (compiled EXEs, logs,
+  renders, survey dumps) goes under `build/tmp/`, not into
+  `probes/py/`.
 
 ## Text
 

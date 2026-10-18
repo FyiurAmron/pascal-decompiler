@@ -1,0 +1,20 @@
+{ VISION - P44A6 super-kop block (confirmed source shape).
+  `G01AC := G01AC - Random(3) - 3;` and
+  `G01AC := G01AC - Random(2) - 2;` plain, no casts.
+  Byte honesty: plain Integer already lowers long all the
+  way except one cwd per site, which no probed cell
+  reproduces (types Word/Integer, casts none/LongInt,
+  main/unit, 7.0/7.01 - probes PI/UF1/LW2/LW3/F1-F5) -
+  the widening trigger is a compiler-behavior question,
+  not a source question. }
+        if (TPD1BC4.G01C8 - 10) >= TPD1BC4.G019E then begin
+          TPD1BC4.G019E := Random(10) + Random(ShortInt(TPD1BC4.B024C[16]));
+          TextColor(14);
+          WriteLn('TWOJ SUPER KOP ZABIERA ', TPD1BC4.G019E, '% ENERGI');
+          TextColor(15);
+          TPD1BC4.G01AC := TPD1BC4.G01AC - Random(3) - 3;
+          TPD1BC4.G01B0 := TPD1BC4.G01B0 - TPD1BC4.G019E;
+        end else begin
+          WriteLn('TWOJ SUPER KOP CHYBIA PRZECIWNIKA ');
+        end;
+        TPD1BC4.G01AC := TPD1BC4.G01AC - Random(2) - 2;

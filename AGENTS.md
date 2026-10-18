@@ -20,7 +20,7 @@ instead, except when reproducing a direct quotation verbatim.
 3. Establish the working baseline by checking the branch and worktree status,
    then identify the files and behavior relevant to the task.
 4. Read `TODO.md` for the active work queue and the latest relevant findings in
-   `analysis-log.md`.
+   `docs/analysis-log.md`.
 5. Refresh your view of any in-scope document changed during the task before
    relying on its updated contents.
 
@@ -64,6 +64,9 @@ instead, except when reproducing a direct quotation verbatim.
   compilers is not proof. State the premise being relied on and show the
   compile that tests it.
 
+- Never set a command timeout above 600 s (600000 ms) without the human's
+  explicit approval; ask first.
+
 ## Autonomy
 
 Do not stop after completing an intermediate task. Continue autonomously with
@@ -73,6 +76,9 @@ independently.
 
 Temporary build and analysis files belong under the project-local
 `build/tmp/` directory. Do not use a shared/global `/tmp` location.
+Compiler probes live in the committed `probes/py/` directory (see
+`CONTRIBUTING.md`); `build/tmp/` only holds their runtime output and
+other throwaway files.
 
 ## Installing software
 

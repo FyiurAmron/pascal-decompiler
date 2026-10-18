@@ -514,7 +514,7 @@ def test_implicit_integer_read_runs_clean():
 
     Converted `ReadLn(G01Dx)` statements name Input implicitly and
     TPC lowers them through its per-link integer arm (probe RDINT
-    in build/tmp/rdint_probe.py); this pins the behavior end to
+    in probes/py/rdint_probe.py); this pins the behavior end to
     end alongside the byte gate: stdin parses as a number.
     """
     _require_toolchain("7.01")
@@ -907,8 +907,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         cond_sites)
     assert plain == {0x36F4, 0x39BE, 0x3E8E, 0x4ADD, 0x4F53, 0x51C3,
                      0x548A, 0x571E, 0x5923, 0x68BC}
-    assert len(re.findall(r"^[ \t]*WriteLn\(",
-                          sources["BOMBKI"], re.M)) == 615
+    # A same-line body join can put a call on its `if ... then`
+    # header, so count the statement anywhere.
+    assert len(re.findall(r"\bWriteLn\(", sources["BOMBKI"])) == 615
     # Fused `and` headers keep every condition text once, so
     # condition tallies count occurrences in non-or `if` lines
     # (game literals never hold ` or ` or ` and `, verified;
@@ -938,7 +939,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                        if name.lower() == "system")
     # Dropped StackCheck prologues (source units compile checked
     # spans under the ambient {$S+}, probe STACKCHECK in
-    # build/tmp/stackcheck_probe.py): the original pair
+    # probes/py/stackcheck_probe.py): the original pair
     # regenerates with TPC's own 02CDh (same System layout in
     # this link, so no offset substitution), and only the
     # segment word moves, blob to stock System. Spans detected
@@ -965,7 +966,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         {0x0F5D: 12, 0x129D: 33, 0x1BC4: 1}
     # Plain-span StackCheck prologues (main compiles checked plain
     # procedures under the ambient {$S+}, probe NEARCHECK in
-    # build/tmp/nearcheck_probe.py): unanimous helper like units;
+    # probes/py/nearcheck_probe.py): unanimous helper like units;
     # TPC regenerates frame, xor and its own 02CDh (same System
     # layout in this link), so only the segment word moves, blob
     # to stock System. Converted mixed-chunk prologues drop the
@@ -1526,7 +1527,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # the same file setup, integer arm, word store, terminator, and
     # IOResult as the string form, so three fixups each - but the
     # arm is the game's own 072Dh where TPC links its per-link
-    # integer arm (probe RDINT in build/tmp/rdint_probe.py: same
+    # integer arm (probe RDINT in probes/py/rdint_probe.py: same
     # 23-byte shape, per-link System-data pointer), substituted by
     # fingerprint name exactly like every other helper move. The
     # destination must name a known word/integer global, mirroring

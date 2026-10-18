@@ -1,0 +1,7097 @@
+# 2026-10-02
+
+- TP executables store Pascal short strings as a one-byte length followed by the string bytes.
+  BOMBKI's pre-entry area begins with a contiguous table in this format; OTCHLAN also contains
+  string tables mixed with code and other data. The pre-entry listing renders strong chains
+  (and long/leading standalone candidates) as compiled `db length, 'text'` directives for TP
+  7.0 and equivalent `inline` byte lists for TP 5.5; a complete two-byte `Hi` short string is
+  also recognized. Apostrophes are doubled; printable ASCII (0x20-0x7E) goes inside quoted
+  literals, while controls (1-31) and high bytes (≥0x80) are emitted as separate numeric `XXh`
+  items in the same `db` line. NUL is rejected inside a candidate string; other byte values are
+  allowed by Pascal short-string boundaries. Candidates overlapping relocation fixups are
+  discarded. Lines are wrapped at 100 characters. The current heuristic finds 736 records in
+  BOMBKI and 847 in OTCHLAN after relocation filtering. Other bytes remain hexadecimal unless
+  they form a plausible length-prefixed sequence. Tests cover both executables, controls, high
+  bytes, escaped literals, and compiler acceptance of long DB strings.
+
+- Each recognized string record also carries a confidence kind in its comment.
+  A record is code-referenced when an instruction in the main block or a
+  pre-entry code gap names its address directly: Capstone renders an
+  immediate operand and a register-free (direct) memory operand as `0xHEX`,
+  while a displacement always follows a register inside brackets
+  (`[bx + 0x30]`) and names no absolute address, so only bare `0xHEX`
+  operands count. Measured on the sample EXEs this is the expected
+  reference set: BOMBKI 592 of 736 records and OTCHLAN 567 of 847, every
+  one carrying at least one `mov di, <addr>`-style address load or a
+  direct memory access (arithmetic constants alone mark no record on
+  either executable). Unreferenced records classify by content: a one-byte
+  payload, a control (1-31) or 127 byte, or under 80% printable ASCII
+  marks only a possible string (BOMBKI 107, OTCHLAN 221); the rest keep
+  the plain Pascal short string name (BOMBKI 37, OTCHLAN 59).
+
+- Pre-entry regions are classified into four kinds: likely strings (emitted individually by the
+  record detector), relocation fixups, code, and unclassified. Gap regions that the record
+  detector rejected are never re-labeled as string tables; they are annotated only as
+  relocation fixups, code, or unclassified (the fallback makes no type claim). The top header
+  already says the emitted bytes are pre-entry data, so region comments carry only the kind -
+  repeating the prefix on every comment was noise. The code kind locates procedure spans over
+  the whole pre-entry area first: a span runs from a prologue (`push bp; mov bp,sp`) to its
+  matching epilogue (`[mov sp,bp] pop bp; ret*`), with the linear sweep in between required to
+  decode without a single undecodable byte. A gap is code when a majority of its bytes lie
+  inside a located span - so fragments split off by an interrupting string record need no
+  prologue of their own; the span covers them. Every prologue occurrence traces successfully
+  (BOMBKI 19/19, OTCHLAN 39/39 procedures), covering 74/75 and 225/225 gaps respectively;
+  an earlier control-flow-ratio proxy was dropped because it classified no gap the spans did
+  not already cover. The one uncovered BOMBKI fragment (43 bytes at 870Ch) has no prologue
+  overhead and stays unclassified.
+
+- Code-classified gaps are now disassembled and emitted as BASM instruction lines instead of
+  `db` hex dumps. Branch targets that land on a decoded instruction start inside any code gap
+  become shared `@Lxxxx:` labels (one label table for the whole pre-entry block, so a jump in
+  one gap can name a label in another). Bytes that cannot be assembled as written keep their
+  exact representation as `db` data with a comment stating why: undecodable bytes,
+  instructions carrying a segment relocation, and far transfers. 7063 instruction lines are
+  emitted for BOMBKI and 12976 for OTCHLAN.
+
+- TPC 7.0 assembler acceptance was probed form by form (probes/py/probe_forms.py and
+  probe2-probe8.py, run as DOSBox-X sessions through tests/dosbox.py compile_all). Verified
+  accepted: `lds si, [bp + 4]` and the `dword ptr` form, bare string mnemonics (`stosb`,
+  `rep movsb`, `lodsb`, `scasb`, `cmpsb`, `cmpsw`, `movsw`), `hlt`, `iret`, `aas`, `retf`,
+  `aam 1`, `int 3` (assembles to CC), `int 21h`, `in`/`out` with an immediate port, `xchg
+  cx, ax`, `mov ax, 302h`, `cwd`, `cbw`, raw `db 0EBh, 0FEh`, same-block label references
+  (`je @L`, `jmp @L`, `call @L`, `loop @L`, `jmp near ptr @L`, forward and backward), and a
+  label placed immediately before `db` items (byte-identical output). Verified rejected:
+  bare unqualified `ptr` (`lds si, ptr [bp + 4]` gives Error 5; drop the qualifier or write
+  `dword ptr`), verbose string operands (`stosb byte ptr es:[di], al` gives Error 155 while
+  the bare mnemonic assembles to the same bytes), `fs:`/`gs:` overrides (Error 3: TP 7.0 has
+  no FS/GS identifiers - they are 386-only), the `cdq`/`cwde`/`salc`/`int3` mnemonics (Error
+  5 even with {$G+}; `int3` must be written `int 3`), and `org`/`equ` inside an `asm`
+  statement (Error 5).
+
+- Numeric branch and call targets never assemble. `je 0B189h`, `jmp 0AACCh`, `call 1234h`,
+  `jz/js/ja`, `loopne`, the `near ptr` and `offset` spellings, a Pascal `const` used as the
+  operand, and `equ` in the declaration part all fail (Error 155 or an earlier parse error);
+  `$` and `$+n` are rejected as well (Error 155). `jmp word ptr [addr]` / `call word ptr
+  [addr]` do assemble but are memory-indirect - a different instruction - so they are no
+  substitute. The only accepted target form is a label defined in the same `asm` statement:
+  cross-references between two `asm` blocks fail with Error 82 "Undefined label in preceding
+  statement part" in both directions, so the pre-entry block and the body block cannot share
+  labels as emitted today. `jmp short <label>` is rejected (Error 3) even backward, while a
+  plain `jmp <label>` works.
+
+- Inventory of the numeric-target blocker (targets masked to 16 bits first - Capstone does
+  not mask them). BOMBKI's pre-entry has 36 numeric branch/call lines: 34 land in the middle
+  of an emitted string record (all 34 inside a located procedure span, i.e. the record
+  detector split bytes that the span tracer treats as code and the branch enters there), 1 is
+  mid-instruction in a code gap, and 1 (from the sign-extended `jmp 0FFFFEEB0h`) lands at
+  0EEB0h, mid-instruction in the body. OTCHLAN's pre-entry has 110: 6 land exactly on decoded
+  instruction starts (labelable once masked), 70 inside string records (again all within
+  procedure spans), 34 mid-instruction in code gaps. On the body side BOMBKI has 51
+  unlabeled branches - 19 into pre-entry instruction starts, 2 into pre-entry data, and 30
+  into the dropped Halt epilogue at 0F5C2h - while OTCHLAN has 7 (6 into pre-entry, 1 into
+  its dropped epilogue). Splitting a record or gap at the target offset to place a label is
+  available because a label before `db` items compiles byte-identically; the cross-block and
+  dropped-epilogue jumps need a separate device (one merged `asm` block, or equivalent).
+
+- Capstone 5.0.7 quirks found while probing: in 16-bit mode it names the bare single-byte
+  opcodes 99/98 as `cdq`/`cwde` (the 32-bit names); every occurrence in both EXEs is the
+  bare byte with no 66h prefix, i.e. really `cwd`/`cbw`, which TPC 7.0 accepts (BOMBKI 187+48
+  lines, OTCHLAN 196+6). It emits `int3` although TPC only accepts `int 3` (same byte CC).
+  It keeps 32-bit jump targets: `jmp 0FFFFEEB0h` is a negative displacement sign-extended,
+  whose real 16-bit target is 0EEB0h, so branch targets must be masked to 16 bits. It writes
+  `lds`/`les` operands as bare `ptr [..]` and string instructions with full `byte ptr
+  es:[di]` operands. One probe byte-check expected `c5 75 04` for `lds si, [bp + 4]`; the
+  correct encoding is `c5 76 04` (ModRM 76h = [bp]+disp8, reg=SI) and TPC produced exactly
+  that - the needle, not the compiler, was wrong.
+
+- {$G+} and {$N+}: 186/286 forms (`push 0FFFFh`, `bound`, `lldt`, bare `outsw`) give Error
+  159 without {$G+} and compile with it (bytes verified); `outsw` still fails with explicit
+  operands even under {$G+}. x87 (`fadd qword ptr`, `ficom dword ptr`, `fsub dword ptr`)
+  gives Error 116 without {$N+} and compiles with it. OTCHLAN's pre-entry needs {$G+} on 6
+  lines and {$N+} on 3; whether adding those directives perturbs the compiler-generated glue
+  is untested, so keeping those few lines as `db` data is the safer default.
+
+- Probe harness caveats: tests/dosbox.py compile_all keys its outputs by the requested
+  source name, but TPC writes uppercase 8.3 names, so lowercase or longer-than-8-character
+  probe names silently yield empty logs - probe names must be at most 8 chars and looked up
+  upper-cased. TPC stops at the first error, so compiling the full reconstructed listing is
+  an iterative fix-and-retry loop (first failures seen: BOMBKI line 277 `cdq`, OTCHLAN line
+  18 `lds si, ptr [bp + 4]`).
+
+- Error 124 ("Statement part too large") was calibrated with synthetic probes
+  (probes/py/probe10.py .. probes/py/probe19.py). The metric a statement part accumulates is:
+  generated code bytes + 1.5 per non-comment source line + 1.5 per label
+  definition + 2 per forward label reference + 2 per short backward jump (a
+  backward label reference on a jump opcode 0x70-0x7F, 0xE0-0xE3 or 0xEB),
+  checked against a limit of 32760 after every line. Exact fits: P30K (packed
+  db lines) crosses at its 1986th db line, N20K (one nop per line) at the
+  13104th, W11K (dw items) at the 9360th - each the first line where the
+  metric reaches the limit. Comment lines and comment characters are free
+  (KC77 blanked comment contents, KD77 removed the lines entirely, both still
+  compiled at the same content size); string-literal characters only count
+  through the bytes they occupy (S350). The budget is per compound statement,
+  not per asm statement: separate asm statements in one begin..end share it
+  (probe13: two/three statements fail at the same cumulative size as one), but
+  it resets for every procedure (probe14: several full-size procedures compile
+  together). Procedure code that is never referenced is not emitted at all
+  (probe14/15: unreferenced procedures compile but the EXE stays tiny), so any
+  split wrapper procedures must be called from the main block.
+
+- The backward-jump charge was pinned by self-jump probes (probe18 JNB/JNC,
+  probe19 PJP/PJL/PJE): a label immediately followed by a backward jump to it
+  costs 2 units per pair beyond the line/label/byte terms - jmp and jne fail
+  at identical lines, and jp/jle/je do too (PJP200, PJL200, PJE200 all fail
+  at line 2235 = the 166th pair). Near backward jumps (E9) and backward calls
+  (E8) are not charged: OTCHLAN's first statement part (D100 in probe17, the
+  real 8513-line part) fails only at its closing `end;` even though charging
+  all 31 of its short backward jumps would cross the limit mid-part; TPC's
+  own charge for that part is between 10 and 29 of those 31 jumps (the exact
+  subset rule is unidentified - possibly a displacement bound - but charging
+  all of them is the safe upper bound for splitting).
+
+- There is also a close-time check at the routine `end;`: the part's final
+  metric plus an overhead of 24..40 units (probes C1976..C1985 in probe19:
+  C1983 with metric 32719.5 compiles, C1984 with 32736.0 fails at `end;`).
+  For composed parts the only upper bound is BOMBKI's passing first part
+  (metric 32703, 301 forward refs, 7550 lines), which bounds the overhead
+  below 57. The splitter therefore caps every part's metric at 32700 and
+  cuts before the line that would cross the cap (not after it), so no part
+  exceeds the cap even by a large wrapped `db` line's overshoot (up to ~80
+  units) or in the final part.
+
+- The statement split: `reconstruct.py` cuts the instruction stream into
+  statement parts at that cap and emits each part as a `procedure _C<i>`
+  called from the main block, preserving declaration order = byte order.
+  A cut may not separate a label definition from one of its references
+  (TPC rejects cross-statement label references with Error 82 in both
+  directions), so where a cut would, the crossing instruction lines are
+  re-emitted as `db` data with their exact bytes and a comment saying why.
+  With the calibrated model both full listings compile under TPC 7.0:
+  BOMBKI (64560 bytes, 3 parts) and OTCHLAN (54784 bytes, 3 parts).
+
+- Round-trip accuracy, measured end to end (probes/py/roundtrip.py,
+  fidelity.py, bytecmp.py): the byte stream the listing intends to emit
+  is byte-identical to the original's pre-entry area plus main-block body
+  (BOMBKI 62881 bytes, OTCHLAN 53125 bytes - exact). TPC re-assembles
+  that stream with only benign re-encodings: near jumps (E9) shortened
+  to short jumps (EB) when the target is in range, mov/add/sub opcode
+  direction swapped (8B/89, 03/01, 2B/29), and imm16 forms shortened to
+  sign-extended imm8 (81 -> 83); relative displacements adjust to the
+  shifted layout so every branch and call still reaches its label. Net
+  content change: BOMBKI -4 bytes, OTCHLAN -24 bytes.
+
+[Superseded 2026-10-09: single-file-era findings. The bundle pipeline
+  links segments at the original paragraphs (data ownership and ledger
+  entries apply) with TPL-linked System/Crt inits; see the LINKORDER,
+  data-ownership, and entry-stub entries.]
+- The recompiled EXE is compile-clean and instruction-equivalent but not
+  byte-identical and not runtime-correct. Measured causes: (1) each of
+  the three wrapper procedures adds 12 bytes of TPC-generated glue
+  (push bp; mov bp,sp; xor ax,ax; call far StackCheck ... pop bp; ret),
+  so the pre-entry content lands shifted - the net displacement between
+  an original offset and its rebuilt position is about +10 to +31 bytes
+  in BOMBKI and -2 to +12 in OTCHLAN (glue minus re-encoding savings),
+  and the entry point moves (BOMBKI B0CF -> F5C1). Every absolute data
+  reference in the body and pre-entry code (mov di, 7A2h-style immediates
+  and direct memory operands like mov ax, [182h]) still names the
+  original offset, so the rebuilt EXE reads data from the wrong address:
+  a reference to offset X reads the bytes that were at X minus the local
+  shift. (2) The original's extended unit-startup is dropped: a second
+  far call before the frame (BOMBKI call far 1C0F:000D, OTCHLAN call
+  far 1B4C:000D) and, for BOMBKI only, a three-instruction sequence
+  after the stack check (call far 1C71:0C79; call near 116EF; call far
+  1C0F:031A). split_main recognizes the unit-init call but Split does
+  not carry it, so those unit initializers never run in the rebuilt EXE.
+  (3) The image beyond the main code segment is not reconstructed at all:
+  BOMBKI 57120 of 120048 image bytes and OTCHLAN 65280 of 118448 - the
+  program's data segments and the System unit code segment (BOMBKI's far
+  relocations resolve to segments at image offsets 62928, 76240, 114928
+  and 116496; the last 3552 bytes are the System unit's own code). The
+  rebuilt image is 64480 (BOMBKI) and 54704 (OTCHLAN) bytes.
+
+- Compiler-build fingerprint: OTCHLAN's original was compiled with a
+  different TPC 7.0 build than the one used for recompilation - its
+  StackCheck routine sits at offset 0530 while the recompiling TPC
+  generates the stack-check call to 02CD. BOMBKI matches the recompiling
+  build exactly (StackCheck at 02CD in both), so its startup glue is
+  reproduced one-for-one apart from the dropped unit-init calls above.
+
+- TPC 7.0 code-segment layout, measured with probe programs
+  compiled through tests/dosbox.py (probes/py/layout_probe.py,
+  const_probe.py, const_probe2.py, interleave_probe.py):
+  (a) string constants land at offset 0 of the code segment,
+  in declaration order, contiguous; (b) a string constant is
+  stored as a one-byte length prefix followed by the
+  constant's characters, so any byte sequence is expressible
+  as a constant using #xx escapes (const a = #2#65#66 stores
+  02 41 42); (c) constants combined in one expression are
+  folded into a single concatenated record (const a='AAAA';
+  b='BBBB'; x:=a+b stores one record 10 41..42), but
+  separate use (x:=a; x:=b) keeps them distinct and
+  contiguous; (d) unused constants are dropped; (e) a
+  procedure carries a frame (push bp; mov bp,sp) plus, while
+  $S+ is in effect, a stack probe and a far StackCheck call
+  (mov ax,N; call far StackCheck; sub sp,N when it has N
+  bytes of locals) and a pop bp; ret epilogue - 12 bytes of
+  glue with $S+, 5 with $S-; (f) $S- scoped to the
+  procedures and $S+ restored before the main block keeps
+  the main block's own stack check while dropping the
+  wrappers'; (g) TPC interleaves each procedure's string
+  constants with the procedure that uses them, in the order
+  [main program's constants][P1's constants][P1][P2's
+  constants][P2]...[main block] - which is exactly the
+  original BOMBKI/OTCHLAN pre-entry layout (string runs
+  immediately before the code gaps).
+
+- Consequence for byte-perfection: the pre-entry area is the
+  original source's own constants and procedures in TPC's
+  natural layout, so a source that re-declares each string
+  run as a constant and each code gap as a procedure (with
+  the frame stripped, letting TPC regenerate it) would
+  reproduce the offsets exactly. Blockers: procedure
+  boundaries inside the code gaps are not yet resolved (17 of
+  BOMBKI's 74 code gaps are complete procedures with push bp;
+  mov bp,sp ... pop bp; ret; the other 57 are fragments -
+  mid-procedure code, far calls into the System unit, or data
+  the string detector rejected); each procedure's frame must
+  be stripped; each string run must be assigned to the
+  procedure that follows it; and each procedure's asm part
+  stays well under the Error 124 cap, so no wrapper split is
+  needed for them.
+
+[Superseded 2026-10-09: the conclusion below is refuted (see the
+  correction entry) - byte-perfection through stock TPC is demonstrated.
+  The raw observation (extra bytes in the rebuilt link at that time) was
+  the wrapper/phantom era. The segment facts stay true.]
+- Structural limit on the whole-image round trip: the original
+  keeps the System unit's code in a separate segment (BOMBKI
+  far calls name segment 1C71h, which after relocation
+  resolves to image offset 116496, the last 3552 bytes;
+  OTCHLAN likewise names 1B4Ch). The recompiling TPC 7.0
+  instead inlines the System unit's code into the main code
+  segment (the wrapper stack-check calls name the program's
+  own segment). So even a perfect source reconstruction
+  produces a different segment map than the original: the
+  rebuilt main code segment carries System unit code the
+  original kept separately. Whole-image byte-perfection is
+  therefore not reachable with stock TPC 7.0; the reachable
+  target is byte-perfection of the intended code stream
+  (already exact) plus correct in-segment placement.
+
+- Wrapper-glue reduction landed (tpdecomp/reconstruct.py,
+  reconstruct): $S- is now emitted around the _C wrapper
+  procedures and $S+ restored before the main block, so each
+  wrapper's TPC glue is 5 bytes (push bp; mov bp,sp ... pop
+  bp; ret) instead of 12. The first pre-entry byte now lands
+  at offset +3 (was +10) and each later part's displacement
+  drops by a further 7 bytes per preceding wrapper. Measured
+  per-part displacement (part 0/1/2): BOMBKI +3/+5/+10,
+  OTCHLAN +3/-2/-7 (negative where TPC's benign re-encodings
+  save more bytes than the remaining glue adds). The entry
+  point moves back by the three removed stack checks (BOMBKI
+  F5C1 -> F5AC; OTCHLAN CF9D -> CF7C). Rebuilt images: BOMBKI
+  64528 and OTCHLAN 54752 bytes. Both listings still compile
+  under TPC 7.0 and all 114 tests pass.
+
+- The pre-entry string detector has false positives in
+  code regions. Example (BOMBKI): the first code gap
+  was taken as 073Ch..076Bh (47 bytes), but the bytes
+  at 076Bh are not a string record - they are the tail
+  of the code. The detector read the cmp immediate 0C
+  at 076Bh as a length prefix and the next 12 code
+  bytes as a "string". Disassembling the raw bytes
+  straight through shows the code runs on: 83 3E 90 01
+  0C (cmp word ptr [0x190],0x0C), 7E 0D (jle), 83 3E
+  90 01 10 (cmp ...0x10), 7D 06 (jge), C7 06 62 00
+  0C 00 (mov word ptr [0x62],0x0C), and so on. So the
+  real boundary between the leading string table and
+  the first procedure is later than 073Ch, and the
+  "alternating string-run / code-gap" map overstates
+  the amount of string data: much of it is code the
+  detector misread as records.
+
+- Procedure boundaries are not recoverable by linear
+  disassembly alone: the procedure at 073Ch has no pop
+  bp; ret within the first 159 disassembled instructions
+  (the walk reaches 08FFh and stalls on a db B8h),
+  because the procedure body embeds data (jump tables
+  or inline literals) that a linear sweep decodes as
+  garbage. Recovering the real layout needs recursive
+  descent from the entry point and the call targets,
+  not a linear sweep.
+
+- The pre-entry code is 18 procedures, not 74
+  fragments. Every near-call target that points
+  into the pre-entry area (18 of them, from the
+  body and from the pre-entry code itself) starts
+  with the standard prologue (push bp; mov bp,sp;
+  xor ax,ax; call far StackCheck), and all 18 lie
+  inside the detector's code gaps. The "gaps" are
+  regions within these 18 large procedures, and the
+  detector's false-positive string records are
+  scattered inside them. The 18 entries (BOMBKI):
+  073C, 1C2A, 2396, 2BA1, 36F4, 39BE, 3E8E,
+  43A5, 4ADD, 4F53, 51C3, 548A, 571E, 5923,
+  5C36, 68BC, 7D80, 872E.
+
+- Each procedure's string constants sit immediately
+  before it (verified: the two records before the
+  procedure at 1C2Ah are "Z GRUBEGO PORTFELA
+  ZEBRAKA WYCIAGASZ BONUS !!!" and " MONET!",
+  found by matching length-prefixed strings that
+  end exactly at the procedure's start). This is
+  TPC's interleaving of a procedure's literals
+  with its code.
+
+- The interleaved layout is not reproducible with
+  asm-block procedures. Probe N1 shows a Pascal
+  string literal ('LIT') is placed before the
+  procedure (at offset 0), but db data inside an
+  asm block is placed inside the procedure, after
+  the frame. So a procedure's constants can only
+  be interleaved by emitting them as string
+  literals in the procedure's Pascal statements -
+  and those statements generate assignment code
+  (lea/mov) that would have to match the original's
+  byte-for-byte. The reconstruction's procedure
+  bodies are assembly, so recovering that requires
+  decompiling the literal-assignment patterns out
+  of the code. The wrapper glue shift (+3/+5/+10
+  bytes for parts 0/1/2) therefore remains the
+  practical limit of the round trip: the intended
+  byte stream is exact, but TPC re-assembly lands
+  each part a few bytes past its original offset.
+
+- Probes N2-N4 (probes/py/const_scope.py)
+  pin down the const mechanism. A
+  procedure-level `const` declaration is
+  placed before its procedure (interleaved)
+  when it is used, but an unused
+  procedure-level const is dropped entirely
+  (N2 and N4 keep only the frame: push bp;
+  mov bp,sp; nop; pop bp; ret). A used one
+  (N3) lands at offset 0 ahead of the
+  procedure, and the referencing assignment
+  (x := s) compiles to a string-move
+  sequence (mov di,0; push cs; push di; lea
+  di,[bp-N]; push ss; push di; mov ax,0ffh;
+  push ax; lcall MoveLeft) inside the
+  procedure. So the interleaved constants
+  are reachable in principle via used
+  procedure-level consts, but each used const
+  drags in its referencing assignment, and
+  that generated move code must byte-match
+  the original's - which means decompiling
+  the assignment patterns out of the
+  assembly. The wrapper glue shift
+  (+3/+5/+10 bytes for parts 0/1/2)
+  therefore remains the practical limit of
+  the round trip.
+
+- Probes N6-N8 (probes/py/const_chain.py)
+  close the remaining avenue. A
+  const-to-const reference (const t = s)
+  does NOT keep the constant (N6 drops
+  both), but a dead assignment (x := s
+  with x never read, N7) does keep it
+  interleaved at offset 0 - and still
+  compiles to the full string-move
+  sequence (mov di,0; push cs; push di;
+  lea di,[bp-N]; push ss; push di; mov
+  ax,0ffh; push ax; lcall MoveLeft). So
+  every route that keeps a procedure-level
+  constant interleaved also emits its
+  referencing assignment's move code,
+  which must byte-match the original's.
+  The interleaved layout therefore
+  requires decompiling the assignment
+  patterns (to recover the variable
+  layout and strip the move code from the
+  asm block), and the wrapper glue shift
+  (+3/+5/+10) remains the practical limit.
+
+
+- Procedure-span map (epilogue
+  scan + forward string-run
+  verification, this session).
+  Scanning each of the 18
+  near-call entry targets backward
+  for the final pop bp; ret /
+  ret imm16 whose end begins a
+  clean length-prefixed string run
+  to the entry splits the 45263-
+  byte pre-entry EXACTLY: 18/19
+  sentinels resolve (the first
+  sentinel 073Ch has no preceding
+  procedure - it is the 1852-byte
+  program string table at offset
+  0), and code+const sums to 45263
+  with no residue. The interleaved
+  layout is therefore real and
+  fully mapped: [string table
+  1852B][P1 code 4994B][P2 const
+  364B][P2 code 622B][P3 const
+  1278B]...
+- P2 disassembly (1C2Ah). The
+  10 string moves in P2 reference
+  exactly the 10 constants in its
+  own constant run (offsets 0x1ABEh,
+  0x1ACDh, 0x1ADAh, 0x1AE7h,
+  0x1B74h, 0x1B80h, 0x1B91h,
+  0x1BA2h, 0x1BD9h, 0x1BE5h -
+  all inside [1ABEh,1C2Ah)). Each
+  move is: mov di,<const>; push
+  cs; push di (source) preceded by
+  mov di,0x564; push ds; push di
+  (destination), then lcall
+  1C71:09D7 (MoveLeft). So the
+  assignment destination is a GLOBAL
+  variable at fixed data-segment
+  address ds:0x564, identical for
+  all 10 moves. The interleaved
+  layout therefore needs x := s
+  with x a global at a data-segment
+  address TPC derives from the
+  variable declarations - the same
+  beyond-segment blocker: without
+  the declaration layout TPC cannot
+  place x at 0x564, so the generated
+  move code cannot byte-match. The
+  procedure spans are recovered, but
+  the assignment code remains the
+  blocker for in-segment byte
+  perfection.
+
+# 2026-10-03
+
+- Synthetic global var section (TP 7.0 `asm` dialect only), emitted
+  by tpdecomp/reconstruct.py between the wrapper procedures and
+  {$S+}. TP 7.0 starts the program's own data at ds:0052h once the
+  program performs file I/O and at ds:0050h otherwise, so a listing
+  that reconstructs procedure-level constants needs the globals in
+  declaration order for TPC to reproduce the original offsets. The
+  declarations are derived from the image alone:
+
+  - The verified code stream - pre-entry procedure spans plus the
+    main block - holds the real data references. Bare ds-relative
+    memory operands are the referenced offsets; ss-relative
+    operands are frame or spill slots and do not count. Wide
+    registers, "word ptr" and pushes of bare operands mark word
+    references; narrow registers and "byte ptr" mark byte
+    references; the triple mov di,<imm> / push ds / push di marks
+    a far pointer push.
+  - The data segment is the last segment in the image, immediately
+    before the stack segment, so its size is (SS - largest
+    relocated segment value) * 16: BOMBKI 2288 bytes (ds:0000h..
+    ds:08EFh), OTCHLAN 23376 bytes. References beyond that bound
+    are misdecoded body bytes and are dropped.
+  - Pointer-pushed addresses are the 256-byte variables (String
+    and Text share the layout). The statement shape tells them
+    apart: a jump right after the consuming call (a compare) or a
+    second pointer pushed inside the same statement means a
+    string; a lone first pointer of a file operation means a Text
+    file. One string-shaped site makes the variable a string.
+  - Word references that move together in adjacent pairs -
+    consecutive pair pushes, or paired loads into two different
+    registers, always two bytes apart - are the halves of 32-bit
+    longints. BOMBKI: exactly ds:021A/021C and ds:021E/0220.
+  - Remaining word references are Word variables (2 bytes,
+    word-aligned). Dense byte references form byte arrays; a run
+    bridges a single unreferenced byte. Gaps between variables are
+    unreferenced bytes and become byte-array fillers. Record
+    sizes: Word 2, LongInt 4, String/Text 256, byte arrays as
+    referenced. Word, LongInt, String and Text are word-aligned;
+    byte arrays and fillers are byte-aligned.
+  - The base is ds:0052h when the program performs native file
+    I/O (a write/read triad leaves three consecutive far calls, or
+    a far call whose result is stored straight into a variable),
+    else ds:0050h. BOMBKI performs file I/O (base 0052h); the
+    detection is a heuristic with a known false-positive risk from
+    unit-function result stores.
+
+  The derivation bails out without a section whenever the image
+  does not fit the model: a reference outside the data segment, a
+  reference strictly inside a 256-byte variable or a longint
+  (other than its high half), an odd word reference, or
+  overlapping variables. OTCHLAN is rejected: its far-pointer
+  pushes are var parameters naming small records and arrays (30
+  pushed-pointer pairs closer together than 256 bytes),
+  which the 256-byte model would place on top of each other, so
+  its listing is unchanged.
+
+  Verified for BOMBKI: the emitted section matches the hand-derived
+  reference exactly (95 Word, 2 LongInt, 2 string, 3 Text, one
+  23-byte array at ds:024Ch, 11 fillers, contiguous ds:0052h..
+  ds:08A1h, 2128 bytes); a probe program declaring exactly these
+  variables and performing native I/O places all 127 referenced
+  offsets at their original ds addresses under TPC 7.0; and the
+  listing with and without the section rebuilds byte-identical
+  64528-byte executables (zero-initialized data is omitted from
+  the MZ image). Both sample listings still compile under TPC 7.0
+  (BOMBKI 64528 bytes, OTCHLAN 54752 bytes) and all 114 tests
+  pass.
+
+  This resolves the declaration-layout blocker of TODO item 2: the
+  interleaved constants can now sit beside the globals at their
+  original offsets. The remaining in-segment work is converting the
+  P2 statements (the ten x := s moves into the global at ds:0564h
+  and the constant-carrying writeln calls) to native Pascal with
+  procedure-level constants, then re-measuring the base and the
+  fillers.
+
+  Line-length probe: TPC 7.0 accepts source lines of up
+  to 127 chars (comment lines and db lines alike) and
+  fails with Error 11 "Line too long" at 128. The
+  listing formatting width therefore moves from 100 to
+  120, a single uniform width replacing the two-tier
+  100/119 policy; 120 sits safely below the hard limit.
+  Emitted comments and notes also drop double spacing:
+  one space after a period, one space before the "--"
+  separator and the "{ ds:... }" notes.
+
+  Gotchas: DOS-era tools uppercase output filenames, so probe
+  programs must be named in uppercase; and the CLI and the audit
+  harness regenerate build/tmp/*.EXE.pas from the executables, so
+  manual edits to those listings are silently lost.
+
+  Multi-file project bundle (the union of the two code
+  lineages): `tpdecomp --project-dir` emits the main
+  program as the single-file Pascal reconstruction plus
+  one OMF-backed unit per relocation-delimited segment
+  beyond the main one (TPD0F5D, TPD129D, TPD1BC4,
+  TPD1C0F, TPD1C71, TPD1D49 for BOMBKI). Each unit is
+  `unit TPDxxxx; interface procedure TPDRxxxx; {$L
+  TPDxxxx.OBJ} implementation uses ...; procedure
+  TPDRxxxx; external; end.` - the raw segment bytes live
+  in a BINOBJ-compatible OMF object whose FIXUPP records
+  carry the segment's internal cross-references, so the
+  compiler cannot add procedure returns or reinterpret
+  embedded strings. The main program lists the units in
+  its uses clause, and every relocated far call the
+  linear disassembly resolves is emitted as a real
+  inter-segment call (`call TPDRxxxx + XXh`) instead of
+  db data, so TPC's linker emits the relocation the
+  original image carries.
+
+  Findings that shape the design:
+  - Every one of the 3282 relocated words in BOMBKI's
+    main segment is a far-call segment operand (the byte
+    three before each relocation site is opcode 9Ah):
+    1897 in the pre-entry, 1385 in the body. There are
+    no relocated non-call instructions, so far-call
+    conversion covers the whole relocation table.
+  - The linear disassembly resolves 3222 of the 3282
+    far calls (1843 pre-entry, 1379 body). The 60 misses
+    sit in misaligned code gaps (36: the gap start falls
+    inside an instruction, so the decode drifts onto the
+    call opcode), inside string records the classifier
+    misread as data (17), and one unclassified gap. They
+    stay as db data and keep no relocation.
+  - TPC links the used units in reverse-dependency order
+    (a reverse-DFS post-order of the uses graph), so the
+    rebuilt segments land at 0F5D/0FA8/12E8/1C0F/1C71/
+    1D49 while the original's order is 0F5D/129D/1BC4/
+    1C0F/1C71/1D49. The original's order follows its
+    lost uses clause; the startup's unit-init call
+    sequence would recover it.
+  - TPC appends a RET to every assembler procedure
+    (probe: `asm nop nop end;` compiles to 90 90 C3),
+    and places the generated startup (System init call,
+    unit-init calls, stack check) at the entry point,
+    after the program's procedures. The ref/pre-entry-chunking
+    branch aligns chunk boundaries on original RET bytes
+    so the appended RET replaces the original's byte.
+  - The original image ends at paragraph 1D4F: it holds
+    only the main segment and the six unit segments; the
+    System unit's code is the 1C71h segment itself
+    (ParamCount at 1C71:059D, SSeg at 1C71:072D,
+    StackCheck at 1C71:0291). The rebuilt image carries
+    the compiler's own System/DATA/STACK segments past
+    1D4F, so it is 1312 bytes larger overall.
+  - The rebuilt main segment is 62924 bytes, 4 short of
+    the original's 62928: the dropped 33-byte compiler
+    startup glue versus the 15-byte wrapper-procedure
+    glue (three 3-byte frames and three 2-byte epilogues)
+    plus TPC's 32-byte generated startup.
+
+  Verification (tests/test_dosbox.py,
+  test_bombki_bundle_reproduces_all_relocated_code_segment_bytes):
+  the whole project compiles under TPC 7.0 in DOSBox-X;
+  each of the six unit segments matches the original's
+  bytes exactly at the paragraph the linker chose (after
+  rewriting relocated segment words to the linked
+  paragraphs, and each rewritten site is a relocation in
+  the rebuilt EXE); and the rebuilt main segment carries
+  exactly 3222 relocations ahead of the TPC startup -
+  one per resolved far call. The relocation sites are not
+  yet at the original offsets: pre-entry sites sit 0..+13
+  bytes later (the wrapper frames) and body sites 18
+  bytes earlier (the dropped 33-byte startup glue versus
+  the 15-byte wrapper glue). Assembler-procedure chunks
+  with RET-aligned boundaries remove both shifts.
+
+  Branch housekeeping (2026-10-03): the parallel
+  fix/bombki-glue branch is renamed to
+  ref/pre-entry-chunking on the remote. The union
+  above absorbs its OMF-bundle work; the branch is
+  kept as the reference implementation for the
+  RET-aligned pre-entry chunking that removes the
+  site shifts.
+
+  TP build detection (this session): OTCHLAN's "different
+  TPC build" is now verified, and 7.0 vs 7.01 is settled.
+  The 7.01 floppy set (tools/tp701.all, vendored in git)
+  yields TPC.EXE and TURBO.TPL bit-identical to the 7.0
+  ones (same SHA-256, same banner, same 48464-byte TPL,
+  same 83-name dictionary): the 7.01 patch did not touch
+  the DOS compiler or RTL, so one entry covers both and
+  no separate 7.01 toolchain is wired (extract with two
+  unzips into tools/tp701 when needed: Disk10/TPC.ZIP,
+  Disk8/RTPL.ZIP). The bundled BPL 1.6 TURBO.TPL is a
+  third variant (51536 bytes, partly overlapping units,
+  same interface offsets): a probe program linked
+  against it via a TP70_DIR override puts StackCheck at
+  03C0. Fingerprint method: the StackCheck helper is
+  identified by shape (push bp; mov bp,sp; xor ax,ax
+  calling the System segment from a framed prologue -
+  large-frame alloc sites reuse the same helper), and
+  its offset is layout-fixed per library build (shared
+  routines keep canonical offsets: BOMBKI's ParamCount
+  059D equals the TPL dictionary). Measured: BOMBKI
+  02CD (17 prologues, matches ours), BPL 03C0, OTCHLAN
+  0530 (4 prologues + 33 alloc sites). OTCHLAN's bulk
+  helper profile shares zero of 34 offsets with either
+  dictionary and its System range runs 4848 bytes
+  against BOMBKI's 3456, so no toolchain in this repo
+  matches it - unknown build. Caveats: version strings
+  cannot separate builds (both EXEs embed identical
+  1983,92 text); segment sizes come from the
+  relocation-delimited heuristic (a lower bound, and
+  tiny programs show subset-sized ranges), so only
+  offsets fingerprint; $S- programs carry no StackCheck
+  evidence and read unknown. Matching OTCHLAN needs a
+  TURBO.TPL whose System puts StackCheck at 0530.
+  `tpdecomp.detect.detect_build` implements the table
+  lookup (BOMBKI "7.0", OTCHLAN None).
+
+  7.0 vs 7.01, settled behaviorally (this session): the
+  two archives' DOS TPC.EXE and TURBO.TPL are
+  bit-identical, and the floppy docs/IDE all say 7.0
+  with no 7.01 marker anywhere - so no mix-up can hurt
+  (same bits, same behavior), but the "7.0" label is
+  provenance (upstream path) plus family version
+  (banner/TPUQ, shared with 7.01), not a verified
+  release identity. A probe program run under DOSBox-X
+  (probes/py/shiftprobe.py) prints the exact 32-bit
+  wraparound values (shl 17 of $12345678 = -1393557504),
+  and the called helper (System+07CBh) is correct by
+  inspection too: it dispatches on CPU type, and both
+  paths are sound arithmetic (the 16-bit fallback masks
+  the count with 1Fh and loops double-precision, right
+  on any 8086+ without quirk dependence) - so the fix
+  is present in our bits (bp70.all now provides 7.0 for comparison). detect_build
+  therefore reports "7.0/7.01" (layout match, patch
+  indeterminate in-image). Oddity
+  on file: a five-writeln shift probe runs silent
+  deterministically while a marker-spiked subset prints
+  fine - unexplained, orthogonal, left for later.
+
+  Behavioral fingerprint probes (this session, committed
+  as tests/probes.py with test_bundled_toolchain_helper_
+  fingerprint): LongInt shifts always call helpers, never
+  inline - `x shl N` uses 07CB and `x shr N` uses 07A8
+  for every N in 0, 1, 7, 8, 15, 16, 17, 23, 24, 31 plus
+  variable counts (11 calls each). {$R+}{$Q+} narrowing
+  stores call the range helper 029F with the target type
+  in di (0 = Byte x5, 8 = ShortInt x5, 7 = Word x1 - the
+  two extra Byte/ShortInt checks are the $R+ stores in
+  `B := B + 1` and `S := S - 1`), and overflowing
+  arithmetic calls 02C7 when jno falls through (x2).
+  One test compiles both probes in a single DOSBox
+  session and pins all of the above; a toolchain swap
+  or a different TP 7 build shows up here first.
+
+  Shift-helper discriminator, both sides verified (this
+  session): 7.0 (tools/bp70) builds SHL/SHR
+  helpers on SHLD/SHRD (`shld dx,ax,cl` at its 07C1,
+  `shrd ax,dx,cl` at its 07A8 - BVSH.EXE, System seg 8);
+  our toolchain builds them on 66 C1 sequences with no
+  SHLD/SHRD (value pair 07CB/07A8 and assignment pair
+  059F/057C, ASNSHF.EXE). The CPU dispatcher shape
+  (`cmp byte ptr [4C],2; jb`) is identical in both; only
+  the 386 path differs. Both toolchains also split
+  value-context shifts (writeln args) from assignment
+  shifts (`R := L shl 17`): ours 07CB/07A8 vs 059F/057C,
+  bp70 07C1/07A8 vs 0595/057C (shr-assignment coincides
+  at 057C). The fingerprint test now pins our value and
+  assignment pairs (tests/probes.py ASNSHF_SRC).
+  Assembler note: TPC shortens near label-jumps and
+  re-encodes some reg-reg moves (89C2 for `mov dx,ax`
+  text), while BOMBKI user code carries 8BD0/03C2 at 27
+  verified sites no probed construct reproduces (types,
+  orders, nesting, calls, $G/$R/$Q/$S/$I, main/procedure
+  contexts - all yield cx/bx or xor forms). Working
+  theory: our TPC predates BOMBKI's builder (mixed set:
+  7.0 compiler with 7.01 RTL); falsifier is
+  any construct emitting dx-shapes from our toolchain,
+  or a second TPC specimen. Those sites await a Pascal lowering
+  design - mechanize as a db_note rule meanwhile.
+
+  Toolchain swap (this session): tools/tp70 now holds
+  genuine 7.0 from bpo70.all (TPC 75400 bytes, TPL 48432,
+  Oct-1992 stamps), and tools/tp701 holds the 7.01-grade
+  bits from bpo701.all (TPC 75432, TPL 48464). Both
+  extraction scripts verify SHA pins (tools/*.sha256),
+  and the decompiler re-checks recorded files on use
+  (tpdecomp/toolchain.py; unrecorded custom setups skip).
+  The dosbox harness addresses "7.01" explicitly
+  (TP701_DIR or tools/tp701); BOMBKI builds against it,
+  everything else against the 7.0 default. Residual
+  uncertainty, stated plainly: tp701's TPL is verified
+  7.01-grade (shift fix, BOMBKI-matching offsets) but
+  its TPC never emitted BOMBKI's dx-shapes in 40+
+  probes - same as bp70's TPC - so neither in-repo
+  compiler is proven to be 7.01's; "7.01" names the
+  RTL grade plus end-to-end BOMBKI rebuild capability,
+  both verified, not the compiler binary itself. (The
+  dx-shape absence is established for the 7.01-grade TPC
+  over 40+ probed shapes; bp70's TPC saw only a handful,
+  so its evaluator is thinly covered.)
+
+  Patch-level detection, automatic (this session):
+  `tpdecomp.detect.shift_helper_form` scans the System
+  code range for CPU dispatchers (`cmp byte ptr
+  [imm16],2` + `jb`) and classifies each body by
+  disassembly: bodies with imul/idiv are arithmetic
+  helpers (shared idiom, never vote); bodies that shift
+  without multiplying vote 7.0 on SHLD/SHRD, 7.01 on
+  66-prefixed shifts without. Unanimous votes decide,
+  else the layout table stands; a non-stock layout wins
+  outright, and layout absence still allows unanimous
+  shift votes. BOMBKI self-identifies as 7.01 from its
+  own bytes (2x66C1 shift votes); OTCHLAN has no
+  dispatchers and stays unknown; a fresh genuine-7.0
+  build reads 7.0 by test. stackcheck_offset also scans
+  the leading glue, which holds the main frame and its
+  check (tiny programs keep no other prologue).
+  Negative result, recorded: both toolchains emit
+  byte-identical code for identical sources probed so
+  far - an earlier framing-difference suspicion was an
+  analyse-classification artifact (glue-held prologue),
+  not a compiler delta.
+
+  Strict 7.0-vs-7.01 user-code diff (this session):
+  SHLMAT compiled under both toolchains, far calls fully
+  masked, images resynced - zero differing bytes outside
+  the System-helper region (22 events, all helper bodies
+  and their size skew, plus RTL data). Main-segment user
+  code, startup glue included, is byte-identical: the two
+  TPCs are indistinguishable on all probed constructs,
+  and every measured delta lives in the RTL (shift
+  helper bodies/sizes, initialized data). The 32-byte
+  TPC.EXE size difference stays unattributed but
+  behaviorally silent.
+
+  PascalTools BP7BUGS2 suite (sibling checkout, this
+  session): an 18-test DOSBox suite over BP7BUGS2.LST +
+  700.LST, runnable with minimal TPC+TURBO.TPL, voting
+  LIKELY 7.0 / 7.01 / UNKNOWN. Both suites rerun here
+  byte-identically (7.0: 18xFAIL; 7.01: #29,#33,#37,
+  #38,#46 PASS), and its build/tp70+tp701 SHAs match
+  ours file-for-file, so it tests the same bits.
+  700.LST grounds the version story (Oct-1992 7.00 bugs
+  fixed in the March-1993 7.01 release, matching our
+  floppy stamps). For tpdecomp it is a complement, not
+  a replacement: our detect_build stays static (no
+  execution), while the suite pins behavior requiring
+  a runtime (missed $Q+ overflow, Hi() misread, decimal
+  DD truncation, float Str/FPU cases). Our emitter
+  sidesteps its assembler-acceptance class by
+  construction (hex-only numerics, no INT/FADD/SEG/
+  WITH/x87 forms emitted - see the db notes), so no
+  new tests are ported; INTRFC70 layouts were already
+  the basis of tpu.py, and TP6BUGS7 is out of scope.
+
+  Two more static fingerprints, committed as HIBYTE and
+  DECDD probes (tests/probes.py): `R := Word(Hi(W))`
+  word-reads the high byte plus neighbour on 7.0
+  (`mov ax,[Hi]`) but byte-reads zero-extended on 7.01
+  (`mov al,[Hi]; xor ah,ah`, anchored on the
+  `W := $1234` store); BASM `DD 666777` keeps
+  `99 2C 0A 00` on 7.01 but `99 2C 00 00` on 7.0
+  (low word identical - the bug zeroes only the high
+  word - anchored on JMP-over-data into `mov ax,cs:`).
+  B33 ($Q+ overflow) stays execution-only: both builds
+  emit identical bytes, the helper differs at runtime.
+  Trap recorded for byte-pattern work: Python `.` never
+  matches 0x0A, which sits inside real data (it hid
+  7.01's dword) - always re.DOTALL binary patterns.
+
+  Fingerprints applied to both EXEs (this session).
+  BOMBKI reads 7.01 on every applicable axis: layout
+  02CD plus two 66C1 shift votes (detect_build, tested);
+  helper profile matching our 7.01 toolchain wherever
+  comparable (StackCheck, SSeg/ParamCount, epilogues,
+  write drivers per construct); shift helpers
+  subset-absent, consistent. Its 27 dx-sites stay open:
+  locals-context reproduces dx-allocation on our
+  toolchain (framed-procedure probe L1), but BOMBKI's
+  exact triple (cbw extend, dx scratch, late cwd, global
+  operands) matches no probed combination on either
+  in-repo TPC (both extend Byte with xor, both spill
+  ShortInt expressions to cx/bx early-long) - third
+  evaluator variant or exotic construct; db-exact only
+  until a db_note rule lands. OTCHLAN reads unknown
+  (0530, zero dictionary overlap, no dispatchers), yet
+  its lone 8BD0 sits in ordinary nested-call-arg code
+  with frame-relative bytes and xor extension - fully
+  mainstream shapes, reproducible in principle. So its
+  foreignness is RTL-only (offsets), not codegen; only
+  the System segment blocks its reconstruction, and a
+  future StackCheck-0530 TPL replays the whole battery
+  mechanically.
+
+  RET-aligned chunk procedures (this session, ported from
+  ref/pre-entry-chunking, which is dropped afterwards):
+  the pre-entry is partitioned at RET bytes into
+  `assembler;` procedures with no frame glue, so every
+  resolved pre-entry relocation site lands at its
+  original offset. Two TPC behaviors shape the port,
+  both pinned by probes. First, one `end;` closes the
+  asm block and completes an `assembler;` procedure; a
+  second `end;` is Error 36 (this single variable
+  explains all contradictory micro-probe results around
+  labels, db lines, comments, and names - content was
+  never the issue). Second, TPC shortens a near jump
+  whose label fits in a byte (E9 becomes EB); there is
+  no `near`/`short` override syntax (both are rejected),
+  so near jumps within 127+16 of their target stay
+  exact bytes as db data (the margin covers local
+  non-uniformity; uniform shifts preserve distances).
+  CORRECTION 2026-10-18: the override claim is wrong -
+  bare `near`/`short` are rejected, but `jmp near ptr L`
+  compiles and keeps E9 at both short and backward ranges
+  (probes/py/nearjmp5_probe.py, nearjmp6_probe.py). A
+  plain written-near `jmp L` does shorten, so
+  `shortenable_jump`'s refusals stay right for plain
+  spellings; jccs have no such form (nearjmp7, Error
+  155). Conversion of the db-note class is parked in
+  TODO (label interplay: shared targets and asm-only
+  pieces).
+  Same-length re-encodings need nothing (mov dx,ax as
+  89C2 for 8BD0, add ax,dx as 01D0 for 03C2).
+  The port differs from the branch: chunks are called
+  from the main block, so no per-chunk call-target
+  roots are needed; cuts must also avoid straddling
+  instructions (the branch emits raw db and never
+  cares). Lines carry their pre-entry byte span;
+  notes and labels flush with the next spanned line;
+  cross-chunk label references become db data by one
+  global pass; each piece is metric-checked with
+  recursive RET-aligned subdivision. _asm_groups now
+  returns (pre-entry chunk groups, body groups); the
+  single-group fast path keeps the old inline behavior
+  exactly. Measured for BOMBKI: 4 chunks (metrics
+  15.8K/17.8K/13.1K/15.3K), 3 trimmed RET bytes the
+  only missing bytes of 45263, 1843/1843 pre-entry
+  sites exact, body a uniform -5, entry 0xB0D0 versus
+  0xB0CF, TPD1BC4 kept (its lone far call now links),
+  and the fresh System segment carries exactly its
+  own three calls (init, StackCheck, Halt). Listings
+  still rebuild byte-identical EXEs (64528/54752).
+  Deliberately not ported (documented for later):
+  chunk-symbol routine binding, System routine naming
+  (nondeterministic across installs, zero byte value),
+  TPU cross-unit resolution, single-far-call bodies;
+  the branch's cli encoding and mz bound match or
+  trail main's and were skipped.
+
+  System routine naming (this session): the earlier
+  deferral note was wrong - naming is P2-pattern
+  infrastructure, not polish. Moving any span to native
+  Pascal means recognizing statement shapes by their
+  System helper (compare, Write variants, Random), and
+  hand-mapping offsets per span does not scale past P2.
+  `tpu.SystemSymbols` plus `load_system_symbols()` port
+  the branch's offset dictionary (interface intrinsics
+  only: 83 names from the bundled TURBO.TPL, e.g.
+  059Dh ParamCount, 072Dh SSeg). The internal runtime
+  helpers have no symbol entries at all (09D7, 0701,
+  0789, 0BE4, 02CD, 0116, 05DD, 0291 resolve to
+  nothing), so they stay numeric pending entry-shape
+  identification. Measured hit rate on BOMBKI: 137 of
+  3059 System calls named. Determinism holds two ways:
+  names are comments only (a named bundle rebuilds the
+  byte-identical EXE, asserted by test), and loading is
+  explicit (`reconstruct(..., far_names=...)`, CLI
+  `--system-names`) - the default output never depends
+  on the installed toolchain. Provenance travels with
+  the names (`{ System routine names from TURBO.TPL
+  sha256:... }`) because the TP 7 builds form a small
+  closed set and another build may reuse an offset for
+  another routine. Applied to TP 7.0 inputs only.
+
+  Integer word variables (this session): the P2
+  statement patterns need signed codegen, so the
+  var model gains an Integer kind. P2 (span
+  [1C2Ah,1E98h), 239 insns) is 10 compare blocks
+  (mov di,ds:0564 / mov di,const / lcall 1C71:09D7
+  / jne, then mov ax,[Gw] / cmp ax,[G01D6] / jne,
+  an inter-segment call, Gw := 0) plus 6 writeln
+  triads (mov di,ds:07A2 / mov di,const / xor ax,ax
+  / push ax / lcall 701 / lcall 5DD / lcall 291,
+  one with an int and a trailing const), Random
+  calls (mov ax,imm / push / lcall BE4), a longint
+  add (mov ax,[19E] / cwd / add / adc), and word
+  arithmetic. Its const run [1ABEh,1C2Ah) holds 16
+  clean records, all referenced from the span.
+  TPC 7.0 codegen probes (probes/py/p2_probes.py,
+  p2_dump2.py, p2_int.py) show every P2 statement
+  shape matches: the compare, the triad (5DD and 291
+  land on the original offsets; only the
+  subset-chosen helpers differ - 58A/670/6F8/813
+  vs 9D7/701/789/BE4), Random, sub-assign, and the
+  multi-arg writeln. StackCheck matches at 02CD.
+  Two shapes mismatch under Word typing and match
+  under Integer: `cmp [19E],0x23` takes jae for
+  Word but the original has jge, and the longint
+  add takes `xor dx,dx` for Word but the original
+  has single-byte cwd (0x99 - Capstone prints
+  cdq for both 0x99 and 0x66 0x99; the original
+  is 0x99). An Integer-typed probe emits both
+  original shapes exactly. No conflict: `mul
+  [70]` is TPC's unsigned 16-bit product inside
+  a signed expression (cwd follows), and no
+  variable is both cwd-marked and xor-marked.
+  The inference marks two airtight shapes only:
+  `cmp word ptr [X], imm` feeding jl/jle/jg/jge
+  (a Word operand takes ja/jae/jb/jbe), and
+  `mov r16, word ptr [X]` feeding cwd (a Word
+  operand takes `xor dx,dx`). Register-fed
+  compares are skipped (the register may hold a
+  converted value). Longint halves are excluded
+  by the covered-set subtraction (the frequent
+  `cmp [21C],0 / jg` is a LongInt sign test).
+  Result for BOMBKI: 72 of 95 words become
+  Integer (G019E among them; G01D6 and the Gw
+  family stay Word - equality compares are
+  neutral); 0x21C is the only marked half and is
+  correctly excluded. Integer is 2 bytes and
+  word-aligned exactly like Word, so S, the
+  fillers, and all offsets are unchanged:
+  varlist.pas stays 118 lines over
+  ds:0052h..ds:08A1h (2128 bytes), VARPROBE
+  re-verifies 127/127 offsets, both listings
+  rebuild byte-identical EXEs (64528/54752),
+  and all 115 tests pass. Deferred: propagating
+  through register-fed compares, and ShortInt
+  for signed byte compares (`cmp byte ptr [X]`
+  with jg/jge - same layout-neutral shape, one
+  byte).
+
+# 2026-10-04
+
+- Relist round trip compiles (both sample EXEs). The listing of a
+  rebuilt EXE failed with TPC Error 5 on Capstone-only spellings:
+  `xlatb` (opcode D7, 3 sites in the BOMBKI relist) and `int1`
+  (opcode F1, 1 site in the OTCHLAN relist); the original listings
+  never hit either path, which is why the suite stayed green.
+  Probed against TPC 7.0: `xlat` assembles to D7 with an image
+  byte-identical to `db 0D7h`; `xlatb` and `int1` are both Error 5;
+  `int 1` compiles but adds no F1 byte, so its image differs from
+  `db 0F1h` and the raw db form is the only exact spelling.
+  tpdecomp/disasm.py therefore renders `xlatb` as `xlat` in
+  _pas_text and fences `int1` in _form_db_reason with the existing
+  mnemonic-rejection note. Both relists then compile under TPC 7.0
+  through the dosbox harness: BOMBKI (11361 lines) to a
+  64544-byte EXE, OTCHLAN (14884 lines) to 54768 bytes.
+
+- The Error 5 fix uncovered the next spelling gap at the former
+  stopping point: `aam 0FEh` in the BOMBKI relist is Error 155
+  (invalid combination of opcode and operands). Measured operand
+  boundary: aam/aad accept 0..7Fh, since 0Ah, 12h and 7Fh all
+  assemble byte-identically to `db 0D4h, imm` / `db 0D5h, imm`,
+  while 80h, decimal 128 and decimal 254 are Error 155. Decimal
+  127 matches hex 7Fh byte for byte, so this is a signed-byte
+  limit rather than a hex-literal quirk. _form_db_reason now
+  emits aam/aad operands over 7Fh as data (`aam/aad operand over
+  7Fh, emitted as data`); the original listings are unaffected,
+  since their `aam 12h` stays an instruction.
+
+- Stored OTCHLAN rebuild drift: build/tmp/OTCHLAN.rebuilt.EXE does
+  not match a fresh rebuild - 29 bytes at file offset 20983 differ
+  as a statement-boundary order (5d c3 55 89 e5 against
+  8a 86 e2 f9 30 e4) - while two fresh rebuilds are byte-identical
+  to each other, so the build itself is deterministic. The stored
+  file predates the last tpdecomp/reconstruct.py change (mtime
+  Oct 3 01:58 against the 06:18 commit), so it is stale relative
+  to the current tree; the specific commit attribution was not
+  verified against the old code. Rebuild before comparing to it.
+
+- Branch housekeeping (2026-10-04): the local feat/chunked-pre-entry
+  and feat/integer-var-inference branches are merged into
+  feat/system-build-detect (merge commits 10b1489 and b141537) and
+  then fast-forwarded into main; both branches are deleted locally
+  and on the remote. This supersedes the 2026-10-03 note that
+  ref/pre-entry-chunking is kept as the reference implementation:
+  its RET-aligned chunking is now the code path in
+  tpdecomp/reconstruct.py (the TPD_CODE_PREFIX chunks), and the
+  suite runs at 137 passed, 1 skipped.
+
+- Frame recovery implemented and probe-verified:
+  frame_of() in tpdecomp/reconstruct.py returns a Frame per
+  procedure span - the params and locals as (bp offset, access
+  width) pairs in declaration order, the compiler's own frame size
+  from the StackCheck immediate, and the callee-popped byte count
+  from `ret N`. Verified against TPC 7.0 with a twelve-procedure
+  matrix of declared signatures (FRAME_SRC in tests/probes.py,
+  asserted in tests/test_dosbox.py) plus two static anchors on the
+  sample EXEs; the suite runs at 140 passed, 1 skipped.
+
+- Frame ABI, measured on that matrix: parameters are pushed in
+  declaration order, so the last declared sits closest to bp at +4
+  and the first one highest. Value parameters occupy 2-byte slots (a
+  Byte reads as access width 1 but is pushed as a word); string and
+  `var` parameters are far pointers - 4 bytes, loaded with lds/les
+  at the callee, with `push seg` then `push off` at the call site.
+  Locals are allocated downward from bp in declaration order, word
+  slots at even offsets, and the frame rounds up to even (three
+  byte locals give a 4-byte frame). The StackCheck immediate after
+  `mov bp, sp` (`mov ax, N`, or `xor ax, ax` for N = 0) is that
+  local frame size, and every size measured came out even.
+
+- BOMBKI's 19 procedure spans are all empty-framed: no bp slot
+  operands (the `[bp + di]` listing hits are indexed table
+  addressing or data decoded as code), no `ret imm16`, no argument
+  pushes at the 21 near calls, and `xor ax, ax` in every prologue -
+  four signals agreeing on 0 params and 0 locals. All of its state
+  lives in globals instead, which is why the synthetic var section
+  mattered. OTCHLAN recovers frames anyway: 36 of 39 spans carry
+  slots, and the first reads a far string parameter at bp+4 over a
+  770-byte frame down to bp-770. Where a buffer is reachable only
+  through indexed forms the frame size exceeds the slot inventory,
+  so `size` is authoritative and the operands are the inventory.
+
+- Span procedure blocks with real calls implemented:
+  one `assembler;` procedure per located span (_span_pieces), the
+  const run that precedes the span attached as db data at the block
+  head. Findings behind that shape:
+  - Const placement/keep-alive probes: TPC emits an untyped string
+    const immediately before its scope's code (SA->ALPHA, SB->BETA,
+    the program const before the main block) but strips every
+    unreferenced string const, and a const only materializes on a
+    string-value use - which costs code bytes. `offset` works only
+    on typed consts, which land in a far const pool. So const runs
+    stay exact `db` lines inside the block, not Pascal `const`s.
+  - Emission glue probe: an `assembler;` procedure with no params
+    and no locals emits exactly its asm bytes plus one appended
+    RET, with no frame and no StackCheck, under both {$S+} and
+    {$S-}. The span's own final plain RET is dropped so the
+    appended byte replaces it; a span ending in `ret N` cannot be
+    cut (TPC's RET carries no parameter count) and joins the next
+    cuttable span's piece; the trailing const run joins the last
+    piece. Data lines straddling a cut split, instructions never.
+  - keep_probe (build/tmp): TPC drops an unreferenced
+    `assembler;` procedure entirely (procedure A kept at image
+    offset 0, B's `mov ax, 5678h` absent), so every block needs a
+    real reference.
+  - The main-block paragraph window: the linker starts the next
+    segment at align16(main_end), and the bundled units only keep
+    their original paragraphs while main_end stays <= 0F5D0h - a
+    main block of 17649..17664 bytes. Twenty unconditional
+    `begin` calls make it 17700, which shifts every unit +3 and
+    changes each pre-entry relocated word (System 1C71->1C74).
+    Fix: a main-block call to a block's entry is emitted as a
+    real Pascal call - byte-neutral against the `db` form it
+    replaces, and the target rel16 is recomputed by TPC for the
+    rebuilt layout - so `begin` only calls the blocks nothing
+    else reaches: 19 converted calls and 6 `begin` calls for
+    BOMBKI (main block 17659, align 0F5D0 restored), 3 and 16
+    for OTCHLAN. A label edge crossing a converted call is
+    re-emitted as data first, exactly as for a metric cut
+    (Error 82). Mid-piece span starts stay `db`: their target is
+    not a block entry, so the exact bytes are the correct form.
+  - _item_size escaped-quote fix: counting `''` over the outer
+    pair made a quotes-only literal report 0 bytes and punched
+    pre-existing holes in OTCHLAN's items (2545, 2558).
+  Measured after the change: rebuilt ip 0B0D0h, first main-segment
+  diff at 3751 (the first known P1 re-encoding), 124 diff runs =
+  32 P1-family re-encodings + 67 relocated segment words of the
+  three permuted units (the test rewrites those to the linked
+  paragraphs) + 25 body runs (the body sits +1 past the original
+  because of the dropped 33-byte startup glue; only far-call
+  counts travel there, by test design). The rebuilt asm body is
+  17618 bytes, exactly the original's, so the conversion costs no
+  bytes. Both relists compile under TPC 7.0: BOMBKI with 20
+  procedure blocks (64528-byte EXE), OTCHLAN with 19 (54784).
+  Suite: 142 passed, 1 skipped.
+
+- TODO queue cleanup (2026-10-04): the four completed items - far
+  relocs, procedure boundaries, frame recovery, span procedure
+  blocks - are removed from TODO.md and the rest renumbered 1-5,
+  per this file's header (only remaining work) and the
+  7bc85c2 precedent. Their records stay in docs/implemented-features.md
+  (far-reloc binding, span location, frame recovery, procedure
+  blocks) and in this log. The two deferred notes from those items
+  folded into item 4 (statements): re-measure the data base and the
+  fillers after each conversion, and byte-compare a converted
+  signature's frame/StackCheck bytes against the original. Stale
+  item-number references fixed: this log's item 4 -> 2 and the two
+  "(TODO item 6/7)" tags dropped, plus the same tag in
+  tests/probes.py. Remaining queue: 1 string detector, 2 BOMBKI,
+  3 OTCHLAN, 4 statements, 5 calls.
+
+- Statement probes for item 4 (2026-10-04): frame shape, literal
+  placement and helper identity. probes/py/stmt_probe1.py,
+  asg_probe.py and eq_probe*.py compiled the candidate shapes
+  under the bundled TPC 7.0 and measured:
+  - Frame: a plain Pascal procedure always gets `push bp;
+    mov bp,sp`, even under {$S-}, and gets `xor ax,ax; lcall
+    System.StackCheck` unless {$S-}; only an `assembler;`
+    procedure comes out frameless. A converted block therefore
+    needs stack checking ON to reproduce BOMBKI's span heads
+    (all 19 are frame + StackCheck + empty body).
+  - Literals: TPC puts a procedure's string literals immediately
+    before that procedure's code (ASG1: `HELLO` at 0000h with
+    its span at 0006h, `WORLD!!` at 0025h with its span at
+    002Dh), the same [literal pool][frame + body] block layout
+    BOMBKI has.
+  - Helper identity: System+09D7 in BOMBKI is a string equality
+    helper - `cld; mov bx,sp; lds si,[ss:bx+8]; les di,
+    [ss:bx+4]; lodsb; mov ah,es:[di] ... repe cmpsb` ending in
+    `retf 8`, so it takes its two far-pointer parameters off the
+    stack itself and leaves the result in the flags, which is why
+    its call sites are followed by a bare `jne`.
+  - Offsets are program-dependent, not build-dependent: the same
+    `if G1 = 'HELLO' then GW := 1;` calls System+058A in a
+    minimal program, System+083E once Writeln/Val/Str/Copy/
+    Concat/Pos/Length/ParamCount are linked too, and System+09D7
+    in BOMBKI. The helper body is byte-identical in all three
+    EXEs and StackCheck sits at System+02CD in all three. Block
+    arithmetic explains it: in TURBO.TPL StackCheck sits in
+    System block 2 at block offset 0043h and block 0 is 028Ah
+    long, so with block 1 (0263h) left out the EXE offset is
+    028Ah + 0043h = 02CDh - TPC links only the blocks a program
+    references, and every offset past the last common block
+    moves. A byte diff of the System regions (0800h minimal
+    against DE0h for BOMBKI) gives 1101, 389 and 16 inserted
+    bytes plus one 2-byte delete, otherwise identical content;
+    the remaining 2-byte differences are System's own segment
+    word (0005h against 1C71h) and the near-call displacements
+    that follow the moved targets.
+  Consequence for items 4 and 5: read helper offsets from the
+  target EXE's own System segment and reproduce them by compiling
+  the whole rebuilt program; a small probe program cannot
+  calibrate them, so tools/tp701 is not needed for this.
+
+- Word-constant-assignment family, item 4 first shape (2026-10-05):
+  probe probes/py/wordasg_probe.py compiled three programs under TPC
+  7.0. Plain Pascal `GW := 10` emits frame `55 89 e5 31 c0 9a ..`
+  plus statement `c7 06 5000 0a00` plus `5d c3`; the assembler
+  spelling `mov word ptr [GW], 10` emits the identical statement
+  bytes `c7 06 5000 0a00` (frameless, so no span is located for
+  it); `GW := 1; GW := 500;` emits two C7 06 in a row. The frame
+  matches BOMBKI's span heads, so the shape catalogues as
+  `Gxxxx := N;`. Catalog lives in `word_const_assign`
+  (tpdecomp/disasm.py): raw C7 06 bytes decide, relocated words
+  never qualify, value stays unsigned with signedness left to
+  the var model. BOMBKI holds 98 pre-entry sites over 24 targets
+  (values 1..500, all positive) and 89 body sites over 13
+  targets, 6 of them high-bit (negative under Integer typing);
+  anchored in tests/test_static.py. Emission stays deferred: a
+  converted piece would need mixed Pascal/asm in one plain
+  procedure (pieces also carry db far-calls no Pascal form can
+  express), plus Pascal statement costs for the Error124 metric.
+  Negative-value codegen (`GI := -10`) is unprobed.
+
+- Unit-segment inventory, TODO item 1 (2026-10-05): BOMBKI's six
+  bundled segments beyond the main code segment, by paragraph:
+  0F5Dh (13312 B, 55% ASCII, ~644 far calls), 129Dh (37488 B,
+  50% ASCII, ~1287 far calls), 1BC4h (1200 B, 58% ASCII),
+  1C0Fh (1568 B, 25% ASCII), 1C71h (3456 B, System: +09D7 is
+  the fc8bdc equality-helper body and code windows verify
+  against TURBO.TPL with reloc words masked), 1D49h (96 B of
+  zeros: tail filler, not a unit). Method: per-128B low-ASCII
+  windows matched against tools/tp70 and tp701 TURBO.TPL with
+  loader-relocated words wildcarded (verbatim match fails
+  because segment paragraphs differ after linking). Only the
+  System segment verifies against either TPL; the other four
+  code segments match neither, so they decode as user units
+  (caveat: a foreign-patch standard unit would read the same;
+  BOMBKI detects as 7.0/7.01 so both bundled TPLs apply).
+  Script: probes/py/seg_inventory.py (paragraph ranges,
+  head bytes, sweep stats; the linear-sweep code/frame
+  fractions do not discriminate on dense x86 and were
+  replaced by ASCII share plus far-call counts).
+
+- Segment qualification, general tool (2026-10-05):
+  `tpdecomp/segments.py: qualify_segments` classifies every
+  relocation-delimited segment of any TP 7.0 EXE as main, unit,
+  stdlib, or filler: entry segment is main; no relocation sites
+  plus majority-zero bytes is filler; the segment holding the
+  main program's System far-call target is system; a segment
+  with a reloc-masked code window verified against the bundled
+  TURBO.TPLs is system too; the rest are user units. Unknown-build
+  library code reads as unit (decodes rather than skips: the safe
+  direction). BOMBKI qualifies as main, four units, stdlib
+  (tpl_hit 7.0), filler - the same verdict as the manual
+  inventory. Anchored in tests/test_static.py (segment kinds,
+  sizes, tpl_hit, plus the non-7.0 ValueError path). This is the
+  matcher TODO item 3 needs; wiring it into the decode pipeline
+  (skipping library segments, decoding user units) is pending.
+
+- Unit span/frame recovery, TODO item 1 slice (2026-10-05):
+  read-only run of the main-segment machinery over BOMBKI's four
+  user units (script probes/py/unit_spans.py): 0F5Dh 12 spans at
+  60% cover, 129Dh 33 spans at 66%, 1BC4h 1 span at 53%, 1C0Fh 2
+  spans at 3%; all 48 recovered frames are empty (0 params, 0
+  locals), matching the main segment's 19/19. All ~2000 far calls
+  in unit segments target other segments (unit-internal calls
+  are near). Two consequences for entry handling: units do not
+  open with a frame prologue (except 1C0Fh), so init-section
+  identification stays open; and 1C0Fh's tail (~1400 bytes from
+  3Bh) is dense near-call code with no prologues at all
+  (frameless routines: 2 prologue patterns in the whole
+  segment, both located), which the prologue-to-epilogue
+  locator misses by design - per-unit entry needs the
+  RET-aligned chunk fallback beside span location.
+
+- Unit init tracing (2026-10-05): the startup prologue names each
+  unit's init entry by far call, in dependency order: System:0,
+  then 1C0Fh:0Dh (StackCheck:2CDh and System:0C79h in between are
+  runtime startup, not inits). A whole-image scan finds no other
+  far call under offset 40h into any user unit, so the 0F5Dh,
+  129Dh, and 1BC4h units are init-less (no init section, no call -
+  normal for procedure-only units). 1C0Fh:0Dh is the second
+  located span of that segment, so an init body decodes with the
+  existing span machinery once traced; init-less units need none.
+
+- Automatic unit init tracing (2026-10-05): `unit_init_entries`
+  (tpdecomp/segments.py) reads the startup prologue's far calls
+  and maps unit paragraph to init offset for entries under 40h
+  (first call wins per segment); BOMBKI traces System:0 then
+  1C0Fh:0Dh with the other units absent as init-less. Anchored
+  in tests/test_static.py including the traced span identity
+  (1C0Fh:0Dh opens that segment's second span) and the non-7.0
+  ValueError path. The entry-tracing half of the per-unit entry
+  work; the chunk fallback lands with analyse_unit below.
+
+- Per-unit entry handling closed (2026-10-05):
+  `analyse_unit` (tpdecomp/segments.py) is the entry spec: init
+  offset from `unit_init_entries` (none for init-less units),
+  framed procedures from the main-segment span locator, and
+  every non-span gap covered by RET-aligned `_chunk_bounds`
+  ranges, so frameless code gets entry ranges too. BOMBKI's
+  four user units tile exactly (12+13, 33+31, 1+2, 2+1
+  spans+chunks); 1C0Fh's frameless tail is the single chunk
+  (3Bh, 620h). Anchored in tests/test_static.py (span/chunk
+  identities, exact tiling per unit, unknown-paragraph and
+  non-7.0 ValueError paths). Decoding units into Pascal stays
+  with the naming and library-skipping TODO items.
+
+- Filler merge in the bundle, Plan C (2026-10-05):
+  `reconstruct_bundle` qualifies segments and merges padding
+  tails into the preceding object: BOMBKI's 1D49h filler joins
+  the System object (3552 B) with TPDR1D49 kept as an extra
+  PUBDEF at 0D80h (`extra_publics` in tpdecomp/omf.py: one
+  PUBDEF record holds all names, so existing fixups link
+  unchanged and no FIXUPP displacement encoding was needed).
+  The host stub declares the extra publics (interface plus
+  external: TPC resolves OBJ externals only through visible
+  interface declarations - first gate run failed Error 46
+  without them), the main uses clause drops the filler unit,
+  and stdlib stubs carry the never-decoded note. The byte gate
+  passes unchanged: BOMBKI bundle rebuilds with all unit bytes
+  identical. OTCHLAN's bundle still fails on cyclic references,
+  verified identical on unmodified HEAD (pre-existing, blocked
+  toolchain). Test side: the MAP gate skips filler ranges via
+  `qualify_segments` (host-mapped counts), plus an emulator-free
+  bundle-shape test.
+
+- Anonymous unit-procedure naming, Plan A (2026-10-05): units keep
+  bundle names (TPD{para}), procedures are P{offset} (entries tile,
+  so unique per unit; inits need no name - they become the unit
+  init section). Far references resolve to TPD{para}.P{off} only
+  at known entries; stdlib helpers (1949 BOMBKI calls) and
+  mid-range code (33) keep the linkable TPDR form. BOMBKI: 95
+  named entries, 21 entry calls resolve (all 0F5D into 129D).
+  Pure functions plus anchored tests in tpdecomp/segments.py;
+  no emitter changes.
+
+- Naming queue item closed (2026-10-05): the anonymous-procedure
+  scheme (`unit_name`, `proc_name`, `proc_map`, `far_proc_ref`)
+  defined, implemented, and anchored, so TODO item 1 drops and
+  the queue renumbers to six items. End-to-end validation waits
+  on the pilot unit decode.
+
+- Unit link order from the uses clause, Plan C (2026-10-05):
+  TPC links units in reverse uses order. Status-quo ascending
+  uses linked TPD1BC4 first (MAP f5d,fa8,12e8,1c0f,1c71); the
+  single-variable probe V1 (main uses reversed, everything else
+  identical) links 0F5D,129D,1BC4,1C0F,1C71 at the original
+  paragraphs exactly. `reconstruct` therefore emits the main
+  uses clause in descending paragraph order; the MAP gate now
+  asserts linked paragraphs equal original paragraphs.
+  Union_diff falls from 124 to 57 runs (32 P1-family
+  re-encodings + 25 body runs; the 67 permuted-unit segment
+  words are gone).
+
+- Span-owned bytes listing fix, Plan A (2026-10-05):
+  `_pre_entry_segments` unions located-span bytes into the
+  string detector's exclusion set (prologue-anchored spans are
+  strong evidence, length prefixes weak), dropping the
+  cmp-immediate false positives read as records inside code
+  (59 of 76 BOMBKI runs overlapped spans, including the 076Bh
+  case from 2026-10-02). Recovered as real code: three word
+  constant assignments (one the 076Bh cmp-tail itself), the
+  piece-11 span-start call (now converted, dropping its begin
+  call), and fully-code span interiors. Suite anchors updated
+  with reasons (span-suppression test rewritten to the new
+  contract, markers 19 to 20, pre-entry sites 98 to 101).
+  Union_diff moves 57 to 127 runs: +4 pre-entry P1-family
+  re-encodings in the newly decoded region (same 8BD0/2BC2
+  family item 2 already lists) and +66 body fragments from a
+  -3 body shift (the dropped piece-11 begin call shrinks the
+  begin block; preserved-byte islands re-fragment). Pre-entry
+  relocation exactness and the bundle gate still hold.
+
+- Data-base pad for named references, Plan A (2026-10-05): the
+  first Pascal name-reference exposed that TPC lays program data
+  at ds:0050h when file I/O hides in asm/db but at ds:0052h with
+  visible file statements (the original has them, the rebuild
+  hides them all). Numeric addresses are absolute so the all-asm
+  output never noticed; every converted `Gxxxx := N` resolved 2
+  low (raw census: 57 numeric 0x1D6 plus 1 name-resolved 0x1D4
+  in an N=1 build). Bisection trail: minimal probes identical
+  in both spellings; exactly one converted statement flips the
+  base; splits and db-jumps alone innocent (n1_nomov correct);
+  a linear-sweep FBASE reading was phantom decodes, discarded.
+  Fix: `reconstruct` prepends a 2-byte pad variable whenever
+  the model base is 0x52 with no visible file I/O
+  (`_visible_file_io` scans emitted statements; the pad goes
+  away with the writeln family). Probe-verified: 58 of 58
+  G01D6 stores hit 0x1D6, zero 0x1D4. Union_diff stays 127 runs
+  byte-identical to the pre-statement layout; only the
+  informational MAP DATA/STACK echo moves.
+
+- Runtime-helper shape catalog (2026-10-05): tpdecomp/helpers.py
+  identifies 7 System routines by 16 body bytes (offsets move
+  per program, bodies do not): str_eq/09D7 (pops 8, flags),
+  str_insert/0900 (pops 10, bounded copy fitting Insert),
+  file_assign/02E6 (pops 8, file-record setup), file_open/0369
+  (pops 4, framed, mode-selected Reset/Rewrite entries),
+  text_write_str/0701 (pops 6, framed), text_writeln/05DD
+  (pops 4, framed), io_check/0291 (pops 0, InOutRes). BOMBKI
+  resolves all 7 at the known offsets with no accidental
+  matches; 5 verify byte-identically in tp70 fixtures (the
+  string pair has no fixture coverage). Names are working
+  labels; probes promote each to its Pascal construct.
+
+- Construct promotions by probe (2026-10-05): build/tmp/
+  construct_probe.py compiles Insert/Assign/Reset/Rewrite/
+  Append/Writeln/if-= against TPC 7.01 and all shapes match
+  BOMBKI's sites, with the catalog cross-verifying at moved
+  offsets (str_insert CC1+04B3, str_eq CC4+058A, file_assign
+  +02E6, Reset entry +0364, Rewrite +0369, Append +036E,
+  text_write_str CC3+0670, text_writeln +05DD, io_check
+  everywhere). Complete file entry table: Reset/Rewrite/
+  Append share one body via dx=0xD7B1/B2/B3. Catalog records
+  the Reset entry fingerprint too; behavior notes upgraded
+  from shape-fit to probe-proven.
+
+- Decompilation performance, profile and proposals (2026-10-05):
+  smoke baselines `time de.py tests/BOMBKI.EXE` 13.0s,
+  OTCHLAN 5.1s. cProfile (21.4s under profiler) attributes:
+  `_convert_crossed` 10.7s over 8564 calls (the per-mark full
+  rescans in `_split_statements`: ~110 stmt/call marks times
+  thousands of lines times refs, with 5.3M dict.get and 8M
+  min/max calls); Capstone one-insn-at-a-time `disasm` 2.4s
+  over 272K calls; `_pascal_string_runs` range checks 2.3s
+  (per-start genexpr over code offsets, 6.9M iterations);
+  `disassemble` wrapper overhead 2.8s; `sweep_until` 1.7s.
+  Live `-v` output confirms it: analyse 0.2s, groups 12.6s.
+  Proposals, biggest first: P1 index label edges once per
+  split instead of rescanning per mark (about 10s);
+  P2 prefix-sum blocked array for the string range checks
+  (about 2s); P3 batch Capstone calls per buffer; P4 reuse
+  the analyse pass and probe-split item lists inside
+  `_asm_groups` instead of rebuilding both; P5 fold
+  `sweep_until` into the batched sweep. None implemented yet.
+
+- Sub-phase progress (2026-10-05): the 12.7s silence sat in the
+  probe `_split_statements` retry loop (one pass holds all 8564
+  mark rescans), so progress threads into `_asm_groups` stages
+  and splitter passes/marks, throttled to one line per second
+  (fast calls stay silent). Live `-v` now narrates the long
+  pole: passes 27 to 77 with mark positions, pieces cut, body
+  split, groups, var, emit. Deterministic unit test fakes the
+  clock; the phase-order test ignores indented sub-lines.
+
+- Splitter index (TODO item 6 P1, 2026-10-05): `_first_crossed`
+  replaces the per-mark full rescans with one indexed pass over
+  label edges (each edge contributes to its earliest crossed
+  mark via bisection; the smallest marked set wins, converted
+  in reverse index order exactly as before). BOMBKI smoke
+  15s to 5s with byte-identical PAS output; differential test
+  pins `_first_crossed` against per-mark `_convert_crossed`
+  (kept for the single-cut path).
+
+- Perf thread closed (2026-10-05): memoization (77 hits, 3.8s),
+  P2 prefix sums (3.3s), capstone batching via SKIPDATA (2.9s,
+  byte-identical) land BOMBKI at 15s to 2.9s. Floor audit of
+  the remaining ~2.9s: unique capstone decodes ~0.7s
+  (irreducible - every byte decodes once), sweep_until ~0.9s
+  (152 prologue-candidate sweeps incl. data false positives;
+  only shared-Cs micro-gains available without heuristic
+  changes, declined), splits/strings/labels ~0.9s of small
+  O(N) walks, defensive copies 0.1s (kept: poisoning safety).
+  P4 probe-rebuild reuse declined (saves under 0.5s for real
+  restructuring risk). Floor stands near 2.5s; thread closed.
+
+- String recognition beyond the pre-entry tables (TODO item 1,
+  2026-10-05). Measurements first, before any code:
+  - The main segment is complete already. Every located span's
+    linear sweep consumes the span whole (instruction bytes ==
+    span bytes, measured equal), so no record can hide inside one;
+    all 1897 pre-entry relocations and 1384 body ones fall outside
+    every candidate record; and re-running the detector with span
+    blocking replaced by body-instruction blocking yields the same
+    record set. Nothing is missed, and the current union blocking
+    (spans + relocs + body starts) is the strongest of the three.
+  - Unit segments were unread: the four BOMBKI user units hold 691
+    records and the seven OTCHLAN ones 624 (15+172+163+198+1+27+48;
+    the earlier 599 total was an arithmetic error). `unit_strings` applies
+    the pre-entry detector there with the same evidence rules
+    (spans own their bytes, in-segment relocations own theirs) and
+    the same three-kind confidence split, with code-reference
+    evidence taken from the located spans' direct operands.
+  - Relocation evidence is safe for unit data: filtering on the
+    segment that *holds* the word (not on its value, which is the
+    segment it points at) blocks nothing extra - all in-segment
+    relocation sites already sit inside located spans. Filtering by
+    word value instead destroys 40 real records, since a string pool
+    can hold bytes that spell a paragraph number.
+  - Residual, by design: BOMBKI unit 1C0Fh (OTCHLAN's 1B4Ch, the
+    same unit) is one frameless routine, so the prologue locator
+    claims 59 of 1568 bytes and 27 records read as `possible` where
+    the bytes are code. Blocking with chunk-region disassembly was
+    measured and rejected: unit pools live in the chunk regions, so
+    it removes all 741 real records. Reachability from entries needs
+    full entry discovery, which is the unit decoder (TODO item 5),
+    so the residual waits for it and is recorded there.
+  - Tallies now pinned by tests: BOMBKI 12/30/1/19 runs and
+    214/432/15/28 records (213, 431, 14 code-referenced), OTCHLAN
+    15/172/163/198/1/27/48 - including 1CDDh's `a`..`z` one-byte
+    keyboard table, which single-byte records classify as `possible`
+    exactly as in the main segment.
+  - Far-call resolution re-measured while checking that claim:
+    1896 of 1897 pre-entry and 1379 of 1384 body relocation sites
+    decode as lcall (3275 lcall lines in the listing), so 6 sites
+    stay as db data, not the 60 the older entry counted. All six
+    sit inside located spans where the linear sweep drifts.
+
+- Error 124 metric for converted Pascal (TODO item 4, 2026-10-05).
+  The metric model was calibrated on asm and `db` lines only, and
+  item 4 required the Pascal-statement terms before any pre-entry
+  piece could host a statement. Measured with TPC 7.0 probes
+  (probes/py/asmstmt_probe.py, stmtmetric*_probe.py,
+  dataonly_probe.py, literal_probe.py):
+
+  - An `assembler;` procedure rejects a Pascal statement (Error 36,
+    `BEGIN expected`), and a plain procedure's body must open with
+    `begin`. Mixing works inside `begin`: `{$S-}` then regenerates
+    exactly `55 8B E5` and `5D C3` at the procedure's ends (probe
+    PFRAME: `push bp ; mov bp, sp ; nop ; mov word ptr [50h], 0xa ;
+    nop ; pop bp ; ret`), so an original procedure's own frame and
+    epilogue can be stripped and TPC's take their place byte-exactly.
+    That is the pre-entry "kind switch" mechanism, confirmed.
+  - Per-statement charges, from the statement index where a probe
+    program stops compiling: `Gxxxx := N` (6 bytes) 12.05 units,
+    `Gxxxx := Gyyyy` (6 bytes) 14.55, a LongInt constant store (12
+    bytes, emitted as two word stores) 18.53 - so 4.6 to 7.1 above
+    `bytes + 1.5`. `_STMT_EXTRA = 8.0` charges an upper bound.
+  - Per-block charge: a one-`nop` `asm nop end;` block meters at
+    8.557 and a two-`nop` block at 11.046, so 6.06 on top of the
+    block's lines (the second `nop` adds exactly 2.5). `_BLOCK_EXTRA
+    = 6.5` charges that per block, counted as one plus every
+    statement or piece call that closes and reopens a block. A piece
+    split into many blocks now pays for each, which the previous
+    model ignored.
+  - BOMBKI is unaffected in practice: identical output, still 20
+    pieces, bundle gate green (2 passed, 1 skipped).
+
+- Why the pre-entry kind switch cannot land before the writeln
+  family (same probes). The pieces are `[string records][procedure]`,
+  and a plain procedure's frame comes first, so the record run would
+  have to move into the previous piece - which cannot work: an
+  `assembler;` procedure gets a RET appended at its very end
+  (probe DATAONLY: `db 41h, 42h, 43h` emits `41 42 43 C3`), so the
+  appended byte would land after the record run and shift every
+  later relocation site by one. The only glue-free way to put data
+  in front of a plain procedure is TPC's own literal hoisting, and
+  probe TWO/ONE/LITONLY confirms the exact layout:
+  `[P1's literals][P1][P2's literals][P2]`, one record per literal in
+  order of first use, no padding, and the reference is the
+  `mov di, off ; push cs ; push di` triple BOMBKI's code already
+  carries. So the pre-entry conversion needs the constant-carrying
+  writeln statements to regenerate the records; the kind switch is
+  the host, not a separate step. (A procedure-level *typed*
+  constant is not that mechanism: `const s: string[12] = ...` lands
+  in the DATA segment, and an `assembler;` procedure cannot declare
+  a constant at all - Error 90.)
+
+# 2026-10-06
+
+- Native pre-entry WriteLn slice, TODO item 4: BOMBKI piece 0Bh
+  ([51C3h, 534Bh)) is the first whole run that satisfies the plain-
+  procedure rules. Its single record at 5186h is named by six
+  recognized `WriteLn(Text, literal)` calls, in matching first-use
+  order; all six pass the known-Text check. The emitted Pascal
+  procedure drops its original 55 89 E5 frame and 5D C3 epilogue,
+  which TPC regenerates under {$S-}; the record is omitted from the
+  db listing and reappears as TPC's hoisted literal. Its declaration
+  section now precedes procedures so G07A2 is in scope. Visible file
+  I/O removes the former 2-byte data-base pad while retaining the
+  original ds:0052h layout.
+
+- Of 230 recognized BOMBKI WriteLn(Text, literal) sites, only these
+  six currently convert. Other recognized sites remain assembly/data
+  unless their whole record run is backed in first-use order and the
+  frame/file operands meet the same constraints; TPC would drop any
+  unreferenced record or hoist a different record order, shifting
+  later relocation sites. The mixed P2 run also
+  contains records used by string comparisons, so its WriteLn sites
+  stay in assembler/data until those literals can be regenerated too.
+  Long statement lines over 120 columns are likewise not converted.
+
+- The TPC 7.0 listing compiles and the BOMBKI bundle gate passes. At
+  each converted 28-byte call site, the original argument setup and
+  call locations are unchanged; the runtime calls are at 0670h,
+  05DDh, and 0291h, where the original uses 0701h, 05DDh, and 0291h.
+  The six call-site segment words relocate to TPC's System segment
+  instead of the bundled 1C71h segment. The bundle gate checks the
+  entire 28-byte sites with those substitutions, exact pre-entry
+  relocation positions, exact linked user-unit bytes, and the
+  adjusted target counts. A TPC 7.0 probe also compiles mixed
+  printable/control/high-byte source (`'A'#1'B'#128#255`) and verifies
+  the hoisted record `05 41 01 42 80 FF`; apostrophe escaping is
+  pinned by a static test.
+
+- Codegen smoke after the conversion: `time python3 de.py -v
+  tests/BOMBKI.EXE -o build/tmp/BOMBKI.newsmoke.pas` completed in
+  3.0s (the prior byte-identical baseline was 2.9s). The verbose
+  phases report 20 pre-entry pieces, 95 Pascal statements, and 114
+  variable entries; the data-base pad is no longer among them. The
+  same verbose OTCHLAN smoke completed in 3.2s with 19 pieces and
+  no converted statements.
+
+- End-of-task verification: `PYTHONPATH=. pytest -v` passes with
+  167 passed and 2 skipped; the skips are TP 5.5-only exclusions
+  (native WriteLn conversion is TP 7.0-specific, and the BOMBKI
+  system-name round trip targets TP 7.0). The BOMBKI bundle byte gate
+  and named-vs-plain bundle check both pass.
+
+## 2026-10-06 - BOMBKI linked-unit source pilot
+
+- Added a conservative source emitter for BOMBKI's 1BC4h unit. It
+  accepts the segment only when its sole framed far procedure is
+  preceded by a contiguous, fully recognized string-record prefix,
+  all records are consumed in order by known `WriteLn(Text, literal)`
+  calls, and the trailing bytes are zero. The 15 string records occupy
+  offsets 0000h..022Ah and precede P022B at 022Bh.
+
+- P022B's original frame/epilogue are regenerated by a TP `far`
+  procedure declaration. The data store at ds:0664h becomes
+  `Globals.G0664 := 50;`, the 15 calls become native Pascal `WriteLn`
+  statements, and all remaining bytes are BASM or raw `db`. A packed
+  `Globals` record spans ds:0052h..08A1h (2128 bytes); the main program
+  refers to it through `TPD1BC4.Globals`, avoiding duplicate globals.
+  Other unit shapes remain on the OMF path.
+
+- Verified compilation under the vendored TP 7.01 compiler preserves
+  the 1200-byte 1BC4h segment at paragraph 1BC4h. The only code-byte
+  differences are at the 15 WriteLn helper calls: TPC's WriteStr entry
+  is 0670h instead of 0701h, and the helper segment words target TPC's
+  System segment instead of the original 1C71h segment. The two other
+  helper offsets remain 05DDh and 0291h. Tests also pin the P022B public,
+  direct main-program call, and relocation sites. Opaque unit bytes
+  continue to match exactly.
+
+- End-of-task verification: `PYTHONPATH=. pytest -v` passes with
+  167 passed and 2 skipped. Verbose CLI smokes completed in 3.0s for
+  BOMBKI and 3.7s for OTCHLAN; `git diff --check` and LF/trailing-space
+  checks pass.
+
+## 2026-10-06 - names for observed frameless unit entries
+
+- BOMBKI's 1C0Fh segment has nine unique incoming far-call offsets
+  across 39 sites. P000D is the only target at a located framed-span
+  start; eight more targets (01CCh, 0263h, 027Dh, 02A8h, 02D4h,
+  0301h, 0308h, 031Ah) lie in its frameless 003Bh..061Fh chunk.
+  Direct opcode-9Ah call references prove these offsets are executed
+  entry targets even though no frame is identified.
+
+- Exported these observed offsets as P{offset} OMF publics and far
+  declarations, and use their names at BASM call sites. This changes
+  no code bytes and does not claim the frameless routines have been
+  source-decoded. Static coverage checks all eight declarations and
+  direct main calls; the BOMBKI bundle gate checks their MAP offsets
+  and all segment bytes/relocations after link.
+
+- Follow-up verification: `PYTHONPATH=. pytest -v` passes with
+  167 passed and 2 skipped; the BOMBKI bundle gate passes. Final
+  verbose CLI smokes took 3.0s for BOMBKI and 3.7s for OTCHLAN.
+
+## 2026-10-06 - plan for remaining OMF-backed unit bodies
+
+- OMF backing is an intentional byte-preserving fallback, not a claim
+  that the other unit code is undecodable. The BOMBKI bundle gate
+  requires the linker to keep each complete segment at its original
+  paragraph and preserve all code and relocation bytes. The 1BC4h
+  pilot qualified because its one framed procedure, contiguous 15-
+  record literal prefix, and zero tail could all be regenerated and
+  compared. The other units interleave multiple code spans, chunks,
+  and string candidates; emitting only selected procedures would not
+  establish the segment-wide layout required to remove the OMF object.
+
+- Remaining BOMBKI source-emission inventory: 1C0Fh is 1568 bytes
+  with two located spans, a 1509-byte frameless chunk, and 28
+  catalogued string records; 0F5Dh is 13312 bytes with 12 spans and
+  214 records; 129Dh is 37488 bytes with 33 spans and 432 records.
+  In 1C0Fh, eight observed far-call offsets in the frameless chunk are
+  now named, but those public aliases do not distinguish its near-call
+  routines from the string candidates. Prior analysis found 27
+  possible records in that region whose bytes are code.
+
+- Plan: first analyze 1C0Fh by tracing near-call and branch reachability
+  from its init and observed far-call entries; use RET/RETF and control-
+  flow evidence to separate routines from literal pools, leaving any
+  unresolved bytes numeric. Then generalize source emission for multiple
+  spans/chunks and interleaved literal data. Test 0F5Dh next and 129Dh
+  after it. An OMF object is replaced only after TPC compilation proves
+  the complete unit bytes, public offsets, relocations, and paragraph;
+  otherwise the OMF representation remains authoritative.
+
+## 2026-10-06 - unit reachability and size-based gap types
+
+- Added `unit_reachability` for a linked unit. It starts at located
+  procedure spans, a traced unit initializer, and offsets proven by
+  relocated far calls into that unit. Direct near calls enqueue their
+  targets and preserve the caller continuation; conditional branches
+  enqueue both paths; direct jumps follow their target. Returns stop a
+  path. Indirect transfers and undecodable bytes are recorded rather
+  than guessed. Every segment byte is exposed as uniquely reached code,
+  conflicting decode, or unknown; unknown is not treated as data.
+
+- BOMBKI 1C0Fh has ten roots (0000h, 000Dh, 01CCh, 0263h, 027Dh,
+  02A8h, 02D4h, 0301h, 0308h, 031Ah). They reach 326 instructions and
+  774 uniquely owned bytes in seven disjoint runs; the final run ends
+  with RET at 061Eh. No overlapping decodes or unresolved paths were
+  observed. Sixteen of its 28 catalogued possible short-string records
+  overlap reached code and are marked as code candidates, not string data.
+  The other 12
+  candidates are in unknown intervals, as are all other unvisited
+  bytes. This pass narrows code/data candidates but does not establish
+  all frameless routine boundaries.
+
+- Added `unit_routines` to trace each known root and reachable near-call
+  target as a candidate routine region, stopping calls at their return
+  continuation and returns at their exit. It covers all uniquely reached
+  code in both residuals, but records 89 shared bytes at 0489h..04E1h
+  between the 0482h and 0489h entries. The 0503h and 050Ah entry bodies
+  also tail-jump to 0614h. These are shared/tail-transfer facts the
+  source layout must preserve, not evidence that the regions are
+  independent Pascal procedures.
+
+- A TPC 7.0/7.01 unit probe confirms that a far `assembler;` procedure
+  always receives a compiler-appended `RETF` byte. The body `AA BB`
+  becomes `AA BB CB`; an explicit `CC CA 02 00` (`RETF 2`) becomes
+  `CC CA 02 00 CB`. Separate source procedures therefore add a byte
+  after callee-popped exits unless the emitter accounts for it. This
+  measured layout cost, plus the 89-byte shared entry region, is why
+  OMF remains authoritative until a whole-segment source layout passes.
+
+- Running the same pass across BOMBKI's other user units found no
+  candidate record overlapping reached code: 0F5Dh has 12 roots,
+  3203 instructions, 8073 code bytes, and 214 candidates; 129Dh has
+  33 roots, 9073 instructions, 24967 code bytes, and 432 candidates;
+  1BC4h has one root, 238 instructions, 640 code bytes, and 15
+  candidates. Unvisited bytes in these segments are still unknown, not
+  automatically promoted to data. OTCHLAN 1B4Ch has seven roots,
+  296 instructions, and 698 code bytes; 14 of its 27 candidates
+  overlap code, leaving 13 unvisited candidates unknown. This improves
+  its boundary evidence but does not remove the separate toolchain and
+  variable-model blockers for a byte-exact bundle.
+
+- Per-entry grouping covers every uniquely reached byte in all measured
+  BOMBKI and OTCHLAN user units. The only shared regions are the same
+  89 bytes in BOMBKI 1C0Fh and OTCHLAN 1B4Ch; the other unit maps have
+  no shared or unowned reachable bytes. This gives a stable candidate
+  entry/code map for 0F5Dh and 129Dh, but unvisited bytes remain unknown
+  and entry maps alone do not prove which runs are literal data.
+
+- Added an explicit storage heuristic for unreferenced global gaps in
+  the main var section and the shared unit `TGlobalData` record. It
+  chooses the most common already-inferred scalar type of the same
+  size; ties use a conventional TP 7.0 type (2 bytes prefer Integer),
+  and unmatched sizes remain byte arrays. Ordinary global variables
+  are word-aligned by TPC, so odd-start multi-byte gaps also remain
+  byte arrays; packed unit-record fields have no such alignment.
+  BOMBKI has 72 inferred Integer and 23 Word globals, so its 2-byte
+  gaps use Integer. These
+  fields remain unreferenced and preserve the original storage size;
+  the type is not claimed to be the original declaration. TP 7.0 and
+  7.01 compile probes accept the 1/2/4/6/8/10-byte scalar spellings.
+  A 31-byte packed-record probe reports a 32-byte TPU variable block,
+  with one final word-alignment byte; BOMBKI's 2128-byte shared record
+  is already even, so that unit-layout padding does not change its size.
+
+- Unit string chains now prefer code-referenced starts when overlapping
+  candidates compete: BOMBKI 0F5Dh recovers its 27CFh/2814h/2855h
+  WriteLn literals and 129Dh its 2E50h literal, replacing spurious
+  inner-payload chains (0F5Dh 215->214 records, 210->213 code-referenced;
+  129Dh 433->432, 430->431). Far-call instructions are excluded from the
+  unit reference set: their System-helper offsets can numerically coincide
+  with a unit offset (1C0Fh 0369h is both System file_open and a unit
+  offset) and must not mark a candidate as code-referenced. 1C0Fh keeps
+  19 runs, 28 records, and zero code-referenced candidates.
+
+- Ordered-layout check for BOMBKI 1C0Fh: 774 reached code bytes against
+  794 unknown bytes; 16 of 28 candidates overlap reached code and none
+  of the other 12 is named by reached-code operands (far-call operands
+  excluded), so no unknown candidate has literal-data evidence yet. With
+  the 89 shared bytes, the 0503h/050Ah tail jumps to 0614h, and TPC's
+  appended far-RET byte per procedure, no whole-segment source layout
+  passes yet and the unit stays OMF-backed.
+
+- `unit_layout` tiles every BOMBKI/OTCHLAN user unit with no gaps: 1C0Fh
+  yields 14 regions (seven code runs holding all 22 routine entries,
+  seven unknown runs holding no entries). Code region 0000h carries
+  relocations 0009h/0024h/0037h; unknown region 0138h carries 013Bh
+  (`mov ax, 1D49h`, a filler-segment reference needing its fixup).
+  Candidates 0132h/016Fh/0250h/029Ch each straddle a code/unknown
+  boundary and can never emit as string data. All other units tile the
+  same way with zero entries in unknown runs; 1CDDh (no roots) stays a
+  single unknown region.
+
+- 0F5Dh/129Dh repeat the 1BC4h pilot shape per procedure: all 12 plus 33
+  spans are framed far with empty frames, and every inter-span gap is
+  byte-covered by records (129Dh has three zero-length gaps of back to
+  back procedures). But per-procedure literal uses mostly fall outside
+  WriteLn plus word stores (0F5Dh proc00: 25 gap references, 7 WriteLn
+  covered; 129Dh proc31: 16 references, none WriteLn), so unit emission
+  beyond the pilot waits on the item-4 statement families. 1C0Fh stays
+  hardest (frameless near/far mix, shared tail, unreferenced unknowns).
+
+- Item-4 survey of all 19 pre-entry spans (643 records, 230 WriteLn
+  sites): every non-plain span's run exceeds its WriteLn first-use set
+  (span05 36F4h nearest at 7 of 8, span16/P2 at 51 of 64, span17 has no
+  sites), and no site names a literal outside its own run. Span05's
+  missing 36EBh record is last in run order and last in use order
+  (string-op call at 381Fh via System 0900h), so that one family
+  converts the span with order already matching. Span16's thirteen
+  otherwise-uncovered records split into two families: twelve go through
+  string-equality compares against G0564 (setup plus str_eq 09D7h plus
+  je/jne, 68 sites in span16, 160 pre-entry-wide, all against 0564h),
+  and 5FBDh `%.' goes through a Write-arity shape carrying width words
+  via helper 0789h. The `str_eq_cmp` recognizer is landed with pinned
+  tests; polarity probes and if-structuring are the next step after it.
+
+- If-structuring for span16: conditions become `if` lines with uniform
+  begin/end (probe-proven transparent for empty, pure-asm, and mixed
+  bodies), bodies emitting through the same per-instruction path with
+  recursion for nesting; spans with empty/backward/crossing compare
+  bodies stay assembler. Fix found by bisection: `_piece_entries` must
+  map before `_mark_plain` drops plain frames, and statement lines
+  count for first-instruction mapping - otherwise body calls miss their
+  pieces, gain `begin` calls, and shift every later segment. Ten spans
+  go plain (144 WriteLn, one assign, 15 mixed Writes, 112 ifs at 106
+  `=` to 6 `<>`); the bundle gate pins every converted site
+  byte-exact with this link's helper offsets.
+
+- String-assignment probes (ASGSTR/MIXU, probes/py/strassign_probe.py):
+  `S := 'literal'` is a 19-byte (literal, variable, maxlen) setup plus
+  the bounded-copy far call, byte-identical in skeleton to BOMBKI 381Fh
+  (the 0xFF word is the destination maxlen, not the index). The MIXU TPU
+  block proves literals hoist in first-use order across WriteLn and
+  assignment kinds, with the assign literal last - matching span05's run
+  ending in 36EBh. The `str_const_assign` recognizer is landed with
+  pinned tests (2 BOMBKI sites, both into the G0564 string variable);
+  span05 integration and its bundle gate have since landed (see below).
+
+- Write-arity integration: `_writemix_sites` plus Integer variable
+  names feed the unified order and a five-argument `Write(...);`
+  emission branch (67 bytes, 30 instructions consumed). All 16 sites
+  share file 07A2h, Integer longs 019Ch/01D4h, and `'>'`; nothing newly
+  converts yet (span16 waits on its comparisons), so output is
+  byte-identical and the boundary is pinned by test.
+
+- Equality polarity probes (EQB, probes/py/eqpolar_probe.py): TPU blocks
+  prove `if S = 'lit'` compiles to compare plus JNE over the body and
+  `if S <> 'lit'` to JE over the body. BOMBKI is 139 jne (=) to 21 je
+  (<>), and all 68 span16 compare sites jump inside span16, so the
+  future if-structuring never leaves the piece. Unified first-use order
+  across WriteLn, compare, and (once recognized) width-arity sites
+  reproduces span16's run order exactly, so order already matches there
+  too.
+
+- Write-arity discovery: span16's 5FBDh belongs to one uniform 67-byte
+  `Write(Text, Long, String, Long, Char)` statement (12 identical sites:
+  file 07A2h, Integer longs 019Ch/01D4h promoted with `cdq`, literal,
+  `'>'`, arms 0789h/0701h/0789h/067Bh plus closer 05FEh and io_check).
+  Probes W0-W3 prove omitted widths emit the same default zero word and
+  length-1 literals are Chars; probe W5 is the byte proof, and its
+  program links the three new arm bodies byte-identically in stock 7.01
+  output. The `write_mixed_call` recognizer is landed with pinned tests
+  (16 sites, three more helpers catalogued). IFM proves `if` conditions
+  compose with BASM bodies byte-transparently, so structuring can keep
+  unconverted body bytes numeric.
+
+- If-body codegen probes (IFB/IFG, probes/py/ifbody_probe.py): TPU
+  blocks prove bodies concatenate transparently after the compare jump
+  (WriteLn alone JNE +1Ch, store alone JNE +06, both JNE +22h; goto is
+  JNE over a short JMP; if-else is JNE over then-body plus over-else
+  JMP). Span16 body census: 27 store-only, 14 WriteLn, 14 goto-only,
+  12 far-call, 1 complex body with a word compare; the dispatch is flat
+  with no nesting. Open: structuring (bodies with branch targets as
+  Pascal if/goto), then the Write-arity recognizer for 5FBDh.
+
+- Span05 36F4h converts: `_plain_spans` now unifies WriteLn and
+  string-assignment sites in address order with unified first-use order
+  (string variables thread through the widened `_var_name_map`, which is
+  safe because every other consumer checks the kind), and
+  `_pre_entry_items` emits `G0564 := 'PAMIETAJ';` covering 19 bytes.
+  The rebuilt bundle is byte-exact at all eight span05 sites with the
+  0670h and 06B6h helper substitutions pinned, and the relocation
+  counter balances (one old-System fixup moves to the new System).
+  Static pins: one assign statement, thirteen WriteLn, span04's 2B75h
+  record still data.
+
+- Pre-entry word stores convert in plain pieces (43 sites): the same
+  `G := N;` treatment the body uses, with Integer sign rendering, needing
+  no order or hoisting interaction. The bundle gate passes unchanged.
+
+- File identification for BOMBKI's Text variables: the 1C0Fh unit
+  initializer (000Dh) opens both console files through a custom Text
+  driver - `Reset(G06A2)` at 0021h (input) and `Rewrite(G07A2)` at
+  0034h (output), after 033Ch pre-fills the file records (fmClosed
+  D7B0h, 128-byte records) with driver entry 0367h. That driver
+  installs per-mode InOut functions (01CC-style bodies at
+  039Fh/044Ch/047Dh) handling backspace/enter/escape and control keys:
+  keyboard input and screen output with Polish glyphs, which is why
+  all 230 WriteLn shapes target 07A2h while 49 ReadLn shapes read
+  06A2h into the 0564h command buffer. Separately, G007Eh is assigned
+  `'pliki.tpu'` twice (02E6h) with Rewrite/Reset - the save/data file.
+
+- Init-block identification (probes INTA/INTS/INTB/INTS2,
+  probes/py/initfile_probe.py): stock TPC emits unit-init file setup
+  as `Assign(F, name)` plus Reset/Rewrite far calls with a filename
+  pointer and 9A calls, with StackCheck unless `{$S-}`. BOMBKI 1C0Fh's
+  init (000Dh) matches only that skeleton - so far, so custom. But the
+  stock TPLs settle it: 1C0Fh is stock Crt code, 1130/1130 non-reloc
+  bytes identical in both 7.0 and 7.01 (the earlier hand-rolled claim
+  was wrong - stock Crt's own init uses the same `push cs` plus
+  near-call convention twice, and its 033Ch is AssignCrt itself).
+  The sole code difference is AssignCrt's installed driver word (0367h
+  vs stock 032Ch). A future 1C0Fh emitter therefore regenerates the
+  skeleton plus the Reset/Rewrite calls as Pascal and keeps the
+  prefill/driver bodies numeric; linkage stays correct through the
+  fingerprinted helpers, which is what makes the rebuilt EXE open the
+  right files.
+
+- Stock init matchers (`tpdecomp/stockunits.py`): literal init bodies
+  for every stock TPU that has one (Crt/Printer 7.0/7.01/5.5/BPL,
+  WinCrt/WinPrn; System/Overlay/Dos and the rest have none), matched
+  with loader-relocated words wildcarded on both sides. Inits always
+  link whole, so they identify what an EXE uses: BOMBKI 1C0Fh and
+  OTCHLAN 1B4C both match Crt (7.0, 7.01, BPL 1.6); game units and
+  init-less segments match nothing. OMF-backed unit stubs carry the
+  match as a comment. Open next: naming observed far-call entries
+  with real Crt procedure names from the TPU entry table.
+
+- The other well-known unit is Dos: OTCHLAN 1B44h is stock Dos block
+  1 (GetDate/SetDate/GetTime/SetTime) linked whole at offset zero with
+  zero padding to 128 bytes - per-block (not per-procedure) linking,
+  byte-identical in 7.0/7.01/5.5 but not BPL. OTCHLAN calls GetTime
+  (0036h) twice from main and once from 0D57h. Dos has no init section,
+  so only code matching (not init matching) can find it; the matcher
+  covers every stock code block with the same literal discipline.
+  OTCHLAN 1B4Ch stays init-identified as Crt while its video-detect
+  region carries a 35-byte game patch - the two levels disagree
+  correctly (identity vs pristine body).
+- Entry promotion (`stock_entry_names`): each code hit rebases its
+  block's TPU entries to linked offsets, and an observed entry takes
+  the real name only when 7.0 and 7.01 agree on it (their Crt tables
+  are identical) and no second unit claims it. BOMBKI 1C0Fh promotes
+  8 entries; the rebuilt map carries ClrScr etc. at the original
+  offsets and the byte/relocation gate still passes. A promotion
+  loop variable shadowing the bundle `name` parameter briefly
+  renamed main outputs (BOMBKI's Crt `Window` proc sorted last and
+  masked it as WINDOW.PAS); loop variables now avoid the parameter
+  name.
+
+- Random(limit) is the next item-4 family (20 BOMBKI body sites):
+  the helper at 1C71h:0BE4h is a 29-byte seed-multiply body
+  (`call; mul/mul/add/adc; mov ax, dx; retf 2`), byte-identical in
+  stock 7.01 output outside the seed-fetch displacement, so the
+  catalog fingerprints the stable 16-byte core past the entry call
+  (entry must be a near call, guarding mid-body matches).
+  Probes RND1/RNDF prove `mov ax, N; push ax` (const),
+  `push [V]` (variable), an optional single `inc ax` for `+ 1`,
+  and `mov [W], ax`; `+ 2` compiles to two incs (probe R4,
+  repudiated) and long-scaled results (`xor dx, dx`, 2 sites)
+  belong to the future longint-expression family. The 20 sites
+  emit as `G := Random(N)[ + 1];` in body and bundle (qualified
+  names); the gate counts the 20 moved fixups and still passes.
+  OTCHLAN's helper sits at 10C9h with byte-identical bodies,
+  so the fingerprint ports cross-toolchain. BOMBKI pre-entry
+  holds 9 more sites outside plain pieces (not wired); its 170
+  129Dh unit sites wait on the broader unit emitter.
+- Decompilation metric (`code_ratio`, emitted per PAS on every
+  successful run): each line is stripped of `{ }`/`(* *)` comments
+  string-aware first, so comments never count anywhere; asm spans
+  run `asm`..`end;` inclusive, inline forms count once, every
+  other remaining line counts as Pascal. `db` needs no rule: it
+  only occurs inside `asm` blocks. BOMBKI bundle pins: main
+  760/14709, title unit 167/10, stubs asm-free. Building it caught
+  two real counting bugs: the close pattern lacked its `^\s*`
+  anchor, so `.match()` never matched indented `end;` and nearly
+  the whole file counted as asm; and comment lines inside `asm`
+  blocks counted as asm until the strip-first rewrite (867 such
+  lines in the main program). The counting example in tests is a
+  complete unit TPC accepts - no freestanding `db`, which is not
+  valid Pascal outside `asm`.
+- Cross-run jumps in source-emitted units: the pilot's TICK-loop
+  tail (`call KeyPressed; or al,al; jne exit; jmp back`) kept its
+  backward E9 as `db` for want of a label - the target sits on a
+  converted statement in another run. BASM now accepts
+  `jmp Lxxxx` to a declared Pascal label with exact bytes (probe
+  probes/py/label_probe.py), so targets on native statement
+  starts get `label` declarations plus prefixed lines, while
+  shortenable jumps stay data (TPC would re-encode them) and
+  mid-run targets keep the old db form. The shared margin rule
+  lives in `disasm.shortenable_jump`. The 1BC4h loop shape is a
+  `repeat..until KeyPressed` awaiting the loops family; only its
+  jump mechanics changed.
+- Crt routine calls (`crt_call`): argument setup plus a named far
+  entry resolves to native Pascal, since signatures are
+  stock-known (TPU arities, callee pops retf 2 / bare retf) and
+  the Crt segment is preserved whole (converted calls rebuild
+  byte-exactly, no gate substitution, reloc counts unchanged).
+  Probes CRT/CRTU prove bare calls, `mov ax,imm`/`push [w]`
+  word args, and `mov al,imm`/`mov al,[b]` byte args (low byte,
+  even of a word variable; Integer vars accepted like Word).
+  Game sites: ClrScr/NoSound bare, Delay/Sound/TextColor consts,
+  2 in the body and 22 in source-emitted 1BC4h; the four
+  single-word signatures are spelled in the stub interface
+  (bare entries make TPC reject arguments with Error 85).
+  KeyPressed/ReadKey return values and never match.
+- General Write recognizer (`write_stmt`, compositional over
+  argument lists of any length): file setup, value groups
+  (string literal/variable, long variable/computed, char
+  immediate), closer-or-terminator tail. Game-wide arities run
+  from 844 bare `(S,)` and 66 bare `(L,)` through `(S,L)`,
+  `(L,S)`, `(S,S)`, `(S,L,C)`, `(L,S,L,C)` to a 12-argument
+  monster; every width is default-zero and every char value is
+  an immediate (`>`, `%`, `/`). Probes W678 prove bare-long,
+  true string pair, and string-variable forms. The old
+  per-arity recognizers are exact subsets (same addresses and
+  lengths); matches never overlap. `unit_run_coverage` proves
+  the emitter's literal premise for all three emittable units:
+  0F5D 12/12 spans, 129D 33/33, 1BC4 1/1 order-exact with zero
+  uncovered and zero cross-span records (span 1233h's 0x1186h
+  included via `(S,L)`). No unit span contains a computed-long
+  group (those live only in body/pre-entry code), so unit
+  emission needs no expression rendering.
+- Unit-emitter aiming survey (BOMBKI 0F5Dh/129Dh reached code):
+  shape-start counts are dominated by already-landed families
+  (0F5D: 124 WriteLn, 93 eq, 48 word, 15 mixed, 15 ReadLn,
+  4 Random; 129D: 245 WriteLn, 214 word, 163 eq, 77 Random,
+  10 str-assign, 1 mixed, 2 ReadLn). Counts overlap (one
+  instruction can start several shapes), so per-procedure
+  all-shapes-covered analysis is still needed, plus the
+  machinery itself: multi-procedure emission with per-procedure
+  literal runs, near-call signatures, and the whole-segment
+  byte gate. The families are no longer the gap.
+- ReadLn(Text, s) converts (30 body + 15 pre-entry plain sites):
+  the string arm (06C6h) carries a per-link conversion pointer and
+  the terminator (059Dh) per-link call displacements, so the catalog
+  gains masked fingerprints (mask bytes never compared; entry frame
+  opcode stays compared). Probes RD/RD1 prove file + string +
+  0FFh maxlen + arm + terminator + IOResult; `ReadLn(s)` without a
+  file compiles identically (TPC passes Input explicitly), so
+  emission always names the file. Every game site reads Input
+  (06A2h) into G0564h. The gate asserts each pre-entry site
+  byte-exact with TPC's discovered (not pinned) helper targets and
+  counts 3 moved fixups per site, body and pre-entry. Open: the 1
+  pre-entry plain `Read` (closer tail), 5 non-plain pre-entry
+  sites, 17 unit sites, short-string maxlens, the char arm.
+
+- Verification: `PYTHONPATH=.:tests pytest -v` passes with 188 passed
+  and 2 skipped, including the BOMBKI bundle byte/relocation gate and
+  both 7.0/7.01 scalar compile probes. Verbose CLI smokes: BOMBKI 3.0s
+  and OTCHLAN 3.9s (`de.py -v`). `git diff --check` and
+  file newline/whitespace checks pass.
+
+## 2026-10-06 - implicit standard files: WriteLn works at runtime
+
+- Converted file statements now omit the file argument when it is
+  06A2h (Input) or 07A2h (Output); anything else stays explicit.
+  Evidence chain: only disk file 007Eh is ever opened in code
+  (Assign+Reset+Rewrite run, so it works either way); the pair is
+  opened solely by the dead Crt init, exactly as stock opens the
+  standard pair; all 45 game reads use 06A2h, all 159 game writes
+  use 07A2h, zero crossing. A probe (RD4) proves `ReadLn(s)`
+  compiles byte-identically to the explicit form apart from the
+  file word, so the change is one substitution per site - same
+  class as the helper-offset moves - with zero new bytes and no
+  paragraph drift. The uses closure already covers both
+  startup-called inits in startup order (pinned by test), so the
+  only thing the dead inits still cost is the custom console
+  driver [stale 2026-10-09: the rebuilt entry calls Crt init
+  (1C0F:0x0D), so the driver installs and this cost is gone];
+  Crt routines fall back to BIOS behavior and the heap is
+  untouched by game code (no heap helpers anywhere in it).
+- TPC's Input/Output offsets move per link (they follow unit and
+  program data: 0152h/0252h in a minimal link, 08A2h/09A2h in the
+  bundle link), so the gate discovers them from the rebuilt
+  System init's Assign+Reset/Rewrite immediates
+  (`_tpc_standard_files`, Reset-first order) instead of pinning
+  them. Per-site byte asserts substitute the file word alongside
+  the helper words.
+- Runtime proof, replacing the 105 abort above: a minimal program
+  through the same toolchain prints, reads piped stdin, and exits
+  cleanly (`hello-title`, `num=42`, `got:abc` - pinned by
+  `test_implicit_file_io_runs_clean`). The rebuilt BOMBKI prints
+  its full title screen to stdout and enters its input loop
+  (original: same title to video RAM, then keyboard wait;
+  unobservable headless either way). Harness lesson: DOSBox-X
+  `< nul` swallows the rest of the shell line, so game runs must
+  redirect stdout only; host stdin stays detached.
+
+## 2026-10-06 - rebuilt EXE never runs unit inits: files stay closed
+[Superseded 2026-10-09 in the blanket form: the rebuilt entry calls System
+  and Crt inits from TPL (only game-unit init calls, if those units even
+  have inits, are still dropped - see the M1 entry). The 105 abort below
+  is already fixed by implicit files (see the 2026-10-06 standard-files
+  entry); the remaining startup gap is tracked, not optional.]
+
+- The original BOMBKI startup (cs:B0CFh) makes two unit-init far
+  calls before the main frame: `lcall 1C71h:0000h` (System init)
+  then `lcall 1C0Fh:000Dh` (Crt init). The Crt init installs the
+  custom console driver and opens the file pair: Reset(G06A2h)
+  for input, Rewrite(G07A2h) for output. Reconstruction drops
+  both calls as startup glue, and no emitted unit PAS carries an
+  `initialization` section, so TPC's startup has nothing to call:
+  the rebuilt startup is just TPC's own System init
+  (`lcall 1D4Fh:0000h`), frame, StackCheck, and body [stale
+  2026-10-09: the rebuilt entry also calls Crt init and the
+  wrapper/body calls; the dropped calls are the open M1 item].
+  The game init bodies survive as dead bytes inside the OMF blobs.
+- This is the ignored implication of the `uses` directive: `uses X`
+  means X's initialization runs before use. Our bundles link the
+  code but never run it.
+- Runtime proof (harness: probes/py/run_probe.py, DOSBox-X,
+  `< nul > out.txt`, 25 s timeout): the original runs past all
+  file I/O and waits at ReadKey (timeout, empty stdout - Crt
+  writes go to video RAM, not stdout); the rebuild aborts
+  immediately with `Runtime error 105 at 1BC4:025C.` - file not
+  open for output, on a source-emitted title WriteLn through
+  never-opened G07A2h. The Pascal path itself works (it got
+  there); only the unopened file kills it.
+- MAP check of a red herring: TPD1BC4.Globals lands at 1E15h:0052h,
+  so Pascal-side fields coincide with the absolute ds offsets
+  OMF code uses (field G07A2h at ds:07A2h both ways). No
+  split-brain; the single defect is the missing inits. OTCHLAN
+  has the same shape (1BAEh + 1B4Ch inits dropped).
+- Fix tension, for maintainer decision [stale 2026-10-09: with
+  whole-image identity as the target, restoring the startup calls
+  is required work (M1), not an optional variant]: restoring the
+  calls (stub `initialization` sections or explicit main-start calls)
+  adds bytes that move every later paragraph - incompatible
+  with the current exact-paragraph gate. Also the game System
+  init writes heap/stack state at game ds offsets that TPC's
+  own System manages differently in the rebuild, so even the
+  minimal fix (Crt init only) needs behavior verification, not
+  just bytes. Options: (a) gate-allowlisted init deltas,
+  (b) a separate runnable variant beside the byte-exact bundle,
+  (c) document the gap. No product code changed for this entry.
+- 0F5Dh multi-procedure unit emitter landed 2026-10-07 (whole-segment
+  gate green: 13kB unit byte-exact under file/helper substitutions).
+  Every inter-span run tiles byte-for-byte with string records and
+  every span is far-framed with no params, so the pilot generalizes
+  to (run, proc) repetition with per-procedure first-use-order
+  statements. New conversions: compositional write_stmt (bare Write
+  included), string-if with recursive bodies, Random, ReadLn,
+  word-copy `W := W` (probe WC). Integer if/else chains and loops
+  stay BASM - only literal-naming shapes must convert. The 8
+  `je`-over-`jmp` sites are `if S <> 'lit' then goto` shapes that a
+  pure-then reading reproduces byte-exactly (no goto support needed).
+  Two emitter bugs caught by the gate: a condition body never
+  flushed its trailing asm run (the db jump leaked past `end;`,
+  diverging both bytes and control flow), and `label` declarations
+  past 127 chars need wrapping (Error 11). Guests reference the
+  host record qualified (TPD1BC4.Globals); 1BC4h keeps hosting so
+  main is unchanged. 0F5D metric: 675 pascal / 539 asm.
+- Cross-block jumps via Pascal labels landed 2026-10-07 (main
+  fallback count 359 to 63 with the byte gate green). An asm-local
+  `@L` reference cannot cross an `asm...end` boundary (Error 82),
+  so the splitter db'd every crosser; a procedure-scoped Pascal
+  label carries jumps across freely. Probes: short/near jumps
+  across blocks are byte-exact (V1/V2/V3/LP2 in
+  probes/py/label_*_probe.py), labels may prefix `asm` blocks,
+  declaration-part labels cost nothing against statement limits
+  (DEC), and unused labels are legal (DANGL). Two probe traps:
+  `Far` is a BASM keyword (use L-prefixed names), and label
+  declaration lines need wrapping (Error 11, shared `_label_decl`
+  now in disasm.py). Two implementation traps, both caught by the
+  gate: the condition-body run must flush inside its own
+  begin/end (0F5D work), and converted edges must skip the
+  marks phase or they shadow later marks forever (an unconverted,
+  unsplit edge is an Error 82). Survivors stay db where labels
+  cannot go: calls (8), jumps TPC would shorten, cross-procedure
+  targets, and mid-run targets. `assembler;` procedures never gain
+  labels (no marks there by construction). Metric: main at
+  1002 pascal / 14604 asm.
+- 129Dh multi-procedure unit emitter landed 2026-10-07 (33 spans,
+  whole-segment gate green with only file/helper substitutions).
+  New machinery, each probe-backed: same-unit far calls rebuild as
+  `push cs` plus near call (probe FC; all 68 intra-unit calls pair
+  up, so the 3 far-unobserved spans stay referenced with no special
+  retention); string `or` chains thread je-to-then per disjunct
+  with the last jumping to the join (probe ORN; sequential
+  empty-thens would keep `74 00` per probe EMT, so the game shape
+  is definitively OR); statement folding past the line cap (probe
+  FLD); TPC's own 127-column limit replaces the conservative 120
+  for unit statements (probe LL: 127 compiles, 128 is Error 11).
+  Unit-evidenced word/integer kinds refine filler gaps
+  layout-exactly (01B4/0214 retype, 01BA-01C0 carve; conflicting
+  inferred kinds fail the span); the host record carries the
+  refinement so main is untouched. Private spans keep `far` on
+  their implementation definition (probe PV). A shared db_note
+  rule keeps reg-reg moves TPC would re-encode as data (probes
+  DU/DU8: TPC always takes the direction-clear form) - this also
+  covers the known P1 `8BD0/03C2` sites. Project changes: foreign
+  callers no longer veto candidates (0F5D calls 129D), the host
+  edge lands only on success, and host-callers stay OMF (uses
+  cycle). 129D metric: 1414 pascal / 4664 asm.
+- Real stdlib uses for Crt landed 2026-10-07: decoded and main code
+  name `Crt` directly instead of the extracted `TPD1C0F` stub, whose
+  OBJ+PAS pair survives underscore-renamed (`_TPD1C0F`) as
+  documentation only (header-marked stdlib-equivalent, never
+  linked). A spike proved the decisive property first: real Crt
+  links at its original paragraph (0x1C0F), so the exact-paragraph
+  scheme survives intact. Game code never touches Crt-owned data
+  (zero absolute references from game segments into Crt-owned
+  offsets), and the custom console driver was already dead, so the
+  only behavior delta is real Crt init running again (as in the
+  original). The gate pins Crt calls by stock name with per-link
+  discovered offsets, plus one extra startup fixup for the init
+  call. System internals stay blob-backed: helpers are not
+  interface routines, so the blob goes only with the full helper
+  conversion endgame (StackCheck, ~600 IOResult sites, arms).
+- Unknown-helper step 1 landed 2026-10-07: 072D/03BE/07BD/07FA all
+  fingerprinted (exact 16B windows, byte-identical game link vs
+  stock 7.01 maximal link in probes/py/maxref_probe.py) plus
+  `read_int_call` (85 sites: 78 plain Read, 6 ReadLn, 1 LongInt;
+  word/byte/LongInt stores) and `close_call` (2 sites) recognizers.
+  Findings: 03BE is Close (probe RD701: file, call, IOResult, no
+  store; Eof/Eoln/SeekEof are their own arms, unused by the game);
+  07BD/07FA are LongMul/LongDiv cores (dx:ax protocol, probe RD701:
+  `l := i * l` and `l := l div i` shapes); 059D/0900 stragglers
+  belong to integer-ReadLn terminators and long-scaled Random
+  (longint-expression family). The 072D selection mystery stays
+  open: identical file-plus-store skeletons compile through 06C6
+  under our 7.01 but 072D in the game link (same build string,
+  twin present but uncalled in fresh links). Conversion proceeds
+  by substitution (072D-game to 06C6-ours, file/helper words
+  remapped, stores identical) - the same standard as the WriteStr
+  helper move. Byte-store reads (9 sites, all in assembler-only
+  pre-entry) stay BASM: no byte kind is modeled, and units/body
+  only ever store words.
+- Unknown-helper step 2 landed 2026-10-07: numeric Read/ReadLn
+  converts in body (3 sites) and 129D (2 sites), all
+  terminator-form word reads from implicit Input. TPC 7.01 lowers
+  `ReadLn(Input, i)` through its own per-link integer arm in the
+  same 23-byte shape (probe RDINT in probes/py/rdint_probe.py:
+  file setup, arm, store, terminator, IOResult), so the gate
+  substitutes the arm by fingerprint name exactly like every other
+  helper move. The arm's `mov ax, imm` System-data pointer moves
+  per link (game 0764h, minimal link 066Ch, maximal link 0764h),
+  so text_read_int moved from exact to masked fingerprints (bytes
+  10-11 masked, opcode kept); the mask also fires in OTCHLAN's
+  System, whose body has zero matching sites. Close converts
+  nowhere yet (both game sites sit in assembler-only pre-entry),
+  but its recognizer is wired in body and units symmetrically.
+  Pre-entry reads (80) stay BASM: span 7D80 needs Assign
+  conversion plus plain-span extension, and its LongInt/byte
+  dests are unmodeled. Runtime proof: INTTEST reads 41 as Integer
+  and prints 42. Metric: BOMBKI (1007, 14588), 129D (1416, 4646).
+- Expression step 1 landed 2026-10-07: word/LongInt assignment
+  operators (`W := 0`, `W := A +/- C/B` incl. inc/dec +/-1/+/-2
+  spellings, `L := 0`, `L := L +/- C`, `L := L + V`; probes ARTOP
+  in probes/py/artop_probe.py, ARTOP2, ARTOP3, ARTOP4, ARUNIT).
+  Emitted: 67 body + 27 0F5D + 216 129D statements, all inline
+  (zero helper fixups, so the gate needs no relocation change).
+  Unit codegen matches program codegen per ARUNIT (the xor/call
+  after each frame is the shared StackCheck prologue).
+  Two soundness scares, both resolved: (1) a 129D span failed
+  strict emission on two dozen unnameable zero-stores to an
+  unmodeled word array (01E2-0210) - unnameable arith operands
+  now stay BASM instead of failing the span; (2) a mixed-kind
+  `G01B2 := G018E - G01B6` (integer minus word) rebuilt 40 bytes
+  long - probes ARTOP3/4 prove TPC widens mixed word/integer
+  pairs to 32-bit while same-kind pairs and all const forms stay
+  pure 16-bit, so var-var pairs convert only same-kind (the 44A6
+  mixed shapes stay bytes; the word-default model cannot tell an
+  unmarked integer from a word, and bytes decide). Metric:
+  BOMBKI (1086, 14415), 0F5D (704, 433), 129D (1676, 3966).
+  Still BASM: call-involved Random residues, shift/mul/div and
+  min/max-clamp expressions, pre-entry arith (span unlocks),
+  Assign/Reset/Rewrite/Close, boolean contexts, loops, case.
+- Expression step 2 landed 2026-10-08: then-only numeric `if`
+  conditions in the body (90 const-operand + 9 var-var sites;
+  probes COND1 in probes/py/cond1_probe.py, COND2, IF124,
+  IF124B, IF124J). Headers: mem-imm (`83/81 3e`), reg-mem
+  (`mov ax` + `3b 06`), and je-over-jmp far equality; polarity
+  table has equality kind-free with relationals unsigned for
+  Word and signed for Integer; var-var relationals need
+  same-kind pairs (ARTOP3 widening rule); high-bit imm8 only
+  spells negative Integer (COND2: 226 takes `81`, -30 `83`).
+  Bodies emit sequentially (statements, nested ifs, assembly
+  mixed under one begin/end); jumps never leave, inside labels
+  join only from within, crossing outers stay BASM. Two
+  splitter fixes came free with the family: body splits now
+  charge each break line `_BLOCK_EXTRA` (converted `if`
+  structure fragments open `asm` blocks without adding bytes,
+  and cap-riding parts failed TPC's close-time check), and cuts
+  back up past `if` bodies instead of unbalancing them (the
+  join rides the `if` line as a ref). The body _C splits grow
+  the main segment, so the 0x16F9 spot pin and the paragraph
+  identity pin went layout-relative (order + remapped word).
+  Metric: BOMBKI (1368, 14389), 2 _C procedures. Still BASM:
+  byte compares, computed-operand compares, call-involved and
+  shift/mul/div expressions, pre-entry control flow (span
+  unlocks), Assign/Reset/Rewrite/Close, loops, case.
+
+## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
+
+Each conversion landing extends this table; the test suite pins
+the current row in `test_bundle_code_ratio_pins`, so history
+here never needs re-measuring. Blanks predate that unit's
+emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at (8, 0)
+and (25, 0) throughout and are omitted.
+
+| date | landing | BOMBKI | 0F5D | 129D | 1BC4 | _C |
+|------|---------|--------|------|------|------|----|
+| 2026-10-06 | 0F5D multi-span units | (1002, 14604) | (675, 539) | - | - | 0 |
+| 2026-10-07 | 129D multi-span units | (1002, 14604) | (675, 539) | (1414, 4664) | (170, 10) | 0 |
+| 2026-10-07 | numeric Read/ReadLn | (1007, 14588) | (675, 539) | (1416, 4646) | (170, 10) | 0 |
+| 2026-10-07 | word/LongInt operators | (1086, 14415) | (704, 433) | (1676, 3966) | (170, 10) | 0 |
+| 2026-10-08 | numeric then-only ifs | (1368, 14389) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+| 2026-10-08 | repeat loops | (1376, 14347) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+| 2026-10-08 | body string compares | (1777, 13405) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+| 2026-10-08 | goto dispatch | (1801, 13242) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+| 2026-10-08 | body string assignment | (1802, 13231) | (704, 433) | (1676, 3966) | (170, 10) | 2 |
+| 2026-10-08 | unit far repeat-until | (1802, 13231) | (704, 433) | (1676, 3966) | (172, 4) | 2 |
+| 2026-10-08 | shape-first calls | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
+| 2026-10-08 | signature extractor | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
+| 2026-10-08 | signature disk cache | (1802, 13231) | (725, 376) | (1676, 3966) | (172, 4) | 2 |
+| 2026-10-08 | unit numeric repeats | (1802, 13231) | (832, 218) | (3207, 2476) | (172, 4) | 2 |
+| 2026-10-08 | emitted PAS reindent | (1802, 13231) | (832, 218) | (3207, 2476) | (172, 4) | 2 |
+| 2026-10-08 | unused label drop | (1800, 13231) | (723, 218) | (2922, 2476) | (169, 4) | 2 |
+| 2026-10-08 | unit StackCheck via S+ | (1800, 13231) | (723, 172) | (2922, 2374) | (169, 0) | 2 |
+| 2026-10-08 | interface far drop | (1800, 13231) | (723, 172) | (2922, 2374) | (169, 0) | 2 |
+| 2026-10-08 | host record to plain vars | (1800, 13231) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
+| 2026-10-08 | pre-entry plain checks via S+ | (1800, 13211) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
+| 2026-10-09 | pre-entry file statements | (1808, 13183) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
+| 2026-10-09 | pre-entry reads + div | (1879, 12704) | (723, 172) | (2917, 2374) | (167, 0) | 2 |
+| 2026-10-09 | Random +C, pre-entry Randoms | (1901, 12695) | (723, 172) | (3242, 1416) | (203, 0) | 2 |
+| 2026-10-09 | array-element byte dests | (1910, 12624) | (723, 172) | (3255, 1363) | (203, 0) | 2 |
+| 2026-10-09 | LongInt Read dest | (1911, 12614) | (723, 172) | (3255, 1363) | (203, 0) | 2 |
+| 2026-10-09 | data ownership (std files) | (1911, 12614) | (723, 172) | (3255, 1363) | (200, 0) | 2 |
+| 2026-10-10 | chunk 1-arg WriteLn + checks | (1906, 11789) | (723, 172) | (3351, 1075) | (200, 0) | 2 |
+| 2026-10-10 | then-begin fusion | (1604, 11789) | (605, 172) | (2651, 1075) | (200, 0) | 2 |
+| 2026-10-10 | and-if fusion | (1559, 11789) | (599, 172) | (2231, 1075) | (200, 0) | 2 |
+| 2026-10-10 | byte compares | (1559, 11789) | (599, 172) | (2245, 1013) | (200, 0) | 2 |
+| 2026-10-10 | unit goto-ifs | (1559, 11789) | (602, 159) | (2274, 890) | (200, 0) | 2 |
+| 2026-10-10 | forward goto-ifs | (1575, 11766) | (600, 127) | (2311, 534) | (200, 0) | 2 |
+| 2026-10-10 | signed evidence | (1575, 11766) | (600, 127) | (2406, 257) | (200, 0) | 2 |
+- Expression step 3 landed 2026-10-08: repeat loops in the body
+  (29 numeric exits plus the KeyPressed boolean; probes REP1 in
+  probes/py/rep1_probe.py and GOUT2 in probes/py/gout_probe.py).
+  Near bodies test the exit inline with a backward jump; far
+  bodies skip forward past the back-jump (always short - it only
+  clears the transfer), so the shape is uniform with size. Exit
+  relations keep the jump's taken-meaning with no inversion
+  (`jne` exits on not-equal); mem-imm equality exits occur in
+  the game (29 `jne`, one `je`), while relational, reg-mem and
+  byte far exits take the same skeleton over every taken jump
+  (probes RPFAR6/RPFARSI6/RPFARRM/RPFARBYT/RPFARNOT in
+  probes/py/repfar_probe.py, landed 2026-10-14). Computed
+  operands stay bytes. Program-exit gotos to the body's
+  own end stay legal loop content (GOUT2 compiles an inline
+  `asm` jump out of a repeat block; the `if` rules stay strict
+  there, unprobed at if-level). Bodies obey the if rules with
+  consumed origins ignored as invisible (dispatch chains and
+  sequential loops join at loop tops); strictly interleaved
+  blocks keep the later starter; a loop covering over a quarter
+  of the body stays BASM (the whole-body loop would pin the
+  split - same Error 124 as the if turn). KeyPressed resolves
+  through unit entries (bundle-only, like Crt calls) with no
+  headless runtime proof (stdin cannot signal BIOS keyboard).
+  Metric: BOMBKI (1376, 14347). Still BASM: the main loop,
+  loops escaping their outers, call/shift/mul/div expressions,
+  pre-entry control flow (span unlocks via Assign),
+  Assign/Reset/Rewrite/Close, while/for (none in game), case.
+- Expression step 4 landed 2026-10-08: body string compares as
+  `if S = 'lit' then` (158 sites; probe COND3 in
+  probes/py/cond3_probe.py). All 199 body str_eq sites hit G0564
+  against 60 code-segment record literals (none hoisted, none
+  empty, all printable); the setup and jump carry no fixups, so
+  each conversion moves exactly one relocation (the equality
+  call, System to System), counted in the gate by emitted text
+  minus pre-entry cond_sites. je-over-jmp far lowers test
+  equality into the body; the uniform `WYJSCIE`-to-F5C2
+  `jne`-over sites are `if = then goto End` dispatch needing
+  goto support (left as instructions, already readable), and
+  or-chain disjuncts provably never convert alone (their
+  terminal jump always escapes a single-statement body).
+  Literals stay as db records while TPC hoists per-procedure
+  copies - sound and gate-verified, at the cost of duplication.
+  Metric: BOMBKI (1777, 13405). Still BASM: goto dispatch,
+  or-chains, body writes/mixed/string-assigns, pre-entry span
+  unlocks via Assign, Assign/Reset/Rewrite/Close, loops
+  escaping outers, case.
+- Expression step 5 landed 2026-10-08: the `WYJSCIE`-to-F5C2
+  goto dispatch as `if S = 'lit' then goto LF5C2;` (23 of 29
+  sites; probe GOTOP in probes/py/goto_probe.py). Detection
+  extends the string-compare scan: `jne`-over-`jmp` where the
+  jne jumps exactly over a 3-byte non-relocated E9 jmp whose
+  target is the body end. The body-end tail carries both
+  labels: asm-local `@LF5C2` for the main loop's short `je`,
+  Pascal `LF5C2:` (in _C1's label declaration) for the gotos,
+  so every goto edge stays inside the last statement part.
+  Only an Error-124-fitting suffix converts: the boundary is
+  the earliest dispatch line whose splitter range-chain
+  pullback still meters at or under _STMT_TARGET (the first
+  sites sit in repeat/if nests whose chain result overflows,
+  so the 6 pre-boundary sites revert to their nine original
+  instructions and their jmps db-fallback exactly as before).
+  Each converted site moves the same single equality-call
+  fixup as a then-block compare, counted in the gate by
+  emitted text (287 `=` / 6 `<>` body+pre-entry ifs, 181
+  converted body compares). Metric: BOMBKI (1801, 13242).
+  Still BASM: or-chains, body writes/mixed/string-assigns,
+  pre-entry span unlocks via Assign, Assign/Reset/Rewrite/
+  Close, loops escaping outers, case.
+- Expression step 6 landed 2026-10-08: the single body string
+  assignment as `G0564 := 'ZDOLNOSCI';` (0xECA7, probe WLBODY
+  in probes/py/wlbody_probe.py). Same 19-byte bounded-copy
+  shape, commitment rules, and single-fixup ledger treatment
+  as the pre-entry assign; no label references, so the
+  splitter only re-cuts (the goto suffix refits at 23).
+  Metric: BOMBKI (1802, 13231).
+- Body WriteLn/Write STAY BYTES: the 64KB code segment is
+  full (Error 48). The body holds 230 `WriteLn` + 29 mixed
+  `Write` sites (all file 07A2h, all literals known records;
+  probe WLBODY proves the skeletons), but TPC hoists a pool
+  copy of every converted literal per using procedure (probe
+  POOL in probes/py/pool_probe.py), and the rebuilt main
+  segment sits at 63504/65536 bytes. The writes demand
+  ~8.3KB of new pools (marginal over the compares, which
+  share one literal: _C0 ~1612, _C1 ~6731) against 2032
+  bytes of headroom, and TPC rejects the bundle. Partial
+  families are no landing: subset states break the goto
+  suffix selection (a 20-site trial fails the split with an
+  irreducible edge). Paths forward are maintainer decisions:
+  drop dead db records and re-pin the pre-entry (breaks item
+  2's original-offset invariant), or model the segment budget
+  for stable capacity-bounded subsets.
+- Body `or` chains STAY BYTES: no TPC formulation matches.
+  The two G0564 chains (8 disjuncts at F11A, 2 at F57F) end
+  in short `jne` to the join, but TPC lowers `or` with a
+  `je`-to-join terminal for a `<>` disjunct on both 7.0 and
+  7.01, with and without `not` (probe ORCHAIN in
+  probes/py/orchain_probe.py). `case` cannot byte-match the
+  numeric cmp-chains by construction, and the lone body
+  KeyPressed site needs Crt entry names on the body path
+  (item 5). Still BASM: or-chains, body writes/mixed,
+  pre-entry span unlocks via Assign, Assign/Reset/Rewrite/
+  Close, loops escaping outers, case.
+- Expression step 7 landed 2026-10-08: far-form boolean
+  repeat-until in 1BC4 (`repeat tune until KeyPressed`,
+  probe REPEATFAR in probes/py/repeatfar_probe.py). A body
+  past the short-jump range cannot close with short
+  `je`-back, so TPC exits forward over a near back-jump
+  (`jne`-over plus `jmp`-back, the latter always short to
+  clear); the short repeat, while-break (trampoline), and
+  bare-goto (`je`-over) lowerings match nothing in the game.
+  The unit emitter gains repeat support (new `repeats`
+  shapes with top/test guards and a `repeat` marker, same
+  body rules as the main-block loops); the 1BC4 whole-segment
+  gate verifies it byte-exact with no gate change. Metric:
+  BOMBKI unchanged (1802, 13231), 1BC4 (172, 4). Still BASM:
+  or-chains, body writes/mixed, pre-entry span unlocks via
+  Assign, Assign/Reset/Rewrite/Close, loops escaping outers,
+  case. ReadKey stays unobserved everywhere: nothing to
+  convert.
+- Shape-first call matching landed 2026-10-08 (the rule: never
+  match non-exceptional library functions explicitly). `crt_call`
+  now selects armless/word/byte from the setup bytes with the
+  name resolving second from the call address; stock-known
+  names corroborate their family, custom entries convert with
+  `custom=True` (the unit path - 21 bare inter-unit calls in
+  0F5D, gate-verified with no gate change). The main block
+  keeps stock-only (its link machinery renders unit calls
+  address-first; ~90 new statement marks would destabilize the
+  Error-124 split - proven by the irreducible edge a trial
+  hit). Boolean loops resolve through `boolean_call`
+  (signature table, currently KeyPressed) in both the body R1
+  and the unit repeat paths. Compiler intrinsics (Write/Read,
+  string ops) stay fingerprint-matched: their lowering is
+  genuinely special. Metric: 0F5D (725, 376); all other units
+  unchanged.
+- Signature extractor landed 2026-10-08 (the rule, completed:
+  no routine catalogue remains). New `tpdecomp/extract_signatures_from_tpus.py`
+  parses every supplied 7.x library unit for procedure
+  declarations (names, entries, parameter tags, result tags,
+  callee cleanup) and emits deterministic sorted records with
+  provenance. Type tags proved to be compiler-assigned IDs
+  stable across all bundled builds (Byte/Word/Integer/Boolean/
+  Char anchors, pinned by test_anchor_type_ids_stable); only
+  scalar anchors resolve to names, the rest stay opaque.
+  Consumers: `boolean_call` resolves Boolean-ness from result
+  tags (the `_CRT_BOOLEAN_RESULTS` set is gone), `crt_call`
+  corroborates declaration count and cleanup (the `_CRT_*`
+  family sets are gone), stubs spell signatures from extracted
+  types with positional names (`Delay(A: Word)`; the
+  `STOCK_SIGNATURES` catalogue is gone). Custom-unit calls
+  need nothing: shapes match, names come from addresses,
+  arities from bytes. Metric: unchanged everywhere
+  (1802, 13231) / (725, 376) / (1676, 3966) / (172, 4).
+- Signature disk cache landed 2026-10-08: extraction persists
+  to build/signatures.json with a provider-hash manifest and
+  reuses it while every hash matches (atomic saves, silent
+  fallback to live extraction); de.py
+  --force-extract-signatures re-extracts unconditionally.
+  Metric: unchanged everywhere.
+- Numeric repeat-until landed in units 2026-10-08 (12 in 0F5D
+  plus 1 in 129D as `repeat body until G01D6 <> N` / `= 1000`).
+  Same exit shape the main block converts (R2 taken-meaning
+  and signedness via the shared `repeat_cond_text` helper),
+  with unit-side top/body rules in a shared `loop_ok` closure
+  plus strict range-crossing rejection (the main block drops
+  the outer instead - units stay bytes). A span-fail lesson:
+  loop bodies legitimately contain inner jumps, so repeat
+  ranges stay out of the no-branch-inside check `loop_ok`
+  already governs. A widening fix: mixed word/integer var-var
+  `=`/`<>` widens to 32-bit under TPC (the 129D P44A6
+  `G01D6 <> G01DA` site emitted a 15-byte long compare for 5
+  bytes of word compare, shifting the whole segment tail -
+  ARTOP3 for comparisons), so only same-kind pairs convert,
+  in the shared helper (the main block had the same hole with
+  no sites hitting it). A
+  disambiguation fix: numeric `if` headers must take no jumps
+  out of their bodies (main-block `consider` rule), else they
+  eat repeat tests and unravel loops into if-plus-stranded-jmp
+  (byte-exact but unfaithful - the 12th 0F5D loop came back
+  this way). Four exits stay bytes (the trio jumping to the
+  shared epilogue, one outside-joined top). The
+  whole-segment gates verify byte-exact with no gate change.
+  Metric: 0F5D (832, 218), 129D (3207, 2476).
+
+- Emitted PAS reindentation landed 2026-10-08
+  (`tpdecomp/reindent.py`, wired at both emission points).
+  Whitespace-only, never dedents; closers align with their
+  opener and unbraced `then` bodies gain a level. Two fixes
+  before landing: the opener set narrowed to what the emitter
+  produces (`begin`/`asm`/`repeat`) - a broader set read the
+  `var`-section layout note's `with` as a block and shifted
+  every later line by +2 - and the nesting scan blanks
+  multi-line `{...}` plus `(*...*)` with cross-line state, so
+  comment prose never shifts depth. TPU outputs are a fixed
+  point (0 lines move); BOMBKI ratios identical
+  (1802, 13231), (832, 218), (3207, 2476), (172, 4); the
+  whole-segment bundle gate rebuilds byte-identical. Count
+  pins now match with `^\s+`; the pilot `repeat` body pins
+  its new 4-space indent.
+
+- Unused Pascal labels dropped 2026-10-08 (365 lines: 2 main,
+  102 in 0F5D, 261 in 129D, 2 in 1BC4 - whose tune-loop unit
+  is label-free now). Two origins: converted shapes consume
+  their referencing jumps (condition skips, repeat exits),
+  and chunking turns cross-procedure jumpers into db data -
+  either orphans the placed label. Units track labels an
+  emitted BASM jump references (`used` in `_emit_span` flush)
+  and undeclare the rest; the main block prunes `plabel`
+  lines with no textual reference per procedure group
+  (`_drop_dead_plabels` after `_asm_groups` - comments and
+  asm-local `@L` uses never count, cross-group would be
+  Error 82). An early count masked dead labels sharing hex
+  with `@L` locals (129D read 57, true 261). Labels emit no
+  code, so the bundle gate rebuilds byte-identical with no
+  gate change. Metric: (1800, 13231), (723, 218),
+  (2922, 2476), (169, 4).
+
+- Unit StackCheck prologues regenerate via ambient {$S+}
+  2026-10-08 (46 sites: 12 in 0F5D, 33 in 129D, 1 in 1BC4 -
+  1BC4 carries no asm at all now). Probe STACKCHECK in
+  probes/py/stackcheck_probe.py proves TPC generates the
+  identical `55 89 E5 31 C0 9A` prologue for a far procedure
+  mixing asm and Pascal (S- control skips the pair); the
+  emitter drops the hand-emitted pair per span (unanimous
+  helper per unit, else the old shape stays) and emits
+  directive transitions only - S+ is the default, so a fully
+  checked unit carries no directives at all, and no dead
+  restore precedes `end.` A span that was exactly
+  frame-check-epilogue (129D 9263, 12 bytes) stands empty.
+  The gate pins TPC's own 02CDh (same System layout in this
+  link, so only the segment word moves blob-to-stock with a
+  real reloc). Metric: (723, 172), (2922, 2374), (169, 0).
+  Remainder of the TPDR1C71 ditch: Write/Read helper arms
+  (blocked on the segment-budget decision), the SSeg-x80 and
+  one-off stragglers (survey first), and main's 18 checks.
+
+- Remaining System-blob reference survey 2026-10-08 (C in the
+  TPDR ditch sequence; 2215 refs: units nearly clean, main
+  holds 2122). Units: 0F5D and 1BC4 reference the blob zero
+  times; 129D keeps 93 `random_limit` (0BE4h) sites with
+  unmodeled destinations (77 Random convert; residue needs
+  dest-kind modeling, same class as TODO's Read-dest item).
+  Unit `str_eq` (257 sites) converts wholesale - no residue.
+  Main 02CDh x18 sits in `assembler;` chunks (explicit bytes,
+  TPC builds no frame there): KEEP. Convertible, scoped:
+  file Assign (02E6h x2), Reset/Rewrite as distinct entries
+  (0364h/0369h), Close (03BEh x2) plus 80 pre-entry reads
+  (072Dh x80 and kin, all pre-entry; body holds only the 3
+  converted int-reads) - exactly TODO item 4's file family
+  (needs Assign conversion with plain-span extension); and
+  long_mul/long_div x1 each (full LongInt expression shapes
+  with word stores - needs a lowering). Public-name renames
+  stay off (17 of 19 called offsets have no public
+  entry; 059Dh fingerprints as `text_readln` while another
+  build's table calls it ParamCount - fingerprints rule).
+  Everything else (Write bulk x1926, Read residue, or-chain
+  `str_eq` x66) is the blocked B endgame.
+
+- Interface `far` directives dropped 2026-10-08 (probe FAR in
+  probes/py/far_probe.py: an interface-declared procedure
+  compiles far implicitly, `5D CB` with no directive, exactly
+  like the originals that lack it; a private procedure without
+  one goes near, `5D C3`). Only the three implementation-only
+  spans keep `far`; externals and callers are untouched. The
+  gate rebuilds byte-identical with no gate change. No metric
+  effect (declaration lines still count).
+
+- Host record rewritten to plain vars 2026-10-08 (shared
+  single-holder tiling, not shared record: one unit declares
+  the model as ordinary interface `var`s, guests and main
+  name them qualified one level up - `TPD1BC4.G0052`).
+  Interface plain vars are visible cross-unit, so sharing
+  never needed the wrapper; `packed` never mattered either
+  (no odd-start multi-byte item exists - the single size-1
+  filler sits odd with even after it - and probe VARLAYOUT in
+  probes/py/varlayout_probe.py pins record-vs-plain relative
+  layout). Per-file layouts were refused first (probe
+  concatenation: identical 10-byte models land 10 apart in
+  link order, so each module's offsets are link-positional),
+  then allowed in the single-holder form actually landed -
+  which the measured ref spreads also force (main spans
+  0x54..0x68C, units interleave fully; no disjoint tiling
+  covers every module's refs). Shorter names unwrap 5
+  previously-folded continuation lines. Metric: (2917, 2374),
+  (167, 0); gate green with no gate change.
+
+- Pre-entry plain-span StackCheck prologues regenerate via
+  ambient {$S+} 2026-10-08 (10 sites; probe NEARCHECK in
+  probes/py/nearcheck_probe.py proves the near form emits
+  the same far-call `55 89 E5 31 C0 9A` prologue). Frame
+  placement is S-invariant (S only appends the check), so
+  dropping the opening pair wherever it leads the code is
+  safe; directives are transitions across chunk and plain
+  procedures with the main block restoring at the end. The 8
+  assembler-chunk checks stay explicit (no TPC frame there).
+  TPC's check sits at its own 02CDh, so only the segment
+  word moves with a real reloc, pinned per span like units.
+  Metric: BOMBKI.PAS (1800, 13211).
+
+- File-statement shapes landed as recognizers 2026-10-08
+  (output-neutral foundation for the pre-entry backend).
+  Probe FILEIO in probes/py/fileio_probe.py drives Assign,
+  Rewrite, Reset and Close on Text files and pins the
+  templates: Assign aims a `push cs` name pointer at the
+  Assign core with no trailing check; Reset and Rewrite
+  share the open body through entries five apart (0364h and
+  0369h in BOMBKI - Rewrite is the upper one), each with
+  the I/O check after like Close. The `file_open` catalog
+  name split into `file_open_reset`/`file_open_rewrite`
+  (entry-specific fingerprints); `assign_call` and
+  `reset_rewrite_call` in disasm.py mirror `close_call`'s
+  contract (structural match, semantic checks left to the
+  emitter). BOMBKI anchors: 2 Assigns, Reset+Rewrite on the
+  disk file. Emission waits on the pre-entry statement
+  backend (assembler chunks hold every site today).
+
+- Pre-entry file statements landed 2026-10-09 (6 sites: two
+  Assign('pliki.tpu'), Rewrite+Reset opening the disk file,
+  two Closes - offsets 02E6h/0364h/0369h/03BEh hold zero blob
+  refs now). The chunks holding them emit as mixed
+  begin/end procedures (`_asm_groups` converts any piece with
+  statements, not just plain ones); each converted piece
+  inserts a TPC frame, shifting downstream pre-entry offsets.
+  Gate consequence: the exact-equality pre-entry reloc set
+  became a paired-delta map (counts equal, insertions only,
+  order preserved; runs 0/+3/+4/+7/+8 here), and every
+  positioned gate read anchors at a site's own segment-word
+  reloc - never interpolating across a run boundary, whose
+  exact position between relocs is unknowable. Hoisted-pool
+  literal pointers (WriteLn/mixed/cond/assign/site names) move
+  with the pool: position discovered from the rebuilt image,
+  content pinned (length byte plus text). Metric: BOMBKI.PAS
+  (1808, 13183).
+
+- Pre-entry numeric Reads and the LongInt div-assign landed
+  2026-10-09 (70 `Read(TPD1BC4.G007E, G)` statements plus
+  `G021A := G021A div G018C;` - blob offsets 072Dh and 07FAh
+  drop to 10 and 0 refs; the 10 left are unmodeled
+  destinations: 9 byte reads and one LongInt double-store,
+  both outside the word-arm contract). Probe RDPLAIN in
+  probes/py/readplain_probe.py pins both TPC templates
+  byte-against the game shapes (the plain `Read` ends with
+  the Write closer plus IOResult, never probe-verified
+  before; the div template sign-extends the Integer source
+  into the cx:bx divisor). Gate hardening: the converted
+  statement set changes which System blocks TPC links, so
+  per-link helper offsets drift (str_insert moved off 07D7h,
+  str_eq off 08AEh) - every helper pin in the positioned
+  asserts is now discovered by fingerprint from the linked
+  System instead of a measured constant. Metric: BOMBKI.PAS
+  (1879, 12704).
+
+- Random `+ C` and pre-entry Randoms landed 2026-10-09 (probe
+  RNDADD in probes/py/rndadd_probe.py: `add ax, imm16` after
+  the helper call, `+ 2` stays the double `inc`; the
+  recognizer now returns the addend, both emitters render
+  `+ C`). Conversions cascade: 78 newly-named stores in
+  129D unlock 94 door-chain ifs plus zero-stores and label
+  decls (129D (3242, 1416)), 9 pre-entry sites convert
+  through the mixed-piece path, and the refined model names
+  G01E2..G0210 in 1BC4. 129D keeps 15 unmodeled Randoms
+  (long-scaled results) and main 3 (2 long-scaled, 1
+  outside-joined top). Metric: BOMBKI.PAS (1901, 12695).
+
+- Perf run 2026-10-09: smoke 4.4s to 2.2s, byte-identical PAS
+  (single-file diffed; bundle units diffed; both suites green).
+  Two changes: (1) memoize the pre-entry pipeline -
+  `_pre_entry_segments` recomputed 16x per run (once per site
+  finder; each new conversion family had added another full
+  segmentation pass), now `lru_cache` hit 15/16, plus direct
+  caches on `_procedure_spans` and `_pascal_string_runs`
+  (pure functions; callers only read - the disassemble memoize
+  test already pins the no-mutation contract for Insn, and
+  container audits show reads only); (2) `_try_pascal_label`
+  three full scans collapsed into one collection pass
+  (validate plus locate together, re-render over collected
+  indexes - exact precedence preserved). Declined, measured:
+  recognizer dispatch tables (all 16 shapes flat at ~1.3us,
+  no dominant candidate), loop-to-single-pass splitter
+  rewrite (real restructuring risk for ~0.1s), sweep Cs
+  sharing (19 inits left, negligible), string-run bisect
+  (runs once now). New floor near 2.0s: unique Capstone
+  decodes plus splits/recognition/var-model, all single-pass.
+
+- CLI liveness 2026-10-09: a compact `tpdecomp: <input>` banner
+  line leads on stderr (stdout stays PAS), and `analyse()` takes
+  an opt-in progress callback announcing the main-segment
+  disassembly - the long silent stretch - as a sub-phase (never
+  a major: the phase-list pin is untouched). Both proposals, no
+  behavior change by default (library stays silent without the
+  callback; --detect keeps its own line).
+
+- Terse dots hue-cycle 2026-10-09: `_hue_dot(n)` paints each
+  dot truecolor at 30 degrees per call mod 360 (twelve hues,
+  reset after every dot), gated on a live stderr without
+  NO_COLOR or dumb TERM so pipes stay plain. Pinned by unit
+  (exact red/green/blue/yellow escapes plus the 13th-equals-
+  first wrap) and by TTY-stub integration (codes present,
+  absent under NO_COLOR and dumb).
+- Full CLI color 2026-10-09: the banner runs the brand
+  across the full hue wheel (45 degrees per character) with
+  a white filename; verbose lines paint gray
+  `[time]`, cyan step (hue 180) and yellow numbers (hue 60,
+  standalone decimals only so hex never fragments); summaries
+  and the per-unit report whiten filenames with yellow
+  numbers. One hue converter serves all (`_hue_esc`);
+  `_color_verbose` is pure and pinned, `_color_enabled`
+  replaced the dots-only gate.
+
+- Array-element byte destinations landed 2026-10-09 (probe
+  ARRSTORE in probes/py/arrstore_probe.py: `B[i] := Random(N)
+  + C` and `Read(T, B[i])` compile to plain absolute byte
+  stores, the constant index folded into the address, so the
+  bytes match a scalar store and only the rendering changes).
+  `random_call` now accepts the `a2` store with the width
+  riding along untouched (callers tell word from byte by the
+  offset); `_byte_arrays`/`_array_element` map `bytes`-kind
+  items to indexed names, qualified with the unit prefix like
+  scalars. Two widening traps fixed together: unit evidence
+  notes only `a3` stores as words (a byte store is not word
+  evidence), and `refine_global_items` skips `bytes` items
+  instead of failing the whole refinement (either alone lost
+  every unit-evidenced word and collapsed 129D to OMF).
+  Conversions: 11 `Random` stores in 129D, 9 pre-entry reads
+  (8 `Read` plus the terminator-form `ReadLn` at 853Ah, whose
+  gate row patches the `text_readln` closer); 4 expression-
+  inline 0BE4h sites stay bytes. Metric: BOMBKI.PAS
+  (1910, 12624), TPD129D.PAS (3255, 1363) (70.5% pas).
+
+- LongInt `Read` destination landed 2026-10-09 (probe RDLONG
+  in probes/py/rdlong_probe.py: stock TPC lowers `Read(T, L)`
+  to the same skeleton as word reads - file setup, the
+  `text_read_int` arm, then the `mov [L], ax` + `mov [L+2], dx`
+  store pair, Write closer, IOResult; 27 bytes vs 23). One
+  site (@0x7f89 into G021A, feeding the div-assign). Qualifier
+  takes modeled `long_names` dests, the pre-entry emitter
+  renders them, units needed nothing (their branch already
+  accepted `long`). Gate hardening: the trailing-pair patch
+  went length-relative (calls start at length-10/length-5 in
+  both templates). The 072Dh blob ref drops to zero. Metric:
+  BOMBKI.PAS (1911, 12614).
+
+- Correction 2026-10-09: the "structural limit" entry above
+  claiming whole-image byte-perfection is not reachable with
+  stock TPC 7.0 is wrong. The maintainer has done a
+  byte-perfect reconstruction of BOMBKI, so the segment map
+  (System in its own segment), linked unit inits, and exact
+  relocations are all reproducible through the stock
+  toolchain - the pipeline just does not know the recipe yet.
+  That entry's conclusion is refuted; its raw observation
+  (the current bundle link inlines System code into the main
+  segment) stands only as a description of what the present
+  pipeline produces. Working target is full whole-image
+  identity; open question is the exact build recipe (units,
+  link order, TPC flags, TURBO.TPL), not possibility.
+
+- TPC 7.01 link order owned 2026-10-09 (probe LINKORDER in
+  probes/py/linkorder_probe.py, MAP-verified): the program
+  links first, then units in REVERSE uses order, implicit
+  System always last. `uses UA, UB` -> UB, UA, System;
+  swapped uses swap the segments; a transitive dep changes
+  nothing observable; a unit nothing references STILL links
+  (uses means link, unconditionally). Consequences. (1) The
+  BOMBKI bundle order is already correct - today's MAP reads
+  Bombki, TPD0F5D, TPD129D, TPD1BC4, Crt, TPD1C71, System,
+  matching the original minus one segment - so no link-order
+  change is needed and probe V1 stands; stub units' ascending
+  uses clauses do not disturb global placement (MAP proof).
+  (2) System gets its own segment automatically: the old
+  "inlined into main" reading was wrong. The real extra is
+  the phantom TPD1C71 segment (3552 bytes, our OMF object of
+  the original System bytes) sitting between Crt and System
+  and pushing System 1C71h -> 1D74h. It dies only when
+  dropped from every uses clause, and uses-means-link makes
+  that exactly the conversion endgame (last TPDR1C71 asm ref
+  converts -> stub drops -> map is original).
+- Whole-image gap decomposed 2026-10-09 (same survey,
+  probes/py/segmap_survey.py): System 28/3456 bytes differ
+  (0.8%, subset/init drift, converges with conversions);
+  Crt 154/1568 (9.8%: phantom-shifted segment words plus
+  data pointers - original opens game Text vars 0x6a2/0x7a2
+  where rebuilt opens Output 0x9b6); rebuilt DGROUP matches
+  the model exactly (0 mismatches on all 103 named vars;
+  System data 0..0x50, ours, then Crt data with
+  Input@0x8b6 Output@0x9b6); main +592 with relocs -5 (the
+  separate wrapper story). New load-bearing fact:
+  code-embedded DS offsets couple data layout to code bytes,
+  so re-measuring the data base and fillers (TODO item 2) is
+  on the critical path, not cleanup. Neither 7.0 nor 7.01
+  reproduces Crt/System today - consistent with subset plus
+  data drift, no toolchain change indicated. Open: the
+  Crt+0x0D routine identity (game-Text vs Output); decisive
+  experiment is a routine-aligned diff against the TPL Crt
+  symbol map, not more byte staring.
+
+- Data ownership landed 2026-10-09 (`_undeclared_data` in
+  tpdecomp/reconstruct.py, applied to the host record in
+  project.py): standard files (Text offsets pushed as file
+  operands but never Assigned - pre-entry and every game span
+  scanned, only kind `text` drops) and foreign-unit filler
+  (offsets foreign segments reference with no game reference
+  anywhere) emit no declaration. Names stay intact, so every
+  statement keeps resolving; only DS bytes drop. BOMBKI drops
+  532 bytes (Input/Output texts plus the 20-byte Crt-data
+  filler at 0x68e). Ledger proof (probes/py/imagediff_ledger.py,
+  RELOC vs CONTENT split): units and stdlib go to CONTENT 0
+  (0F5D/129D/1BC4/Crt/System diffs are now relocation-site
+  words only - the phantom and data shifts, both structural);
+  main keeps CONTENT 16792 plus 592 size and is now the entire
+  remaining gap. The gate's file_map ({0x6A2: input,
+  0x07A2: output}) already knew the pair; the model just
+  refused to learn it. Single-file reconstruct() is
+  untouched (its var section still declares the pair) -
+  follow-up when that path targets linking.
+
+- Main attribution 2026-10-09 (probes/py/maincontent_classify.py):
+  the 16792 CONTENT bytes are dominated by misalignment cascade
+  (data-soup regions never realign after insertions - only 16
+  context-anchored tiny runs in the whole segment). Insertions
+  found: +6 wrapper frames (~20B), one extra Error124 piece
+  split, entry-stub delta (orig IP b0cf, rebuilt f7e9).
+  Converted regions contribute zero (gate-exact), unconverted
+  asm is verbatim. Anchored classes: literal-pool offsets
+  (`mov di` code-pointer words shifting with pool placement -
+  converge with sizes) and pool-length bytes in PREFIX_13's
+  string pool (record set/order/boundaries still open).
+  Retrospective: the Crt+0x0D routine is Crt's INIT - the entry
+  stub calls 1C0F:0x0D right after System init, and init does
+  Reset/Rewrite on Input/Output. That single fact explains the
+  Crt file refs, the Crt data-then-files layout, and why Crt's
+  diffs were data pointers: linked Crt init references the
+  pair wherever TPC puts it.
+
+- M1 entry anatomy closed 2026-10-09 (probes/py/entry_piece_survey.py):
+  inits, frame and check match modulo the phantom segment; the
+  original then calls System:0xC79, span1, Crt:0x31a, span11,
+  span18 and falls through into 16KB of inline body, while ours
+  calls PREFIX_01+2E9/PREFIX_03+4FE/PREFIX_0A/PREFIX_12+186h,
+  PREFIX_13, _C0, _C1 into a 55-byte main. System:0xC79 seeds
+  RandSeed from the DOS clock (sole caller is the entry) - the
+  source is missing `Randomize;`. Crt:0x31a is the ReadKey
+  routine (BIOS int 16h plus the 0x69f flag, sole call site is
+  main start) - the source is missing a bare `ReadKey;`. Both
+  are single-far-call shapes: probe, then recognizer plus gate.
+  Topology: TPC lays entry-first-fallthrough whenever the main
+  block is inline (minimal-program probe) - our entry-last
+  follows from the _C0/_C1 split, and the begin-call mechanism
+  itself is necessary (unreferenced procedures vanish from the
+  link, probe DEAD in this session plus recorded probe KEEP).
+  Frames align 19/19 on spans; only _C0/_C1/entry are extra.
+- M6 split cause found 2026-10-09: forcing one body group gets
+  a genuine Error 124 (line 14235), so the metric stands. In
+  bundle configuration the merged body meters 43558 against
+  32700 (without unit matching it is one group at 30334): the
+  unit-call marks plus the db-fallback cascade they force are
+  the excess. Lesson recorded: `import tpdecomp.reconstruct
+  as R` binds the reconstruct FUNCTION (package attribute
+  shadowing), not the module - patching `_STMT_TARGET` on it
+  silently does nothing; use importlib for module patching.
+  Next: calibrate TPC's true db-line cost (the model charges
+  80+ per wrapped line and admits the distortion); if cheaper,
+  the split may be artifactual and the body inlines.
+
+- M1 entry statements landed 2026-10-09 (probes RANDRKEY in
+  probes/py/randrkey_probe.py plus the recorded CRT probe:
+  `Randomize;` is one bare far call to the C79-shape core,
+  bare `ReadKey;` one far call to Crt:0x31a). `split_main`
+  eats the extended startup triplet only for init-shaped far
+  calls (same low-offset rule as unit_init_entries);
+  game-shaped calls fall into the body, where the Randomize
+  core is fingerprinted (`randomize`, masked past its retf)
+  and converts alongside the existing Crt path. The span1
+  near-call converts through the piece-call machinery, so its
+  keep-alive begin-call drops out with zero net bytes. Gate:
+  the moved fixup is tallied (`converted += 1`); Crt and
+  repeat/Delay/ClrScr cascades balance by construction
+  (original-mapped targets already match). Two traps met on
+  the way: the emitter's consumed-whitelist needed the new
+  site dict (recognizer fired, nothing emitted), and
+  `import tpdecomp.reconstruct as R` binds the function, not
+  the module (see the M6 entry) - a forced-merge trial on the
+  wrong object "proved" nothing.
+
+- `crt_call` generalized to `trivial_call` 2026-10-09 (pure
+  rename, byte-identical bundle hash before and after): the
+  0/1-argument far-call recognizer never was Crt-specific -
+  shape is arity, names come from addresses, signatures
+  corroborate, and the custom path already served game units.
+  The main/units asymmetry stays, stated as splitter mechanics
+  (marks destabilize Error-124) rather than library privilege.
+
+- Library handling de-specialized 2026-10-09: `crt_call` is now
+  `trivial_call` (pure rename, byte-identical bundle hash) and
+  `crt_sites` is `trivial_sites` - the 0/1-argument shape catalog
+  never was Crt-specific. Demotion no longer lists libraries:
+  a stock-matched unit links as the real thing exactly when
+  every observed entry resolves to a stock name (the traced init
+  needs none); P-numbered entries keep the segment OMF-backed.
+  The old list would have demoted a patched-but-init-matched
+  unit; the new rule keeps it. BOMBKI 1C0Fh demotes identically
+  under both rules (all non-init entries named).
+
+- Correction 2026-10-09: the code-segment "budget decision"
+  (drop dead db records vs capacity-bounded subsets) was a false
+  choice - there are no dead db records. Every db byte is live
+  original content, proven by the hand reconstruction accounting
+  for all of it, so dropping was never an option. The ~8.3KB
+  pool pressure is a partition artifact: the original is 19
+  framed pre-entry procedures plus one inline body (frame census:
+  zero body frames), so TPC hoists body literals once, while our
+  _C0/_C1/PREFIX_13 split hoists them three times over plus
+  wrapper overhead. The work item is matching the original
+  partition (inline the body per M6), after which pools land
+  once each and the segment converges to 62928. Progress
+  measures as main size trending down to it, not as budget
+  remaining.
+
+- Body `or` chains landed 2026-10-09 (probe ORCHAIN in
+  probes/py/orchain_probe.py, rewritten when the old negative
+  proved artifactual): plain `or` of `=` disjuncts lowers to
+  `je`-to-body per disjunct plus a `jne`-to-join terminal with
+  fallthrough into the single body - the game shape at both
+  counts (F57F x2 single-line, F11A x8 folded past the
+  127-column cap via `_fold_call`). The old probe tested a
+  `<>`-terminal chain, whose equal-outcome is the join, so its
+  `je`-terminal was the same rule, not a mismatch. Main-block
+  emission reuses `consider` plus an or_folds map (folded
+  headers stay atomic on the first line's forward ref; only the
+  head carries the statement); a new `_Line.cont` flag keeps
+  continuations as Pascal text through `_asm_block`. Gate:
+  each disjunct moves one str_eq fixup (10 total, tallied).
+
+- Error-124 recalibration landed 2026-10-09 (probes COSTASM,
+  COSTDB, COSTSTMT, COSTBEGIN, COSTLIT, COSTLABEL, COSTIF,
+  COSTSTRIF, COSTDISTSTR, COSTIDENT in build/tmp/): per-kind
+  line bases (insn 2.0 + 0.5/byte, data bytes + 1.5, bare
+  begin/end 3.5), _STMT_EXTRA 8.0 to 5.0, _BLOCK_EXTRA per asm
+  run 6.06 (runs mirror _asm_block), label definitions 1.9
+  (labeled nop pairs meter 5.92 vs 2.50 plain), numeric if
+  headers 13.0 (empty-numeric meters 21.55 vs a 21.7 base),
+  string if headers 18.3 (shared- and distinct-literal variants
+  both threshold at 858, so pools are free and each meters
+  38.18 vs the 31.9 base), identifier characters free
+  (short/long names both threshold at 2712). `_elide_braces`
+  drops begin/end around single leaf statements. A single
+  merged body part cannot link however the model counts (its
+  true cost exceeds the cap - forced merges genuinely
+  Error124), so the merge goal is dropped in favor of the
+  fewest trial-linked parts.
+- Far-goto feedback landed 2026-10-09: the dispatch thicket
+  (23 `if G0564 = '...' then goto EXIT` over 5600 lines, all
+  reaching the body end) pins every cut up to the overflow
+  frontier - a Pascal goto cannot cross a statement part - so
+  the splitter names the pinning heads (`_BlockedByFarGoto`)
+  and the body rebuilds with those heads as assembler bytes
+  until it splits (bounded by the head count; bytes never
+  change). The cut scan takes the nearest valid cut (nearest
+  range head, per-landing span checks over prefix sums).
+  Body lands as two trial-linked parts (28066 + 5683); eq-if
+  count 287 to 264, all 23 far exits dissolved.
+- Unit numeric `or` chains landed 2026-10-09 (probes JEOR/JEOR3
+  in probes/py/jeorfull_probe.py): the 129D dispatch ladders
+  (49E1 region and twins) test one variable against successive
+  constants with a shared body per group - exactly TPC's
+  `or`-of-equalities lowering (`je` to body per disjunct, a
+  final skip to the join, no trailing jump), so the je-rungs
+  are disjuncts, not lone ifs. New `num_or_chain` recognizer
+  (2-4 disjuncts, same-body runs; je-rungs render through the
+  `jne` equality row, the terminal through its own jump) plus
+  a unit consumer with single-if-style guards and span
+  fallthrough (never a whole-span failure). All 32 runs land
+  (28 pairs, 3 triples, 1 quad) on already-converted arith
+  bodies; the 3 string chains ride the same emission
+  untouched. 129D ratio (3255, 1363) to (3312, 1167). Gate:
+  numeric disjuncts move no fixups. Main block carries no
+  numeric ors, so the family is units-only and whole.
+- Unit near-form numeric repeat exits landed 2026-10-09
+  (probes REPCOND/REPROWS/MIXEQ in probes/py/repcond_probe.py,
+  probes/py/reprows_probe.py, probes/py/mixeq_probe.py fix all
+  10 continue rows): bottom-tested `cmp` plus backward-jump chains are
+  `repeat body until` with `and`-chained exits, rendered
+  directly through JCC_SKIP (taken skips the exit). Signed
+  jumps evidence Integer (same airtight standard as
+  _integer_refs); refine upgrades under-evidenced word fields
+  instead of failing. Two five-test chains land (03A8/0416)
+  plus one single (G01D2, newly carved); MIXEQ then reunites the whole ~200-strong G01D6 dispatch:
+  mixed equality always widens, so plain triples prove
+  same-kindness and a project-level propagation fixpoint
+  carries Integer across units (guests see the host interface
+  types). Nothing lost vs HEAD (strictly +10 ifs, +4 var-var
+  arith, one reg single, one carved single-test loop).
+  Conditionally entered loops (01FE/0366, need labeled entry -
+  probe REPLAB accepts `L: repeat` with a gotoif entry, queued
+  behind unit-gotoif machinery), byte chains (0484/04F2, no byte kind), computed compares
+  (5369) and the EF02 boolean exit (helper without bool sig)
+  stay bytes. The EF02 exit calls KeyPressed's body at an
+  internal alias (no interface entry), so no address resolves
+  a name - doctrine keeps it asm. 129D ratio (3312, 1167) to
+  (3351, 1075). Gate: tests move no fixups.
+- TPD1C71 endgame corrected 2026-10-09: the phantom is not
+  starved out by conversions (they feed stock System, not
+  remove the need for its bytes) - it is provider duplication
+  to be unified. A rebuild links System twice: the phantom at
+  1C71 plus stock at 1D4F/1DA9 carrying identical startup
+  modulo segment constants. The original links it once
+  (1C71). Crt already proved the pattern (_TPD1C0F.OBJ
+  excluded from the link; stock Crt at CONTENT 0). The path
+  is: finish all conversions (every hand-written helper ref
+  becomes a compiler-generated one), drop the phantom
+  unit/OBJ with uses matching the original, link under TP
+  7.0 (the artifact's version - 7.01 helper bytes may differ),
+  and verify the stock segment lands at 1C71 with the
+  original subset (linker determinism + LINKORDER). The 1865
+  main near-calls are load-bearing for this, not just %pas -
+  main-side call conversion stays on the critical path behind
+  splitter pressure. Ledger goes to zero when providers
+  unify, not before.
+- TPD1C71 endgame corrected again 2026-10-09: the prior
+  "provider unification" note had the mechanism muddled.
+  TRIV (empty program) links 3 segments, so System is
+  implicit in every build - nobody includes it by hand. The
+  phantom was never needed as a LINKED unit; the endgame is
+  demotion to doc-only `_TPD1C71` (Crt precedent: underscore
+  OBJ excluded from the link), with the 1865 call sites
+  converting to Pascal/named form so TPC emits those calls
+  against implicit System itself. No repointing shortcut
+  exists (probes SYSSYM: no BASM spelling names
+  System+offset), and no TPL surgery is needed. VERIFY is
+  done: match_stock_code places only System blocks over
+  1C71h (99.3%; the gap is link-parameterized heap-init),
+  pinned by test_bombki_system_segment_is_stock, and the ref
+  count by test_phantom_system_refs_ratchet (1869, never
+  grows). Placement of the implicit segment falls out of the
+  ledger at the end.
+- System segment identified in the pipeline 2026-10-09:
+  stock matching now covers stdlib-kind segments (consumers
+  stay unit-gated: entry renaming and demotion never touch
+  them, since their entries name segment bases, not
+  routines). TPD1C71.PAS carries `{ stock code match: System
+  (7.0, 7.01, BPL 1.6) }`; the demotion comment states the
+  exclusion plainly. No BASM spelling names System+offset
+  (probes SYSSYM fail), so raw refs convert or stay - there
+  is no repointing shortcut. Pinned by the annotate test.
+- Phantom drop probed 2026-10-09 (probes/py/dropphantom_probe.py):
+  excluding TPD1C71.OBJ from the link with all refs intact
+  fails at `Error 46: Undefined external (TPDR1C71)` - TPC
+  does not resolve externals against implicit System. No
+  repointing exists either (probes SYSSYM fail), so refs
+  convert or stay; demotion stays end-state-only.
+- System identification integrated 2026-10-09: stock
+  matching covers stdlib-kind segments (entry renaming and
+  demotion stay unit-gated - segment-base entries can never
+  resolve to routine names), so TPD1C71.PAS carries
+  `{ stock code match: System (...) }`, and decode candidacy
+  is explicitly unit-only (stdlib never decodes - it failed
+  verification emergently before). No BASM spelling names
+  System+offset and dropping the OBJ fails the link
+  (Error 46), so raw refs convert or stay; the ratchet
+  governs the count.
+- TPD1C71 drop mechanics settled 2026-10-09 (bundle.MAP):
+  the link lays segments [.., Crt, TPD1C71, System, DATA..]
+  against the original [.., Crt, System, tail] - System is
+  last among code in both, so deleting the phantom unit
+  (at zero refs) lets stock System take its natural slot
+  with no placement work. No TPL surgery, no repointing,
+  no renaming: drop PAS+OBJ+uses entry, the link does the
+  rest, the ledger confirms subset equality. The only work
+  is conversions (refs must go first - dropping the OBJ
+  alone fails Error 46, probed; no BASM spelling names
+  System+offset, probed).
+- TPD1C71 steady state 2026-10-09 (probe SYSNAME): `unit
+  System` needs SYSTEM.TPS (nonexistent) and explicit `uses
+  System` is Duplicate identifier (already implicit), so the
+  prefixed arrangement is REQUIRED, not provisional. Prior
+  drop/demote endgame language retired; the unit stops being
+  emitted once nothing references it.
+
+# 2026-10-10 - System-blob endgame restored to demand zero
+
+- Diagnosis: the 2026-10-09 steady-state run cemented the
+  TPD1C71 blob as REQUIRED and retired the drop language,
+  which blocks the engineering effort rather than advancing
+  it. The blob exists only for raw references; the linker
+  provides System implicitly in every build (every probe
+  program links it with no System unit in the project), so
+  the endgame is demand zero plus a mechanical drop - the
+  state the bundle already reaches for Crt. All prior
+  System-segment claims were re-derived below, not trusted.
+- SYSDROP probes, fresh (probes/py/sysdrop_probe.py, one
+  DOSBox session under TPC 7.0): `uses System` is Error 4
+  Duplicate identifier; `unit System` is Error 15 File not
+  found (SYSTEM.TPS); a bare `external` with no OBJ is
+  Error 46 Undefined external; the positive control (word
+  store plus WriteLn, no System unit anywhere) links clean.
+  Verdict, on our evidence: no BASM/Pascal spelling calls
+  implicit System internals, so raw sites convert or stay -
+  no repointing, no TPL surgery. This supersedes the
+  SYSSYM/dropphantom/SYSNAME notes with identical verdicts.
+- Demand ledger, measured from the emitted bundle (not the
+  image): 1869 `call TPDR1C71` lines over BOMBKI.PAS (1865)
+  and TPD129D.PAS (4), pinned per helper in
+  test_phantom_system_demand_ledger. Write family dominates
+  (0291 x508, 0701 x479, 05DD x471, 0789 x230, 067B x43,
+  05FE x32 - the body _C0/_C1 plus pre-entry-chunk bulk),
+  then str_eq x79, StackCheck x8 in assembler chunks, and
+  single-digit Read/Random/Insert/divide residue. The 5059
+  original image sites minus converted statements is the
+  cross-check, not the driver: converted sites already call
+  implicit System, only raw sites demand the blob.
+- Drop mechanism landed (tpdecomp/project.py:
+  `_drop_unreferenced_stdlib`, wired at the end of
+  `reconstruct_bundle`): a stdlib unit whose public names
+  (base symbol plus merged filler publics) occur in no
+  other PAS file loses its PAS+OBJ pair and its uses
+  entries (emptied clauses removed). Game units never
+  drop; any nonzero demand keeps the unit byte-identical.
+  No-op on today's bundle (1869), pinned by the ledger
+  test plus pure zero/nonzero/filler/game cases. The
+  "unit stops being emitted once nothing references it"
+  line is now machinery, not aspiration.
+- Conversion order (TODO item 2): pre-entry-chunk Writes
+  first (each chunk is its own procedure, so TPC hoists
+  per chunk the way the original interleaves runs - no
+  64KB pressure by construction), then body Writes against
+  a fresh budget trial (the 8.3KB-vs-2KB figure is prior
+  data and stays quoted, not trusted, until a trial link
+  re-measures it), then equality/Random/Read residue.
+  Pre-entry StackChecks (x8) fall out with chunk
+  promotion; body checks stay explicit while their chunks
+  stay assembler.
+
+- Correction 2026-10-10: the drop above deletes too much.
+  The intended end state keeps the pair emitted under an
+  underscore prefix as debugging reference (the Crt
+  precedent: `_TPD1C0F.PAS`/`_TPD1C0F.OBJ` ship in the
+  bundle, never linked), so `_drop_unreferenced_stdlib` is
+  amended to `_demote_unreferenced_stdlib`: at zero demand
+  the stub becomes `unit _TPD1C71` with the doc-only header
+  and `{$L _TPD1C71.OBJ}`, the OBJ bytes stay in the
+  bundle (excluded from the link by the underscore rule),
+  and the unit name leaves every uses clause. Demand also
+  counts qualified `UNIT.` references now. Still a no-op on
+  today's bundle (1869).
+
+- `stdlib` defined 2026-10-10: not System-only. The kind
+  covers the segment holding the main program's System
+  far-call target plus any TPL-verified code window
+  (`qualify_segments`); both real inputs land exactly their
+  System segment there (BOMBKI 1C71h stock, OTCHLAN 1BAEh
+  foreign-build yet TPL-window-matching), while Crt/Dos
+  travel the unit path. The demote header therefore names
+  the actual stock match (init, then code, then System by
+  holder role, else a library fallback) instead of a fixed
+  System - pinned by Dos-named and fallback cases.
+
+- Link ledger in terminal output 2026-10-10
+  (`tpdecomp/ledger.py`, `de.py --project-dir`): after the
+  per-unit report the bundle is linked under the best
+  installed toolchain (7.01 first) and every file gets one
+  row - original segment size, linked size and paragraph,
+  reloc-masked differing bytes, relocation counts either
+  side - with link-only CODE segments (today the implicit
+  System) as bare rows. Skipped gracefully with no
+  toolchain/DOSBox or a failed link (`--no-ledger` forces
+  the skip); the DOSBox harness moved to `tpdecomp/dosbox.py`
+  with a re-export shim under `tests/`. First BOMBKI table:
+  main 62928 to 63600 with 43627 content diffs, all three
+  game units and real Crt at zero, phantom TPD1C71 3456 to
+  3552 (+96 filler), implicit System link-only at 1D79.
+
+- `stdlib` is System-only, proven 2026-10-10
+  (probes/py/crtscope_probe.py): a pristine stock Crt
+  fresh from TPC 7.01 links 48 + 1568 + 1440 bytes with Crt
+  qualifying as unit and System as stdlib (holder route, no
+  TPL hit) - so the TPL-window route has only ever fired
+  for System code, and no other stock unit can land in the
+  kind. The derived-name plumbing is therefore removed:
+  the doc-only header names System outright again. This
+  supersedes the `not System-only` definition above (the
+  kind definition stands; only the header derivation goes).
+
+- Kind renamed stdlib to system 2026-10-10: the crtscope
+  probe proved no other stock unit can land in the kind
+  (pristine Crt stays unit), so the euphemism goes. The
+  segment kind is now `system`; System notes and markers
+  say "System unit". Untouched and still correct: the
+  `stdlib X equivalent` note for demoted Crt, TPL/TPU
+  library names, and the whole log history above.
+
+- Chunk 1-arg WriteLn converts with drop+hoist 2026-10-10
+  (demand 1869 to 1618): 81 of the 230 pre-entry WriteLn
+  sites sit outside plain spans; each now emits natively in
+  its mixed chunk while its literal drops from db (83
+  records, zero overlap with plain-hoisted or any other
+  family's literals - measured, pinned, plus a no-raw-
+  namers invariant test). Eight chunk StackCheck prologues
+  drop with their TPC-regenerated frames the same way
+  (PREFIX_11 rode along via its Reads). Each site moves 3
+  fixups; the bundle gate pairs with TPC-check filtering on
+  both sides, signed deltas, and a body-anchored boundary.
+- Budget verdict, measured twice: body Writes need 8.8KB of
+  pools (202 distinct literals, zero text sharing) against
+  1.9KB headroom, and pre-entry needed 9.9KB - hoist-only
+  was never an option for either, confirming the old
+  analysis. Drop+hoist is net-zero on record bytes
+  (identical bytes relocated); paragraphs already shift
+  under remapping, so no net-zero main constraint exists -
+  only TPC's own limits. No regressed conversion was found
+  (demand fell monotonically 2215 to 1869; body Writes were
+  never converted): the remaining work is new families, not
+  repairs. Next: body Writes (same pattern plus splitter
+  statement costs and far-goto interplay), then str_eq and
+  multi-arg residues.
+
+- Combined CLI table 2026-10-10: `--project-dir` holds all
+  output until the link finishes, then prints one table
+  with pascal/asm/%pas plus the ledger columns (dynamic
+  widths, same white/yellow coding as the ratio lines).
+  `link_ledger` returns rows instead of rendered lines;
+  `--no-ledger` and skip paths render the same table with
+  dashed link cells.
+
+- `then begin` fusion 2026-10-10: `begin` emits on the `if`
+  header line wherever it fits 127 columns (body, pre-entry
+  and units; top-level procedure/main blocks excluded).
+  Whitespace-only by construction; the Error 124 model keeps
+  metering the dropped line (+3.5 on fused headers) so splits
+  are unchanged. A post-elision fuse pass (elided singles
+  never fuse); index maps stay valid (goto bookkeeping is
+  local and runs first). Verified by the bundle gate (byte-
+  identical EXE) plus relist stability.
+
+- `and`-if fusion 2026-10-10: a braced `if` whose body is
+  exactly one braced `if` fuses to `if (A) and (B) then`
+  over the inner body (body, pre-entry and units; chains
+  flatten over fixpoint passes). Probes ANDMATRIX prove the
+  parenthesized lowering byte-identical to nesting for every
+  polarity, relation, string compare and depth (bare `and`
+  is a TPC syntax error, so parens are mandatory); or-chain
+  headers stay nested (unprobed combinations, exact-match
+  exclusion). The Error 124 model carries the removed lines'
+  charges on the fused header (`extra_cost`) so splits never
+  move; fused headers veto past 127 columns. Tallies count
+  conditions in non-or `if` lines, not header lines.
+  Verified by the bundle gate (byte-identical EXE).
+
+- Unit shortenable jumps 2026-10-10: a shortenable E9 to an
+  already-labeled target renders as plain `jmp` instead of
+  `db` - but only past the byte range (|disp| > 127).
+  Trial link proved TPC 7.01 emits EB where the input has E9
+  at |disp| <= 127 (129D @573D disp +126, 0F5D @3296 disp
+  +125), shifting every later byte; those stay data. Six
+  129D plus one 0F5D dispatch jumps converted (BOA class);
+  epilogue targets still lack labels and stay data.
+
+- Byte compares 2026-10-10: `cmp byte` (`80 3E`) rungs join
+  the statement catalog with width 0 (num_cond,
+  repeat_cond_near_end); byte cells render equality plain and
+  signed relationals through ShortInt (if_cond_text, unit
+  variables gain per-element "byte" entries the main model
+  declines). Probes BYTECMP (7.01 emits unsigned jumps for
+  Byte), BYTECAST/RPT (ShortInt reproduces signed jumps),
+  NEG10 (raw past 0x7F spells a negative ShortInt: `<= -10`
+  lowers direct, `<= 246` widens through cbw). The two
+  five-rung 0484/04F2 chains convert to repeat-until-AND,
+  clean singles to then-block ifs (one and-fuses across
+  kinds); goto-trampoline and length-byte sites stay bytes.
+  Verified by the bundle gate (byte-identical EXE).
+
+- Unit goto-ifs 2026-10-10: backward `if C then goto L`
+  (`cmp; skip past transfer; jmp L`, probe WG) convert to
+  goto statements on the target's Pascal label (new
+  shapes.gotos; repeat exits claim their identical far form
+  first). 28 convert in 129D plus 3 loop-entries in 0F5D;
+  forward targets have no definition point yet and stay
+  bytes. Verified by the bundle gate (byte-identical EXE).
+
+- Forward goto-ifs 2026-10-10: the skip+jmp shape with a
+  forward transfer converts in both backends through the
+  same goto_cond (direction flag): units resolve labels in
+  a post-scan fixup pass (drops targets that never became
+  statement starts), main reuses its forward ranges plus
+  the dissolve loop with zero splitter changes. The
+  consumed transfer must not fit a short jump in either
+  backend (129D @573D disp +126 and 0F5D @3296 disp +125
+  emit EB where the input has E9 - same trap as the
+  shortenable bypass). 21 more in 129D, 8 in 0F5D, 3 in
+  main. Verified by the bundle gate (byte-identical EXE).
+
+- Direction-free signed evidence 2026-10-10: unit evidence
+  marks Integer for signed jumps either way (like the main
+  map), carving F01BE to G01BE Integer and unlocking its 88
+  compare sites plus same-kind arithmetics. Evidence on
+  longint halves is dropped (layout wins - word compares of
+  long halves are normal); strings/texts still fail loud.
+  Verified by the bundle gate (byte-identical EXE).
+
+- 129D asm survey 2026-10-10: 145 asm blocks (600 lines)  block-by-block census toward 100% Pascal. Converted since:
+  byte stores (17), byte-fed headers (22+), then-goto
+  peephole (27+); 88 blocks (460 lines) left, by family:
+  range-ladder or-pairs (`cmp W,lo;jle;cmp W,hi;jge`, both
+  jumps short-direct to one forward label, ~40 in P44A6)
+  stay bytes - probe ORG70 proves 7.0 and 7.01 trampoline
+  or-goto, so the shape is unrepresentable; long-division
+  residue (cwd/sbb + helper calls, 2) and mul/div (2) stay
+  (no coherent family); length-byte sites at [264h] (4,
+  string length cell) need a Length() probe; forward
+  goto-trampolines (3) need forward-label machinery.
+  Convertible next: if/else skeletons (`jcc L1;jmp L2`,
+  both labeled, ~10) and lone transfers (~5) via general
+  goto statements; `W := ShortInt(B)+W` variant (1);
+  then-blocks with db-jump bodies (~10, shortenable check
+  per site); P00FA/7160/8BE7/P64C5 chains and neg-imm rows
+  triage per site.
+
+- Skeleton verdict 2026-10-10: if/else skeletons
+  (`cmp;jcc L1;jmp L2`, both labeled) stay bytes - every
+  goto reading trampolines under 7.x (probes WG/BGOTO/
+  SGOTO/ORG70), and loop/while readings mismatch (probe
+  WHL uses skip form). Lone transfers stay too (unlabeled
+  or epilogue targets). Length-byte and forward-label
+  machinery remain open.
+
+- Remainder verdicts 2026-10-10: P00FA 5+1 funnel and
+  7160 je-chains are ladder-class (direct rungs match no
+  7.x template - or-goto always trampolines per ORGB, all
+  directions and widths); mixed signed/unsigned dispatch
+  nests (P64C5/P8BE7 `jl/jg/ja` mixes) need else support
+  plus unmodelable unsigned rows; lone-reg then-blocks
+  veto on escaping EB transfers (coupled pair with the
+  unlabeled-target stay); div/long residue stays (no
+  family). Length tests/clears and the byte-add variant
+  converted (probes LENNE/LENEQ/SEMP/ADDV); the three
+  unit cond branches now share one commit_cond.
+
+- Engine unification 2026-10-10: one byte-cell rule
+  (`_byte_cell_names`) feeds both the unit models and the
+  main var_names, so the main block handles the shared
+  catalog's byte shapes through the same code paths -
+  byte then-block ifs, byte-fed headers, byte stores and
+  self-arithmetic. First flow-through converts main's byte
+  ifs and 5 byte stores with zero unit fallout; all main
+  consumers were already kind-gated. Goto-if and repeat
+  shapes stay backend-specific for now (splitter and label
+  machinery differ).
+
+- Main goto-if negative result 2026-10-10: all 29 main
+  backward skip+jmp shapes are claimed far-repeat dice
+  exits (`G01D6 <> N`, verified operand by operand) - the
+  repeat scan consumes every one, so main needs no
+  numeric-goto support: a full collect/commit/emission
+  path (shared goto_cond, mid-body plabels, splitter pins)
+  was built and measured zero sites, then removed rather
+  than kept dead. Forward goto-ifs (both backends) still
+  need speculative-label machinery.
+
+- Test suite speedup 2026-10-10: `tests/test_static.py`
+  ran 186 tests in ~310s, nearly all of it repeated full
+  BOMBKI reconstructions (~30 default-arg bundle/text
+  builds across tests, zero cross-test sharing). Session
+  fixtures (`bombki_data/bundle/text` in conftest.py, same
+  read-only dict shared - no test mutates it; the
+  determinism test keeps local builds by design) cut it to
+  ~114s with identical results. Next options if needed:
+  the same treatment for OTCHLAN builds and the DOSBox
+  suite's repeated links, or xdist (new dep, emulator
+  contention) - neither justified yet.
+
+- 30s test budget 2026-10-10: `tests/test_static.py` took
+  ~114s even after session fixtures (CLI end-to-end
+  rebuilds, variant builds and corpus loops dominate).
+  `slow`-marked tests now stay out of the default run
+  (select with `-m slow`, everything with `-m ""`); plain
+  `pytest` is the fast subset at ~27s. Full static plus
+  emulator coverage still runs on demand and in CI.
+
+- Body Write conversion 2026-10-11: the main
+  block's 273 Write/WriteLn statements (230
+  writeln_call, 29 write_mixed_call, 14 write_stmt;
+  5 computed-long* sites stay as bytes) lower to
+  native Pascal through `_body_write_sites`, the
+  same shape machinery the pre-entry pieces use. A
+  converted statement meters B + 1.5 + extra with
+  extra = 0.54 + 7.51*n_str + 9.0*n_long +
+  5.0*n_char (Error-124 probes WLCOST..WLCOST4,
+  ten shapes, residuals within +/-0.19); the
+  drop+hoist pool records regenerate at the part
+  head, so the rebuilt main segment holds at 63600
+  bytes and every code offset holds. Each helper
+  call moves its fixup from the original System
+  segment to TPC's (+931 sites; phantom TPDR1C71
+  demand 1618 -> 687). The single-file path (asm
+  chains, no shim) meters one WYJSCIE eqcmp site
+  differently than the shim-based bundle (265 vs
+  264 `G0564 = '` conditions); both compile and
+  the bundle gate stays byte-exact.
+
+- Dead asm labels 2026-10-11: conversion work
+  strands `@L` definitions (their jump dissolved
+  into data at a part cut, or every user converted
+  away) - 384 of 607 in BOMBKI.PAS, including two
+  the Write conversion added and whole `asm` blocks
+  holding nothing but an orphaned label. `_asm_block`
+  now drops a pure `@L` definition no jump in the
+  same block references (every live reference was
+  verified to resolve in-block first) and emits no
+  wrapper for runs left empty or holding notes only.
+  BOMBKI.PAS 9906 -> 8940 lines at zero byte cost
+  (labels are zero-width; the gate stays byte-exact).
+
+- OTCHLAN StackCheck correction 2026-10-11: RETRACTS
+  the "unknown build / foreign TPL" verdict. 0530 is
+  the correct stock TP 7.0/7.01 StackCheck offset, so
+  there is no discrepancy in the binary. Reproduced
+  from the bytes (bases stated; TPL file offsets are
+  from the System code start at file 0x1770, found by
+  masked init-sequence search in both TPLs; EXE
+  linear addresses are load-image based via parse_mz):
+  OTCHLAN is MZ with the 1983,92 Borland string, entry
+  0000:C92E runs call 1BAE:0000, one unit init call
+  1B4C:000D, then push bp / mov bp,sp / xor ax,ax /
+  call 1BAE:0530. System+0530 is StackCheck (add
+  ax,200h; jc; sub ax,sp; jnc; neg ax; cmp
+  ax,[00C0]; jc; retf; mov ax,202); 04F4 is IOCheck
+  ([00C2]); 052A is the 215 entry. Both TPLs hold the
+  identical routine at System+0530, their first 0x1300
+  System bytes are byte-identical, and OTCHLAN
+  System[0000:0547] matches the TPL mod linker fixups
+  only (113 diff bytes: DS/data placeholder words
+  0000/0002 to linked values, zeroed e8/e9
+  displacements, segment words, mov-immediate data
+  addresses incl. 02E8/0304). tp55's StackCheck is a
+  different shape (si-based, TPL file 0x1334), so the
+  EXE is not 5.5. BOMBKI calls the byte-identical
+  routine at System+02CD (only the StackLimit word
+  differs, [003A] vs [00C0]) - same library, different
+  linked subset. Root cause of the original error:
+  02CD was measured from smart-linked reduced output
+  (BOMBKI plus minimal probes - every TPC-7.01-built
+  EXE in build/tmp reads 02CD, including our own
+  OTCHLAN rebuilds) and canonized as the stock offset
+  in detect.py KNOWN_SYSTEM_BUILDS without ever
+  consulting the TPL; the old block arithmetic was
+  circular (0263h came from 0530h - 02CDh, then
+  "explained" it). Proof it is linkage, not build:
+  our stock 7.01 links a heap-using program with
+  StackCheck at 0530 (probe SCMEM,
+  probes/py/sc_offset_probe*.py) while five small
+  programs stay at 02CD. Consequences marked for
+  re-verification: TODO's "TURBO.TPL whose System puts
+  StackCheck at 0530" is moot (in-repo TPLs already
+  do); detect_build's offset table cannot fingerprint
+  builds and needs a byte-compare redesign (OTCHLAN's
+  None/unknown is that table's artifact); recorded
+  probe offsets (tests/probes.py 029F/02C7/07C1/07CB)
+  are same-source differential fingerprints only,
+  never canonical positions. Unaffected: the gate's
+  "TPC's own 02CDh" (our rebuilt link genuinely links
+  it there) and the 02CD-absence pins (about our
+  output). Separately verified while here: the
+  7.0-vs-7.01 shift distinction is real library
+  content (16-bit SHRD/SHLD bodies only in tp70's
+  TPL, 66-prefixed only in tp701's; BOMBKI links the
+  66 form, matching tp701 mod fixups) - but it lives
+  outside the verified-identical prefix, so System
+  bytes shared by both game links cannot separate
+  7.0 from 7.01; BOMBKI's 7.01 stands as
+  single-family evidence. Two slips in the request
+  itself, measured not trusted: the 201 entry sits at
+  System+0524 (0x502 opens a LongInt compare helper),
+  and the MZ header field reads 0x49F0, not 0x4A00.
+  Addendum (TODO audit): two more invalid items in the
+  same family - the "TPC.EXE and TURBO.TPL bit-identical
+  (same SHA-256)" notes are false as measured (TPC.EXE
+  md5 f85b.. vs dc68.., TPL 48432 vs 48464 bytes, md5
+  50a2.. vs eec2..); only the first 0x1300 System bytes
+  are identical. TODO and docs/implemented-features.md
+  cleaned accordingly: the moot StackCheck-0530 TPL item
+  is dropped, 02CD-canonical language is removed, the
+  completed Write family is retired to
+  docs/implemented-features.md, and the demand ledger now
+  reads 687 post-landing.
+
+- Cyclic unit merge 2026-10-11: OTCHLAN's project-dir
+  rebuild died in the bundle uses sort (0xD57 and 0x13ED
+  call each other directly - 6 sites one way, 18 the
+  other - which no pair of TP units can spell). Such a
+  strongly connected group is one unit the relocation
+  heuristic over-split, so reconstruct_bundle collapses
+  each group: one PAS linking every member OBJ (union of
+  external uses and publics), cross-member fixups staying
+  ordinary OMF externals. Members stay OMF-backed (half
+  Pascal would orphan the other half's bytes); groups
+  with a demoted/non-unit member, non-adjacent members,
+  or a shared public name keep the old ValueError. DAG
+  inputs collapse to singletons: BOMBKI's bundle is
+  byte-identical before/after. The OTCHLAN bundle now
+  emits 16 files and links under stock TPC 7.01
+  (test_otchlan_bundle_links_merged_units); layout drift
+  and the dropped 1B4C init call stay item-3 work.
+
+- Unification stage 2 2026-10-11: the unit span scanner
+  (`_span_shapes`) is table-driven. Its 26 shape branches
+  are now nested attempt closures under a verdict protocol
+  (commit/next/skip/abort) run by a generic loop over an
+  explicit ordered table; recognizer exception policies,
+  weak/soft/hard fallthrough, the goto forward retry, and
+  the post-scan fixups are transcribed verbatim. Pure
+  refactor: BOMBKI's 8-file bundle is byte-identical
+  before/after (including the decoded 0F5D/129D units),
+  and the full suite passes unchanged.
+
+- Unification stage 4 verdict 2026-10-11: unconditional
+  gotos and lone transfers stay bytes in both backends -
+  there is nothing to unify. No emitted source holds a
+  bare `goto L` (pinned by
+  test_no_bare_gotos_in_reconstruction): BOMBKI main
+  keeps 69 asm jumps to Pascal labels (all sharing
+  blocks, plus 4 @L and 89 dissolved) and zero solo
+  ones, units keep 7 mixed and zero solo; the only 5
+  solo-jump blocks sit in pre-entry chunks (stage 11).
+  A lone jump converts only inside a converted shape
+  (the goto-if/goto-dispatch families, stages 1/3) - no
+  single-transfer converter exists in either backend,
+  and Pascal gotos risk the EB shortening the mirror
+  rule guards, so even the shared-block jumps stay asm.
+
+- Unification stage 5 2026-10-11: the shared
+  then-goto peephole now runs on main output too, with a
+  fused five-line shape (`if C then begin` single-line
+  head) alongside the six-line one, both guarded by a
+  uniform `") or ("` or-header exclusion. Four `<>`
+  guards in pre-entry chunks collapse to `goto`
+  (byte-exact per the bundle gate); units are unchanged
+  (the peephole runs pre-fusion there, so no fused heads
+  exist) and no uncollapsed shape of either form remains
+  anywhere. Stage 5 done.
+
+- Unification stage 6 verdict 2026-10-11: multi-test
+  repeats have no main-level sites - there is nothing to
+  converge. BOMBKI main holds zero near-form repeat
+  exits (its 30 backward jumps all target converted
+  far/bool tops, plus one while-test); OTCHLAN main
+  holds 9 single-test near-form exits, all testing an
+  unnamed byte with no var model, so they stay bytes
+  (byte-kind naming is a separate track). Pinned by
+  test_no_multi_test_until_in_main (no `until (A) and`
+  in main outputs, no `until` at all in OTCHLAN main);
+  units keep their multi-test machinery. Stage 6 done.
+
+- Unification stage 7 verdict 2026-10-11: triage is
+  complete - every remaining family has a stay-verdict
+  or an owner. Length landed (d1421cd); the verdict
+  docs plus stages 2/4/6 cover the rest, except one
+  bucket: dispatch chains (str_eq `<>` tails, numeric
+  and case dispatch nests - 54 tails in main, zero
+  `else`/`case` anywhere in output). That bucket needs
+  else-capable lowering proven by probe first, so it is
+  scoped as an item-5 pattern family, not verdict'd.
+  Stage 7 done; stages 8-11 (family convergence, single
+  driver, pre-entry) remain.
+
+- Unification stage 8 2026-10-11: Write recognition
+  converged - the main-body narrow-first cascade
+  (writeln_call, write_mixed_call) is redundant with the
+  shared compositional write_stmt both units commit
+  through (every narrow hit on the corpus is a
+  write_stmt hit with identical length and groups:
+  230 + 29 in BOMBKI, none elsewhere), so
+  _body_write_sites runs one shared scan. Read/call
+  recognizers were already shared; guards, rendering,
+  and metric stay backend-specific by design
+  (splitter labels/taken-ranges vs run pools). Pinned
+  by test_narrow_write_shapes_are_write_stmt_subset;
+  BOMBKI bundle byte-identical, gate passes.
+
+- Unification stage 9 2026-10-11: main far-calls to
+  unit entries spell Pascal (`call Pxxxx` to `Pxxxx;`,
+  92 sites). Probe FARCALL shows both spellings emit
+  the identical far transfer; the generic statement
+  model holds the parts (no custom calibration, no
+  Error 124), so the gate passes first try. Guards
+  mirror trivial_call (consumed, repeat-bool exits);
+  System, demoted, and undeclared targets keep their
+  forms (the 1 remaining asm Crt call stays), and
+  single-file/OTCHLAN outputs are untouched (no units
+  / no var model). One far-goto crosser dissolves from
+  the moved boundaries (89 -> 90 db-notes, nothing
+  un-dissolved). Pinned by
+  test_body_unit_calls_become_pascal_statements
+  (92 statements, each interface-declared). Stage 9
+  done; stages 10-11 remain.
+
+- Unification stage 10 2026-10-11: one shared
+  position-major scan driver (`_drive_scan`, verdict
+  protocol commit/next/skip/abort) called by both
+  backends - units route their 26-row table through
+  it, and main's 9 simple scans (random through byte
+  chains, in current scan order) are rows through it
+  too. If/goto/or arbitration, repeat spans, writes,
+  emission, and the splitter stay explicit passes:
+  they need the global candidate picture no row can
+  see. Pure refactor, identical on the corpus (no
+  cross-family byte competition; BOMBKI and OTCHLAN
+  bundles byte-identical, full suite green).
+
+- Unification stage 11 verdict 2026-10-11: the
+  pre-entry scan/commit core stays backend-specific -
+  the program is complete. Its domain (gap groups with
+  literal records and hoisting, no consumed set) shares
+  no executable scan structure with the flat-body
+  drivers, and its layout (chunks, pools, db listings,
+  RET trimming) was already permanently backend-
+  specific; porting its scans to rows would buy nominal
+  uniformity at real hoisting risk with no gain
+  measured at that point (only the Write recognizer
+  was shared then; the pre-entry narrow-write subset
+  was pinned, not a behavioral change). What does
+  converge is already shared (recognizers, peephole,
+  write_stmt subset proven on pre-entry gaps: 230 + 16
+  narrow hits, 0 missed - pinned by
+  test_pre_entry_narrow_writes_are_write_stmt_subset).
+  The 2026-10-12 pseudo-unit experiment later measured
+  what the unit backend's richer scanner buys the
+  pre-entry region: a real but marginal increment (2 of
+  19 BOMBKI spans splice byte-safe - see that entry),
+  not the zero this verdict assumed, but not enough to
+  revisit it.
+  All 11 stages resolved: capabilities in 1/3/5/9,
+  refactors in 2/8/10, verdicts in 4/6/7/11.
+
+- OTCHLAN var model 2026-10-11: the main-block
+  converters starved on OTCHLAN because _var_layout
+  returned None on the first conflicting reference -
+  and OTCHLAN pushes 62 distinct pointer addresses,
+  many one byte apart (short strings and byte
+  variables, not isolated 256-byte blocks), while
+  BOMBKI pushes 5 isolated ones. The shape
+  recognizers were never the problem (31 str_eq, 21
+  numeric-cond, 28 byte-const raw hits in 600 body
+  instructions). The layout now withdraws
+  conflicting 256-byte and chained-longint claims
+  instead of failing (packed addresses stay modeled
+  through their word/byte refs; chained pair-pushes
+  sharing bytes stay words, adjacent pairs stand),
+  yielding a 131-item model where none existed.
+  Main output rises 46 -> 322 Pascal lines with the
+  bundle still linking under stock 7.01. Two latent
+  label defects surfaced with the first real
+  promotions and are fixed program-agnostically: a
+  plabel inserted strictly between an asm-local
+  use/def pair severs it (re-promoted transitively
+  via _severed_asm_pairs; severed near calls dissolve
+  to byte-exact db), and _try_pascal_label no longer
+  double-defines targets the goto machinery labeled
+  ahead of the split. Side effect on BOMBKI: four
+  jumps previously dissolved to db now ride their
+  Pascal labels (90 -> 86 db-notes, gate byte-exact).
+  Pinned by
+  test_packed_pushes_withdraw_instead_of_failing_model
+  and the 86-count plus `jmp LD6C0` / `jmp LF2D9`
+  asserts. OTCHLAN's remaining bulk is genuinely
+  uncovered families (dispatch chains, multi-arg/Crt
+  calls, indexed stores - items 4/5), not overtuning.
+
+- Cyclic units as separate units 2026-10-12: the bundle
+  collapsed every strongly connected group into one
+  OBJ-backed pseudo-unit (with comments claiming no pair
+  of units can spell a cycle), which is wrong - Turbo
+  Pascal spells mutual references with one direction in
+  an implementation uses clause. Six probes in
+  build/tmp/ordprobe + build/tmp/cycprobe (7.0 and 7.01
+  agree) establish the rules: init runs in uses order
+  deps-first and link runs in reverse init order (user
+  links before its deps, main uses order irrelevant);
+  the 2-cycle links impl-user first either way round
+  (UA/UB and UC/UD pairs); an OBJ external never
+  resolves without a uses edge (Error 46), even with a
+  visible `external` declaration and even from the
+  implementation section's own OBJs - while OBJ externals
+  DO resolve through implementation-uses. Consequences:
+  17C6's 39 direct far calls into D57/13ED force honest
+  uses edges, so 17C6 links before D57 under any
+  stock-TPC spelling; "17C6 undisplaced at 0x17C6" is
+  unattainable (original was not stock-TPC-linkable as
+  honest sources) and the bundle documents this instead
+  of faking it (a fabricated unused uses edge would
+  order it right but lie about structure).
+  Implementation (tpdecomp/project.py): true cycles
+  split into separate units with deterministic
+  orientation (lower-para member takes
+  implementation-uses; larger SCCs take minimal
+  feedback-arc sets, lexicographic; pure functions
+  `_cycle_impl_edges`, `_entry_renames`, fast-tested);
+  backward absorption survives only between non-cycle
+  members; colliding P-names rename link-unique
+  (P0000 vs P0000_U0004 - OMF publics share one link
+  namespace); System units referenced only from linked
+  OBJs survive demand via OMF pins (bare uses mentions
+  still do not count, preserving the 687-to-zero
+  ratchet); cyclic bundles build with new `tpc /M`
+  `compile_make` (single-pass cannot order a cycle),
+  also used by the link ledger. Members stay OBJ-backed
+  where decode candidacy does not complete (their spans
+  call signature-less OBJ entries; non-span chunks
+  outside the span emitter).
+  Numbers: minimal pair (UA impl-uses UB, UB
+  interface-uses UA) builds via /M, bundles, relinks
+  with both unit segments byte-identical;
+  test_cyclic_pair_roundtrip pins it. OTCHLAN links 9
+  separate units plus System with the pair in original
+  relative order ([CFB, 17C6, D57, 13ED, ...] per MAP);
+  every unit row is byte-exact (merged row's 30064
+  diffs gone; main/1B4C residues pre-existing); image
+  120672 -> 120704 (zero-sum split; growth is implicit
+  System duplication plus main scaffolding, separate
+  items); files 15 -> 17. BOMBKI bundle byte-identical
+  (gate). Full suite 277 passed, 2 skipped
+  (pre-existing); bundles deterministic across runs;
+  smoke `de.py --only-main` BOMBKI 3.1s (baseline
+  ~3.0s). Pinned by test_cyclic_pair_roundtrip, the
+  split/link-test rewrites (MAP order, startup calls),
+  _cycle_impl_edges/_entry_renames/demote-pin unit
+  tests. Supersedes the 2026-10-12 merge entry above
+  (absorption was the honest maximum before the
+  interface/implementation spelling was probed).
+
+- OTCHLAN unit order + init call 2026-10-12: the bundle
+  linked units as CFB, 17C6, D57 against the original
+  CFB, D57, 13ED, 17C6, and dropped the `lcall 1B4C:000D`
+  startup init with no regeneration. Two probe-backed
+  findings drove the fix (probes ORD/ORDEXT in
+  build/tmp/ordprobe, 7.0 and 7.01 agree): TPC inits in
+  uses order deps-first and links in reverse init order,
+  so a unit links strictly before the units it uses; and
+  an OBJ external never resolves without a uses edge
+  (Error 46). 17C6's 39 direct far calls into D57/13ED
+  therefore prove those segments cannot be separate units
+  - keeping the edge misorders them, dropping it breaks
+  the compile - so backward references join the merge
+  criterion alongside cycles (union-find over backward
+  edges after SCC; forward edges stay uses edges; OMF
+  externals stay raw). The merged TPD0D57 now links
+  three OBJs in original paragraph order, the MAP reads
+  Otchlan, CFB, D57, 1B44, 1B4C, 1BAE, 1CDD, System, and
+  BOMBKI is byte-identical (no backward edges there).
+  The startup init regenerates from a new `begin P000D;
+  end.` section on TPD1B4C (traced via
+  unit_init_entries; system-kind and demoted units stay
+  init-less - TPC's own System, the linked stock unit);
+  the rebuilt head reads `lcall System:0; lcall
+  unit-init:0` like the original. Pinned by the extended
+  merge test, the init-section test, and MAP-order plus
+  startup-call asserts in the link test. Exact paragraphs
+  still await entry rebasing (item 3).
+
+- OTCHLAN stock units demote 2026-10-12: every OTCHLAN unit
+  emitted [PAS+OBJ] although 1B44 is stock Dos and 1B4C runs
+  a Crt init. Per-segment evidence: match_stock_code over
+  all segments finds only 1B44 (Dos block 1, 3 hits: 7.0,
+  7.01 `Dos` + 5.5 `DOS`, GetDate/GetTime/SetDate/SetTime
+  at block offsets 0/54/34/91, placed whole at segment
+  offset zero) and System 1BAE (35 hits); everything else
+  is custom game code. Two distinct causes, two verdicts:
+  (1) 1B44 failed demotion only on the single-unit gate -
+  `Dos` vs `DOS` is one unit (Pascal is
+  case-insensitive), so the gate folds case and picks the
+  newest spelling deterministically (`_stock_unit_name`).
+  Demoting then needed three companion fixes, each
+  gate-verified: wrapper uses clauses map demoted names
+  (previously only decoded units and main did - latent,
+  BOMBKI never hit it), linked-OBJ calls into the demoted
+  segment repoint at the stock entry public (D57's GetTime
+  call keeps offset 0x36 - the stock blocks place whole;
+  data words and anonymous entries still block demotion
+  via `_demotable_refs` fixpoint), and System units
+  referenced only from linked OBJs survive demand via OMF
+  pins (bare uses mentions still do not count, preserving
+  the 687-to-zero ratchet). Dos lands at 0x1B46 with
+  GetTime at +0x36 (MAP resolve-pinned), segment size
+  identical (128B). (2) 1B4C stays OBJ-backed, correctly:
+  its init matches Crt but its body is a different source
+  - 193 non-link bytes differ including word stores plus
+  a div-probe video-detect loop where stock stores bytes
+  (no linker produces different opcodes), and no 5.5/7.x
+  registry block matches. Demoting it would silently
+  change hardware behavior; a future toolchain holding
+  the exact Crt demotes automatically. Pinned by the Dos
+  demotion bundle test, `_stock_unit_name` and demote-pin
+  unit tests, the rewritten Dos roundtrip test, and MAP
+  GetTime-offset asserts. BOMBKI byte-identical (gate).
+- Patch-tolerant stock matching 2026-10-12: per-procedure
+  windows (`match_stock_windows`: entry-bounded, placement
+  given, masks/relocs wildcarded as in whole-block matching)
+  name all 20 Crt bodies in patched 1B4C (agreed 7.0/7.01
+  via `window_entry_names`) while the 6 failing runs become
+  the patch spans. Anchored placements only (after matched
+  inits/blocks; evidence-restricted units; >=24 passing
+  bytes) - BOMBKI scans empty, behavior unchanged there.
+  Reproduction of the task spec: 0 diffs BOMBKI, 35
+  OTCHLAN in runs at block 0x29/0x2C/0x2F/0x32/0x36/0x3A+28
+  (probe probes/py/crt_block_repro.py). Units with spans
+  never demote (no link effect yet - demoting would revert
+  the patch silently); main's 70 calls into 1B4C spell
+  real names (69 references, zero P-numbers left).
+  Detection surfaces patch records on demand:
+  tools/tp701.patches/crt.tpu.patch.1 (minimal INI) plus
+  crt.tpu.1 (stock TPU slice with spans substituted,
+  re-parse-validated; `recreate_patched_tpu` roundtrips
+  exactly). CLI: -y/--yes accept, -n/--no refuse,
+  default asks on a TTY and refuses with a note otherwise
+  (tests/pipes never hang). Demotion needs no changes
+  beyond the spans block (1B44 Dos path untouched).
+  KNOWN LIMITS: patch provenance unknown (TPL/TPU edit
+  versus post-link EXE patch); the calibration rewrite is
+  only partly decoded; BPL 1.6 Crt was not compared
+  (not in the minimal repo). Pinned by window/patch/
+  CLI tests; slow OTCHLAN link green with renamed calls;
+  full suite 282 passed, 2 skipped.
+
+- Demote to patched TPUs via renamed wrappers 2026-10-12:
+  recorded patches demote to Crt1 (not stock Crt): the
+  whole-matched patched block proves the bytes, entries
+  apply where live windows agree or are silent, and the
+  verbatim OBJ links under the new unit name while uses
+  name it. Two negative probes shaped this (both retained
+  as evidence): project-local CRT.TPU does NOT shadow the
+  TPL (TPL wins - a same-named patched TPU would link
+  stock silently), and TPC rejects file/unit name mismatch
+  (Error 69), so the artifact must declare Crt1 - but
+  binary TPU rename shifts absolute offsets (reparse
+  fails: code block sizes disagree with header), ruling
+  out TPU surgery without a full rewriter. Hence text
+  rename only (Crt1.PAS/OBJ, verbatim bytes, real entry
+  names, init section kept so startup still calls P000D);
+  no doc-only stub (nothing leaves), no OMF repointing
+  (symbols and offsets stay - TPDR1B4C resolves, entry
+  offsets are layout-identical), no decode (would
+  recompile the patch away). Ledger rows grade
+  `[PAS+OBJ == Crt.1 patch]` via a `{ patch Crt.1 }` tag;
+  program detection is content-based now (`program X;`,
+  so Crt1.PAS never poses as main) with `{ original
+  paragraph XXXXh }` pairing. Prompt waiting is excluded
+  from elapsed time (start += waited). MAP: Crt1 at 0x1B4E
+  with init working (stub calls relocated P000D); literal
+  far-call offsets into init-section units stay
+  entry-rebasing work (item 3, pre-existing - the old
+  wrapper shifted identically). Pinned by bundle-shape,
+  marker, MAP-order/startup, stems and timing tests;
+  BOMBKI byte-identical (gate); full suite 283 passed, 2
+  skipped.
+
+- Provide Crt1.TPU to the project 2026-10-12:
+  the ledger link harvests TPC-minted patched-unit TPUs
+  into the project dir (18 files now, Crt1.TPU alongside
+  the PAS+OBJ wrapper, TPU mtime forced newer so later
+  TPC runs consume it). Probed: standalone unit compile
+  fails on wrapper dependencies (uses TPD1BAE, TPD1CDD -
+  Error 15), so the TPU comes from the full /M build, not
+  a separate step; the mint parses as unit Crt1 and links
+  without any Crt1 source (byte-identical EXE, 139664).
+  Minted TPUs carry one build-stamped byte (src-name area
+  +0x325, varies per build) while the linked EXE stays
+  deterministic - so TPU bytes are not pinned, EXE bytes
+  are. A project-dir rebuild (TPC timestamp choice) links
+  the identical EXE. Ledger unchanged (PAS row carries
+  marker and pairing; TPUs get no row; TPU-backed PAS
+  never reaches TPC - wins by exclusion, no timestamp
+  race in the workdir). Pinned by mint-standalone,
+  rebuild-equivalence and exclusion unit tests; full suite
+  285 passed, 2 skipped.
+
+- Underscore side artifacts, TPU-led ledger, silent patch skip 2026-10-12:
+  as soon as the minted TPU enters, the wrapper drops to
+  _Crt1.PAS/_Crt1.OBJ (retargeted `unit _Crt1;` +
+  `{$L _Crt1.OBJ}`, tags intact) and the ledger row moves
+  to Crt1.TPU (`[TPU == Crt.1 patch]`, dashed shares);
+  shadowed wrappers are skipped like OBJs. link_ledger now
+  returns the applied files (rows built from them), so the
+  ledger uses the TPU by construction; _link_sources drops
+  shadowed stems (no timestamp race anywhere - no same-stem
+  PAS competes, project dir needs no mtime hack). Standalone
+  wrapper compile fails (uses deps, Error 15) which is why
+  the side PAS must never reach TPC. Patch offer pre-checks
+  build_patch_record/find_matching_record before prompting:
+  identical records skip silently in all modes. Pinned by
+  apply/ledger-TPU unit tests, restructured refusal test,
+  and a link_ledger end-to-end (rename, TPU row at 1B4E,
+  EXE equals direct build); project-dir rebuild identical
+  (139664). Full suite 287 passed, 2 skipped.
+
+- Write widths + computed longs convert 2026-10-12 (TODO 1):
+  demand 687 -> 667 (-20), BOMBKI.PAS (1871, 6388). Classified
+  every body write_stmt hit by gate: 273 convertible, 5
+  computed-long, zero misses elsewhere. One WWIDE probe build
+  (probes/py/wwide_probe.py) answered all six codegen questions:
+  `25 - I` -> mov/sub/cdq, `I * 2` -> shl/cdq, `I - J` ->
+  mov/sub/cdq, `(I - J) * 10` -> mov/sub/mov-dx/mul/cdq
+  (quirk included: TPC keeps cdq after mul), `I:10` ->
+  mov-ax-width, ShortInt -> cwde/cdq and Byte ->
+  xor-dx (both differ from BOMBKI F4B8's cbw - superseded
+  2026-10-16: probe CBWCAST shows `Write(F, ShortInt(BA[i]))`
+  regenerates it on both toolchains, converted).
+  Grammar carries widths on long groups and structured
+  sub/mul/shl subgroups (unprobed spellings fall back to
+  long*); rendering gates memorands on Integer kind and
+  meters computed as plain longs, bundle gate trial-links.
+  The 7 explicit-width sites live in pre-entry chunks
+  (dispatch cascade, not body) - separate commit. B180's
+  `sub ax,[62]` is a standalone `I := I - (X-Y)*10`
+  assignment, a future family, not a Write arg. Pinned by
+  width/computed grammar tests, 4 rendered-statement
+  asserts, and updated pins (ratio, WriteLn 468 -> 472
+  single-file and dosbox, demand dict); full suite 289
+  passed, 2 skipped; BOMBKI links; smoke 3.1s.
+
+- Chunk multi-group writes convert 2026-10-12 (TODO 1):
+  demand 667 -> 326 (-341), BOMBKI.PAS (1989, 4907). The 7
+  explicit-width sites live in pre-entry chunks (dispatch
+  cascade), so the body grammar alone could never reach
+  them; the fix is chunk commit machinery for the shared
+  write_stmt grammar (_write_stmt_sites scanner, 148
+  multi-only sites with 1-arg shapes excluded so the maps
+  stay disjoint, _qualify_chunk_write_stmts with the body
+  gates, emitter block ahead of the 1-arg chunk path).
+  94 chunk statements convert (6 widths, 3 subs, 85 plain
+  multi incl. eleven identical 5-arg mixed twins of 0x5CAC);
+  hoisting drops only fully-owned literals via the shared
+  _owned_chunk_literals helper (0397h names eleven raw
+  long* sites and stays listed; 0x5B34 `%.` co-converts
+  through the chunk map). 129D shifts 12C7 -> 12CC (+80B
+  pooled literals in main, row byte-identical). The gap
+  long* zoo catalogued for next probes: add-mem/imm,
+  sub-imm, shl x2, imul-cx, inc-pair, 3-operand combos,
+  cbw bytes. Pinned by scanner/qualify/ownership tests,
+  extended disjointness + no-raw-namers, demand dict, and
+  the fixup tally (94 stmts move groups+2 = 341 fixups);
+  full suite 290 passed, 2 skipped; BOMBKI links; smoke
+  3.1s.
+
+- Additive Integer Write args 2026-10-12 (TODO 1):
+  demand 318 (-8), two statements. One WWIDE2 probe build
+  (probes/py/wwide2_probe.py) proved `I + J`, `I + 12`
+  (imm8), `I - 150` (imm16), `I - 24` (imm8), `I * 4`
+  (shl pair), `I + 2` (inc pair), `(I + J) * 4` and plain
+  `I * 10` (mov-ax/mul-mem). Operator immediates must use
+  TPC's own encoding (imm8 iff signed-byte range, else
+  imm16), validated per site: BOMBKI's `add ax, 000Ch`,
+  `add ax, 0028h` and `sub ax, 0018h` imm16 forms decline
+  (7.01 emits imm8), as does the `imul cx` site (7.01 gives
+  mov-ax/mul-mem for `I * 10`) - a 7.0-codegen pocket with
+  cbw, all open pending lowering designs. New kinds
+  add/add4/shl4/inc2 render with precedence parens and
+  meter as plain longs. Pinned by template tests incl.
+  wrong-encoding declines, live `G024A - 150` and
+  `G01AC * 4` asserts, and the fixup tally (+8); full suite
+  290 passed, 2 skipped; BOMBKI links; smoke 3.2s.
+
+- Chunk string-compare goto-ifs convert 2026-10-12 (TODO 1):
+  demand 318 -> 270 (-48), BOMBKI.PAS (2065, 4504). All 79
+  raw str_eq sites are jcc shapes; the slice renders
+  `if S <>/= 'lit' then goto L` in chunks (no else/body
+  analysis, no literal hoisting - body conds double freely):
+  48 convert (44 G0564 + 4 G0264), 31 plain-declined stay
+  raw. Two load-bearing findings: chunk procedures are
+  regular procedures with `label` sections (not
+  assembler-directive), so bare-L gotos match; and every
+  converted target needs its own Pascal label definition
+  (mirroring body num_goto_targets, stacked over the @L
+  def which surviving jumps still need) plus a same-span
+  gate - without both, OTCHLAN links fail Error 3 (its 3
+  sites now link) and BOMBKI fails at the first goto.
+  Polarity from str_eq_cmp inverted (jne skips on
+  mismatch); no new probe (GOTOP + two linked instances
+  cover the lowering, gate trial-links). Pinned by family,
+  fixup-tally (+48 incl. 4 non-G0564), and updated pins
+  (129D 12C9 -> 12ED as chunk groups flip to regular
+  procedures); full suite 291 passed, 2 skipped; BOMBKI
+  and OTCHLAN link; smoke 3.2s.
+
+- Chunk string-compare goto-ifs convert 2026-10-12 (TODO 1):
+  demand 270 (-48), BOMBKI.PAS (2065, 4504). All 79 raw
+  str_eq sites are jcc shapes (272 already convert via body
+  goto-if/structured machinery); the slice renders
+  `if S <>/= 'lit' then goto L` in chunks with no else/body
+  analysis, no literal hoisting (body conds double freely).
+  Two load-bearing findings, both via link failures: chunk
+  procedures are regular procedures with `label` sections
+  (bare-L gotos match), and every converted target needs
+  its own Pascal label definition (mirroring body
+  num_goto_targets, stacked over the @L def survivors still
+  need) plus a same-span gate - without both, OTCHLAN
+  fails Error 3 on all 3 of its sites and BOMBKI at the
+  first goto. Polarity inverted from str_eq_cmp; no new
+  probe (GOTOP + linked instances cover the lowering, gate
+  trial-links). Pinned by family test, fixup tally (+48
+  incl. 4 non-G0564), and updated pins; full suite 291
+  passed, 2 skipped; BOMBKI and OTCHLAN link; smoke 2.6s.
+
+- Structured chunk conds 2026-10-12 (TODO 1): straight-line
+  bodies render `if nat then begin ... end;` (non-inverted)
+  instead of goto-form; bodies carrying jumps keep gotos
+  (10 structured, 38 goto of 48 chunk conds; demand
+  unchanged at 270, fixups unchanged). Quietly load-bearing
+  detail: the emitter recurses into emit_one for the body,
+  so nested converts compose; the header carries no refs
+  (like plain csite) and dead Pascal defs self-drop.
+  Pinned by rewritten family asserts (exact GARNITUR block,
+  38 cond gotos) and updated occurrence pins (polarity
+  flips conserve totals); full suite green; both EXEs link.
+
+- Chunk numeric-compare ifs convert 2026-10-12 (TODO 1):
+  BOMBKI.PAS (2285, 4241); demand unchanged (cmp/jcc carry
+  no helper calls). The user's `cmp/jne/block/:after` rule:
+  310 num_cond hits (284 mem + 26 reg, no far lowerings),
+  274 qualify (byte cells enable ~35), 191 chunk, ~98 emit
+  (79 const + 19 var-var; the rest have jump bodies and stay
+  raw - no numeric goto-form exists). Straight-line bodies
+  verified at emission (jump/reachability walk, else fall
+  through); same-span gate; no literal hoisting; header
+  carries no refs (plain-csite parity). OTCHLAN Crt1 moves
+  1B4E -> 1B50 (+32B its own new ifs). Pinned by scanner
+  (310/forms), qualify (274), family test with the exact
+  user-case block, and occurrence pins; full suite green;
+  both EXEs link; smoke 2.7s.
+
+- Structured chunk conds + numeric ifs + listing-width fixes
+  2026-10-12 (TODO 1): demand 270 -> 256, BOMBKI.PAS
+  (2269, 4140). Per review, straight-line chunk conds render
+  structured non-inverted (`if = then begin ... end;`,
+  39 of 48; jump bodies keep gotos) and numeric compares
+  convert the same way (191 chunk sites, ~98 emit; straight
+  verified at emission, same-gap + same-span gates, no
+  hoisting, header carries no refs like plain csite). Two
+  listing-conformance fixes (test enforces 120, TPC 127):
+  chunk writes fold via _fold_call with single_cap=116
+  (reindent only ever adds indentation) and _and_fusion_at
+  vets at 120; one previously-too-long site newly qualifies
+  through folding. Pinned by family tests (exact GARNITUR
+  block, folded CWICZYSZ pair, 9 remaining gotos),
+  occurrence tallies (polarity flips conserve totals:
+  288/27 single-file, 295/19 bundle) and the fixup tally
+  (chunk-write count 96 -> 97 as one overlong site newly
+  qualifies through folding); full suite green; both EXEs
+  link; smoke 2.7s.
+
+- Pseudo-unit pre-entry bridge, verdict PARTIAL
+  2026-10-12 (experiment): can the unit backend decode
+  the main segment's pre-entry region as a pseudo-unit
+  instead of the main path's pre-entry scan/commit core?
+  Protocol: fresh baselines re-measured (single-file
+  BOMBKI 7542 lines, 2321 pascal / 4457 asm, 34.2%;
+  OTCHLAN 23305, 469 / 19199, 2.4%; bundle BOMBKI.PAS
+  2269/4140, 49880 diffs, shift-tolerant match 0.7297;
+  OTCHLAN.PAS 520/19170, 38249 diffs, 0.9912); a
+  bridge reusing the unit scanner/renderer as-is
+  (scan_pre_entry_spans adapts only the physical layout:
+  near frames, a pseudo paragraph, per-span literal
+  runs; no duplicated recognizers), gated behind
+  TPDECOMP_PREENTRY_UNIT; trial-link gate via the
+  bundle ledger plus the shift-tolerant relocation-
+  masked match. Entry discovery is not the obstacle:
+  direct near calls (from pre-entry code and the main
+  body) hit every recovered span start in both programs
+  (BOMBKI 19/19 spans, 34 calls, 22 from the body;
+  OTCHLAN 39/39, 85 calls, 6 from the body). The
+  mismatch is the domain: linked units are far
+  procedures (55 89 E5 ... 5D CB, zero parameters and
+  locals), while pre-entry procedures are near
+  (55 89 E5 ... 5D C3, many with `ret N` argument
+  pops, frame parameters, or static-link [bp+...]
+  accesses). Scan results (pinned by
+  test_pre_entry_unit_scan_pins): BOMBKI 19 hinted, 14
+  convert (16EF 1C2A 36F4 39BE 3E8E 43A5 4ADD 4F53
+  51C3 548A 571E 5923 5C36 68BC), 5 rejected (3
+  unit-scan-declined, 1 literal-run-owned-elsewhere, 1
+  literal-run-not-tiled); OTCHLAN 39 hinted, 1 converts
+  (3EED), 38 rejected (21 not-plain-near-frame - the
+  ret-N/param/static-link spans, 13 unit-scan-declined,
+  2 literal-run-not-tiled, 2 no-native-shape). Of
+  BOMBKI's 14, ten are already plain-converted by the
+  main path through the same shared recognizers, so the
+  incremental set is four: 1C2A and 43A5 splice (the
+  splice keeps the near frame and final pop bp as BASM
+  in a main-side wrapper and drops the fully-tiled
+  literal run, which TPC re-pools from the statements);
+  16EF declines (the scan attributes records 1406-144E
+  to the span, _span_pieces assigns them to the previous
+  piece) and 5C36 declines (a detected span 5A1C-66E6
+  overlaps it) - both by the conservative all-or-nothing
+  boundary check. Gate: the bundle links clean. The
+  first splice attempt failed Error 82 - the splice
+  dropped the span-start Pascal-label definition that
+  _convert_cross_chunk maps cross-piece near calls by,
+  regressing `call TPD_CODE_PREFIX_02 + 16Ch` to an
+  undefined `call @L1C2A`; keeping span-less label
+  lines in the spliced head fixes it. BOMBKI.PAS
+  2269/4140 -> 2323/3907 (35.4% -> 37.3% pascal),
+  diffs 49880 -> 49497, shift-tolerant match 0.7297 ->
+  0.7295 (held), per-span byte coverage 92% (1C2A) and
+  96% (43A5) against a 73% plain-span reference. Far
+  calls into bundled units inside converted spans lower
+  to `Pxxxx;` statements (valid through the uses
+  clause, the same far-call bytes); near calls between
+  spans stay BASM `call TPD_CODE_PREFIX_NN + offh`
+  through the main path's own cross-chunk machinery
+  (a bare `call imm16` is TPC Error 155, probed -
+  CALLABS). OTCHLAN's single converter is a plain span,
+  so nothing splices there (ledger byte-identical to
+  baseline). Verdict PARTIAL: the unit backend's richer
+  shape catalog (word/byte/long arithmetic, repeats,
+  goto-form) does decode pre-entry bodies the main path
+  leaves as BASM, and the splice links byte-safe - but
+  the increment is marginal (2 of 19 spans on one
+  program, zero on the other, ten of fourteen redundant
+  with the plain machinery), and OTCHLAN's domain is
+  structurally out of the zero-parameter unit decoder's
+  reach. Follow-ups with demand evidence: unit-decoder
+  support for near parameters (`ret N` pops), frame
+  parameters and static links (21 + 22 of 39 OTCHLAN
+  spans), run ownership aligned with _span_pieces
+  (BOMBKI 16EF), overlapping-span tolerance in the
+  boundary check (BOMBKI 5C36), and _Line-level emission
+  from the unit renderer (the text-level splice needs
+  the label-line fix to preserve the main path's
+  identity passes). The bridge stays behind the flag,
+  off by default; the pre-entry core stays
+  main-path-owned.
+
+- Pseudo-unit pre-entry bridge, TODO 6 follow-up
+  2026-10-13: the splice boundary check, not the
+  domain, was what kept 16EF and 5C36 out. The
+  check demanded the piece's first spanned line sit
+  exactly at the span's literal-run start, but the
+  main path may already have folded leading run
+  records into its own statements (BOMBKI 16EF's
+  WriteLn consumes records 1406-144F; 5C36's piece
+  starts at 5B37 against run start 5A8D). Relaxing
+  the check to reject only a piece that starts
+  before its run (the unit renderer re-pools the
+  whole run either way, and a converted span owns
+  no body-referenced record, so the leading records
+  are the main path's own statements, which the
+  splice replaces) lets both spans through. The
+  "5A1C-66E6 overlap" reported for 5C36 was a
+  debug-script artifact: the experiment's probe
+  built its span list from _procedure_spans(data)
+  (file offsets) while the shipped splice receives
+  split.pre_entry (pre-entry offsets) as its data
+  argument, so it never had the coordinate mismatch
+  - 5C36 was always declined by the boundary check,
+  same as 16EF. Result: BOMBKI splices 4 of 19
+  spans (16EF 1C2A 43A5 5C36); the trial-link gate
+  links clean, diffs 34342 -> 34066, shift-tolerant
+  match 0.7297 -> 0.7311, matching blocks 493 ->
+  494, matching bytes 45683 -> 45760. The committed
+  2-span splice (1C2A 43A5) was itself slightly
+  net-negative on the match ratio (0.7295 < 0.7297);
+  adding 16EF and 5C36 flips the flag-on path to a
+  strict win on every measure. OTCHLAN is unchanged
+  (its sole converted span 3EED is plain, so the
+  wrapper's tail check still declines it: 0 splices,
+  ledger byte-identical). Default output is byte-
+  identical (the flag stays off). Two findings bound
+  the remaining demand. First, the 21 OTCHLAN
+  not-plain-near-frame spans are callee-cleaned
+  procedures: `ret N` pops the parameters, verified
+  54 calls to ret-N spans with zero caller `add sp`
+  cleanup, and TPC's Pascal convention is caller-
+  cleaned (push args; call; add sp, N) with a plain
+  appended RET, so a `ret N` epilogue cannot be
+  reproduced byte-faithfully by any TPC procedure
+  form (an assembler procedure gets a plain appended
+  RET; a regular procedure gets TPC's own epilogue).
+  Those spans convert through parameterized procedures
+  (verdict withdrawn below), so the earlier "21 + 22 of 39"
+  demand evidence overcounted. Second, the 13 OTCHLAN unit-scan-
+  declined spans have standard frames (plain ret,
+  caller-cleaned, convertible in principle) but
+  their bodies read and write locals through [bp-N]
+  (lea di, [bp-0x224] for local string buffers, mov
+  word ptr [bp-0x5a], ax for scalars). Converting
+  them needs a frame-relative variable model with
+  type inference (Word/Integer/Byte/string buffer),
+  bp-relative shape patterns (the shared shapes match
+  only the ds-relative [imm16] encodings), a
+  param/local declaration in the spliced procedure
+  header (the splice replaces only the body today),
+  and a caller-side multi-argument near-call row
+  (push args; call; add sp, N -> proc(args);) that
+  neither backend has. That is a major cross-backend
+  feature - extending the decoder to parameterized
+  procedures with locals - whose payoff is OTCHLAN
+  1 -> ~14 spans while BOMBKI (all zero-parameter
+  spans) gains nothing from it. _Line-level emission
+  from the unit renderer stays the prerequisite that
+  would let the splice preserve the main path's
+  identity passes without the span-less label-line
+  workaround, and is cleaner to build together with
+  the frame-relative extension it enables. The
+  bridge stays behind the flag, off by default.
+
+- _Line-level emission for the pre-entry splice,
+  2026-10-13 (TODO 6): the unit renderer now emits
+  identity-bearing _Line objects (Approach A: every
+  line rides stmt so the renderer's own asm/end
+  delimiters emit verbatim; statement/instruction
+  lines carry nbytes/span/insn/refs so _line_cost
+  meters them at the real instruction/db rates
+  instead of the bare-statement floor). The splice
+  appends the lines directly, dropping the text-match
+  label workaround. First gate run failed with
+  BOMBKI.PAS Error 5 (nested asm): the newly visible
+  insn refs let _first_crossed flag span-internal
+  jump-to-plabel edges across the stmt marks, and
+  _try_pascal_label dissolved them to db data (no @L
+  token - the renderer spells the Pascal name
+  directly); the non-stmt db lines then wrapped in
+  fresh asm/end blocks. Fix: _try_pascal_label
+  resolves a jump already spelled against its Pascal
+  label when the items hold its plabel definition
+  (marks it converted, no rewrite). Side effect, by
+  design: the exposed StackCheck pair now trips the
+  mixed-piece check/frame drop (TPC regenerates both
+  under {$S+}, probes PFRAME/STACKCHECK) where the
+  old bare wrapping hid it. Gate links clean and
+  wins on every measure (diffs 34066 -> 33980, match
+  0.7311 -> 0.7317, matching bytes 45760 -> 45818).
+  Full suite 295 passed, 2 skipped. Smoke
+  de.py --only-main 2.6s.
+
+- Explicit-frame [bp-N] splice and 095B conversion,
+  2026-10-13 (TODO 6): all 13 OTCHLAN declined spans are
+  zero-parameter (params=[], retN=0), so only locals - never
+  a call row - block them. 095B (2-byte frame, one byte
+  local, bp touches all BASM-poolable) converts with NO
+  local declarations: an explicit-frame splice keeps the
+  prologue middle (mov ax, check, sub) and epilogue
+  (mov sp, bp) explicit under $S-, dropping only the raw
+  frame and final pop (TPC regenerates exactly `55 89 E5`
+  and `5D C3`, probes P1/P2/P3 in
+  probes/py/epilogue_probe.py) - so no check-offset
+  agreement is needed and the 0530 check stays byte-exact.
+  Three var-model gaps closed it: StrEqual-compare
+  shortstrings (0x216/0x1B0, bounded by the next
+  reference), Write-arm file evidence (0x5A02 Text), and
+  the layout going exact - TPC's ds base follows Read/Write
+  statements only (probes base{,2,3}: Assign/Reset/Rewrite/
+  Close/Append/Erase/Rename stay at 0x50), so the pad regex
+  narrowed to transfers and OTCHLAN's pad stands; TPC packs
+  1-byte decls, takes multi-byte arrays exact, and aligns
+  words/strings/arrays to even (probes mapalloc/oddarray/
+  triple/chain/bytepack/...), so byte runs merge
+  unreferenced-adjacent filler and odd multi-arrays rebase.
+  095B verifies byte-exact except its 5 StrEqual calls
+  (0B5B vs stock 058A - OTCHLAN's System build matches
+  neither bundled TPC, pending the game's toolchain build;
+  the baseline already carries 90 of). OTCHLAN gate links
+  clean: diffs 2374 -> 1900, match 0.9778 -> 0.9822.
+  BOMBKI gate unchanged (33980/0.7317). Full suite 295
+  passed, 2 skipped. Smoke de.py --only-main 3.2s.
+  Open: 6B23/9029 (StrEqual targets
+  overlapped by live byte vars - needs an overlap design).
+
+- Retraction: the ret-N "dead end" verdict of 2026-10-13
+  was false, and it is withdrawn in full. The claim said
+  the 21 OTCHLAN not-plain-near-frame spans are
+  unconvertible because TPC's Pascal convention is
+  caller-cleaned (push args; call; add sp, N) while the
+  spans are callee-cleaned (ret N). The first half was
+  correct observation - 54 calls to ret-N spans with zero
+  caller cleanup - and the conclusion contradicted it:
+  callee cleanup IS the Turbo Pascal convention. The
+  falsification that should have preceded the verdict took
+  one small program (probes/py/retconv_probe.py): TPC 7.01
+  compiles `procedure P(a, b: integer; var c: longint;
+  s: string)` to a body ending `mov sp,bp / pop bp /
+  ret 0Ch`, call sites push the four arguments and carry
+  nothing after the call, and `function F(x: longint)`
+  ends `ret 4` with the result in DX:AX. No cdecl-style
+  `add sp, N` exists in TPC output; frame_of() already
+  knew the real ABI (params pushed in declaration order,
+  last closest to bp at +4, value slots 2 bytes, far
+  pointers 4, locals downward, N from `ret N`) - the
+  verdict was reached by reasoning about the convention
+  from memory instead of compiling the test, and it
+  contradicted evidence already in the repo. The 21 spans
+  are parameterized procedures: a decoder gap (no
+  parameter recovery, no call-with-arguments recognizer,
+  no param/local header in the splice), tracked in TODO
+  item 6. The old "caller-cleaned" wording is corrected
+  wherever it stood (TODO, implemented-features); the 54
+  calls remain valid entry evidence.
+
+- Parameter recovery lands: recover_params() in
+  tpdecomp/reconstruct.py recovers every corpus shape and
+  all 21 OTCHLAN ret-N spans (driver
+  probes/py/recover_run.py). Corpus PARAM_SRC (28 TPC 7.01
+  prologues) pins prologue/epilogue/call bytes plus the
+  recovery itself (test_param_recovery_matches_declared_
+  signatures): value Byte/Word, LongInt via paired-half
+  consecutive stores, Real via half-triple stores, Boolean
+  via cmp-0/test plus jump, Char via printable-ASCII cmp
+  plus jump, var Word/LongInt via les plus es: stores
+  (dword pair for LongInt), var string via pushed-helper
+  fingerprint (store-throughs excluded), string capacity
+  via length clamp, nested static link via ss: dereference,
+  hidden string result via copy-out past the popped range
+  (rep or str helper). Conservative renames stay
+  byte-identical (Integer-without-signed-context as Word,
+  untyped var as var Word, const as value). Static
+  declines pinned in test_static (gap, opaque far slot,
+  push mismatch). Per-span 21 results (all pushes agree
+  with ret N): 0005/00B1/013A/0399/3255/4919/8BBA/8DE0/
+  9B08/A803 single string; 13E0/1AD5 string plus var Word;
+  899E string plus var string; 2440 Integer; 30E2 Boolean;
+  35D2/486F var Word; 4CBD Byte; 130D 6-param (3 strings
+  plus 3 var Words); 40B0 Integer/Integer/var-string
+  (Insert destination); 9537 string/Boolean/Boolean. Next:
+  the call-with-arguments recognizer family (push sequences
+  then call) shared via disasm.py, then wiring through both
+  decoders - no converted lines yet, so the OTCHLAN gate
+  stands at 1900/0.9822.
+
+- Call-with-arguments recognizer lands (WORK 3):
+  call_with_args() in tpdecomp/disasm.py matches simple
+  push sequences then a bare near call (word: mov setup
+  plus push or self-contained push mem; far: mov/lea setup
+  plus push seg plus push off), with the pushed total
+  checked against the target's `ret N`. Bare computed
+  pushes decline. Against OTCHLAN's 54 calls to the 21
+  ret-N spans it hits 48; the 6 misses are 130D's leading
+  bare push (4 sites) and 40B0's mul-chain-computed ints
+  (2 sites). Static tests pin match plus the three
+  decline modes. Still unwired: no decoder emits P(args)
+  yet, so converted lines stand at zero and the gate at
+  1900/0.9822.
+
+- Param wiring, scan half: the 21 ret-N spans now admit
+  through scan_pre_entry_spans via the shared
+  recover_pre_entry_params (reconstruct.py: span start ->
+  slots plus ret bytes, pushes collected from the main
+  body and every sibling span body with the shared
+  _call_push_total counter). Buckets move 21/12/2/2 to
+  27/7/3 (unit-scan-declined/literal-run-not-tiled/
+  no-native-shape; converted stands [095B, 3EED]): 15 of
+  the 21 reach shapes and decline there, 5 fail run
+  tiling (00B1 013A 0399 13E0 899E), 130D shapes empty.
+  Per-span recovery stands as reported (12 single-string;
+  13E0/1AD5 string plus var Word; 899E string plus var
+  string; 2440 Integer; 30E2 Boolean; 35D2/486F var Word;
+  4CBD Byte; 130D 6-param; 40B0 int/int/var-string; 9537
+  string/bool/bool). Shared spellings
+  param_slot_name/param_decl_text (A0-first, links and
+  hidden results never declare) plus the counter are
+  pinned in test_static; the splice still declines
+  has_params, so both trial-link gates stand unchanged.
+  Remaining wiring: param-aware shape rows, per-span
+  variable triage for the aborting bodies, splice headers
+  with ret-N piece cuts (C2 trim), and main-decoder call
+  sites - then the converted-lines report.
+
+- Param shape rows land in the unit decoder (wiring
+  half): attempt_param_cond commits `cmp [bp+OFF], IMM ;
+  je/jne` on a recovered slot (Boolean cmp-0 renders
+  `if A0`/`if not`, Char renders quoted, Byte/Word/
+  Integer render `=`/`<>`; only equality jumps; the
+  shared weak-condition path owns join/body/label rules
+  and the cap), and attempt_param_call renders
+  `Pxxxx(args)` through the shared call_with_args family
+  (word immediates, named globals, pushed memory words,
+  global string/text pointers, owned string literals;
+  caller locals, computed values and reals fall through
+  to BASM; the undefined-target guard aborts like
+  near_call). Both rows stay dormant without slots, and
+  production pins do not move (the 21 still decline on
+  their bodies' own aborts: unmodeled variables in the
+  helper/write shapes, the per-span triage that comes
+  next). Proven at the shape layer by
+  test_param_cond_spells_boolean_param and
+  test_param_call_renders_pushed_literal; fast suite 209
+  green with both trial-link gates standing by
+  construction (no emission change).
+
+- Param body triage (temporary env-gated abort/decline
+  tracer, reverted after use): of the 15 unit-scan-
+  declined param spans, 11 commit zero shapes - their
+  helper-call sequences match no existing row (the
+  write/file/str shapes want modeled Text/string/long
+  variables and exact helper spellings; e.g. 2440/30E2/
+  40B0/4919 name nothing at all) - while 30E2 aborts in
+  word_const on `mov word ptr [0x5884], 1` (0x5884 is a
+  recorded longint with 0x5886, whose covered-but-unnamed
+  half no word shape honors), 4CBD aborts in
+  str_assign, and A803 aborts in str_eq on 0xDC (the
+  known live-byte-var overlap, declined permanently
+  with 6B23/9029). Absolute-reference coverage is
+  otherwise complete (only the covered half 0x5886 lacks
+  a name). So the
+  remaining body work is row coverage for the spans'
+  helper-call idioms (Crt/file/str-insert spellings
+  around Text 0x5A02 and friends) plus long-half stores
+  (0x5884-style halves no word shape honors) - per-span
+  shape work, not parameter work. Splice headers, ret-N
+  piece cuts, and main-decoder call sites follow once
+  bodies convert.
+
+- Definition-half plumbing lands (no conversion yet):
+  _span_pieces cuts recovered `ret N` ends behind the
+  flag (OTCHLAN 19 to 40 pieces, unreferenced epilogues
+  only; flag-off identical), _trim_piece drops the three
+  `ret N` bytes like a plain RET, _splice_pre_entry_unit_
+  spans allows parameterized candidates with declarable
+  slots (check-pair or sized-frame guard so the raw frame
+  never doubles; whole-or-nothing metric like explicit
+  frames) and returns `(applied, headers)` keyed by span
+  start, and the TPD wrappers carry the `(params)` text
+  (single-span lookup, so merged pieces never claim a
+  header). Threaded through _asm_groups (3-tuple; three
+  early returns fixed after the fast suite caught them)
+  to reconstruct(). Proven at each layer by
+  test_span_pieces_cut_recovered_ret_n,
+  test_trim_piece_drops_ret_n, and
+  test_splice_records_param_headers; fast suite 212
+  green, gates unchanged (applied still empty, headers
+  empty, flag-off bytes untouched).
+
+- Flag-on gate with cuts: links clean, 2228/0.9792 (was
+  1900/0.9822). The delta is the 21 extra TPD wrappers
+  themselves (19 to 40 procedures in OTCHLAN.PAS, +692
+  PAS bytes): each cut piece needs its `call` plus the
+  appended-RET bookkeeping while its span still emits
+  BASM. Trimmed `ret N` ends (-2 bytes each) partly
+  offset it. Conversions pay this back as they land
+  (native frames/checks/epilogues replace raw bytes):
+  this is infrastructure cost, not converted lines -
+  applied still stands at [095B, 3EED].
+
+- First parameterized conversion lands end to end
+  (2440, Integer): OTCHLAN-RTL WriteLn/io_check masked
+  fingerprints convert its Write triples (plus 150 main
+  Writes and scan span 396E); it splices with `procedure
+  TPD_CODE_PREFIX_0B(A0: Integer);`, its 8 callers fold
+  to `call TPD_0B + 89h` from the original run base, and
+  the trial gate links it byte-exact mod accepted helper
+  rel-diffs (no region ops across its run, frame, or
+  body). Found and fixed along the way, each gate-caught:
+  bridge trivial calls convert on shape alone against
+  declarations that disagree (13ED's P3CFB takes none -
+  bridge now requires signature backing like the main
+  block, the rest stays BASM); P-names aimed at located
+  pre-entry spans dangle (bridge never declares them)
+  while unit-aimed ones resolve, so the splice declines
+  only the former (396E correctly declines on P30E2);
+  parameterized begin-calls cannot compile (Error 88),
+  so emission skips them (BASM cross-piece refs keep the
+  procedure); cross-chunk Kh must measure from the
+  original run base, not surviving line spans. Boolean
+  call arguments spell True/False. Gates after: flag-off
+  12806/0.8803, flag-on 8862/0.9172 - newly converted
+  statements' literals repool at our part heads instead
+  of the original runs (verbatim program-order moves,
+  net +32B; the per-part pooling converges as bridge
+  pieces become procedures). The newly visible transfers
+  also drop OTCHLAN's P0050 pad, natively per the base
+  probes.
+
+- Next-family survey: 10A3/108F/109F are tiny wrapper
+  entries (`call; retf` over shared cores, x84/x36/x35)
+  and 0AE9 a frameless stack-arg string worker (x26) -
+  murkier than the framed WriteLn/io_check pair, each
+  needing its own homology, probe, and gate before rows
+  can use it. Untouched this round by design.
+
+- str_copy_fn fingerprinted: 0AA8 reads dest/src/index/
+  count with index-count clamps matching Copy semantics,
+  writes the result through a hidden pointer pushed first
+  (stock SYSS2 probe: `S := Copy(T, 2, 3)` pushes result,
+  src, index, count), byte-identical stock 7.01 (0x4D7)
+  vs OTCHLAN (0xAA8) over the full body, BOMBKI carries
+  it at 0x924. `retf 8` pops the user args; the frame
+  teardown reclaims the result, extending the FS2 rule
+  to frameless cores. Recovery byte-identical everywhere,
+  fast suite 216 green, flag-off gate unchanged. Process
+  note: the first cut fingerprinted 17 bytes against the
+  16-byte window and silently never matched - recognition
+  tests are load-bearing for every catalog entry, no
+  exceptions.
+
+- Unit-side recovery surveyed and shared-pathed: 0D57 has
+  43/49 parameterized spans, 13ED 11/15, 17C6 10/11 (plus
+  0CFB's 1) - nearly every unit procedure takes parameters,
+  dominantly single far pointers at +6. frame_of now reads
+  `retf N` (near behavior unchanged by construction), and
+  recover_params recovers far frames through the same
+  tiling/classifier/push-validation path (corpus FFar/FFarF
+  already pinned it; static pins added for 0D57:1B83
+  single-string and 13ED:3CFB byte, the exact callees 30E2
+  and 2440 need). Remaining declines are explicit: (1)
+  chain-leftover argument halves, where a `push cs` or a
+  bare call completes a str_copy/append dest remnant
+  beneath - invisible to push counting, needs chain-depth
+  dataflow (1A17, 47F5's lone site, 0573, and friends);
+  (2) 4-byte unaccessed holes (unused far pointers stay
+  declined); (3) a few genuine push disagreements.
+  Single unaccessed 2-byte holes default to Word. No
+  emission changes: units still decline params at the
+  frame check, so gates and pins hold while headers plus
+  far-call rendering come next.
+
+- FARFR probes close far-epilogue mechanics: TPC 7.01
+  regenerates the bare frame, the check (default $S+),
+  and callee-cleaned `retf N` from declared params for
+  interface (implicit-far) procedures with 0/1/2 params
+  and locals (`5D CB`, `5D CA 02 00`, `mov sp,bp / pop bp
+  / CA 06 00` for word+string+local), and explicit-`far`
+  private procedures with params identically (`5D
+  CA 02 00`, probe FARFR2). No new probe gaps: unit
+  emission can reuse the near-side model (drop
+  frame/check/epilogue, TPC appends) unchanged. Unit
+  demand stands surveyed (0D57 43/49 parameterized spans
+  and friends, dominantly single far pointers at +6).
+  Staged next: gradual units (per-span assembler
+  fallback instead of whole-unit OMF, so 0D57:1B83 can
+  declare its string param without converting all 49
+  spans), then headers, far-call rows, and 30E2's
+  literal via the reconstructed interface.
+- Side-quest shape 1 (0D57:1F34 far/word-imm/byte-imm/far
+  sites): call_with_args now ends on manual-far (`push cs`
+  plus near call, the intra-unit form e.g. 083E:08EE) and
+  same-paragraph `lcall` (the main-code form e.g. 5B3E)
+  through the unchanged argument rows - a byte immediate
+  (`mov al, 2 ; push ax`) parses as a word arg, matching
+  its 2-byte stack slot, and a `push cs` immediately before
+  the call is return-address synthesis (the shared rule
+  with _call_push_total: a far-arg segment push is always
+  followed by its offset push, never by the call). 1F34
+  recovers as value string, Word, Byte, `var` string under
+  unanimous 12-byte pushes; the +10 slot's case chain
+  (compares against 1, 2, 3, 4) forced the Boolean gate
+  strict (every compared immediate must be 0/1 - one
+  `cmp ..., 1` among wider values no longer claims
+  Boolean). The lone 8-byte site (55CA:57D8, chain
+  residue after a 6912 string-function call) declines the
+  span by push validation, as designed. Both far args are
+  caller `[bp-]` locals, so emission stays BASM pending
+  the caller-locals model; gates unchanged on all flags.
+- Side-quest shape 2 (`mov al, 6 ; push ax ; lcall
+  Crt:TextColor`): a frameless RTL leaf (1B4C:0263 reads its
+  byte at `ss:[bx + 4]`, pops `retf 2` - no BP frame, so
+  recovery never sees it; its code lives in stock-matched
+  blocks, not unit spans). Three gaps stacked: (1) the
+  trivial-call shape already existed (probe crtcall) but
+  OTCHLAN's Crt is patched (Crt1), and seg_sigs plus unit
+  headers resolved signatures under the bundle name (no
+  library record) - now under the TPU-declared base name,
+  so Crt1 declares `TextColor(A: Byte)` / `Delay(A: Word)`
+  and the main block converts signature-backed sites
+  (`TextColor(15);`, `Delay(40);`); (2) the pre-entry piece
+  path had no trivial row at all - new `_trivial_pre_sites`
+  plus an emit_one branch through the shared qualifier
+  (64 sites: 44 TextColor, 12 Delay, 4/2/2 bare
+  ClrScr/KeyPressed/ReadKey; zero mid-shape targets;
+  shared `trivial_arg_text` with the main renderer);
+  (3) the 44 TextColor sites live in 4CBD, a `ret 32`
+  span with a 0x930-byte sized frame - not plain, so no
+  statement row runs there; they convert as 4CBD's own
+  blockers (params, sized frame, locals model) clear.
+  Gates identical on all flags (OTCHLAN off 12080,
+  on 8702; BOMBKI on 33984, off 34342).
+
+- Gradual units (trunk resumed): per-span Pascal-or-BASM
+  fallback instead of whole-unit OMF is implemented
+  (shell splitter, caller-shape scan, hole sizing,
+  headers, soft-abort pooling) with zero output change -
+  no unit decodes yet, and the pilot search bottomed out
+  honestly. Findings, all probe- or reference-backed:
+  (1) TPC encodes same-segment calls near by site, never
+  by callee: 129D's manual-far sites render `push cs` plus
+  Pascal `P44A6;` byte-exact today, so no `db` workaround
+  exists nor is needed (`_asm_block` already DBs
+  outside-span targets; same-segment `lcall` stays fatal,
+  unprobed). The side-quest-1 far-encode fear was wrong;
+  its recognition (push counting, hole shapes) stands.
+  (2) ASMFB negative: `assembler` wraps frame+check+
+  epilogue around manual code (never verbatim), so the
+  fallback is plain Pascal procedures with asm bodies -
+  no `assembler` directive anywhere.
+  (3) FRM frame formula: open-string value temp 256,
+  `string[20]` temp 22 (maxlen+1, even-aligned),
+  var/word 0, value arrays exact, odd rounds up,
+  additive; headers declare a byte-array of `sub sp`
+  minus temps. Inline `string[N]`/`array` params are
+  illegal Pascal (Error 89/54) - capped headers need
+  named types (follow-up; capped temps decline today).
+  (4) Holes size from caller push shapes (unanimous far
+  triple over the hole = Pointer, never string):
+  17C6:2C8E recovers as string/string/Pointer/var-Word
+  (temps 512, array 516). Chain-residue sites abstain;
+  totals still guard.
+  (5) No pilot decodes: 0CFB is chain-entered (01FC pops
+  `retf 0x40` from one 8-byte caller - nested/static-link
+  plus chain dataflow); 0D57 fails run tiling (undetected
+  `05 'pomoc'`-class gaps) with 11 chain declines;
+  13ED fails tiling (667B gap) with 16CF chain-blocked;
+  17C6 fails tiling on two 4B gaps that ARE string
+  records by reference proof (`01 '+' 01 '-'` @0000 via
+  str_eq sites in 0004, `03 'tst'` @02C2 used by 02C6) -
+  reference-backed short detection is TODO item 2 work.
+  17C6's runs otherwise need literal rows per span
+  (02C6's `tst` use is computed table indexing through
+  helper 0xa84 - a new row family, not a small shape).
+  Next: reference-backed short records, literal rows per
+  run, chain dataflow - then the loop rework decodes.
+  Gates identical on all flags; BOMBKI ratios pinned.
+
+- Reference-backed short records (units): `_code_string_uses`
+  plus anchored phase-two admission in `_pascal_string_runs`.
+  Table rules miss sub-threshold literals (`01 '+' 01 '-'`,
+  `03 'tst'`); a `push cs` far-pointer triple proves a code
+  address holds a literal, so chains/singles starting there
+  join when printable - decimal immediates included (`mov
+  di, 0` addresses record zero; bare `referenced` never sees
+  them). `push ds/ss/es` (data variables) and bracketed
+  `lea` (caller locals) never anchor; anchored candidates
+  lose overlaps to phase-one chains; downstream tiling and
+  hoisting gates keep the final word. Blast radius measured,
+  not argued: BOMBKI record sets identical (12/214, 30/432,
+  1/15, 19/28), OTCHLAN gains only anchored shorts (0D57
+  +20 menu/config fragments incl. `;`-separated letters,
+  13ED +7, 17C6 +3 `+`/`-`/`tst` - every short in all three
+  units triple-verified). 17C6's two 4B gaps tile exactly
+  now; pre-entry passes nothing (2-arg call unchanged) so
+  its ratios cannot move - all four gates identical.
+  Pre-entry gaps (TODO item 2's 00B1 class) keep their own
+  turn: same mechanism, needs its own reference proof.
+
+- Chain dataflow (backward exact-peel with skip-known-pops):
+  `_chain_push_total` counts a call's own `ret` bytes
+  backward, skipping each known call's consumed args
+  (nested calls recursively) instead of stopping at the
+  flow break - split chains (`push A1`, balanced call,
+  `push A2`) and persisting residue (str_append dest,
+  hidden string results, manual-far-adjacent leftovers)
+  resolve exactly where push-counting undercounts.
+  Unknown calls, jumps, returns, and loops still stop it;
+  short returns short; only exact totals validate. Pops
+  come from unit tails, pre-entry tails, and fingerprinted
+  System cores; chained-position variants only ever
+  decline here, never corrupt (shells derive from tails).
+  Pre-entry and main paths keep the frozen heuristic.
+  Result: all 142 artifact sites count exactly (was 11
+  push-declines), and 0D57 recovers 43/43 parameterized
+  spans (0573/1A17/1F34/47F5 unanimous, incl. 47F5's
+  Boolean and 55CA riding the char core's dest).
+  `str_of_char` fingerprinted for it (S := c core, probe
+  CHSTR stock-identical, OTCHLAN 0xB86 / BOMBKI 0xA02,
+  zero-spurious both binaries, pops 2 with dest
+  persisting like str_copy). Remaining declines are
+  honest: 55CA needed the fingerprint (done); 16CF has
+  exact counts (102) but two holes without parseable
+  shapes; 01FC counts exact (64) but reads outer frames
+  (nested, plus holes). Gates identical on all flags.
+
+- Unit decode blockers, precisely (live-fire spy on the
+  bundle build): 17C6 tiles and runs the new loop, dying
+  at its first span. 0004's `+`/`-` compares read its OWN
+  local (`lea di, [bp-0x502]`), so no row can name them
+  without the variable model; 02C6's `tst` feeds computed
+  table indexing (`base + idx*31`) into the Insert core
+  (needs the array model plus an Insert row); 16CF keeps
+  two holes without parseable shapes; 01FC reads outer
+  frames (nested procedures). Also seen: 0004 calls
+  0D57:1F34 across units - a future unit-call renderer
+  will need 1F34's recovered header plus named args.
+  Staged next, in dependency order: (1) variable model
+  (named locals/caller values with type inference - also
+  unblocks 1B83-class bodies and pre-entry file-helper
+  spans), (2) array-indexing rows plus Insert, (3) nested
+  procedures, (4) main-decoder call rendering, (5) the
+  converted-lines report. 16CF's holes stay honestly
+  declined (residue-inseparable, no shapes); 01FC likewise
+  (nesting, not chains - exact counts already prove it).
+
+- Variable model v1 (strings + pads): `_partition_frame_locals`
+  names exact open-string buffers (`L<depth>`) and pads the
+  rest, driven entirely by evidence (length store plus far
+  `lea` at one depth, clean 256B region, even hi, inside
+  declared area past the temps). Layout probes pin the
+  packing: declaration order is depth-ascending, multi-byte
+  items end even, totals even, string temps sit closest to
+  bp undeclared (LOC/FRM/TMP/ALN/ALN2 - the last two kill
+  byte-array-start and string-after-odd theories; ALN2's
+  `var B: Byte; S: string` pads before S, proving hi-even).
+  `str_eq_cmp` gains a lea-form (`local=True`, depth
+  returned, params decline) with a unit-only row through
+  the locals map (dormant without it). 0004 converts in
+  memory (two `if L1282 <>` conds, run hoisted in order);
+  17C6 still OMFs on 02C6 (array model next). Scalars stay
+  pad (packing probed but unrequested); capped strings
+  stay pad (named-type spelling gap). Gates identical.
+- TODO item 2 analyzed, deferred with cause: the five
+  pre-entry gaps ARE anchored shorts (`05 'zrob.'`+`;`,
+  `04 'sprz.'`, the `;`/`u;`/`uu;` family at 13E0,
+  `01 ' '` at 899E - triple uses confirmed for 0132/0138/
+  0394). Wiring anchored admission into pre-entry would
+  REGRESS its plain spans: `_plain_spans` hoists only the
+  writeln/assign/mixed/cond families, and a newly-detected
+  compare-literal no row there names flips its span to
+  assembler. Pre-entry needs str_eq-family hoisting first
+  (same stage as unit literal rows, bigger); units already
+  have it, so no asymmetry remains unexplained.
+
+- Per-span blocker table for the 21 (scan stage; applied
+  stands [095B, 2440, 3EED], 396E declines on dangling
+  P30E2): converts 2440 (Integer, byte-exact mod helper
+  rel-diffs). Guard-declines for missing rows: 0005, 1AD5,
+  3255, 35D2, 40B0, 486F, 4919, 8BBA, 8DE0, 9537, 9B08
+  commit zero shapes (Crt/file helper idioms - the
+  entries program, since far calls already pool to BASM
+  harmlessly). 4CBD aborts in a write row. 30E2 needs an
+  Insert row plus 0D57:1B83 unit-side params (its far-ptr
+  arg has no row, and the unit declares zero params).
+  130D shapes empty (6-param string/var mix, no rows).
+  00B1/013A/0399/13E0/899E fail run tiling on missed
+  short-string gaps (item 2). A803 stays declined on the
+  0xDC overlap with 6B23/9029 (permanent).
+
+- P-call resolution lands at the splice: `_resolve_p_line`
+  re-decodes a P-line's span into pushes plus a bare near
+  call, re-emits the pushes as BASM and the call as
+  `call TPD_MM + Kh` (shared `_tpd_piece_call` formatter
+  with cross-chunk) with Kh measured from the original
+  run base - spliced pieces drop their const run, so
+  surviving line spans no longer start there. Guards:
+  contiguous decode, setup-only mnemonics, no branches or
+  far transfers, paired far-pointer construction only
+  (bare word immediates coinciding with run offsets pass),
+  mapped callee piece, non-negative Kh, whole callee
+  piece. Unit-aimed P-lines pass through untouched (zero
+  collisions between unit P-declarations and pre-entry
+  span starts, verified). 396E applies with both P30E2
+  sites resolved (`mov al,1; push ax` +
+  `call TPD_0D + 31h`); unresolvable candidates restore
+  byte-identically. Fast suite 218, flag-on gate holds
+  8702/0.9186 with no dangling P30E2 anywhere.
+- 10A3-group identified as float wrappers (LongInt to
+  Real normalize core at 0x100F with bias/sign handling,
+  Real operator cores, error 205/207 raiser at 0x10F;
+  call sites pass dx:ax with no pushes) and deliberately
+  NOT fingerprinted: no Real statement row exists in
+  either decoder, so names alone would change nothing
+  observable. They wait until a converting span needs
+  float rendering.
+
+- text_write_close OTCHLAN variant fingerprinted (masked
+  InOutRes word at 0x861; framed, pops 4, stock-class
+  tail): 29 Write() prompt statements convert with clean
+  hoisting (no db twins - literals drop and repool),
+  fast suite 216 green, both gates improve slightly
+  (flag-off 12122/0.8867, flag-on 8738/0.9183) as moved
+  pools realign. 124E examined and declined for now: a
+  16-byte formatting core (framed, 0x20 locals, min/max
+  clamping) whose call sites push value+width+far+8 does
+  not fit the WriteLong grammar - needs deeper analysis
+  before naming.
+
+- Stock str_copy/str_append fingerprinted: the assign
+  worker (dest := src full copy) and the append worker
+  (dest += src, 255-capped) are byte-identical between
+  stock 7.01 (0x499/0x518, probes SASTR/SYSS) and OTCHLAN
+  (0xA6A/0xAE9) - never catalogued because no prior
+  program needed them. Chain accounting settled by
+  counting one full chain: intermediate cores pop 4 and
+  leave dest riding beneath, the final core (or frame
+  teardown) balances exactly, so mid-body sp drift is
+  harmless and the catalog records the nominal retf 4.
+  Recovery is byte-identical with them named (corpus +
+  21 re-verified), both EXEs hit with zero spurious
+  offsets, fast suite 215 green, flag-off gate unchanged
+  (12806/0.8803). No chain rows follow by design: stock
+  Pascal only spells maxlen-bearing lowering (SASTR
+  proves the FF push), so OTCHLAN's maxlen-less chains
+  await a lowering design - already byte-exact - with fingerprints
+  serving classification meanwhile.
+
+- The 5 run-not-tiled param spans (00B1 013A 0399 13E0
+  899E) sit behind empty runs whose gaps read as missed
+  short-string records (`04 '****'`, `05 'zrob.'`, `04
+  'spr.'`, `03 'dd;'...` chains, `01 ' '`) the detector
+  leaves hexadecimal. That is TODO item 2 demand, not
+  parameter work: strengthening short-string recognition
+  (overlapping regions, weak chains) is its own program
+  with its own false-positive risk, and it gates these 5
+  spans' tiling.
+
+- MAXLEN probe fixes a live miscompilation: `S := 'lit'`
+  pushes maxlen FF, `string[N] := 'lit'` pushes N, and
+  `Insert` uses a different core with more pushes - so a
+  bounded-copy site with non-FF maxlen is never a plain
+  assign. Main's C9BA (`G1270 := '0001;1'` over maxlen
+  70) misrendered an Insert; all three assign paths (main
+  strassign, pre-entry plain, unit attempt_str_assign)
+  now decline non-FF sites to BASM, and str_const_assign
+  returns maxlen for them. G0216's [101]-vs-100 stays open:
+  maxlen pushes are exact capacity witnesses, which the
+  var model should consume when it learns capacities.
+  Gates improve slightly on correctness (flag-off
+  12080/0.8871, flag-on 8702/0.9186); fast suite 217.
+
+- HALFSTORE probe: `Word(L) := 1` (and the absolute-var
+  form) both compile to `mov word ptr [L], 1`, so the
+  unit word_const row names longint pair bases instead of
+  aborting (high halves still abort - nothing spells
+  them). 30E2 moves past its abort onto guard declines;
+  its run needs an Insert row plus game-unit entries.
+
+- RTE200 patch-definition library 2026-10-14: 9 records under
+  tools/tp701.patches (crt.tpu.patch.2-8) and tools/tp16.patches
+  (crt.tpu.patch.1-2), all span-validated (recreate plus
+  re-parse) with pinned tests. TPPATCH guard plus compaction
+  (ENG shape-verified, EXE byte-identical across Garbo/Giobe/
+  TP7CRTPT/Harald dists); c't SAR divisor byte; CTBPPAT
+  divisors 65535/255; RDELAY init NOP-fill; TP7P5FIX/200FIX
+  saturate (same bytes decoded from both COMs); R200FIX
+  TPU/TPP on BPL 1.6 (per .FC, whole unit otherwise
+  identical); CRT300 divisor 55 to 551 (CRT.NEW verified
+  byte-identical to stock except slice 0x82F-0x830).
+  BP7PAT 1.2 proven identical to the SAR byte
+  (DOSBox-X run on a TPC-built EXE). Hand-written records
+  carry only their own comment header (no stock boilerplate).
+  Not encodable in the span format: 32-bit DelayCnt rewrites
+  (T7TplFix, c't source, Henningsgard, VonBerg - all
+  length-changing), whole-unit replacements (Pedt, rpcrt100,
+  JK, NewDelay, RDELAY units, CRT300 wrappers), TSR residency
+  and loaders (TFix), diagnostics (Peelo).
+  Blocked: CTBPPAT routine-insert mode (interactive keyboard
+  input; stdin redirect ineffective under headless DOSBox-X),
+  BP7PATC1/2 sandbox uploads, and the no-download index items.
+
+- BOMBKI 0F5D jumps to Pascal 2026-10-14: TPD0F5D.PAS goes
+  (600, 127) to (588, 8) with the bundle link gate green
+  throughout. Unit rows added: jcc-past over-forms read as
+  `if C then goto` (any short skip, E9/EB transfers, unit
+  spans opt in; main keeps its historical decline),
+  procedure-exit gotos with trailing labels, string
+  sole-jump bodies as gotos, LongInt ifs (`> imm`, `< 0`,
+  `<= -k`, `= 0` over hi:lo pairs, jump_probe P1-P4 plus
+  game-observed `<=`), and goto-loop form for test-skipped
+  repeats. Two fragments render BASM today: the E9-at-+125
+  transfer (TPC shortens it; pins already document this)
+  and the lone EB05 skip (no bare-goto spelling yet).
+  Full suite 345 green after re-pinning ratios and tallies.
+
+- Conditional-jump idiom generalization 2026-10-14: every
+  if-related handler covers all six relations (`= <> > < <=
+  >=`) through the shared skip/taken tables - no handler pins
+  a jump subset anymore. Taken-meaning shapes (far repeat
+  exits, numeric `or` rungs) render through if_cond_text via
+  the taken-to-skip complement, so kind rules stay in one
+  place. New probes: probes/py/repfar_probe.py (RPFAR6 and
+  RPFARSI6 map all six far relations over Word and Integer,
+  RPFARRM reg-mem far, RPFARBYT byte far, RPFARNOT proves
+  `until not (W = 10)` normalizes to the `<>` exit;
+  RPFARBYT keeps the DOS 8.3 stem limit after RPFARBYTE drew
+  an empty compile), probes/py/condidiom_probe.py (ORREL
+  relational or-chain threads `ja BODY` rungs with a `jbe
+  JOIN` terminal, LENREL/BYTEREL pin unsigned Length/Byte
+  rows), probes/py/parrel_probe.py (PARREL/PARREL2 param
+  idioms, PARREL3 negative immediates: imm8 spells `-2` text,
+  imm16 `0xff38` raw). Caught en route: attempt_param_cond
+  spelled Char/Word/Integer equality inverted (`je` rendered
+  `=`); now skip-polarity like every other row. Deliberately
+  out of scope (construct, not idiom): je-over far-then stays
+  je-only, `je` or-terminals stay declined, bytefed/Length
+  signed rows stay bytes. Game effect with both trial-link
+  gates green (BOMBKI and OTCHLAN units all 0 diffs): 129D
+  gains three far `until`s (G01F0/G020A > 32, G0244 < 84 -
+  retry loops fold their last goto into the exit), 0F5D/129D
+  shed dissolved labels under the pre-existing epilogue-Exit
+  work (attribution verified against a clean HEAD worktree).
+  Pins: 129D (2408, 168) to (2394, 168) with single-line
+  `until`s 3 to 6 and `if`s 618 to 615, 0F5D (588, 8) to
+  (571, 8). Static suite 252 green; DOSBox suite 80 passed, 2 skipped.
+
+- TPD0F5D to zero asm 2026-10-14: the unit's last 8 asm lines
+  are two unencountered shapes, both probe-proven before any
+  code changed. Gap 1 (`cmp; jne +35h` onto a tail `eb 05`
+  over a labeled 5-byte single) is a then-only if plus an
+  explicit source goto, not an else: probes IE1/IE2 (true
+  else skips `75 37` straight to the else body) versus IE3
+  (then-only plus goto reproduces the skip displacement and
+  the EB tail exactly) in probes/py/ifelse_probe.py. New
+  `bare_goto` unit row: a jmp with no pairing conditional
+  jump directly above it renders as a source goto (EB always;
+  E9 only past short range, mirroring the goto row), through
+  the shared found.gotos machinery. Gap 2 (four `cmp;
+  taken-short to NEXT/BODY; jmp JOIN(E9)` rungs over
+  `= 3`, `< 1`, `<= -10`, `> 0`) is TPC's far-body `and`
+  threading: probes AFAR/AFAR125 in probes/py/andfar_probe.py
+  show taken-to-NEXT per rung with the join past short range
+  from every test (skip-displacement 121 stays skip-form,
+  128 switches to transfer-form; nested then-only ifs lower
+  identically), and every compiler-generated transfer
+  observed anywhere is E9 (EB transfers are source gotos) -
+  so the row requires E9, shortenable included (game rung 4
+  is E9 at displacement 125). New `far_and` unit row folds
+  the chain into one `and` header in the shared ors bucket
+  (emitter reuses the or body machinery); 129D folds 5 more
+  guard-goto pairs the same way. Folding is always
+  byte-stable (De Morgan: the body runs exactly when every
+  taken-meaning holds, i.e. when no skip fires), and the row
+  is purely additive - it only fires where lone-goto rows
+  left BASM or where the full chain validates. Caught en
+  route: the post-scan no-branch-inside-converted gate tripped
+  on the chain's own rung-to-NEXT edges and killed whole
+  units; the gate now exempts edges inside one converted
+  range (no behavior change elsewhere - verified by
+  construction: no other row jumps inside its own range).
+  Effect with both trial-link gates green (BOMBKI and OTCHLAN
+  units all 0 diffs): 0F5D (571, 8) to (570, 0), 129D holds
+  (2394, 168) with 5 more `and` headers (243 to 248) and 5
+  fewer `if`s (615 to 610). Static suite 254 green; DOSBox
+  suite 80 passed, 2 skipped.
+
+- Guard-to-then flips unblock room loops 2026-10-14: the two
+  optimized idioms are a guard clause (`if <> then goto SKIP`
+  over a block reread as `if = then begin...end`) and the
+  repeat-until loop it unblocks (`L: ... if = 1 then goto L`
+  reread as `repeat...until <> 1`). Raw-byte checks first:
+  the L0C89 test is `jne`-skip (not `je`), so both readings
+  stay byte-consistent candidates. Probes TF8-TF15 in
+  probes/py/thenfar_probe.py pin the near/far then-block
+  boundary (near `jne` through disp 117, far `je + E9` from
+  disp 129 - flip requires near-displacement past 127, where
+  near form is physically unencodable), STRFAR pins string
+  far-then (`je`/`jne` taken-to-BODY plus E9 transfer), and
+  INTFAR pins signed far-then (`jg`/`jle` plus E9). New
+  `far_then_body_ok` validator (straight-line body, forward
+  join, no outside referrers, no crossing ranges) plus flip
+  branches in the numeric and string goto rows; failures keep
+  today's goto. The L0989 loop needs no loop change at all:
+  the repeat row already claims it during the scan, and only
+  the post-scan goto-loop fixup rewrote it because the L115
+  guard-goto targeted its test - flipping the guard removes
+  the only referrer, so the repeat stands label-free. Two
+  narrow follow-up exemptions finish the convertible set:
+  flip bodies and repeat bodies both admit procedure-exit
+  jumps (their epilogue transfers regenerate identically
+  wherever they sit), which converts the three
+  mid-procedure loops (`<> 6` `<> 8` `<> 7`, each with a
+  single `then Exit` out-jump) to repeats nested inside
+  their flipped guards, plus three more 129D flips the same
+  way. Residue, each proven stuck: the L14E3 guard (its join
+  carries the else-single, so only else machinery takes it),
+  the L12A9 loop (two converted gotos still target its test,
+  so the fixup legitimately fires), and the bare L14E8 tail
+  (a source goto under both toolchains - probes IE1/IE2
+  versus IE3). Caught en route: none this time - the byte
+  checks (raw `jne`, E9-always transfers) preceded every
+  claim. Effect with both trial-link gates green (BOMBKI and
+  OTCHLAN units all 0 diffs): 0F5D (568, 0) to (567, 0) with
+  fourteen repeats (eleven room loops plus three nested),
+  129D (2399, 163) to (2411, 163); OTCHLAN main holds
+  (950, 16492). Static suite 255 green; DOSBox suite 80 passed, 2 skipped.
+
+- Residue verdicts: two 0F5D gotos open 2026-10-15.
+  Retried from scratch against a 0-goto reference claim, with
+  two closing probes in probes/py/orgoto_probe.py. ORFAR
+  (`if (A = 1) or (B = 2) then goto LJ`, far join) threads
+  or-of-gotos as rungs taken-meaning into ONE shared
+  transfer (`cmpA; je->XFER; cmpB; jne-past; XFER: jmp LJ`):
+  the game guards pair each rung with its own E9 transfer,
+  so they are independent guard-gotos, not an or-chain -
+  folding them would change bytes (two transfers into one),
+  and no game site shows the shared-transfer threading, so
+  no or-of-goto row follows. CASE1 (`case W of 0: <big>
+  else <single> end`) lowers exactly like if/else (skip
+  straight to the else body, `74 03`; tail `eb 05` over the
+  5-byte else): case adds no new threading, and the skip
+  displacement still discriminates (game gap-1 has `75 35`
+  onto the tail jmp under both 7.0 and 7.01 - re-verified
+  this turn). The L14E3 guard additionally flipped after
+  all: its tail escapes past the join, but the tail is a
+  converting bare goto whose target stays labeled, so the
+  flip validator admits forward escapes to real
+  instructions (any breakage fails loudly at link, never
+  silently). Residue proofs, each load-bearing: (1) the
+  L12A9 loop keeps a converted bare-goto referrer on its
+  test, so the goto-loop fixup legitimately fires (a repeat
+  `until` takes no label - exempting bare targets was tried
+  and returns asm, strictly worse); (2) the bare L14E8 tail
+  is a source goto - TPC emits no other unpaired bare
+  forward jmp (verified gap: `while` back-edges are backward
+  and unobserved in-game; they would render as gotos,
+  byte-stable but style-reducing, if one ever appears).
+  Note on scope: byte-identical decompilation keeps these
+  two; a semantic-only pretty mode could spell the loop as
+  repeat, but that breaks the link gate by construction.
+- Why the nine were missed (post-mortem for the entry task):
+  the six that converted had three independent causes. (a)
+  No far-then-single construct existed: over-forms were
+  declined in commit_cond and the goto row rendered
+  skip-meaning only, so the taken/skip ambiguity of
+  identical bytes (De Morgan-dual readings) was never
+  resolved - the flip additionally needed the near_disp >
+  127 proof, without which short bodies miscompile to
+  transferless form. (b) Loops had two independent
+  blockers: the post-scan fixup fired on any goto targeting
+  the test (L0989's case - fixed by removing the referrer,
+  not by loop surgery), and loop_ok vetoed all jumps out
+  of the body (mid-procedure loops always exit via `then
+  Exit`, whose epilogue transfers regenerate identically -
+  pure conservatism, now exempted). (c) The or-ladder
+  nesting fell out of the flips with no extra work.
+- Zero gotos in 0F5D via then-tail else 2026-10-15: the
+  reference hypothesis (docs/visions/P1233.Pas.vision - monster
+  region as if/else, room loop as repeat) fuzzed into four
+  NEST probes in probes/py/nestfar_probe.py, all showing a
+  nested then-only at the end of a far then-block lowers
+  its skip onto the then-tail (`jne -> eb 05`), exactly the
+  game threading - the feared `75 37`-onto-else was never
+  measured, only assumed. New `else_tail_ok` validator plus
+  `elses` shape: a flip body ending in a tail jump over a
+  straight-line single commits if/else (tail bytes metered
+  on the `end else begin` line), freeing the L12A9 loop
+  into the fifteenth repeat. The plain flip and the
+  goto-loop fixup are untouched - anything failing keeps
+  them. Effect with both trial-link gates green: 0F5D
+  (567, 0) to (565, 0) with zero gotos, zero labels, 15
+  repeats; 129D holds (2411, 163). The earlier "two gotos
+  irreducible" verdict above is superseded: the induction
+  from IE1/IE2/CASE1 (skip always lands on the else body)
+  overgeneralized top-level lowering to the nested case.
+- Repeat exits go multi-test, near else lands 2026-10-15:
+  probes ORGOTO/ORINEQ first killed an induction (even near
+  or-goto threads rungs through a shared transfer, so bare
+  taken-chains are never gave-gotos), then OR24 proved the
+  true rule (each rung threads by its own distance: near
+  rungs bare taken, far rungs skip plus transfer; far joins
+  thread the terminal taken-to-body plus transfer - probes
+  ORMIX2/BFLIP, game sites 1750/1938). num_or_chain takes
+  far rungs and far terminals (fused or plain), and the
+  taken-jumpers check exempts chain-internal edges like the
+  far-`and` row already did: the 25-disjunct 33..57 chain
+  and the 9-disjunct 34..49 chain convert whole (the seven
+  "nested ifs" were far or-rungs all along). Repeat exits
+  take transfer terminals the same way (probes RAND/RANDFAR
+  in probes/py/repand_probe.py): repeat_cond_near_end
+  appends a taken-to-exit plus E9-back-to-top terminal
+  (game site 84 becomes a six-way until-and), and new
+  repeat_cond_or_end plus attempt_repeat_or take bare
+  taken-to-exit rungs plus the same terminal (sites 1413
+  and 85xx become until-ors). attempt_if_else_near covers
+  skip-direct-to-else plus then-tail over a straight single
+  (game site 1399, `G019E <= G01CE` - the IE3 discriminant
+  holds: an else never starts with a jump). Effect with both
+  trial-link gates green: 129D (2411, 163) to (2404, 79).
+- Computed compares go native 2026-10-15: probes MULIF/MULREP
+  (mul-compare if/repeat threadings) and SUBFAR
+  (sub-compare taken-first far) in probes/py/arith_probe.py
+  plus the gap probes G117/G122/G126/G131 (join transfers
+  persist from past 122, skip-only at or below - game E9s at
+  129D disp +126/129 and 0F5D disp +125): new arith_test
+  (`mov ax, N; mul [V]; cmp ax, [W]` and `mov ax, [A];
+  sub ax, N; cmp ax, [B]`) with arith_cond_text (shared
+  word/integer kind rules), plus attempt_arith_if,
+  attempt_arith_far (flip plus then-tail else), and
+  attempt_repeat_arith. The numeric flip no longer hides
+  behind the goto mirror verdict (a shortenable E9 still
+  fails the goto but takes the flip - game site 1453,
+  `ShortInt(B024C[12]) > 0`). Effect with both trial-link
+  gates green: 129D (2404, 79) to (2408, 53).
+- Random sums reverted on linkage 2026-10-15: new
+  random_add_call (`W := Random(N) + Random(ShortInt(B))`,
+  right-to-left eval - probe RNDFULL in
+  probes/py/min1610_probe.py) took the 1325-main site with
+  both trial-link gates green, but the full-EXE DOSBox gate
+  fails it: the game calls TPD1C71:0x0BE4 (a unit-local
+  callee sharing Random's fingerprint) while System-`Random`
+  text links System:0x0BE4 - right code bytes, wrong segment.
+  Trial-link stays green because it masks reloc-target
+  segments; only the full link arbitrates linkage. Row
+  reverted. Parked with falsification records: (a) the 1610
+  mixed or(and) - its Y-test is mem-direct 83-form
+  `cmp word [21E],F6` plus jbe, but `Y <= -10` (Y Word)
+  widens through long compares under both 7.0 and 7.01
+  (probes YPLAIN/YAND/ORMIX70), while `Y <= 246` takes
+  81-form (probe Y246) - no probed source reproduces the
+  game bytes; (b) the 1347/1367 long subtracts
+  (`G := G - Random - const` with an extra cwd) - the
+  closest texts (`LongInt` casts, probes LW2/LW3 under both
+  versions) reproduce every byte but the cwd. All three stay
+  byte-exact asm.
+- String or-chains go distance-driven 2026-10-15: the SLON
+  nest (seven `<>` thens plus and-triples plus reporter
+  goto) reads taken-to-one-body throughout - six far rungs
+  (`jne`-past plus E9-to-body), seven bare `je`-to-body,
+  and a taken-to-body plus E9-to-join terminal. Probe STROR
+  in probes/py/stror_probe.py reproduces the threading
+  exactly (far rungs skip plus transfer, near rungs bare
+  taken, far terminal taken plus transfer), so or_chain
+  takes far rungs and far terminals like the numeric one
+  (a far terminal needs a prior rung - lone far-then shapes
+  stay with the flip row). The 14-name and 6-name chains
+  fold whole, plus two more chains the old matcher split
+  (10- and 13-disjunct, the latter subsuming a previous
+  head). Effect with both trial-link gates green: 129D
+  (2409, 40) to (2381, 40) with seven string chains.
+- Retry gotos fold into until-and 2026-10-15: the three
+  backward retry chains (L0104/L0285/L05CC, `if X <= 32
+  then goto TOP` over-forms) are multi-test
+  repeat-until-AND exits per the reference hypothesis, with
+  AFAR threading and a backward join (taken-to-NEXT plus
+  E9-to-top per rung). repeat_cond_near_end takes far retry
+  rungs (skip-complement rendering through if_cond_text, so
+  no row change), with lookahead keeping chain-final
+  taken-plus-transfer for the far terminal. All three fold
+  whole (10, 9, and 8 disjuncts); 129D carries zero gotos
+  with one label left (the parked 1610 site). Effect with
+  both trial-link gates green: 129D (2380, 53) to (2358,
+  53).
+- Random sums restored via test-side recognition 2026-10-15:
+  the reverted row was correct all along (byte-exact code,
+  canonical System linkage) - the full-EXE gate simply did
+  not know the sum shape, so its generic reloc path mapped
+  the two calls at their original TPD1C71 paragraph instead
+  of rebuilt System. test_dosbox now recognizes
+  random_add_call in its patching loop (both calls via
+  unit_helpers plus system_para, like every other family)
+  with a "random_add": 1 count. Lesson refined: trial-link
+  masks reloc-target segments, so only the full link
+  arbitrates linkage - and every new call shape needs its
+  test-side recognizer entry alongside the row.
+- Random drains convert, filter bug found 2026-10-15: the
+  long-sub cwd was never missing - every probe had it, but
+  the probe scripts filtered mnemonic `cwd` while the
+  disassembler prints `cdq`, hiding the byte in plain sight
+  across ~15 probe rounds. Plain `G := G - Random(N) - M`
+  with Integer G lowers long (probe PI); new random_sub_call
+  plus attempt_random_sub render it verbatim, with
+  test-side recognition like the sum shape. Effect with all
+  gates green: 129D (2359, 40) to (2361, 10) - only the
+  1610 mixed site remains.
+- Long far-`le` plus dead-label fusion 2026-10-15: the 1610
+  mixed site was one check split in two - `LongVar <= -10`
+  lowers hi-half (`cmp hi,-1; jl BODY; jle NEXT; jmp JOIN`)
+  plus lo-half (`cmp lo,-10; jbe BODY; jmp JOIN`), probe
+  LN10 in probes/py/longle10_probe.py reproduces the
+  threading exactly under both toolchains, and [21E]/[220]
+  already load/store as one Longint pair elsewhere. New
+  long_cond far branch plus attempt_long_far row render the
+  terminal natively (near forms still belong to long_if;
+  every transfer must clear short range like all far
+  forms). The nested pair then fuses to the source's plain
+  two-disjunct `and` - user-confirmed byte-perfect idiom -
+  once dead label definitions drop before (not after)
+  and-fusion: chain-internal dead labels (inner test and
+  body open on branch targets) vetoed the text fusion while
+  filtering after anyway; live labels still veto,
+  preserving external gotos. Same fix fuses 4 siblings in
+  129D and 2 in 0F5D. Effect: 129D (2361, 10) to
+  (2348, 0), 0F5D (565, 0) to (561, 0), zero asm/gotos in
+  both units.
+- Anchored empty-string records 2026-10-15: OTCHLAN 0D57 and
+  13ED each missed run tiling by one `00` byte ahead of the
+  final literal run (both `mov di` loaded through a `push cs`
+  Write arm). Probe battery E1-E5 in
+  probes/py/emptystr_probe.py: a `''` literal operand
+  (`WriteLn('')`, `= ''`, `'' + s`) pools `db 0` referenced
+  exactly like any literal, while `S := ''` zeroes the
+  length byte (`mov byte [S], 0`) with no literal at all.
+  `_pascal_string_runs` admits length-0 only at a `push cs`
+  anchored start into leftover space, its byte clearing the
+  code-offset gate (unanchored inputs byte-identical).
+  Effect: 0D57/13ED tiling True (+1 record each, BOMBKI sets
+  identical); both segments still external (framed spans -
+  step 2 census: 0D57 shapes-fail at first span 015F
+  (`les`/shl index families), 13ED at second span,
+  17C6 at 02C6 (inline string-copy prologue plus
+  mul-indexed `[di+disp]` stores), 0CFB at an unhooked gate
+  past recover). Static 258, DOSBox 80 green.
+- Through-pointer rows, family 1, plus capacity carve 2026-10-15:
+  OTCHLAN 0D57's `les`-loaded pointer globals (0x304C/50/54 -
+  12 pointers, unanimous {string[8] at 0, string[28] at 9})
+  blocked its first span. Probe rounds M/N/Q in
+  probes/py/les_probe.py, probes/py/les2_probe.py,
+  probes/py/les3_probe.py, probes/py/nfull_dump.py and
+  probes/py/q1_dump.py pin every shape (`les di, [P]` /
+  `les di, [di+D]` plus optional `add di, F`; Insert-assign
+  with far destination; `S := P^`; `P^[9] := 0`; `S := ''`
+  zeroes the length byte with no literal). New
+  les_ptr_load/ptr_str_assign/ptr_str_source/ptr_byte_store
+  recognizers, pointer evidence plus record synthesis with
+  unanimous capacities (`T304C = record F0000: string[8];
+  F0009: string[28]; end;`), rlu-local deterministic carves
+  (shared refine stays wholesale-blocked by pre-existing
+  odd-offset word killers - untouched), and a
+  string-capacity sweep (bounded-copy maxlen is declared
+  capacity, interior static refs decline) that also fixed
+  the sized-destination `skip`-into-stray-gate death and a
+  `size` shadowing bug in _global_record. Audit finding:
+  the 5KB B16DA "array" is 2 real refs plus merged filler,
+  so helper-typed lvalues outrank it. Effect: 0D57:015F
+  converts (sized assigns render); remaining demand is
+  indexed/computed rows (row 2), `lea`-fed compare sides
+  (row 3), and 1B4C rebasing. Static 264, DOSBox 80 green,
+  zero output change (no segment completes yet).
+- Row family 2a plus temp maps and lea assigns 2026-10-15:
+  scalar frame locals name from access widths (Word default,
+  Integer on signed jumps, probe F1 in
+  probes/py/framelocal_probe.py; strings win overlaps),
+  with local compare/repeat rows rendering through
+  if_cond_text against depth-keyed locals. Value-string
+  param copies (`lea` plus `lds` plus length-first `rep
+  movsb`, probes V1/V2 in probes/py/valstr_probe.py) drop
+  as compiler-regenerated, recording temp depths for a
+  param map. Lea-arm assigns (literal/near/frame sides,
+  probe T2 plus game 0D57:14C6/1840) resolve through temps
+  and named locals with capacity checks; sized frame
+  strings declare from lea-destination maxlens. Probes T1-T5
+  in probes/py/strstmt_probe.py resolve the Insert
+  ambiguity (own helper plus index push) and bank var-to-var,
+  result-assign, Copy/Append/Delete/ReadLn shapes for later
+  rows. Effect: 6 spans convert (0D57 015F + 3 stubs, 13ED
+  first, 17C6 0004-body); 0D57 still blocks at 0573
+  (Copy-fn/Append accumulator threading, Copy/ReadLn call
+  rows) and 015F-class spans await indexed rows. Static
+  268, DOSBox 80 green, zero output change.
+- First decoded OTCHLAN segment (0CFB) 2026-10-15: caller-sized
+  unused-param holes tile by unanimous args (generalized
+  _hole_covering_args: far args spell Pointers, word args
+  Words, identical sequences across sites), recovered slots
+  flow into linked-unit rows (attempt_param_copy and the
+  param-aware rows wake there), and trivial/bare far calls
+  decline on consecutive unclaimed pushes behind them (the
+  0/1-argument shapes misread 0D57:3E2F's two pushes -
+  converting stranded one and broke TPC Error 85). Crt-opened
+  app Texts declare via unchecked {$I-} opens (probe J1 in
+  probes/py/iominus_probe.py), and long procedure headers
+  fold whitespace-only past Error 11. 0CFB emits 650 lines
+  (pointer records, sized strings, temp params, folded
+  21-param header); Crt1 ledger pairing 0x1B73 to 0x1B76
+  with its own size. Static 273, DOSBox 80 green.
+- String-call demand census plus 0CFB decode state 2026-10-15:
+  Copy/Append/Copy-fn sites censused by preceding arms
+  (str_copy 2-arm full copies, str_append 2-arm and 1-arm
+  accumulator forms, str_copy_fn result-temp forms; probes
+  Q2/Q3 bank expression chains, W1/W2 bank the table idiom
+  with exact mul factors). 0D57/13ED park behind the
+  host-cycle rule (decoded 0CFB calls them; guests naming
+  host vars would close a uses cycle) pending a split-uses
+  decode design; 1B4C stays verbatim OBJ by design. Static
+  273, DOSBox 80 green.
+- String-expression chains, atomic 2026-10-15: concat/copy
+  defs (explicit temp) plus accumulator appends plus the
+  assignback match as one statement (probes Q2/Q3 in
+  probes/py/strexpr_probe.py; Insert ambiguity resolved by
+  own-helper-plus-index-push in probes/py/strstmt_probe.py).
+  Scratch temps (unnamed, never read back), no branches
+  inside, destination capacity checks; unclosed chains stay
+  bytes. 0573 converts with `A0 := A0 + ';'` and
+  `L524 := L524 + L518`. Static 274 green.
+- Span census in the CLI ledger 2026-10-15: rlu records
+  (span, gate) hits and keeps converting the rest when
+  asked, reconstruct_bundle summarizes converted/total
+  plus the first gate per unit (skipped guests drive
+  read-only with emissions discarded), and the ledger
+  table carries the spans column. 0D57 reads 23/49 shapes,
+  13ED 5/15, 17C6 5/11, 0CFB 1/1. Zero behavior change
+  without the flag (fast-fail preserved).
+- Exact data tables from loop bounds plus indexed Insert-assign 2026-10-15:
+  equality compares against a counter observe the bound (0-based tables
+  hold bound plus one; probe B1 in probes/py/arraybase_probe.py proves
+  1-based arrays fold the base instead, so an unadjusted base reads
+  0-based), counters scope-tagged per frame (frameless main contributes
+  no locals), relational jumps declined; scaled-index uses sweep
+  (`mov al ; xor ; mov dx,K ; mul ; mov di,ax` plus optional explicit
+  base; word-counter and shl forms stay future) with element evidence
+  from consumers (Insert maxlen names string capacity, `[di+d]` its
+  width, `les` a pointer); unanimous evidence plus exact tiling
+  declares (read-only string elements size at stride minus one by
+  packed density), and `T[I] := 'lit'` renders through the layout
+  and the counter. Effect: 02C6/0386 convert (17C6 5/11 to 6/11;
+  0x457B declares array[0..10] of string[30]); game 0x1229/0x31CA
+  tables decline their overlaps conservatively. Static 280 green.
+- 17C6 wall survey 2026-10-15 (temporary span-debug instrumentation,
+  fully reverted): 072F aborts in word_const (record idiom: stride-15
+  table at 0x46C1 with word fields at +0/+2/+4 and string[8] at +6,
+  folded-base stores, indexed reads in expressions); 157F misses one
+  run literal (const-plus-lea args to cross-unit 13ED:3645, needs the
+  caller-locals model); 1ADF aborts in str_eq_local (converts almost
+  nothing); 274E aborts in the write row (file-target WriteLn with
+  local values plus tail); 2F05 aborts in the write row (Copy/Append
+  accumulator threading with implicit dest persistence per
+  helpers.py, unknown 124E core, 1F34 far calls). T1-T5 fingerprints
+  in build/tmp/strstmt_out.txt plus probes/py/strfp_probe.py: Copy-fn
+  core takes an explicit result temp first, plain Copy/Append leave
+  the dest on the stack for chains (nominal retf pops), the assign
+  core is the 3-arg str_insert form.
+- Caller frame locals as call arguments plus frame-string evidence 2026-10-16:
+  far string args name partitioned frame locals through `lea` plus
+  `push ss` (capacities never matter for an address, only the kind;
+  game 0D57:08E7 P1F34 sites); a latent cursor bug fell out (word
+  args with mov setups advanced one instead of two, so only
+  single-word-arg calls ever rendered). An FF-maxlen bounded copy
+  evidences the length byte exactly like a C6 store, so lea-used
+  FF destinations join the open-string candidacy (game 17C6:1F45
+  targets depth 0x300); exact sized evidence wins over the open
+  form (0x918 declares string[9]). En route, a pre-existing pad_to
+  phantom byte (empty range with odd end emitted a byte over
+  placed addresses) unbalances any partition with adjacent
+  odd-ending entries - 1ADF never partitioned at all; fixed with
+  a regression test. Effect: 0D57 23/49 to 24/49 (4477), 13ED 5/15
+  to 7/15 (2BA5, 3091). Static 285 green.
+- Record-table sweep with overlap arbitration 2026-10-16: stride
+  clustering of explicit and folded index anchors, unanimous
+  per-field evidence, exact [0, stride) tiling, max-bound counts;
+  the 0x46C1 stride-15 record (words at +0/+2/+4, string[8] at
+  +6) declines on two-sided overlap against the gate-proven
+  0x457B string table (first element inside it) - unanimous
+  layouts win ties, rows decline without a layout. Two
+  self-inflicted wounds en route, both the same lesson (never
+  reuse a live local name): a `fields` shadow broke the
+  record var branch, and a `records` local in
+  reconstruct_linked_unit rebound the run-records list,
+  emptying every span's literals - 17 static failures plus a
+  host/guest cascade that looked structural until the ctx
+  dumps showed empty runs. Fixed with distinct names
+  (rec_fields, record_tables) with regression tests.
+- PAS+OBJ wrappers carry partial reconstructions 2026-10-16:
+  reconstruct_linked_unit gains a partial mode (failed spans
+  render BASM through the same aligned lists; unit-level
+  gates stay strict) and parked units with 0<N<M census
+  progress embed the text as a sanitized `{...}` audit
+  comment (braces substitute, counted; banner carries
+  N/M plus the first gate). 0D57/13ED/17C6 wrappers show
+  their converted procedures; fully decoded and
+  zero-progress units, verbatim/recorded units, and
+  doc-only demotions keep today's output exactly (no
+  census implies no comment). Gated on the census the CLI
+  always collects.
+- Str core fingerprinted plus conversion row 2026-10-16:
+  124E is the bounded LongInt-to-string core (probe S1/S2
+  in probes/py/str124e_probe.py: probe 0x663 head bytes
+  identical to game 0x124E; takes dx:ax value, width word
+  (0 default), dest pointer, maxlen; `retf 0xc`). Cataloged
+  as str_of_long (framed, pops 12; zero-spurious in both
+  System segments, BOMBKI links no Str) with the mandatory
+  recognition test. `Str(v, s)` rows render LongInt global
+  pairs plus zero/sign-extended word and cbw-byte sources
+  (game 15D4/2F8B shapes) through globals and frame
+  locals with assign-style capacity checks. No census move
+  yet (1570 also needs caller-locals plus indexed str_eq;
+  2F05 needs chains plus far calls). Static 294 green.
+- String-operand depths evidence frame strings 2026-10-16:
+  `lea` depths compared through str_eq or written through
+  Write string groups hold strings (sweep_string_op_depths;
+  game 13ED:39E0 writes depth 0x202), so the partition
+  declares them open on clean regions with balanced books.
+  Capacities still come only from maxlen sites. Effect:
+  0D57 24/49 to 29/49; 1F43 advances past str_eq to the
+  Close row. Str destination/sources through the same
+  mechanism unblocked the 0FD6/3905 Str sites first.
+- Unit-side file vars declare as Text 2026-10-16: file setups
+  of text-only helpers (readln/read-int/write shapes, plus a
+  new lea-dest ReadLn recognizer falsified by probes RL1/RL2
+  in probes/py/readlocal_probe.py) sweep data offsets
+  globally; 256-byte Text cells carve from covering filler
+  or bytes runs (game 0x2B32 unblocked its Close site).
+  Assign/Reset/Rewrite/Close arms stay out (any file kind
+  takes them). Static 297 green.
+- Read destinations evidence capacities 2026-10-16: ReadLn
+  shapes join the capacity sweeps (global dests into
+  string_caps, lea dests into frame_caps; game 0x2E3A opens
+  at FF, unblocking its str_eq site), plus a lea-dest
+  ReadLn recognizer falsified by probes RL1/RL2 and a
+  `ReadLn(F, local)` row through frame locals. Static 298
+  green.
+- Assign rows for file vars 2026-10-16: `Assign(F, name)`
+  renders through Text variables plus hoisted literals
+  (game 0D57:1A42 'tn.dat'); single-missing-literal spans
+  flip on it (0D57 31/49 to 33/49, incl. a 'book.dat'
+  site). Skipped bytes pool to BASM, so Reset sites need
+  no row to flip. Also removed env-gated gate-debug
+  prints that had slipped into an earlier commit. Static
+  300 green.
+- String-compare repeat rows 2026-10-16: a frame-local
+  `str_eq` closed by a backward jump renders `until L =
+  'lit';` (probes R1/R2 in probes/py/repeatstr_probe.py:
+  TPC lowers `until =` to helper-call plus backward `jne`,
+  `until <>` to `je`; polarity per EQB). The then-if row
+  yields backward targets to it, mirroring the numeric
+  if/repeat split. 0D57 33/49 to 35/49 (1A26 nested
+  read-compare loops plus 52B3's clean loop; 1B92's loop
+  carries a forward-exit jump, item-4 territory). Static
+  301 green, DOSBox 80/2 green.
+- Frame Text variables 2026-10-16: Assign file arms
+  evidence Text locals (sweep_frame_files over
+  assign_local_call sites; the partition places 256-byte
+  Text regions with open-string rules, overlaps degrading
+  to pad). `Assign(L258, 'book.dat')` renders through the
+  declaration. 13ED 7/15 to 9/15 (3905, 3A2D); 17C6:2F05
+  stays parked (its 0x2DB1 site is a str_copy to a string
+  local plus Append/Insert chain leftovers - the queued
+  chain-dataflow track). Static 304 green, DOSBox 80/2
+  green.
+- Global string-compare repeat rows 2026-10-16: a
+  variable-side `str_eq` closed by a backward jump renders
+  `until S = 'lit';` (probe R3 in
+  probes/py/repeatstr_probe.py: TPC lowers the global arm
+  the same way, `jne` back for `=`). The global then-if
+  row yields backward targets to it. 0D57 35/49 to 36/49
+  (149A's read-compare loop; its in-loop forward-exit
+  jump targets the until address, so the emitter balances
+  it with a trailing label). Static 305 green, DOSBox
+  80/2 green.
+- Chain temps in dead slots 2026-10-16: a chain
+  accumulator may reuse a slot with no reads outside the
+  chain (earlier reads belong to a previous incarnation,
+  later reads would consume garbage; redefinitions via
+  another definer or assignback dest stay honest; param
+  temps and named string/Text extents still veto).
+  17C6 6/11 to 7/11 (2F05 `L2318 := '*' + L2318`, whose
+  slot serves a second definer later). 0D57:1F43's first
+  chain commits the same way but waits on its second
+  chain's computed table-append; 13ED:3654 waits on the
+  lodsb/stosb param-copy variant. Static 307 green,
+  DOSBox 80/2 green.
+- Unaligned param-copy temps 2026-10-16: temp slots pack
+  in parameter order with true sizes (W9: an array value
+  temp shifts later string temps; V6: sized params take
+  unaligned even tops with a length clamp), so the
+  recognizer drops its 256-alignment demand while the
+  row's quotient numbering stands. Game 13ED:365B copies
+  two open params to 0x102/0x202 with no clamp - no stock
+  program reproduces the +2 (V3/V4/V5/V6/V8 falsify open,
+  word-interleaved, local-packed, sized, and OpenString
+  variants); the shipped game forces 256-byte open
+  regions there, recorded as the standing premise. 13ED
+  9/15 to 10/15 (3654 `A1 := '*' + A1` via the dead-slot
+  chain temp). Static 307 green, DOSBox 80/2 green.
+- Loop-exit tolerance in loop_ok 2026-10-16: a forward
+  jump out of a repeat body past the until no longer
+  vetoes the loop (probe G1 in probes/py/gotoexit_probe.py:
+  TPC keeps the `cmp/jne/jmp`-out nesting with a backward
+  `jne` until). The goto rows own the transfer; gates
+  arbitrate the join. 0D57 36/49 to 37/49 (1B92's
+  read-compare loop; the exit pools as labeled BASM).
+  Static 308 green, DOSBox 80/2 green.
+- Conditional chain entries 2026-10-16: a branch from
+  outside may open a chain (then-block bodies, game
+  0D57:4FD0) but never its middle (probe H1 in
+  probes/py/condchain_probe.py: TPC keeps the jump into
+  the chain start). 0D57 37/49 to 38/49 (4FB0's first
+  chain). Static 309 green, DOSBox 80/2 green.
+- Unit-wide callee interfaces 2026-10-16: every body's
+  recovered slots feed _SpanCtx.params, activating the
+  caller-arg row for units (const-string and
+  caller-frame-string arguments were already spelled;
+  only the interface table was empty). 0D57 38/49 to
+  39/49 (345B `P1B83('pomoc')` against the converted
+  callee's forward). Static 310 green, DOSBox 80/2
+  green.
+- Call-argument string evidence 2026-10-16: `lea` far
+  arms of parsed calls evidence string locals (probe F1
+  in probes/py/callarg_probe.py banks the Boolean,
+  const-string, and frame-local arm order with the
+  manual-far `push cs`). 0D57 39/49 to 40/49 (5C66
+  `P47F5(True, 'rozkazy:', L516)`). Static 311 green,
+  DOSBox 80/2 green.
+- Frame-Integer Write values 2026-10-16: `mov ax,
+  [bp-N]` feeding `cdq` upgrades the slot to Integer
+  (probe W9 in probes/py/writelong_probe.py, like W5
+  globally); the Write grammar parses the frame-long
+  group and the unit renderer spells the local. No
+  census change (0FD6/3FA6 wait on their 3645/3466
+  calls); partial output gains native WriteLns. Static
+  314 green, DOSBox 80/2 green.
+- Frame-word call arguments 2026-10-16: self-contained
+  `push word [bp+-N]` counts as a word argument (probe
+  A1 in probes/py/wordarg_probe.py banks the exact
+  bytes); `[bp+N]` names caller parameters through
+  their slots, `[bp-N]` word/integer/byte locals. No
+  census change (0D57:3E3E's callee takes a hidden
+  string result - the call is a function-result chain,
+  like 0D57:596A's 1F34 call). Static 316 green, DOSBox
+  80/2 green.
+- Call-defined chains 2026-10-16: a string-function call
+  opens a chain accumulator (probe R1 in
+  probes/py/funcresult_probe.py banks the result-pointer
+  threading: the call leaves its result arm on the stack
+  like copy/append cores). The definer renders the call
+  through the callee interface; string-result callees
+  declare as functions. 0D57 40/49 to 41/49 (3E3E
+  `L14 := P6912(A0) + ';'`). Static 319 green, DOSBox
+  80/2 green.
+- Evidence scrubbing unblocks refinement 2026-10-16: the
+  shared word/integer refinement failed closed on ~70
+  over-evidenced offsets (odd stores are element
+  accesses, in-string stores are string surgery), vetoing
+  every honest cell. Scrubbing to even offsets in
+  filler/word/integer coverings lets it succeed: the host
+  declares G31E4/G586A/G586C once, guests qualify. No
+  census change (their spans wait on chains and tables);
+  partial output and attribution advance past the
+  word_const vetoes. Static 322 green, DOSBox 80/2
+  green.
+- Computed table-pointer lowerings banked 2026-10-16: probes T1/T2 in
+  probes/py/tableref_probe.py (`Write(F, Tbl[B])` byte-index,
+  `Write(F, Tbl[W])` word-index over array[0..40] of string[33])
+  reproduce the game shapes byte-for-byte (`mov al,[bp+N];
+  xor ah,ah; mov dx,0x22; mul dx; ...` and `mov ax,0x22;
+  mul mem; ...`). Unusable for 13ED:0x31CA - see next.
+- 0x31CA table overlap (DS conflict open)
+  2026-10-16: 13ED's sweep measures (41, 34, string, 33)
+  at 0x31CA, but OTCHLAN main declares `G31DC: Integer`
+  with native uses (`mov ax,[31DCh]; cdq` Write value,
+  `mov [31DCh], ax` store) in shared DS, and 0x31DC
+  sits inside the table extent. Both readings are
+  evidenced; the layout is open, so 329D, 3475,
+  3776, and 0058 computed table-pointers render BASM meanwhile.
+- Empty Insert shape banked 2026-10-16: probe J2 in
+  probes/py/emptyinsert_probe.py (`Insert('', S, 100)`)
+  reproduces game 0D57:0179 (`mov di,0; push cs; ...;
+  maxlen 100; str_insert`) byte-for-byte; J1 (`S := ''`
+  sized) zeroes the length with no call. 016E still
+  waits on destination decls and carving.
+- Nested function results need dataflow 2026-10-16:
+  0D57:596A threads two call-result temps (append with
+  no pushed src after `call 6912`), but its 1F34 call is
+  a balanced procedure (retf 12, no result slot), so no
+  persisting dest exists there - residue-chasing through
+  manual-far frames is intractable without real stack
+  simulation. Parked under chain-depth dataflow.
+- Caller/callee arity anomaly 2026-10-16: 0D57:4477
+  calls 0x6912 with 10 pushed bytes (S,S,W) while 3E3E
+  passes 6 (result+W) and the slots say (result+W);
+  both link clean (3E3E converts, 4477 pools its call),
+  so recovery merged disagreeing callers imprecisely.
+  Flagged for the entries/interface track, not fixed.
+- Profile-guided speed pass 2026-10-16: full OTCHLAN
+  reconstruct 16.0s to 7.1s, static suite ~95s to ~42s,
+  DOSBox suite ~98s to ~49s (all ~0.45x, past the 0.5x
+  target), outputs byte-identical (census pins hold,
+  both suites green). Shared capstone instance, shared
+  Insn objects (audit: no caller mutates), disasm cache
+  64 to 512, hoisted ret/span maps, branch-opcode
+  prefilter for group queries, fused label scans, and
+  memoized shape_offsets/analyse_unit/analyse/parse_mz
+  (fresh containers out where callers mutate: labels
+  dicts, helper maps). One test updated to the sharing
+  contract (memoizes_shared_objects).
+- LongInt-pair Write values 2026-10-16: a carved LongInt
+  pushed high word first then low word (`push [hi] ;
+  push [lo]`, no `cdq`) parses as a long group (probe W1
+  in probes/py/writelongint_probe.py banks `Write(F, L)`
+  byte-for-byte: `ff 36 hi ff 36 lo`). Both the chunk
+  qualifier and the body qualifier spell LongInt
+  variables (chunk path declined them before). Game
+  BOMBKI converts 2 chunk statements (0xD70 `MASZ ...
+  G021A ... PRAKTYK`, plus `PRZEPUSTKA ... G021E`);
+  demand 252 to 241 (0291 53 to 51, 0701 60 to 56,
+  05DD 47 to 45, 0789 44 to 41), WriteLn tally 568 to
+  570, chunk multi stmts 97 to 99 (static multi 112 to
+  114, sites 148 to 150). Trial-link gate holds
+  byte-exact. Remaining 0789 shapes match TODO item 4's
+  left list (cbw bytes x13, non-canonical sub x11,
+  mov-cwd x7, singletons).
+- Signed-byte Write values 2026-10-16: game BOMBKI widens
+  B024C array bytes signed (`mov al, [mem8] ; cbw ; cwd ;
+  push dx ; push ax`, 15 sites) for text_write_long. Probe
+  CBWCAST in probes/py/cbwcast_probe.py refutes the TODO
+  item 4 "neither toolchain" verdict: `Write(F,
+  ShortInt(BA[i]))` emits the game bytes exactly under
+  both toolchains (default and `:10` widths), so the
+  family converts with the cast spelling the chunk
+  compares already use. Grammar gains a `cbw` group;
+  chunk and body qualifiers spell byte cells ShortInt
+  (byte-cell merge also added to the static family test
+  and the DOSBox gate, which built names without it).
+  Demand 241 to 186 (0789 41 to 25; the lone 067B char
+  arm rides along in `POROWNYWANIE ... '%'`), WriteLn
+  570 to 584, chunk multi 99 to 112 (static multi 114
+  to 127). Trial-link gate holds byte-exact.
+- Stale goto indexes dissolved the F5C2 family 2026-10-16:
+  all 29 `if G0564='WYJSCIE' then goto F5C2` body sites
+  became goto candidates (F5C2 is body_end) yet the suffix
+  rule reverted every one with tails metering 34613.9 over
+  the 32700 cap. Instrumentation (settrace snapshots, no
+  file edits) showed the cut-chain bottoming at items-77
+  through the goto lines themselves: goto_line_idx held
+  emission-time indexes, but _elide_braces deletes lines
+  (and the num-goto dissolve inserts them), so the
+  splitter's goto_set missed the real goto lines and every
+  tail chained through them. Fix: re-resolve goto positions
+  by site address after the mutations. 27 of 29 convert
+  (`goto LF5C2`, cross-procedure label accepted by TPC
+  7.01, link byte-exact); demand 186 to 159 (09D7 31 to
+  4). The two remaining F5C2 tails plus two other-target
+  sites stay raw.
+- Not-equal dispatch goto 2026-10-16: game 0xF1E0
+  (`je MID ; jmp FAR`) is `if S <> 'lit' then goto FAR`
+  (probe GOTOP2 in probes/py/gotop2_probe.py banks both
+  near (degenerate same-target) and far lowerings under
+  7.01). The `<>` path yields to COND3's if-fold when it
+  takes the site (shared honesty first) and commits goto
+  only on its decline, so neighboring if-headers stand.
+  Mid-body targets gain stacked Pascal definitions
+  through the num-goto target block. One site converts
+  (`UZYJ SCROLL POWROT ... goto LF2D9`); demand 159 to
+  158 (09D7 4 to 3). The two early F5C2 tails and the
+  string-plus-numeric compound still wait.
+- Compound and-goto open 2026-10-16: game 0xF1BE
+  (`str_eq ; jne JOIN ; cmp [78],0 ; jg FAR`, no terminal
+  jmp) reads as `if (S='POWROT') and (G>0) then goto FAR`.
+  Three probes rule out the obvious sources on both
+  toolchains (probes/py/andgoto_probe.py 7.01+7.0,
+  probes/py/andnest_probe.py): `and`-form and nested-if
+  form always terminal-transfer (`jne ; cmp ; jle ;
+  jmp`), near and far. The shape needs conditional-taken
+  with no terminal transfer; no tried form produces it.
+  Awaits a source form, not a verdict.
+- Mul-shape hunt 2026-10-16: five falsifying probes bank
+  the 0789 residue (probes/py/mulw_probe.py,
+  probes/py/mulnar_probe.py, probes/py/mulmem_probe.py,
+  probes/py/mulkonst_probe.py, probes/py/longfirst_probe.py).
+  `(10*G) div 1` matches the game mul+cwd bytes exactly
+  (fold leaves vestigial cwd) but its only site shares a
+  statement with a Random call inside dx-shape long
+  arithmetic, so the group ships nothing alone and stays
+  out. imul-cx (`mov ax,[7C]; cwd; mov cx,000A; imul cx`)
+  matches no tried form (const orders, narrowing both
+  sides, typed const, LongInt-first which takes helpers).
+  div forms need cwd-carrying lowering (`G div 10`
+  emits none). Awaits source forms.
+- Chunk and plain Read/ReadLn 2026-10-16: five
+  `ReadLn(Text, s)` sites sat in chunks with no rendering
+  arm (the plain path only), plus a closer-form
+  `Read(Text, s)` and a bare `ReadLn(file)`. Probes RD/RD1
+  covered the terminator form; RDBARE in
+  probes/py/rdbare_probe.py banks the closer and bare
+  lowerings byte-exact. New recognizers (read_str_call,
+  read_bare_call), chunk qualifiers merged into one
+  chunk_reads map, plus a plain-path bare arm (the site
+  lives in span 36F4h); bare renders paren-less
+  (`ReadLn;` - Error 20 with parens). Demand 158 to 141
+  (06C6/059D/05FE all zero).
+- Integer-divide Write values 2026-10-16: game
+  `mov ax,[M] ; cwd ; mov cx,I ; idiv cx ; cwd`
+  is `M div I` (probe DIVW in probes/py/divw_probe.py
+  banks it byte-exact; an earlier grep for `cwd` missed
+  capstone's `cdq` spelling and hid the match). New
+  `div` group in the shared grammar with renderer and
+  both qualifiers. One chunk statement converts
+  (`OZEWIAJACE ... G007C div 10`); demand 141 to 137.
+  imul-cx (`mov ax,[7C]; cwd; mov cx,000A; imul cx`)
+  matches nothing on either toolchain (MULW both,
+  MULNAR both, MULMEM, MULKONST, LONGFIRST) and waits
+  with the compound for a source form.
+- Long-mul Write values 2026-10-16: game
+  `mov ax,[I] ; cwd ; mov cx,[L] ; mov bx,[L+2] ;
+  call long_mul` is `I * L` (probe LONGMUL in
+  probes/py/longmul_probe.py banks both operand orders
+  canonicalizing to the game bytes). New `lmul` group
+  with renderer and both qualifiers (its extra helper
+  call rides a dedicated tally line in the bundle gate).
+  One chunk statement converts
+  (`G018C * G021A`); demand 137 to 133 (07BD zero).
+- Chunk string assignment 2026-10-16: the bounded-copy
+  shape (`mov di,lit ; ... ; call str-insert-core`) is
+  shared with Insert source-passing (probe INS-NEXT banks
+  `Insert('JA', S, 255)` byte-exact) - one shared reading
+  everywhere per the established str_const_assign
+  (probes ASGSTR/MIXU), so chunk sites render
+  `S := 'lit'`. A dedicated chunk_assigns map mirrors
+  chunk writes (span/jump qualification, ownership
+  hoisting); the plain path keeps its arm (0x381F renders
+  `G0564 := 'PAMIETAJ'` there). BOMBKI converts one chunk
+  site (`G0564 := 'JA'`, span04's 2B75h record hoists);
+  OTCHLAN main converts twelve. Demand unchanged (0900
+  already zero); non-FF maxlen sites (OTCHLAN 46x100)
+  wait on sized-dest modeling with the parked unit work.
+- Code-referenced string runs win ties 2026-10-16: game
+  0x85E9's run lost selection to a count-14 accidental
+  chain through a length-80 'P' byte, hiding a dozen
+  Write literals. The unused preferred_starts channel now
+  carries mov-di-loaded addresses (evidence the game
+  treats them as data): referenced chains outrank
+  accidental longer ones, nothing new admitted, order
+  otherwise unchanged. Demand 132 to 87 (0291 29 to 18,
+  0701 45 to 28, 05DD 29 to 18, 0789 23 to 17);
+  OTCHLAN census holds.
+- Small-add imm16 always 2026-10-16: game `add ax, 000Ch`
+  and friends looked like a 7.0-codegen pocket (the
+  grammar demanded imm8 for sub-byte values), but probe
+  ADDENC in probes/py/addenc_probe.py shows both
+  toolchains emitting imm16 for `I + 40` / `I - 24`, and
+  a raw WWIDE2 rerun shows `I + 12` as imm16 too - the
+  imm8-only reading was a misrecording. _arith_operand
+  accepts imm16 across the non-negative range now (the
+  imm8 arms stay dormant). Three more chunk statements
+  convert; demand 87 to 78.
+- Signed-byte arithmetic values 2026-10-16: game
+  `mov al,[B] ; cbw ; add ax,0017h` is
+  `ShortInt(B) + 23` (probe BYTEAR in
+  probes/py/bytear_probe.py banks add/sub imm16 forms
+  byte-exact). The shared grammar accepts cbw-widened
+  byte memorands in add/sub, rendered through ShortInt.
+  One chunk statement converts; demand 78 to 75.
+- Direction-bit dx values 2026-10-16: the eleven
+  `mov dx,ax` / `add ax,dx` set-bit sites looked like a
+  foreign codegen pocket, but probes DXDIR/DXSHL in
+  build/tmp/ show our own TPC picking the set-bit forms
+  when the evaluation order stashes into dx first:
+  `735 - G + ShortInt(B)` (and `* 2`) lower byte-exact.
+  The shared grammar gains `dxsub`/`dxshl` groups with
+  renderer and both qualifiers. All eleven convert;
+  demand 75 to 20 (0291 14 to 3, 0701 28 to 6, 05DD 14
+  to 3, 0789 13 to 2).
+- Random-minus Write values 2026-10-16: game
+  `mov ax,[G] ; shl ax,1 ; push ax ; call Random ;
+  xor dx,dx ; mov cx,ax ; mov bx,dx ; mov ax,N ;
+  mul [G] ; cwd ; sub ax,cx ; sbb dx,bx` is
+  `N * G - Random(G * 2)` (probe MONSTR in
+  probes/py/monstr_probe.py banks it byte-exact,
+  call-first evaluation with set-bit forms and xor-zero
+  extension). Dedicated `randsub` group spanning the
+  interior call, with renderer and both qualifiers, plus
+  the div1 group it shares its statement with. Body path
+  folds long statements through _fold_call like chunks
+  (single lines byte-stable, only over-long fold). One
+  giant Write converts; demand 20 to 12 with WriteLong
+  residues at zero.
+- String-variable Write values 2026-10-16: `mov di, var ;
+  push ds ; push di` string arms rendered only from
+  literals, leaving three single-value WriteLns raw. The
+  grammar covered variables all along (probe W678); both
+  qualifiers now spell string variables with no literal
+  and no drop, the narrow path stays cs-only, and the
+  Error-124 charge matches literal args. Demand 12 to 5
+  with every Write-family helper at zero.
+- Long-plus-Random assignment 2026-10-16: body
+  `mov ax,[G] ; shl ax,1 ; push ax ; call Random ;
+  xor dx,dx ; mov cx,ax ; mov bx,dx ; mov ax,[I] ;
+  cwd ; add ax,cx ; adc dx,bx ; mov [I],ax` is
+  `I := LongInt(I) + Random(G * 2)` (probe LONGASG in
+  probes/py/longasg_probe.py banks it byte-exact with
+  xor-zero extension and set-bit stash forms, low-only
+  store; all Word-wrapped twins canonicalize to the
+  same bytes). Dedicated `long_random_assign` group
+  plus attempt_arith hook gated on integer/integer
+  kinds; the interior call moves one fixup in the
+  full-link gate. Demand 5 to 4 (0BE4 down to its last
+  pre-entry monster).
+- Retraction 2026-10-16: the LongInt cast above is
+  spurious - the game line carries no casts. TPC widens
+  the mixed Integer/Word pair itself (probe ARTOP3);
+  cast-free `I := I + Random(G * 2)` banks byte-exact
+  (probe MONFREE in probes/py/monfree_probe.py) and
+  the renderer now spells it without the cast. Same
+  bytes, honest source.
+- Nested-if-goto fold 2026-10-16: begin/end nests fold
+  exactly like single-line forms (probe NESTGOTO in
+  probes/py/nestgoto_probe.py: `if S = lit then begin
+  if G > 0 then goto L; ... end` lowers `jne END ;
+  cmp ; jle JOIN ; jmp TAKEN` near and far). The 7.0
+  rerun (probes/py/nestgoto70_probe.py) folds
+  identically - no toolchain split. The game compounds
+  (`jne END ; cmp ; jg TAKEN==END`, no terminal jmp)
+  match no tried form on either toolchain (ANDGOTO,
+  ANDNEST, NESTGOTO x2 banked falsifying). Awaits a
+  source form, not a verdict.
+- And-body lowering banked 2026-10-16: `if (S = L) and
+  (G <= C) then begin BODY end` compiles `str_eq ;
+  jne END ; cmp ; jg END ; BODY ; END` with no terminal
+  transfer (probe ANDBODY in probes/py/andbody_probe.py,
+  identical on 7.01 and 7.0) - taken falls through, so
+  none is needed. The same battery kills two more
+  theories: guard pairs keep fixed templates
+  (`if S <> L then goto` near stays `je MID ; jmp`,
+  so no bare-jne two-statement reading), and the game
+  0xECE9 site already converts through the nested-if
+  plus and-fusion path (a compound seed only duplicates
+  the rung - reverted). The 0xF1BE compound
+  (`jne E1 ; cmp ; jg T2`, no body) matches no banked
+  form on either toolchain (ANDGOTO x2, ANDNEST,
+  NESTGOTO x2, NESTEX, ELSEGOTO P1/P2); if-else readings
+  are excluded by inspection (the required jmp around
+  the else is absent). Awaits a source form; queued
+  idea is structured bodies tolerating an accepted
+  escaping inner goto, which is new machinery, not a
+  verdict.
+- F5C2-tail range cutoff measured 2026-10-16: all 29
+  `=` jne-over-jmp candidates target the body end
+  (0xF5C2); the 27 that convert span at most 15190
+  bytes head-to-target while the two that dissolve span
+  16246 and 16957. The heads commit then dissolve
+  through _BlockedByFarGoto - no single Error-124 part
+  carries those ranges. Parked by measurement, not by
+  verdict; the EQMID `=`-mid-body arm is unneeded (no
+  such sites exist) and stays out.
+- Long-sub-Random monster 2026-10-16: pre-entry 0x37E2
+  (22 raw pushes/calls) is cast-free
+  `I := I - 250 + Random(50) - 5 * ShortInt(B)`
+  (probe MONFREE in probes/py/monfree_probe.py banks it
+  byte-exact - TPC widens each mixed Integer/Word pair,
+  probe ARTOP3, evaluating right-first). Built as shared
+  parts, not one fixed window: `_widened_minteger`
+  (load, optional add/sub, late cwd),
+  `_widened_byteprod` (cbw, si stash, 1-2 shifts,
+  optional add-back, late cwd; factors 2-5),
+  `_stashed_random` (const or doubled variable limit,
+  call, xor-zero, cx/bx stash), composed once by
+  `long_sub_random_assign` (push, combine, pop,
+  subtract, low store). First plain numeric family
+  (plain pieces had none): qualifier filters plain
+  spans, emission rides the pre-entry listing, the
+  interior Random call moves one fixup in the
+  full-link gate. Demand 4 to 3, 0BE4 zero.
+- Signature-wide lowerings 2026-10-17: two batteries prove
+  helper-gated shapes are signature shapes. SIGRAND
+  (probes/py/sigrand_probe.py): user `function (Word):
+  Word` (far and near) in `I := I + F(G * 2)` lowers the
+  exact long shape (limit setup, call, xor-zero, cx/bx
+  stash, cwd, add/adc, low store) - only the transfer
+  differs (System lcall vs push-cs-plus-near-call vs bare
+  near call). So the random_limit gates in random_call,
+  _stashed_random, long_random_assign and the randsub
+  Write group gate a signature slot, not helper magic.
+  SIGSTR (probes/py/sigstr_probe.py): user
+  `function (string, string): Boolean` (near and far)
+  marshals string args byte-identically
+  (`mov di ; push ; push` x2) - only the transfer and
+  the result test differ (flags/jcc for str_eq vs
+  `or al,al`/jcc for Boolean). Write/Read arms stay
+  exempt (compiler magic, per design).
+- Signature-wide call slots 2026-10-17: helper-gated shapes
+  are signature shapes, proven by construction. SIGRAND
+  (probes/py/sigrand_probe.py): user far and near
+  `function (Word): Word` callees lower the identical
+  long-store surroundings (limit setup, call, xor-zero,
+  cx/bx stash, cwd, add/adc, low store) and the
+  identical plain `W := F(N)` shape - only the transfer
+  differs (System lcall vs push-cs-plus-near vs bare
+  near). SIGSTR (probes/py/sigstr_probe.py): user near
+  and far `function (string, string): Boolean` callees
+  marshal string args byte-identically - only transfer
+  plus result test differ (flags/jcc vs or-al/jcc).
+  SIGMUL (probes/py/sigmul_probe.py) proves the other
+  direction: user (LongInt, LongInt) functions take
+  stack args while the long_mul core takes registers,
+  so lmul stays operator-special (gates stand, reason
+  now in code). Write/Read arms stay exempt as compiler
+  magic. Census (probes/py/sigcensus.py): BOMBKI slots
+  all call helpers (160 str_eq, 3 random_limit, zero
+  gaps); OTCHLAN adds two R-slots calling 0D57:66A7
+  (queued behind its signature recovery) and 36
+  unit-local string setups (param-blocked cross-unit
+  family). Implemented: signature-wide transfers with
+  callee-out tuples and qualifier dispatch (helper
+  renders, the rest declines with cause) for
+  _stashed_random, long_random_assign and random_call;
+  str_eq_cmp documented with the dispatch design
+  (arbitration blast radius outweighs zero convertible
+  sites); randsub-interior and random add/sub combos
+  queued (unprobed with user callees).
+- Calls-vs-arithmetic split 2026-10-17: arithmetic shapes
+  stay specific (the compiler optimizes expressions
+  directly - folding, strength reduction - so each form
+  needs its own probe), but function-call sequences
+  generalize across callees (the compiler only marshals
+  arguments per convention and never rewrites them).
+  Rule of thumb going forward: a new arithmetic shape
+  gets a probe of its own; a new call slot gets a
+  same-signature probe plus callee dispatch, with
+  rendering gated on callee signature proof (helper
+  fingerprints are that proof for library functions;
+  recovered signatures for the rest).
+- 0D57:66A7 Word-result gap 2026-10-17: the R-slot census
+  leads to a unit function the entries declare as
+  `procedure P66A7(A0: Word)` while two call sites use
+  its AX result (zero-extended into long math) and it
+  loads AX from a computed local immediately before
+  `retf 2`. Entries recover string-function results
+  only (P6912 is the sole function in all units) - Word
+  results have no rule, so this is a systematic gap, not
+  counter-evidence. A procedure reading is unspellable
+  (no Pascal names AX after a procedure call), leaving
+  function-hood the only consistent story. Unblocks: a
+  Word-result entries rule plus cross-unit
+  function-in-expression rendering for the two R-slots.
+- Word-result functions 2026-10-17: probe FUNCRES in
+  probes/py/funcres_probe.py shows TPC materializes
+  scalar function results as `mov [bp-N],ax ;
+  mov ax,[bp-N]` at teardown (Word and Integer
+  identically), while procedures end bare - so the
+  idiom declares a function and its absence keeps a
+  procedure. `_word_result_idiom` plus the extended
+  `_result_decl_text` spell OTCHLAN 0D57:66A7 as
+  `function P66A7(A0: Word): Word` (structural signature:
+  retf 2, AX from a computed local, two Word-using
+  callers; the temp is fed by Random, fixing Word -
+  Integer twins would need caller-cwd evidence none
+  shows). Blast radius is one flip (the only other
+  idiom site is the string function, slot-guarded);
+  the OTCHLAN link gate holds. The two R-slot call
+  sites still wait on cross-unit function-in-expression
+  rendering, now fully unblocked on names+signature.
+- Cross-unit function calls 2026-10-17: OTCHLAN 0D57:66A7
+  recovered as `function (Word): Word` now renders at its
+  call sites. Probes SIGCALL/SIGCALL2 bank `W := F(N) + C`
+  (const, pushed-variable and bare forms) and the
+  `L := L - F(N)` long-sub combiner with user far callees
+  byte-exact. New machinery: UnitSource.signatures flow
+  recovered (params, result) per span into project.py,
+  which synthesizes function interface/external
+  declarations (stock signatures always win) and threads
+  the map to the main chunk qualifiers
+  (`_qualify_chunk_unitcall_sites` over random_call,
+  `_qualify_chunk_lsubcall_sites` over the new
+  long_sub_call_assign combiner reusing _stashed_random).
+  Eight P66A7 expression sites convert in both modes;
+  the link gate holds. Deliberately out: byte and frame
+  destinations (need array/frame models), nested-call
+  limits, compare-use of results, the 4CBD big expression
+  (frame/index decode first), and the 30E2 long-sub
+  (its pair carves word+word - carving theater).
+- LongInt const inits + load-required carve 2026-10-17:
+  probe LCONST banks `L := N` as one adjacent mov-pair
+  (1000, -1, 100000). Grammar long_const_assign (signed
+  32-bit value) reads in all three emission paths (plain
+  pre-entry arm, chunk map, body arith row). The carver
+  now tags pair evidence (push vs load) and joins only
+  load-backed pairs: consecutive pushes also spell
+  adjacent word arguments, so push-only proves nothing -
+  falsified live by game 5884/5886 (a seven-push
+  call-arg chain; the program reads [5884] widened
+  through cwd, an Integer use). Single flip (58A8 joins;
+  5884/5886 stay Integers; BOMBKI untouched). OTCHLAN
+  fuses six inits (58A8 x2, 1256 x2, 1262 x2), converts
+  the 30E2 long-sub (`G58A8 := G58A8 - P66A7(100)`),
+  and unlocks four Write conversions on the joined pair
+  (three status Writes plus `exp` WriteLn, all with
+  Integer cwd-widened args). P66A7 expression sites
+  8 -> 9. The trial-link gates hold.
+- Slow-pin refresh 2026-10-17: three slow static pins had
+  gone stale behind conversions. `text_readln` (059Dh)
+  converts everywhere, so the far-names test now pins a
+  surviving raw transfer (09D7h StrEqual, matching the
+  3-site demand ledger); the CLI table pins now match the
+  current bundle metrics and token layout, including the
+  spans column. No behavior change.
+- Cross-unit param-call emission 2026-10-17: `call_with_args`
+  gains a cross-paragraph `lcall` arm (caller-supplied
+  `cross_bytes`, key seg<<16|off, encoded target returned) and
+  tolerates the call instruction's own segment fixup (every real
+  far call carries it; TPC regenerates from the unit reference).
+  `attempt_param_call` decodes the key, spells unit-qualified
+  callees (`TPD13ED.P3645('w', L768)`), and records the callee
+  in `_SpanShapes.crossed`; `reconstruct_linked_unit` builds the
+  cross maps from recovered interfaces gated on uses-named units
+  and observed entries, aggregates `UnitSource.cross_calls`.
+  project.py pre-harvests every candidate through partial drives
+  (census drives return None on any failure, so `partial=True` is
+  the only mode whose signatures assemble) so paragraph order
+  cannot hide a callee; externals spell recovered params exactly
+  when a compiled render exists (`hot_cross` from decoded
+  units), keeping the main's pre-existing bare `P0004;` render
+  legal. Tail-aware `_fold_long_headers` fix (the 129-char
+  8-param external, P180C). 17C6 7/11 to 8/11 (span 1570: three
+  P3645 sites plus its 1F34 calls through 0D57 recovery), host
+  TPD0CFB three P3E2F sites from `asm call` to native calls,
+  byte-verified by the DOSBox link gates. Census pins moved to
+  8/11; TODO caller-locals item updated. Remaining on the row:
+  AL-result condition use (P3645 returns Boolean - recovery plus
+  `or al, al; je` rows), 1F34 far args, 3466 recovery for
+  0FC7/3F97 callsites. BOMBKI smoke 1.4s (baseline 2026-10-05:
+  BOMBKI 13.0s).
+- Chunk-body plain re-arm 2026-10-17: the main decoder's
+  structured `if` rows (chunk cond/num plus the plain csite path)
+  committed their header and walked the body through `emit_one`,
+  which kept dispatching with the group-level `in_plain` flag -
+  so every plain family (word/byte/LongInt constant stores,
+  Write/ReadLn, assigns) was dead inside committed bodies and
+  their statements stayed BASM while their variables looked
+  unreferenced in the output (BOMBKI: `mov word ptr [62h]`,
+  0Ah/0Bh/... : the ladder's five stores inside chunk-`if`
+  bodies, with `G0062: Integer` already declared). `emit_one`
+  now takes `nested=True` from the three committed-structure
+  body loops; the chunk's straight-line vet covers the whole
+  body (no jump, no return), so the plain rows self-select
+  identically to statement level. BOMBKI renders `G0062 := 10;`
+  family conversions (47 pascal lines move); ratio pins and the
+  word-store pin move with them. Full suite 423 passed,
+  2 skipped. BOMBKI smoke 1.4s (baseline 2026-10-05: 13.0s).
+- Numeric goto-if twin 2026-10-17: the chunk num_cond rows
+  carried only the structured `if A rel B then begin...end`
+  form; a body carrying any jump declined the row even when its
+  operands all named (BOMBKI's cascade: `cmp [190h],0Ah; jle
+  L0767` with the next rung's `jge` inside sat as BASM beside a
+  declared G0190). `_qualify_chunk_num_conds` now stores both
+  forms: the structured header plus the taken-meaning
+  `if A rel' B then goto L;` twin built through the shared
+  if_cond_text with `_TAKEN_TO_SKIP`-swapped jumps (the same
+  rules far repeats and or-rungs already use; je-over sites keep
+  the structured form, their goto twin needs the label-at-body
+  spelling). The emitter renders the structured form for
+  straight bodies, the goto twin otherwise; num targets join
+  cond_targets so the shared labels place like the string-con
+  goto rows. OTCHLAN: 458 pre-entry statements turned Pascal
+  (935 to 1098 in the --only-main render), label symbols grow
+  the main OMF (+144 B, TPU minted layout moves one step:
+  Crt1.TPU para 0x1B76 to 0x1B7F); BOMBKI: cascade ladders from
+  0x746 render as `if G <= N then goto` chains. All byte gates
+  green; ledger pins updated. BOMBKI smoke 1.4s (baseline
+  2026-10-05: 13.0s).
+- Corrected data-segment order 2026-10-17: the two-unit layout
+  probe (build/tmp/q1probe, TPC 7.01 `tpc /M /GD`, proberun2.py)
+  settled the user-data order: System blob ds:0000h..004Eh, the
+  program's own globals from ds:0050h, then the used units' data
+  in reverse uses order, then System's implicit Input/Output
+  (100h each) and interrupt-save words. Evidence: under
+  `uses QPROBV, QPROBU` the map listed QPROBU's UA/UB at
+  ds:0052h/0054h and QPROBV's VA/VB at 0056h/0058h; swapping the
+  uses clause flipped exactly the two unit blocks (VA/VB to
+  0052h/0054h, UA/UB to 0056h/0058h) while the program's M stayed
+  at 0050h and Input stayed at 005Ah, so the order is
+  uses-clause-driven, not link order. The earlier session claim
+  of units' data preceding the program's globals was never
+  documented in the repo and is wrong; docs/implemented-features.md
+  now records the corrected order plus the host-lump invariant
+  (byte identity today requires an empty main var block - the
+  host unit's lump fills the program-block window at ds:0050h..).
+  Unit ordering shown for two sibling units only; deeper uses
+  chains await the carve probes.
+- Var-carve 2026-10-17: the corrected user-data order is realized.
+  `_var_carve_partition` (project.py) decides every cell's home before
+  emission: main-only cells own the data prefix (bare names in the main
+  var section), cells from the first unit reference on host in one unit -
+  the one with unit-only cells - via `fields_range` in
+  reconstruct_linked_unit. Guests gain host uses edges (self-edge
+  exclusion fixes Error 4), name maps switch prefix per cell, and an
+  undecoded host falls back to `_no_carve=True`. BOMBKI: cut ds:017Eh,
+  TPD129D hosts ds:017Eh..08A1h; all five unit rows now rebuild 0-diff,
+  TPD1BC4 goes code-only (1200 bytes, para 1303) and links ahead of
+  TPD129D (para 134E); the main row keeps its long-standing 62928 vs
+  64560 delta (49192 diff bytes, fixup renumbering refreshed; the extra
+  frame block at file 0x22748 sits in the main image tail and predates
+  the carve). Mapping discipline note: reconstruction PAS renders for
+  the main differ from the pre-carve baseline only by the synthetic var
+  section, unit renames, three line-length-driven wraps, and one extra
+  `and` fusion (byte-neutral per the fusion probes); main TPU row
+  striped 0 still holds. Tests: static and DOSBox pins refreshed
+  (ratio 2520/2220/53.2, TPD129D row 2457 at para 134E, TPD1BC4 row 49,
+  link-order pin becomes the explicit [4035, 4942, 4867, 7383]) as the
+  carve is a legitimate link reorder; `pytest -m ""` green (423 passed).
+  Side finding: OTCHLAN's var-section flavors diverge - the bundle main
+  stays varless (model rejection, cells host in TPD0CFB, G00C4 first)
+  while `--only-main` derives a main section from the image alone
+  (F0052 gap filler then G00C4); recorded as a TODO alignment item and
+  documented in docs/implemented-features.md. OTCHLAN smoke 3.5s; BOMBKI
+  --only-main smoke 2.0s (baseline 2026-10-05: 13.0s).
+
+- BOMBKI main byte-fight, first insertion classes 2026-10-17:
+  walk the aligned main diff in linear order (orig 62928 vs
+  rebuilt, image-base aligned; the fixup words differ until the
+  layout converges and are skipped as renumbering). First
+  divergence main:0744h, a 13-byte literal run (`03 'SYF'` +
+  `08 'GARNITUR'`) right after the TPD_CODE_PREFIX_00 prologue:
+  the chunk-cond conversion named the records in Pascal, so TPC
+  pooled them at their original 02AFh/02DBh offsets, while the
+  old rule kept a `db` copy too. `_owned_cond_literals` extends
+  the chunk-write ownership rule (shared `_literal_namers`
+  scan): 37 record copies drop across the SYF/GARNITUR,
+  CZLOWIEK, ZABIJ, PATRZ and LISTA runs; every drop verified by
+  the no-raw-namers invariant and the shifted-record scan.
+  Second class: label-sharing goto pairs. The original threads
+  every false branch of `if (A) and (B) then S` straight to the
+  common end; the render's `if C then goto L` costs an inverted
+  skip plus `jmp L` (GOTOP lowering) = +2 per rung. 27 rungs
+  fuse back to parenthesized `and` chains through
+  `_goto_pair_fusion_at` + `_negated_condition`; probe ANDPAIR
+  (probes/py/andpair_probe.py) banks the direct lowering for
+  numeric ladders, equality pairs, string pairs and triples.
+  Third class: a `{$S+}` statement piece regenerates `pop bp;
+  ret` (the span RET was trimmed at the piece end), so the kept
+  original `pop bp` line doubled it (first clean site
+  main:1404h, previously hidden under the +13 shift). The
+  checked-piece pass now drops that line when it is the group's
+  last spanned line and the next data byte is the trimmed C3;
+  nine sites. Net: main 64550 -> 64000, main diff bytes 49192 ->
+  42691, ratio 2520/2220/53.2 -> 2464/2132/53.6; unit rows stay
+  0-diff; TPD129D para 134E -> 132B, link order
+  [4035,4942,4867,7383] -> [4000,4907,4832,7348]; OTCHLAN
+  Crt1.TPU linked para pin 1B7Fh -> 1B5Eh (its main shrank).
+  Full suite green (420 passed, 2 skipped after pins).
+  Residual branch-shape sites (18): head-wrapped chains
+  (`if H then begin goto...`), interleaved-body chains needing
+  nested emission, non-if bodies needing begin/end inserts,
+  `goto A` + asm `jmp B` merges (`if <neg C> then goto B`), the
+  level-ladder and-goto pairs, plus the later-region insertions
+  past 8BA3h whose difflib alignment is masked by repeated
+  WriteLn bodies.
+
+- BOMBKI main byte-fight, second round 2026-10-17: the residual
+  branch-shape sites after the first round (18) decompose into
+  goto-chain variants, all folded back to the original direct
+  forms: head-wrapped chains keep the head's braces while the
+  inner run drops its `then goto` (CWICZ KOPAC becomes a
+  four-conjunct and-chain); `if C then goto A; <asm jmp B>; A:`
+  collapses to `if <neg C> then goto B;` (the CWICZ/POWROT
+  ladders' `jl 0x287C; jmp near` form returns, -2 each);
+  `if X then goto L1; if Y then goto L2; L1:` folds to the
+  and-goto `if (<neg X>) and (Y) then goto L2;` (the level
+  ladder's `jl NEXT; je FAR` pairs); and head-less runs with a
+  region before their label insert one begin/end pair
+  (`if G017E = 0 then begin ... end;`, the
+  `if (G0194 > 0) and (G01CE < 85) then begin ... end;` pair).
+  A hard safety lesson: the first F1 attempt straddled a
+  `repeat ... until` boundary (the label sat past the loop's
+  `until`) and broke the bundle (Error 113); the region scans
+  now track repeat/until like begin/end and decline at loop
+  level. All four matchers require the direct-branch guard -
+  the row's original bytes must end in a jcc, so a genuine goto
+  source (whose row covers its own `jcc +2; jmp`) never fuses.
+  Net: main 64000 -> 63936, diff bytes 42691 -> 23411 (the
+  layout shifts collapsed whole regions of pointer noise); unit
+  rows stay 0-diff; TPD129D para 132B -> 1327, link order
+  [4000, 4907, 4832, 7348] -> [3996, 4903, 4828, 7344]; OTCHLAN
+  Crt1.TPU pin 1B5Eh -> 1B57h. Full suite green (423 passed).
+  Residual: four ladder rungs at 873E/FD/5C,8777 whose original
+  shape is the inverted if-else pair (`jcc then-addr; jcc
+  else-addr`, no terminal jmp). Probes G2-G6
+  (probes/py/andpair_probe.py rounds) show TPC never folds a
+  goto's last conjunct under any `{$O}`/toolchain (5.5/7.0/7.01
+  alike) but the inverted if-else `if (C) or (D) then <then>
+  else <else>` lowers to exactly that pair (probe G6), so the
+  original source used the inverted else; the fix needs
+  then/else restructuring, not a peephole. The 0x8C00-0xBD00
+  block reorder is NOT missing content (`mov [6a],32` anchors
+  exist at 94E1h/97A8h/BD69h in the rebuild): the synthetic
+  split pieces each hoist their own literal pool, so the
+  EXIT/MODE/WYJSCIE/POLNOC/POLODNIE runs repeat at 8BAC/8F2B/
+  9921/9C4A instead of the original's single 8CA0h run plus the
+  later per-procedure pools; the parts need fewer/smarter cuts
+  (TODO item 1). Left: AEFCh 'POWROT' record, D81Ch immediate,
+  the F5C3h frame tail.
+
+- Emission optimizations 2026-10-17: three byte-neutral
+  renderer changes plus one gated model change, probes in
+  probes/py/condidiom_probe.py rounds and SCAST:
+  (1) zero length tests render as the empty literal (`S = ''`
+  / `S <> ''`, probe LEN2: identical jne/je rows; `> 0`/`<= 0`
+  keep Length() - they lower to jbe/ja); three BOMBKI sites.
+  (2) disasm.long_cond takes priority over num_cond's short mem
+  form in the main's pre-entry scan (the units always used it):
+  BOMBKI's `cmp -1/jl/jg/cmp -0Ah/ja` money compare becomes
+  `if G021E <= -10 then begin ... end;`, byte-neutral (ledger
+  diffs unchanged); long rows get no goto twin and the rung
+  target sits at the shape end, so the label veto stays quiet.
+  (3) `--no-comments` + `reconstruct.set_comments` gate every
+  note (headers/regions/instructions/var comments); patch
+  audit markers stay. (4) ShortInt byte-run reading: probes
+  SCAST show every casted use (signed compare, equality,
+  Write, Read, store) compiles byte-identically with ShortInt
+  elements and no cast; BYTECMP already showed signed jumps
+  never target Bytes. `_signed_byte_refs` (signed-jump
+  evidence) intersected with `_safe_byte_refs` (compare/plain
+  mov uses only) marks runs, which then declare
+  `array[..] of ShortInt` with cast-free accesses; any other
+  use shape keeps the Byte reading. The machinery ships behind
+  `--conservative-bytes`; the conservative reading remains the
+  default because the unit-side renderers still reject the
+  shortint kind (TPD129D +16 bytes, 8712 diffs when flipped)
+  and the main shows an unexplained +32-byte deviation whose
+  render diff is exactly the cast suppressions. Full suite
+  green (423 passed) with the default; BOMBKI smoke 1.7s,
+  ledger diffs unchanged at 23411.
+
+- Unit comments 2026-10-17 (TODO emission round): unit
+  reconstructions now carry the main's note kinds, all behind
+  `comments_enabled`: the file header (source basename +
+  Turbo Pascal version through the new
+  `reconstruct.set_source_context`, set by
+  `reconstruct_bundle` with the input basename), the
+  `{ ds:XXXXh }` / `{ unreferenced gap at ds:XXXXh }` field
+  comments in `_global_record` (filler items take the gap
+  spelling, mirroring `_emit_var_section`), the
+  synthetic-globals header block on the hosting unit, and the
+  `{ <insn> -- reason }` notes wherever the unit asm emitter's
+  `db_note` keeps an instruction as data (the note was computed
+  and discarded before). OTCHLAN's parked units now embed 118-136
+  such notes; BOMBKI's units are statement-only, so they carry
+  just the header and var comments. Side effect handled: parked
+  units wrap their text in the `_audit_comment` wrapper, and the
+  notes' closing braces were being substituted to `]` by the old
+  single-kind substitution (banner count jumped to 136);
+  `_audit_comment` now substitutes both brace kinds
+  (`{`->`[`, `}`->`]`, count = both) so the wrapper stays one
+  balanced comment and the notes read `[ ... ]` inside it.
+  Test pins updated: unit field lists now assert the commented
+  spellings (G5A02/G5902 Text, G457B table, G0300 record,
+  G0100/G0200 strings, ^T0300 pointer, the F-filler lists).
+  BOMBKI ledger unchanged (main diffs 23411, all units 0-diff);
+  full suite green (423 passed, 2 skipped).
+
+- Pre-entry word arithmetic 2026-10-17 (TODO emission round):
+  the chunk families now read `word_arith_assign` sites
+  (`_arith_sites` over the pre-entry groups, the units'
+  recognizer) through `_qualify_chunk_arith_sites`, rendering
+  `G := G +/- N;` / `G := A +/- B;` with the unit emitter's
+  rules (constants signed by the destination kind, same-kind
+  variable addends, 120-column cap, shared
+  `_qualify_shape_sites` gates). BOMBKI: 110 raw pre-entry
+  shapes, 69 convert (the rest gated on unknown/mixed names,
+  plain spans, or line length); the `B024C[9] < 0` body's
+  counter is now `G0062 := G0062 + 4;`. Byte-neutral by
+  construction (probe ARTOP banks the shape): the de.py
+  project-diff stays 23411 and the DOSBox bundle gate is
+  green; the render drops 269 asm lines (2080 -> 1811) as the
+  converted pieces also qualify as plain. Test:
+  test_chunk_word_arith_assigns (synthetic qualifier cases +
+  BOMBKI anchors); ratio pin moved to (2511, 1811).
+
+- Trivial shape families 2026-10-17 (TODO emission round, separate
+  commit): the five remaining trivial spellings convert in the
+  main's chunks through one merged map (the
+  _qualify_chunk_longarith/_word_const/_byte_const/_word_zero/
+  _word_copy_sites qualifiers over new scanners, mirroring the
+  body arms): `G := N`, `Bxxxx[i] := N`, `G := 0`, `A := B`,
+  `L := 0` / `L +/- C` / `L + V`, each probe-backed (wordasg,
+  BYTEMATRIX, ARTOP/ARTOP2, WC, HALFSTORE). BOMBKI converts the
+  startup constant run (byte cell included), the coin counter
+  bump, a copy and the monster-death zero stores; ledger
+  unchanged (23411 diffs), ratio pin moves to (2551, 1673).
+  OTCHLAN exposed a structural hazard: one byte store inside
+  the asm-only head piece flipped the piece to begin-mode,
+  re-encoding its asm-local labels as Pascal ones and turning
+  16 short jumps near (+16 bytes, Crt1 to para 0x1B58, +1522
+  diffs). Fixed generally: `_unshape_asm_only_span_stmts`
+  dissolves shape statements (`_Line.shape_insns`, carried by
+  the arith and merged families) back to their instructions in
+  spans with no other statement and outside the plain set,
+  applied to both the probe and fresh emissions. OTCHLAN's
+  pins hold (Crt1 back at 0x1B57; diffs 40639 vs the 40632
+  baseline - the known unit-data placement divergence flavor,
+  like every other converted family there); BOMBKI untouched.
+  Tests: test_chunk_trivial_shapes (synthetic qualifier cases
+  plus BOMBKI anchors); word-store count pin 202 -> 226; both
+  ratio pins moved. Full suite green (425 passed, 2 skipped).
+
+- Trivial jumps and re-run fusions 2026-10-17 (byte-fight): lone asm
+  jumps whose target carries a Pascal label now render as `goto`
+  statements (per part, `_goto_trivial_jumps`; probes V1/V2/V3 and
+  LP2 back the identical re-encoding; guards: labels also carrying
+  calls, shortenable near forms, asm-only pieces, severed @L
+  pairs). Re-running `_fuse_and_ifs`/`_fuse_then_begin` on the
+  final parts then restructures the goto ladders into the
+  original's nested shape: BOMBKI's diff drops 23411 -> 22315
+  (-1096; the 873Eh ladder rungs resolve), OTCHLAN 40632 ->
+  40573 with its layout pins untouched (Crt1 at 0x1B57). An
+  attempted straddle promotion (promoting an @L pair so the new
+  cut is legal) was removed: the splitter's own promotion sees
+  only insn-ref users, so a text-only user stayed @L while the
+  definition was dropped, breaking OTCHLAN with Error 82 - the
+  pair keeps its asm form instead. Counts pinned: 14 bare gotos
+  in BOMBKI's sources, 145 in OTCHLAN's main-only render; five
+  G0564 cond-goto lines now render braced (pair fusion); ratio
+  pins (2576, 1663). Full suite green (426 passed, 2 skipped).
+
+- Multi-op word expressions 2026-10-17 (emission round): chains
+  convert through disasm.expr_store_assign (probes EXPR/EXPR2 in
+  probes/py/expr_probe.py and expr2_probe.py): `D := C * V + W`,
+  `D := S + U + V - C`, `D := S * 2 + W - C`, `A * B`, `A * 2`.
+  Probe findings: TPC reorders a leading `+` constant onto the
+  variable (`10 + A` banks variable-first), so an imm first term
+  is admitted only onto `mul`; same-kind Integer chains stay
+  16-bit while mixed word/integer chains widen to 32 bits
+  (ARTOP3/EXPR2); `* 2` is `shl ax, 1`; Integer multiplication
+  uses the unsigned `F7 /4` form too. Qualified via the same
+  kind rules as the other arithmetic arms (constants signed by
+  the destination kind); BOMBKI converts the four pasted bodies
+  (the `G006E := 10 * ...` mul, both training chains, the
+  doubled-term store) with the ledger unchanged (22315) and asm
+  lines 1663 -> 1636; OTCHLAN untouched (40573). Test:
+  test_chunk_expr_stores (recognizer + qualifier cases and the
+  four anchors); ratio pins moved to (2580, 1636). Full suite
+  green (427 passed, 2 skipped).
+
+- Long-cond guard twins 2026-10-17 (emission round close-out):
+  long rows can now carry the taken-meaning goto twin. Probe
+  LONGTWIN (probes/py/longtwin_probe.py) banks all six relations'
+  cascades plus the guard's transfer (`if L >= 480 then goto JOIN`
+  is the ge row plus `jmp JOIN`), so the twin names the body's
+  transfer via the new `_cond_jump_targets` map; rows without a
+  transfer keep the structured header alone. The qualifier now
+  returns a 5-tuple (header, goto line, length, jump target, twin
+  target); the emission references the twin target. Empirically
+  all 18 BOMBKI long rows convert through the structured path
+  already (the residue the TODO named dissolved with the
+  goto-ladder restructuring), so the corpus renders unchanged
+  (diff 22315) and the twin is pinned synthetically
+  (test_long_cond_goto_twin). `--no-comments` gained
+  test_no_comments_render_is_code_identical: comment spans
+  stripped from both renders leave identical code, notes absent,
+  `{$S-}` and patch markers intact. TODO's long-compare item
+  closed.
+
+- TODO bookkeeping 2026-10-18: the `--no-comments` test-coverage
+  bullet removed (the test landed in the long-twin commit); the
+  emission-round list now holds only the ShortInt flip sweep.
+- Trivial far calls in the main 2026-10-17/18: the bridge's
+  chunks now render far calls as Pascal statements. The
+  signature-less path needed three fixes: (1) arity: the bridge
+  confirms the callee against the ACTIVE interface - OMF-backed
+  units declare their externals bare, and their harvested
+  signatures describe the audit copy, so project.reconstruct_
+  bundle builds a zeroed `bridge_ifaces` copy for the main's
+  check only (source-emitted units keep the real headers; the
+  expression-funcall families keep reading the unfiltered map);
+  (2) a preceding `push` declines the shape (adjacent setup
+  belongs to the call - the units' rule, 13ED:3CFB pushed at a
+  0-param routine); (3) the new statements carry `shape_insns`,
+  so asm-only spans dissolve them back to `call Pxxxx` (OTCHLAN
+  would otherwise re-lay: +1560 diffs), and the dissolution
+  mirrors the fallback arm exactly (note-bearing far relocs to
+  db bytes, bundled-segment calls keep the linkable spelling,
+  else plain asm). Result: BOMBKI 76 asm call lines -> 168
+  statements (P022B;, P0046;, P00FA;, P12D4;, ClrScr;), ledger
+  unchanged (22315); OTCHLAN compiles at its 40573 baseline with
+  Crt1 at 0x1B57; the bundle gate's P022B assertion moved to
+  the statement spelling. trivial_call's docstring updated
+  (the main no longer restricts itself to signature-backed
+  entries). Full suite green (429 passed, 2 skipped).
+
+- Near-jump override contested 2026-10-18: the analysis-log's
+  "there is no near/short override syntax (both are rejected)"
+  claim is wrong. Probes: bare `jmp near L` = Error 5, `jmp short
+  L` = Error 3, but `jmp near ptr L` compiles and FORCES the near
+  encoding where a plain `jmp L` shortens - 9-byte forward and
+  backward ranges both stay E9 (nearjmp5/6_probe.py);
+  `jne near ptr L` is Error 155 (nearjmp7). A plain written-near
+  `jmp L` in short range becomes EB, which also corrects
+  _try_pascal_label's "near forms stay near" phrasing. So
+  `shortenable_jump`'s refusals remain right for plain spellings,
+  and the db-note class (9 BOMBKI pre-entry sites, 14+3 OTCHLAN,
+  10 BOMBKI body goto-converted) is convertible with `near ptr`.
+  An implementation attempt (register forced targets as plabels,
+  post-process the shared users' names/refs, guard asm-only
+  pieces) reached byte-neutral BOMBKI (22315, nine sites) but
+  broke OTCHLAN's label machinery (Error 3/82 on the 531F/501Ah
+  shared-target classes), so it was reverted; the approach and
+  the blockers are recorded in TODO.
+
+- TODO item 4 close-out 2026-10-18: the statement-pattern item's
+  convertible work is complete. Resolved/verified: the OTCHLAN
+  var-section flavor divergence is intended and documented - the
+  single-file render has no host and derives the pre-entry's own
+  section (F0052 filler, G00C4 first), while the bundle main is
+  carved against the host's record and stays varless; pinned by
+  test_otchlan_var_section_flavors with the comment at the emission
+  site. Re-verified before deleting the Write-residue bullet: zero
+  Write_*/Random_*/Str_* helper names across all BOMBKI and OTCHLAN
+  renders, 661 native Write/WriteLn statements in BOMBKI's main. Remaining
+  sub-bullets are blocked with reasons, not convertible work:
+  LongInt/shift/mul/div has no coherent family (blocked-write
+  argument promotions; unit singletons; queued behind demand), and
+  the loops-escaping-their-outers residue needs unit-gotoif
+  machinery, a byte kind for byte chains, computed-compare support,
+  or is doctrine (the bool-helper alias).
+
+- TODO item 4 residuals, contested and counted 2026-10-18: the
+  earlier "no family left to convert" wording was wrong - leftover
+  instances exist. Census against the current renders (asm blocks,
+  mnemonics shl/shr/mul/div/adc/sbb): BOMBKI's main carries 3 shl,
+  12 sbb, 5 adc, 2 idiv, 1 mul. CORRECTION: OTCHLAN's main counts
+  (175 shl, 144 mul, 8 adc, 4 sbb) are item 3's unfinished
+  conversion, not unit asm; the units' figures (D57 81/23,
+  13ED 11/44, 17C6 29/78) are the parked/partial spans of items
+  2/6. Two BOMBKI classes dissected:
+  (1) the 25Dh cell block - `B024C[17] := B024C[17] + G018C*3 - 9`
+  (the *3 strength-reduced via si/shift), then blocked by the
+  missing byte-var kind and the original's reverse-ModRM
+  encodings (8B F0 / 8B D0 / 03 C2). CORRECTED 2026-10-18: the
+  encoding half was wrong, not merely unproven - probes
+  AR1/AR7 (probes/py/vn_modrm_probe.py) emit exactly these
+  bytes from `B := B + W * 3 op C` and `B := B + W op C`
+  (ShortInt destination, Integer addend); the
+  different-compiler attribution is falsified and the assign
+  sites now convert through byte_expr_word (see the
+  Reverse-ModRM entry below). The byte-kind half was resolved
+  earlier by the scalar byte cells; (2) plain-
+  piece numeric/LongInt ifs - 109 qualified sites (96 short, 13
+  long/far LN10) that the chunk arm converts but the plain arm
+  never did. A trial plain-arm family (same rows, straight-body
+  structured/else twin) converted ~357 asm lines but regressed
+  the ledger 22315 -> 26139 even after excluding the long rows:
+  statements inside plain pieces re-order the piece's literal
+  pool (the 8C00h-0xBD00h layout hazard), so the plain arm needs
+  the record/hoist machinery first. Trial reverted; TODO's
+  residual note now carries the counts and blockers.
+
+- Byte cells as scalars 2026-10-18: the byte-run arrays were a
+  modelling artifact - the original's adjacent byte globals are
+  independent scalars (B024C[9], B024C[17]). Runs <= 32 bytes now
+  declare per-cell scalars (own names, same layout; no alignment
+  needed since one-byte globals never align), larger runs stay
+  buffers. Consumer sweep: _byte_cell_names emits scalar names,
+  the var-section emitters (main + _global_record) take byte/
+  shortint branches, the read qualification/render accept scalar
+  cells (byte_names), and the unit attempts route through a
+  _byte_target helper (scalar or array). With that, the ShortInt
+  flip became byte-neutral (BOMBKI 22315, TPD129D 0 diffs - the
+  old 25491-byte regression was the array declaration, not the
+  kind), so the per-cell evidence kinds are the default
+  (--conservative-bytes restores all-Byte; probe SCAST covers
+  signed compares/equality/Write/Read/stores). Flip fallout
+  fixed: byte-fed register compares and the byte-fed Random-add
+  row accept shortint cells, self-arith drops the redundant
+  cast, and unit goto targets without a statement start render
+  the plabel definition in place (a committed goto could dangle
+  across statement parts - OTCHLAN TPD0CFB Error 82). BOMBKI's
+  cell block converts naturally now (B025D in the compare
+  chains; `G019E := Random(10) + Random(ShortInt(B025C))`).
+  Measurements: BOMBKI 22315, TPD129D 0 diffs / 0 asm, OTCHLAN
+  40568 (-5), Crt1 0x1B57. Pins updated (scalar names, TPD129D
+  2480 lines, OTCHLAN 180 var items, 80 cell refs, the
+  conservative-cast spellings). Full suite green (430 passed,
+  2 skipped).
+
+- Cast-minimizing cell kinds 2026-10-18: the declaration kind of
+  a scalar byte cell is unobservable in the compiled bytes - every
+  use has a kind-neutral spelling. Probe cellkind_probe.py banks
+  them: `Byte(cell) < N` equals a Byte cell's unsigned compare,
+  and bare ShortInt cells equal the casted forms for Random
+  arguments (cbw/cwde widen), byte-vs-Integer compares, RMW
+  stores (`cell := cell + 1`) and equality. So the kind now
+  minimizes casts: per cell, signed-compare refs plus
+  cbw-widened refs versus unsigned-compare refs
+  (`_byte_kind_weights`), ShortInt when the former wins, Byte
+  otherwise (ties keep Byte). Renderers became kind-neutral:
+  unsigned rows and high constants on ShortInt cells take
+  `Byte(cell)`; the breg compare, the Random-add argument and
+  the self-arith drop the redundant `ShortInt(...)` for ShortInt
+  cells; the write/value parts follow the same rule. Result:
+  BOMBKI's 24 cells are 21 ShortInt / 3 Byte and the cast count
+  dropped 47 -> 5 (the five where the use counts genuinely favor
+  Byte). Ledgers unchanged: BOMBKI 22315, TPD129D 0 diffs at 0
+  asm, OTCHLAN 40568, Crt1 0x1B57. Array question, answered and
+  documented: a real <=32-byte array whose accesses all use
+  constant indices is indistinguishable from adjacent scalars and
+  now spells as scalars (layout and bytes identical); a real
+  array with a variable index is invisible to the constant-ref
+  model, so the indexed use stays asm/data and would not convert
+  through the scalar model - no such instance is modelled, and
+  runs above 32 bytes stay arrays. Pins updated
+  (TPD129D 2478 lines, nine `until` lines, bare cell spellings).
+  Full suite green (430 passed, 2 skipped).
+
+- Every remaining cast analyzed 2026-10-18: BOMBKI's original
+  sources carry no casts, so the five left after the minimizer
+  were dissected. (1) B025C x1 and the redundant casts in the
+  unit's `byte_add_word` render: the row always spelled
+  `ShortInt(...)`, never consulting the cell kind - made
+  kind-aware. (2) B025E x2 + B025F x2: the kind chooser's
+  evidence came from the main's verified code only, so the
+  unit-side uses (a signed compare and a sign-extended RMW in
+  TPD129D's code) never counted and the cells picked Byte. The
+  bundle now passes the unit spans' instruction streams as
+  `kind_code` to `_var_items`; the layout and run membership stay
+  the main model's (feeding the streams into the layout instead
+  re-carves the bundle and demotes source units to OMF - measured:
+  TPD129D fell to 67 lines / [PAS+OBJ], BOMBKI 22972 diffs). With
+  both fixed the render has ZERO `ShortInt(...)` casts in BOMBKI's
+  main and units (grep count 0; the original has none either) and
+  in OTCHLAN's main, TPD0CFB and the other units. Ledgers
+  unchanged: BOMBKI 22315, TPD129D 0 diffs at 0 asm, OTCHLAN
+  40568, Crt1 0x1B57. Full suite green (431 passed, 2 skipped).
+  Note for the record: `--conservative-bytes` still spells casts
+  by design (the forced all-Byte reading), and a use the model
+  cannot classify renders as asm and carries no cast.
+
+- Near `and`-chain heads 2026-10-18 (BOMBKI's first asm block
+  solved, linear pass): BOMBKI 292Dh held `db 0E9h, 7Dh, 00h`
+  because the renderer read the head's `je +3; jmp 0x29AD` as a
+  self-contained `if <> there begin <jmp> end;` statement. The
+  pair is TPC's own `and`-chain lowering: probes V15/V16
+  (probes/py/vn_chain_probe.py) sweep body sizes and pin the
+  rule - the two-jump form appears exactly when the direct
+  inverted jcc misses rel8 (converted at disp <= 119; kept at
+  jmp disp 125/126/127, the 125 case matching the game), and
+  fused vs nested spellings are byte-identical at every size.
+  So the chunk string path now emits the natural wrapper (block
+  running to the transfer's target, `nbytes = length + 3`) and
+  the compiler regenerates the transfer. BOMBKI's 9 pre db-note
+  sites drop to 6; the render loses 4 bare gotos (27D5/445D/
+  5F07 heads plus one UCIEKAC rung merge) and the THIRD asm
+  block, and the second and fourth asm blocks (the PAROWANIE
+  and POROWNANIE string heads) too. Measured
+  byte-neutral: ledger 22315 diffs (63936 linked), OTCHLAN
+  40568, TPD0CFB 742, Crt1 0x1B57; full suite green after pin
+  updates (2651/1471 -> 2645/1462 asm lines, G0564 tallies,
+  bare gotos 10/140).
+  Two findings for the record: (1) suppressing the head's
+  skip-target labels (to let the fusions fire) BROKE OTCHLAN
+  (Error 3: an `@LAFEA`-class definition went dead while a
+  merged row still named the Pascal label), so the labels stay
+  and the fusions veto in those seams - the twins and the
+  nested chains are byte-neutral either way; (2) the head-less
+  goto-pair fusion had to learn trailing closers (the wrapper's
+  `end;` sits between the tail and the join label: inserting
+  the brace before it keeps the nesting LIFO), and
+  `_goto_jmp_merge_at` read the transfer target from the db
+  note text - with `--no-comments` that merge silently
+  vanished, so the target now rides on `_Line.jump_target`.
+
+- Numeric je-over rungs trial, reverted 2026-10-18: applying the
+  same natural-wrapper treatment to the numeric rungs
+  (`cmp ; jcc +3 ; jmp JOIN`) dropped the BOMBKI db-note sites
+  6 -> 4 but raised the diff count 21307 -> 22400 (+1093), so it
+  came back out. The wrapper itself is byte-correct where tried
+  (the L8780h rung of piece 872Eh compiled to the original
+  `jg +3; E9` exactly), but the restructure of the unsolved
+  dispatch piece changed its folded and-goto chains: the
+  original threads `if (A) and (B) then goto L` with the last
+  conjunct's true jump folded into its own conditional (the
+  direct `je L`; probes ANDGOTO/ANDNEST banked TPC's forms
+  there falsifying), while the nested spelling costs an
+  inverted skip plus a short jmp per rung (`jne +2; eb`), two
+  bytes each. CORRECTED 2026-10-18 by the later VN_ANDGOTO2
+  probe: the and-goto fold is NOT the blocker - the folded
+  spelling compiles the same `jne +2; eb`, so the rungs await
+  an unprobed source form (see the dispatch entry below), not
+  another fusion.
+
+- Plain-piece near chain heads 2026-10-18: the remaining
+  BOMBKI string heads sat in PLAIN pieces (3E8Eh, 4F53h, 548Ah,
+  68BCh), which use the plain string path, not the chunk one.
+  Giving that path the same je-over branch (block to the
+  transfer's target, `nbytes = length + 3`) converted them:
+  pre-entry db-note sites 9 -> 6 -> 3, the four `<>` guards of
+  the peephole test now natural wrappers, label-in-another-asm
+  notes 59 -> 50. Byte-neutral measured: BOMBKI 22315 ledger /
+  21307 (diff tool), OTCHLAN 40568, full suite green after pin
+  updates (ratio 2646/1418, G0564 tallies 323/19, bare gotos
+  9/9/140, cond-goto family 31 -> 27).
+  The dispatch piece's direct conditional, probed: probe
+  VN_ANDGOTO2 (probes/py/vn_andgoto2_probe.py) compiles
+  `if (G >= 700) and (H = 1) then goto L` as `jl skip;
+  jne +2; eb L` for the near, far and nested spellings all;
+  TPC 7.01 never folds the last conjunct's transfer into the
+  direct conditional the original dispatch rows carry
+  (`jl next; je L`), so those rungs stay parked with the
+  0xF1BE compound class (ANDGOTO/ANDNEST banked falsifying) -
+  and the same piece (872Eh) also carries the reverse-ModRM
+  arith (`8B D0`/`03 C2`), so unprobed source forms, not
+  another fusion, are the open question.
+
+- Reverse-ModRM arith explained 2026-10-18: the parked
+  "different compiler" theory for BOMBKI's `8B F0`/`8B D0`/
+  `03 C2` runs is FALSIFIED. Probe battery AR1/AR5/AR6/AR7
+  (probes/py/vn_modrm_probe.py): AR1, the natural Pascal
+  `B := B + G * 3 - 9` (B: ShortInt, G: Integer), compiles to
+  the exact game sequence including all three reverse forms;
+  AR7 (`B := B + G + 1`) gives the 2B0Dh load/cwde/add/inc/
+  store exactly; AR6 shows a Word addend compiles a different
+  chain (so only Integer kinds qualify); AR5 (explicit asm)
+  produces the canonical 89 C6/89 C2/01 D0, which is why the
+  asm spelling was misleading. New family byte_expr_word plus
+  a chunk-shapes qualifier: the two assignment sites
+  (BOMBKI 2A76h/2B0Dh) convert to `B025D := B025D +
+  G018C * 3 - 9;` and `B0258 := B0258 + G018C + 1;`, byte-
+  neutral (ledger 22315, diff tool 21307; OTCHLAN 40568; full
+  suite green after the ratio pins moved to 2648/1399). Five
+  reverse-ModRM uses stay in compare/other expression
+  contexts (872Eh dispatch arith, L8780h, two more).
+
+- Dispatch twin rows measured, falsified 2026-10-18: the idea
+  that the renderer could keep the two raw goto rows and get the
+  original's direct conditionals fell too. In the real build
+  `if G01D4 < 700 then goto L8747;` compiles to `jge +2; eb 09`,
+  not the original's `jl`; the byte-perfect ladders elsewhere owe
+  their direct conditionals to the and-BODY guard (the last
+  test's `jccNot END`, probe ANDBODY), not to bare goto rows.
+  Keeping the rows and folding the pair both cost the same two
+  bytes per near rung (measured: 21307 -> 22174 keeping the rows,
+  21307 -> 22400 folding, and removing the fold alone is neutral
+  at 21307), so the dispatch piece (872Eh) stays parked with the
+  0xF1BE compound class: the source form is the open question.
+  Both experiments reverted; the and-goto fold keeps its place
+  with the falsified premise noted in its docstring.
+  METHOD CORRECTION (same day): the analysis above started from
+  the project's prior conclusions and probed only 7.01. Redone
+  as the skill requires: a vision file first
+  (docs/visions/vision_872e_dispatch.md: the region is a level
+  dispatch, guarded transfers to a shared level-up block), the
+  artifact's raw bytes re-read straight from the MZ header
+  (entry CS:IP = 0000:B0CF, image at cparhdr 1326; the region's
+  bytes and the 8BA4h string data match the tools' output), and
+  a structure battery on BOTH recorded toolchains 7.0 and 7.01
+  (probes/py/vn_fold_probe.py, VN1-VN8; identical bytes):
+  bare goto-if `jne +2; eb`; and-goto and nested `jl skip;
+  jne +2; eb`; twin rows `jge +2; eb`; negated-or and
+  if-else-goto the same two-jump forms; or-goto is the one form
+  that emits DIRECT conditionals (`jl body-relay; ...; je
+  join`, VN5/VN6), whose targets are the body relay and the
+  join, not the artifact's two distinct code targets. {$G+} is
+  invalid on both (Error 17). So the rung's `jl NEXT; ...;
+  je LEVEL` pair is UNREPRODUCED by every tried structure on
+  both recorded toolchains - which refutes those texts, not
+  the structural claim; the open question is the exact
+  construct or a toolchain outside the recorded set. The
+  earlier 7.01-only statements in this log hold on 7.0 too
+  (VN1-VN8 identical).
+  CONSTRUCT IDENTIFIED (same day, oracle-first after the
+  methodology reset): the region is ONE compound if - an or of
+  ands with a body - not a chain of if-gotos:
+    if ((G >= 700) and (B = 1)) or ((G >= 725) and (B = 2))
+       or ... then begin <level-up> end;
+  Probes OR1-OR4 (probes/py/vn_orofands_probe.py; 7.0 and 7.01
+  identical) compile each disjunct as a direct false exit to the
+  next disjunct plus a DIRECT `je BODY` for the disjunct's true
+  (the last disjunct's true falls into the body): exactly the
+  artifact's `jl NEXT ; cmp byte [B],1 ; je LEVEL` pair with
+  two-byte conditionals. No jump fold is involved and nothing is
+  unprobed - the structure batteries never tried the or-of-ands
+  form. The artifact's arith rungs are computed disjuncts
+  (B + 735 / 2B + 735 with range guards), matching OR4's
+  computed-threshold shape. The renderer currently reads these
+  rows as goto ladders and cascades - the wrong structure; the
+  fix is the or-of-ands rendering family (each disjunct an
+  and-chain, its true threaded directly to the body), after
+  which the 872Eh..8BA4h diff run should collapse.
+
+- Or-of-ands family implemented 2026-10-18: the identified
+  construct now renders and links byte-identically. disasm
+  gained byte_arith_test (the computed disjunct guards `mov
+  al, [B] ; cwde ; add ax, N` and the doubled `mov dx, ax`
+  save form) and or_ands_chain (walks a linear guard run of
+  num_cond/byte_arith_test tests, classifies each jcc as its
+  guard's true or false edge from whether its target is the
+  next guard or the body, segments the disjuncts, returns
+  disjuncts/body/end/length). reconstruct's _or_ands_sites
+  keeps only the earliest start per body/end pair - every
+  later guard re-detects as a shorter valid chain (a sub-run
+  from 8740h finds 5 disjuncts but has dropped the `G >= 700`
+  conjunct), so only the head may render - and
+  _qualify_or_ands_sites requires named cells/words, one span,
+  and interior targets coming only from the chain; the chunk
+  emitter writes the multi-line header, `begin`, the body
+  statements and `end;`.
+  Spelling probes (probes/py/vn_orofands_probe.py, both
+  toolchains): OR8/OR9, `B + 735 + B` and `(B + 735) + B`,
+  compile the artifact's double-load form (`mov dx, ax` save,
+  `add ax, 0x2df`, `add ax, dx`) byte-for-byte; OR5,
+  `2 * B + 735`, compiles a six-byte-shorter `shl ax, 1` run
+  and cannot match; OR6, `B + B + 735`, accumulates the other
+  way (`add ax, dx` before `add ax, 0x2df`). The first attempt
+  rendered the OR5 spelling: the real build then differed at
+  8746h with the body six bytes early (diff tool 21307 ->
+  22217); switching to the OR8 spelling restored it and
+  collapsed the region. The artifact's far last-disjunct false
+  exit makes TPC emit jump-on-true plus jmp-false (`jg +3;
+  E9` / `jle BODY; E9`), which the natural source regenerates
+  - no jump fold is involved.
+  Measured: BOMBKI 873Fh..8BA3h now links byte-identically
+  (the diff tool's first run moves 0873Fh -> 08BA4h; total
+  21307 -> 21299, runs 2743 -> 2735), ledger 22315 -> 22307,
+  CLI row 2632/1381/65.6 with diff field 22307, OTCHLAN
+  unchanged at 40568 (its pre-entry scan finds no site), bare
+  gotos 9 -> 7, non-or `if` const tally 226 -> 224; full suite
+  green after the pin updates. The level-up body still keeps
+  two asm blocks for its subtraction expressions (4
+  reverse-ModRM db notes) and the OBLADOWANY tail keeps 2
+  more: a separate family.
+
+- Mixed far/near and-chain heads implemented 2026-10-18: the
+  scan's single-disjunct chains are the `and` whose join is past
+  short range from the FIRST guard only - `cmp ; jcc +3 ; jmp
+  JOIN` then direct rel8 rungs, BOMBKI 29C1h/2A5Eh/7826h and 13
+  OTCHLAN sites - and or_ands_chain now accepts them when a
+  guard's false edge moved through a transfer (the one shape the
+  plain if machinery cannot spell). Probe MX1/MX2
+  (probes/py/vn_mxchain_probe.py, 7.0 and 7.01 identical) banks
+  the split: with the join >127 bytes from guard 1's inverted jcc
+  and <=127 from guard 2's, TPC emits exactly the artifact's
+  `jg +3 ; E9` head plus direct `jle/jge/jle` rungs, and a short
+  body keeps every rung direct. Measured: BOMBKI unchanged at
+  21299 (diff tool) / 22307 (ledger) / first run 08BA4h, ratio
+  pins 2628/1375 (CLI 65.7), the `TPC shortens near jumps` notes
+  3 -> 1 (745Ch stays); OTCHLAN's 13 sites convert byte-neutrally
+  with bare gotos 140 -> 131 and its ledger holding. FALSIFIED
+  same day: extending the scan to `num_cond`'s fused je-over heads
+  (BOMBKI 73CAh-class `cmp ; je +3 ; jmp FAR`, 19 more BOMBKI
+  sites and one OTCHLAN) nests wrongly - the enclosing string-con
+  statement's body span runs past those heads, so the nested walk
+  swallowed each next site (render indentation grew to depth 10)
+  and the diff moved 21299 -> 21321; the extension came back out
+  and those heads keep their db note.
+
+- Word-subtraction assignments 2026-10-18: the level-up body's
+  two asm blocks (the last reverse-ModRM notes in the 872Eh
+  piece) are natural statements. Probe battery SB1-SB8
+  (probes/py/vn_subprobe.py, 7.0/7.01 identical) fixes the
+  spellings: `G := G - 735 - B` compiles the artifact's
+  `mov al,[B] ; cbw ; mov dx,ax ; mov ax,[G] ; sub ax,735 ;
+  sub ax,dx`, `G := G - 2 * B - 735` the shl-doubled save form,
+  `G := G - B - 735` the same two tail ops in the other order,
+  while parenthesized `(735 + B)` adds before the save
+  (SB3/SB4) and `B - B - 735` loads the cell twice (SB7) - all
+  falsifying. New `word_sub_byte_assign` detector plus
+  `_qualify_chunk_wordsub_sites`; BOMBKI's two sites convert
+  byte-neutrally: diff tool 21299, ledger 22307, reverse-ModRM
+  notes 6 -> 2 (the OBLADOWANY tail's mul-based pair remains),
+  ratio pins 2630/1356 (CLI 66.0), full suite green.
+
+- Scaled-difference subtraction 2026-10-18: the OBLADOWANY
+  tail's mul-based block finished the family. The block sits in
+  the MAIN BODY (not the pre-entry), so the same
+  word_sub_mul_assign detector plus a body-path branch in
+  attempt_arith renders `G019C := G019C - (G0182 - G0062) *
+  10;`. Probes WT1-WT3 (probes/py/vn_wordmul_probe.py, 7.0/7.01
+  identical): `(A - B) * N` and `N * (A - B)` compile the same
+  `mul dx` chain with the dx-save subtraction, while keeping the
+  product in a named word stores the low word instead (WT3).
+  Measured: diff tool 21299 and ledger 22307 unchanged,
+  BOMBKI's reverse-ModRM db notes 2 -> 0, ratio pins 2631/1346
+  (CLI 66.2).
+
+- Configuration file 2026-10-18: the output decisions left the
+  CLI. Format check first: `requires-python >= 3.9` rules out
+  `tomllib` (3.11+), and a TOML dependency (`tomli`) buys
+  nothing for what is a handful of sections and booleans - INI
+  through configparser wins, stdlib at every supported Python.
+  `tpdecomp/config.py` loads `tpdecomp.ini` beside the package
+  (absent = built-in defaults), `--config PATH` replaces it
+  (missing file = error), and validation reports unknown
+  sections/keys, non-boolean flags and unknown or empty
+  toolchain lists by file name; `[compiler] toolchains` feeds
+  the ledger through a new `set_toolchains` (defaults lifted to
+  `DEFAULT_TOOLCHAINS`), `[output]` keys feed the existing
+  construct setters. The removed flags are `--no-comments`,
+  `--conservative-bytes`, `--byte-arrays` and `-s/--system-names`
+  (`[output] system_names`); mode/target flags stay on the CLI.
+  Verified: the default BOMBKI single-file render is
+  byte-identical to the pre-change render (cmp), fast suite 339
+  green, full suite 436 + 2 skipped, the ledger picks the
+  configured toolchain end-to-end (`toolchains = 7.0` links
+  with 7.0, the default with 7.01), and a test pins the shipped
+  file's agreement with the built-in defaults.
+
+- Exit spellings for goto-to-end 2026-10-18: first slice of the
+  Exit work. Probe batteries exit_probe/exit2_probe/exit3_probe
+  (probes/py/exit*_probe.py, 7.01 and 7.0) pin the codegen:
+  `if cond then Exit;` lowers to the jcc-over-transfer pair
+  (`jne +2 ; eb` near / `jne +3 ; E9` far - the transfer's size
+  follows the distance), byte-identical to `if cond then goto
+  L;` with L the procedure's own end (YG1 == XP1); a nested if
+  with a FAR join lowers the same pair (`je +3 ; E9`, ZA == ZB),
+  while a near join keeps the bare two-byte jcc (XP2 vs XP3X),
+  so only far-join sites may move to the Exit spelling at all.
+  The main program's `Exit` jumps to the peeled glue's first
+  byte (F5C2h here), and `$S-` no-locals procedures still get
+  frame+epilogue regenerated (the plain pieces' raw frames are
+  dropped by _mark_plain; probe PFRAME). Implemented:
+  `_rewrite_exits` rewrites emitted `goto`/`if ... then goto`
+  rows whose target is an exit (the plain spans' `5D C3`
+  epilogues plus `split.epilogue`'s first address) and
+  `_drop_dead_plabels` drops the orphaned labels; the pass runs
+  per part after the fusions, in both render modes. Measured:
+  the 27-strong main `G0564 = 'WYJSCIE' then goto LF5C2` family
+  now reads `then Exit;` (the bare gotos are unchanged - none
+  targeted an exit), diff tool 21299 and ledger 22307 hold,
+  fast suite 339, full suite green after the cond-goto pin
+  moved to the Exit form. Left (TODO): the free-standing asm
+  pairs (`cmp/str_eq ; jcc +3 ; jmp EXIT`: 23 sites in BOMBKI's
+  pre-entry - 16 string heads currently rendering as far-join
+  nested bodies, 6 numeric pairs, 1 computed) should render as
+  `if <inverse> then Exit;` with the body unindented; the
+  nested far-join bodies need the same rewrite at their
+  emission branches.
+
+- Exit spellings second slice 2026-10-18: the asm pairs and
+  the string heads. `_qualify_chunk_exit_pairs` renders
+  num_cond's fused je-over tuples (`cmp ; je +3 ; jmp EXIT`)
+  whose transfer is a span's regenerated `pop bp; ret` as
+  `if <inverse> then Exit;` - the tuple's own text is the body
+  condition, so the jcc is transposed to the plain `je` for the
+  exit's inverse; the exits set widened from the plain-marked
+  spans to every span with the `5D C3` tail (the piece bytes
+  are verified identical, so the epilogue address is the
+  rebuilt one; BOMBKI 5C40h's piece is a case in point - not
+  plain-marked but byte-equal). The chunk and plain string
+  je-over branches gained the Exit variant: when the transfer's
+  target is the piece's own epilogue, they emit `if S = 'x'
+  then Exit;` with the body unindented instead of the far-join
+  braced body (`cond` already spells the exit condition).
+  Measured: 13 string heads and 4 numeric pairs convert
+  (BOMBKI's `if G0564 = 'WYJSCIE' then Exit;` rows now precede
+  their former bodies at the outer level), diff tool 21299 and
+  ledger 22307 hold, ratio pins 2621/1318 (CLI 66.5), the
+  label-in-another notes 47 -> 45, `G0564 = '` tallies 336/6,
+  fast suite 339, full suite green. Left: the 872Eh chain's
+  guards (the compound if owns them) and any OTCHLAN-side
+  sites the suites find.
+
+- Begin-end elision configured 2026-10-18: the pre-entry pieces
+  now use `_elide_begin_end` too (the pass was `_elide_braces`;
+  the brace metaphor is gone - in Pascal braces are comment
+  delimiters - now that the option is user-facing), and it
+  became the three-state `[output] elide_begin_end` key:
+  `none` keeps the block, `next-line` drops it and keeps the
+  statement on its own line, `same-line` joins the statement
+  onto its header while the result stays under 127 columns.
+  The body path already had the pass (probe COSTBEGIN); the
+  pieces' headers arrive already fused
+  (`then begin`), so the pass learned the fused form: strip the
+  block keyword from the header line, drop the closer, keep the
+  body line - `then`/`do`/`else`/case-arm headers alike, and
+  only a lone leaf statement (never an `if` with a
+  dangling-else risk or an asm run). The old `goto` and
+  `repeat`/`until` exclusions came out: the block is structure,
+  `if A then goto L;` compiles byte-identically to the blocked
+  form, and the bare goto row is the shape the pair fusions
+  read; the pass also moved after the asm-to-goto conversion so
+  converted goto bodies elide (it previously ran on the
+  still-asm jmp lines). The same-line join moves the dropped
+  line's metric facts onto the joined line (bytes, statement
+  charge, references, the goto site), so the statement split
+  meters the same code. Measured: the render is
+  byte-identical (diff tool 21299, ledger 22307; `then begin`
+  headers 404 -> 262, BOMBKI ratio pins 2470/1318 and CLI 65.2
+  under the then-default `next-line`),
+  the same-line mode's render links byte-identically too (diff
+  tool 21299 with the mode forced; its longest line 125 < 127),
+  the config-default test covers the new key's choice, the
+  switch test pins the `none` render (including a goto body)
+  and a synthetic same-line test pins the join and its
+  127-column fallback, fast suite 341 green, full suite green.
+
+- Probe archive 2026-10-18: every compiler probe and the analysis
+  scripts they grew out of moved from the gitignored build/tmp
+  into the committed probes/ directory (893 scripts: the probe
+  batteries, the survey/bisect/dump helpers, and the carve/,
+  carve2/, q1probe/ and prefix_check/ batteries, which keep their
+  subdirectories), so the citations in the code and these logs
+  point at tracked, runnable references. Path bootstraps were
+  rebased from parents[2] to parents[1] (parents[3] to
+  parents[2] in subdirectories), the absolute
+  /home/vaxquis/... prefixes made working-directory relative,
+  the Run: lines re-pointed at probes/, and the archive given a
+  final-newline/CRLF pass. build/tmp keeps runtime outputs and
+  the head-baseline repository snapshot only; CONTRIBUTING.md
+  gained the Probes convention and AGENTS.md points at it. Two
+  pre-existing dangling citations are noted as such
+  (LENNE/LENEQ kept as an analysis-log reference).
+
+- Probe sweep and old-tree audit 2026-10-18: every sweepable
+  probe ran in bounded batches (the new `probes/run_py_probes.py`
+  meta-probe: 150 s budget, 120 s per-probe cap, process-group
+  kill, append-only results under build/tmp/_probe_runs/).
+  886 sweepable after quarantining the seven in-place
+  experiments: 788 pass, 98 fail: 63 stale against internal APIs
+  that moved on (Insn attrs, tuple arities), 12 need one-off
+  intermediates
+  (restored from the old tree as inputs), 7 need arguments or
+  an external PascalTools bug suite, 4 stale relative imports,
+  14 other (one interactive DOS patch experiment times out by
+  design). Five in-place experiment scripts that patch tracked
+  files (mig2_survey, migrate_fixtures, replace_asm_block,
+  replace_emit_span, move_test, rte200_write, rte200_crt300)
+  are quarantined under
+  probes/_wip/ and skipped by the runner (later renamed
+  probes/py/rte200/, which drops the sweep skip; see the entry
+  below); shiftprobe's working
+  dir moved to build/tmp. Sweep outputs: only ~94 persistent
+  files regenerate (compiled cases live in transient TMPDIRs),
+  so the old build/tmp2 tree's 2902 files break down as: 402
+  head-baseline snapshot, 159 pytest temp, 33 __pycache__, ~155
+  mkdtemp leftovers, ~660 one-off shell captures (.txt/.log/
+  .out/.diff), ~220 old case sources, 32 old binaries, 7 stale
+  WIP patches, 11 pickles - plus the two vision docs, now
+  archived under docs/visions/. 363 files exist in both trees: 337
+  byte-identical, 26 rebuilt artifacts differing because they
+  were captured before this session's emission work.
+
+- Output defaults 2026-10-18: the shipped `tpdecomp.ini` now
+  spells `system_names = yes` and `elide_begin_end = same-line`
+  (the writer's settings, adopted as the project defaults), and
+  the `Config` field defaults and the reconstruct module default
+  follow, so a checkout without the file behaves the same; the
+  README snippet and the implemented-features entry agree.
+  System names add comment text and the join is spelling, so the
+  byte gates hold (diff tool 21299, ledger 22307; the `then
+  begin` tally stays 404 -> 262); the layout pins moved instead:
+  BOMBKI ratio 2180/1318 (CLI 62.3), the longest line 125 < 127
+  (the wrap test now allows up to 126), bare-goto counts taken
+  anywhere on the line 7 (BOMBKI) and 140 (OTCHLAN; 131
+  standalone under `next-line`, the join adds five more), WriteLn
+  615, word stores 226 (G01D6 91), unit calls 168. The CLI
+  bundle-vs-API test builds its expected render with
+  `far_names=load_system_symbols()`, the way the CLI calls the
+  API; the only mark of the names in the bundle here is the
+  symbol-note header.
+
+- Visions archived 2026-10-18: the construct visions moved
+  from docs/ into docs/visions/ (vision_292d_andchain.md,
+  vision_872e_dispatch.md) and the three routine visions left
+  build/ for the same directory (P1233.Pas.vision,
+  P64C5.Pas.vision, PRNDSUB.Pas.vision - the skill's
+  hypothesis-first files for those routines, kept as written).
+  Citations repointed (CONTRIBUTING docs list, TODO, the
+  reconstruct/disasm docstrings, vn_chain_probe), and the
+  probe-archive bullet's "archived under probes/" corrected to
+  the new home.
+
+- Probes reorganized 2026-10-18: the Python probes moved from
+  probes/*.py into probes/py/ (the batteries keep their
+  subdirectories: carve/, carve2/, prefix_check/, q1probe/,
+  rte200/); the batch runner stays at probes/run_py_probes.py.
+  Every moved probe's bootstrap gained the extra level
+  (Path(__file__).resolve().parents[2]), the Run: lines and all
+  citations in shipped code, tests and docs were repointed (the
+  stale build/tmp/*_probe.py references fixed too), and the
+  sweep record's keys were migrated in place. 893 probes: the 7
+  in probes/py/rte200/, the renamed former probes/_wip/
+  quarantine, are the only unrecorded ones - without the
+  underscore skip a sweep now runs those one-shot patch scripts,
+  which rewrite tests/ and tpdecomp/unit_reconstruct.py.
+
+- Pascal corpus rebuilt 2026-10-19: the probes/pas repairs now keep
+  the probes' references instead of removing what broke, with the
+  missing fixtures rebuilt (probes/pas/README.md records each one).
+  Restored in place: `uses TPD0004;` (b1/HELLO.PAS), the recreated
+  test-141 bundle X.PAS, the `{$L ...OBJ}` + `external` declarations
+  of tmpyyekx71u A/B, tmp7drzzp28/B, tmptnp71ggr/B (interface `far`,
+  implementation `external`) and tmpajra8hwp V/W, plus the q1probe
+  AB_nolabel_main externals. Rebuilt: the TPD0004.PAS/OBJ pairs of
+  both bundle renders (reconstruct_bundle on tests/fixtures/tp70/
+  HELLO.EXE and on x.exe rebuilt from the corpus x.pas; those fresh
+  renders match the corpus files up to the EXE name case, which
+  confirms the provenance); minimal BINOBJ objects for the A/B/V/W
+  and q1probe B externals (tpdecomp.omf.make_binary_object, `ret`/
+  `retf` bodies - the original object bodies are not preserved);
+  q1probe unit B (Sum data cell + Q2 object public; the main's
+  `{$L B.OBJ}` line is restored); a source Crt1 stand-in and the
+  FRMU partner of frm_prog.pas (open arrays plus the S20 alias: TPC
+  7.0 rejects `string[20]` parameters with Error 89 and bound array
+  parameters with Error 54, and the frm probe's draft header spells
+  both). TPC's external rules, pinned by a seven-source
+  falsification matrix: `external` in a unit interface is Error 73;
+  a program-level `external` resolves only against objects linked by
+  the program itself - unit publics fail whether they carry bodies
+  or sit on a unit-linked object (Error 46) - and the decompiler's
+  minted units already follow the legal shape (build/OTCHLAN.EXE/
+  _Crt1.PAS: interface `procedure ClrScr; far;`, implementation
+  `external`). The corpus harness (build/tmp/verify_pas_corpus.py)
+  drives 12 DOSBox sessions over all 69 sources plus the 9 object
+  fixtures: 0 missing artifacts, ~5 s wall.
+
+- Pascal corpus committed 2026-10-19: probes/pas (69 sources,
+  nine rebuilt OBJ fixtures and its README) is tracked, the corpus
+  harness is promoted to probes/py/verify_pas_corpus.py (12
+  DOSBox sessions over the corpus, 0 missing artifacts) and
+  recorded by the sweep runner, and the former probes/py/rte200/
+  quarantine is dropped - its one-shot patch scripts rewrote
+  tests/ and tpdecomp/unit_reconstruct.py when re-run. Corpus
+  sources are stored LF-only (the DOSBox compile re-adds CRLF);
+  the two TPD0004 objects keep their binary CR bytes.
+
+- Probe-sweep input hygiene (2026-10-19): the one-off-intermediate
+  bucket is closed. Fixed green: the three vsec probes and
+  rte200_meta (their restored build/tmp inputs are back),
+  carve2/census (it read REBUILT.EXE from the probe directory, but
+  its sibling diag.py writes build/tmp/carve2/REBUILT.EXE - the
+  path now matches and the producer is named in the docstring),
+  frm_log (frm_prog.pas restored under build/tmp from
+  probes/pas/other), relist_compile (the "relist" is the
+  `de.py --only-main -o` single-file render: OTCHLAN.relist.pas
+  regenerated, the stale BOMBKI one refreshed, recipe in the
+  probe), and run_probe (it hardcoded build/tmp/rebuilt-BOMBKI.EXE,
+  a one-off; it now picks the newest full-bundle build among
+  rebuilt-BOMBKI.EXE/BOMBKI_rebuilt.EXE/rebuilt_bombki.EXE/
+  bombki_current_rebuilt.EXE and treats the single-file render as
+  a last resort, since that one has no unit init and cannot show
+  the defect). The eight stale toolchain paths of
+  bp70battery/ctx/form/shapes/shift and bpl_dump/frames/
+  stackcheck now point at the vendored tools/tp70 exactly like
+  bp70range (bp70form also pinned it in an assert); all eight pass.
+  Six applied one-shot scripts left the sweep by rename to
+  `_`-prefix, because they rewrite tracked files when their
+  condition matches: the source splices _stage2_rewrite/
+  _stage10_rewrite (anchors consumed; build/tmp/stageN_newcode.txt
+  stays as the re-application recipe) and the analysis-log
+  one-shots _dedup_log/_drop_r200/_fix_conflict/
+  _fix_r200_conflict; rte200_write had already gone with the
+  quarantine. The runner gained `--only REL...` (rerun exactly
+  the named probes, recorded or not).
+
+- Probe-sweep recount (2026-10-19): 881 archived probes, 803 pass,
+  78 need attention - 66 target internals that moved on or now
+  take different arguments (16 import-level, 29 call/attribute
+  shapes, 17 missing CLI arguments, 4 other shape breaks), 3 use
+  relative imports, 6 record a negative result by design (rc=1
+  plus the compiler/scan message: gotounit_probe, nearjmp2/3/
+  7_probe, region02, whilebrk_probe), 1 scans a source pattern
+  that moved (del_fb), 1 needs the external PascalTools bug suite
+  (bunits), 1 (rte200_ctbppat_run) exceeds the per-probe cap by
+  design. The 16 re-runs are recorded in
+  build/tmp/_probe_runs/results.tsv.
+- Probe archive green (2026-10-19): the upkeep bucket is closed.
+  A `--force` sweep of the current archive (875 probes) passes;
+  the input-dependent probes were also re-run against an empty
+  build/tmp in a fresh copy to prove they regenerate or skip.
+  The triage and fixes:
+  - API drift (the "target internals moved" majority): probes now
+    follow the current shapes - _asm_groups' third return value,
+    _SpanCtx.run_order (not .run), UnitString records from
+    unit_strings, _var_items' (kind, offset, size) tuples,
+    _splice_pre_entry_unit_spans' (applied, headers, bases),
+    recover_params' (slots, reason), _unit_caller_shapes' pops
+    callback, TPD_CODE_PREFIX_nn procedure names, and indented
+    `asm`/`end;` listing lines. Monkeypatch wrappers forward
+    *args/**kwargs, so the extra split/body arguments keep
+    flowing.
+  - Missing inputs: hand-saved artifacts are regenerated on
+    demand - single-file renders (_render.py), bundle rebuilds
+    (_rebuilt.py), the local-layout/short-string/variable-section
+    source batteries (_local_layout_src.py, _shortstr_src.py,
+    _vsec_src.py), the carve/carve2/prefix_check bundle
+    snapshots, and the var_gen/param_compile/reloc-list
+    producers. Probes whose inputs are one-off or external print
+    the missing producer and skip (rte200 downloads via
+    _rte200.py and its archive extraction; shiftwork/cycprobe
+    sources that were never archived).
+  - Recorded negatives now assert the expected outcome and exit
+    0: gotounit_probe, nearjmp2/3/7_probe, region02 and
+    whilebrk_probe (compiler/shape messages), and ab_vars (the
+    var section is mandatory since globals render by name, so
+    stripping it must trip Error 3).
+  - Missing CLI arguments got documented defaults, usage exits
+    or producer fallbacks. Applied one-shots that rewrite tracked
+    files left the sweep by rename (_del_fb, _rewire_emit,
+    _reinsert_entry, _fold_log, _rebase_todo, _insert_vars); the
+    three stale reconstruct.py snapshots (reconstruct_backup,
+    recon_near_backup, reconstruct_calls_before) were deleted -
+    they were byte copies of old modules, not probes.
+  - bunits compiles the vendored probes/pas/bunits/70 corpus
+    instead of the absent /home/vaxquis/PascalTools suite.
+    rte200_ctbppat_run declares `probe-timeout: 300`; the runner
+    honors that docstring line (capped at 600 s) for batteries
+    that legitimately run several bounded emulator sessions.
+  The sweep record is build/tmp/_probe_runs/results.tsv.
+- Probe archive scope 2026-10-19: dropped the 394 probes that
+  strictly depend on the two test images (BOMBKI.EXE,
+  OTCHLAN.EXE): every probe that reads `tests/<game>.EXE`
+  directly; the `_render`/`_rebuilt` helpers that produce
+  full-bundle renders and rebuilds for them; the probes that
+  loop over the two images (alignscan, frame_scan, linecosts,
+  otchlan_tax, preentry_frames, preentry_nearcheck,
+  report_check, report_check3, shbytes_state, strforms,
+  strrefins, strrefs, tiling_cal, corrected) or consume those
+  helpers (align, bytecmp, fidelity, dissect, full, roundtrip,
+  branch124, chunkbis2, chunkbisect, refs124); and the
+  transitive dependents (`bisect_015f` imports `dbg_015f`).
+  The archive keeps the 499 synthetically driven compiler
+  probes under `probes/py/`; a docstring mention of a game site
+  is not an input dependency and stays. `probes/py/carve2/`
+  was left empty and is gone. This entry and earlier ones still
+  name dropped probe files as historical evidence. The five
+  `tpdecomp` docstrings that cited dropped probes, `TODO.md`
+  and two test docstrings lost the dead paths, and
+  `CONTRIBUTING.md` now states the scope rule. All remaining
+  probes byte-compile, a targeted sweep (linkorder,
+  param_compile + param_roundtrip, stackcheck, sysdrop,
+  vn_subprobe, vsec) ran 7 clean, and the fast suite is
+  unaffected: 345 passed, 97 deselected.

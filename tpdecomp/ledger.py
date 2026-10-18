@@ -21,12 +21,12 @@ from typing import Dict, List, Optional, Tuple, Union
 from .mapfile import LinkMap
 from .mz import parse_mz
 
-#: Bundle unit files: TPD1C71.PAS or _TPD1C71.PAS.
+#: Bundle unit files: TPDxxxx.PAS or _TPDxxxx.PAS.
 _UNIT_FILE = re.compile(r"^_?TPD([0-9A-F]{4})\.PAS$")
 #: Program declaration line (units declare `unit X;` instead).
 _PROGRAM_DECL = re.compile(r"^\s*program\s+\w+\s*;", re.M)
-#: Original-paragraph comment on renamed units (Crt1.PAS keeps no
-#: paragraph in its name, unlike TPD1B4C.PAS).
+#: Original-paragraph comment on renamed units (a stock-named unit
+#: keeps no paragraph in its name, unlike a TPDxxxx.PAS unit).
 _ORIGIN_PARAGRAPH = re.compile(r"\{\s*original paragraph ([0-9A-F]{4})h\s*\}")
 
 

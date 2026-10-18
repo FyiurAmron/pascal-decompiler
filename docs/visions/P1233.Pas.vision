@@ -1,0 +1,71 @@
+{ VISION - hypothesized goto-free P1233, 2026-10-15.
+  Read as Pascal, not bytes: when G01D2 = 0 the loot block
+  runs, otherwise the single reset runs - that is if/else,
+  so the tail jump is the else-tail and no goto remains;
+  the room loop is a plain repeat/until like its eleven
+  siblings. Byte honesty: this text recompiles the monster
+  skip as `75 37` where the game has `75 35` (one byte);
+  everything else, loop included, is byte-identical. }
+procedure P1233;
+begin
+  if TPD1BC4.G01D6 <> 13 then Exit;
+  WriteLn('TEN POKOJ JEST CALY OBRYZGANY KRWIA NA SCIANACH FLAKI I MOZGI LODZKIE ');
+  if TPD1BC4.G068C = 13 then begin
+    WriteLn('SILNY , NAPAKOWANY POTWOR STOI POD SCIANA');
+  end;
+  if TPD1BC4.G068C = 0 then begin
+    WriteLn('PAROJACE WNETRZNOSCI POTWORA SA ROZWLECZONE DOOKOLA');
+  end;
+  repeat
+    Write(TPD1BC4.G019C, '%.', TPD1BC4.G01D4, '>');
+    ReadLn(TPD1BC4.G0564);
+    if TPD1BC4.G0564 = 'EXIT' then begin
+      WriteLn('DOSTEPNE WYJSCIA:');
+      WriteLn('WSCHOD-KLATKI PELNE GAJDY');
+    end;
+    if TPD1BC4.G0564 = 'MODE' then begin
+      P3114;
+    end;
+    if TPD1BC4.G0564 = 'WYJSCIE' then Exit;
+    if TPD1BC4.G0564 = 'WSCHOD' then begin
+      TPD1BC4.G01D6 := 11;
+    end;
+    if TPD1BC4.G0564 = 'ZABIJ POTWOR' then begin
+      if TPD1BC4.G068C = 13 then begin
+        TPD1BC4.G01B0 := 20;
+        TPD1BC4.G01B8 := 3;
+        TPD1BC4.G01B6 := 10;
+        P44A6;
+        if TPD1BC4.G01D2 = 0 then begin
+          TPD1BC4.G068C := 0;
+          TPD1BC4.G0212 := Random(15);
+          WriteLn('WYCIAGASZ ', TPD1BC4.G0212, ' MONET Z CIALA POTWORA');
+          TPD1BC4.G021A := TPD1BC4.G021A + TPD1BC4.G0212;
+          if TPD1BC4.G017E = 0 then begin
+            TPD1BC4.G019E := Random(20);
+            if TPD1BC4.G019E < 7 then begin
+              TPD1BC4.G017E := TPD1BC4.G01D6;
+              WriteLn('WYCIAGASZ STARY ZARDZEWIALY MIECZ Z CIALA POTWORA');
+            end;
+          end;
+          if TPD1BC4.G0184 = 0 then begin
+            TPD1BC4.G019E := Random(20);
+            if TPD1BC4.G019E < 7 then begin
+              TPD1BC4.G0184 := TPD1BC4.G01D6;
+              WriteLn('WYCIAGASZ ZWYKLA MALA TARCZA Z CIALA POTWORA');
+            end;
+          end;
+          if TPD1BC4.G0186 = 0 then begin
+            TPD1BC4.G019E := Random(20);
+            if TPD1BC4.G019E < 6 then begin
+              TPD1BC4.G0186 := TPD1BC4.G01D6;
+              WriteLn('WYCIAGASZ ZAKRWAWIONE SERCE Z CIALA POTWORA');
+            end;
+          end;
+        end else begin
+          TPD1BC4.G01D2 := 0;
+        end;
+      end;
+    end;
+  until TPD1BC4.G01D6 <> 13;
+end;

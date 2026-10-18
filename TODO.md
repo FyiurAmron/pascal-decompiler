@@ -1,7 +1,7 @@
 # Pascal Decompiler - TODO
 
 This file lists only remaining work. Historical findings and completed changes
-are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
+are recorded in `docs/implemented-features.md`. EXE/TPU evidence is authoritative.
 
 ## Remaining work
 
@@ -9,7 +9,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
   - `Exit` spellings: the goto-to-end family, the free-standing
     asm pairs (`cmp`/`str_eq ; jcc +3 ; jmp EXIT`) and the
     far-join string bodies are DONE (2026-10-18; probes
-    YG1/XP1 and ZA/ZB in build/tmp/exit*_probe.py; see
+    YG1/XP1 and ZA/ZB in probes/py/exit*_probe.py; see
     _rewrite_exits, _qualify_chunk_exit_pairs and the string
     je-over branches). Remaining: the 872Eh or-of-ands chain's
     guards (the compound if owns them - converting the chain to
@@ -21,7 +21,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     `jne near ptr` is Error 155). The string compare near `and`
     heads are solved WITHOUT it: the `je +3; E9 join` pair is
     TPC's own compact chain lowering (probes V15/V16 in
-    build/tmp/vn_chain_probe.py: emitted exactly when the
+    probes/py/vn_chain_probe.py: emitted exactly when the
     inverted jcc misses rel8, fused and nested spellings
     byte-identical), so the render emits the natural chain and
     the compiler regenerates the transfer (BOMBKI 291Ch first
@@ -30,8 +30,8 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     rungs are DONE (2026-10-18): the 872Eh region renders as one
     or-of-ands compound if (`byte_arith_test` and `or_ands_chain`
     in disasm, `_qualify_or_ands_sites` in reconstruct; probes
-    OR1-OR9 in build/tmp/vn_orofands_probe.py; vision:
-    build/tmp/vision_872e_dispatch.md), and BOMBKI 873Fh..8BA3h
+    OR1-OR9 in probes/py/vn_orofands_probe.py; vision:
+    docs/visions/vision_872e_dispatch.md), and BOMBKI 873Fh..8BA3h
     links byte-identically (diff tool first run 0873Fh -> 08BA4h,
     21307 -> 21299; ledger 22315 -> 22307; scan finds no other
     site in BOMBKI's pre-entry code and none in OTCHLAN's). The
@@ -39,15 +39,15 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     join past short range from the first guard only (BOMBKI
     29C1h/2A5Eh/7826h, 13 OTCHLAN sites) renders as one natural
     and-chain (probes MX1/MX2 in
-    build/tmp/vn_mxchain_probe.py), byte-neutral (BOMBKI 21299 /
+    probes/py/vn_mxchain_probe.py), byte-neutral (BOMBKI 21299 /
     22307, OTCHLAN gotos 140 -> 131). The level-up body's
     subtraction assignments are DONE too (2026-10-18):
     `word_sub_byte_assign` renders `G01D4 := G01D4 - 735 -
     B025C` and `G01D4 := G01D4 - 2 * B025C - 735` naturally
-    (probes SB1-SB8 in build/tmp/vn_subprobe.py), dropping the
+    (probes SB1-SB8 in probes/py/vn_subprobe.py), dropping the
     piece's reverse-ModRM db notes to zero, and the
     OBLADOWANY tail's scaled difference (a body-path branch,
-    probes WT1-WT3 in build/tmp/vn_wordmul_probe.py) takes the
+    probes WT1-WT3 in probes/py/vn_wordmul_probe.py) takes the
     last pair: BOMBKI's reverse-ModRM db notes now stand at
     zero. Left: the fused
     `je-over` single heads (BOMBKI 73CAh-class) stay parked:
@@ -113,7 +113,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      so entry rebasing is unproven there). Its System segment does NOT match
      either bundled toolchain (TPC 7.0 and 7.01 both place StrEqual at 058Ah and
      StackCheck at 02CDh; OTCHLAN has 0B5Bh/0530h - probe
-     build/tmp/helper70_probe.py), so regenerated helper calls carry a 2-byte
+     probes/py/helper70_probe.py), so regenerated helper calls carry a 2-byte
      offset diff each pending the game's toolchain build; the baseline
      carries 90.
 
@@ -141,7 +141,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
      - Byte-variable arithmetic assignments: SOLVED 2026-10-18.
        The reverse-ModRM forms (8B F0/8B D0/03 C2) are TPC's own
        expression encodings, not a foreign compiler's: probes
-       AR1/AR6/AR7 (build/tmp/vn_modrm_probe.py) compile
+       AR1/AR6/AR7 (probes/py/vn_modrm_probe.py) compile
        `B := B + W op C` and `B := B + W * 3 op C` (ShortInt
        destination, Integer addend) to exactly those bytes, so
        byte_expr_word now converts the two assign sites
@@ -172,7 +172,7 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
    "5A1C-66E6 overlap" on 5C36 was a debug-script coordinate artifact; the
    shipped splice already used pre-entry offsets. OTCHLAN splices 2 of 39 spans
    (095B plus the earlier 3EED); the OTCHLAN trial-link gate
-   (build/tmp/gate_otchlan.py) links clean, diffs 2374 -> 1900, match 0.9778 ->
+   links clean, diffs 2374 -> 1900, match 0.9778 ->
    0.9822. Remaining, in demand order (census 0D57 41/49,
    13ED 10/15, 17C6 7/11):
    - Frame-relative locals and parameters ([bp-N] and [bp+...]): per-span row
