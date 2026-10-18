@@ -1872,9 +1872,14 @@ loads the cell twice (SB7). The `word_sub_byte_assign` detector
 plus a chunk qualifier render the four tail orders, so BOMBKI's
 level-up body now spells `G01D4 := G01D4 - 735 - B025C;` and
 `G01D4 := G01D4 - 2 * B025C - 735;`, byte-neutral (diff tool
-21299, ledger 22307; the reverse-ModRM db notes drop 6 -> 2 -
-the OBLADOWANY tail keeps its pair, a mul-based shape of its
-own).
+21299, ledger 22307). The scaled-difference shape rides the
+same wiring plus a body-path branch: `G019C := G019C -
+(G0182 - G0062) * 10` (probes WT1-WT3 in
+build/tmp/vn_wordmul_probe.py: the difference-first and
+scaled-first spellings compile identically, and a kept-low-word
+variant stores instead of subtracting). BOMBKI's reverse-ModRM
+db notes now stand at zero (OTCHLAN's asm-form pieces keep
+their own, unrelated to these families).
 
 Or-of-ands compound ifs render natively. BOMBKI's 872Eh
 pre-entry piece is one compound if - an `or` of `and` disjuncts

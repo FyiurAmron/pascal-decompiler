@@ -19,7 +19,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      long_cond,
                      byte_add_word, byte_const_assign, byte_self_arith,
                      byte_expr_word, or_ands_chain,
-                     word_sub_byte_assign,
+                     word_sub_byte_assign, word_sub_mul_assign,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
                      _TAKEN_TO_SKIP,
@@ -1445,6 +1445,54 @@ def _qualify_chunk_wordsub_sites(
         rhs = (f"{wentry[0]} - {arg} - {term}" if imm_first
                else f"{wentry[0]} - {term} - {arg}")
         statement = f"  {wentry[0]} := {rhs};"
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, ())
+    return qualified
+
+
+def _word_mul_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
+    """Scaled-difference subtraction assignments (see disasm)."""
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = word_sub_mul_assign(group, n)
+            if got is not None:
+                sites[group[n].addr] = got
+    return sites
+
+
+def _qualify_chunk_wordmul_sites(
+        sites: Dict[int, Tuple],
+        word_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list,
+        plain: Set[int]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """Scaled-difference subtractions safe to convert in chunks.
+
+    Item 4 over the shared word_sub_mul_assign shape (probes
+    WT1/WT2/WT3 in build/tmp/vn_wordmul_probe.py): `G := G -
+    (A - B) * N` with three named words; the difference-first
+    spelling is the one the mul lowering banks. Only chunk
+    addresses land here.
+    """
+    plain_ranges = [s for s in spans if s[0] in plain]
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, site in _qualify_shape_sites(sites, targets, spans).items():
+        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
+            continue
+        word, term_a, term_b, mul_val, length = site
+        wentry = word_names.get(word)
+        aentry = word_names.get(term_a)
+        bentry = word_names.get(term_b)
+        if wentry is None or aentry is None or bentry is None:
+            continue
+        if any(entry[1] not in ("word", "integer")
+               for entry in (wentry, aentry, bentry)):
+            continue
+        statement = (f"  {wentry[0]} := {wentry[0]} - "
+                     f"({aentry[0]} - {bentry[0]}) * {mul_val};")
         if len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, ())
@@ -6368,6 +6416,10 @@ def _asm_groups_once(data: bytes,
                         {o: n for o, (n, k) in (var_names or {}).items()
                          if k in ("byte", "shortint")},
                         var_names or {}, targets, spans, plain_spans),
+                    _qualify_chunk_wordmul_sites(
+                        _word_mul_sites(split.pre_entry,
+                                        pre_entry_relocs),
+                        var_names or {}, targets, spans, plain_spans),
                     _qualify_chunk_wordsub_sites(
                         _word_sub_sites(split.pre_entry,
                                         pre_entry_relocs),
@@ -8154,6 +8206,20 @@ def _body_items(split: Split, labels: Dict[int, str],
                             rendered = (entry[0],
                                         f"{sentry[0]} {op} "
                                         f"{aentry[0]}", length)
+        if rendered is None:
+            got_mul = word_sub_mul_assign(split.body, pos)
+            if got_mul is not None:
+                word, term_a, term_b, mul_val, length = got_mul
+                wentry = var_names.get(word)
+                aentry = var_names.get(term_a)
+                bentry = var_names.get(term_b)
+                if wentry is not None and aentry is not None \
+                        and bentry is not None \
+                        and all(e[1] in ("word", "integer")
+                                for e in (wentry, aentry, bentry)):
+                    rendered = (wentry[0],
+                                f"{wentry[0]} - ({aentry[0]} - "
+                                f"{bentry[0]}) * {mul_val}", length)
         if rendered is None:
             return "next"
         _, _, length = rendered

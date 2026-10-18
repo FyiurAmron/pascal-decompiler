@@ -35,9 +35,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     `word_sub_byte_assign` renders `G01D4 := G01D4 - 735 -
     B025C` and `G01D4 := G01D4 - 2 * B025C - 735` naturally
     (probes SB1-SB8 in build/tmp/vn_subprobe.py), dropping the
-    piece's reverse-ModRM db notes to zero. Left: the
-    OBLADOWANY tail keeps 2 reverse-ModRM db notes (a
-    mul-based expression, its own family), and the fused
+    piece's reverse-ModRM db notes to zero, and the
+    OBLADOWANY tail's scaled difference (a body-path branch,
+    probes WT1-WT3 in build/tmp/vn_wordmul_probe.py) takes the
+    last pair: BOMBKI's reverse-ModRM db notes now stand at
+    zero. Left: the fused
     `je-over` single heads (BOMBKI 73CAh-class) stay parked:
     their tried extension nested against the string-cond body
     spans and moved diff bytes (analysis-log), so they keep one

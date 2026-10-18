@@ -693,6 +693,63 @@ def word_sub_byte_assign(insns: List[Insn], index: int
     return (word_off, byte_off, doubled, arg, kinds[0] == "imm", length)
 
 
+def word_sub_mul_assign(insns: List[Insn], index: int
+                       ) -> Optional[Tuple[int, int, int, int, int]]:
+    """(word offset, term a, term b, mul, byte length), else None.
+
+    Item 4 statement catalog: a word-destination subtraction of a
+    scaled word difference, `G := G - (A - B) * N`, probes
+    WT1/WT2/WT3 in build/tmp/vn_wordmul_probe.py: TPC keeps the
+    difference in a register pair, scales through `mul dx` for
+    constants it does not strength-reduce, and subtracts through
+    the dx save - the last reverse-ModRM form the level-up
+    neighbourhood showed:
+
+        mov ax, [A] ; sub ax, [B] ; mov dx, N ; mul dx ;
+        mov dx, ax ; mov ax, [G] ; sub ax, dx ; mov [G], ax
+
+    `(A - B) * N` and `N * (A - B)` compile identically (WT2),
+    so the caller renders the difference-first spelling; a mul
+    pair kept in a named variable instead stores the low word
+    (WT3). Relocs never qualify.
+    """
+    if index + 9 > len(insns):
+        return None
+    load_a, sub_b, set_mul, mul, save, load_g, sub_dx, store = \
+        insns[index:index + 8]
+    if store.reloc or store.mnemonic != "mov" or store.raw[:1] != b"\xA3" \
+            or len(store.raw) != 3:
+        return None
+    if load_a.reloc or load_a.mnemonic != "mov" \
+            or load_a.raw[:1] != b"\xA1" or len(load_a.raw) != 3:
+        return None
+    if sub_b.reloc or sub_b.raw[:2] != b"\x2B\x06" \
+            or len(sub_b.raw) != 4:
+        return None
+    if set_mul.reloc or set_mul.raw[:1] != b"\xBA" \
+            or len(set_mul.raw) != 3:
+        return None
+    if mul.reloc or mul.raw != b"\xF7\xE2":
+        return None
+    if save.reloc or save.raw != b"\x8B\xD0":
+        return None
+    if load_g.reloc or load_g.mnemonic != "mov" \
+            or load_g.raw[:1] != b"\xA1" or len(load_g.raw) != 3:
+        return None
+    if sub_dx.reloc or sub_dx.raw != b"\x2B\xC2":
+        return None
+    word_off = int.from_bytes(store.raw[1:3], "little")
+    if int.from_bytes(load_g.raw[1:3], "little") != word_off:
+        return None
+    term_a = int.from_bytes(load_a.raw[1:3], "little")
+    term_b = int.from_bytes(sub_b.raw[2:4], "little")
+    if term_a == term_b:
+        return None
+    mul_val = int.from_bytes(set_mul.raw[1:3], "little")
+    length = sum(len(insns[index + k].raw) for k in range(8))
+    return (word_off, term_a, term_b, mul_val, length)
+
+
 def byte_expr_word(insns: List[Insn], index: int
                    ) -> Optional[Tuple[int, Optional[int], int, str, int, int]]:
     """(byte offset, mul, word offset, op, arg, byte length), else None.

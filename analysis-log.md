@@ -6733,3 +6733,16 @@ and (25, 0) throughout and are omitted.
   byte-neutrally: diff tool 21299, ledger 22307, reverse-ModRM
   notes 6 -> 2 (the OBLADOWANY tail's mul-based pair remains),
   ratio pins 2630/1356 (CLI 66.0), full suite green.
+
+- Scaled-difference subtraction 2026-10-18: the OBLADOWANY
+  tail's mul-based block finished the family. The block sits in
+  the MAIN BODY (not the pre-entry), so the same
+  word_sub_mul_assign detector plus a body-path branch in
+  attempt_arith renders `G019C := G019C - (G0182 - G0062) *
+  10;`. Probes WT1-WT3 (build/tmp/vn_wordmul_probe.py, 7.0/7.01
+  identical): `(A - B) * N` and `N * (A - B)` compile the same
+  `mul dx` chain with the dx-save subtraction, while keeping the
+  product in a named word stores the low word instead (WT3).
+  Measured: diff tool 21299 and ledger 22307 unchanged,
+  BOMBKI's reverse-ModRM db notes 2 -> 0, ratio pins 2631/1346
+  (CLI 66.2).
