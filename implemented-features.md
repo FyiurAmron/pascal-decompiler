@@ -1749,3 +1749,61 @@ unit's record (`var_carve`), so wherever the units own the data
 bytes the main stays varless (OTCHLAN's bundle main has no var
 section). test_otchlan_var_section_flavors pins both flavors;
 the emission site carries the comment.
+
+## Byte cells as scalar variables (TP 7.0)
+
+Byte runs no longer masquerade as arrays. The synthetic
+`B024C[i]` arrays were a modelling artifact: the original's
+adjacent byte globals are independent scalar variables (the
+B024C[9] and B024C[17] sites are plain scalars in the source).
+Runs up to 32 bytes now declare per-cell scalars with their own
+names (`B0255`, `B025D`, ...) and their layout is unchanged
+(consecutive one-byte globals need no alignment, so the
+odd-start rebase applies only to the array buffers). Larger runs
+stay arrays - they are layout buffers. Cell kinds come from the
+evidence and minimize casts: the compiled bytes are identical
+under either declaration because every use has a kind-neutral
+spelling (probe cellkind_probe.py: `Byte(cell)` equals a Byte
+cell's unsigned compare; bare ShortInt equals the casted forms
+for Random arguments, byte-vs-Integer compares, RMW stores and
+equality), so each cell takes whichever kind needs fewer
+decorations - ShortInt when signed compares plus cbw-widened
+uses outnumber unsigned compares, Byte otherwise (ties keep
+Byte). Kind evidence spans the whole project: the bundle hands
+the unit spans' instruction streams to the model (`kind_code` in
+`_var_items`; the layout still comes from the main model, since
+widening that re-carves the bundle and drops source units), so a
+compare inside a unit counts toward its host cell's kind. With
+the unit-side byte-add-word render also made kind-aware, the
+render carries zero `ShortInt(...)` casts across BOMBKI's main
+and units - matching the original's sources, which have none -
+and across OTCHLAN's files. BOMBKI's cells settle at 22 ShortInt
+/ 1 Byte.
+`--conservative-bytes` restores the all-Byte reading, and
+`--byte-arrays` keeps small runs as arrays
+(`set_scalar_bytes(False)`) - both spellings compile
+byte-identically. The
+byte-fed register rows, the byte-fed Random-add row and the
+byte-cell self-arith rows accept both kinds, the redundant
+`ShortInt(...)` casts drop for shortint cells, and unit goto
+targets that no shape starts now render their label definition
+in place (the definition existed only at statement starts
+before, so a committed goto could dangle - Error 82).
+Measurements: BOMBKI 22315 (unchanged), TPD129D 0 diffs at 0
+asm lines, OTCHLAN 40568 (was 40573, -5), Crt1 pin 0x1B57; the
+flip itself is byte-neutral now (it regressed 25491 bytes while
+the cells were array elements).
+
+A real array hidden here with no byte cost: a run is only the
+set of ADJACENT cells referenced by constant ds offsets, so a
+genuine byte/ShortInt array whose accesses all use constant
+indices is indistinguishable from independent scalars - the
+layout is identical (one-byte globals never align) and every
+access compiles the same, so it would be spelled as scalars.
+A real array accessed through a variable index has an indexed
+addressing mode the model never collects as a byte ref; such a
+use is not convertible through the scalar model (it renders as
+asm/data, bytes exact), and an array-based native conversion
+would decline for runs <= 32 bytes. No such instance is
+modelled: all collected byte accesses are constant offsets, and
+the large runs (OTCHLAN's 208-5464-byte buffers) stay arrays.

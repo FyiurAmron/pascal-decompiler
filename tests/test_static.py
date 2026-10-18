@@ -792,9 +792,9 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2657, 1471)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2651, 1471)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2478, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
     assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
@@ -3916,7 +3916,7 @@ def test_packed_pushes_withdraw_instead_of_failing_model(otchlan_analysis):
     _, split, _, _, pre_relocs = otchlan_analysis
     items = _var_items(data, split, pre_relocs)
     assert items is not None
-    assert len(items) == 109
+    assert len(items) == 180
     model = {off: kind for kind, off, _ in items}
     assert model[0x5A02] == "text"
     assert model[0x0216] == "string"
@@ -4970,7 +4970,7 @@ def test_chunk_trivial_shapes(bombki_bundle):
     assert "TPD129D.G021A := TPD129D.G021A + 30;" in main
     assert "TPD129D.G021A := TPD129D.G021A + TPD129D.G019E;" in main
     assert "TPD129D.G019C := 50;" in main
-    assert "TPD129D.B024C[16] := 1;" in main
+    assert "TPD129D.B025C := 1;" in main
     assert "TPD129D.G01AC := TPD129D.G01AE;" in main
     assert "TPD129D.G0668 := 0;" in main
 
@@ -5412,8 +5412,8 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
     assert "  until (G0232 < 84) and (G0234 < 84) and (G0236 < 84) and (G0238 < 84) and (G023A < 84) and\n" \
         "    (G023C < 84) and (G0240 < 84) and (G0244 < 84);" in src
     assert src.count("  repeat") == 12
-    assert "  until (ShortInt(B024C[0]) > 60) and (ShortInt(B024C[1]) > 60) and (ShortInt(B024C[2]) > 60) and\n" \
-        "    (ShortInt(B024C[3]) > 60) and (ShortInt(B024C[4]) > 60);" in src
+    assert "  until (B024C > 60) and (B024D > 60) and (B024E > 60) and " \
+        "(B024F > 60) and (B0250 > 60);" in src
     assert "  until (G020C > 32) and (G020E > 32) and (G0210 > 32);" in src
     # Length-byte sites render inline (probes LENNE/LENEQ/SEMP):
     # emptiness tests as the empty literal (probe LEN2: `S = ''`
@@ -7733,7 +7733,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             rows[tokens[0]] = tokens[1:]
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"][:3] == ["2457", "0", "100.0"]
+    assert rows["TPD129D.PAS"][:3] == ["2478", "0", "100.0"]
     assert rows["TPD129D.PAS"][3:6] == ["37488", "/", "37488"]
     assert rows["TPD129D.PAS"][6] == "1327"
     assert rows["TPD129D.PAS"][7] == "0"
@@ -7744,7 +7744,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2657", "1471", "64.4"]
+    assert rows["BOMBKI.PAS"][:3] == ["2651", "1471", "64.3"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -7768,7 +7768,7 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
         tokens = line.split()
         if tokens and tokens[0].endswith(".PAS"):
             rows[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"] == ["2457", "0", "100.0", "-", "-",
+    assert rows["TPD129D.PAS"] == ["2478", "0", "100.0", "-", "-",
                                    "-", "-", "33", "/", "33"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
@@ -7920,7 +7920,7 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     `:10` widths, imm-minus-variable subs (probes WWIDE/W5),
     div-quotients (probe DIVW) and long-mul products (probe
     LONGMUL) render against Integer variables, signed array
-    bytes render `ShortInt(B024C[i])` (probe CBWCAST), each
+    bytes render `ShortInt(Bxxxx)` per cell (probe CBWCAST), each
     statement hoists
     its own literals, and the shared-helper ownership rule
     drops fully-owned records (0397h hoists now that its
@@ -7966,7 +7966,7 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
         0x0DCB: "  WriteLn('JESTES NA PIERWSZYM LEVELU A DO NASTEPNEGO "
                 "BRAKUJE CI ', 700 - G01D4, ' KUNSZTU');",
         0x09AF: "  WriteLn('PYSZNY BIGOS Z KAPUSTA Z WROGA', "
-                "ShortInt(B024C[13]):10);",
+                "B0259:10);",
     }
     for addr, line in want.items():
         assert multi[addr][0] == (line,)
@@ -7976,10 +7976,10 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     assert multi[0x2E0A][0] == (
         "  WriteLn(G007E, G018C * G021A);",)
     assert multi[0x2C29][0] == (
-        "  WriteLn(G007E, ShortInt(B024C[16]) + 23);",)
+        "  WriteLn(G007E, B025C + 23);",)
     assert multi[0x0E91][0] == (
         "  WriteLn('JESTES NA CZWARTYM LEVELU A DO NASTEPNEGO BRAKUJE CI ', "
-        "735 - G01D4 + ShortInt(B024C[16]), ' KUNSZTU');",)
+        "735 - G01D4 + B025C, ' KUNSZTU');",)
     # Overlong statements fold (listing limit 120); the
     # carve-hosted shorter names keep the continuation on
     # one line and it still holds.
@@ -8413,6 +8413,39 @@ def test_chunk_numeric_if_family(bombki_bundle, bombki_analysis):
         "  end;" in main
 
 
+def test_byte_arrays_switch(bombki_bundle):
+    """--byte-arrays restores the synthetic array spelling.
+
+    Both 8-bit readings are byte-identical (same layout, same
+    access encodings - probes SCAST and cellkind), so the
+    scalar/array choice is spelling: the default splits small runs
+    into per-cell scalars, set_scalar_bytes(False) (CLI
+    --byte-arrays) keeps the array.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.reconstruct import set_scalar_bytes
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    set_scalar_bytes(False)
+    try:
+        bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    finally:
+        set_scalar_bytes(True)
+    unit = bundle["TPD129D.PAS"]
+    assert "B024C: array[0..23] of ShortInt;" in unit
+    assert unit.count("B024C[") == 80
+    assert "B024C: ShortInt;" in bombki_bundle["TPD129D.PAS"]
+    # The conservative combination restores the pre-flip spelling.
+    from tpdecomp.reconstruct import set_conservative_bytes
+    set_scalar_bytes(False)
+    set_conservative_bytes(True)
+    try:
+        old = reconstruct_bundle(data, "BOMBKI.EXE")
+    finally:
+        set_conservative_bytes(False)
+        set_scalar_bytes(True)
+    assert "B024C: array[0..23] of Byte;" in old["TPD129D.PAS"]
+
+
 def test_otchlan_var_section_flavors(otchlan_bundle, otchlan_text):
     """The single-file and bundle mains declare different var flavors.
 
@@ -8651,7 +8684,7 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     # exit's top label joins from outside. (Multi-test untils
     # fold past one line - pinned in
     # test_unit_numeric_repeat_exits_convert.)
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 7
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 9
     assert "        until 10 * G01C0 > G0224;" in unit.splitlines()
     assert "    until (G01D8 = 0) or (G01D6 = 1000);" in unit.splitlines()
     assert "  if G0190 = G01B8 then begin" in unit.splitlines()
@@ -8659,8 +8692,8 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     assert unit.count("ReadLn(") == 4
     assert unit.count("ReadLn(G019E);") == 2
     assert unit.count("Random(") == 170
-    assert len(re.findall(r"B024C\[\d+\]", unit)) == 80
-    assert "    B024C[0] := Random(7) + 60;" in unit.splitlines()
+    assert len(re.findall(r"\bB02[4-6][0-9A-F]\b(?!:)", unit)) == 80
+    assert "    B024C := Random(7) + 60;" in unit.splitlines()
     # Checked prologues regenerate under the ambient {$S+}
     # (probe STACKCHECK): no hand-emitted pair, no directives.
     assert "TPDR1C71 + 02CDh" not in unit

@@ -16,18 +16,6 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     group dissolved (OTCHLAN 053F/Exx 3 class); the body's ten
     are goto-converted and Pascal statements cannot carry
     `near ptr`.
-  - Flip the ShortInt byte-run default (`set_conservative_bytes(
-    False)`): re-measured 2026-10-18 - the renderers decline the
-    `shortint` kind, so declined sites fall back to asm and the
-    pieces re-lay (TPD129D 0 -> 8712 diffs, BOMBKI 22315 ->
-    47806). The sweep: accept `shortint` in every byte-cell
-    acceptance check (`if_cond_text`'s byte branch, the unit
-    attempts, the byte-fed/value rows), drop the `ShortInt(...)`
-    casts for shortint-kind cells at the ~12 cast sites, and add
-    `Byte(cell)` for the UNSIGNED rows (a ShortInt-typed element
-    compares signed where the original jumps unsigned - unprobed,
-    needs a row-wise probe first). Only then does the flip become
-    byte-neutral; `--conservative-bytes` keeps today's reading.
 
 1. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal (driven by item 4).

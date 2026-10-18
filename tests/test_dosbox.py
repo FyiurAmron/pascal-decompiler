@@ -1298,14 +1298,16 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                        if k == "longint"}
     gate_int_names = {off: n for off, (n, k) in var_names.items()
                       if k == "integer"}
+    gate_byte_names = {off: n for off, (n, k) in var_names.items()
+                       if k in ("byte", "shortint")}
     qualified_reads = _qualify_read_sites(
         _readint_sites(split.pre_entry, pre_relocs, helpers),
         text_names, gate_word_names, file_targets, file_spans,
-        gate_arrays, gate_long_names)
+        gate_arrays, gate_long_names, gate_byte_names)
     assert len(qualified_reads) == 80
     assert sources["BOMBKI"].count("Read(G007E, ") == 80
     assert sources["BOMBKI"].count(
-        "ReadLn(G007E, TPD129D.B024C[21]);") == 1
+        "ReadLn(G007E, TPD129D.B0261);") == 1
     assert sources["BOMBKI"].count(
         "Read(G007E, TPD129D.G021A);") == 1
     for address, (_, _, terminator, length) in sorted(qualified_reads.items()):
@@ -1354,7 +1356,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         var_names, file_targets, file_spans, plain)
     assert sorted(qualified_lsubrands) == [0x37E2]
     assert "TPD129D.G01D4 := TPD129D.G01D4 - 250 + Random(50) - " \
-        "5 * ShortInt(TPD129D.B024C[16]);" in sources["BOMBKI"]
+        "5 * TPD129D.B025C;" in sources["BOMBKI"]
     for address, (_, length, _) in sorted(qualified_lsubrands.items()):
         base = anchored(address, 22)
         expected_lsr = bytearray(split.pre_entry[address:address + length])

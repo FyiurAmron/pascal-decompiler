@@ -51,6 +51,12 @@ instead, except when reproducing a direct quotation verbatim.
 
 ## Working practices
 
+- Do not frame findings as coverage claims over the reconstructed
+  binaries ("either game", "both games", "no such site in either
+  game"). Scope every claim to what was actually verified, name
+  the artifact, and leave everything else open. This has been
+  asked repeatedly; keep it in mind for logs, docs and replies.
+
 - A "proven dead end", "cannot be reproduced by TPC" or "unconvertible"
   verdict requires a falsification attempt against the real compiler: the
   smallest program that should produce the pattern, compiled with TPC and

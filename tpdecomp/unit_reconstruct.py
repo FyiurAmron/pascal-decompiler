@@ -248,10 +248,20 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
             type_name = f"^{type_name}"
         else:
             name = f"B{offset:04X}" if kind != "filler" else f"F{offset:04X}"
-            type_name = (common_types.get(size) or gap_filler_type(size)) \
-                if kind == "filler" else None
-            if type_name is None:
-                type_name = f"array[0..{size - 1}] of Byte"
+            if kind in ("byte", "shortint"):
+                # Per-cell scalar byte (see _SCALAR_RUN_MAX): the
+                # original's independent variables, not array cells.
+                type_name = "ShortInt" if kind == "shortint" else "Byte"
+            elif kind == "shbytes":
+                # Signed byte runs keep their ShortInt reading as
+                # arrays too (the main's var section mirrors this).
+                type_name = f"array[0..{size - 1}] of ShortInt"
+            else:
+                type_name = (common_types.get(size)
+                             or gap_filler_type(size)) \
+                    if kind == "filler" else None
+                if type_name is None:
+                    type_name = f"array[0..{size - 1}] of Byte"
         dropped = (kind == "text" and offset in skip) \
             or (kind == "filler" and all(
                 o in skip for o in range(offset, offset + size)))
@@ -267,6 +277,17 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
     if cursor == base or not fields:
         return None
     return fields, names, cursor - base
+
+
+def _byte_target(ctx, offset: int) -> Optional[str]:
+    """Pascal name for a byte destination: scalar cell or array member."""
+    entry = ctx.variables.get(offset)
+    if entry is not None and entry[1] in ("byte", "shortint"):
+        return f"{ctx.prefix}{entry[0]}"
+    element = _array_element(ctx.arrays, offset)
+    if element is None:
+        return None
+    return f"{element[0]}[{element[1]}]"
 
 
 def _raw_db(ins: Insn) -> str:
@@ -2617,14 +2638,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if entry is not None and entry[1] in ("word", "integer"):
             target = f"{ctx.prefix}{entry[0]}"
         else:
-            # Byte-array members render indexed (probe
-            # ARRSTORE); unnameable destinations fail the span
-            # as before.
-            element = _array_element(ctx.arrays, var_off)
-            if element is None:
+            # Byte cells: per-cell scalars, or array members by
+            # index (probe ARRSTORE); unnameable destinations fail
+            # the span as before.
+            target = _byte_target(ctx, var_off)
+            if target is None:
                 return "abort"
-            ename, index = element
-            target = f"{ename}[{index}]"
         if is_var:
             lentry = ctx.variables.get(limit)
             if lentry is None or lentry[1] not in ("word", "integer"):
@@ -2660,16 +2679,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if entry is not None and entry[1] in ("word", "integer"):
             target = f"{ctx.prefix}{entry[0]}"
         else:
-            element = _array_element(ctx.arrays, dst_off)
-            if element is None:
+            target = _byte_target(ctx, dst_off)
+            if target is None:
                 return "abort"
-            ename, index = element
-            target = f"{ename}[{index}]"
         bentry = ctx.variables.get(byte_off)
-        if bentry is None or bentry[1] != "byte":
+        if bentry is None or bentry[1] not in ("byte", "shortint"):
             return "abort"
+        source = (f"{ctx.prefix}{bentry[0]}"
+                  if bentry[1] == "shortint"
+                  else f"ShortInt({ctx.prefix}{bentry[0]})")
         statement = f"  {target} := Random({const}) + " \
-            f"Random(ShortInt({ctx.prefix}{bentry[0]}));"
+            f"Random({source});"
         if len(statement) > _STATEMENT_CAP:
             return "abort"
         consumed.update(range(pos, stop))
@@ -3434,14 +3454,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 [f"  {ctx.prefix}{variable[0]} := '';"])
             consumed.add(pos)
             return ("commit", pos + 1)
-        element = _array_element(ctx.arrays, offset)
-        if element is None:
+        target = _byte_target(ctx, offset)
+        if target is None:
             # Unnameable destinations stay BASM (see
             # long_arith_assign).
             return "skip"
-        ename, index = element
         found.flats[first.addr] = (
-            first.end, [f"  {ename}[{index}] := {value};"])
+            first.end, [f"  {target} := {value};"])
         consumed.add(pos)
         return ("commit", pos + 1)
 
@@ -3455,15 +3474,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         offset, oper, arg, byte_length = bahit
         stop = take(pos, byte_length)
-        element = _array_element(ctx.arrays, offset) \
-            if stop is not None else None
-        if stop is None or element is None:
+        target = _byte_target(ctx, offset) if stop is not None else None
+        if stop is None or target is None:
             return "skip"
-        ename, index = element
+        entry = ctx.variables.get(offset)
+        cast = "" if entry is not None \
+            and entry[1] == "shortint" else "ShortInt("
+        close = "" if cast == "" else ")"
         found.flats[first.addr] = (
             instructions[stop - 1].end,
-            [f"  {ename}[{index}] := "
-             f"ShortInt({ename}[{index}]) {oper} {arg};"])
+            [f"  {target} := {cast}{target}{close} {oper} {arg};"])
         consumed.update(range(pos, stop))
         return ("commit", stop)
 
@@ -3481,19 +3501,20 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if stop is not None else None
         stored = ctx.variables.get(store_addr) \
             if stop is not None else None
-        element = _array_element(ctx.arrays, byte_addr) \
+        target = _byte_target(ctx, byte_addr) \
             if stop is not None else None
-        if stop is None or element is None or variable is None \
+        bentry = ctx.variables.get(byte_addr)
+        if stop is None or target is None or variable is None \
                 or variable[1] not in ("word", "integer") \
                 or stored is None \
                 or stored[1] not in ("word", "integer"):
             return "skip"
-        ename, index = element
+        source = target if bentry is not None \
+            and bentry[1] == "shortint" else f"ShortInt({target})"
         found.flats[first.addr] = (
             instructions[stop - 1].end,
             [f"  {ctx.prefix}{stored[0]} := "
-             f"{ctx.prefix}{variable[0]} + "
-             f"ShortInt({ename}[{index}]);"])
+             f"{ctx.prefix}{variable[0]} + {source};"])
         consumed.update(range(pos, stop))
         return ("commit", stop)
 
@@ -3970,6 +3991,17 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
         while pos is not None and pos < len(instructions) \
                 and instructions[pos].addr < hi:
             ins = instructions[pos]
+            if ins.addr in pascal_labels \
+                    and ins.addr not in converted_starts:
+                # A goto statement's target that no shape starts:
+                # the label still needs its definition here (the
+                # goto's row committed the transfer, and the
+                # statement part is legal as long as the label is
+                # declared and defined in it).
+                flush()
+                source_ids.append(_Line(
+                    f"  {pascal_labels[ins.addr]}:", plabel=True,
+                    defs=(ins.addr,)))
             if ins.addr in repeat_tops:
                 # A pure marker like the body's: the loop opens
                 # here and the `until` closes it at the test;

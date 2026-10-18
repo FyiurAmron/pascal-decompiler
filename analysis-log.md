@@ -6414,3 +6414,83 @@ and (25, 0) throughout and are omitted.
   pool (the 8C00h-0xBD00h layout hazard), so the plain arm needs
   the record/hoist machinery first. Trial reverted; TODO's
   residual note now carries the counts and blockers.
+
+- Byte cells as scalars 2026-10-18: the byte-run arrays were a
+  modelling artifact - the original's adjacent byte globals are
+  independent scalars (B024C[9], B024C[17]). Runs <= 32 bytes now
+  declare per-cell scalars (own names, same layout; no alignment
+  needed since one-byte globals never align), larger runs stay
+  buffers. Consumer sweep: _byte_cell_names emits scalar names,
+  the var-section emitters (main + _global_record) take byte/
+  shortint branches, the read qualification/render accept scalar
+  cells (byte_names), and the unit attempts route through a
+  _byte_target helper (scalar or array). With that, the ShortInt
+  flip became byte-neutral (BOMBKI 22315, TPD129D 0 diffs - the
+  old 25491-byte regression was the array declaration, not the
+  kind), so the per-cell evidence kinds are the default
+  (--conservative-bytes restores all-Byte; probe SCAST covers
+  signed compares/equality/Write/Read/stores). Flip fallout
+  fixed: byte-fed register compares and the byte-fed Random-add
+  row accept shortint cells, self-arith drops the redundant
+  cast, and unit goto targets without a statement start render
+  the plabel definition in place (a committed goto could dangle
+  across statement parts - OTCHLAN TPD0CFB Error 82). BOMBKI's
+  cell block converts naturally now (B025D in the compare
+  chains; `G019E := Random(10) + Random(ShortInt(B025C))`).
+  Measurements: BOMBKI 22315, TPD129D 0 diffs / 0 asm, OTCHLAN
+  40568 (-5), Crt1 0x1B57. Pins updated (scalar names, TPD129D
+  2480 lines, OTCHLAN 180 var items, 80 cell refs, the
+  conservative-cast spellings). Full suite green (430 passed,
+  2 skipped).
+
+- Cast-minimizing cell kinds 2026-10-18: the declaration kind of
+  a scalar byte cell is unobservable in the compiled bytes - every
+  use has a kind-neutral spelling. Probe cellkind_probe.py banks
+  them: `Byte(cell) < N` equals a Byte cell's unsigned compare,
+  and bare ShortInt cells equal the casted forms for Random
+  arguments (cbw/cwde widen), byte-vs-Integer compares, RMW
+  stores (`cell := cell + 1`) and equality. So the kind now
+  minimizes casts: per cell, signed-compare refs plus
+  cbw-widened refs versus unsigned-compare refs
+  (`_byte_kind_weights`), ShortInt when the former wins, Byte
+  otherwise (ties keep Byte). Renderers became kind-neutral:
+  unsigned rows and high constants on ShortInt cells take
+  `Byte(cell)`; the breg compare, the Random-add argument and
+  the self-arith drop the redundant `ShortInt(...)` for ShortInt
+  cells; the write/value parts follow the same rule. Result:
+  BOMBKI's 24 cells are 21 ShortInt / 3 Byte and the cast count
+  dropped 47 -> 5 (the five where the use counts genuinely favor
+  Byte). Ledgers unchanged: BOMBKI 22315, TPD129D 0 diffs at 0
+  asm, OTCHLAN 40568, Crt1 0x1B57. Array question, answered and
+  documented: a real <=32-byte array whose accesses all use
+  constant indices is indistinguishable from adjacent scalars and
+  now spells as scalars (layout and bytes identical); a real
+  array with a variable index is invisible to the constant-ref
+  model, so the indexed use stays asm/data and would not convert
+  through the scalar model - no such instance is modelled, and
+  runs above 32 bytes stay arrays. Pins updated
+  (TPD129D 2478 lines, nine `until` lines, bare cell spellings).
+  Full suite green (430 passed, 2 skipped).
+
+- Every remaining cast analyzed 2026-10-18: BOMBKI's original
+  sources carry no casts, so the five left after the minimizer
+  were dissected. (1) B025C x1 and the redundant casts in the
+  unit's `byte_add_word` render: the row always spelled
+  `ShortInt(...)`, never consulting the cell kind - made
+  kind-aware. (2) B025E x2 + B025F x2: the kind chooser's
+  evidence came from the main's verified code only, so the
+  unit-side uses (a signed compare and a sign-extended RMW in
+  TPD129D's code) never counted and the cells picked Byte. The
+  bundle now passes the unit spans' instruction streams as
+  `kind_code` to `_var_items`; the layout and run membership stay
+  the main model's (feeding the streams into the layout instead
+  re-carves the bundle and demotes source units to OMF - measured:
+  TPD129D fell to 67 lines / [PAS+OBJ], BOMBKI 22972 diffs). With
+  both fixed the render has ZERO `ShortInt(...)` casts in BOMBKI's
+  main and units (grep count 0; the original has none either) and
+  in OTCHLAN's main, TPD0CFB and the other units. Ledgers
+  unchanged: BOMBKI 22315, TPD129D 0 diffs at 0 asm, OTCHLAN
+  40568, Crt1 0x1B57. Full suite green (431 passed, 2 skipped).
+  Note for the record: `--conservative-bytes` still spells casts
+  by design (the forced all-Byte reading), and a use the model
+  cannot classify renders as asm and carries no cast.

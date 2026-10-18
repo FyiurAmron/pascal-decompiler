@@ -14,7 +14,7 @@ from .extract_signatures_from_tpus import extract_signatures
 from .ledger import doc_only_name, link_ledger, unit_stock_marker
 from .project import reconstruct_bundle
 from .reconstruct import (code_ratio, reconstruct, set_comments,
-                          set_conservative_bytes)
+                          set_conservative_bytes, set_scalar_bytes)
 from .tpu import load_system_symbols
 
 
@@ -431,8 +431,12 @@ def main(argv=None) -> int:
     ap.add_argument("--no-comments", action="store_true",
                     help="emit no `{ ... }` explanatory notes (bytes unchanged)")
     ap.add_argument("--conservative-bytes", action="store_true",
-                    help="keep byte runs as Byte arrays instead of "
-                         "ShortInt element arrays")
+                    help="force every byte cell to the Byte kind "
+                         "instead of the evidence kinds")
+    ap.add_argument("--byte-arrays", action="store_true",
+                    help="keep small byte runs as arrays instead of "
+                         "per-cell scalar variables (both readings "
+                         "compile byte-identically)")
     ap.add_argument("-y", "--yes", action="store_true",
                     help="record detected stock-unit patches without asking")
     ap.add_argument("-n", "--no", action="store_true",
@@ -458,6 +462,8 @@ def main(argv=None) -> int:
         set_comments(False)
     if a.conservative_bytes:
         set_conservative_bytes(True)
+    if a.byte_arrays:
+        set_scalar_bytes(False)
     symbols = load_system_symbols() if a.system_names else None
     start = time.monotonic()
     if a.force_extract_signatures:

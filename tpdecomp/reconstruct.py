@@ -258,22 +258,45 @@ def source_context() -> Tuple[str, str]:
     return _SOURCE_CONTEXT
 
 
-_CONSERVATIVE_BYTES = True
+# Small byte runs declare as independent scalar variables: the
+# synthetic arrays were a modelling artifact (BOMBKI's B024C[9] and
+# B024C[17] sites are plain scalar variables in the original), and
+# per-cell scalars keep the identical layout while giving each cell
+# its natural name. Larger runs are layout buffers and stay arrays.
+_SCALAR_RUN_MAX = 32
+_SCALAR_BYTES = True
+
+# Scalar cells take their kinds from the evidence: cells referenced
+# only by safe shapes (compares, plain moves) with signed-jump
+# evidence declare ShortInt, the rest keep Byte; bytes stay exact
+# either way (probe SCAST). `--conservative-bytes` restores the
+# all-Byte reading.
+_CONSERVATIVE_BYTES = False
 
 
 def set_conservative_bytes(enabled: bool) -> None:
-    """Keep byte runs as `array[..] of Byte` (CLI --conservative-bytes).
+    """Force every byte cell to the Byte kind (CLI --conservative-bytes).
 
-    The ShortInt run reading is implemented (probe SCAST: every
-    casted use compiles byte-identically without the cast) but
-    the default stays conservative until two blockers resolve:
-    the unit-side consumer sweep (unit renderers still reject
-    the `shortint` kind) and a +32-byte main deviation whose
-    render diff is exactly the cast suppressions (see TODO).
-    Pass False to enable the reading for tests.
+    The evidence kinds are the default (probe cellkind: the
+    declaration kind is unobservable in compiled bytes, so cells
+    take the kind that minimizes casts). This restores the
+    all-Byte reading for comparison and tests.
     """
     global _CONSERVATIVE_BYTES
     _CONSERVATIVE_BYTES = bool(enabled)
+
+
+def set_scalar_bytes(enabled: bool) -> None:
+    """Declare small byte runs as per-cell scalars (CLI --byte-arrays
+    turns this off).
+
+    Both 8-bit readings are byte-identical (same layout, same
+    access encodings), so this is a spelling choice: scalar cells
+    by default, the synthetic array when the caller prefers the
+    array flavour.
+    """
+    global _SCALAR_BYTES
+    _SCALAR_BYTES = bool(enabled)
 
 
 
@@ -1052,14 +1075,15 @@ def _qualify_read_sites(
         word_names: Dict[int, Tuple[str, str]],
         targets: Set[int], spans: list,
         arrays: Optional[Dict[int, Tuple[str, int]]] = None,
-        long_names: Optional[Dict[int, str]] = None
+        long_names: Optional[Dict[int, str]] = None,
+        byte_names: Optional[Dict[int, str]] = None
         ) -> Dict[int, Tuple[int, Tuple[str, int], bool, int]]:
     """Numeric Read sites safe to convert, shared by emitter and gate.
 
     The file must name a Text variable and the destination a
-    modeled Word/Integer global, a byte-array member (rendered
-    indexed, probe ARRSTORE in build/tmp/arrstore_probe.py), or
-    a modeled LongInt global (the store pair lands dx:ax, probe
+    modeled Word/Integer global, a byte cell (per-cell scalar or
+    array member, probes ARRSTORE in build/tmp/arrstore_probe.py),
+    or a modeled LongInt global (the store pair lands dx:ax, probe
     RDLONG in build/tmp/rdlong_probe.py). Byte destinations
     outside arrays stay unconverted: byte vars are unmodeled.
     """
@@ -1070,8 +1094,9 @@ def _qualify_read_sites(
             continue
         if dest[0] == "word" and dest[1] in word_names:
             qualified[addr] = (file_off, dest, terminator, length)
-        elif dest[0] == "byte" and arrays is not None \
-                and _array_element(arrays, dest[1]) is not None:
+        elif dest[0] == "byte" and (
+                _array_element(arrays or {}, dest[1]) is not None
+                or dest[1] in (byte_names or {})):
             qualified[addr] = (file_off, dest, terminator, length)
         elif dest[0] == "long" and long_names is not None \
                 and dest[1] in long_names:
@@ -2174,8 +2199,9 @@ def _qualify_chunk_write_stmts(
                     parts = []
                     break
                 width = part[2] if len(part) > 2 else 0
-                parts.append(f"ShortInt({entry[0]})"
-                             + (f":{width}" if width else ""))
+                source = entry[0] if entry[1] == "shortint" \
+                    else f"ShortInt({entry[0]})"
+                parts.append(source + (f":{width}" if width else ""))
             elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2",
                             "div", "div1", "lmul", "dxsub", "dxshl",
                             "randsub"):
@@ -2433,8 +2459,9 @@ def _body_write_sites(
                     parts = []
                     break
                 width = group[2] if len(group) > 2 else 0
-                parts.append(f"ShortInt({entry[0]})"
-                             + (f":{width}" if width else ""))
+                source = entry[0] if entry[1] == "shortint" \
+                    else f"ShortInt({entry[0]})"
+                parts.append(source + (f":{width}" if width else ""))
                 metric.append(("long", group[1]))
             elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2",
                             "div", "div1", "lmul", "dxsub", "dxshl",
@@ -4149,6 +4176,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      bareread: Optional[Dict[int, Tuple[int, int]]] = None,
                      files: Optional[Dict[int, Tuple[str, int, int, int]]] = None,
                      readints: Optional[Dict[int, Tuple[int, Tuple[str, int], bool, int]]] = None,
+                     byte_names: Optional[Dict[int, str]] = None,
                      longdivs: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      long_names: Optional[Dict[int, str]] = None,
                      randoms: Optional[Dict[int, Tuple[int, int, bool, int, Tuple, int]]] = None,
@@ -4718,10 +4746,12 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     dname = word_names[dest[1]][0]
                 elif dest[0] == "long" and dest[1] in (long_names or {}):
                     dname = long_names[dest[1]]
-                elif dest[0] == "byte" and arrays is not None:
-                    element = _array_element(arrays, dest[1])
-                    dname = None if element is None \
-                        else f"{element[0]}[{element[1]}]"
+                elif dest[0] == "byte":
+                    dname = (byte_names or {}).get(dest[1])
+                    if dname is None and arrays is not None:
+                        element = _array_element(arrays, dest[1])
+                        dname = None if element is None \
+                            else f"{element[0]}[{element[1]}]"
                 else:
                     dname = None
                 if dname is not None:
@@ -6097,7 +6127,9 @@ def _asm_groups_once(data: bytes,
                 _readint_sites(split.pre_entry, pre_entry_relocs,
                                helpers),
                 text_names, word_names, targets, spans, arrays,
-                long_names)
+                long_names,
+                {o: n for o, (n, k) in (var_names or {}).items()
+                 if k in ("byte", "shortint")})
             longdiv_sites = _qualify_longdiv_sites(
                 _longdiv_sites(split.pre_entry, pre_entry_relocs,
                                helpers),
@@ -6146,6 +6178,8 @@ def _asm_groups_once(data: bytes,
             word_names=word_names, readln=readln_sites,
             bareread=bareread_sites,
             files=file_sites, readints=readint_sites,
+            byte_names={o: n for o, (n, k) in (var_names or {}).items()
+                        if k in ("byte", "shortint")},
             longdivs=longdiv_sites, long_names=long_names,
             randoms=random_pre_sites, arrays=arrays,
             trivial=trivial_pre_sites,
@@ -6189,6 +6223,8 @@ def _asm_groups_once(data: bytes,
         conds=cond_sites, word_names=word_names,
         readln=readln_sites, bareread=bareread_sites, files=file_sites,
         readints=readint_sites, longdivs=longdiv_sites,
+        byte_names={o: n for o, (n, k) in (var_names or {}).items()
+                    if k in ("byte", "shortint")},
         long_names=long_names, arrays=arrays,
         randoms=random_pre_sites, chunk_writes=chunk_writes,
         trivial=trivial_pre_sites,
@@ -7747,9 +7783,10 @@ def _body_items(split: Split, labels: Dict[int, str],
                 entry = var_names.get(off)
                 if entry is not None \
                     and entry[1] in ("byte", "shortint"):
+                    source = (entry[0] if entry[1] == "shortint"
+                              else f"ShortInt({entry[0]})")
                     rendered = (entry[0],
-                                f"ShortInt({entry[0]}) {oper} {arg}",
-                                blen)
+                                f"{source} {oper} {arg}", blen)
         if rendered is None:
             bw = byte_add_word(split.body, pos)
             if bw is not None:
@@ -7763,9 +7800,10 @@ def _body_items(split: Split, labels: Dict[int, str],
                         and stored[1] in ("word", "integer") \
                         and bentry is not None \
                         and bentry[1] in ("byte", "shortint"):
+                    source = bentry[0] if bentry[1] == "shortint" \
+                        else f"ShortInt({bentry[0]})"
                     rendered = (stored[0],
-                                f"{entry[0]} + ShortInt({bentry[0]})",
-                                blen)
+                                f"{entry[0]} + {source}", blen)
         if rendered is None:
             return "next"
         _, _, length = rendered
@@ -9600,8 +9638,7 @@ def _var_layout(base: int, data_size: int,
                 strings: Set[int],
                 integers: Set[int],
                 shortstrings: Set[int] = frozenset(),
-                signed_bytes: Set[int] = frozenset(),
-                banned_bytes: Set[int] = frozenset()):
+                short_cells: Set[int] = frozenset()):
     """Ordered (kind, offset, size) declarations, or None
     when the references do not fit the variable model.
 
@@ -9696,12 +9733,16 @@ def _var_layout(base: int, data_size: int,
               if off in integers]
     spans += [(off, 2, "word") for off in words
               if off not in integers]
-    spans += [(start, end - start,
-               "shbytes" if any(o in signed_bytes
-                                for o in range(start, end))
-               and not any(o in banned_bytes
-                           for o in range(start, end)) else "bytes")
-              for start, end in arrays]
+    for start, end in arrays:
+        if _SCALAR_BYTES and end - start <= _SCALAR_RUN_MAX:
+            spans += [(off, 1,
+                       "shortint" if off in short_cells else "byte")
+                      for off in range(start, end)]
+        else:
+            spans.append((start, end - start,
+                          "shbytes" if any(o in short_cells
+                                           for o in range(start, end))
+                          else "bytes"))
     spans.sort()
     items: List[Tuple[str, int, int]] = []
     pos = base
@@ -9818,16 +9859,64 @@ def _emit_var_section(
         elif kind == "shbytes":
             lines.append(f"  B{off:04X}: array[0..{size - 1}] of ShortInt;"
                          + note(f"{{ ds:{off:04X}h }}"))
+        elif kind in ("byte", "shortint"):
+            type_name = "ShortInt" if kind == "shortint" else "Byte"
+            lines.append(f"  B{off:04X}: {type_name};"
+                         + note(f"{{ ds:{off:04X}h }}"))
         else:
             lines.append(f"  B{off:04X}: array[0..{size - 1}] of Byte;"
                          + note(f"{{ ds:{off:04X}h }}"))
     return "\n".join(lines) + "\n"
 
 
+def _byte_kind_weights(code: List[Insn]) -> Dict[int, Tuple[int, int, int]]:
+    """Per-cell (signed compares, unsigned compares, cbw uses).
+
+    The declaration kind of a scalar byte cell is unobservable in
+    the compiled bytes: every use has a kind-neutral spelling
+    (probes cellkind_probe.py: `Byte(cell)` equals a Byte cell's
+    unsigned compare, bare ShortInt equals the casted forms for
+    Random arguments, byte-vs-Integer compares, RMW stores and
+    equality). So the kind is chosen to minimize casts: signed
+    compares and cbw-widened uses prefer ShortInt, unsigned
+    compares prefer Byte; ties keep Byte.
+    """
+    weights: Dict[int, List[int]] = {}
+    for i, ins in enumerate(code):
+        if "byte ptr [" not in ins.text:
+            continue
+        m = re.search(r"\[(0x[0-9a-f]+)\]", ins.text)
+        if m is None:
+            continue
+        off = int(m.group(1), 16)
+        w = weights.setdefault(off, [0, 0, 0])
+        nxt = code[i + 1] if i + 1 < len(code) else None
+        if ins.mnemonic == "cmp" and nxt is not None \
+                and not nxt.reloc:
+            if nxt.mnemonic in ("jg", "jge", "jl", "jle"):
+                w[0] += 1
+            elif nxt.mnemonic in ("ja", "jae", "jb", "jbe"):
+                w[1] += 1
+        elif ins.mnemonic == "mov" and nxt is not None \
+                and re.fullmatch(
+                    r"mov (al|ax), byte ptr \[0x[0-9a-f]+\]",
+                    ins.text) and nxt.raw in (b"\x98",):
+            w[2] += 1
+    return {off: tuple(w) for off, w in weights.items()}
+
+
 def _var_items(data: bytes, split: Split,
-               pre_relocs: Set[int]):
+               pre_relocs: Set[int],
+               kind_code: Sequence[Insn] = ()):
     """Ordered (kind, offset, size) declarations, or None when the
-    image does not fit the variable model (see _var_layout)."""
+    image does not fit the variable model (see _var_layout).
+
+    `kind_code` adds instruction streams outside the main segment
+    (the bundle's unit spans) for the cell-kind evidence only: a
+    unit-side compare must count toward the cell's kind, but the
+    layout and run membership stay the main model's (widening the
+    layout there re-carves the bundle and drops source units).
+    """
     code = _verified_code(split, pre_relocs)
     if not code:
         return None
@@ -9841,17 +9930,23 @@ def _var_items(data: bytes, split: Split,
     longints = _longint_pairs(code)
     strings = _classify_256(code, sites)
     integers = _integer_refs(code)
-    signed_bytes: Set[int] = set()
-    banned_bytes: Set[int] = set()
+    short_cells: Set[int] = set()
     if not _CONSERVATIVE_BYTES:
-        safe = _safe_byte_refs(code)
-        banned_bytes = byte_refs - safe
-        signed_bytes = _signed_byte_refs(code) & safe
+        weights = _byte_kind_weights(code)
+        if kind_code:
+            for off, (signed, unsigned, widened) \
+                    in _byte_kind_weights(list(kind_code)).items():
+                cur = weights.get(off, (0, 0, 0))
+                weights[off] = (cur[0] + signed, cur[1] + unsigned,
+                                cur[2] + widened)
+        for off, (signed, unsigned, widened) in weights.items():
+            if signed + widened > unsigned:
+                short_cells.add(off)
     return _var_layout(base, data_size, word_refs,
                        byte_refs, push_offs, longints,
                        strings, integers,
                        _shortstring_cmps(code, sites),
-                       signed_bytes, banned_bytes)
+                       short_cells)
 
 
 def _var_name_map(items, global_unit: Optional[str] = None,
@@ -9926,12 +10021,17 @@ def _byte_cell_names(items, prefix: str = "",
     var-carve split: cells below it are main-owned and render
     bare.
     """
-    return {off + i: (f"{'' if cut is not None and off < cut else prefix}"
-                      f"B{off:04X}[{i}]",
-                      "shortint" if kind == "shbytes" else "byte")
-            for kind, off, size in items
-            if kind in ("bytes", "shbytes")
-            for i in range(size)}
+    names: Dict[int, Tuple[str, str]] = {}
+    for kind, off, size in items:
+        owner = "" if cut is not None and off < cut else prefix
+        if kind in ("byte", "shortint"):
+            names[off] = (f"{owner}B{off:04X}", kind)
+        elif kind in ("bytes", "shbytes"):
+            for i in range(size):
+                names[off + i] = (
+                    f"{owner}B{off:04X}[{i}]",
+                    "shortint" if kind == "shbytes" else "byte")
+    return names
 
 
 def _array_element(arrays: Dict[int, Tuple[str, int]], offset: int

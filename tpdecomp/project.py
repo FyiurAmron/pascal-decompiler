@@ -1211,7 +1211,26 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # host-lump shape runs instead. Guests reference the shared
     # vars qualified and gain a uses edge to the host.
     _, main_split, system_seg, _, main_relocs = analyse(data)
-    global_items = _var_items(data, main_split, main_relocs)
+    # Unit spans reference the shared cells too: hand their code
+    # to the model so cell kinds (cast minimization) and run
+    # membership see unit-side uses.
+    unit_code: List[Insn] = []
+    mz_model = parse_mz(data)
+    for para in code_units:
+        if kinds.get(para) != "unit" or para in demoted:
+            continue
+        try:
+            unit = analyse_unit(data, para)
+        except Exception:
+            continue
+        base = para * 16
+        seg = bytes(mz_model.image[base:base + unit.size])
+        rel = {o for h, o in mz_model.relocs if h == para}
+        for s, e in unit.spans:
+            unit_code.extend(disassemble(seg[s:e], s,
+                                         {o for o in rel if s <= o < e}))
+    global_items = _var_items(data, main_split, main_relocs,
+                              kind_code=unit_code)
     var_carve: Optional[Tuple[int, int, int]] = None
     refined_items: Optional[List[Tuple[str, int, int]]] = None
     decoded_units: Dict[int, UnitSource] = {}

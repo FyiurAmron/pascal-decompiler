@@ -2518,21 +2518,18 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
                 return f"{prefix}{entry[0]} {rel} ''"
             return f"Length({prefix}{entry[0]}) {rel} {b}"
         if entry[1] == "shortint":
-            # ShortInt cells need no cast: the plain spelling
-            # compiles byte-identically to the casted Byte form
-            # (probe SCAST: signed compares, equality, Write,
-            # Read and stores all match). Equality constants
-            # past 0x7F cannot render in range and decline;
-            # unsigned ordering rows have no observed sites on
-            # signed cells and decline so the bytes stay.
+            # ShortInt cells need no cast for signed and equality
+            # rows; unsigned ordering (and equality constants past
+            # 0x7F) take the Byte cast, which compiles to the same
+            # unsigned compare (probes SCAST, cellkind_probe).
             if signed is None:
                 if b > 0x7F:
-                    return None
+                    return f"Byte({prefix}{entry[0]}) {rel} {b}"
                 return f"{prefix}{entry[0]} {rel} {b}"
             if signed == "s":
                 value = b if b < 0x80 else b - 0x100
                 return f"{prefix}{entry[0]} {rel} {value}"
-            return None
+            return f"Byte({prefix}{entry[0]}) {rel} {b}"
         if entry[1] == "byte":
             # Byte cells compare widened to signed Integer:
             # TPC 7.01 emits unsigned jumps for Byte operands
@@ -2567,17 +2564,19 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
         return f"{prefix}{entry[0]} {rel} {value}"
     entry = variables.get(a)
     bentry = variables.get(b)
-    if entry is not None and entry[1] == "byte" \
+    if entry is not None and entry[1] in ("byte", "shortint") \
             and bentry is not None \
             and bentry[1] in ("word", "integer"):
         # Byte-fed register compares widen through cbw
-        # (probes BFEQ/BFNE/BFLE): ShortInt text always - a
-        # plain Byte source zeroes ah instead (probe
-        # BYTEMATRIX). Unsigned rows have no observed sites
-        # and stay bytes.
+        # (probes BFEQ/BFNE/BFLE): a ShortInt cell spells bare
+        # (probe cellkind), a Byte source needs the ShortInt cast
+        # because a plain Byte zeroes ah instead (probe
+        # BYTEMATRIX). Unsigned rows stay bytes.
         if signed is None or signed == "s":
-            return (f"ShortInt({prefix}{entry[0]}) {rel} "
-                    f"{prefix}{bentry[0]}")
+            native = entry[1] == "shortint"
+            source = (f"{prefix}{entry[0]}" if native
+                      else f"ShortInt({prefix}{entry[0]})")
+            return f"{source} {rel} {prefix}{bentry[0]}"
         return None
     if entry is None or bentry is None \
             or entry[1] not in ("word", "integer") \
