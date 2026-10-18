@@ -15,13 +15,19 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     inverted jcc misses rel8, fused and nested spellings
     byte-identical), so the render emits the natural chain and
     the compiler regenerates the transfer (BOMBKI 291Ch first
-    asm block; 9 -> 6 pre db-note sites). Left: the numeric
-    je-over rungs (2A4A/2AE7) and the 3F2Ah/501Ah/5650h/745Ch
-    classes: the rungs need the and-goto fold first (nested
-    renderings cost +2 per rung against the original's folded
-    direct conditional; the trial dropped the db-note sites to 4
-    but raised the diffs 21307 -> 22400, reverted), 14+3
-    OTCHLAN, 10 BOMBKI body goto-converted ones
+    asm block, then the plain pieces' 3E8Eh/4F53h/548Ah/68BCh
+    heads: 9 -> 3 pre db-note sites). Left: the numeric
+    je-over rungs (2A4Ah/2AE7h/745Ch): TPC 7.01 compiles both
+    the folded and the nested and-goto spellings with an
+    inverted skip plus a short jmp (`jne +2; eb`), never the
+    original's direct conditional past the transfer (probes
+    ANDGOTO, VN_ANDGOTO2 in build/tmp/vn_andgoto2_probe.py;
+    the wrapper trial dropped the notes to 1 in the dispatch
+    piece but raised the diffs 21307 -> 22400 against those
+    rows, reverted) - the same piece also carries the
+    reverse-ModRM arith, so both await a source form rather
+    than another fusion, 14+3 OTCHLAN, 10 BOMBKI body
+    goto-converted ones
     (Pascal statements cannot carry `near ptr`; shared targets
     need the plain name and refs, the 501Ah jccs; asm-only
     pieces with cross-span users or defs need the whole group

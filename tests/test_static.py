@@ -792,7 +792,7 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2645, 1462)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2646, 1418)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2478, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -3817,12 +3817,13 @@ def test_plain_span16_converts_ifs(bombki_text):
     # occurrences in non-or `if` lines, not line heads.
     if_lines = [line for line in text.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
-    # Near `and`-chain heads (BOMKI 291Ch and siblings): the
-    # natural wrapper replaces each `if <> there goto join;`
-    # row and its db transfer, adding five `G0564 = '` heads
-    # while their `<>` rows fold into the wrapper (14 left).
-    assert sum(line.count("G0564 = '") for line in if_lines) == 328
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 14
+    # Near `and`-chain heads (BOMKI 291Ch and siblings, then the
+    # plain pieces' 3E8Eh/4F53h/548Ah/68BCh heads): the natural
+    # wrapper replaces each `if <> there goto join;` row and its
+    # db transfer, so the `G0564 = '` heads now include the
+    # converted sites while their `<>` rows fold in (19 left).
+    assert sum(line.count("G0564 = '") for line in if_lines) == 323
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 19
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -6211,7 +6212,7 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
     assert (sum(line.count("G0564 = '") for line in if_lines)
             + sum(line.count("G0564 <> '") for line in if_lines)) == 322 + 20
     assert "if G0564 = 'KUP PACZEK' then begin" in found
-    assert "if G0564 <> 'LISTA' then begin" in found
+    assert "if G0564 = 'LISTA' then begin" in found
     # Or-chain disjuncts never convert alone (their terminal jump
     # leaves any single-statement body): the F11A dispatch keeps
     # its threading with zero lone `if` lines.
@@ -7107,7 +7108,7 @@ def test_no_bare_gotos_in_reconstruction(
     sever keep the asm form. Adjacent goto pairs still fuse back
     into structure through the re-run fusions (the 873Eh ladders),
     so the bare lines that remain are the converted lone jumps:
-    10 in BOMBKI's sources, 140 in OTCHLAN's single-file render.
+    9 in BOMBKI's sources, 140 in OTCHLAN's single-file render.
     The near `and`-chain heads (BOMBKI 27D5h, 291Ch, 445Dh,
     5F07h and OTCHLAN siblings) dissolve their compiler-generated
     transfers into the natural wrapper instead: the transfer is
@@ -7124,8 +7125,8 @@ def test_no_bare_gotos_in_reconstruction(
         return len([line for line in text.splitlines()
                     if re.match(r"^goto L[0-9A-F]+\s*;", line.strip())])
 
-    assert count(bombki_bundle["BOMBKI.PAS"]) == 10
-    assert count(bombki_text) == 10
+    assert count(bombki_bundle["BOMBKI.PAS"]) == 9
+    assert count(bombki_text) == 9
     assert count(otchlan_text) == 140
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
@@ -7135,8 +7136,10 @@ def test_then_goto_peephole_collapses_main_guards(bombki_bundle):
     """Main-level then-goto peephole (stage 5): fused single-jump
     then-blocks collapse to `goto`, sharing the unit peephole.
 
-    The four `<>` guards all convert (byte-exact per the bundle
-    gate); no fused five-line shape survives in main output.
+    The four `<>` guards now convert through the near
+    `and`-chain-head wrapper (the plain pieces' 3E8Eh/4F53h/548Ah/
+    68BCh string heads): no row and no fused five-line shape
+    survives in main output (byte-exact per the bundle gate).
     """
     import re
     text = bombki_bundle["BOMBKI.PAS"]
@@ -7145,7 +7148,7 @@ def test_then_goto_peephole_collapses_main_guards(bombki_bundle):
                        ("ZABIJ MINI-BARMAN", "L745C"),
                        ("ZABIJ D.J", "L78DC")):
         assert (f"if TPD129D.G0564 <> '{lit}' then goto {label};"
-                in stripped)
+                not in stripped), (lit, label)
     lines = text.splitlines()
     left = []
     for i in range(len(lines) - 4):
@@ -7753,7 +7756,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2645", "1462", "64.4"]
+    assert rows["BOMBKI.PAS"][:3] == ["2646", "1418", "65.1"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8371,7 +8374,7 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     # _goto_trivial_jumps and the re-run fusions), which rewrites
     # the surrounding goto ladders into the original's nested
     # shape (the 873Eh ladders; -1096 diff bytes).
-    assert len(cond_gotos) == 31
+    assert len(cond_gotos) == 27
     assert "TPD129D.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 
@@ -8893,10 +8896,10 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # to Pascal gotos on the re-resolved suffix, plus the
     # `<>` UZYJ SCROLL POWROT jump (both LF2D9 jumps are
     # gotos now), leaving 59.
-    assert main.count("label in another asm statement") == 59
+    assert main.count("label in another asm statement") == 50
     assert "          jmp LD6C0" in main.splitlines()
     assert "      jmp LF2D9" not in main.splitlines()
-    assert "    jne L6AE6" in main.splitlines()
+    assert "      jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()
     assert "  LB0F0:" not in main.splitlines()

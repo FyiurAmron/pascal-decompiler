@@ -1812,6 +1812,14 @@ labels stay emitted: suppressing them disturbed the
 LAFEA-class label machinery, so the text-level fusions simply
 veto in the seams there).
 
+The plain pieces carry the same heads and now convert the same
+way: the plain string path gained the je-over branch, so the
+3E8Eh/4F53h/548Ah/68BCh heads (BOMBKI's `jmp 0x3f2a`, `0x501a`,
+`0x5650`, `0x745c` db transfers) render as natural chains too.
+The pre-entry db-note sites drop 9 -> 3 (only the numeric
+je-over rungs remain: 2A4Ah, 2AE7h, 745Ch), while every ledger
+holds (22315 diffs, OTCHLAN 40568).
+
 Two fusion fixes ride along. The head-less arm of the goto-pair
 fusion tolerates trailing closers between its region and the
 label (a near-chain wrapper closes after its tail: the braces

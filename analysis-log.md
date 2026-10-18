@@ -6547,3 +6547,26 @@ and (25, 0) throughout and are omitted.
   spelling compiles the same `jne +2; eb`, so the rungs await
   an unprobed source form (see the dispatch entry below), not
   another fusion.
+
+- Plain-piece near chain heads 2026-10-18: the remaining
+  BOMBKI string heads sat in PLAIN pieces (3E8Eh, 4F53h, 548Ah,
+  68BCh), which use the plain string path, not the chunk one.
+  Giving that path the same je-over branch (block to the
+  transfer's target, `nbytes = length + 3`) converted them:
+  pre-entry db-note sites 9 -> 6 -> 3, the four `<>` guards of
+  the peephole test now natural wrappers, label-in-another-asm
+  notes 59 -> 50. Byte-neutral measured: BOMBKI 22315 ledger /
+  21307 (diff tool), OTCHLAN 40568, full suite green after pin
+  updates (ratio 2646/1418, G0564 tallies 323/19, bare gotos
+  9/9/140, cond-goto family 31 -> 27).
+  The dispatch piece's direct conditional, probed: probe
+  VN_ANDGOTO2 (build/tmp/vn_andgoto2_probe.py) compiles
+  `if (G >= 700) and (H = 1) then goto L` as `jl skip;
+  jne +2; eb L` for the near, far and nested spellings all;
+  TPC 7.01 never folds the last conjunct's transfer into the
+  direct conditional the original dispatch rows carry
+  (`jl next; je L`), so those rungs stay parked with the
+  0xF1BE compound class (ANDGOTO/ANDNEST banked falsifying) -
+  and the same piece (872Eh) also carries the reverse-ModRM
+  arith (`8B D0`/`03 C2`), so unprobed source forms, not
+  another fusion, are the open question.

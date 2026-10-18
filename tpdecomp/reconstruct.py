@@ -4465,6 +4465,38 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             if csite is not None and csite[0] in string_names \
                     and csite[1] in literals:
                 var_off, literal, target, length, cond = csite
+                # Near `and`-chain head in a plain piece: the same
+                # `str_eq ; jcc +3 ; jmp JOIN` pair as the chunk
+                # path's (probes V15/V16): the natural statement runs
+                # to the transfer's target and the compiler
+                # regenerates the head form.
+                head_jmp = insns[idx + 8] if idx + 8 < len(insns) else None
+                if head_jmp is not None \
+                        and head_jmp.mnemonic == "jmp" \
+                        and not head_jmp.reloc \
+                        and head_jmp.raw[:1] == b"\xe9" \
+                        and len(head_jmp.raw) == 3 \
+                        and head_jmp.branch_target is not None \
+                        and head_jmp.end == target \
+                        and head_jmp.branch_target > target \
+                        and not any(other.branch_target == target
+                                    for pos2, other in enumerate(insns)
+                                    if pos2 != idx + 7) \
+                        and any(other.addr == head_jmp.branch_target
+                                for other in insns):
+                    lines.append(_Line(
+                        f"  if {string_names[var_off]} "
+                        f"{'<>' if cond == '=' else '='} "
+                        f"{_pas_string_literal(literals[literal])} then",
+                        nbytes=length + 3, stmt=True,
+                        span=(i.addr, i.addr + length + 3)))
+                    lines.append(_Line("  begin", stmt=True))
+                    sub = idx + 9
+                    while sub < len(insns) \
+                            and insns[sub].addr < head_jmp.branch_target:
+                        sub = emit_one(sub, True)
+                    lines.append(_Line("  end;", stmt=True))
+                    return sub
                 lines.append(_Line(f"  if {string_names[var_off]} {cond} "
                                    f"{_pas_string_literal(literals[literal])} then",
                                    nbytes=length, stmt=True,
@@ -6725,13 +6757,16 @@ def _goto_and_fusion_at(items: List[_Line], idx: int,
                                             Optional[str]]]:
     """`if X then goto L1; if Y then goto L2; L1:` -> one and-goto.
 
-    The original and-goto threads the first conjunct's false
-    branch directly to the join point and folds the last
-    conjunct's true jump into its own conditional (probe
-    ANDGOTO in build/tmp/andgoto_probe.py), while the render's
-    two gotos cost an inverted skip plus `jmp` each. Fusing back
-    to `if (<neg X>) and (Y) then goto L2;` restores the direct
-    pair; the stacked label definition stays for other jumpers.
+    The render's two gotos cost an inverted skip plus `jmp`
+    each; fusing back to `if (<neg X>) and (Y) then goto L2;`
+    drops the intermediate transfer. The fused text still lowers
+    the last conjunct as an inverted skip plus a (short) `jmp`,
+    not the original's direct conditional past the transfer:
+    probes ANDGOTO and VN_ANDGOTO2 (build/tmp/vn_andgoto2_probe.py,
+    7.01: folded and nested spellings both `jne +2; eb`, never
+    `je L`) keep that miss open - the dispatch pieces' direct
+    `je` rows await a source form. The stacked label definition
+    stays for other jumpers.
     """
     first = items[idx]
     if first.insn is not None or first.is_comment or first.defs \
