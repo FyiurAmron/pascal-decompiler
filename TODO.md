@@ -24,20 +24,25 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     build/tmp/vision_872e_dispatch.md), and BOMBKI 873Fh..8BA3h
     links byte-identically (diff tool first run 0873Fh -> 08BA4h,
     21307 -> 21299; ledger 22315 -> 22307; scan finds no other
-    site in BOMBKI's pre-entry code and none in OTCHLAN's).
-    Left in that piece: the level-up body keeps two asm blocks
-    for its subtraction expressions (4 reverse-ModRM db notes;
-    the OBLADOWANY tail keeps 2 more - a separate family).
-    Falsified readings of these rows (and-goto folding, nested
-    ifs, twin goto rows, case forms, or chains, exit, ranges;
-    VN1-VN8, L1-L5, CG1-CG4, BC1-BC6, CS1-CS5, EX1, ANDGOTO,
-    VN_ANDGOTO2) are recorded in analysis-log.md. Remaining
-    `near ptr` sites: 3 pre-entry db-note sites (2A4Ah, 2AE7h,
-    745Ch), 14+3 OTCHLAN, 10 BOMBKI body goto-converted ones
-    (Pascal statements cannot carry `near ptr`; shared targets
-    need the plain name and refs, the 501Ah jccs; asm-only
-    pieces with cross-span users or defs need the whole group
-    dissolved, OTCHLAN 053F/Exx 3 class).
+    site in BOMBKI's pre-entry code and none in OTCHLAN's). The
+    mixed far/near `and` heads are DONE too (2026-10-18): the
+    join past short range from the first guard only (BOMBKI
+    29C1h/2A5Eh/7826h, 13 OTCHLAN sites) renders as one natural
+    and-chain (probes MX1/MX2 in
+    build/tmp/vn_mxchain_probe.py), byte-neutral (BOMBKI 21299 /
+    22307, OTCHLAN gotos 140 -> 131). Left in that piece: the
+    level-up body keeps two asm blocks for its subtraction
+    expressions (4 reverse-ModRM db notes; the OBLADOWANY tail
+    keeps 2 more - a separate family). The fused `je-over`
+    single heads (BOMBKI 73CAh-class) stay parked: their tried
+    extension nested against the string-cond body spans and
+    moved diff bytes (analysis-log), so they keep one db note.
+    Other remaining `near ptr` sites: the 745Ch db-note site,
+    14+3 OTCHLAN, 10 BOMBKI body goto-converted ones (Pascal
+    statements cannot carry `near ptr`; shared targets need the
+    plain name and refs, the 501Ah jccs; asm-only pieces with
+    cross-span users or defs need the whole group dissolved,
+    OTCHLAN 053F/Exx 3 class).
 
 1. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal (driven by item 4).

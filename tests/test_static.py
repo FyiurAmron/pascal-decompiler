@@ -789,12 +789,15 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     records), and checked statement pieces drop the regenerated
     `pop bp` line. The 872Eh or-of-ands compound if replaces a
     disjunct goto ladder with one multi-line header (its guard
-    jumps and their asm blocks disappear).
+    jumps and their asm blocks disappear), and the mixed far/near
+    `and` heads (BOMBKI 29C1h/2A5Eh/7826h) fold their guard
+    ladders the same way (probes MX1/MX2 in
+    build/tmp/vn_mxchain_probe.py).
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2632, 1381)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2628, 1375)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2478, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -7110,11 +7113,13 @@ def test_no_bare_gotos_in_reconstruction(
     sever keep the asm form. Adjacent goto pairs still fuse back
     into structure through the re-run fusions (the 873Eh ladders),
     so the bare lines that remain are the converted lone jumps:
-    7 in BOMBKI's sources, 140 in OTCHLAN's single-file render.
+    7 in BOMBKI's sources, 131 in OTCHLAN's single-file render.
     The 872Eh or-of-ands compound if (probes OR1-OR4 in
     build/tmp/vn_orofands_probe.py) dissolves two more: its
     disjunct ladder's exit jumps regenerate from the rendered
-    condition.
+    condition. The mixed far/near `and` heads (probes MX1/MX2 in
+    build/tmp/vn_mxchain_probe.py) dissolve nine OTCHLAN rows and
+    the BOMBKI CWICZ ladders the same way.
     The near `and`-chain heads (BOMBKI 27D5h, 291Ch, 445Dh,
     5F07h and OTCHLAN siblings) dissolve their compiler-generated
     transfers into the natural wrapper instead: the transfer is
@@ -7133,7 +7138,7 @@ def test_no_bare_gotos_in_reconstruction(
 
     assert count(bombki_bundle["BOMBKI.PAS"]) == 7
     assert count(bombki_text) == 7
-    assert count(otchlan_text) == 140
+    assert count(otchlan_text) == 131
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -7762,7 +7767,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2632", "1381", "65.6"]
+    assert rows["BOMBKI.PAS"][:3] == ["2628", "1375", "65.7"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).

@@ -6693,3 +6693,27 @@ and (25, 0) throughout and are omitted.
   two asm blocks for its subtraction expressions (4
   reverse-ModRM db notes) and the OBLADOWANY tail keeps 2
   more: a separate family.
+
+- Mixed far/near and-chain heads implemented 2026-10-18: the
+  scan's single-disjunct chains are the `and` whose join is past
+  short range from the FIRST guard only - `cmp ; jcc +3 ; jmp
+  JOIN` then direct rel8 rungs, BOMBKI 29C1h/2A5Eh/7826h and 13
+  OTCHLAN sites - and or_ands_chain now accepts them when a
+  guard's false edge moved through a transfer (the one shape the
+  plain if machinery cannot spell). Probe MX1/MX2
+  (build/tmp/vn_mxchain_probe.py, 7.0 and 7.01 identical) banks
+  the split: with the join >127 bytes from guard 1's inverted jcc
+  and <=127 from guard 2's, TPC emits exactly the artifact's
+  `jg +3 ; E9` head plus direct `jle/jge/jle` rungs, and a short
+  body keeps every rung direct. Measured: BOMBKI unchanged at
+  21299 (diff tool) / 22307 (ledger) / first run 08BA4h, ratio
+  pins 2628/1375 (CLI 65.7), the `TPC shortens near jumps` notes
+  3 -> 1 (745Ch stays); OTCHLAN's 13 sites convert byte-neutrally
+  with bare gotos 140 -> 131 and its ledger holding. FALSIFIED
+  same day: extending the scan to `num_cond`'s fused je-over heads
+  (BOMBKI 73CAh-class `cmp ; je +3 ; jmp FAR`, 19 more BOMBKI
+  sites and one OTCHLAN) nests wrongly - the enclosing string-con
+  statement's body span runs past those heads, so the nested walk
+  swallowed each next site (render indentation grew to depth 10)
+  and the diff moved 21299 -> 21321; the extension came back out
+  and those heads keep their db note.

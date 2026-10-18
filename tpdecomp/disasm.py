@@ -523,10 +523,14 @@ def or_ands_chain(insns: List[Insn], index: int
     where kind is "num" (num_cond) or "arith" (byte_arith_test) and
     role is "true" when the recorded jcc is the guard's true edge,
     plus the body start, the end address, and the chain's byte length
-    (start to body, guard transfers included). None unless the run
-    closes with at least two disjuncts, every disjunct keeps one false
-    target, the true edges chain in address order, and the body and
-    end sit after the last guard.
+    (start to body, guard transfers included). None unless every
+    disjunct keeps one false target, the true edges chain in address
+    order, and the body and end sit after the last guard. A single
+    disjunct qualifies only when a guard's false edge moved through a
+    transfer: that mixed far/near `and` (the join past short range
+    only from the first guard, probes MX1/MX2 in
+    build/tmp/vn_mxchain_probe.py) has no other faithful spelling,
+    while an all-near `and` belongs to the plain if machinery.
     """
     if index < 0 or index >= len(insns):
         return None
@@ -565,15 +569,16 @@ def or_ands_chain(insns: List[Insn], index: int
                 and insns[nxt].branch_target is not None:
             ft_eff = insns[nxt].branch_target
         guards.append((insns[pos].addr, kind, got, jcc, target,
-                       ft_eff, length))
+                       ft_eff, length, bool(ft_eff != ft)))
         pos = nxt
         if insns[nxt].mnemonic == "jmp":
             pos = nxt + 1
-    if len(guards) < 2 or pos >= len(insns):
+    if len(guards) < 1 or pos >= len(insns):
         return None
     body = insns[pos].addr
     entries: List[Tuple] = []
-    for k, (addr, kind, got, jcc, target, ft_eff, length) in enumerate(guards):
+    for k, (addr, kind, got, jcc, target, ft_eff, length,
+            moved) in enumerate(guards):
         nxt_addr = guards[k + 1][0] if k + 1 < len(guards) else None
         if target == body or (nxt_addr is not None and target == nxt_addr):
             true_exit, false_exit = target, ft_eff
@@ -586,7 +591,7 @@ def or_ands_chain(insns: List[Insn], index: int
             return None
         role = "true" if target == true_exit else "false"
         entries.append((addr, kind, got, role, true_exit, false_exit,
-                        length))
+                        length, moved))
     disjuncts: List[List[Tuple]] = []
     k = 0
     end = None
@@ -596,7 +601,8 @@ def or_ands_chain(insns: List[Insn], index: int
         while True:
             if k >= len(entries):
                 return None
-            addr, kind, got, role, true_exit, false_exit, length = entries[k]
+            addr, kind, got, role, true_exit, false_exit, length, _moved = \
+                entries[k]
             if false_exit != first_false:
                 return None
             run.append((kind, got, role, length))
@@ -611,7 +617,9 @@ def or_ands_chain(insns: List[Insn], index: int
         end = first_false
         if k != len(entries):
             return None
-    if end is None or len(disjuncts) < 2 or end <= body:
+    if end is None or end <= body:
+        return None
+    if len(disjuncts) < 2 and not any(g[7] for g in guards):
         return None
     return (disjuncts, body, end, body - guards[0][0])
 

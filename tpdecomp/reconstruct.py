@@ -1505,11 +1505,13 @@ def _qualify_or_ands_sites(
     """Or-of-ands chains safe to convert in chunks.
 
     Item 4 over the shared or_ands_chain shape (BOMBKI 872Eh
-    vision: build/tmp/vision_872e_dispatch.md; probes OR1-OR4): every
-    guard and both edges must render from the
-    named cells/words within one span, the chain's interior may only
-    be targeted by the chain itself, and every condition line fits
-    the listing width. Only chunk addresses land here.
+    vision: build/tmp/vision_872e_dispatch.md; probes OR1-OR4, plus
+    the mixed far/near `and` of MX1/MX2 in
+    build/tmp/vn_mxchain_probe.py): every guard and both edges must
+    render from the named cells/words within one span, the chain's
+    interior may only be targeted by the chain itself, and every
+    condition line fits the listing width. Only chunk addresses land
+    here.
     """
     plain_ranges = [s for s in spans if s[0] in plain]
     qualified: Dict[int, Tuple[Tuple[str, ...], int, int, int]] = {}
@@ -1558,7 +1560,7 @@ def _qualify_or_ands_sites(
             if not ok:
                 break
             parts.append(" and ".join(terms))
-        if not ok or len(parts) < 2:
+        if not ok or not parts:
             continue
         cond_lines: List[str] = []
         for n, part in enumerate(parts):

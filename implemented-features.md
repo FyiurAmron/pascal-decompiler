@@ -1874,7 +1874,18 @@ shorter valid chain whose missing conjuncts would compile a
 different guard run, and `_qualify_or_ands_sites` renders the
 multi-line header plus body in the chunk path (newlines inside
 the statement are irrelevant to the compiler, so each line stays
-within the listing width). The doubled threshold must be spelled
+within the listing width). The same walk covers the mixed
+far/near `and` head - a join past short range from the first guard
+only (`cmp ; jcc +3 ; jmp JOIN` followed by direct rungs) - when a
+guard's false edge moved through a transfer, which is the one shape
+the plain if machinery cannot spell (probes MX1/MX2 in
+build/tmp/vn_mxchain_probe.py, 7.0 and 7.01 identical: the first
+rung keeps the two-jump form, the later rungs stay direct). That
+converts BOMBKI 29C1h, 2A5Eh and 7826h and thirteen OTCHLAN sites
+byte-neutrally; the `je-over` single heads (BOMBKI 73CAh-class) are
+NOT covered - their tried extension nested against the string-cond
+family's body spans and moved diff bytes (see analysis-log), so
+they keep their db note. The doubled threshold must be spelled
 `B + 735 + B` (OR8/OR9 compile the artifact's dx-save
 double-load; `2 * B + 735` compiles a six-byte-shorter
 `shl ax, 1` run, OR5, and `B + B + 735` accumulates in the
