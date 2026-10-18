@@ -6717,3 +6717,19 @@ and (25, 0) throughout and are omitted.
   swallowed each next site (render indentation grew to depth 10)
   and the diff moved 21299 -> 21321; the extension came back out
   and those heads keep their db note.
+
+- Word-subtraction assignments 2026-10-18: the level-up body's
+  two asm blocks (the last reverse-ModRM notes in the 872Eh
+  piece) are natural statements. Probe battery SB1-SB8
+  (build/tmp/vn_subprobe.py, 7.0/7.01 identical) fixes the
+  spellings: `G := G - 735 - B` compiles the artifact's
+  `mov al,[B] ; cbw ; mov dx,ax ; mov ax,[G] ; sub ax,735 ;
+  sub ax,dx`, `G := G - 2 * B - 735` the shl-doubled save form,
+  `G := G - B - 735` the same two tail ops in the other order,
+  while parenthesized `(735 + B)` adds before the save
+  (SB3/SB4) and `B - B - 735` loads the cell twice (SB7) - all
+  falsifying. New `word_sub_byte_assign` detector plus
+  `_qualify_chunk_wordsub_sites`; BOMBKI's two sites convert
+  byte-neutrally: diff tool 21299, ledger 22307, reverse-ModRM
+  notes 6 -> 2 (the OBLADOWANY tail's mul-based pair remains),
+  ratio pins 2630/1356 (CLI 66.0), full suite green.

@@ -792,12 +792,14 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     jumps and their asm blocks disappear), and the mixed far/near
     `and` heads (BOMBKI 29C1h/2A5Eh/7826h) fold their guard
     ladders the same way (probes MX1/MX2 in
-    build/tmp/vn_mxchain_probe.py).
+    build/tmp/vn_mxchain_probe.py), and the level-up body's two
+    subtraction assignments render naturally (probes SB1/SB2/
+    SB5/SB8 in build/tmp/vn_subprobe.py).
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2628, 1375)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2630, 1356)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2478, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -7767,7 +7769,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2628", "1375", "65.7"]
+    assert rows["BOMBKI.PAS"][:3] == ["2630", "1356", "66.0"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).

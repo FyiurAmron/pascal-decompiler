@@ -1858,6 +1858,24 @@ would decline for runs <= 32 bytes. No such instance is
 modelled: all collected byte accesses are constant offsets, and
 the large runs (OTCHLAN's 208-5464-byte buffers) stay arrays.
 
+Word-destination subtractions render natively. The level-up
+body's two remaining asm blocks were natural assignments whose
+codegen keeps the dx-saved shortint term - `mov dx, ax` before
+the word load and `sub ax, dx` in the accumulator tail, reads
+once mistaken for a foreign compiler's fingerprints. Probes
+SB1/SB2/SB5/SB8 (build/tmp/vn_subprobe.py, 7.0 and 7.01
+identical) bank the spellings against the artifact's blocks
+byte-for-byte: `G := G - 735 - B` (the constant first) and
+`G := G - 2 * B - 735`, while `G := G - (735 + B)` adds the
+constant before the save (SB3/SB4) and `G := G - B - B - 735`
+loads the cell twice (SB7). The `word_sub_byte_assign` detector
+plus a chunk qualifier render the four tail orders, so BOMBKI's
+level-up body now spells `G01D4 := G01D4 - 735 - B025C;` and
+`G01D4 := G01D4 - 2 * B025C - 735;`, byte-neutral (diff tool
+21299, ledger 22307; the reverse-ModRM db notes drop 6 -> 2 -
+the OBLADOWANY tail keeps its pair, a mul-based shape of its
+own).
+
 Or-of-ands compound ifs render natively. BOMBKI's 872Eh
 pre-entry piece is one compound if - an `or` of `and` disjuncts
 feeding a shared body (the level-up block) - not a goto ladder:

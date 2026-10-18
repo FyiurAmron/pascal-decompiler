@@ -30,13 +30,18 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     29C1h/2A5Eh/7826h, 13 OTCHLAN sites) renders as one natural
     and-chain (probes MX1/MX2 in
     build/tmp/vn_mxchain_probe.py), byte-neutral (BOMBKI 21299 /
-    22307, OTCHLAN gotos 140 -> 131). Left in that piece: the
-    level-up body keeps two asm blocks for its subtraction
-    expressions (4 reverse-ModRM db notes; the OBLADOWANY tail
-    keeps 2 more - a separate family). The fused `je-over`
-    single heads (BOMBKI 73CAh-class) stay parked: their tried
-    extension nested against the string-cond body spans and
-    moved diff bytes (analysis-log), so they keep one db note.
+    22307, OTCHLAN gotos 140 -> 131). The level-up body's
+    subtraction assignments are DONE too (2026-10-18):
+    `word_sub_byte_assign` renders `G01D4 := G01D4 - 735 -
+    B025C` and `G01D4 := G01D4 - 2 * B025C - 735` naturally
+    (probes SB1-SB8 in build/tmp/vn_subprobe.py), dropping the
+    piece's reverse-ModRM db notes to zero. Left: the
+    OBLADOWANY tail keeps 2 reverse-ModRM db notes (a
+    mul-based expression, its own family), and the fused
+    `je-over` single heads (BOMBKI 73CAh-class) stay parked:
+    their tried extension nested against the string-cond body
+    spans and moved diff bytes (analysis-log), so they keep one
+    db note.
     Other remaining `near ptr` sites: the 745Ch db-note site,
     14+3 OTCHLAN, 10 BOMBKI body goto-converted ones (Pascal
     statements cannot carry `near ptr`; shared targets need the

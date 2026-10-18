@@ -624,6 +624,75 @@ def or_ands_chain(insns: List[Insn], index: int
     return (disjuncts, body, end, body - guards[0][0])
 
 
+def word_sub_byte_assign(insns: List[Insn], index: int
+                         ) -> Optional[Tuple[int, int, bool, int, bool,
+                                             int]]:
+    """(word offset, byte offset, doubled, arg, imm first, length).
+
+    Item 4 statement catalog: a word-destination subtraction of a
+    widened ShortInt term, `G := G - C - B` (imm first), `G := G
+    - B - C` or `G := G - 2 * B - C` (term first). Probes
+    SB1/SB2/SB5/SB8 in build/tmp/vn_subprobe.py bank the four
+    spellings against the artifact's blocks (the level-up body's
+    `mov dx, ax`/`sub ax, dx` pairs): the term is evaluated first
+    into the dx save, the constant subtracts in source order, and
+    `2 * B` doubles with `shl ax, 1`:
+
+        mov al, [B] ; cbw ; [shl ax, 1] ; mov dx, ax ;
+        mov ax, [G] ; sub ax, ... ; sub ax, ... ; mov [G], ax
+
+    where the two accumulator subtractions are `sub ax, imm16`
+    and `sub ax, dx` in either order. Relocs never qualify, and
+    a high-bit immediate needs no spelling (no such site).
+    """
+    if index + 7 > len(insns):
+        return None
+    load, ext = insns[index:index + 2]
+    if load.reloc or load.mnemonic != "mov" or load.raw[:1] != b"\xA0" \
+            or len(load.raw) != 3:
+        return None
+    if ext.reloc or ext.raw != b"\x98":
+        return None
+    byte_off = int.from_bytes(load.raw[1:3], "little")
+    pos = index + 2
+    doubled = False
+    if not insns[pos].reloc and insns[pos].raw == b"\xD1\xE0":
+        doubled = True
+        pos += 1
+    if pos + 5 > len(insns):
+        return None
+    save, wload = insns[pos:pos + 2]
+    if save.reloc or save.raw != b"\x8B\xD0":
+        return None
+    if wload.reloc or wload.mnemonic != "mov" or wload.raw[:1] != b"\xA1" \
+            or len(wload.raw) != 3:
+        return None
+    word_off = int.from_bytes(wload.raw[1:3], "little")
+    pos += 2
+    store = insns[pos + 2]
+    if store.reloc or store.mnemonic != "mov" \
+            or store.raw[:1] != b"\xA3" or len(store.raw) != 3:
+        return None
+    if int.from_bytes(store.raw[1:3], "little") != word_off:
+        return None
+    kinds: List[str] = []
+    arg = None
+    for op in insns[pos:pos + 2]:
+        if op.reloc:
+            return None
+        if op.raw[:1] == b"\x2D" and len(op.raw) == 3:
+            kinds.append("imm")
+            arg = int.from_bytes(op.raw[1:3], "little")
+        elif op.raw == b"\x2B\xC2":
+            kinds.append("dx")
+        else:
+            return None
+    if arg is None or arg >= 0x8000 or sorted(kinds) != ["dx", "imm"]:
+        return None
+    length = sum(len(insns[k].raw) for k in range(index, pos + 3))
+    return (word_off, byte_off, doubled, arg, kinds[0] == "imm", length)
+
+
 def byte_expr_word(insns: List[Insn], index: int
                    ) -> Optional[Tuple[int, Optional[int], int, str, int, int]]:
     """(byte offset, mul, word offset, op, arg, byte length), else None.

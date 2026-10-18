@@ -19,6 +19,7 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      long_cond,
                      byte_add_word, byte_const_assign, byte_self_arith,
                      byte_expr_word, or_ands_chain,
+                     word_sub_byte_assign,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
                      _TAKEN_TO_SKIP,
@@ -1398,6 +1399,56 @@ def _cond_jump_targets(data: bytes, relocs: Set[int]) -> Dict[int, int]:
             if ins.mnemonic == "jmp" and ins.branch_target is not None:
                 sites[ins.addr] = ins.branch_target
     return sites
+
+
+def _word_sub_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
+    """Word-destination shortint-subtraction assignments (see disasm)."""
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = word_sub_byte_assign(group, n)
+            if got is not None:
+                sites[group[n].addr] = got
+    return sites
+
+
+def _qualify_chunk_wordsub_sites(
+        sites: Dict[int, Tuple],
+        byte_names: Dict[int, str],
+        word_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list,
+        plain: Set[int]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """Subtraction assignments safe to convert in chunks.
+
+    Item 4 over the shared word_sub_byte_assign shape (probes
+    SB1/SB2/SB5/SB8 in build/tmp/vn_subprobe.py): `G := G - C - B`,
+    `G := G - B - C`, `G := G - 2 * B - C` and `G := G - C - 2 * B`
+    with a named word destination and a named byte cell (the
+    reverse-ModRM `mov dx, ax`/`sub ax, dx` forms are the natural
+    codegen, per the AR findings). Only chunk addresses land here.
+    """
+    plain_ranges = [s for s in spans if s[0] in plain]
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, site in _qualify_shape_sites(sites, targets, spans).items():
+        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
+            continue
+        word, byte, doubled, arg, imm_first, length = site
+        wentry = word_names.get(word)
+        name = byte_names.get(byte)
+        if wentry is None or name is None:
+            continue
+        if wentry[1] not in ("word", "integer"):
+            continue
+        term = f"2 * {name}" if doubled else name
+        rhs = (f"{wentry[0]} - {arg} - {term}" if imm_first
+               else f"{wentry[0]} - {term} - {arg}")
+        statement = f"  {wentry[0]} := {rhs};"
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, ())
+    return qualified
 
 
 def _qualify_chunk_byteexpr_sites(
@@ -6314,6 +6365,12 @@ def _asm_groups_once(data: bytes,
                     _qualify_chunk_byteexpr_sites(
                         _byte_expr_sites(split.pre_entry,
                                          pre_entry_relocs),
+                        {o: n for o, (n, k) in (var_names or {}).items()
+                         if k in ("byte", "shortint")},
+                        var_names or {}, targets, spans, plain_spans),
+                    _qualify_chunk_wordsub_sites(
+                        _word_sub_sites(split.pre_entry,
+                                        pre_entry_relocs),
                         {o: n for o, (n, k) in (var_names or {}).items()
                          if k in ("byte", "shortint")},
                         var_names or {}, targets, spans, plain_spans),
