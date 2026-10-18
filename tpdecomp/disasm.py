@@ -430,6 +430,79 @@ def byte_add_word(insns: List[Insn], index: int
             len(load.raw) + len(ext.raw) + len(add.raw) + len(store.raw))
 
 
+def byte_expr_word(insns: List[Insn], index: int
+                   ) -> Optional[Tuple[int, Optional[int], int, str, int, int]]:
+    """(byte offset, mul, word offset, op, arg, byte length), else None.
+
+    Item 4 statement catalog: a widened byte-destination
+    expression `B := B + W op C` (`mul` None) or
+    `B := B + W * 3 op C` (`mul` 3) with a ShortInt destination
+    and an Integer addend compiles to load, cwde, add, tail,
+    store (probes AR1/AR6/AR7 in build/tmp/vn_modrm_probe.py:
+    the reverse ModRM forms `8B F0`/`8B D0`/`03 C2` are TPC
+    expression encodings, not a foreign compiler's, and a Word
+    addend compiles a different chain, probe AR6):
+
+        mov al, [B] ; cwde ; add ax, [W] ; <tail> ; mov [B], al
+        mov ax, [W] ; mov si, ax ; shl ax, 1 ; add ax, si ;
+        mov dx, ax ; mov al, [B] ; cwde ; add ax, dx ;
+        <tail> ; mov [B], al                        (mul = 3)
+
+    `tail` is `inc ax`, `dec ax`, `add ax, imm16` or
+    `sub ax, imm16` and yields (op, arg) as +/-1 or +/-imm.
+    Relocs never qualify.
+    """
+    if index + 5 > len(insns):
+        return None
+    mul: Optional[int] = None
+    pos = index
+    if insns[pos].raw[:1] == b"\xA1" and len(insns[pos].raw) == 3 \
+            and index + 10 <= len(insns) \
+            and insns[pos + 1].raw == b"\x8B\xF0" \
+            and insns[pos + 2].raw == b"\xD1\xE0" \
+            and insns[pos + 3].raw == b"\x01\xF0" \
+            and insns[pos + 4].raw == b"\x8B\xD0" \
+            and not any(insns[pos + k].reloc for k in range(5)):
+        mul = 3
+        pos = index + 5
+    load, ext, add, tail, store = insns[pos:pos + 5]
+    if load.reloc or load.mnemonic != "mov" or load.raw[:1] != b"\xA0" \
+            or len(load.raw) != 3:
+        return None
+    if ext.reloc or ext.raw != b"\x98":
+        return None
+    if add.reloc or add.mnemonic != "add":
+        return None
+    if mul is None:
+        if add.raw[:2] != b"\x03\x06" or len(add.raw) != 4:
+            return None
+        word_addr = int.from_bytes(add.raw[2:4], "little")
+    else:
+        if add.raw != b"\x03\xC2":
+            return None
+        word_addr = int.from_bytes(insns[index].raw[1:3], "little")
+    if tail.reloc:
+        return None
+    if tail.raw == b"\x40":
+        op, arg = "+", 1
+    elif tail.raw == b"\x48":
+        op, arg = "-", 1
+    elif tail.raw[:1] == b"\x05" and len(tail.raw) == 3:
+        op, arg = "+", int.from_bytes(tail.raw[1:3], "little")
+    elif tail.raw[:1] == b"\x2D" and len(tail.raw) == 3:
+        op, arg = "-", int.from_bytes(tail.raw[1:3], "little")
+    else:
+        return None
+    if store.reloc or store.mnemonic != "mov" or store.raw[:1] != b"\xA2" \
+            or len(store.raw) != 3:
+        return None
+    byte_addr = int.from_bytes(load.raw[1:3], "little")
+    if int.from_bytes(store.raw[1:3], "little") != byte_addr:
+        return None
+    length = sum(len(x.raw) for x in insns[index:pos + 5])
+    return (byte_addr, mul, word_addr, op, arg, length)
+
+
 def writeln_call(insns: List[Insn], index: int,
                  helpers: Dict[int, HelperShape]
                  ) -> Optional[Tuple[int, int, int]]:

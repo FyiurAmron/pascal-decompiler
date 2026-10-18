@@ -6399,12 +6399,17 @@ and (25, 0) throughout and are omitted.
   13ED 11/44, 17C6 29/78) are the parked/partial spans of items
   2/6. Two BOMBKI classes dissected:
   (1) the 25Dh cell block - `B024C[17] := B024C[17] + G018C*3 - 9`
-  (the *3 strength-reduced via si/shift), blocked by the missing
-  byte-var kind AND by the original's reverse-ModRM encodings
-  (8B F0 / 8B D0 / 03 C2; our assembler canonicalizes to
-  89 C6 / 89 C2 / 01 D0) that no probed 7.01 spelling reproduces
-  (the 2026-10-05 different-compiler attribution is a working
-  theory, not a fact; bytes stay db'd inline); (2) plain-
+  (the *3 strength-reduced via si/shift), then blocked by the
+  missing byte-var kind and the original's reverse-ModRM
+  encodings (8B F0 / 8B D0 / 03 C2). CORRECTED 2026-10-18: the
+  encoding half was wrong, not merely unproven - probes
+  AR1/AR7 (build/tmp/vn_modrm_probe.py) emit exactly these
+  bytes from `B := B + W * 3 op C` and `B := B + W op C`
+  (ShortInt destination, Integer addend); the
+  different-compiler attribution is falsified and the assign
+  sites now convert through byte_expr_word (see the
+  Reverse-ModRM entry below). The byte-kind half was resolved
+  earlier by the scalar byte cells; (2) plain-
   piece numeric/LongInt ifs - 109 qualified sites (96 short, 13
   long/far LN10) that the chunk arm converts but the plain arm
   never did. A trial plain-arm family (same rows, straight-body
@@ -6570,3 +6575,22 @@ and (25, 0) throughout and are omitted.
   and the same piece (872Eh) also carries the reverse-ModRM
   arith (`8B D0`/`03 C2`), so unprobed source forms, not
   another fusion, are the open question.
+
+- Reverse-ModRM arith explained 2026-10-18: the parked
+  "different compiler" theory for BOMBKI's `8B F0`/`8B D0`/
+  `03 C2` runs is FALSIFIED. Probe battery AR1/AR5/AR6/AR7
+  (build/tmp/vn_modrm_probe.py): AR1, the natural Pascal
+  `B := B + G * 3 - 9` (B: ShortInt, G: Integer), compiles to
+  the exact game sequence including all three reverse forms;
+  AR7 (`B := B + G + 1`) gives the 2B0Dh load/cwde/add/inc/
+  store exactly; AR6 shows a Word addend compiles a different
+  chain (so only Integer kinds qualify); AR5 (explicit asm)
+  produces the canonical 89 C6/89 C2/01 D0, which is why the
+  asm spelling was misleading. New family byte_expr_word plus
+  a chunk-shapes qualifier: the two assignment sites
+  (BOMBKI 2A76h/2B0Dh) convert to `B025D := B025D +
+  G018C * 3 - 9;` and `B0258 := B0258 + G018C + 1;`, byte-
+  neutral (ledger 22315, diff tool 21307; OTCHLAN 40568; full
+  suite green after the ratio pins moved to 2648/1399). Five
+  reverse-ModRM uses stay in compare/other expression
+  contexts (872Eh dispatch arith, L8780h, two more).

@@ -110,18 +110,16 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
        forms thread transfers through the header, which only the
        structured chunk path carries. Needs the plain-piece
        record/hoist machinery first.
-     - Byte-variable arithmetic (the byte-kind gap example):
-       BOMBKI's B024C[17] block is `B024C[17] := B024C[17] +
-       G018C*3 - 9` (the original compiler strength-reduced *3 into
-       si/shift temps). Two blockers: no byte-var kind models the
-       cell, and the original's three reverse-ModRM encodings
-       (8B F0 mov si,ax / 8B D0 mov dx,ax / 03 C2 add ax,dx) have
-       no probed 7.01 spelling - our assembler's canonical forms
-       are 89 C6 / 89 C2 / 01 D0 - at 27 such sites (log
-       2026-10-05; the different-compiler attribution there is a
-       working theory, not a fact). The bytes stay db'd inline, and
-       a converted statement would recompile with canonical forms,
-       so the block stays asm.
+     - Byte-variable arithmetic assignments: SOLVED 2026-10-18.
+       The reverse-ModRM forms (8B F0/8B D0/03 C2) are TPC's own
+       expression encodings, not a foreign compiler's: probes
+       AR1/AR6/AR7 (build/tmp/vn_modrm_probe.py) compile
+       `B := B + W op C` and `B := B + W * 3 op C` (ShortInt
+       destination, Integer addend) to exactly those bytes, so
+       byte_expr_word now converts the two assign sites
+       (BOMBKI 2A76h/2B0Dh). Five reverse-ModRM uses remain inside
+       compare/other expression contexts (872Eh dispatch arith,
+       L8780h, two more): their own families, not this shape.
      - Longint/shift/mul/div standalone: no coherent family (body
        sites are blocked-write argument promotions; unit residue is
        singletons). Queued behind demand.

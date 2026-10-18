@@ -18,6 +18,7 @@ from .data_layout import gap_filler_type, gap_filler_types
 from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      long_cond,
                      byte_add_word, byte_const_assign, byte_self_arith,
+                     byte_expr_word,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
                      _TAKEN_TO_SKIP,
@@ -979,6 +980,22 @@ def _expr_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
     return sites
 
 
+def _byte_expr_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
+    """Widened byte-destination expression sites of a pre-entry.
+
+    Returns {addr: byte_expr_word hit} (see disasm); the caller
+    checks the cell names and the Integer addend.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = byte_expr_word(group, n)
+            if got is not None:
+                sites[group[n].addr] = got
+    return sites
+
+
 def _trivial_pre_sites(data: bytes, relocs: Set[int],
                        unit_entries: Optional[Dict[int, Dict[int, str]]],
                        sigs: Optional[Dict[int, Dict[int, "Signature"]]],
@@ -1381,6 +1398,43 @@ def _cond_jump_targets(data: bytes, relocs: Set[int]) -> Dict[int, int]:
             if ins.mnemonic == "jmp" and ins.branch_target is not None:
                 sites[ins.addr] = ins.branch_target
     return sites
+
+
+def _qualify_chunk_byteexpr_sites(
+        sites: Dict[int, Tuple],
+        byte_names: Dict[int, str],
+        word_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list,
+        plain: Set[int]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """Widened byte-destination expressions safe to convert in chunks.
+
+    Item 4 over the shared byte_expr_word shape (probes
+    AR1/AR6/AR7 in build/tmp/vn_modrm_probe.py): `B := B + W op C`
+    and `B := B + W * 3 op C` with a named byte cell and an
+    Integer addend (a Word addend compiles a different chain,
+    probe AR6, so only Integer kinds qualify). Only chunk
+    addresses land here.
+    """
+    plain_ranges = [s for s in spans if s[0] in plain]
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, site in _qualify_shape_sites(sites, targets, spans).items():
+        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
+            continue
+        dst, mul, word, op, arg, length = site
+        name = byte_names.get(dst)
+        entry = word_names.get(word)
+        if name is None or entry is None or entry[1] != "integer":
+            continue
+        rhs = f"{name} + {entry[0]}"
+        if mul is not None:
+            rhs += f" * {mul}"
+        rhs += f" {op} {arg}"
+        statement = f"  {name} := {rhs};"
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, ())
+    return qualified
 
 
 def _qualify_chunk_arith_sites(
@@ -6089,6 +6143,12 @@ def _asm_groups_once(data: bytes,
             for table in (
                     _qualify_chunk_expr_sites(
                         _expr_sites(split.pre_entry, pre_entry_relocs),
+                        var_names or {}, targets, spans, plain_spans),
+                    _qualify_chunk_byteexpr_sites(
+                        _byte_expr_sites(split.pre_entry,
+                                         pre_entry_relocs),
+                        {o: n for o, (n, k) in (var_names or {}).items()
+                         if k in ("byte", "shortint")},
                         var_names or {}, targets, spans, plain_spans),
                     _qualify_chunk_longarith_sites(
                         _long_arith_sites(split.pre_entry,

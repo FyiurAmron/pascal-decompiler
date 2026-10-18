@@ -1820,6 +1820,21 @@ The pre-entry db-note sites drop 9 -> 3 (only the numeric
 je-over rungs remain: 2A4Ah, 2AE7h, 745Ch), while every ledger
 holds (22315 diffs, OTCHLAN 40568).
 
+Widened byte expressions render natively. `B := B + W op C` and
+`B := B + W * 3 op C` (ShortInt destination, Integer addend)
+compile to a load/cwde/add/tail/store run whose reverse-ModRM
+forms (`8B F0` mov si,ax, `8B D0` mov dx,ax, `03 C2` add ax,dx)
+were once read as a foreign compiler's fingerprints. Probes
+AR1/AR6/AR7 (build/tmp/vn_modrm_probe.py) falsified that: the
+natural Pascal expression emits exactly those bytes, while a
+Word addend compiles a different chain (AR6) and an asm
+spelling gets the canonical `89 C6`/`89 C2`/`01 D0` (AR5). The
+`byte_expr_word` family now converts the two assignment sites
+(BOMBKI 2A76h `B025D := B025D + G018C * 3 - 9`, 2B0Dh
+`B0258 := B0258 + G018C + 1`) inside the chunk path, byte-neutral
+in the ledger (22315). Five reverse-ModRM uses remain inside
+compare/other expression contexts (their own families).
+
 Two fusion fixes ride along. The head-less arm of the goto-pair
 fusion tolerates trailing closers between its region and the
 label (a near-chain wrapper closes after its tail: the braces
