@@ -6494,3 +6494,37 @@ and (25, 0) throughout and are omitted.
   Note for the record: `--conservative-bytes` still spells casts
   by design (the forced all-Byte reading), and a use the model
   cannot classify renders as asm and carries no cast.
+
+- Near `and`-chain heads 2026-10-18 (BOMBKI's first asm block
+  solved, linear pass): BOMBKI 292Dh held `db 0E9h, 7Dh, 00h`
+  because the renderer read the head's `je +3; jmp 0x29AD` as a
+  self-contained `if <> there begin <jmp> end;` statement. The
+  pair is TPC's own `and`-chain lowering: probes V15/V16
+  (build/tmp/vn_chain_probe.py) sweep body sizes and pin the
+  rule - the two-jump form appears exactly when the direct
+  inverted jcc misses rel8 (converted at disp <= 119; kept at
+  jmp disp 125/126/127, the 125 case matching the game), and
+  fused vs nested spellings are byte-identical at every size.
+  So the chunk string path now emits the natural wrapper (block
+  running to the transfer's target, `nbytes = length + 3`) and
+  the compiler regenerates the transfer. BOMBKI's 9 pre db-note
+  sites drop to 6; the render loses 4 bare gotos (27D5/445D/
+  5F07 heads plus one UCIEKAC rung merge) and the THIRD asm
+  block, and the second and fourth asm blocks (the PAROWANIE
+  and POROWNANIE string heads) too. Measured
+  byte-neutral: ledger 22315 diffs (63936 linked), OTCHLAN
+  40568, TPD0CFB 742, Crt1 0x1B57; full suite green after pin
+  updates (2651/1471 -> 2645/1462 asm lines, G0564 tallies,
+  bare gotos 10/140).
+  Two findings for the record: (1) suppressing the head's
+  skip-target labels (to let the fusions fire) BROKE OTCHLAN
+  (Error 3: an `@LAFEA`-class definition went dead while a
+  merged row still named the Pascal label), so the labels stay
+  and the fusions veto in those seams - the twins and the
+  nested chains are byte-neutral either way; (2) the head-less
+  goto-pair fusion had to learn trailing closers (the wrapper's
+  `end;` sits between the tail and the join label: inserting
+  the brace before it keeps the nesting LIFO), and
+  `_goto_jmp_merge_at` read the transfer target from the db
+  note text - with `--no-comments` that merge silently
+  vanished, so the target now rides on `_Line.jump_target`.

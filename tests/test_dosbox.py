@@ -919,13 +919,17 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert sources["BOMBKI"].count(
         "  Write(TPD129D.G019C, '%.',"
         " TPD129D.G01D4, '>');") == 45
-    assert sum(line.count("TPD129D.G0564 = '") for line in if_lines) == 323
+    # Near `and`-chain heads (BOMKI 291Ch and siblings): the
+    # natural wrapper replaces each `if <> there goto join;`
+    # row and its db transfer, adding five `G0564 = '` heads
+    # while their `<>` rows fold into the wrapper (14 left).
+    assert sum(line.count("TPD129D.G0564 = '") for line in if_lines) == 328
     # Far-goto exits convert through the suffix rule (stale
     # goto indexes once dissolved them all; re-resolved by
     # site, 27 WYJSCIE gotos convert): a converted jump
     # cannot cross a statement part, so pinning heads yield
     # through far-goto feedback until parts link.
-    assert sum(line.count("TPD129D.G0564 <> '") for line in if_lines) == 19
+    assert sum(line.count("TPD129D.G0564 <> '") for line in if_lines) == 14
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     # Dropped StackCheck prologues (source units compile checked

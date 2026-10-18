@@ -1794,6 +1794,33 @@ asm lines, OTCHLAN 40568 (was 40573, -5), Crt1 pin 0x1B57; the
 flip itself is byte-neutral now (it regressed 25491 bytes while
 the cells were array elements).
 
+Near `and`-chain heads render naturally. A string compare
+condition whose direct inverted jcc misses rel8 compiles as the
+pair `je +3; jmp JOIN`; the render used to keep that transfer as
+`db` data (BOMBKI's first asm block, `db 0E9h, 7Dh, 00h`). The
+pair is TPC's own compact chain lowering and appears exactly
+when the inverted jcc misses rel8 (probes V15/V16 in
+build/tmp/vn_chain_probe.py sweep the boundary at 124/125 and
+prove the fused and nested spellings byte-identical at every
+size), so the chunk string path now emits the natural statement
+whose block runs to the transfer's target: the compiler
+regenerates the whole head. Nine BOMBKI pre-entry db-note sites
+drop to six this way (the three string-family chains plus the
+PATRZ PLAKAT/UCIEKAC/LISTA/WYJSCIE heads); OTCHLAN keeps
+compiling with its ledger untouched (the head's skip-target
+labels stay emitted: suppressing them disturbed the
+LAFEA-class label machinery, so the text-level fusions simply
+veto in the seams there).
+
+Two fusion fixes ride along. The head-less arm of the goto-pair
+fusion tolerates trailing closers between its region and the
+label (a near-chain wrapper closes after its tail: the braces
+the fusion inserts nest inside them), and a db-fallback transfer
+now carries its target on the line (`_Line.jump_target`) instead
+of only in the note comment, so `--no-comments` renders stay
+code-identical (the goto/jmp merge no longer reads note text).
+
+
 A real array hidden here with no byte cost: a run is only the
 set of ADJACENT cells referenced by constant ds offsets, so a
 genuine byte/ShortInt array whose accesses all use constant

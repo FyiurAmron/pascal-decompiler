@@ -8,14 +8,20 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 - Emission polish round 2:
   - Shortenable near jumps as `jmp near ptr L` (probes
     nearjmp5/6/7: forces E9 where a plain label jump shortens;
-    `jne near ptr` is Error 155; 9 BOMBKI pre sites, 14+3
-    OTCHLAN, 10 BOMBKI body goto-converted ones). The db-note
-    class converts once the label interplay is right: shared
-    targets need the plain name and refs (the 501Ah jccs), and
-    asm-only pieces with cross-span users or defs need the whole
-    group dissolved (OTCHLAN 053F/Exx 3 class); the body's ten
-    are goto-converted and Pascal statements cannot carry
-    `near ptr`.
+    `jne near ptr` is Error 155). The string compare near `and`
+    heads are solved WITHOUT it: the `je +3; E9 join` pair is
+    TPC's own compact chain lowering (probes V15/V16 in
+    build/tmp/vn_chain_probe.py: emitted exactly when the
+    inverted jcc misses rel8, fused and nested spellings
+    byte-identical), so the render emits the natural chain and
+    the compiler regenerates the transfer (BOMBKI 291Ch first
+    asm block; 9 -> 6 pre db-note sites). Left: the numeric
+    je-over rungs (2A4A/2AE7) and the 3F2Ah/501Ah/5650h/745Ch
+    classes, 14+3 OTCHLAN, 10 BOMBKI body goto-converted ones
+    (Pascal statements cannot carry `near ptr`; shared targets
+    need the plain name and refs, the 501Ah jccs; asm-only
+    pieces with cross-span users or defs need the whole group
+    dissolved, OTCHLAN 053F/Exx 3 class).
 
 1. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal (driven by item 4).

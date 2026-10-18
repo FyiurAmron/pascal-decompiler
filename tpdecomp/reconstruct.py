@@ -3858,6 +3858,14 @@ class _Line:
                                             # to asm in spans with no
                                             # other statement (see
                                             # _unshape_asm_only_span_stmts)
+    jump_target: Optional[int] = None       # a db-fallback transfer's
+                                            # target (see
+                                            # _goto_jmp_merge_at): the
+                                            # comment spelling of it
+                                            # disappears under
+                                            # --no-comments, so the
+                                            # merge must not depend on
+                                            # note text
 
 
 # Opcodes whose backward label reference TPC charges 2 metric units
@@ -4613,6 +4621,51 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # Bodies carrying jumps keep the goto form only
                 # when unstructured rendering declines below.
                 _, length, target = wcond
+                # Near `and`-chain head: `str_eq ; je +3 ; jmp JOIN`
+                # (the jcc's target is the transfer's own end). The
+                # transfer is TPC's compact lowering, emitted exactly
+                # when the inverted jcc misses rel8 (probes V15/V16
+                # in build/tmp/vn_chain_probe.py: fused and nested
+                # spellings byte-identical at every size), so the
+                # natural statement runs to the transfer's target
+                # and the compiler regenerates the head form. It is
+                # the only byte-faithful spelling: a Pascal `goto`
+                # would shorten (probe nearjmp) and the
+                # `jmp near ptr` route carries the label-interplay
+                # blocker (see TODO). Verified on BOMBKI's first
+                # `db 0E9h` block (0x292D, join 0x29AD).
+                head_jmp = insns[idx + 8] \
+                    if idx + 8 < len(insns) else None
+                entry = conds.get(i.addr) if conds else None
+                if entry is not None and head_jmp is not None \
+                        and entry[0] in string_names \
+                        and entry[1] in literals \
+                        and head_jmp.mnemonic == "jmp" \
+                        and not head_jmp.reloc \
+                        and head_jmp.raw[:1] == b"\xe9" \
+                        and len(head_jmp.raw) == 3 \
+                        and head_jmp.branch_target is not None \
+                        and head_jmp.end == target \
+                        and head_jmp.branch_target > target \
+                        and not any(other.branch_target == target
+                                    for pos2, other in enumerate(insns)
+                                    if pos2 != idx + 7) \
+                        and any(other.addr == head_jmp.branch_target
+                                for other in insns):
+                    var_off, literal, _, _, cond = entry
+                    lines.append(_Line(
+                        f"  if {string_names[var_off]} "
+                        f"{'<>' if cond == '=' else '='} "
+                        f"{_pas_string_literal(literals[literal])} then",
+                        nbytes=length + 3, stmt=True,
+                        span=(i.addr, i.addr + length + 3)))
+                    lines.append(_Line("  begin", stmt=True))
+                    sub = idx + 9
+                    while sub < len(insns) \
+                            and insns[sub].addr < head_jmp.branch_target:
+                        sub = emit_one(sub, True)
+                    lines.append(_Line("  end;", stmt=True))
+                    return sub
                 sub = idx + 8
                 procedural = True
                 while sub < len(insns) and insns[sub].addr < target:
@@ -4836,7 +4889,14 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             note = db_note(i, labels, system_seg, far_names)
             if note is not None:
                 put_note(_comment_line(indent, i.text, note, max_line))
+                mark = len(lines)
                 run_db(i.addr, i.end, byte_items)
+                if i.branch_target is not None:
+                    # A db-fallback transfer keeps its target on the
+                    # data lines: the goto/jmp merge must not depend
+                    # on the note spelling (see _Line.jump_target).
+                    for db_line in lines[mark:]:
+                        db_line.jump_target = i.branch_target
                 return idx + 1
             refs = ((i.branch_target,) if i.branch_target is not None
                     and i.branch_target in labels else ())
@@ -6622,6 +6682,8 @@ def _goto_jmp_merge_at(items: List[_Line], idx: int,
                 target = int(found.group(1), 16)
         elif not _is_db_line(cand):
             return None
+        elif cand.jump_target is not None:
+            target = cand.jump_target
         drop.append(j)
         nbytes += cand.nbytes
         spans.append(cand.span)
@@ -6865,7 +6927,12 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
         # was a structured body (`if A then goto L; R; L:` came from
         # the direct `jcc L; R; L`). Braces are inserted around `R`
         # and the run fuses into `if (<conjuncts>) then begin R end;`.
+        # Trailing closers of an enclosing gate (a near `and`-chain
+        # head wraps a tail whole, e.g. BOMBKI 5D6B/5EFD) emit no
+        # bytes between `R` and the label: they stay in place and
+        # the inserted brace pair nests inside them.
         lab_idx = None
+        closer_idx = None
         q = k
         depth = 0
         while q < len(items):
@@ -6881,8 +6948,10 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
                     depth += 1
                 elif body_text == "end;":
                     if depth == 0:
-                        return None
-                    depth -= 1
+                        if closer_idx is None:
+                            closer_idx = q
+                    else:
+                        depth -= 1
                 elif body_text == "repeat":
                     depth += 1
                 elif body_text.startswith("until "):
@@ -6895,6 +6964,15 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
                 return None
             q += 1
         if lab_idx is None or lab_idx <= k:
+            return None
+        if closer_idx is not None \
+                and any(not (cand.stmt and not cand.is_comment
+                             and cand.insn is None
+                             and cand.text.strip() == "end;")
+                        for cand in items[closer_idx:lab_idx]):
+            # Only trailing closers may follow `R`: anything else
+            # between them and the label would land outside the
+            # inserted braces and break the threading.
             return None
         indent = line.text[:len(line.text) - len(line.text.lstrip())]
         parts_text = " and ".join(f"({part})" for part in parts) \
@@ -6914,7 +6992,9 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
         base = nbytes + 1.5 + _cond_extra(merged) + 7.0
         return (idx, parts, [g for g in gotos if g != idx], (), nbytes,
                 span, removed - base, merged,
-                (begin_line, end_line, items[lab_idx]))
+                (begin_line, end_line,
+                 items[closer_idx if closer_idx is not None
+                       else lab_idx]))
         return None
     pos = k + 1
     if items[pos].text.strip() == "begin":
