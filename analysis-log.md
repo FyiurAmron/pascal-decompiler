@@ -6528,3 +6528,22 @@ and (25, 0) throughout and are omitted.
   `_goto_jmp_merge_at` read the transfer target from the db
   note text - with `--no-comments` that merge silently
   vanished, so the target now rides on `_Line.jump_target`.
+
+- Numeric je-over rungs trial, reverted 2026-10-18: applying the
+  same natural-wrapper treatment to the numeric rungs
+  (`cmp ; jcc +3 ; jmp JOIN`) dropped the BOMBKI db-note sites
+  6 -> 4 but raised the diff count 21307 -> 22400 (+1093), so it
+  came back out. The wrapper itself is byte-correct where tried
+  (the L8780h rung of piece 872Eh compiled to the original
+  `jg +3; E9` exactly), but the restructure of the unsolved
+  dispatch piece changed its folded and-goto chains: the
+  original threads `if (A) and (B) then goto L` with the last
+  conjunct's true jump folded into its own conditional (the
+  direct `je L`; probes ANDGOTO/ANDNEST banked TPC's forms
+  there falsifying), while the nested spelling costs an
+  inverted skip plus a short jmp per rung (`jne +2; eb`), two
+  bytes each. CORRECTED 2026-10-18 by the later VN_ANDGOTO2
+  probe: the and-goto fold is NOT the blocker - the folded
+  spelling compiles the same `jne +2; eb`, so the rungs await
+  an unprobed source form (see the dispatch entry below), not
+  another fusion.

@@ -17,7 +17,11 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     the compiler regenerates the transfer (BOMBKI 291Ch first
     asm block; 9 -> 6 pre db-note sites). Left: the numeric
     je-over rungs (2A4A/2AE7) and the 3F2Ah/501Ah/5650h/745Ch
-    classes, 14+3 OTCHLAN, 10 BOMBKI body goto-converted ones
+    classes: the rungs need the and-goto fold first (nested
+    renderings cost +2 per rung against the original's folded
+    direct conditional; the trial dropped the db-note sites to 4
+    but raised the diffs 21307 -> 22400, reverted), 14+3
+    OTCHLAN, 10 BOMBKI body goto-converted ones
     (Pascal statements cannot carry `near ptr`; shared targets
     need the plain name and refs, the 501Ah jccs; asm-only
     pieces with cross-span users or defs need the whole group
