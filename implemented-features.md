@@ -1923,3 +1923,22 @@ subtraction expressions (4 reverse-ModRM db notes) and the
 OBLADOWANY tail keeps 2 more: a separate family. A scan of
 BOMBKI's and OTCHLAN's pre-entry code finds exactly one site
 (BOMBKI 8738h); OTCHLAN has none.
+
+Output decisions moved into the configuration file. The CLI's
+per-rendering flags (`--no-comments`, `--conservative-bytes`,
+`--byte-arrays`, `-s/--system-names`) are gone: their decisions,
+plus the ledger's toolchain preference, live in `tpdecomp.ini`
+beside the package, and `--config PATH` replaces that file for
+one run (unset keys keep the built-in defaults, so an absent
+file behaves exactly as before). `tpdecomp/config.py` parses
+and validates the INI - `configparser`, since the package
+supports Python 3.9 and has no TOML reader - and reports
+unknown sections or keys, non-boolean flags, and unknown or
+empty toolchain lists as errors naming the file. Loaded values
+go through the existing process-wide setters (`set_comments`,
+`set_conservative_bytes`, `set_scalar_bytes`, plus the new
+`ledger.set_toolchains`), so library callers keep controlling
+the same state directly. Default renders are byte-for-byte
+unchanged, and a test pins that the shipped file spells out
+exactly the built-in defaults (drift would silently change
+every run).

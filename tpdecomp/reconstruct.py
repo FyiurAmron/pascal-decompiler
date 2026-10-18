@@ -233,16 +233,16 @@ _COMMENTS = True
 def set_comments(enabled: bool) -> None:
     """Enable or disable emitted `{ ... }` notes process-wide.
 
-    The CLI --no-comments flag turns them off; the notes never
-    carry bytes or declarations (see code_ratio), so the compiled
-    result is unchanged.
+    The config `[output] comments` key turns them off (default
+    on); the notes never carry bytes or declarations (see
+    code_ratio), so the compiled result is unchanged.
     """
     global _COMMENTS
     _COMMENTS = bool(enabled)
 
 
 def comments_enabled() -> bool:
-    """Whether `{ ... }` notes are emitted (CLI --no-comments)."""
+    """Whether `{ ... }` notes are emitted ([output] comments)."""
     return _COMMENTS
 
 
@@ -271,13 +271,13 @@ _SCALAR_BYTES = True
 # Scalar cells take their kinds from the evidence: cells referenced
 # only by safe shapes (compares, plain moves) with signed-jump
 # evidence declare ShortInt, the rest keep Byte; bytes stay exact
-# either way (probe SCAST). `--conservative-bytes` restores the
-# all-Byte reading.
+# either way (probe SCAST). `[output] conservative_bytes` restores
+# the all-Byte reading.
 _CONSERVATIVE_BYTES = False
 
 
 def set_conservative_bytes(enabled: bool) -> None:
-    """Force every byte cell to the Byte kind (CLI --conservative-bytes).
+    """Force every byte cell to the Byte kind ([output] conservative_bytes).
 
     The evidence kinds are the default (probe cellkind: the
     declaration kind is unobservable in compiled bytes, so cells
@@ -289,8 +289,8 @@ def set_conservative_bytes(enabled: bool) -> None:
 
 
 def set_scalar_bytes(enabled: bool) -> None:
-    """Declare small byte runs as per-cell scalars (CLI --byte-arrays
-    turns this off).
+    """Declare small byte runs as per-cell scalars ([output]
+    scalar_bytes = no turns this off).
 
     Both 8-bit readings are byte-identical (same layout, same
     access encodings), so this is a spelling choice: scalar cells
@@ -4156,7 +4156,7 @@ class _Line:
                                             # _goto_jmp_merge_at): the
                                             # comment spelling of it
                                             # disappears under
-                                            # --no-comments, so the
+                                            # `comments = no`, so the
                                             # merge must not depend on
                                             # note text
 

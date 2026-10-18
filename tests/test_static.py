@@ -643,7 +643,7 @@ def test_cli(tmp_path, capsys):
 
 
 def test_cli_short_flags_match_long_ones(tmp_path, capsys):
-    """Every CLI option has a short flag spelling the same behavior."""
+    """Short flags spell the same behavior as their long forms."""
     p = tmp_path / "x.exe"
     p.write_bytes(fx("tp70", "HELLO.EXE"))
     assert main(["-d", str(p)]) == 0
@@ -651,9 +651,96 @@ def test_cli_short_flags_match_long_ones(tmp_path, capsys):
     out = tmp_path / "bundle"
     assert main([str(p), "-p", str(out)]) == 0
     assert (out / "X.PAS").exists() or list(out.iterdir())
-    assert main(["-s", "-d", str(p)]) == 0
     assert main([str(p), "-m", "-o", str(tmp_path / "m.pas")]) == 0
     assert (tmp_path / "m.pas").read_text().startswith("{ tpdecomp:")
+
+
+def test_config_default_file_matches_builtin_defaults():
+    """The shipped tpdecomp.ini spells out the built-in defaults.
+
+    Loading the default file must yield exactly `Config()`, so
+    the defaults live in the code and the file at the same
+    values; a drift would silently change every run.
+    """
+    from tpdecomp.config import Config, DEFAULT_CONFIG_PATH, load_config
+    assert DEFAULT_CONFIG_PATH.is_file()
+    assert load_config() == Config()
+    assert load_config(DEFAULT_CONFIG_PATH) == Config()
+
+
+def test_config_override_file_replaces_the_default(tmp_path):
+    """--config: present keys replace, absent keys keep defaults."""
+    from tpdecomp.config import Config, load_config
+    path = tmp_path / "custom.ini"
+    path.write_text("[output]\ncomments = no\nsystem_names = yes\n"
+                    "[compiler]\ntoolchains = 7.0, 5.5\n")
+    assert load_config(path) == Config(comments=False, system_names=True,
+                                       toolchains=("7.0", "5.5"))
+
+
+def test_config_rejects_typos_and_bad_values(tmp_path):
+    """Unknown names and malformed values error, naming the file."""
+    from tpdecomp.config import load_config
+    cases = (
+        ("[output]\nnope = yes\n", "unknown key [output] nope"),
+        ("[bogus]\nx = 1\n", "unknown section [bogus]"),
+        ("[output]\ncomments = maybe\n", "must be a boolean"),
+        ("[compiler]\ntoolchains = 7.05\n", "unknown toolchain '7.05'"),
+        ("[compiler]\ntoolchains =\n", "toolchains is empty"),
+    )
+    for text, want in cases:
+        path = tmp_path / "bad.ini"
+        path.write_text(text)
+        with pytest.raises(ValueError) as err:
+            load_config(path)
+        assert want in str(err.value)
+    with pytest.raises(ValueError) as err:
+        load_config(tmp_path / "absent.ini")
+    assert "config not found" in str(err.value)
+
+
+def test_config_toolchains_reach_the_ledger(tmp_path):
+    """`[compiler] toolchains` lands in the ledger's preference.
+
+    The bundle ledger picks the first listed toolchain with a
+    compiler and DOSBox-X available, so the config value must
+    reach `ledger._TOOLCHAINS` (restored afterwards: the state
+    is process-wide).
+    """
+    from tpdecomp import ledger
+    from tpdecomp.config import apply_config, load_config
+    path = tmp_path / "custom.ini"
+    path.write_text("[compiler]\ntoolchains = 7.0\n")
+    try:
+        apply_config(load_config(path))
+        assert ledger._TOOLCHAINS == ("7.0",)
+    finally:
+        apply_config(load_config())
+
+
+def test_cli_config_override_drives_the_render(tmp_path, capsys):
+    """--config feeds the render; the decisions left the CLI.
+
+    With `comments = no` the provenance header disappears (the
+    notes never carry bytes), while the default run keeps it.
+    The old flag spellings now error: the output decisions are
+    config keys, not CLI surface.
+    """
+    p = tmp_path / "x.exe"
+    p.write_bytes(fx("tp70", "HELLO.EXE"))
+    cfg = tmp_path / "custom.ini"
+    cfg.write_text("[output]\ncomments = no\n")
+    out = tmp_path / "m.pas"
+    assert main([str(p), "-m", "-o", str(out), "--config", str(cfg)]) == 0
+    assert not out.read_text().startswith("{ tpdecomp:")
+    assert main([str(p), "-m", "-o", str(out)]) == 0
+    assert out.read_text().startswith("{ tpdecomp:")
+    capsys.readouterr()
+    for flag in ("--no-comments", "--conservative-bytes",
+                 "--byte-arrays", "-s", "--system-names"):
+        with pytest.raises(SystemExit):
+            main([flag, str(p)])
+    capsys.readouterr()
 
 
 def test_code_ratio_counts_blocks():
@@ -7694,9 +7781,9 @@ def test_entry_renames_unique_link_wide():
 
 
 def test_no_comments_render_is_code_identical(bombki_bundle):
-    """--no-comments strips notes without touching any code line.
+    """`comments = no` strips notes without touching any code line.
 
-    The CLI flag (set_comments) removes every explanatory note:
+    The config key (set_comments) removes every explanatory note:
     the file headers, the `{ code at ... }` region markers, the
     instruction notes and the inline var comments. `{$S+}/{$S-}`
     directives and the `{ patch ... }` audit markers stay. Removing
@@ -8441,13 +8528,13 @@ def test_chunk_numeric_if_family(bombki_bundle, bombki_analysis):
 
 
 def test_byte_arrays_switch(bombki_bundle):
-    """--byte-arrays restores the synthetic array spelling.
+    """`scalar_bytes = no` restores the synthetic array spelling.
 
     Both 8-bit readings are byte-identical (same layout, same
     access encodings - probes SCAST and cellkind), so the
     scalar/array choice is spelling: the default splits small runs
-    into per-cell scalars, set_scalar_bytes(False) (CLI
-    --byte-arrays) keeps the array.
+    into per-cell scalars, set_scalar_bytes(False) (config
+    `[output] scalar_bytes = no`) keeps the array.
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import set_scalar_bytes

@@ -20,6 +20,17 @@
 One line, Conventional Commit prefix (`docs: feat: fix: refactor: ci:` etc.), no bodies.
 History rewrites on `main` need to be agreed first.
 
+## Configuration
+
+Decompiling is an inverted many-to-one problem: many equivalent sources
+compile to the same bytes, so each such choice is a policy, not a
+correctness matter. Output decisions live in `tpdecomp.ini` (the file
+documents every key, the README documents the shape), never as new
+command-line options: the CLI carries only what selects a run's mode
+and targets, and `--config PATH` swaps the settings file. A new
+decision gets a key with its built-in default in code, the default
+spelled out in the shipped file, and one README line.
+
 ## Generality
 
 This is a general-use Turbo Pascal decompiler for arbitrary

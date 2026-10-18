@@ -9,12 +9,12 @@ import time
 from typing import Dict, Optional, Tuple
 from pathlib import Path
 
+from .config import apply_config, load_config
 from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
 from .ledger import doc_only_name, link_ledger, unit_stock_marker
 from .project import reconstruct_bundle
-from .reconstruct import (code_ratio, reconstruct, set_comments,
-                          set_conservative_bytes, set_scalar_bytes)
+from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
 
 
@@ -418,8 +418,9 @@ def main(argv=None) -> int:
     ap.add_argument("-m", "--only-main", action="store_true",
                     help="emit only the main program as single-file Pascal "
                          "instead of the default bundle")
-    ap.add_argument("-s", "--system-names", action="store_true",
-                    help="name TP 7.0 System calls from the bundled symbols (comments only)")
+    ap.add_argument("--config",
+                    help="read decompiler settings from this INI file "
+                         "instead of tpdecomp.ini")
     ap.add_argument("-d", "--detect", action="store_true",
                     help="only print kind/version")
     ap.add_argument("-v", "--verbose", action="store_true",
@@ -428,20 +429,16 @@ def main(argv=None) -> int:
                     help="re-extract library signatures instead of reusing the build cache")
     ap.add_argument("--no-ledger", action="store_true",
                     help="skip the link-and-compare ledger (bundle mode only)")
-    ap.add_argument("--no-comments", action="store_true",
-                    help="emit no `{ ... }` explanatory notes (bytes unchanged)")
-    ap.add_argument("--conservative-bytes", action="store_true",
-                    help="force every byte cell to the Byte kind "
-                         "instead of the evidence kinds")
-    ap.add_argument("--byte-arrays", action="store_true",
-                    help="keep small byte runs as arrays instead of "
-                         "per-cell scalar variables (both readings "
-                         "compile byte-identically)")
     ap.add_argument("-y", "--yes", action="store_true",
                     help="record detected stock-unit patches without asking")
     ap.add_argument("-n", "--no", action="store_true",
                     help="refuse detected stock-unit patches without asking")
     a = ap.parse_args(argv)
+    try:
+        cfg = load_config(a.config)
+    except ValueError as err:
+        ap.error(str(err))
+    apply_config(cfg)
     data = open(a.input, "rb").read()
     if a.detect:
         art = detect(data)
@@ -458,13 +455,7 @@ def main(argv=None) -> int:
                  "--only-main for single-file output)")
     if not a.only_main and a.output:
         ap.error("--output needs --only-main (the bundle writes into --project-dir)")
-    if a.no_comments:
-        set_comments(False)
-    if a.conservative_bytes:
-        set_conservative_bytes(True)
-    if a.byte_arrays:
-        set_scalar_bytes(False)
-    symbols = load_system_symbols() if a.system_names else None
+    symbols = load_system_symbols() if cfg.system_names else None
     start = time.monotonic()
     if a.force_extract_signatures:
         extract_signatures(force=True)

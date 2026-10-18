@@ -310,8 +310,16 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
 
 
 #: Toolchains to try, best first (latest patch grade first,
-#: plain 7.0 as fallback).
-_TOOLCHAINS = ("7.01", "7.0")
+#: plain 7.0 as fallback). `tpdecomp.ini` `[compiler] toolchains`
+#: replaces this through `set_toolchains`.
+DEFAULT_TOOLCHAINS = ("7.01", "7.0")
+_TOOLCHAINS = DEFAULT_TOOLCHAINS
+
+
+def set_toolchains(toolchains: Tuple[str, ...]) -> None:
+    """Set the ledger's toolchain preference (config `[compiler]`)."""
+    global _TOOLCHAINS
+    _TOOLCHAINS = tuple(toolchains)
 
 
 def _link_sources(bundle: Dict[str, Union[str, bytes]]

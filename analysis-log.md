@@ -6746,3 +6746,25 @@ and (25, 0) throughout and are omitted.
   Measured: diff tool 21299 and ledger 22307 unchanged,
   BOMBKI's reverse-ModRM db notes 2 -> 0, ratio pins 2631/1346
   (CLI 66.2).
+
+- Configuration file 2026-10-18: the output decisions left the
+  CLI. Format check first: `requires-python >= 3.9` rules out
+  `tomllib` (3.11+), and a TOML dependency (`tomli`) buys
+  nothing for what is a handful of sections and booleans - INI
+  through configparser wins, stdlib at every supported Python.
+  `tpdecomp/config.py` loads `tpdecomp.ini` beside the package
+  (absent = built-in defaults), `--config PATH` replaces it
+  (missing file = error), and validation reports unknown
+  sections/keys, non-boolean flags and unknown or empty
+  toolchain lists by file name; `[compiler] toolchains` feeds
+  the ledger through a new `set_toolchains` (defaults lifted to
+  `DEFAULT_TOOLCHAINS`), `[output]` keys feed the existing
+  construct setters. The removed flags are `--no-comments`,
+  `--conservative-bytes`, `--byte-arrays` and `-s/--system-names`
+  (`[output] system_names`); mode/target flags stay on the CLI.
+  Verified: the default BOMBKI single-file render is
+  byte-identical to the pre-change render (cmp), fast suite 339
+  green, full suite 436 + 2 skipped, the ledger picks the
+  configured toolchain end-to-end (`toolchains = 7.0` links
+  with 7.0, the default with 7.01), and a test pins the shipped
+  file's agreement with the built-in defaults.

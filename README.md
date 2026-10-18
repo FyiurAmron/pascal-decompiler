@@ -20,6 +20,27 @@ plus the link ledger (original segment size, linked size
 and paragraph, reloc-masked differing bytes, relocation
 counts either side).
 
+## Configuration
+Decompiling is an inverted many-to-one problem - many equivalent
+sources compile to the same bytes - so the output decisions are
+policies, and they live in `tpdecomp.ini` next to the package
+instead of the command line. `--config PATH` reads another file
+for one run; keys left out there keep the built-in defaults, so a
+checkout without the file behaves identically.
+
+```ini
+[output]
+comments = yes           # `{ ... }` notes (they never carry bytes)
+system_names = no        # name System calls from the bundled symbols
+scalar_bytes = yes       # small byte runs as per-cell scalars
+conservative_bytes = no  # all-Byte cells instead of the evidence kinds
+
+[compiler]
+toolchains = 7.01, 7.0   # what the bundle ledger links with, best first
+```
+Unknown sections or keys, non-boolean flags, and unknown toolchains
+are errors naming the file.
+
 ## What it does
 * **EXE**: MZ + relocations -> main code segment -> Capstone (16-bit) -> drop compiler glue
   (System init call, `push bp/mov bp,sp`, 7.0's stack-check pair, `[mov sp,bp] pop bp`,
