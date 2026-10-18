@@ -883,12 +883,14 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     subtraction assignments render naturally (probes SB1/SB2/
     SB5/SB8 in build/tmp/vn_subprobe.py), including the scaled
     difference in the body (probes WT1-WT3 in
-    build/tmp/vn_wordmul_probe.py).
+    build/tmp/vn_wordmul_probe.py), and exit-targeted jumps
+    read `Exit` (probes in build/tmp/exit*_probe.py), the
+    string heads folding their braced bodies into early exits.
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2631, 1346)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2621, 1318)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2478, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -3917,9 +3919,12 @@ def test_plain_span16_converts_ifs(bombki_text):
     # plain pieces' 3E8Eh/4F53h/548Ah/68BCh heads): the natural
     # wrapper replaces each `if <> there goto join;` row and its
     # db transfer, so the `G0564 = '` heads now include the
-    # converted sites while their `<>` rows fold in (19 left).
-    assert sum(line.count("G0564 = '") for line in if_lines) == 323
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 19
+    # converted sites while their `<>` rows fold in; the exit
+    # targets then turn the surviving `<>` rows into early exits
+    # (`if G0564 = 'x' then Exit;`), so the `=` tally gains the
+    # 13 converted string sites and `<>` keeps 6.
+    assert sum(line.count("G0564 = '") for line in if_lines) == 336
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 6
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -7858,7 +7863,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2631", "1346", "66.2"]
+    assert rows["BOMBKI.PAS"][:3] == ["2621", "1318", "66.5"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8485,7 +8490,7 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     cond_exits = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
                               line)]
-    assert len(cond_exits) == 27
+    assert len(cond_exits) == 40
     assert "TPD129D.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 
@@ -8941,7 +8946,8 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     # statements carry their conditions the same way (3 more
     # here), so the tally counts all rendered conditions. The
     # 872Eh or-of-ands header keeps its later disjuncts on `or`
-    # lines, so two const conditions drop out of this tally.
+    # lines, so two const conditions drop out of this tally; the
+    # free-standing exit pairs (5494h-class) add four back.
     if_lines = [line for line in main.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
     const = sum(len(re.findall(r"(?:TPD129D\.)?G[0-9A-F]{4} [<>=]+ -?\d+", line))
@@ -8949,7 +8955,7 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"(?:TPD129D\.)?G[0-9A-F]{4} [<>=]+ "
                              r"(?:TPD129D\.)?G[0-9A-F]{4}", line))
               for line in if_lines)
-    assert const == 224
+    assert const == 228
     assert var == 36
     assert "  if G005A = 14 then" in main
     assert "  if TPD129D.G019C > 0 then" in main
@@ -9008,11 +9014,14 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # LD6C0, two to LF2D9); 27 dispatch far-jumps convert
     # to Pascal gotos on the re-resolved suffix, plus the
     # `<>` UZYJ SCROLL POWROT jump (both LF2D9 jumps are
-    # gotos now), leaving 59.
-    assert main.count("label in another asm statement") == 50
+    # gotos now), leaving 59; the free-standing exit pairs
+    # (5494h/5728h/5C40h/7C2Ah) then render as `Exit`, so
+    # three of their db transfers drop as well, and the
+    # string heads' exit variants drop two more.
+    assert main.count("label in another asm statement") == 45
     assert "          jmp LD6C0" in main.splitlines()
     assert "      jmp LF2D9" not in main.splitlines()
-    assert "      jne L6AE6" in main.splitlines()
+    assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()
     assert "  LB0F0:" not in main.splitlines()
@@ -9020,7 +9029,11 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     assert main.count(
         "{ call 0x4f53 -- label in another asm statement, "
         "emitted as data }") == 8
-    assert "{ jmp 0x5650 -- label in another asm statement, " in main
+    # The 5499h pair's target was the piece's own regenerated
+    # epilogue, so it renders as an early exit (see _rewrite_exits
+    # and _qualify_chunk_exit_pairs) instead of a db transfer.
+    assert "if TPD129D.G01D6 <> 2 then Exit;" in main
+    assert "{ jmp 0x5650 -- label in another asm statement, " not in main
     # One declaration dissolved whole: the LISTA near-head
     # wrapper (445Dh) absorbed its only label, so its piece no
     # longer declares any.

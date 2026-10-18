@@ -1950,13 +1950,19 @@ the epilogue - probes YG1/XP1 and ZA/ZB in
 build/tmp/exit2_probe.py and build/tmp/exit3_probe.py, on both
 recorded toolchains: `je +3 ; jmp EXIT` with the transfer's
 size following the distance, and a far-join nested if lowers
-identically. `_rewrite_exits` therefore spells every emitted
-`goto`/`if ... then goto` whose target is the regenerated
-epilogue (a plain piece's `pop bp; ret`, the main block's
-peeled glue - see `split_main`) as `Exit;`, and
-`_drop_dead_plabels` removes the orphaned label with it. The
+identically. Three surfaces convert: `_rewrite_exits` spells
+every emitted `goto`/`if ... then goto` whose target is a
+regenerated epilogue (the main block's peeled glue, any span's
+`pop bp; ret`) as `Exit;` with `_drop_dead_plabels` removing
+the orphaned label; `_qualify_chunk_exit_pairs` renders the
+free-standing `cmp ; je +3 ; jmp EXIT` guards (num_cond's fused
+je-over tuple) as `if <inverse> then Exit;`; and the string
+heads' je-over branches fold their far-join bodies the same way
+(`if S = 'x' then Exit;` with the body unindented). The
 near-join guarded blocks keep the nested spelling: TPC emits a
 bare two-byte jcc there, so an Exit rewrite would add the
-transfer (probe XP2 vs XP3X). Free-standing asm pairs
-(`cmp ; jcc +3 ; jmp EXIT`) and the string heads' braced
-bodies still await the same treatment (TODO).
+transfer (probe XP2 vs XP3X). BOMBKI's main `WYJSCIE` family
+(27 rows), the four numeric pairs (5494h/5728h/5C40h/7C2Ah) and
+13 string heads now read as early exits, byte-neutral
+(diff tool 21299, ledger 22307); the unwrapped bodies drop the
+BOMBKI ratio pin to 2621/1318.

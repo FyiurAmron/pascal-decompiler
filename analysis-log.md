@@ -6799,3 +6799,27 @@ and (25, 0) throughout and are omitted.
   `if <inverse> then Exit;` with the body unindented; the
   nested far-join bodies need the same rewrite at their
   emission branches.
+
+- Exit spellings second slice 2026-10-18: the asm pairs and
+  the string heads. `_qualify_chunk_exit_pairs` renders
+  num_cond's fused je-over tuples (`cmp ; je +3 ; jmp EXIT`)
+  whose transfer is a span's regenerated `pop bp; ret` as
+  `if <inverse> then Exit;` - the tuple's own text is the body
+  condition, so the jcc is transposed to the plain `je` for the
+  exit's inverse; the exits set widened from the plain-marked
+  spans to every span with the `5D C3` tail (the piece bytes
+  are verified identical, so the epilogue address is the
+  rebuilt one; BOMBKI 5C40h's piece is a case in point - not
+  plain-marked but byte-equal). The chunk and plain string
+  je-over branches gained the Exit variant: when the transfer's
+  target is the piece's own epilogue, they emit `if S = 'x'
+  then Exit;` with the body unindented instead of the far-join
+  braced body (`cond` already spells the exit condition).
+  Measured: 13 string heads and 4 numeric pairs convert
+  (BOMBKI's `if G0564 = 'WYJSCIE' then Exit;` rows now precede
+  their former bodies at the outer level), diff tool 21299 and
+  ledger 22307 hold, ratio pins 2621/1318 (CLI 66.5), the
+  label-in-another notes 47 -> 45, `G0564 = '` tallies 336/6,
+  fast suite 339, full suite green. Left: the 872Eh chain's
+  guards (the compound if owns them) and any OTCHLAN-side
+  sites the suites find.

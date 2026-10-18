@@ -1573,6 +1573,65 @@ def _arith_guard_text(got: Tuple, role: str,
     return f"{prefix}{wentry[0]} {_REL_FLIP[rel]} {expr}"
 
 
+def _exit_pair_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
+    """Free-standing exit pairs of a pre-entry (`cmp ; je ; jmp EXIT`).
+
+    The guard is num_cond's fused je-over tuple: `cmp [D], C ;
+    je SKIP ; jmp FAR` with the jcc stepping over the transfer
+    (see disasm.num_cond); the caller keeps only pairs whose FAR
+    is the piece's own regenerated epilogue.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple] = {}
+    for _, group in sorted(insns.items()):
+        for n, ins in enumerate(group):
+            got = num_cond(group, n)
+            if got is None or got[5] != "je-over" or got[6] is None:
+                continue
+            sites[ins.addr] = got
+    return sites
+
+
+def _qualify_chunk_exit_pairs(
+        sites: Dict[int, Tuple],
+        var_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list,
+        exits: Dict[int, Tuple[int, int]]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """Exit pairs safe to convert, into `if <inverse> then Exit;`.
+
+    Item 4 over num_cond's je-over tuple (probes YG1/XP1 and
+    ZA/ZB in build/tmp/exit*_probe.py: the early-exit statement
+    and the far-join nested if compile the same
+    jcc-over-transfer pair): the transfer's target must be the
+    site's OWN piece's regenerated epilogue (a shared epilogue
+    belongs to another piece, where `Exit` would land
+    elsewhere), the guard must render from named cells (the
+    tuple's text is the body condition, so the jcc is
+    transposed to the plain `je` for the exit's inverse), and
+    the site must sit inside one span. Only chunk addresses
+    land here.
+    """
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, site in _qualify_shape_sites(sites, targets, spans).items():
+        form, a, b, is_imm, width, _jcc, target, length = site
+        info = exits.get(target)
+        if info is None or not info[0] <= addr < info[1]:
+            continue
+        if not any(s0 <= addr and addr + length <= s1
+                   for s0, s1 in spans):
+            continue
+        text = if_cond_text((form, a, b, is_imm, width, "je",
+                             target, length), var_names, "")
+        if text is None:
+            continue
+        line = f"  if {text} then Exit;"
+        if len(line) > 120:
+            continue
+        qualified[addr] = ((line,), length, ())
+    return qualified
+
+
 def _or_ands_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
     """Or-of-ands compound-if chains of a pre-entry (see disasm).
 
@@ -4494,7 +4553,9 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_longconsts: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_ariths: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_shapes: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
-                     or_ands: Optional[Dict[int, Tuple[Tuple[str, ...], int, int, int]]] = None
+                     or_ands: Optional[Dict[int, Tuple[Tuple[str, ...], int, int, int]]] = None,
+                     exit_pairs: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
+                     exits: Optional[Dict[int, Tuple[int, int]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
 
@@ -4755,6 +4816,22 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    nbytes=len(i.raw), stmt=True,
                                    span=(i.addr, i.end)))
                 return idx + 1
+            xsite = exit_pairs.get(i.addr) if exit_pairs else None
+            if xsite is not None:
+                # Free-standing exit pair (probes YG1/XP1, ZA/ZB in
+                # build/tmp/exit*_probe.py): `cmp ; je +3 ; jmp EXIT`
+                # is the early exit's lowering, so it reads as
+                # `if <inverse> then Exit;` here.
+                statements, length, _ = xsite
+                lines.append(_Line(statements[0], nbytes=length,
+                                   stmt=True,
+                                   span=(i.addr, i.addr + length)))
+                advance, total = idx, 0
+                while advance < len(insns) and total < length:
+                    total += len(insns[advance].raw)
+                    advance += 1
+                if total == length:
+                    return advance
             oa = or_ands.get(i.addr) if or_ands else None
             if oa is not None:
                 # Or-of-ands compound if (872Eh vision, probes OR1-OR4):
@@ -4804,6 +4881,23 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                     if pos2 != idx + 7) \
                         and any(other.addr == head_jmp.branch_target
                                 for other in insns):
+                    info = exits.get(head_jmp.branch_target) \
+                        if exits else None
+                    if info is not None and info[0] <= i.addr < info[1]:
+                        # This piece's own regenerated epilogue: the
+                        # early-exit spelling lowers to the same pair
+                        # (probes YG1/XP1), body unindented.
+                        lines.append(_Line(
+                            f"  if {string_names[var_off]} {cond} "
+                            f"{_pas_string_literal(literals[literal])} "
+                            f"then Exit;",
+                            nbytes=length + 3, stmt=True,
+                            span=(i.addr, i.addr + length + 3)))
+                        sub = idx + 9
+                        while sub < len(insns) \
+                                and insns[sub].addr < head_jmp.branch_target:
+                            sub = emit_one(sub, True)
+                        return sub
                     lines.append(_Line(
                         f"  if {string_names[var_off]} "
                         f"{'<>' if cond == '=' else '='} "
@@ -5005,6 +5099,25 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                         and any(other.addr == head_jmp.branch_target
                                 for other in insns):
                     var_off, literal, _, _, cond = entry
+                    info = exits.get(head_jmp.branch_target) \
+                        if exits else None
+                    if info is not None and info[0] <= i.addr < info[1]:
+                        # The transfer lands on this piece's own
+                        # regenerated epilogue: `if S = 'x' then
+                        # Exit;` lowers to the same pair (probes
+                        # YG1/XP1 in build/tmp/exit2_probe.py), and
+                        # the body keeps its statements unindented.
+                        lines.append(_Line(
+                            f"  if {string_names[var_off]} {cond} "
+                            f"{_pas_string_literal(literals[literal])} "
+                            f"then Exit;",
+                            nbytes=length + 3, stmt=True,
+                            span=(i.addr, i.addr + length + 3)))
+                        sub = idx + 9
+                        while sub < len(insns) \
+                                and insns[sub].addr < head_jmp.branch_target:
+                            sub = emit_one(sub, True)
+                        return sub
                     lines.append(_Line(
                         f"  if {string_names[var_off]} "
                         f"{'<>' if cond == '=' else '='} "
@@ -6027,7 +6140,8 @@ def _procedure_labels(groups: List[List[_Line]]) -> Dict[int, str]:
     return found
 
 
-def _rewrite_exits(group: List[_Line], exits: Set[int]) -> None:
+def _rewrite_exits(group: List[_Line],
+                   exits: Dict[int, Tuple[int, int]]) -> None:
     """Spell jumps to the procedure's exit as `Exit`, in place.
 
     The exits are the regenerated epilogues: a plain piece's
@@ -6477,6 +6591,18 @@ def _asm_groups_once(data: bytes,
             or_ands = _qualify_or_ands_sites(
                 _or_ands_sites(split.pre_entry, pre_entry_relocs),
                 var_names or {}, targets, spans, plain_spans)
+            # Early-exit spellings: the regenerated epilogues are the
+            # plain pieces' `pop bp; ret` (see _mark_plain) and the
+            # main block's peeled glue, so exit-targeted jumps read
+            # `Exit` (see _rewrite_exits, _qualify_chunk_exit_pairs).
+            body_exit = split.epilogue[0].addr if split.epilogue else None
+            exits = {end - 2: (start, end) for start, end in spans
+                     if split.pre_entry[end - 2:end] == b"\x5D\xC3"}
+            if body_exit is not None:
+                exits[body_exit] = (0, len(split.pre_entry))
+            exit_pairs = _qualify_chunk_exit_pairs(
+                _exit_pair_sites(split.pre_entry, pre_entry_relocs),
+                var_names or {}, targets, spans, exits)
             chunk_writes = {
                 addr: site for addr, site in _qualify_writeln_sites(
                     writeln_sites, text_names, literals,
@@ -6646,7 +6772,8 @@ def _asm_groups_once(data: bytes,
             chunk_funcalls=chunk_funcalls,
             chunk_longconsts=chunk_longconsts,
             chunk_ariths=chunk_ariths,
-            chunk_shapes=chunk_shapes, or_ands=or_ands)
+            chunk_shapes=chunk_shapes, or_ands=or_ands,
+            exit_pairs=exit_pairs, exits=exits)
     pre_items = _unshape_asm_only_span_stmts(
         pre_items, split.pre_entry, labels, system_seg, far_names,
         plain_spans, code_units)
@@ -6693,7 +6820,8 @@ def _asm_groups_once(data: bytes,
         chunk_funcalls=chunk_funcalls,
         chunk_longconsts=chunk_longconsts,
         chunk_ariths=chunk_ariths,
-        chunk_shapes=chunk_shapes, or_ands=or_ands) \
+        chunk_shapes=chunk_shapes, or_ands=or_ands,
+        exit_pairs=exit_pairs, exits=exits) \
         if split.pre_entry else []
     pre_fresh = _unshape_asm_only_span_stmts(
         pre_fresh, split.pre_entry, labels, system_seg, far_names,
@@ -6760,15 +6888,6 @@ def _asm_groups_once(data: bytes,
                  f"{len(body_fresh)} body lines")
     body_groups = [g for g in _split_statements(body_fresh, progress,
                                                  _BLOCK_EXTRA) if g]
-    # Early-exit spellings: the regenerated epilogues are the plain
-    # pieces' `pop bp; ret` (see _mark_plain) and the main block's
-    # peeled glue, so a `goto` naming one of them reads `Exit`.
-    body_exit = split.epilogue[0].addr if split.epilogue else None
-    exits = {end - 2 for start, end in spans
-             if start in plain_spans
-             and split.pre_entry[end - 2:end] == b"\x5D\xC3"}
-    if body_exit is not None:
-        exits.add(body_exit)
     pre_final = []
     for group in pre_groups:
         parts = [g for g in _split_statements(group, progress) if g]
