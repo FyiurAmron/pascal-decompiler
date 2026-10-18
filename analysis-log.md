@@ -6823,3 +6823,36 @@ and (25, 0) throughout and are omitted.
   fast suite 339, full suite green. Left: the 872Eh chain's
   guards (the compound if owns them) and any OTCHLAN-side
   sites the suites find.
+
+- Begin-end elision configured 2026-10-18: the pre-entry pieces
+  now use `_elide_begin_end` too (the pass was `_elide_braces`;
+  the brace metaphor is gone - in Pascal braces are comment
+  delimiters - now that the option is user-facing), and it
+  became the three-state `[output] elide_begin_end` key:
+  `none` keeps the block, `next-line` (the default) drops it and
+  keeps the statement on its own line, `same-line` joins the
+  statement onto its header while the result stays under 127
+  columns. The body path already had the pass (probe
+  COSTBEGIN); the pieces' headers arrive already fused
+  (`then begin`), so the pass learned the fused form: strip the
+  block keyword from the header line, drop the closer, keep the
+  body line - `then`/`do`/`else`/case-arm headers alike, and
+  only a lone leaf statement (never an `if` with a
+  dangling-else risk or an asm run). The old `goto` and
+  `repeat`/`until` exclusions came out: the block is structure,
+  `if A then goto L;` compiles byte-identically to the blocked
+  form, and the bare goto row is the shape the pair fusions
+  read; the pass also moved after the asm-to-goto conversion so
+  converted goto bodies elide (it previously ran on the
+  still-asm jmp lines). The same-line join moves the dropped
+  line's metric facts onto the joined line (bytes, statement
+  charge, references, the goto site), so the statement split
+  meters the same code. Measured: the default render is
+  byte-identical (diff tool 21299, ledger 22307; `then begin`
+  headers 404 -> 262, BOMBKI ratio pins 2470/1318, CLI 65.2),
+  the same-line mode's render links byte-identically too (diff
+  tool 21299 with the mode forced; its longest line 125 < 127),
+  the config-default test covers the new key's choice, the
+  switch test pins the `none` render (including a goto body)
+  and a synthetic same-line test pins the join and its
+  127-column fallback, fast suite 341 green, full suite green.

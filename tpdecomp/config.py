@@ -28,7 +28,7 @@ from typing import Dict, Optional, Tuple, Union
 
 from .ledger import DEFAULT_TOOLCHAINS, set_toolchains
 from .reconstruct import (set_comments, set_conservative_bytes,
-                          set_scalar_bytes)
+                          set_elide_begin_end, set_scalar_bytes)
 
 #: Repository root (`de.py`'s directory); the default config sits
 #: beside the package, mirroring how dosbox.py finds `tools/`.
@@ -46,7 +46,13 @@ KNOWN_TOOLCHAINS = ("7.01", "7.0", "5.5")
 #: is a typo and an error, not a silently ignored line.
 _SECTIONS = ("output", "compiler")
 _OUTPUT_KEYS = ("comments", "system_names", "scalar_bytes",
-                "conservative_bytes")
+                "conservative_bytes", "elide_begin_end")
+
+#: `[output] elide_begin_end` choices: `none` keeps the
+#: begin-end block, `next-line` moves a lone statement onto its
+#: own line without the block, `same-line` joins it onto the
+#: header when the line still fits.
+_ELIDE_CHOICES = ("none", "next-line", "same-line")
 
 
 @dataclass(frozen=True)
@@ -63,14 +69,20 @@ class Config:
     declares small byte runs as per-cell scalars instead of
     arrays (both spellings compile byte-identically);
     `conservative_bytes` forces every byte cell to the Byte kind
-    instead of the evidence kinds; `toolchains` lists the
-    compilers the bundle ledger tries, best first.
+    instead of the evidence kinds; `elide_begin_end` picks the
+    single-statement body layout: `none` keeps the begin-end
+    block, `next-line` (the default) drops the block and keeps
+    the statement on its own line, `same-line` joins it onto the
+    header when the line still fits (no bytes change either
+    way); `toolchains` lists the compilers the bundle ledger
+    tries, best first.
     """
 
     comments: bool = True
     system_names: bool = False
     scalar_bytes: bool = True
     conservative_bytes: bool = False
+    elide_begin_end: str = "next-line"
     toolchains: Tuple[str, ...] = DEFAULT_TOOLCHAINS
 
 
@@ -98,7 +110,16 @@ def _parse(source: Path,
             if key not in _OUTPUT_KEYS:
                 raise ValueError(f"config {source}: unknown key "
                                  f"[output] {key}")
-            values[key] = _flag(source, parser, key)
+            if key == "elide_begin_end":
+                choice = parser["output"][key].strip().lower()
+                if choice not in _ELIDE_CHOICES:
+                    raise ValueError(
+                        f"config {source}: [output] elide_begin_end "
+                        f"must be one of "
+                        f"{', '.join(_ELIDE_CHOICES)}")
+                values[key] = choice
+            else:
+                values[key] = _flag(source, parser, key)
     if "compiler" in parser:
         for key in parser["compiler"]:
             if key != "toolchains":
@@ -157,4 +178,5 @@ def apply_config(cfg: Config) -> None:
     set_comments(cfg.comments)
     set_conservative_bytes(cfg.conservative_bytes)
     set_scalar_bytes(cfg.scalar_bytes)
+    set_elide_begin_end(cfg.elide_begin_end)
     set_toolchains(cfg.toolchains)

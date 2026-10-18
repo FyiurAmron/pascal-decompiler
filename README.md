@@ -30,13 +30,14 @@ checkout without the file behaves identically.
 
 ```ini
 [output]
-comments = yes           # `{ ... }` notes (they never carry bytes)
-system_names = no        # name System calls from the bundled symbols
-scalar_bytes = yes       # small byte runs as per-cell scalars
-conservative_bytes = no  # all-Byte cells instead of the evidence kinds
+comments = yes               # `{ ... }` notes (they never carry bytes)
+system_names = no            # name System calls from the bundled symbols
+scalar_bytes = yes           # small byte runs as per-cell scalars
+conservative_bytes = no      # all-Byte cells instead of the evidence kinds
+elide_begin_end = next-line  # none | next-line | same-line
 
 [compiler]
-toolchains = 7.01, 7.0   # what the bundle ledger links with, best first
+toolchains = 7.01, 7.0       # what the bundle ledger links with, best first
 ```
 Unknown sections or keys, non-boolean flags, and unknown toolchains
 are errors naming the file.

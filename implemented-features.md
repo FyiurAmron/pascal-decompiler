@@ -1966,3 +1966,26 @@ transfer (probe XP2 vs XP3X). BOMBKI's main `WYJSCIE` family
 13 string heads now read as early exits, byte-neutral
 (diff tool 21299, ledger 22307); the unwrapped bodies drop the
 BOMBKI ratio pin to 2621/1318.
+
+Single-statement bodies drop their begin-end block.
+`_elide_begin_end` existed for the main body (probe COSTBEGIN:
+`if c then S;` and `if c then begin S; end;` compile
+byte-identically, the bare form meters one statement instead of
+three); it now also runs on the pre-entry pieces, where the
+emitted headers are already fused (`then begin`), so the pass
+learned that form: the header keeps the line with the block
+keyword stripped and the closer drops. Applies to `then`, `do`,
+`else` and case-arm headers alike, only for a lone leaf
+statement (never an `if` with a dangling-else risk or an asm
+run); `goto` and `repeat`/`until` leaves qualify, the bare goto
+row being the shape the pair fusions read, and the pass runs
+after the asm-to-goto conversion so a lone `goto` body elides
+too. The `[output] elide_begin_end` key picks the layout:
+`none` keeps the block, `next-line` (the default) drops it and
+keeps the statement on its own line, `same-line` joins the
+statement onto its header while the line stays under 127
+columns (the join carries the dropped line's metric facts, so
+the statement split sees the same code). All three are
+byte-neutral (diff tool 21299, ledger 22307); BOMBKI's
+`then begin` headers drop 404 -> 262 at the default and the
+ratio pin is 2470/1318 (CLI 65.2).

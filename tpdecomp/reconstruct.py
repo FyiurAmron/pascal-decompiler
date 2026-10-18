@@ -301,6 +301,32 @@ def set_scalar_bytes(enabled: bool) -> None:
     _SCALAR_BYTES = bool(enabled)
 
 
+# Single-statement bodies drop their begin-end block (see
+# _elide_begin_end): the block is structure, not bytes, and the
+# bare body saves the pair and an indent level. `[output]
+# elide_begin_end` picks `none` (keep the block), `next-line`
+# (the default) or `same-line` (join the statement onto the
+# header while the line still fits).
+_ELIDE_BEGIN_END = "next-line"
+_ELIDE_MODES = ("none", "next-line", "same-line")
+
+
+def set_elide_begin_end(mode: str) -> None:
+    """Pick the single-statement body layout ([output] elide_begin_end).
+
+    `none` keeps the begin-end block; `next-line` drops it and
+    keeps the statement on its own line; `same-line` joins the
+    statement onto its header while the result stays under the
+    compiler's 127-column limit. All three compile
+    byte-identically (probe COSTBEGIN bounds the bare structure).
+    """
+    global _ELIDE_BEGIN_END
+    if mode not in _ELIDE_MODES:
+        raise ValueError("elide_begin_end must be one of "
+                         + ", ".join(_ELIDE_MODES))
+    _ELIDE_BEGIN_END = mode
+
+
 
 def _file_argument(name: str, offset: int) -> str:
     """Source text for a file operand, with trailing comma and space.
@@ -6896,6 +6922,7 @@ def _asm_groups_once(data: bytes,
             # A converted goto joins its header line the way the
             # earlier emission passes left it (the merge the
             # fusions apply to native goto statements).
+            _elide_begin_end(part)
             _fuse_and_ifs(part, set())
             _fuse_then_begin(part)
             _rewrite_exits(part, exits)
@@ -6903,6 +6930,7 @@ def _asm_groups_once(data: bytes,
         pre_final.extend(parts)
     for part in body_groups:
         _goto_trivial_jumps(part)
+        _elide_begin_end(part)
         _fuse_and_ifs(part, set())
         _fuse_then_begin(part)
         _rewrite_exits(part, exits)
@@ -7043,19 +7071,60 @@ def _insn_lines(i: Insn, labels: Dict[int, str],
                   nbytes=len(i.raw), refs=refs, insn=i)]
 
 
-def _elide_braces(items: List[_Line]) -> None:
-    """Drop `begin`/`end;` around single-statement bodies, in place.
+def _body_join_ok(head: _Line, mid: _Line) -> bool:
+    """Whether `mid` can join `head`'s line under 127 columns."""
+    text = head.text.rstrip()
+    if not (text.endswith("then") or text.endswith("do")
+            or text.endswith("else") or text.endswith(":")):
+        return False
+    if mid.defs:
+        return False
+    return len(text + " " + mid.text.strip()) < 127
 
-    `if c then S;` compiles byte-identically to the braced form
-    while metering one statement instead of three, so bracing
-    only multi-statement bodies keeps statement parts fitting
-    longer (probe COSTBEGIN bounds bare structure). Only a lone
-    leaf statement qualifies - never an `if` (dangling else),
-    `goto`, `repeat`/`until`, an asm run, or anything carrying
-    a label - so pairing, references, and bytes are untouched.
-    Main body only: pre-entry pieces and units carry no
-    splitter pressure.
+
+def _join_body_line(head: _Line, mid: _Line) -> None:
+    """Fold `mid` onto `head`'s line, carrying its metric facts.
+
+    The joined line keeps the header's text and adds the
+    statement; the metric adds the dropped line's base and
+    statement charge (`_STMT_EXTRA`) so the statement split
+    counts the same code as the two-line form. References and
+    the goto site ride along.
     """
+    head.text = head.text.rstrip() + " " + mid.text.strip()
+    head.nbytes += mid.nbytes
+    head.extra_cost += mid.extra_cost + 1.5 + _STMT_EXTRA
+    head.refs = tuple(head.refs) + tuple(mid.refs)
+    if mid.site is not None:
+        head.site = mid.site
+    if mid.call_to is not None:
+        head.call_to = mid.call_to
+    if head.span is not None and mid.span is not None:
+        head.span = (head.span[0], mid.span[1])
+
+
+def _elide_begin_end(items: List[_Line]) -> None:
+    """Drop the begin-end block around single-statement bodies, in place.
+
+    `if c then S;` compiles byte-identically to the begin-end
+    form while metering one statement instead of three, so
+    keeping the block only for multi-statement bodies fits
+    longer statement parts (probe COSTBEGIN bounds the bare
+    structure). Only a lone leaf statement qualifies - never an
+    `if` (dangling else), an asm run, or anything carrying a
+    label - so pairing, references, and bytes are untouched;
+    `goto` and `repeat`/`until` leaves qualify (the block is
+    structure, and the bare goto row is the shape the pair
+    fusions read). `[output] elide_begin_end` picks the layout:
+    `none` keeps the block, `next-line` drops it and keeps the
+    statement on its own line, `same-line` also joins the
+    statement onto its header while the line stays under 127
+    columns. Applies to the main body and the pre-entry pieces
+    alike.
+    """
+    if _ELIDE_BEGIN_END == "none":
+        return
+    same_line = _ELIDE_BEGIN_END == "same-line"
     seq = items
     while True:
         out: List[_Line] = []
@@ -7063,19 +7132,33 @@ def _elide_braces(items: List[_Line]) -> None:
         changed = False
         while i < len(seq):
             line = seq[i]
-            if line.stmt and line.text.strip() == "begin" \
-                    and i + 2 < len(seq):
-                mid, end = seq[i + 1], seq[i + 2]
-                if (mid.stmt or mid.call_to is not None) \
-                        and end.stmt and end.text.strip() == "end;" \
-                        and not mid.text.strip().startswith("if ") \
-                        and "goto" not in mid.text \
-                        and "repeat" not in mid.text \
-                        and "until " not in mid.text:
+            mid = seq[i + 1] if i + 1 < len(seq) else None
+            end = seq[i + 2] if i + 2 < len(seq) else None
+            single = line.stmt and line.text.strip() == "begin"
+            fused = line.stmt and not single \
+                and line.text.rstrip().endswith(" begin")
+            if mid is not None and end is not None and (fused or single) \
+                    and (mid.stmt or mid.call_to is not None) \
+                    and end.stmt and end.text.strip() == "end;" \
+                    and not mid.text.strip().startswith("if "):
+                if fused:
+                    line.text = line.text.rstrip()[:-len(" begin")]
+                    head: Optional[_Line] = line
+                else:
+                    head = out[-1] if out and out[-1].stmt else None
+                if same_line and head is not None \
+                        and _body_join_ok(head, mid):
+                    _join_body_line(head, mid)
+                    if fused:
+                        out.append(line)
+                elif fused:
+                    out.append(line)
                     out.append(mid)
-                    i += 3
-                    changed = True
-                    continue
+                else:
+                    out.append(mid)
+                i += 3
+                changed = True
+                continue
             out.append(line)
             i += 1
         if not changed:
@@ -7396,7 +7479,7 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
 
     Matches `[if C1 then goto L;]... [if C then]` where the
     label `L` is defined right after the last condition's body
-    (braced, or the single statement _elide_braces leaves in
+    (blocked, or the single statement _elide_begin_end leaves in
     body pieces): the original compiler threaded each false
     branch directly to `L`, while TPC compiles `if C then
     goto L` as an inverted skip plus `jmp L` (probe GOTOP), so
@@ -7970,7 +8053,7 @@ def _fuse_then_begin(lines: List[_Line]) -> None:
     lines never follow one), comments and instructions never
     match, and the header keeps its flags, so label edges,
     spans, and calls ride along untouched. Runs after
-    `_elide_braces`, so elided single statements never fuse.
+    `_elide_begin_end`, so elided single statements never fuse.
     """
     out: List[_Line] = []
     for line in lines:
@@ -9212,9 +9295,9 @@ def _body_items(split: Split, labels: Dict[int, str],
         # to close against; drain what the loop never reached.
         items.append(_Line("  end;", stmt=True))
         open_ifs.pop()
-    _elide_braces(items)
+    _elide_begin_end(items)
     if goto_line_idx:
-        # _elide_braces deletes lines and the num-goto
+        # _elide_begin_end deletes lines and the num-goto
         # dissolve above inserts them, so indexes recorded
         # at emission are stale: re-resolve goto positions
         # by site address. Stale indexes would leave goto

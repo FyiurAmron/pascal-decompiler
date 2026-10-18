@@ -685,6 +685,7 @@ def test_config_rejects_typos_and_bad_values(tmp_path):
         ("[output]\nnope = yes\n", "unknown key [output] nope"),
         ("[bogus]\nx = 1\n", "unknown section [bogus]"),
         ("[output]\ncomments = maybe\n", "must be a boolean"),
+        ("[output]\nelide_begin_end = yes\n", "must be one of"),
         ("[compiler]\ntoolchains = 7.05\n", "unknown toolchain '7.05'"),
         ("[compiler]\ntoolchains =\n", "toolchains is empty"),
     )
@@ -867,8 +868,8 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     code at all. These pins move with conversion progress; asm
     also grows where far-goto feedback dissolves conversions no
     part can carry (each dissolved exit trades one Pascal line
-    for its assembler bytes), and `_elide_braces` deletes
-    single-leaf begin/end pairs outright. Nested-`if` to `and`
+    for its assembler bytes), and `_elide_begin_end` deletes
+    single-statement begin-end blocks outright. Nested-`if` to `and`
     fusion drops Pascal lines only (each fusion removes the
     inner header/begin/end trio, metric carried so splits hold);
     label-sharing goto pairs fuse the same way, chunk-cond
@@ -883,14 +884,17 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     subtraction assignments render naturally (probes SB1/SB2/
     SB5/SB8 in build/tmp/vn_subprobe.py), including the scaled
     difference in the body (probes WT1-WT3 in
-    build/tmp/vn_wordmul_probe.py), and exit-targeted jumps
+    build/tmp/vn_wordmul_probe.py), exit-targeted jumps
     read `Exit` (probes in build/tmp/exit*_probe.py), the
-    string heads folding their braced bodies into early exits.
+    string heads folding their begin-end bodies into early exits,
+    and single-statement bodies drop their begin-end block
+    ([output] elide_begin_end, probe COSTBEGIN - Pascal lines
+    only).
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2621, 1318)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2470, 1318)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2478, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -7863,7 +7867,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2621", "1318", "66.5"]
+    assert rows["BOMBKI.PAS"][:3] == ["2470", "1318", "65.2"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8467,16 +8471,18 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     assert sample is not None and sample.startswith("  if G0264 <> 'SYF'")
     assert sample.endswith(" then goto L0CEF;")
     main = bombki_bundle["BOMBKI.PAS"]
-    # Straight-line bodies render structured (non-inverted).
+    # Straight-line bodies render structured (non-inverted), and a
+    # single-statement body drops its begin-end block ([output]
+    # elide_begin_end).
     import re
-    assert "  if TPD129D.G0264 = 'GARNITUR' then begin\n" \
-        "    WriteLn('MASZ NA SOBIE GRANITUR Z KOLCAMI ');\n" \
-        "  end;" in main
-    assert "  if TPD129D.G0264 = 'SYF' then begin" in main
+    assert "  if TPD129D.G0264 = 'SYF' then\n" \
+        "    WriteLn('MASZ NA SOBIE KOMPLET UBRAN FIRMY \"SYF\"');\n" \
+        "  if TPD129D.G0264 = 'GARNITUR' then\n" \
+        "    WriteLn('MASZ NA SOBIE GRANITUR Z KOLCAMI ');" in main
     cond_gotos = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' "
                               r"then goto L[0-9A-F]+;", line)]
-    # Five of these used to render as braced bodies: the trivial-jump
+    # Five of these used to render as begin-end bodies: the trivial-jump
     # conversions feed the pair fusion (see
     # _goto_trivial_jumps and the re-run fusions), which rewrites
     # the surrounding goto ladders into the original's nested
@@ -8536,9 +8542,74 @@ def test_chunk_numeric_if_family(bombki_bundle, bombki_analysis):
     qualified = _qualify_chunk_num_conds(sw, var_names, targets, spans)
     assert len(qualified) == 293
     main = bombki_bundle["BOMBKI.PAS"]
+    assert "  if G0060 = 0 then\n" \
+        "    WriteLn('NIE MASZ ZADNEJ OCHRONY');\n" in main
+
+
+def test_elide_begin_end_switch(bombki_bundle):
+    """`elide_begin_end = none` restores the begin-end block bodies.
+
+    All layouts compile byte-identically (probe COSTBEGIN), so
+    the choice is spelling: the default (`next-line`) drops the
+    block around a one-statement body and keeps the statement on
+    its own line; `none` keeps the block; `same-line` joins the
+    statement onto its header while the line stays under 127
+    columns (see the join test below).
+    """
+    from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.reconstruct import set_elide_begin_end
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    set_elide_begin_end("none")
+    try:
+        bundle = reconstruct_bundle(data, "BOMBKI.EXE")
+    finally:
+        set_elide_begin_end("next-line")
+    main = bundle["BOMBKI.PAS"]
     assert "  if G0060 = 0 then begin\n" \
         "    WriteLn('NIE MASZ ZADNEJ OCHRONY');\n" \
         "  end;" in main
+    assert "  if G0060 = 0 then\n" not in main
+    # goto bodies elide too (the bare goto row is what the pair
+    # fusions read); the default render keeps them bare.
+    assert "    if TPD129D.G018C <= 10 then begin\n" \
+        "      goto L291C;\n" \
+        "    end;" in main
+    default_main = bombki_bundle["BOMBKI.PAS"]
+    assert "    if TPD129D.G018C <= 10 then\n" \
+        "      goto L291C;" in default_main
+
+
+def test_elide_begin_end_same_line_join():
+    """`same-line` joins a lone body onto its header under 127 columns.
+
+    The join carries the dropped line's metric facts (bytes,
+    statement charge, references, the goto site), so the
+    statement split sees the same code; a join that would reach
+    the 127-column limit keeps the next-line spelling.
+    """
+    from tpdecomp.reconstruct import (_Line, _elide_begin_end,
+                                      set_elide_begin_end)
+    lines = [_Line("  if A then begin", stmt=True, nbytes=7),
+             _Line("    B := 1;", stmt=True, nbytes=9),
+             _Line("  end;", stmt=True)]
+    set_elide_begin_end("same-line")
+    try:
+        _elide_begin_end(lines)
+    finally:
+        set_elide_begin_end("next-line")
+    assert [line.text for line in lines] == ["  if A then B := 1;"]
+    assert lines[0].nbytes == 16
+    assert lines[0].extra_cost > 0.0
+    long_body = "    WriteLn('" + "x" * 120 + "');"
+    lines = [_Line("  if A then begin", stmt=True),
+             _Line(long_body, stmt=True),
+             _Line("  end;", stmt=True)]
+    set_elide_begin_end("same-line")
+    try:
+        _elide_begin_end(lines)
+    finally:
+        set_elide_begin_end("next-line")
+    assert [line.text for line in lines] == ["  if A then", long_body]
 
 
 def test_byte_arrays_switch(bombki_bundle):
