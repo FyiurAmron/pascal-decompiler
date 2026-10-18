@@ -6,6 +6,20 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
 ## Remaining work
 
 - Emission polish round 2:
+  - `Exit` spellings round 2: the free-standing asm pairs
+    (`cmp`/`str_eq ; jcc +3 ; jmp EXIT`) and the far-join nested
+    bodies should read `if <inverse-cond> then Exit;` with the
+    body unindented. Probes ZA/ZB (build/tmp/exit3_probe.py)
+    bank the far-join equivalence (the jcc-over-transfer pair);
+    a near join keeps the bare two-byte jcc and must stay
+    nested (XP2 vs XP3X). BOMBKI's pre-entry holds 23 pairs: 16
+    string heads (the `S = '<lit>' then Exit` form; their
+    branches already have the exit condition as `cond`), 6
+    numeric (`5499h`/`572Dh`/`5C45h`/`7C2Fh` plus the 872Eh
+    chain's guards, which the compound if already owns) and 1
+    computed. The numeric four need a small pre-entry family
+    over num_cond's je-over tuple with the jcc's inverse text;
+    the string heads an Exit variant in their je-over branches.
   - Shortenable near jumps as `jmp near ptr L` (probes
     nearjmp5/6/7: forces E9 where a plain label jump shortens;
     `jne near ptr` is Error 155). The string compare near `and`

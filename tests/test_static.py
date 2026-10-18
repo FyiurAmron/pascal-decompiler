@@ -8471,12 +8471,21 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     cond_gotos = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' "
                               r"then goto L[0-9A-F]+;", line)]
-    # Five of these now render as braced bodies: the trivial-jump
+    # Five of these used to render as braced bodies: the trivial-jump
     # conversions feed the pair fusion (see
     # _goto_trivial_jumps and the re-run fusions), which rewrites
     # the surrounding goto ladders into the original's nested
     # shape (the 873Eh ladders; -1096 diff bytes).
-    assert len(cond_gotos) == 27
+    # Every one of the family's targets is the main block's
+    # regenerated exit, so the rows now read as early exits
+    # (see _rewrite_exits; probes YG1/XP1 in
+    # build/tmp/exit2_probe.py: `goto L_exit` and `Exit` lower to
+    # the same pair into the epilogue).
+    assert cond_gotos == []
+    cond_exits = [line for line in main.splitlines()
+                  if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
+                              line)]
+    assert len(cond_exits) == 27
     assert "TPD129D.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 

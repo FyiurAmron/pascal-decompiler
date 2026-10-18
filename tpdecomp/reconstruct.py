@@ -6027,6 +6027,31 @@ def _procedure_labels(groups: List[List[_Line]]) -> Dict[int, str]:
     return found
 
 
+def _rewrite_exits(group: List[_Line], exits: Set[int]) -> None:
+    """Spell jumps to the procedure's exit as `Exit`, in place.
+
+    The exits are the regenerated epilogues: a plain piece's
+    `pop bp; ret` (see _mark_plain) and the main block's peeled
+    glue (see split_main). A `goto` naming one of them - bare or
+    as an `if ... then goto L;` row - and `Exit;` compile to the
+    same bytes (probes YG1/XP1 in build/tmp/exit2_probe.py: both
+    lower to the jcc-over-transfer pair into the epilogue), so the
+    exit spellings read as early exits and their labels drop
+    (see _drop_dead_plabels).
+    """
+    if not exits:
+        return
+    for line in group:
+        if not line.stmt or not line.refs:
+            continue
+        for target in line.refs:
+            if target in exits:
+                line.text = line.text.replace(
+                    f"goto L{target:04X};", "Exit;")
+                line.refs = tuple(r for r in line.refs if r != target)
+                break
+
+
 def _drop_dead_plabels(group: List[_Line]) -> None:
     """Drop Pascal label definitions no emitted line references, in place.
 
@@ -6735,6 +6760,15 @@ def _asm_groups_once(data: bytes,
                  f"{len(body_fresh)} body lines")
     body_groups = [g for g in _split_statements(body_fresh, progress,
                                                  _BLOCK_EXTRA) if g]
+    # Early-exit spellings: the regenerated epilogues are the plain
+    # pieces' `pop bp; ret` (see _mark_plain) and the main block's
+    # peeled glue, so a `goto` naming one of them reads `Exit`.
+    body_exit = split.epilogue[0].addr if split.epilogue else None
+    exits = {end - 2 for start, end in spans
+             if start in plain_spans
+             and split.pre_entry[end - 2:end] == b"\x5D\xC3"}
+    if body_exit is not None:
+        exits.add(body_exit)
     pre_final = []
     for group in pre_groups:
         parts = [g for g in _split_statements(group, progress) if g]
@@ -6745,11 +6779,15 @@ def _asm_groups_once(data: bytes,
             # fusions apply to native goto statements).
             _fuse_and_ifs(part, set())
             _fuse_then_begin(part)
+            _rewrite_exits(part, exits)
+            _drop_dead_plabels(part)
         pre_final.extend(parts)
     for part in body_groups:
         _goto_trivial_jumps(part)
         _fuse_and_ifs(part, set())
         _fuse_then_begin(part)
+        _rewrite_exits(part, exits)
+        _drop_dead_plabels(part)
     return pre_final, body_groups, pre_headers
 def _goto_trivial_jumps(group: List[_Line]) -> None:
     """Spell plain asm jumps as `goto` statements, in place.

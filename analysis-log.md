@@ -6768,3 +6768,34 @@ and (25, 0) throughout and are omitted.
   configured toolchain end-to-end (`toolchains = 7.0` links
   with 7.0, the default with 7.01), and a test pins the shipped
   file's agreement with the built-in defaults.
+
+- Exit spellings for goto-to-end 2026-10-18: first slice of the
+  Exit work. Probe batteries exit_probe/exit2_probe/exit3_probe
+  (build/tmp/exit*_probe.py, 7.01 and 7.0) pin the codegen:
+  `if cond then Exit;` lowers to the jcc-over-transfer pair
+  (`jne +2 ; eb` near / `jne +3 ; E9` far - the transfer's size
+  follows the distance), byte-identical to `if cond then goto
+  L;` with L the procedure's own end (YG1 == XP1); a nested if
+  with a FAR join lowers the same pair (`je +3 ; E9`, ZA == ZB),
+  while a near join keeps the bare two-byte jcc (XP2 vs XP3X),
+  so only far-join sites may move to the Exit spelling at all.
+  The main program's `Exit` jumps to the peeled glue's first
+  byte (F5C2h here), and `$S-` no-locals procedures still get
+  frame+epilogue regenerated (the plain pieces' raw frames are
+  dropped by _mark_plain; probe PFRAME). Implemented:
+  `_rewrite_exits` rewrites emitted `goto`/`if ... then goto`
+  rows whose target is an exit (the plain spans' `5D C3`
+  epilogues plus `split.epilogue`'s first address) and
+  `_drop_dead_plabels` drops the orphaned labels; the pass runs
+  per part after the fusions, in both render modes. Measured:
+  the 27-strong main `G0564 = 'WYJSCIE' then goto LF5C2` family
+  now reads `then Exit;` (the bare gotos are unchanged - none
+  targeted an exit), diff tool 21299 and ledger 22307 hold,
+  fast suite 339, full suite green after the cond-goto pin
+  moved to the Exit form. Left (TODO): the free-standing asm
+  pairs (`cmp/str_eq ; jcc +3 ; jmp EXIT`: 23 sites in BOMBKI's
+  pre-entry - 16 string heads currently rendering as far-join
+  nested bodies, 6 numeric pairs, 1 computed) should render as
+  `if <inverse> then Exit;` with the body unindented; the
+  nested far-join bodies need the same rewrite at their
+  emission branches.

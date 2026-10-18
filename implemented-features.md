@@ -1942,3 +1942,21 @@ the same state directly. Default renders are byte-for-byte
 unchanged, and a test pins that the shipped file spells out
 exactly the built-in defaults (drift would silently change
 every run).
+
+Jumps to a procedure's exit render as `Exit`. TPC lowers
+`if cond then Exit;` and `if cond then goto L;` (L the
+procedure's own end) to the same jcc-over-transfer pair into
+the epilogue - probes YG1/XP1 and ZA/ZB in
+build/tmp/exit2_probe.py and build/tmp/exit3_probe.py, on both
+recorded toolchains: `je +3 ; jmp EXIT` with the transfer's
+size following the distance, and a far-join nested if lowers
+identically. `_rewrite_exits` therefore spells every emitted
+`goto`/`if ... then goto` whose target is the regenerated
+epilogue (a plain piece's `pop bp; ret`, the main block's
+peeled glue - see `split_main`) as `Exit;`, and
+`_drop_dead_plabels` removes the orphaned label with it. The
+near-join guarded blocks keep the nested spelling: TPC emits a
+bare two-byte jcc there, so an Exit rewrite would add the
+transfer (probe XP2 vs XP3X). Free-standing asm pairs
+(`cmp ; jcc +3 ; jmp EXIT`) and the string heads' braced
+bodies still await the same treatment (TODO).
