@@ -17,11 +17,21 @@ are recorded in `implemented-features.md`. EXE/TPU evidence is authoritative.
     the compiler regenerates the transfer (BOMBKI 291Ch first
     asm block, then the plain pieces' 3E8Eh/4F53h/548Ah/68BCh
     heads: 9 -> 3 pre db-note sites). Left: the numeric
-    je-over rungs (2A4Ah/2AE7h/745Ch): TPC 7.01 compiles both
-    the folded and the nested and-goto spellings with an
-    inverted skip plus a short jmp (`jne +2; eb`), never the
-    original's direct conditional past the transfer (probes
-    ANDGOTO, VN_ANDGOTO2 in build/tmp/vn_andgoto2_probe.py;
+    dispatch rungs: the construct is IDENTIFIED (2026-10-18) -
+    the region is one or-of-ands compound if with a body, and
+    its disjuncts compile exactly to the artifact's
+    `jl NEXT ; cmp byte [B],1 ; je BODY` pair on both recorded
+    toolchains (probes OR1-OR4 in
+    build/tmp/vn_orofands_probe.py; vision:
+    build/tmp/vision_872e_dispatch.md). Pending: the
+    or-of-ands rendering family (each disjunct an and-chain,
+    its true threaded directly to the body) in the pre-entry
+    paths. Tried and falsified as readings: and-goto folding,
+    nested ifs, twin goto rows, case forms (their dispatch je
+    goes to branch relays or needs register selectors), or
+    chains, exit, ranges - all two-jump or relay forms (VN1-VN8,
+    L1-L5, CG1-CG4, BC1-BC6, CS1-CS5, EX1; ANDGOTO,
+    VN_ANDGOTO2 in build/tmp/vn_andgoto2_probe.py);
     the wrapper trial dropped the notes to 1 in the dispatch
     piece but raised the diffs 21307 -> 22400 against those
     rows, reverted) - the same piece also carries the

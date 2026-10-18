@@ -6594,3 +6594,60 @@ and (25, 0) throughout and are omitted.
   suite green after the ratio pins moved to 2648/1399). Five
   reverse-ModRM uses stay in compare/other expression
   contexts (872Eh dispatch arith, L8780h, two more).
+
+- Dispatch twin rows measured, falsified 2026-10-18: the idea
+  that the renderer could keep the two raw goto rows and get the
+  original's direct conditionals fell too. In the real build
+  `if G01D4 < 700 then goto L8747;` compiles to `jge +2; eb 09`,
+  not the original's `jl`; the byte-perfect ladders elsewhere owe
+  their direct conditionals to the and-BODY guard (the last
+  test's `jccNot END`, probe ANDBODY), not to bare goto rows.
+  Keeping the rows and folding the pair both cost the same two
+  bytes per near rung (measured: 21307 -> 22174 keeping the rows,
+  21307 -> 22400 folding, and removing the fold alone is neutral
+  at 21307), so the dispatch piece (872Eh) stays parked with the
+  0xF1BE compound class: the source form is the open question.
+  Both experiments reverted; the and-goto fold keeps its place
+  with the falsified premise noted in its docstring.
+  METHOD CORRECTION (same day): the analysis above started from
+  the project's prior conclusions and probed only 7.01. Redone
+  as the skill requires: a vision file first
+  (build/tmp/vision_872e_dispatch.md: the region is a level
+  dispatch, guarded transfers to a shared level-up block), the
+  artifact's raw bytes re-read straight from the MZ header
+  (entry CS:IP = 0000:B0CF, image at cparhdr 1326; the region's
+  bytes and the 8BA4h string data match the tools' output), and
+  a structure battery on BOTH recorded toolchains 7.0 and 7.01
+  (build/tmp/vn_fold_probe.py, VN1-VN8; identical bytes):
+  bare goto-if `jne +2; eb`; and-goto and nested `jl skip;
+  jne +2; eb`; twin rows `jge +2; eb`; negated-or and
+  if-else-goto the same two-jump forms; or-goto is the one form
+  that emits DIRECT conditionals (`jl body-relay; ...; je
+  join`, VN5/VN6), whose targets are the body relay and the
+  join, not the artifact's two distinct code targets. {$G+} is
+  invalid on both (Error 17). So the rung's `jl NEXT; ...;
+  je LEVEL` pair is UNREPRODUCED by every tried structure on
+  both recorded toolchains - which refutes those texts, not
+  the structural claim; the open question is the exact
+  construct or a toolchain outside the recorded set. The
+  earlier 7.01-only statements in this log hold on 7.0 too
+  (VN1-VN8 identical).
+  CONSTRUCT IDENTIFIED (same day, oracle-first after the
+  methodology reset): the region is ONE compound if - an or of
+  ands with a body - not a chain of if-gotos:
+    if ((G >= 700) and (B = 1)) or ((G >= 725) and (B = 2))
+       or ... then begin <level-up> end;
+  Probes OR1-OR4 (build/tmp/vn_orofands_probe.py; 7.0 and 7.01
+  identical) compile each disjunct as a direct false exit to the
+  next disjunct plus a DIRECT `je BODY` for the disjunct's true
+  (the last disjunct's true falls into the body): exactly the
+  artifact's `jl NEXT ; cmp byte [B],1 ; je LEVEL` pair with
+  two-byte conditionals. No jump fold is involved and nothing is
+  unprobed - the structure batteries never tried the or-of-ands
+  form. The artifact's arith rungs are computed disjuncts
+  (B + 735 / 2B + 735 with range guards), matching OR4's
+  computed-threshold shape. The renderer currently reads these
+  rows as goto ladders and cascades - the wrong structure; the
+  fix is the or-of-ands rendering family (each disjunct an
+  and-chain, its true threaded directly to the body), after
+  which the 872Eh..8BA4h diff run should collapse.
