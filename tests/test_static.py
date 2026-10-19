@@ -904,8 +904,8 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2346, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
-    assert code_ratio(bundle["_TPD1C0F.PAS"]) == (25, 0)
-    assert code_ratio(bundle["TPD1C71.PAS"]) == (8, 0)
+    assert code_ratio(bundle["_TPD1C0F.PAS"]) == (24, 0)
+    assert code_ratio(bundle["_TPD1C71.PAS"]) == (8, 0)
 
 
 def test_detect_build_matches_sample_exes():
@@ -6905,8 +6905,8 @@ def test_bundle_annotates_stock_unit_match(bombki_bundle):
     bundle = bombki_bundle
     assert "{ stock init match: Crt (" in bundle["_TPD1C0F.PAS"]
     assert "stock init match" not in bundle["TPD0F5D.PAS"]
-    assert "stock init match" not in bundle["TPD1C71.PAS"]
-    assert "{ stock code match: System (" in bundle["TPD1C71.PAS"]
+    assert "stock init match" not in bundle["_TPD1C71.PAS"]
+    assert "{ stock code match: System (" in bundle["_TPD1C71.PAS"]
 
 
 def test_startup_inits_are_in_uses_closure(bombki_bundle, bombki_analysis):
@@ -6915,9 +6915,11 @@ def test_startup_inits_are_in_uses_closure(bombki_bundle, bombki_analysis):
     BOMBKI's startup calls exactly two unit inits: System 1C71h:0000h
     (startup trampoline; stock System TPUs carry no init section, so
     the registry rightly matches nothing) then Crt 1C0Fh:000Dh
-    (stock Crt init). Both targets are in the main uses closure, and
-    the Crt stub itself uses the System stub, so a future
-    initialization section would run them in startup order.
+    (stock Crt init). Both targets are in the main uses closure: Crt
+    as a linked bundle unit, System implicitly from the toolchain -
+    the zero-demand System shim demotes to a doc-only stub, so no
+    emitted source names it and the stub leaves the closure. A
+    future initialization section would run them in startup order.
     """
     from tpdecomp.disasm import disassemble
     from tpdecomp.mz import parse_mz
@@ -6940,10 +6942,14 @@ def test_startup_inits_are_in_uses_closure(bombki_bundle, bombki_analysis):
     bundle = bombki_bundle
     main_uses = next(line for line in bundle["BOMBKI.PAS"].splitlines()
                      if line.startswith("uses "))
-    assert "TPD1C71" in main_uses and "Crt" in main_uses
-    assert "TPD1C0F" not in main_uses
-    assert "TPD1C71" in next(line for line in bundle["_TPD1C0F.PAS"].splitlines()
-                             if line.startswith("uses "))
+    assert "Crt" in main_uses
+    assert "TPD1C71" not in main_uses and "TPD1C0F" not in main_uses
+    # The demoted stubs are documentation only: no uses edge
+    # survives in either (the System shim's was the Crt stub's
+    # only one).
+    assert "uses " not in bundle["_TPD1C0F.PAS"]
+    assert "documentation only: System unit equivalent" \
+        in bundle["_TPD1C71.PAS"]
 
 
 def test_file_argument_implicit_standard_pair():
@@ -7053,9 +7059,12 @@ def test_phantom_system_demand_ledger(bombki_bundle):
     body's raw-tail form), so TPC emits their calls itself and
     the ledger is empty; the prologue/init calls are dropped
     synthetic code (see the file header). Conversions update
-    this ledger entry by entry; at zero the TPD1C71 PAS+OBJ
-    pair still stays in the bundle because the units' OBJs
-    import its publics (pinned, see _demote_unreferenced_system).
+    this ledger entry by entry; at zero demand the TPD1C71
+    PAS+OBJ pair demotes to the doc-only underscore pair
+    (never linked: its own relocations are internal far calls
+    and every other original reference is a source-emitted
+    unit's documentation, not an OMF external), so no bundle
+    file names the stub's publics.
     """
     import re
     from collections import Counter
@@ -7070,8 +7079,11 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 assert match is not None
                 demand[match.group(1)] += 1
     assert dict(demand) == {}
-    assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
-    assert "_TPD1C71.PAS" not in bundle
+    assert "_TPD1C71.PAS" in bundle and "_TPD1C71.OBJ" in bundle
+    assert "TPD1C71.PAS" not in bundle
+    assert "documentation only: System unit equivalent" \
+        in bundle["_TPD1C71.PAS"]
+    assert "{$L _TPD1C71.OBJ}" in bundle["_TPD1C71.PAS"]
 
 
 def test_demote_unreferenced_system():
@@ -7878,7 +7890,7 @@ def test_no_comments_render_is_code_identical(bombki_bundle):
             continue
         assert strip(plain[name]) == strip(default), name
     assert "{ ds:" not in plain["TPD129D.PAS"]
-    assert "{$L TPD1C71.OBJ}" in plain["TPD1C71.PAS"]
+    assert "{$L _TPD1C71.OBJ}" in plain["_TPD1C71.PAS"]
     assert "{$S-" not in plain["BOMBKI.PAS"]
 
 
@@ -7913,12 +7925,33 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["TPD129D.PAS"][11:14] == ["33", "/", "33"]
     assert rows["TPD0F5D.PAS"][:3] == ["561", "0", "100.0"]
     assert rows["TPD1BC4.PAS"][:3] == ["199", "0", "100.0"]
-    assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
+    assert rows["_TPD1C0F.PAS"][:3] == ["24", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
+    # The demoted System shim: original size kept, no linked side,
+    # 7 relocs against 0 (the stub never reaches the link).
+    assert rows["_TPD1C71.PAS"][:3] == ["8", "0", "100.0"]
+    assert rows["_TPD1C71.PAS"][3:6] == ["3456", "/", "-"]
+    assert rows["_TPD1C71.PAS"][8] == "7"
+    assert rows["_TPD1C71.PAS"][10] == "0"
+    assert rows["_TPD1C71.PAS"][12:] == [
+        "[PAS+OBJ", "==", "System", "equiv]"]
     assert rows["BOMBKI.PAS"][:3] == ["2197", "1354", "61.9"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
+    assert extra["System"][3:6] == ["-", "/", "3456"]
+    assert extra["System"][6] == "1C71"
+    # Implicit System: no original side, so no reloc tally either.
+    assert extra["System"][8] == "-"
+    # Byte-perfect: one screen line (no digests there) and both
+    # digests in the project dir, one per file line.
+    import hashlib
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    assert "Decompiled byte-perfect." in report
+    assert "SHA256" not in report
+    assert (out / "byte-perfect.txt").read_text(encoding="ascii") == (
+        f"SHA256 EXE source: {digest}\nSHA256 EXE decomp: {digest}\n")
     # Numeric cores align across rows (markers dangle past them).
     cores = [line.split("  [")[0].rstrip() for line in report.splitlines()
              if line.split() and (line.split()[0] in rows
@@ -7928,11 +7961,19 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
 
 @pytest.mark.slow
 def test_cli_table_without_link_has_dashes(tmp_path, capsys):
-    """--no-ledger prints the same table with dashed link columns."""
+    """--no-ledger prints the same table with dashed link columns.
+
+    No link means no byte-perfect verdict either: a stale
+    byte-perfect.txt from an earlier run is removed.
+    """
     from tpdecomp.cli import main
     out = tmp_path / "bundle"
+    out.mkdir()
+    stale = out / "byte-perfect.txt"
+    stale.write_text("SHA256 EXE source: old\n", encoding="ascii")
     assert main([(Path(__file__).parent / "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix(), "--no-ledger"]) == 0
+    assert not stale.exists()
     report = capsys.readouterr().err
     assert "linked with" not in report
     rows = {}
@@ -7964,6 +8005,138 @@ def test_bundle_table_paints_clean_files_green(capsys):
     assert f"{green}A.PAS" in err
     assert f"{green}BOMBKI.PAS" not in err
     assert "\x1b[97mBOMBKI.PAS" in err
+
+
+def test_stdlib_shim_classification():
+    """Stub grading: doc-only demoted, kept linked, patched real."""
+    from tpdecomp.ledger import stdlib_shim
+    kept_system = ("unit TPD1C71;\n{ System unit segment: binary object "
+                   "kept for linking, never decoded }\ninterface\n"
+                   "procedure TPDR1C71;\n{$L TPD1C71.OBJ}\n"
+                   "implementation\nprocedure TPDR1C71; external;\nend.\n")
+    assert stdlib_shim(kept_system) == ("System", False)
+    demoted_system = ("unit _TPD1C71;\n{ documentation only: System unit "
+                      "equivalent, never linked }\ninterface\n"
+                      "procedure TPDR1C71;\nend.\n")
+    assert stdlib_shim(demoted_system) == ("System", True)
+    demoted_crt = ("unit _TPD1C0F;\n{ documentation only: stdlib Crt "
+                   "equivalent, never linked }\ninterface\nend.\n")
+    assert stdlib_shim(demoted_crt) == ("Crt", True)
+    kept_crt = ("unit TPD1B4C;\n{ stock init match: Crt (7.0, 7.01) }\n"
+                "interface\nprocedure TPDR1B4C;\n"
+                "procedure ClrScr; far;\n{$L TPD1B4C.OBJ}\nimplementation\n"
+                "procedure ClrScr; external;\nend.\n")
+    assert stdlib_shim(kept_crt) == ("Crt", False)
+    patched = ("unit Crt1;\n{ patch Crt.1 }\n"
+               "{ original paragraph 1B4Ch }\ninterface\n"
+               "procedure TPDR1B4C;\nprocedure ClrScr; far;\n"
+               "{$L Crt1.OBJ}\nimplementation\n"
+               "procedure ClrScr; external;\nend.\n")
+    assert stdlib_shim(patched) is None
+    assert stdlib_shim("unit X;\ninterface\nend.\n") is None
+
+
+def test_bundle_table_grades_stdlib_shims(capsys):
+    """Shim rows grade demotion, not byte content.
+
+    A kept System shim (still linked) is red: filename plus the
+    inverted x/non-zero reloc cell, while the equal size and
+    zero diffs stay green. Demoted stdlib stubs (System, Crt,
+    ...) and the implicit System row carry no grading claim and
+    paint entirely white - numbers and marker included - and
+    the link-only row keeps its reloc tally dashed.
+    """
+    from tpdecomp.cli import (_bundle_table, _hue_esc, _BLOCKED_HUE_INDEX,
+                              _CLEAN_HUE_INDEX)
+    from tpdecomp.ledger import LedgerRow
+    kept = ("unit TPD1C71;\n{ System unit segment: binary object kept "
+            "for linking, never decoded }\ninterface\n"
+            "procedure TPDR1C71;\nprocedure TPDR1D49;\n"
+            "{$L TPD1C71.OBJ}\nimplementation\n"
+            "procedure TPDR1C71; external;\n"
+            "procedure TPDR1D49; external;\nend.\n")
+    doc_system = ("unit _TPD1C71;\n{ documentation only: System unit "
+                  "equivalent, never linked }\ninterface\n"
+                  "procedure TPDR1C71;\nend.\n")
+    doc_crt = ("unit _TPD1C0F;\n{ documentation only: stdlib Crt "
+               "equivalent, never linked }\ninterface\nend.\n")
+    files = {"TPD1C71.PAS": kept, "TPD1C71.OBJ": b"obj",
+             "_TPD1C71.PAS": doc_system, "_TPD1C71.OBJ": b"obj",
+             "_TPD1C0F.PAS": doc_crt, "_TPD1C0F.OBJ": b"obj"}
+    rows = [LedgerRow("TPD1C71.PAS", 3456, 3456, 0x1C71, 0, 7, 7),
+            LedgerRow("_TPD1C71.PAS", 3456, None, None, None, 7, 0),
+            LedgerRow("_TPD1C0F.PAS", 1568, 1568, 0x1C0F, 0, 4, 4),
+            LedgerRow("System", None, 3456, 0x1C71, None, None, None)]
+    _bundle_table(files, rows, color=True)
+    err = capsys.readouterr().err
+    green = _hue_esc(_CLEAN_HUE_INDEX)
+    red = _hue_esc(_BLOCKED_HUE_INDEX)
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", err)
+    kept_line = next(line for line in err.splitlines()
+                     if "TPD1C71.PAS" in line and "_TPD1C71" not in line)
+    assert f"{red}TPD1C71.PAS" in kept_line
+    # Filename plus the inverted 7 / 7 reloc cell; the equal
+    # size and zero diffs stay green.
+    assert kept_line.count(red) == 2
+    doc_line = next(line for line in err.splitlines()
+                    if "_TPD1C71.PAS" in line)
+    # Demoted System stub: the whole row (marker included) is white.
+    assert f"\x1b[97m_TPD1C71.PAS" in doc_line
+    assert green not in doc_line and red not in doc_line
+    crt_line = next(line for line in err.splitlines()
+                    if "_TPD1C0F.PAS" in line)
+    # Demoted non-System shims are white too, even when the real
+    # linked unit pairs with the stub.
+    assert f"\x1b[97m_TPD1C0F.PAS" in crt_line
+    assert green not in crt_line and red not in crt_line
+    # The link-only implicit row paints entirely white too and
+    # keeps no reloc tally.
+    raw_system = next(line for line in err.splitlines()
+                      if re.sub(r"\x1b\[[0-9;]*m", "", line)
+                      .lstrip().startswith("System"))
+    assert f"\x1b[97mSystem" in raw_system
+    assert green not in raw_system and red not in raw_system
+    system_line = next(line for line in plain.splitlines()
+                       if line.lstrip().startswith("System"))
+    assert system_line.split()[8] == "-"
+
+
+def test_bundle_table_marks_partial_pas_red(capsys):
+    """Every <100% pas share paints red; 100% stays green."""
+    from tpdecomp.cli import (_bundle_table, _hue_esc, _BLOCKED_HUE_INDEX,
+                              _CLEAN_HUE_INDEX)
+    from tpdecomp.ledger import LedgerRow
+    files = {"PART.PAS": "begin\n  asm\n  end;\nend.\n",
+             "FULL.PAS": "begin\n  X := 1;\nend.\n"}
+    rows = [LedgerRow("PART.PAS", 10, 10, 0, 0, 1, 1),
+            LedgerRow("FULL.PAS", 10, 10, 0, 0, 1, 1)]
+    _bundle_table(files, rows, color=True)
+    err = capsys.readouterr().err
+    red = _hue_esc(_BLOCKED_HUE_INDEX)
+    green = _hue_esc(_CLEAN_HUE_INDEX)
+    part = next(line for line in err.splitlines() if "PART.PAS" in line)
+    full = next(line for line in err.splitlines() if "FULL.PAS" in line)
+    assert f"{red} 50.0" in part
+    assert f"{green}100.0" in full
+
+
+def test_byte_perfect_report_green_message(tmp_path, capsys):
+    """The verdict is one plain green line; digests stay in the file."""
+    import hashlib
+    from tpdecomp.cli import (_report_byte_perfect, _hue_esc,
+                              _CLEAN_HUE_INDEX)
+    data = b"MZ" + bytes(range(64))
+    _report_byte_perfect(data, data, tmp_path, color=True)
+    err = capsys.readouterr().err
+    green = _hue_esc(_CLEAN_HUE_INDEX)
+    assert err == f"{green}Decompiled byte-perfect.\x1b[0m\n"
+    assert "SHA256" not in err
+    digest = hashlib.sha256(data).hexdigest()
+    assert (tmp_path / "byte-perfect.txt").read_text(encoding="ascii") == (
+        f"SHA256 EXE source: {digest}\nSHA256 EXE decomp: {digest}\n")
+    # Plain terminal: the same message without escape codes.
+    _report_byte_perfect(data, data, tmp_path, color=False)
+    assert capsys.readouterr().err == "Decompiled byte-perfect.\n"
 
 
 def test_stock_markers_grade_partial_vs_pinned():
@@ -8903,7 +9076,8 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     # The carve hosts the globals here, so the unit owns its
     # cells and no longer qualifies the former host TPD1BC4.
     assert "TPD1BC4." in unit
-    assert "uses Crt, TPD1C71, TPD1BC4;" in unit
+    assert "uses Crt, TPD1BC4;" in unit
+    assert "TPD1C71" not in unit
     assert "{$L TPD129D.OBJ}" not in unit
     assert "TPD129D.OBJ" not in bundle
     # 41 `or` headers plus 196 `and`-fused headers (each fusion
@@ -8997,7 +9171,8 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
     # The carve moved the template's cells into the last unit, so
     # 0F5D names TPD1BC4 qualified and the TPD129D edge is gone.
     assert "TPD1BC4." in unit
-    assert "uses TPD129D, TPD1C71, TPD1BC4;" in unit
+    assert "uses TPD129D, TPD1BC4;" in unit
+    assert "TPD1C71" not in unit
     assert "{$L TPD0F5D.OBJ}" not in unit
     assert "TPD0F5D.OBJ" not in bundle
     assert unit.count("WriteLn(") == 126
@@ -9203,8 +9378,9 @@ def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
 
     BOMBKI's 1D49h tail joins the System object with its TPDR name
     kept as an extra public (existing fixups link unchanged), the
-    main uses clause drops the filler unit, and the System stub
-    carries the never-decoded note. Extra publics also validate.
+    main uses clause drops the filler unit, and the zero-demand
+    System stub demotes to the doc-only note (never linked).
+    Extra publics also validate.
     """
     from tpdecomp.omf import make_binary_object
     from tpdecomp.project import reconstruct_bundle
@@ -9212,11 +9388,12 @@ def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
     bundle = bombki_bundle
     assert "TPD1D49.PAS" not in bundle
     assert "TPD1D49.OBJ" not in bundle
-    assert b"TPDR1D49" in bundle["TPD1C71.OBJ"]
+    assert b"TPDR1D49" in bundle["_TPD1C71.OBJ"]
     main = bundle["BOMBKI.PAS"]
-    assert "uses TPD1C71, Crt, TPD1BC4, TPD129D, TPD0F5D;" in main
-    assert "never decoded" in bundle["TPD1C71.PAS"]
-    host_stub = bundle["TPD1C71.PAS"]
+    assert "uses Crt, TPD1BC4, TPD129D, TPD0F5D;" in main
+    assert "documentation only: System unit equivalent" \
+        in bundle["_TPD1C71.PAS"]
+    host_stub = bundle["_TPD1C71.PAS"]
     assert "procedure TPDR1D49;\n" in host_stub
     assert "procedure TPDR1D49; external;\n" in host_stub
     decoded_interface = bundle["TPD1BC4.PAS"]
@@ -11142,7 +11319,10 @@ def test_ledger_pairs_bundle_files_to_segments(bombki_bundle):
     naming every linked segment at its original paragraph, so
     masking and pairing are measured without DOSBox: main and
     game units pair by bundle name, the doc-only Crt stub by
-    its real name, and the filler emits no row.
+    its real name, and the demoted System stub pairs with
+    nothing - its row keeps the original segment only, while
+    the implicit System keeps the link-only row. The filler
+    emits no row.
     """
     from tpdecomp.ledger import build_ledger
     from tpdecomp.mapfile import LinkMap
@@ -11153,7 +11333,7 @@ def test_ledger_pairs_bundle_files_to_segments(bombki_bundle):
     mz = parse_mz(data)
     paras = [start for start, _ in mz.relocation_segment_ranges()]
     names = {0x0000: "Bombki", 0x0F5D: "TPD0F5D", 0x129D: "TPD129D",
-             0x1BC4: "TPD1BC4", 0x1C0F: "Crt", 0x1C71: "TPD1C71"}
+             0x1BC4: "TPD1BC4", 0x1C0F: "Crt", 0x1C71: "System"}
     link_map = LinkMap({para: names[para] for para in paras
                         if para in names}, {})
     rows = build_ledger(data, bundle, data, link_map)
@@ -11163,18 +11343,31 @@ def test_ledger_pairs_bundle_files_to_segments(bombki_bundle):
     assert by_file["TPD0F5D.PAS"].orig_size == 13312
     assert by_file["TPD129D.PAS"].orig_size == 37488
     assert by_file["TPD1BC4.PAS"].orig_size == 1200
-    assert by_file["TPD1C71.PAS"].orig_size == 3456
+    assert by_file["_TPD1C71.PAS"].orig_size == 3456
+    assert by_file["_TPD1C71.PAS"].linked_size is None
+    assert by_file["_TPD1C71.PAS"].new_relocs == 0
+    system = by_file["System"]
+    assert system.orig_size is None and system.linked_size == 3456
+    assert system.linked_para == 0x1C71
+    assert system.orig_relocs is None and system.new_relocs is None
     assert by_file["_TPD1C0F.PAS"].orig_size == 1568
     assert by_file["_TPD1C0F.PAS"].linked_para == 0x1C0F
     assert all(row.content_diffs == 0 for row in rows
                if row.content_diffs is not None)
     assert all(row.linked_size == row.orig_size for row in rows
-               if row.linked_size is not None)
+               if row.linked_size is not None and row.orig_size is not None)
     assert not [row for row in rows if "1D49" in row.filename]
 
 
 def test_ledger_marks_link_only_segments(bombki_bundle):
-    """Linked CODE segments with no original counterpart get bare rows."""
+    """Linked CODE segments with no original counterpart get bare rows.
+
+    The stand-in MAP names the System paragraph by its real unit
+    and the 1D49h filler as an extra segment; neither pairs with
+    a bundle file, so both rows carry no original side - and no
+    reloc tally either (a link-only segment has nothing to
+    compare against).
+    """
     from tpdecomp.ledger import build_ledger
     from tpdecomp.mapfile import LinkMap
     from tpdecomp.mz import parse_mz
@@ -11184,14 +11377,19 @@ def test_ledger_marks_link_only_segments(bombki_bundle):
     mz = parse_mz(data)
     paras = [start for start, _ in mz.relocation_segment_ranges()]
     names = {0x0000: "Bombki", 0x0F5D: "TPD0F5D", 0x129D: "TPD129D",
-             0x1BC4: "TPD1BC4", 0x1C0F: "Crt", 0x1C71: "TPD1C71",
-             0x1D49: "System"}
+             0x1BC4: "TPD1BC4", 0x1C0F: "Crt", 0x1C71: "System",
+             0x1D49: "Filler"}
     link_map = LinkMap({para: names[para] for para in paras
                         if para in names}, {})
     rows = build_ledger(data, bundle, data, link_map)
-    extra = next(row for row in rows if row.filename == "System")
+    extra = next(row for row in rows if row.filename == "Filler")
     assert extra.orig_size is None and extra.linked_size == 96
     assert extra.linked_para == 0x1D49
+    assert extra.orig_relocs is None and extra.new_relocs is None
+    system = next(row for row in rows if row.filename == "System")
+    assert system.orig_size is None and system.linked_size == 3456
+    assert system.linked_para == 0x1C71
+    assert system.new_relocs is None
 
 
 def test_chunk_writeln_demand_and_disjointness(bombki_analysis):

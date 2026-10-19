@@ -7220,6 +7220,59 @@ and (25, 0) throughout and are omitted.
     honors that docstring line (capped at 600 s) for batteries
     that legitimately run several bounded emulator sessions.
   The sweep record is build/tmp/_probe_runs/results.tsv.
+- CLI shim grading + byte-perfect report 2026-10-19: the System
+  stub's demotion check now follows its stated pin rule. Only
+  linked-OBJ OMF externals pin a System-kind unit: source-emitted
+  units' original relocation words are documentation (their
+  converted statements resolve against the implicit unit), and the
+  system segment's own relocations are internal far calls. BOMBKI's
+  zero-demand shim now demotes to the `_TPD1C71` doc-only pair (the
+  main's uses edge is stripped), and the rebuilt EXE stays
+  byte-identical: raw compare 0/141264 on both build paths. Because
+  BOMBKI now links no OBJ at all, `compile_all`/`compile_make` key
+  `/GD` on `objects is not None` (an empty object dict still wants
+  the linker MAP), which keeps the ledger and the trial-link test
+  supplied.
+  Ledger: link-only rows carry no reloc tally (None, printed as a
+  wide `-`); the demoted System stub keeps its original segment but
+  pairs with nothing (the implicit System keeps its own link-only
+  row); the new `stdlib_shim` helper classifies demoted vs linked
+  stubs (patched renamed units are real units, not shims). CLI
+  coloring: a still-linked shim filename is red, the System shim's
+  reloc cell inverts (x/0 green, x/non-zero red), every demoted
+  stdlib row and the implicit System row paint entirely white
+  (cells and marker), and every `<100%` `%pas` cell is red (100.0
+  stays green, dashes neutral).
+  A byte-identical link prints `Decompiled byte-perfect.` after the
+  ledger in the regular clean green (no rainbow, no digest text on
+  screen) and writes two lines to `byte-perfect.txt` (SHA256 EXE source /
+  SHA256 EXE decomp, no ANSI codes); a non-perfect or ledger-less run
+  removes the stale file. OTCHLAN re-checked: its foreign-build
+  System shim stays pinned and linked, so `TPD1BAE.PAS` now paints
+  red with a red 7/7 reloc cell while `_TPD1B44.PAS` (demoted Dos)
+  and the implicit `System` row are white; no byte-perfect line
+  (the rebuilt main still differs).
+  The two TP-7.0-only DOSBox tests (the native WriteLn literal
+  record and the BOMBKI named rebuild) now pin their compiler via
+  indirect `tp` parametrization instead of shipping 5.5 skip
+  variants, so the full suite reports no skips.
+  Pins and tests: `_TPD1C0F` ratio 25 -> 24 after the uses strip
+  (the main and both game units drop the stub from their uses
+  clauses); `_TPD1C71` bundle names, the trial-link System
+  mapping/pin, ledger rows and the CLI ratio test updated; new
+  `test_stdlib_shim_classification`,
+  `test_bundle_table_grades_stdlib_shims`,
+  `test_bundle_table_marks_partial_pas_red` and
+  `test_byte_perfect_report_green_message`.
+  Probes `dropfull`/`dropphantom` rebuilt from the demoted stub
+  (their 1869-ref premise retired) and pass; a targeted sweep of the
+  49 bundle-compiling probes ran 47 clean, with `carve2/diag.py`
+  tripping its now-stale "at least one diff range" premise (BOMBKI
+  rebuilds 0 diffs) and `param_roundtrip.py` missing the
+  `PARAM.EXE` producer that a full alphabetical sweep runs first.
+  Suite: `pytest -m ""` 442 passed, no skips; fast 345 passed, 99
+  deselected. Smoke: BOMBKI `--only-main` 1.9 s (baseline 13.0 s),
+  OTCHLAN 4.4 s (baseline 5.1 s). `git diff --check` clean.
 - Probe archive scope 2026-10-19: dropped the 394 probes that
   strictly depend on the two test images (BOMBKI.EXE,
   OTCHLAN.EXE): every probe that reads `tests/<game>.EXE`

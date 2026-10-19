@@ -18,7 +18,10 @@ linked first when a toolchain and DOSBox-X are available
 combined table follows: per file, pascal/asm/%pas columns
 plus the link ledger (original segment size, linked size
 and paragraph, reloc-masked differing bytes, relocation
-counts either side).
+counts either side). A link that reproduces the input file
+byte for byte prints `Decompiled byte-perfect.` below the
+table and writes both SHA-256 digests to `byte-perfect.txt`
+in the project directory.
 
 ## Configuration
 Decompiling is an inverted many-to-one problem - many equivalent

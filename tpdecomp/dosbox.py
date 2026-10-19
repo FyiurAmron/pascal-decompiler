@@ -53,7 +53,9 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
 
     Returns {OUTPUT_FILE_NAME: bytes} for every .EXE/.TPU/.MAP produced; a missing entry
     means the compiler rejected the source (its `NAME.LOG` is returned under that key).
-    Object-linked projects compile with /GD so the linker MAP file is produced.
+    An `objects` dict (even an empty one) selects the object-linked mode:
+    /GD is passed so the linker MAP file is produced; None leaves the
+    plain source-only build.
     Recorded toolchain files that mismatch their SHA pin fail loudly.
     """
     tp = compiler_dir(version)
@@ -79,7 +81,8 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
         lines = []
         for name, text in sources.items():
             (work / f"{name}.PAS").write_bytes(text.replace("\n", "\r\n").encode("latin1"))
-            lines.append(f"tpc{' /GD' if objects else ''} {name}.PAS > {name}.LOG")
+            lines.append(f"tpc{' /GD' if objects is not None else ''} "
+                         f"{name}.PAS > {name}.LOG")
         conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n" \
                f"mount c {work}\nc:\n" + "\n".join(lines) + "\nexit\n"
         (work / "run.conf").write_text(conf)
@@ -140,7 +143,7 @@ def compile_make(version: str, sources: Dict[str, str], main: str,
                 shutil.copy(f, work / f.name)
         for name, text in sources.items():
             (work / f"{name}.PAS").write_bytes(text.replace("\n", "\r\n").encode("latin1"))
-        flag = " /GD" if objects else ""
+        flag = " /GD" if objects is not None else ""
         conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n" \
                f"mount c {work}\nc:\ntpc /M{flag} {main}.PAS > {main}.LOG\nexit\n"
         (work / "run.conf").write_text(conf)

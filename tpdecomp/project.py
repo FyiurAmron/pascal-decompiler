@@ -1853,7 +1853,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # System-kind units referenced from linked OBJs' OMF externals
     # can never demote (verbatim bytes no conversion spells away):
     # pin their names for the demand pass below. Demoted OBJs
-    # never link, so their references pin nothing.
+    # never link, a source-emitted unit's original relocation words
+    # are documentation (its converted statements resolve against
+    # the implicit unit), and a system segment's own relocations
+    # are internal far calls (the stock System calls itself), so
+    # only other linked segments' references pin it.
     owner_of: Dict[str, int] = {}
     for para, (_, symbol) in code_units.items():
         owner_of.setdefault(symbol, para)
@@ -1861,13 +1865,14 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             owner_of.setdefault(public, para)
     pinned: Set[str] = set()
     for para, relocs in segment_relocations.items():
-        if para in demoted:
+        if para in demoted or para in decoded_units:
             continue
         for symbol in relocs.values():
             if symbol is None:
                 continue
             owner = owner_of.get(symbol)
-            if owner is not None and kinds.get(owner) == "system":
+            if owner is not None and owner != para \
+                    and kinds.get(owner) == "system":
                 pinned.add(code_units[owner][0])
     files = _demote_unreferenced_system(files, code_units, kinds,
                                          extra_publics, pinned)

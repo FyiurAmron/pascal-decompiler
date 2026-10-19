@@ -67,10 +67,13 @@ def test_pascal_shortstring_data_literal_compiles(tp):
     assert raw in parse_mz(output["STRINGDB.EXE"]).image
 
 
+@pytest.mark.parametrize("tp", ["7.0"], indirect=True)
 def test_pascal_writeln_literal_character_codes_compile(tp):
-    """A native WriteLn literal may mix quoted runs and #byte codes."""
-    if tp[0] != "7.0":
-        pytest.skip("the native pre-entry WriteLn emitter targets TP 7.0")
+    """A native WriteLn literal may mix quoted runs and #byte codes.
+
+    TP 7.0 only: the hoisted literal-record shape below is the
+    7.0 emitter's.
+    """
     source = ("program LITESC;\nvar T: Text;\nbegin\n"
               "  WriteLn(T, 'A'#1'B'#128#255);\nend.\n")
     output = dosbox.compile_all(tp[0], {"LITESC": source})
@@ -1389,13 +1392,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     for start_para, _ in original.relocation_segment_ranges()[1:]:
         if kinds.get(start_para) == "filler":
             continue
-        if f"_TPD{start_para:04X}.PAS" in bundle:
+        if f"_TPD{start_para:04X}.PAS" in bundle \
+                and start_para != original_system_seg:
             continue
         # The System paragraph links under the toolchain's own
-        # `System` segment: the stub's OBJ carries that SEGDEF name
-        # (its bytes are the stock System, see the stub's
-        # `stock code match` line), and once no emitted source names
-        # the stub's publics TPC supplies the helpers implicitly.
+        # `System` segment: the zero-demand stub demotes to the
+        # underscore doc-only pair (never linked), and TPC supplies
+        # the stock helpers implicitly.
         base_name = "System" if start_para == original_system_seg \
             else f"TPD{start_para:04X}"
         linked_segments[start_para] = next(
@@ -1403,12 +1406,17 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
             if name == base_name)
     # Demoted standard-library units link as the real thing under
     # their own names; their offsets come from the link itself.
+    # The System paragraph is not a substitution target: it keeps
+    # its own masked byte-window check below (the implicit unit
+    # has no per-call interface to rebind here).
     real_segments = {}
     for filename, contents in bundle.items():
         if filename.startswith("_TPD") and filename.endswith(".PAS"):
             real = doc_only_name(contents)
             if real:
                 para = int(filename[4:8], 16)
+                if para == original_system_seg:
+                    continue
                 real_segments[para] = next(
                     segment for segment, segname in map_segments.items()
                     if segname == real)
@@ -1705,7 +1713,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     for index, (start_para, end_para) in enumerate(ranges):
         if kinds.get(start_para) == "filler":
             continue
-        if start_para in real_segments:
+        if start_para in real_segments and start_para != original_system_seg:
             continue
         while index + 1 < len(ranges) and kinds.get(ranges[index + 1][0]) == "filler":
             end_para = ranges[index + 1][1]
@@ -1974,13 +1982,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                 converted_counts
         start = linked_segment * 16
         if unit == "TPD1C71":
-            # The System paragraph now links the toolchain's own
-            # stock System (no emitted source names the stub's
-            # publics, so its OBJ segment is not pulled in): its
-            # code is byte-identical to the original's System
-            # segment up to relocation words, which follow the link
-            # (the System data segment moves), so compare the whole
-            # original segment window with relocations masked.
+            # The demoted System stub never reaches the linker; the
+            # paragraph links the toolchain's own stock System
+            # (same 3456 bytes): its code is byte-identical to the
+            # original's System segment up to relocation words,
+            # which follow the link (the System data segment moves),
+            # so compare the whole original segment window with
+            # relocations masked.
             end_para = next(end for begin, end in ranges
                             if begin == original_system_seg)
             orig_lo = original_system_seg * 16
@@ -2165,12 +2173,14 @@ def test_frame_recovery_matches_declared_signatures():
         assert got == want, f"{name}: {got}"
 
 
+@pytest.mark.parametrize("tp", ["7.0"], indirect=True)
 def test_bombki_bundle_system_names_keep_bytes(tp):
     """System names are comments only: the named project rebuilds
-    the byte-identical EXE (readability without byte cost)."""
+    the byte-identical EXE (readability without byte cost).
+
+    TP 7.0 only: the BOMBKI input is a 7.0 artifact.
+    """
     from tpdecomp.tpu import load_system_symbols
-    if tp[0] != "7.0":
-        pytest.skip("BOMBKI.EXE is a TP 7.0 artifact")
     syms = load_system_symbols()
     if not syms:
         pytest.skip("bundled TP 7.0 symbols unavailable")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import colorsys
+import hashlib
 import os
 import re
 import sys
@@ -12,7 +13,8 @@ from pathlib import Path
 from .config import apply_config, load_config
 from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
-from .ledger import doc_only_name, link_ledger, unit_stock_marker
+from .ledger import (doc_only_name, link_ledger_with_image, stdlib_shim,
+                     unit_stock_marker)
 from .project import reconstruct_bundle
 from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
@@ -163,7 +165,17 @@ def _bundle_table(files, rows, color: bool = False,
     reports bare `converted / total` located spans per unit,
     padded and spaced like the size column, in red while a
     blocking gate parks it; files without span data
-    (programs, stubs, data units) show a dash.
+    (programs, stubs, data units) show a dash. The `%pas` cell
+    reads red for any share below 100.0 (green at 100.0 for a
+    decoded file); a demoted row stays white.
+    Standard-library shim filenames grade demotion instead of
+    byte content: red while the bundle still links the stub. A
+    demoted stdlib stub and the implicit System row paint
+    entirely white (cells and marker): neither carries a
+    grading claim. The System shim's reloc cell inverts the
+    usual rule - green at x/0, red at x/non-zero - and the
+    implicit System's link-only row carries no reloc tally at
+    all.
     """
     from .ledger import tpu_shadowed
     names = sorted(fn for fn in files
@@ -185,8 +197,8 @@ def _bundle_table(files, rows, color: bool = False,
         if row is not None:
             orig_w = max(orig_w, len(_cell(row.orig_size)))
             linked_w = max(linked_w, len(_cell(row.linked_size)))
-            reloc_o_w = max(reloc_o_w, len(str(row.orig_relocs)))
-            reloc_n_w = max(reloc_n_w, len(str(row.new_relocs)))
+            reloc_o_w = max(reloc_o_w, len(_cell(row.orig_relocs)))
+            reloc_n_w = max(reloc_n_w, len(_cell(row.new_relocs)))
         hit = (census or {}).get(filename)
         if hit is not None:
             spans_c_w = max(spans_c_w, len(str(hit[0])))
@@ -203,14 +215,19 @@ def _bundle_table(files, rows, color: bool = False,
         else:
             # Each side space-padded from the left so the
             # slashes align top-to-bottom down the column.
+            if row.orig_relocs is None and row.new_relocs is None:
+                reloc_cell = f"{'-':>{reloc_o_w + 3 + reloc_n_w}}"
+            else:
+                reloc_cell = (
+                    f"{_cell(row.orig_relocs):>{reloc_o_w}} / "
+                    f"{_cell(row.new_relocs):>{reloc_n_w}}")
             ledger = [
                 f"{_cell(row.orig_size):>{orig_w}} / "
                 f"{_cell(row.linked_size):>{linked_w}}",
                 f"{row.linked_para:04X}" if row.linked_para is not None
                 else "-",
                 _cell(row.content_diffs),
-                f"{row.orig_relocs:>{reloc_o_w}} / "
-                f"{row.new_relocs:>{reloc_n_w}}",
+                reloc_cell,
             ]
         hit = census.get(filename)
         if hit is None:
@@ -243,6 +260,18 @@ def _bundle_table(files, rows, color: bool = False,
         cell.ljust(widths[pos]) if pos == 0 else cell.rjust(widths[pos])
         for pos, cell in enumerate(header))]
     for cells, marker in body:
+        filename = cells[0].strip()
+        if color and _white_row(files, by_row.get(filename), filename):
+            # No grading claim: paint every cell (and the marker)
+            # white, overriding the shim/reloc rules below.
+            painted = [_white(cell.ljust(widths[pos]) if pos == 0
+                              else cell.rjust(widths[pos]))
+                       for pos, cell in enumerate(cells)]
+            line = "  " + "  ".join(painted)
+            if marker:
+                line += "  " + _white(marker)
+            lines.append(line)
+            continue
         painted = []
         for pos, cell in enumerate(cells):
             padded = cell.ljust(widths[pos]) if pos == 0 \
@@ -250,7 +279,13 @@ def _bundle_table(files, rows, color: bool = False,
             if pos == 0:
                 if color:
                     row = by_row.get(cell.strip())
-                    if row is not None and row.content_diffs == 0:
+                    shim = _shim_at(files, cell.strip())
+                    if shim is not None:
+                        # A kept standard-library shim still links:
+                        # red (demoted rows took the white path).
+                        painted.append(_hue_text(padded,
+                                                 _BLOCKED_HUE_INDEX))
+                    elif row is not None and row.content_diffs == 0:
                         painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
                     else:
                         painted.append(_white(padded))
@@ -270,6 +305,10 @@ def _bundle_table(files, rows, color: bool = False,
                     continue
             elif pos == 3 and cell == "100.0" and not marker:
                 painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
+                continue
+            elif pos == 3 and cell not in ("100.0", "-"):
+                # Any partial Pascal emission reads red.
+                painted.append(_hue_text(padded, _BLOCKED_HUE_INDEX))
                 continue
             else:
                 row = by_row.get(cells[0].strip())
@@ -291,13 +330,30 @@ def _bundle_table(files, rows, color: bool = False,
                         painted.append(
                             _hue_text(padded, _BLOCKED_HUE_INDEX))
                         continue
-                if row is not None and pos == relocs_i \
-                        and row.orig_relocs == row.new_relocs:
-                    painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
-                    continue
                 if row is not None and pos == relocs_i:
-                    painted.append(_hue_text(padded, _BLOCKED_HUE_INDEX))
-                    continue
+                    shim = _shim_at(files, cells[0].strip())
+                    if shim is not None and shim[0] == "System":
+                        # Inverted for the System shim: green at
+                        # x/0 (the stub stays out of the link),
+                        # red while the link still pulls it in.
+                        painted.append(_hue_text(
+                            padded, _CLEAN_HUE_INDEX
+                            if row.new_relocs == 0
+                            else _BLOCKED_HUE_INDEX))
+                        continue
+                    if row.orig_relocs is None \
+                            and row.new_relocs is None:
+                        # Link-only segment: no original side to
+                        # compare, so the tally stays neutral.
+                        pass
+                    elif row.orig_relocs == row.new_relocs:
+                        painted.append(_hue_text(padded,
+                                                 _CLEAN_HUE_INDEX))
+                        continue
+                    else:
+                        painted.append(_hue_text(padded,
+                                                 _BLOCKED_HUE_INDEX))
+                        continue
             painted.append(_hue_text(padded, _NUMBER_HUE_INDEX))
         line = "  " + "  ".join(painted)
         if marker:
@@ -310,6 +366,52 @@ def _bundle_table(files, rows, color: bool = False,
 def _cell(value) -> str:
     """A ledger number cell, dashed when the link has no value."""
     return str(value) if value is not None else "-"
+
+
+def _shim_at(files, filename: str) -> Optional[Tuple[str, bool]]:
+    """Standard-library shim behind a bundle file, else None.
+
+    Returns (library, demoted); see ledger.stdlib_shim.
+    """
+    text = files.get(filename)
+    return stdlib_shim(text) if isinstance(text, str) else None
+
+
+def _white_row(files, row, filename: str) -> bool:
+    """Rows with no grading claim: demoted stubs and implicit System.
+
+    A demoted stdlib stub never links, and the implicit System
+    row has no original side; neither can be graded, so both
+    paint entirely white instead of carrying green/red cells
+    (see _bundle_table).
+    """
+    shim = _shim_at(files, filename)
+    if shim is not None and shim[1]:
+        return True
+    return (row is not None and row.orig_size is None
+            and filename.lower() == "system")
+
+
+def _report_byte_perfect(original: bytes, rebuilt: bytes,
+                         directory: Path, color: bool) -> None:
+    """Announce an exact rebuild and record both digests.
+
+    Called only when the linked EXE equals the input byte for
+    byte. The screen gets one green line; the digests land in
+    `byte-perfect.txt` under the project directory, one per
+    line, with no ANSI codes. A run that is not byte-perfect
+    removes the stale file, so the artifact always describes
+    the latest build.
+    """
+    orig_sha = hashlib.sha256(original).hexdigest()
+    new_sha = hashlib.sha256(rebuilt).hexdigest()
+    head = "Decompiled byte-perfect."
+    if color:
+        head = _hue_text(head, _CLEAN_HUE_INDEX)
+    print(head, file=sys.stderr)
+    (directory / "byte-perfect.txt").write_text(
+        f"SHA256 EXE source: {orig_sha}\nSHA256 EXE decomp: {new_sha}\n",
+        encoding="ascii")
 
 
 def _object_marker(files, filename: str) -> str:
@@ -499,10 +601,12 @@ def main(argv=None) -> int:
                 data, True if a.yes else False if a.no else None)
             if a.no_ledger:
                 rows, version, note = None, None, None
+                linked_exe = None
             else:
                 if a.verbose:
                     log("ledger: linking bundle (minting patched TPUs)")
-                rows, version, note, files = link_ledger(data, files)
+                (rows, version, note, files,
+                 linked_exe) = link_ledger_with_image(data, files)
                 # `files` now carries minted patched TPUs with
                 # their wrappers underscored (see
                 # project.apply_minted_tpus): the TPU is the
@@ -524,6 +628,13 @@ def main(argv=None) -> int:
             elif note is not None:
                 print(f"  ledger skipped: {note}", file=sys.stderr)
             _bundle_table(files, rows, color, census=unit_census)
+            # A stale byte-perfect.txt must not outlive the build it
+            # described: the artifact tracks the latest link only.
+            record = directory / "byte-perfect.txt"
+            if linked_exe is not None and linked_exe == data:
+                _report_byte_perfect(data, linked_exe, directory, color)
+            elif record.exists():
+                record.unlink()
             return 0
         text = reconstruct(data, a.input, far_names=symbols, progress=log)
     except (NotImplementedError, ValueError) as e:

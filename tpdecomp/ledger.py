@@ -6,11 +6,13 @@ segment size after compilation, the linked paragraph (start
 offset after linking), the content-differing byte count with
 relocation-site words masked on both sides (those legitimately
 move with the link), and the relocation counts either side.
-Linked CODE segments with no original counterpart (the
-implicit System alongside a still-bundled phantom) get rows
-with no original size. Doc-only stubs (`_TPDxxxx`) report
-their real counterpart through the `stdlib ... equivalent`
-note, exactly as the bundle gate resolves it.
+Linked CODE segments with no original counterpart (the implicit
+System next to a demoted stub) get rows with no original size
+and no reloc tally - there is nothing to compare against.
+Doc-only stubs (`_TPDxxxx`) report their real counterpart
+through the `stdlib ... equivalent` note, exactly as the
+bundle gate resolves it; the System stub pairs with nothing
+(the toolchain supplies that unit implicitly).
 """
 from __future__ import annotations
 
@@ -159,6 +161,27 @@ def doc_only_name(contents: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def stdlib_shim(contents: str) -> Optional[Tuple[str, bool]]:
+    """(library, demoted) for a standard-library equivalence stub.
+
+    A shim documents a stock unit instead of contributing code.
+    Demoted shims carry the `documentation only: ...` header and
+    never link (underscore files, excluded from the link);
+    linked shims keep the binary-object header plus a stock
+    equivalence marker. Patched renamed units (Crt1) are real
+    units, not shims, and return None.
+    """
+    name = doc_only_name(contents)
+    if name is not None:
+        return name, True
+    if _SYSTEM_KEPT in contents:
+        return "System", False
+    if unit_stock_marker(contents).endswith(" equiv]"):
+        units = stock_evidence_units(contents)
+        return (units[0] if units else "?"), False
+    return None
+
+
 @dataclass(frozen=True)
 class LedgerRow:
     filename: str               # bundle file the row reports on
@@ -166,8 +189,8 @@ class LedgerRow:
     linked_size: Optional[int]  # linked segment size, None when unlinked
     linked_para: Optional[int]  # linked paragraph, None when unlinked
     content_diffs: Optional[int]  # reloc-masked differing bytes
-    orig_relocs: int            # relocation sites held, original
-    new_relocs: int             # relocation sites held, rebuilt
+    orig_relocs: Optional[int]  # relocation sites held, original
+    new_relocs: Optional[int]   # relocation sites held, rebuilt
 
 
 def masked_diffs(orig: bytes, orig_sites: List[int],
@@ -226,12 +249,11 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
     def pair(orig_para: Optional[int], link_para: Optional[int],
              filename: str) -> None:
         if orig_para is None or orig_para not in orig_ranges:
-            fresh = []
-            if link_para is not None and link_para in new_ranges:
-                size = (new_ranges[link_para] - link_para) * 16
-                fresh = _sites(new_mz.relocs, link_para * 16, size)
+            # A link-only segment has no original side: its
+            # relocation count compares against nothing, so the
+            # row carries no reloc tally (see _bundle_table).
             rows.append(LedgerRow(filename, None, None, link_para, None,
-                                  0, len(fresh)))
+                                  None, None))
             return
         orig_base = orig_para * 16
         orig_size = (orig_ranges[orig_para] - orig_para) * 16
@@ -266,7 +288,16 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
             contents = bundle[filename]
             text = contents if isinstance(contents, str) else ""
             match = doc_only_name(text)
-            link = by_name.get(match.lower()) if match else None
+            if match == "System":
+                # The toolchain supplies System implicitly in
+                # every build. The demoted stub never reaches
+                # the linker, so its row keeps the original
+                # segment but no linked side; the implicit
+                # System keeps its own link-only row (with no
+                # reloc tally - there is nothing to compare).
+                link = None
+            else:
+                link = by_name.get(match.lower()) if match else None
             pair(para if para in orig_ranges else None, link, filename)
         else:
             match = by_name.get(filename[:-4].lower())
@@ -302,10 +333,8 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
     for para in sorted(by_name.values()):
         if para not in seen_link and para in new_ranges:
             size = (new_ranges[para] - para) * 16
-            base = para * 16
             rows.append(LedgerRow(link_map.segments[para], None, size,
-                                  para, None, 0,
-                                  len(_sites(new_mz.relocs, base, size))))
+                                  para, None, None, None))
     return rows
 
 
@@ -353,26 +382,39 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
     project.apply_minted_tpus), identical to the input when
     nothing minted. Rows are built from the applied files, so
     the ledger uses the TPU once it enters. Never raises for
-    link problems.
+    link problems. See link_ledger_with_image for the linked
+    EXE bytes.
     """
+    rows, version, note, files, _ = link_ledger_with_image(data, bundle)
+    return rows, version, note, files
+
+
+def link_ledger_with_image(
+        data: bytes, bundle: Dict[str, Union[str, bytes]]
+        ) -> Tuple[Optional[List[LedgerRow]], Optional[str], Optional[str],
+                   Dict[str, Union[str, bytes]], Optional[bytes]]:
+    """link_ledger plus the linked EXE image (None when no link)."""
+
     from .dosbox import compile_make, compiler_dir, dosbox_cmd
     from .mapfile import parse_map
     from .project import apply_minted_tpus, link_objects
     version = next((v for v in _TOOLCHAINS if compiler_dir(v) is not None),
                    None)
     if version is None or dosbox_cmd() is None:
-        return (None, None, "no Turbo Pascal toolchain or DOSBox-X", bundle)
+        return (None, None, "no Turbo Pascal toolchain or DOSBox-X",
+                bundle, None)
     sources = _link_sources(bundle)
     stems = [fn[:-4] for fn in bundle
              if fn.endswith(".PAS") and isinstance(bundle[fn], str)
              and is_program(bundle[fn])]
     if not stems:
-        return (None, version, "link produced no EXE", bundle)
+        return (None, version, "link produced no EXE", bundle, None)
     try:
         out = compile_make(version, sources, stems[0],
                            objects=link_objects(bundle), timeout=600)
     except FileNotFoundError:
-        return (None, None, "no Turbo Pascal toolchain or DOSBox-X", bundle)
+        return (None, None, "no Turbo Pascal toolchain or DOSBox-X",
+                bundle, None)
     exe = next((out[stem + ".EXE"] for stem in stems
                 if stem + ".EXE" in out), None)
     if exe is None:
@@ -382,11 +424,11 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
             errors.extend(line.strip() for line in log.splitlines()
                           if "Error" in line or "Fatal" in line)
         detail = "; ".join(errors[:3]) if errors else "link produced no EXE"
-        return (None, version, detail, bundle)
+        return (None, version, detail, bundle, None)
     mmap = next((out[stem + ".MAP"] for stem in stems
                  if stem + ".MAP" in out), None)
     if mmap is None:
-        return (None, version, "link produced no MAP", bundle)
+        return (None, version, "link produced no MAP", bundle, None)
     tpus: Dict[str, bytes] = {}
     for filename, contents in bundle.items():
         if not filename.endswith(".PAS") or not isinstance(contents, str):
@@ -398,4 +440,4 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
             tpus[tpu_name] = out[tpu_name]
     applied = apply_minted_tpus(bundle, tpus)
     return (build_ledger(data, applied, exe, parse_map(mmap)), version, None,
-            applied)
+            applied, exe)

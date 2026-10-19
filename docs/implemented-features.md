@@ -493,7 +493,12 @@ emitted source references its public names
 (`_demote_unreferenced_system`: PAS+OBJ bytes kept for
 debugging reference but never linked, uses entries stripped)
 since the linker provides the standard library implicitly;
-any nonzero demand keeps it byte-identical.
+any nonzero demand keeps it byte-identical. Demand counts
+linked-OBJ OMF externals: a demoted OBJ never links, a
+source-emitted unit's original relocation words are
+documentation (its converted statements resolve against the
+implicit unit), and the system segment's own relocations are
+internal far calls, so none of them pin the stub.
 
 ## System build detection (EXE)
 
@@ -1146,6 +1151,30 @@ column: 100% covered spans read green, blocked ones
 red, like the size/diffs/relocs link columns (green on
 100%, red below; size merges orig/linked space-padded
 with ` / ` separators; `pas` header reads `pas`).
+
+## Ledger shim grading and the byte-perfect report (TP 7.0)
+
+Standard-library equivalence stubs grade by demotion, not by
+byte content: the filename paints red while the bundle still
+links the stub. A demoted stdlib stub (any unit) and the
+implicit System row paint entirely white (cells and marker):
+neither carries a grading claim. The System shim's reloc cell
+inverts the usual rule - green at x/0 (the stub stays out of
+the link), red at x/non-zero (the link still pulls the shim
+in) - and the implicit System's link-only row carries no reloc
+tally at all (`-`), since it has no original side to compare
+against. Each row is one bundle file (or link-only segment);
+demoted shims report their original segment without a linked
+side, and the doc-only header names the stock unit they stand
+for.
+
+When the linked image equals the input byte for byte the CLI
+prints `Decompiled byte-perfect.` after the ledger in the
+regular clean green (no rainbow), and writes both digests to
+`byte-perfect.txt` under the project directory, one per line,
+with no ANSI codes (`SHA256 EXE source: ...` then
+`SHA256 EXE decomp: ...`). No digest text goes to the screen; a
+run that is not byte-perfect removes the stale file.
 
 ## ReadLn rows and capacities for local dests (TP 7.0)
 
