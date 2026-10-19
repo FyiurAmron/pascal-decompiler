@@ -641,28 +641,31 @@ def _var_carve_partition(data: bytes,
                          ) -> Optional[Tuple[int, int, int]]:
     """Per-cell ownership split of the synthetic data record.
 
-    Cells only the main code references own the data prefix; one
-    unit hosts everything from the first unit-referenced cell on.
-    Evidence comes from the same bare-ds reference stream both
-    sides derive cells from (word/byte operands plus the
-    pointer-push triads; see _collect_ds_refs and
-    unit_data_refs). Returns None (the historical host-lump
-    shape) unless the evidence tiles cleanly:
+    Cells only the main code references own the data prefix; the
+    last candidate unit in link order hosts everything from the
+    first unit-referenced cell on. Evidence comes from the same
+    bare-ds reference stream both sides derive cells from
+    (word/byte operands plus the pointer-push triads; see
+    _collect_ds_refs and unit_data_refs). Returns None (the
+    historical host-lump shape) unless the evidence tiles
+    cleanly:
 
     - the first unit-referenced cell opens the shared range and
       every cell before it is main-only (or unreferenced filler),
     - no main-only cell straddles or trails past the cut,
-    - exactly one candidate unit carries unit-only cells (most
-      references inside the range wins otherwise, earliest use
-      order breaks ties),
-    - no reference source sits in the host's own dependency set,
-      which would close the var edge into a uses cycle.
+    - the last candidate is a legal host: no reference source
+      sits in its own dependency set, which would close the var
+      edge into a uses cycle.
 
     The layout holds byte-exactly while TPC links the host's
     block right after the main's own (System blob, program
     globals, units' data in reverse uses order; probes q1probe
     2026-10-17, BVEP in build/tmp/carve for the backward var
-    edge).
+    edge). The host's segment position is what a link-order
+    reading sees: guests may only name units after them, so the
+    host takes the last slot even though earlier units supply
+    every reference to its block (probe LINKORDER for the
+    reverse-uses rule, ORD for the user-first override).
     """
     from .unit_reconstruct import unit_data_refs
 
@@ -707,31 +710,16 @@ def _var_carve_partition(data: bytes,
             return None
         if off + size > top:
             return None
-    only_counts: Dict[int, int] = {}
-    share_counts: Dict[int, int] = {}
-    for kind, off, size in global_items:
-        if off < top:
-            continue
-        tags = {para for para, refs in unit_refs.items()
-                if covers(off, off + size, refs)}
-        if not tags:
-            continue
-        if len(tags) == 1:
-            para = next(iter(tags))
-            only_counts[para] = only_counts.get(para, 0) + 1
-        for para in tags:
-            share_counts.setdefault(para, 0)
-            share_counts[para] += 1
-    if only_counts:
-        owner = max(only_counts,
-                    key=lambda para: (only_counts[para],
-                                      -ordered.index(para)))
-    elif share_counts:
-        owner = max(share_counts,
-                    key=lambda para: (share_counts[para],
-                                      -ordered.index(para)))
-    else:
-        return None
+    # The declaring unit must sit after every referencing unit:
+    # TPC compiles a unit after the units it names, and the linker
+    # emits segments in reverse compile order, so a host anywhere
+    # earlier would pull its own segment (and every guest naming
+    # its block) out of the fixed paragraph order. Hosting the
+    # whole shared range in the last candidate keeps every
+    # generated uses edge forward; that unit declares cells it
+    # never references, the same irregularity the original image
+    # shows (its last data block belongs to a code-only unit).
+    owner = max(ordered)
     sources = {para for para, refs in unit_refs.items()
                if any(covers(off, off + size, refs)
                       for kind, off, size in global_items
@@ -1198,18 +1186,20 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # pass the conservative emitter. The var-carve decides each
     # data cell's home before any emission: cells only the main
     # references own the data prefix (declared plainly in the main
-    # block), and one unit hosts everything from the first
-    # unit-referenced cell on. TPC links that unit's data block
-    # right after the main's own (probe-verified order: System
-    # blob, program globals, then units' data in reverse uses
-    # order; the carve host must be the first named unit to
-    # declare a var block), so a non-empty earlier block would
-    # shift every later cell - the carve therefore keys on the
-    # one host, and guests reference it qualified. Without a
-    # clean tiling (unit-only cells outside the host range, main
-    # cells past the cut, cyclic var edges) the historical
-    # host-lump shape runs instead. Guests reference the shared
-    # vars qualified and gain a uses edge to the host.
+    # block), and the last candidate unit in fixed segment order
+    # hosts everything from the first unit-referenced cell on.
+    # TPC links that unit's data block right after the main's own
+    # (probe-verified order: System blob, program globals, then
+    # units' data in reverse uses order), so empty earlier blocks
+    # leave the tiling exact. The last slot also keeps every
+    # generated uses edge forward: a guest naming the host links
+    # before it, which is the fixed order, while the host may
+    # declare cells only earlier units reference. Without a clean
+    # tiling (unit-only cells outside the host range, main cells
+    # past the cut, a host that depends on a referencing unit)
+    # the historical host-lump shape runs instead. Guests
+    # reference the shared vars qualified and gain a uses edge to
+    # the host.
     _, main_split, system_seg, _, main_relocs = analyse(data)
     # Unit spans reference the shared cells too: hand their code
     # to the model so cell kinds (cast minimization) and run

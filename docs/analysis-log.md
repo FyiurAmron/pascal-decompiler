@@ -7134,6 +7134,49 @@ and (25, 0) throughout and are omitted.
   segment's 80-byte shrink). Full slow selection: 16 static slow
   tests and 73 DOSBox slow tests pass (one skipped; the two
   signature-extraction CLI tests were not run).
+
+- BOMBKI whole-image identity 2026-10-19: the rebuilt EXE now
+  matches the input file byte for byte. Raw compare: 0 of 141264
+  bytes differ, on both build paths - `tpc /M` through the CLI
+  ledger and `compile_all` through the trial-link test. The former
+  42042-byte difference was link order, not code: the var carve
+  hosted the shared data block in 129D (the unit with the most
+  references), so 1BC4's single cell reference (G0664) added a
+  uses edge from the later unit to the earlier host and TPC linked
+  1BC4 before 129D (the 129Dh/12E8h swap).
+  Rule, from the archive probes plus today's MAP runs: the
+  program links first, units in reverse `uses` order, implicit
+  System last (LINKORDER), and a unit naming another compiles
+  after it, so the user links before the used unit (the ORD
+  probes' user-first reading). A direct test confirmed the
+  coupling: adding the opposite edge (129D implementation-uses
+  1BC4) left the MAP unchanged - with both directions present the
+  binding edge is the one already there, so the order cannot be
+  flipped by adding uses.
+  Fix: `_var_carve_partition` hosts the whole shared range in the
+  last candidate in fixed segment order (`max(ordered)`), not in
+  the most-referenced unit. Every generated uses edge then points
+  forward, the host declares cells only earlier units reference
+  (the original's own irregularity: its last data block belongs
+  to a code-only unit), and the empty earlier blocks leave the
+  DGROUP tiling exact. Docstrings and the call-site comment now
+  record the slot rule; the host-lump fallback paths are
+  unchanged.
+  Evidence: MAP order 0F5Dh/129Dh/1BC4h/1C0Fh/1C71h; ledger rows
+  all 0 reloc-masked diffs at the original paragraphs (BOMBKI
+  62928 bytes, TPD0F5D 13312 at 0F5D, TPD129D 37488 at 129D,
+  TPD1BC4 1200 at 1BC4, Crt 1568 at 1C0F, System 3456 at 1C71);
+  `build/tmp/rebuild_raw.py` raw cmp 0/141264 in 5.4 s.
+  Pins refreshed: TPD129D.PAS ratio (2346, 0), TPD1BC4.PAS
+  (199, 0), shared cells `TPD1BC4.`-qualified in guests and the
+  main, single-line until count 9 -> 4 (prefix-driven wraps), the
+  CLI row's paragraph 129Dh; the trial-link ordered pin is
+  [3933, 4765, 7108, 7281] and the test now ends with a
+  whole-file equality assertion. OTCHLAN's pins are unchanged
+  (its carve still rejects and runs the host-lump shape).
+  Suite: `pytest -m ""` 438 passed, 2 skipped. Smoke: BOMBKI
+  `--only-main` 1.4 s (baseline 13.0 s), OTCHLAN 3.8 s (baseline
+  5.1 s).
 - Probe archive green (2026-10-19): the upkeep bucket is closed.
   A `--force` sweep of the current archive (875 probes) passes;
   the input-dependent probes were also re-run against an empty

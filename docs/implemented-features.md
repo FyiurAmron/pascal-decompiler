@@ -118,31 +118,36 @@
   is shown for two sibling units with no cross-uses;
   deeper chains await their own probe.
 
-- The var carve lands those per-owner homes (2026-10-17). `_var_carve_partition`
-  in `tpdecomp/project.py` decides every cell's home before any emission: cells
-  only the main references own the data prefix and stay main globals (bare
-  names, declared in the main var section), and everything from the first
-  unit-referenced cell hosts in one unit - chosen as the unit holding unit-only
-  cells, so a unit whose code already sits at its original paragraph keeps it -
-  whose interface then declares the hosted range as plain var cells
-  (`fields_range` filters `reconstruct_linked_unit`'s var and type emission to
-  that window). Guests gain uses edges to the host (the host is excluded from
-  its own self-edge, the Error-4 fix), name maps keep full coverage with a
-  per-cell prefix switch, and the main block keeps a tail filler when the
-  model window ends short of the carve cut. Vetoes leave the bundle on the
-  host-lump shape unchanged (a unit-referenced cell below the cut, a
-  straddling cell, a second unit-only owner, the host inside the unit's own
-  dependency set, or undecodable references); an undecoded host reruns the
-  reconstruction without the carve (`_no_carve=True`). BOMBKI cuts at
-  ds:017Eh: the main owns ds:0050h..017Dh (Integers G0052h..G0062h, filler
-  F0064, words 0066h..006Ah and Integers through 007Ch with filler F0072, one
-  256-byte Text at 007Eh) and TPD129D hosts ds:017Eh..08A1h as interface vars
-  (including the 208-byte array B024C and the unit-only cells). All five unit
-  rows rebuild 0-diff byte-exact; TPD1BC4 loses its data (code-only, 1200
-  bytes) and links ahead of TPD129D again (paras 1303/134E swapped), the
-  guests name cells `TPD129D.`-qualified, and the main row carries its
-  long-standing 62928-vs-64560 segment delta unchanged (49192 diff bytes with
-  refreshed fixup numbering). Unit-render byte invisibility holds: which unit
+- The var carve lands those per-owner homes (2026-10-17; host rule revised
+  2026-10-19). `_var_carve_partition` in `tpdecomp/project.py` decides every
+  cell's home before any emission: cells only the main references own the data
+  prefix and stay main globals (bare names, declared in the main var section),
+  and everything from the first unit-referenced cell hosts in one unit - the
+  last candidate in fixed segment order. The last slot is what keeps the link
+  fixed: TPC compiles a unit after the units it names and links segments in
+  reverse compile order, so a host anywhere earlier pulls its guests out of
+  paragraph order (probes LINKORDER for reverse uses, ORD for the user-first
+  override). Hosting last means every generated uses edge points forward, and
+  the host declares cells only earlier units reference - the original's own
+  irregularity, whose last data block belongs to a code-only unit. The host's
+  interface declares the carved range as plain var cells (`fields_range`
+  filters `reconstruct_linked_unit`'s var and type emission to that window);
+  guests gain forward uses edges (the host is excluded from its own
+  self-edge, the Error-4 fix), name maps keep full coverage with a per-cell
+  prefix switch, and the main block keeps a tail filler when the model window
+  ends short of the carve cut. Vetoes leave the bundle on the host-lump shape
+  unchanged (a unit-referenced cell below the cut, a straddling cell, the
+  host inside a referencing unit's dependency set, or undecodable
+  references); an undecoded host reruns the reconstruction without the carve
+  (`_no_carve=True`). BOMBKI cuts at ds:017Eh: the main owns
+  ds:0050h..017Dh (Integers G0052h..G0062h, filler F0064, words
+  0066h..006Ah and Integers through 007Ch with filler F0072, one 256-byte
+  Text at 007Eh) and the last unit, TPD1BC4 (1200 code bytes), hosts
+  ds:017Eh..08A1h as interface vars (including the 208-byte array B024C and
+  the unit-only cells). Every supplied unit keeps its original paragraph
+  (0F5Dh/129Dh/1BC4h/1C71h), guests name cells `TPD1BC4.`-qualified, and the
+  rebuilt EXE matches the original file byte for byte (raw cmp: 0 of 141264
+  bytes differ, 2026-10-19). Unit-render byte invisibility holds: which unit
   declares a cell does not move bytes as long as the tiling (offsets, extents,
   block order) is preserved.
 

@@ -61,47 +61,12 @@ are recorded in `docs/implemented-features.md`. EXE/TPU evidence is authoritativ
     cross-span users or defs need the whole group dissolved,
     OTCHLAN 053F/Exx 3 class).
 
-1. BOMBKI whole-image byte-perfection.
-   - Convert the remaining P2 statements to native Pascal (driven by item 4).
-   - Main segment (original 62928 bytes): reloc-masked byte-identical
-     (trial-link gate 2026-10-19, ratio 1.000000, 0 diffs; both sides
-     62928 bytes, 3282 relocation words masked). This is not file
-     identity: a raw compare of the rebuilt EXE still differs in 42042
-     of 141264 bytes, dominated by the TPD129D/TPD1BC4 paragraph swap
-     (36637 + 1181 bytes) plus the MZ relocation table (4046) and the
-     segment words that point into the swapped blocks (the whole-image
-     target below stays open). The layout is 19 framed pre-entry span
-     procedures plus one inline body statement part (the old "two parts"
-     shape and the `forced body merges Error 124` verdict are superseded:
-     the body merges at its measured cap, see reconstruct._BODY_TARGET).
-     The former 8C00h-0xBD00h pool reorder, AEFCh 'POWROT', D81Ch immediate
-     and the F5C3h frame tail all land in that arrangement; the pool
-     sequence is byte-exact (one body part, TPC hoists body literals once).
-     The 4F53h piece-entry calls (dropped-frame entry) now name the piece
-     as a declared procedure call (see _convert_cross_chunk's `starts`).
-   - Drop the TPD1C71 System-equivalent segment: the linker provides System
-     implicitly in every build, so convert every raw `call TPDR1C71 + xxxx` site
-     to the Pascal statement lowering to that helper (demand ledger in
-     test_phantom_system_demand_ledger). DONE 2026-10-19: the last three
-     str_eq sites take the STREQIF raw-tail form (keep the compare as the
-     `if` head, emit the flags consumer's tail as the then-body; proven by
-     probes/py/streq_if_probe.py on 7.0/7.01), so the ledger is empty and
-     test_phantom_system_refs_ratchet reads 0. The PAS+OBJ pair still stays
-     linked: the units' OBJs import its publics as OMF externals, which
-     `_demote_unreferenced_system`'s `pinned` set honours (no emitted
-     source names it). No BASM/Pascal spelling names implicit System
-     internals, so there is no repointing shortcut and no TPL surgery.
-   - Target: whole-image byte-perfection (demonstrated achievable by the
-     maintainer with a stock TPC 7.x toolchain; the pipeline must learn the
-     build recipe - unit inits link, relocations land exact, System keeps its
-     own segment).
-
-2. Short-string recognition beyond pre-entry tables. Keep ambiguous bytes
+1. Short-string recognition beyond pre-entry tables. Keep ambiguous bytes
    hexadecimal rather than guessing at code or other data.
    - Resolve overlapping entry regions into non-overlapping source layouts for
      frameless units with shared code (blocked: needs OTCHLAN-class demand).
 
-3. OTCHLAN round trip as far as stock TPC 7.x allows.
+2. OTCHLAN round trip as far as stock TPC 7.x allows.
    - Cycle members emit as separate units (D57 impl-uses 13ED, 13ED
      interface-uses D57; 17C6 separate with honest uses, displaced before D57 -
      proven unavoidable, see analysis-log 2026-10-12). Every unit segment is
@@ -122,7 +87,7 @@ are recorded in `docs/implemented-features.md`. EXE/TPU evidence is authoritativ
      offset diff each pending the game's toolchain build; the baseline
      carries 90.
 
-4. Statement patterns to native Pascal with probe-verified codegen, one pattern
+3. Statement patterns to native Pascal with probe-verified codegen, one pattern
    family at a time. Each pattern needs a TPC probe proving byte-match plus
    anchored tests; every converted group trial-links through the bundle gate,
    which has the last word over the Error-124 estimate. Runtime-helper entry
@@ -130,7 +95,7 @@ are recorded in `docs/implemented-features.md`. EXE/TPU evidence is authoritativ
    - Residual instances, counted against the current renders (each
      with a named blocker). BOMBKI's main asm carries 3 shl, 12 sbb,
      5 adc, 2 idiv, 1 mul; OTCHLAN's main (175 shl, 144 mul, 8 adc,
-     4 sbb) is item 3's unfinished conversion, and the units' asm
+     4 sbb) is item 2's unfinished conversion, and the units' asm
      (D57 81 shl/23 mul, 13ED 11/44, 17C6 29/78) is parked/partial
      spans (items 2/6) - neither is an item-4 family:
      - Plain-piece numeric/LongInt ifs: 109 qualified sites in
@@ -161,13 +126,13 @@ are recorded in `docs/implemented-features.md`. EXE/TPU evidence is authoritativ
        chains (no byte kind), computed compares, one bool-helper
        alias (doctrine).
 
-5. Calls and units.
-   - OTCHLAN entry rebasing (blocked on item 3's remaining image/entry work
+4. Calls and units.
+   - OTCHLAN entry rebasing (blocked on item 2's remaining image/entry work
      above).
    - Multi-argument call shapes: unit-side params and the caller-locals model
      under 6 (2+-push sites are observed - the ret-N spans' callers).
 
-6. Pseudo-unit pre-entry bridge (experimental, off by default behind
+5. Pseudo-unit pre-entry bridge (experimental, off by default behind
    TPDECOMP_PREENTRY_UNIT; verdict PARTIAL, see analysis-log 2026-10-12 and its
    2026-10-13 follow-up). The splice boundary check now tolerates a main path
    that folded leading run records into its own statements: rejecting only a
