@@ -15,7 +15,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
-from .data_layout import gap_filler_type, gap_filler_types
+from .data_layout import (gap_filler_type, gap_filler_types,
+                          padding_filler_offsets)
 from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_chain, arith_cond_text,
                       arith_test, assign_call, assign_local_call, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
@@ -153,6 +154,7 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
     fields: List[str] = []
     names: Dict[int, Tuple[str, str]] = {}
     common_types = gap_filler_types(items)
+    possibly_padding = padding_filler_offsets(items, skip)
     cursor = base
     notes = comments_enabled()
 
@@ -267,9 +269,11 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                 o in skip for o in range(offset, offset + size)))
         if not dropped:
             if kind == "filler":
+                suffix = ("; possibly padding"
+                          if offset in possibly_padding else "")
                 fields.append(f"  {name}: {type_name};"
                               + note(f"{{ unreferenced gap at"
-                                     f" ds:{offset:04X}h }}"))
+                                     f" ds:{offset:04X}h{suffix} }}"))
             else:
                 fields.append(f"  {name}: {type_name};"
                               + note(f"{{ ds:{offset:04X}h }}"))

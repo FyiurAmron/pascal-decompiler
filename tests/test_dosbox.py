@@ -34,7 +34,7 @@ from tpdecomp.reconstruct import (
     _readint_sites, _readln_sites, _readstr_sites, _strassign_sites,
     _var_items,
     _var_name_map, _write_stmt_sites, _writemix_sites, _writeln_sites, analyse, body_bytes,
-    normalized_body, render_data_inline,
+    code_ratio, normalized_body, render_data_inline, set_drop_padding,
 )
 from tpdecomp.disasm import (close_call, disassemble, long_random_assign,
                            random_add_call,
@@ -109,6 +109,80 @@ def test_common_unreferenced_gap_scalar_types_compile(version):
     # The unit's variable block rounds its final odd byte count to a word.
     padded_size = (size + 1) & ~1
     assert parse_tpu(output["GAPTYPES.TPU"]).var_size == padded_size == 32
+
+
+@pytest.mark.parametrize("version", ["7.0", "7.01"])
+def test_dropped_alignment_filler_is_byte_neutral(version):
+    """TPC regenerates a one-byte pad before an aligned global.
+
+    A one-byte filler at an odd offset before a Word or string is
+    the compiler's alignment pad, not a separate variable. The two
+    sources differ only by that unreferenced declaration; their
+    EXEs must match byte for byte, which is the safety gate for
+    `[output] drop_padding` in fully-Pascal output.
+    """
+    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+        pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
+    sources = {
+        "U1": ("unit U1;\ninterface\nvar\n  B: Byte;\n  F: ShortInt;\n"
+               "  S: string[3];\nimplementation\nend.\n"),
+        "U0": ("unit U0;\ninterface\nvar\n  B: Byte;\n  S: string[3];\n"
+               "implementation\nend.\n"),
+        "PADW1": ("program PADW1;\nvar\n  B: Byte;\n  F: ShortInt;\n"
+                  "  W: Word;\nbegin\n  B := 1;\n  W := 2;\nend.\n"),
+        "PADW0": ("program PADW0;\nvar\n  B: Byte;\n  W: Word;\n"
+                  "begin\n  B := 1;\n  W := 2;\nend.\n"),
+        "PADS1": ("program PADS1;\nvar\n  B: Byte;\n  F: ShortInt;\n"
+                  "  S: string[3];\nbegin\n  B := 1;\n"
+                  "  S := 'abc';\nend.\n"),
+        "PADS0": ("program PADS0;\nvar\n  B: Byte;\n  S: string[3];\n"
+                  "begin\n  B := 1;\n  S := 'abc';\nend.\n"),
+        "PADU1": ("program PADU1;\nuses U1;\nbegin\n  B := 1;\n"
+                  "  S := 'abc';\nend.\n"),
+        "PADU0": ("program PADU0;\nuses U0;\nbegin\n  B := 1;\n"
+                  "  S := 'abc';\nend.\n"),
+    }
+    output = dosbox.compile_all(version, sources)
+    for name in sources:
+        suffix = ".TPU" if name.startswith("U") else ".EXE"
+        assert name + suffix in output, (
+            output.get(name + ".LOG", b"").decode("latin1"))
+    assert output["PADW1.EXE"] == output["PADW0.EXE"]
+    assert output["PADS1.EXE"] == output["PADS0.EXE"]
+    assert output["PADU1.EXE"] == output["PADU0.EXE"]
+
+
+@pytest.mark.parametrize("version", ["7.0", "7.01"])
+def test_alignment_filler_drop_end_to_end(version):
+    """A pure reconstructed source drops the pad and still rebuilds.
+
+    The source has B:F:W; the decompiler models B at 50h, the
+    unreferenced F at 51h and W at 52h. The default render removes
+    F0051 as exact padding; compiling it must reproduce the
+    original EXE. `drop_padding = no` keeps the annotated field and
+    compiles to the same bytes.
+    """
+    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+        pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
+    source = ("program PADW1;\nvar\n  B: Byte;\n  F: ShortInt;\n"
+              "  W: Word;\nbegin\n  B := 1;\n  W := 2;\nend.\n")
+    original = dosbox.compile_all(version, {"PADW1": source})
+    assert "PADW1.EXE" in original, (
+        original.get("PADW1.LOG", b"").decode("latin1"))
+    text = reconstruct(original["PADW1.EXE"], "PADW1.EXE")
+    assert "F0051" not in text
+    assert code_ratio(text)[1] == 0
+    rebuilt = dosbox.compile_all(version, {"PADW1": text})
+    assert rebuilt["PADW1.EXE"] == original["PADW1.EXE"]
+    try:
+        set_drop_padding(False)
+        kept = reconstruct(original["PADW1.EXE"], "PADW1.EXE")
+    finally:
+        set_drop_padding(True)
+    assert ("  F0051: ShortInt; { unreferenced gap at ds:0051h;"
+            " possibly padding }") in kept
+    rebuilt = dosbox.compile_all(version, {"PADW1": kept})
+    assert rebuilt["PADW1.EXE"] == original["PADW1.EXE"]
 
 
 @pytest.mark.parametrize("version", ["7.0", "7.01"])

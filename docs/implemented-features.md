@@ -88,9 +88,17 @@
   longer runs stay byte arrays bridging single unreferenced bytes. Gaps between variables
   become fillers. A gap
   prefers the most common inferred scalar type of the same size, with a conventional TP 7.0 scalar
-  as fallback for common sizes; unknown sizes and odd-offset multi-byte gaps remain byte arrays
+  as fallback for common sizes; a one-byte gap is ShortInt by default
+  (`unused_byte_type` value `shortint` selects ShortInt, `byte` selects
+  Byte); unknown sizes and odd-offset multi-byte gaps remain byte arrays
   because TPC word-aligns ordinary globals. This is a storage-only heuristic, not a recovered
-  declaration. The packed unit-global record needs no per-field alignment. The derivation bails
+  declaration. A one-byte filler at an odd offset directly before an even-aligned declaration is
+  the compiler's own alignment pad: its comment gains `possibly padding`, and when every emitted
+  PAS file is asm-free with `drop_padding = yes` (the default) the declaration is removed and TPC
+  regenerates the same pad. Probe `pad_probe.py` shows 7.0/7.01 packing byte scalars and one-byte
+  arrays, aligning words, LongInt, strings and multi-byte arrays, and compiling the
+  with/without-filler pair byte-identically. The packed unit-global record needs no per-field
+  alignment. The derivation bails
   out without a section when the image does not fit the model (a reference outside the data
   segment, a reference strictly inside a 256-byte variable or a longint other than its high
   half, an odd word reference, or overlapping variables) - the bundle main rejects OTCHLAN on
@@ -1985,8 +1993,14 @@ unknown sections or keys, non-boolean flags, and unknown or
 empty toolchain lists as errors naming the file. Loaded values
 go through the existing process-wide setters (`set_comments`,
 `set_conservative_bytes`, `set_scalar_bytes`, plus the new
+`set_unused_byte_type`, `set_drop_padding` and
 `ledger.set_toolchains`), so library callers keep controlling
-the same state directly. Default renders are byte-for-byte
+the same state directly. `unused_byte_type` chooses the
+one-byte filler spelling (`shortint` selects ShortInt, the
+default; `byte` selects Byte); `drop_padding` (default yes)
+removes only exact alignment fillers and only from asm-free
+output, leaving the
+byte-perfect link gate in charge. Default renders are byte-for-byte
 unchanged, and a test pins that the shipped file spells out
 exactly the built-in defaults (drift would silently change
 every run).

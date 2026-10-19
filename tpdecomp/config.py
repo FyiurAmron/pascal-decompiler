@@ -26,9 +26,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional, Tuple, Union
 
+from .data_layout import set_unused_byte_type
 from .ledger import DEFAULT_TOOLCHAINS, set_toolchains
 from .reconstruct import (set_comments, set_conservative_bytes,
-                          set_elide_begin_end, set_scalar_bytes)
+                          set_drop_padding, set_elide_begin_end,
+                          set_scalar_bytes)
 
 #: Repository root (`de.py`'s directory); the default config sits
 #: beside the package, mirroring how dosbox.py finds `tools/`.
@@ -46,7 +48,12 @@ KNOWN_TOOLCHAINS = ("7.01", "7.0", "5.5")
 #: is a typo and an error, not a silently ignored line.
 _SECTIONS = ("output", "compiler")
 _OUTPUT_KEYS = ("comments", "system_names", "scalar_bytes",
-                "conservative_bytes", "elide_begin_end")
+                "conservative_bytes", "unused_byte_type",
+                "drop_padding", "elide_begin_end")
+
+#: `[output] unused_byte_type` choices: `shortint` selects
+#: ShortInt (the default), `byte` selects Byte.
+_UNUSED_BYTE_CHOICES = ("shortint", "byte")
 
 #: `[output] elide_begin_end` choices: `none` keeps the
 #: begin-end block, `next-line` moves a lone statement onto its
@@ -69,7 +76,13 @@ class Config:
     declares small byte runs as per-cell scalars instead of
     arrays (both spellings compile byte-identically);
     `conservative_bytes` forces every byte cell to the Byte kind
-    instead of the evidence kinds; `elide_begin_end` picks the
+    instead of the evidence kinds; `unused_byte_type` spells a
+    one-byte unreferenced filler: `shortint` selects ShortInt
+    (the default), `byte` selects Byte; `drop_padding`
+    removes filler fields that are only TPC alignment padding
+    when every emitted PAS file is asm-free
+    (the compiler regenerates the pad; the caller's byte-perfect
+    link is the verification gate); `elide_begin_end` picks the
     single-statement body layout: `none` keeps the begin-end
     block, `next-line` drops it and keeps the statement on its
     own line, `same-line` (the default) joins it onto the header
@@ -82,6 +95,8 @@ class Config:
     system_names: bool = True
     scalar_bytes: bool = True
     conservative_bytes: bool = False
+    unused_byte_type: str = "shortint"
+    drop_padding: bool = True
     elide_begin_end: str = "same-line"
     toolchains: Tuple[str, ...] = DEFAULT_TOOLCHAINS
 
@@ -117,6 +132,14 @@ def _parse(source: Path,
                         f"config {source}: [output] elide_begin_end "
                         f"must be one of "
                         f"{', '.join(_ELIDE_CHOICES)}")
+                values[key] = choice
+            elif key == "unused_byte_type":
+                choice = parser["output"][key].strip().lower()
+                if choice not in _UNUSED_BYTE_CHOICES:
+                    raise ValueError(
+                        f"config {source}: [output] unused_byte_type "
+                        f"must be one of shortint (ShortInt), "
+                        f"byte (Byte)")
                 values[key] = choice
             else:
                 values[key] = _flag(source, parser, key)
@@ -178,5 +201,7 @@ def apply_config(cfg: Config) -> None:
     set_comments(cfg.comments)
     set_conservative_bytes(cfg.conservative_bytes)
     set_scalar_bytes(cfg.scalar_bytes)
+    set_unused_byte_type(cfg.unused_byte_type)
+    set_drop_padding(cfg.drop_padding)
     set_elide_begin_end(cfg.elide_begin_end)
     set_toolchains(cfg.toolchains)

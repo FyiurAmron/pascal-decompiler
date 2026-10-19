@@ -16,8 +16,8 @@ from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import (_collect_ds_refs, _integer_refs, _pascal_ident,
                           _undeclared_data, _unsigned_word_refs, _var_items,
-                          _verified_code, analyse, reconstruct,
-                          set_source_context)
+                          _verified_code, analyse, drop_padding_from_sources,
+                          reconstruct, set_source_context)
 from .segments import (analyse_unit, proc_name, qualify_segments,
                        unit_init_entries)
 from .stockunits import (PatchedUnit, identify_stock_unit,
@@ -2069,7 +2069,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               if var_carve is not None else None,
                               var_carve=(var_carve.cut, var_carve.model_end,
                                          host_name)
-                              if var_carve is not None else None)
+                              if var_carve is not None else None,
+                              drop_padding=False)
     unit_sources = {stem: _fold_long_headers(source)
                     for stem, source in unit_sources.items()}
     files: Dict[str, Union[str, bytes]] = {
@@ -2103,6 +2104,27 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 pinned.add(code_units[owner][0])
     files = _demote_unreferenced_system(files, code_units, kinds,
                                          extra_publics, pinned)
+    if refined_items and not partial_sources:
+        blocks: List[List[Tuple[str, int, int]]] = []
+        if var_carve is not None:
+            cut = var_carve.cut
+            main_items = [item for item in refined_items
+                          if item[1] < cut]
+            end = max((item[1] + item[2] for item in main_items),
+                      default=0x50)
+            if end < cut:
+                main_items.append(("filler", end, cut - end))
+            if main_items:
+                blocks.append(main_items)
+            for lo, hi, _ in var_carve.segments:
+                block = [item for item in refined_items
+                         if lo <= item[1]
+                         and item[1] + item[2] <= hi]
+                if block:
+                    blocks.append(block)
+        else:
+            blocks.append(list(refined_items))
+        files = drop_padding_from_sources(files, blocks)
     if progress is not None:
         kind_names = sorted({kinds.get(para, "?") for para in segment_bounds})
         progress(f"bundle: {len(code_units)} units "

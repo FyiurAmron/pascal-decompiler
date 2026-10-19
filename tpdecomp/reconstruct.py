@@ -11,10 +11,12 @@ import re
 import time
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import (TYPE_CHECKING, Callable, Dict, FrozenSet, List, Optional,
+                    Sequence, Set, Tuple, Union)
 
 from .detect import Artifact, detect
-from .data_layout import gap_filler_type, gap_filler_types
+from .data_layout import (gap_filler_type, gap_filler_types,
+                          padding_filler_offsets)
 from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      long_cond,
                      byte_add_word, byte_const_assign, byte_self_arith,
@@ -274,6 +276,26 @@ _SCALAR_BYTES = True
 # either way (probe SCAST). `[output] conservative_bytes` restores
 # the all-Byte reading.
 _CONSERVATIVE_BYTES = False
+
+# Drop filler fields that are exactly TPC alignment padding once
+# the whole emitted project is asm-free (100% Pascal): the
+# compiler regenerates the same pad before the aligned declaration.
+# `[output] drop_padding = no` keeps the explicit filler fields.
+_DROP_PADDING = True
+
+
+def set_drop_padding(enabled: bool) -> None:
+    """Drop exact alignment fillers from asm-free output
+    ([output] drop_padding = no keeps them).
+
+    A one-byte filler at an odd offset before an even-aligned
+    declaration is the compiler's own padding, not a separate
+    variable: with no asm left to pin raw bytes, TPC reinserts the
+    pad. The gate is asm-free output; a byte-perfect link remains
+    the caller's verification (see the bundle gate).
+    """
+    global _DROP_PADDING
+    _DROP_PADDING = bool(enabled)
 
 
 def set_conservative_bytes(enabled: bool) -> None:
@@ -10722,6 +10744,7 @@ def _var_layout(base: int, data_size: int,
 def _emit_var_section(
         items: List[Tuple[str, int, int]]) -> str:
     common_types = gap_filler_types(items)
+    possibly_padding = padding_filler_offsets(items)
     lines = ["var"]
     if _COMMENTS:
         lines += [
@@ -10744,8 +10767,10 @@ def _emit_var_section(
                 type_name = None
             if type_name is None:
                 type_name = f"array[0..{size - 1}] of Byte"
+            suffix = "; possibly padding" if off in possibly_padding else ""
             lines.append(f"  F{off:04X}: {type_name};"
-                         + note(f"{{ unreferenced gap at ds:{off:04X}h }}"))
+                         + note(f"{{ unreferenced gap at ds:{off:04X}h"
+                                f"{suffix} }}"))
         elif kind == "word":
             lines.append(f"  G{off:04X}: Word;" + note(f"{{ ds:{off:04X}h }}"))
         elif kind == "pad":
@@ -10783,6 +10808,56 @@ def _emit_var_section(
             lines.append(f"  B{off:04X}: array[0..{size - 1}] of Byte;"
                          + note(f"{{ ds:{off:04X}h }}"))
     return "\n".join(lines) + "\n"
+
+
+_FILLER_DECL = re.compile(r"^\s*F([0-9A-F]{4}):")
+
+
+def _drop_filler_lines(text: str, offsets: Set[int]) -> str:
+    """Remove the F declarations at `offsets` from reconstructed text.
+
+    Used only for fillers that `padding_filler_offsets` proved are
+    TPC's own alignment padding: with no asm pinning the bytes, the
+    compiler regenerates them before the next even-aligned item.
+    """
+    if not offsets:
+        return text
+    kept = [line for line in text.splitlines()
+            if not (m := _FILLER_DECL.match(line))
+            or int(m.group(1), 16) not in offsets]
+    return "\n".join(kept) + ("\n" if text.endswith("\n") else "")
+
+
+def drop_padding_from_sources(
+        files: Dict[str, Union[str, bytes]],
+        blocks: Sequence[Sequence[Tuple[str, int, int]]]
+        ) -> Dict[str, Union[str, bytes]]:
+    """Drop exact alignment fillers from a fully-Pascal source bundle.
+
+    Applies only when every emitted `.PAS` file has no asm block
+    (`code_ratio` asm count zero) and `[output] drop_padding` is
+    on. `blocks` are the declaration ranges exactly as emitted (the
+    main's below-cut extract and each unit's carved block); the
+    one-byte fillers that are TPC's own alignment padding are
+    removed, so a byte-perfect link must be re-established by the
+    caller's compile gate. Non-Pascal files pass through.
+    """
+    if not _DROP_PADDING:
+        return files
+    for name, value in files.items():
+        if name.upper().endswith(".PAS") \
+                and (not isinstance(value, str)
+                     or code_ratio(value)[1]):
+            return files
+    offsets: Set[int] = set()
+    for block in blocks:
+        offsets |= padding_filler_offsets(block)
+    if not offsets:
+        return files
+    return {name: (_drop_filler_lines(value, offsets)
+                   if name.upper().endswith(".PAS")
+                   and isinstance(value, str) else value)
+            for name, value in files.items()}
 
 
 def _byte_kind_weights(code: List[Insn]) -> Dict[int, Tuple[int, int, int]]:
@@ -11219,6 +11294,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     Dict[Tuple[int, int], Tuple]] = None,
                 refined_items: Optional[Sequence[Tuple[str, int, int]]] = None,
                 var_carve: Optional[Tuple[int, int, Optional[str]]] = None,
+                drop_padding: Optional[bool] = None,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -11231,7 +11307,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     (analyse, groups, var, emit); the library stays silent
     without it. `demoted` maps unit paragraphs to the real
     standard-library units linked instead of their extracted
-    documentation stubs.
+    documentation stubs. `drop_padding` overrides the config gate
+    for this render; bundle mode passes False and applies the
+    project-wide gate after every unit is emitted.
     """
     art = detect(data)
     if art.kind == "tpu":
@@ -11248,6 +11326,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     pre_groups: List[List[_Line]] = []
     body_groups: List[List[_Line]] = []
     var_section: Optional[str] = None
+    var_emit_items: Optional[List[Tuple[str, int, int]]] = None
     var_names: Optional[Dict[int, Tuple[str, str]]] = None
     if prof.dialect == "asm":
         var_items = _var_items(data, split, pre_relocs)
@@ -11273,9 +11352,11 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             if extract_end < cut:
                 extract.append(("filler", extract_end,
                                 cut - extract_end))
+            var_emit_items = extract
             var_section = _emit_var_section(extract)
         if var_items:
             if global_unit is None and var_carve is None:
+                var_emit_items = var_items
                 var_section = _emit_var_section(var_items)
             var_names = _var_name_map(var_items, global_unit, cut=cut)
         arrays = _byte_arrays(
@@ -11321,6 +11402,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 and var_items[0][1] == 0x52 \
                 and not _visible_file_io(pre_groups, body_groups):
             var_items = [("pad", 0x50, 2)] + var_items
+            var_emit_items = var_items
             var_section = _emit_var_section(var_items)
         if progress is not None:
             progress(f"var: {len(var_items)} entries"
@@ -11620,4 +11702,8 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # needed; the bundle gate holds the bytes.
         _goto_peephole(out, set())
     text, _, _ = reindent_plan("\n".join(out) + "\n", 127)
+    if (_DROP_PADDING if drop_padding is None else drop_padding) \
+            and var_emit_items and code_ratio(text)[1] == 0:
+        text = _drop_filler_lines(
+            text, padding_filler_offsets(var_emit_items))
     return text

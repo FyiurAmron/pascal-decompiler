@@ -674,8 +674,11 @@ def test_config_override_file_replaces_the_default(tmp_path):
     from tpdecomp.config import Config, load_config
     path = tmp_path / "custom.ini"
     path.write_text("[output]\ncomments = no\nsystem_names = yes\n"
+                    "unused_byte_type = byte\ndrop_padding = no\n"
                     "[compiler]\ntoolchains = 7.0, 5.5\n")
     assert load_config(path) == Config(comments=False, system_names=True,
+                                       unused_byte_type="byte",
+                                       drop_padding=False,
                                        toolchains=("7.0", "5.5"))
 
 
@@ -687,6 +690,7 @@ def test_config_rejects_typos_and_bad_values(tmp_path):
         ("[bogus]\nx = 1\n", "unknown section [bogus]"),
         ("[output]\ncomments = maybe\n", "must be a boolean"),
         ("[output]\nelide_begin_end = yes\n", "must be one of"),
+        ("[output]\nunused_byte_type = signed\n", "must be one of"),
         ("[compiler]\ntoolchains = 7.05\n", "unknown toolchain '7.05'"),
         ("[compiler]\ntoolchains =\n", "toolchains is empty"),
     )
@@ -4059,14 +4063,14 @@ def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
 
     assert {size: gap_filler_type(size) for size in
             (1, 2, 3, 4, 6, 8, 10, 12)} == {
-                1: "Byte", 2: "Integer", 3: None, 4: "LongInt",
+                1: "ShortInt", 2: "Integer", 3: None, 4: "LongInt",
                 6: "Real", 8: "Double", 10: "Extended", 12: None}
 
     section = _emit_var_section([
         ("filler", 0x52, 1), ("filler", 0x54, 2),
         ("filler", 0x56, 4), ("filler", 0x5A, 3),
     ])
-    assert "F0052: Byte;" in section
+    assert "F0052: ShortInt;" in section
     assert "F0054: Integer;" in section
     assert "F0056: LongInt;" in section
     assert "F005A: array[0..2] of Byte;" in section
@@ -4081,7 +4085,7 @@ def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
         ("filler", 0x52, 1), ("filler", 0x53, 2),
         ("filler", 0x55, 4), ("filler", 0x59, 3),
     ], base=0x52)
-    assert packed == ["  F0052: Byte;"
+    assert packed == ["  F0052: ShortInt;"
                       " { unreferenced gap at ds:0052h }",
                       "  F0053: Integer;"
                       " { unreferenced gap at ds:0053h }",
@@ -4106,6 +4110,86 @@ def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
     text = bombki_text
     assert "F0064: Integer; { unreferenced gap at ds:0064h }" in text
     assert "F0072: Integer; { unreferenced gap at ds:0072h }" in text
+
+
+def test_unused_byte_type_is_configurable():
+    """One-byte fillers default to ShortInt; Byte stays available.
+
+    The spelling is layout-neutral (both occupy one byte with no
+    alignment effect), so this is a readability choice, not a
+    recovered type. Restore the process-wide default afterwards.
+    """
+    from tpdecomp.data_layout import gap_filler_type, set_unused_byte_type
+    from tpdecomp.reconstruct import _emit_var_section
+    assert gap_filler_type(1) == "ShortInt"
+    try:
+        set_unused_byte_type("byte")
+        assert gap_filler_type(1) == "Byte"
+        assert "  F0052: Byte;" in _emit_var_section(
+            [("filler", 0x52, 1)])
+    finally:
+        set_unused_byte_type("shortint")
+    assert gap_filler_type(1) == "ShortInt"
+
+
+def test_padding_filler_candidates_and_drop_gate():
+    """Only exact TPC alignment padding is marked and dropped.
+
+    TPC word-aligns strings, words and multi-byte arrays but packs
+    byte scalars and one-byte arrays (probe pad_probe). A one-byte
+    filler at an odd offset before the former is the compiler's own
+    padding; the latter and unaligned gaps are data. The drop gate
+    is asm-free output only, so the candidate spelling is still
+    present (annotated) in a source that keeps an asm block.
+    """
+    from tpdecomp.data_layout import padding_filler_offsets
+    from tpdecomp.reconstruct import (_drop_filler_lines, _emit_var_section,
+                                      drop_padding_from_sources,
+                                      set_drop_padding)
+
+    word_items = [("byte", 0x52, 1), ("filler", 0x53, 1),
+                  ("word", 0x54, 2)]
+    assert padding_filler_offsets(word_items) == {0x53}
+    string_items = [("byte", 0x52, 1), ("filler", 0x53, 1),
+                    ("string", 0x54, 4)]
+    assert padding_filler_offsets(string_items) == {0x53}
+    assert padding_filler_offsets([
+        ("byte", 0x52, 1), ("filler", 0x53, 1),
+        ("bytes", 0x54, 2)]) == {0x53}
+    # A byte scalar or one-byte array packs, so the gap is data.
+    assert padding_filler_offsets([
+        ("byte", 0x52, 1), ("filler", 0x53, 1),
+        ("byte", 0x54, 1)]) == set()
+    assert padding_filler_offsets([
+        ("byte", 0x52, 1), ("filler", 0x53, 1),
+        ("bytes", 0x54, 1)]) == set()
+    # An even filler is not alignment padding.
+    assert padding_filler_offsets([
+        ("byte", 0x52, 1), ("filler", 0x54, 1),
+        ("word", 0x56, 2)]) == set()
+
+    section = _emit_var_section(string_items)
+    assert ("  F0053: ShortInt; { unreferenced gap at ds:0053h;"
+            " possibly padding }") in section
+    assert "possibly padding" not in _emit_var_section(
+        [("byte", 0x52, 1), ("filler", 0x53, 1),
+         ("byte", 0x54, 1)])
+    dropped = _drop_filler_lines(section, {0x53})
+    assert "F0053" not in dropped and "G0054" in dropped
+
+    pure = "program PADSRC;\n" + section + "begin\nend.\n"
+    out = drop_padding_from_sources({"PADSRC.PAS": pure}, [string_items])
+    assert "F0053" not in out["PADSRC.PAS"]
+    asm = "program PADSRC;\n" + section + (
+        "begin\n  asm\n    db 0\n  end;\nend.\n")
+    kept = drop_padding_from_sources({"PADSRC.PAS": asm}, [string_items])
+    assert "F0053" in kept["PADSRC.PAS"]
+    try:
+        set_drop_padding(False)
+        off = drop_padding_from_sources({"PADSRC.PAS": pure}, [string_items])
+        assert "F0053" in off["PADSRC.PAS"]
+    finally:
+        set_drop_padding(True)
 
 
 def test_word_const_assign_shape():
@@ -4709,7 +4793,9 @@ def test_typing_defaults_and_equality_literals(bombki_bundle):
     variable.
     """
     host = bombki_bundle["TPD129D.PAS"]
-    assert "  F025A: Byte; { unreferenced gap at ds:025Ah }" in host
+    assert "  F025A: ShortInt; { unreferenced gap at ds:025Ah }" in host
+    assert ("  F0263: ShortInt; { unreferenced gap at ds:0263h;"
+            " possibly padding }") in host
     assert "B025A" not in host
     assert "if B0262 = -125 then begin" in host
     assert "Byte(B0262)" not in host

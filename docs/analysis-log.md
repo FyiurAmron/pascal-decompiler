@@ -7358,3 +7358,50 @@ and (25, 0) throughout and are omitted.
   passed, 97 deselected (71.17s); full suite 443 passed (202.07s);
   BOMBKI `--only-main` smoke 1.6s (1.76s wall), OTCHLAN 4.1s
   (4.39s wall); `git diff --check` clean.
+- Variable filler config and alignment-padding drop 2026-10-20:
+  `[output] unused_byte_type = shortint | byte` (shortint
+  selects ShortInt, the default; byte selects Byte) spells
+  one-byte unreferenced fillers; the choice is
+  layout-neutral (both kinds occupy one byte, alignment 1).
+  `[output] drop_padding = yes` (default) removes only exact TPC
+  alignment fillers, and only when every emitted `.PAS` file is
+  asm-free; all other F fields stay. A one-byte filler at an odd
+  offset directly before an even-aligned item (Word, Integer,
+  LongInt, Pointer, String, Text, or a 2+-byte array) is marked
+  `{ unreferenced gap at ds:XXXXh; possibly padding }`; when the
+  project gate passes, the declaration is dropped and TPC
+  regenerates the same pad. The bundle gate builds its blocks
+  from the main's below-cut extract and each carved unit range;
+  bundle main renders pass `drop_padding=False` so the
+  project-wide gate, not the main alone, decides.
+  Probe probes/py/pad_probe.py (7.0 and 7.01): byte scalars and
+  `array[0..0]` pack at odd offsets; `array[0..1]` pads to even;
+  Word/Integer/LongInt/String/Word-pad start even and LongInt is
+  even, not four-aligned; compiling with and without a one-byte
+  filler before a Word, before a string and before a unit string
+  gives byte-identical EXEs (unit pair included). TPC 5.5 gives
+  the same with/without-filler equality for the program pair.
+  End-to-end PADW1 (7.0 and 7.01): reconstruct models
+  B0050/F0051/G0052; the default render drops F0051 and the
+  recompiled EXE matches the original; `drop_padding = no` keeps
+  the annotated `F0051: ShortInt; { ...; possibly padding }` and
+  recompiles identically. BOMBKI fillers: F0064/F0072 are
+  2-byte Integers at even offsets (no pad), F025A is a 1-byte
+  filler at even 025Ah before a ShortInt (no pad), F0263 is the
+  1-byte pad at odd 0263h before the string at 0264h, and F0364
+  is a 512-byte array before the string at 0564h. Only F0263
+  exactly matches TPC's pad, so F0263 is the sole declaration
+  that would be dropped if BOMBKI were asm-free and byte-perfect;
+  the current render keeps it as
+  `F0263: ShortInt; { unreferenced gap at ds:0263h; possibly
+  padding }` because BOMBKI still contains asm. Rebuilt BOMBKI
+  EXE byte-identical (0 of 141264 bytes differ, 2026-10-20).
+  Probe archive: the Python probes that read external PAS sources
+  (manual_compile, markrun, cyc_make, bunits, frm_log, frm_run,
+  check_frm, verify_pas_corpus, rerun, q1probe/proberun{,2}) and
+  the probes/pas README are removed; probes/py keeps only
+  self-contained probes.
+  Tests: fast suite 348 passed, 101 deselected (72.87s); full
+  suite 449 passed (193.55s); BOMBKI `--only-main` smoke 1.5s
+  (1.61s wall), OTCHLAN 3.8s (3.98s wall); `git diff --check`
+  clean.

@@ -37,6 +37,8 @@ comments = yes               # `{ ... }` notes (they never carry bytes)
 system_names = yes           # name System calls from the bundled symbols
 scalar_bytes = yes           # small byte runs as per-cell scalars
 conservative_bytes = no      # all-Byte cells instead of the evidence kinds
+unused_byte_type = shortint  # ShortInt default; byte selects Byte
+drop_padding = yes           # drop exact alignment fillers in pure-PAS output
 elide_begin_end = same-line  # none | next-line | same-line
 
 [compiler]
