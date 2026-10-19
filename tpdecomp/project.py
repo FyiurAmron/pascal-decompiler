@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import re
 import struct
+from bisect import bisect_right
+from dataclasses import dataclass
 from typing import (TYPE_CHECKING, Callable, Dict, List, Optional, Sequence,
                     Set, Tuple, Union)
 
@@ -12,9 +14,10 @@ from .disasm import Insn, JCC_SKIP, disassemble
 from .extract_signatures_from_tpus import signature_text, signatures_for, signatures_for_segment
 from .mz import parse_mz
 from .omf import make_binary_object
-from .reconstruct import (_collect_ds_refs, _pascal_ident, _undeclared_data,
-                          _var_items, _verified_code, analyse, reconstruct,
-                             set_source_context)
+from .reconstruct import (_collect_ds_refs, _integer_refs, _pascal_ident,
+                          _undeclared_data, _unsigned_word_refs, _var_items,
+                          _verified_code, analyse, reconstruct,
+                          set_source_context)
 from .segments import (analyse_unit, proc_name, qualify_segments,
                        unit_init_entries)
 from .stockunits import (PatchedUnit, identify_stock_unit,
@@ -629,6 +632,27 @@ def _audit_comment(source: str, converted: int, total: int,
     return banner + "\n{ " + "\n".join(body) + "\n}\n"
 
 
+@dataclass(frozen=True)
+class VarCarve:
+    """Resolved split of the synthetic data record among declarations.
+
+    `segments` holds (start, end, paragraph) blocks in data-segment
+    order; every item from `cut` on lies in exactly one block. The
+    main declares the prefix below `cut` and every unit declares its
+    block in its own interface. `legacy` marks the historical
+    single-host fallback, where the host takes the whole range and
+    guests spell its cells qualified. `edges` lists the extra uses
+    edges (consumer, owner) the split needs; they are applied after
+    the layout evidence so the host-cycle filter keeps reading the
+    original code graph.
+    """
+    cut: int
+    model_end: int
+    segments: Tuple[Tuple[int, int, int], ...]
+    legacy: bool = False
+    edges: Tuple[Tuple[int, int], ...] = ()
+
+
 def _var_carve_partition(data: bytes,
                          global_items: Sequence[Tuple[str, int, int]],
                          main_split: "Split",
@@ -638,34 +662,31 @@ def _var_carve_partition(data: bytes,
                          demoted: Optional[Dict[int, str]],
                          renamed: Dict[int, str],
                          dependencies: Dict[int, Set[int]],
-                         ) -> Optional[Tuple[int, int, int]]:
-    """Per-cell ownership split of the synthetic data record.
+                         excluded: Set[int] = frozenset(),
+                         ) -> Optional[VarCarve]:
+    """Split the synthetic data record into per-owner blocks.
 
-    Cells only the main code references own the data prefix; the
-    last candidate unit in link order hosts everything from the
-    first unit-referenced cell on. Evidence comes from the same
-    bare-ds reference stream both sides derive cells from
-    (word/byte operands plus the pointer-push triads; see
-    _collect_ds_refs and unit_data_refs). Returns None (the
-    historical host-lump shape) unless the evidence tiles
-    cleanly:
+    Cells only the main code references own the data prefix; unit-side
+    items are partitioned into one contiguous block per candidate
+    unit, in data-segment order (ascending paragraph, the reverse of
+    the main's uses list - probes q1probe and LINKORDER). A dynamic
+    program picks the boundaries that declare each cell as close to
+    its consumers as the uses graph allows: a reference renders bare
+    when the owner is the referencing unit or one of its uses, so the
+    optimizer minimizes the reference cost (own cell, existing uses
+    edge, added edge) and, on ties, cells owned by a unit that does
+    not reference them. A block containing a cell
+    its consumer cannot see is rejected; the historical single-host
+    carve is the fallback when no such partition exists.
+
+    Returns None (the historical host-lump shape) unless the evidence
+    tiles cleanly:
 
     - the first unit-referenced cell opens the shared range and
       every cell before it is main-only (or unreferenced filler),
     - no main-only cell straddles or trails past the cut,
-    - the last candidate is a legal host: no reference source
-      sits in its own dependency set, which would close the var
-      edge into a uses cycle.
-
-    The layout holds byte-exactly while TPC links the host's
-    block right after the main's own (System blob, program
-    globals, units' data in reverse uses order; probes q1probe
-    2026-10-17, BVEP in build/tmp/carve for the backward var
-    edge). The host's segment position is what a link-order
-    reading sees: guests may only name units after them, so the
-    host takes the last slot even though earlier units supply
-    every reference to its block (probe LINKORDER for the
-    reverse-uses rule, ORD for the user-first override).
+    - a valid owner sequence exists (or the last candidate is a legal
+      single host: no reference source sits in its dependency set).
     """
     from .unit_reconstruct import unit_data_refs
 
@@ -710,25 +731,179 @@ def _var_carve_partition(data: bytes,
             return None
         if off + size > top:
             return None
-    # The declaring unit must sit after every referencing unit:
-    # TPC compiles a unit after the units it names, and the linker
-    # emits segments in reverse compile order, so a host anywhere
-    # earlier would pull its own segment (and every guest naming
-    # its block) out of the fixed paragraph order. Hosting the
-    # whole shared range in the last candidate keeps every
-    # generated uses edge forward; that unit declares cells it
-    # never references, the same irregularity the original image
-    # shows (its last data block belongs to a code-only unit).
-    owner = max(ordered)
-    sources = {para for para, refs in unit_refs.items()
-               if any(covers(off, off + size, refs)
-                      for kind, off, size in global_items
-                      if off >= top)}
-    sources.discard(owner)
-    if any(source in dependencies.get(owner, ())
-           for source in sources):
-        return None
-    return (top, model_end, owner)
+
+    def legacy_host() -> Optional[VarCarve]:
+        """Historical carve: the last candidate hosts the whole range."""
+        owner = max(ordered)
+        sources = {para for para, refs in unit_refs.items()
+                   if any(covers(off, off + size, refs)
+                          for kind, off, size in global_items
+                          if off >= top)}
+        sources.discard(owner)
+        if any(source in dependencies.get(owner, ())
+               for source in sources):
+            return None
+        return VarCarve(top, model_end, ((top, model_end, owner),),
+                        legacy=True)
+
+    # A block belongs to a source-emitted unit, so merged members
+    # (kept as OMF objects) cannot own one. Units with no data
+    # references never need a block of their own.
+    carve_units = sorted(para for para in unit_refs
+                         if para not in excluded)
+    if not carve_units:
+        return legacy_host()
+    sub = [item for item in global_items if item[1] >= top]
+    if not sub or sub[0][1] != top:
+        return legacy_host()
+    starts = [off for _, off, _ in sub]
+    count = len(sub)
+
+    # Consumer set per item (the units whose code names any byte of
+    # it). A reference outside the modeled items is I/O/System data
+    # and imposes no ownership constraint here.
+    consumers: List[Set[int]] = [set() for _ in range(count)]
+    for para in carve_units:
+        for ref in unit_refs[para]:
+            pos = bisect_right(starts, ref) - 1
+            if pos < 0:
+                continue
+            _, off, size = sub[pos]
+            if off <= ref < off + size:
+                consumers[pos].add(para)
+    # Visibility follows the emitted uses clauses. A unit sees its
+    # own cells and those of every partner it already names; a new
+    # direct edge is legal whenever the reverse path does not exist
+    # (the old host-lump shape adds exactly such edges). References
+    # cost 0 on the declaring unit, 1 through an existing edge, 2
+    # through an added one; an owner the consumer can reach is
+    # invalid because that edge would close a cycle.
+    deps_of = {para: set(dependencies.get(para, ()))
+               for para in carve_units}
+
+    def reaches(start: int, target: int) -> bool:
+        stack = list(dependencies.get(start, ()))
+        seen: Set[int] = set()
+        while stack:
+            node = stack.pop()
+            if node == target:
+                return True
+            if node in seen:
+                continue
+            seen.add(node)
+            stack.extend(dependencies.get(node, ()))
+        return False
+
+    addable: Dict[int, Set[int]] = {}
+    for para in carve_units:
+        visible = {para} | deps_of[para]
+        # New var edges keep the original host direction: a guest
+        # may use a later block owner (the forward link order),
+        # never pull the fixed paragraph order backward.
+        addable[para] = {owner for owner in carve_units
+                         if owner in visible
+                         or (owner > para and not reaches(owner, para))}
+
+    # Per-owner block costs, as prefix sums: reference cost (self,
+    # existing edge, added edge) and referenced cells the owner
+    # does not consume (the tie-break). An item the owner's
+    # consumers cannot name makes the range invalid.
+    cost_pref: Dict[int, List[int]] = {}
+    forced_pref: Dict[int, List[int]] = {}
+    valid_pref: Dict[int, List[int]] = {}
+    for owner in carve_units:
+        costs = [0]
+        forced = [0]
+        valid = [0]
+        for refs in consumers:
+            ok = all(ref == owner or owner in addable[ref]
+                     for ref in refs)
+            valid.append(valid[-1] + (0 if ok else 1))
+            weight = sum(0 if ref == owner
+                         else 1 if owner in deps_of[ref] else 2
+                         for ref in refs)
+            costs.append(costs[-1] + weight)
+            forced.append(forced[-1]
+                          + (1 if refs and owner not in refs else 0))
+        cost_pref[owner] = costs
+        forced_pref[owner] = forced
+        valid_pref[owner] = valid
+
+    # dp[k][i]: best (reference cost, forced cells) after the first
+    # k units, with unit k's block starting at item i.
+    dp: List[Dict[int, Tuple[int, int, int]]] = [dict() for _ in range(
+        len(carve_units) + 1)]
+    dp[0][0] = (0, 0, -1)
+    for layer, owner in enumerate(carve_units):
+        costs = cost_pref[owner]
+        forced = forced_pref[owner]
+        valid = valid_pref[owner]
+        for start, (cost, force, _) in list(dp[layer].items()):
+            base_valid = valid[start]
+            for end in range(start, count + 1):
+                if valid[end] != base_valid:
+                    continue
+                value = (cost + costs[end] - costs[start],
+                         force + forced[end] - forced[start], start)
+                current = dp[layer + 1].get(end)
+                if current is None or value[:2] < current[:2]:
+                    dp[layer + 1][end] = value
+    if count not in dp[-1]:
+        return legacy_host()
+
+    bounds = [count]
+    position = count
+    for layer in range(len(carve_units), 0, -1):
+        start = dp[layer][position][2]
+        if start < 0:
+            return legacy_host()
+        bounds.append(start)
+        position = start
+    bounds.reverse()
+
+    segments: List[Tuple[int, int, int]] = []
+    for index, owner in enumerate(carve_units):
+        begin, end = bounds[index], bounds[index + 1]
+        if begin == end:
+            continue
+        last_kind, last_off, last_size = sub[end - 1]
+        segments.append((sub[begin][1], last_off + last_size, owner))
+    if not segments or segments[0][0] != top \
+            or segments[-1][1] != model_end:
+        return legacy_host()
+    for before, after in zip(segments, segments[1:]):
+        if before[1] != after[0]:
+            return legacy_host()
+    additions: Set[Tuple[int, int]] = set()
+    for index, owner in enumerate(carve_units):
+        for item_index in range(bounds[index], bounds[index + 1]):
+            for ref in consumers[item_index]:
+                if ref != owner and owner not in deps_of[ref]:
+                    additions.add((ref, owner))
+    graph = {para: set(targets)
+             for para, targets in dependencies.items()}
+
+    def graph_reaches(start: int, target: int) -> bool:
+        stack = list(graph.get(start, ()))
+        seen: Set[int] = set()
+        while stack:
+            node = stack.pop()
+            if node == target:
+                return True
+            if node in seen:
+                continue
+            seen.add(node)
+            stack.extend(graph.get(node, ()))
+        return False
+
+    for source, target in sorted(additions):
+        if target in graph.get(source, ()):
+            continue
+        if graph_reaches(target, source):
+            return legacy_host()
+        graph.setdefault(source, set()).add(target)
+    return VarCarve(top, model_end, tuple(segments),
+                    edges=tuple(sorted(additions)))
 
 
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
@@ -1221,7 +1396,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                                          {o for o in rel if s <= o < e}))
     global_items = _var_items(data, main_split, main_relocs,
                               kind_code=unit_code)
-    var_carve: Optional[Tuple[int, int, int]] = None
+    var_carve: Optional[VarCarve] = None
+    carve_ranges: Dict[int, Tuple[int, int]] = {}
     refined_items: Optional[List[Tuple[str, int, int]]] = None
     decoded_units: Dict[int, UnitSource] = {}
     partial_sources: Dict[int, Tuple[str, int, int, Optional[str]]] = {}
@@ -1291,17 +1467,19 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # None keeps the historical host-lump shape below.
         var_carve = None if _no_carve else _var_carve_partition(
             data, global_items, main_split, main_relocs, ordered,
-            kinds, demoted, renamed, dependencies)
+            kinds, demoted, renamed, dependencies,
+            excluded=merged_members)
+        if var_carve is not None:
+            carve_ranges = {paragraph: (lo, hi)
+                            for lo, hi, paragraph in var_carve.segments}
 
         def _fields_range(paragraph: int) -> Optional[Tuple[int, int]]:
-            if var_carve is not None and paragraph == var_carve[2]:
-                return (var_carve[0], var_carve[1])
-            return None
+            return carve_ranges.get(paragraph)
 
         host_name: Optional[str] = None
         host_para: Optional[int] = None
-        if var_carve is not None:
-            host_para = var_carve[2]
+        if var_carve is not None and var_carve.legacy:
+            host_para = var_carve.segments[0][2]
             host_name = code_units[host_para][0]
         # Unit-evidenced word/integer kinds refine filler gaps upfront
         # so every emission (host included) shares one record. Units
@@ -1327,7 +1505,17 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # refinement, vetoing every honest cell - scrub it
         # first (see scrub_var_evidence).
         merged = scrub_var_evidence(global_items, merged)
-        refined_items = refine_global_items(global_items, merged) \
+        # Word is emitted only where unsigned code forces it; every
+        # other 2-byte cell (stores, copies, equality) defaults to
+        # Integer. The unit-evidenced carves below read the same
+        # main+unit evidence _var_items used for the main model.
+        main_code = _verified_code(main_split, main_relocs)
+        signed_words = _integer_refs(main_code) | _integer_refs(unit_code)
+        unsigned_words = _unsigned_word_refs(main_code) \
+            | _unsigned_word_refs(unit_code)
+        word_cells = unsigned_words - signed_words
+        refined_items = refine_global_items(global_items, merged,
+                                            word_cells) \
             or list(global_items)
         # Through-pointer field layouts sweep once, globally:
         # every decoded unit shares them, so host declarations
@@ -1423,6 +1611,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 record_layouts=record_layouts,
                 file_offsets=file_offsets,
                 partial=True))
+        if var_carve is not None and not var_carve.legacy:
+            # Per-owner blocks add only the uses edges their
+            # references need (validated acyclic by the carve);
+            # the legacy host edge is added during emission.
+            # Apply them after the var evidence/sweeps, so the
+            # host-cycle filter there keeps reading the original
+            # code dependencies.
+            for source, target in var_carve.edges:
+                dependencies.setdefault(source, set()).add(target)
         for paragraph in ordered:
             # A guest naming the host's vars closes a uses cycle
             # when the host already calls it (1BC4h calls Crt): such
@@ -1524,11 +1721,28 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if host_name is not None and host_para != paragraph \
                     and host_name not in deps:
                 deps = deps + [host_name]
+            name_prefix: Optional[Callable[[int], str]] = None
+            if var_carve is not None and not var_carve.legacy:
+                visible = set(deps) | set(ideps)
+                visible.add(code_units[paragraph][0])
+
+                def name_prefix(off: int, _paragraph: int = paragraph,
+                                _visible: Set[str] = visible
+                                ) -> str:
+                    for lo, hi, owner_para in var_carve.segments:
+                        if not lo <= off < hi:
+                            continue
+                        if owner_para == _paragraph:
+                            return ""
+                        owner = code_units[owner_para][0]
+                        return "" if owner in _visible else f"{owner}."
+                    return ""
             hits: Optional[list] = [] if census is not None else None
             emission = reconstruct_linked_unit(
                 data, paragraph, code_units[paragraph][0], deps,
                 code_units, unit_entries, refined_items,
-                globals_host=host_name, sigs=seg_sigs,
+                globals_host=None if name_prefix is not None else host_name,
+                name_prefix=name_prefix, sigs=seg_sigs,
                 skip_vars=skip_vars, interface_deps=ideps,
                 pointer_layouts=pointer_layouts,
                 string_caps=string_caps, table_layouts=table_layouts,
@@ -1547,14 +1761,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 # externals spell the recovered params (see
                 # _extra_decl) so every rendered call recompiles.
                 hot_cross.update(emission.cross_calls)
-                if host_name is None:
-                    host_name = code_units[paragraph][0]
-                    host_para = paragraph
-                elif host_para is not None and paragraph != host_para:
-                    # A guest gains the host uses edge; the host
-                    # already resolves its own record in scope
-                    # (a self-edge is Error 4 Duplicate).
-                    dependencies[paragraph].add(host_para)
+                if var_carve is None:
+                    if host_name is None:
+                        host_name = code_units[paragraph][0]
+                        host_para = paragraph
+                    elif host_para is not None and paragraph != host_para:
+                        # A guest gains the host uses edge; the host
+                        # already resolves its own record in scope
+                        # (a self-edge is Error 4 Duplicate).
+                        dependencies[paragraph].add(host_para)
             else:
                 # Failed real emission: the census entry above
                 # already gates partial progress.
@@ -1562,14 +1777,17 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         for paragraph, emission in decoded_units.items():
             for entry_name in unit_entries[paragraph].values():
                 extra_publics[paragraph].pop(entry_name, None)
-        if carve_probe and var_carve is not None \
-                and var_carve[2] not in decoded_units:
-            # The host failed the conservative emitter: guests'
-            # qualified names would reference a unit that never
-            # became Pascal. Re-run with the historical
-            # host-lump shape.
+        missing_hosts = ()
+        if carve_probe and var_carve is not None:
+            missing_hosts = tuple(para for _, _, para in var_carve.segments
+                                  if para not in decoded_units)
+        if carve_probe and var_carve is not None and missing_hosts:
+            # A block owner failed the conservative emitter: names
+            # in the emitted units would reference a unit that never
+            # became Pascal. Re-run with the historical host-lump
+            # shape.
             if progress is not None:
-                progress("var carve: host did not decode; "
+                progress("var carve: block owner did not decode; "
                          "keeping the shared record in a single "
                          "unit")
             return reconstruct_bundle(
@@ -1577,8 +1795,17 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 patch_dirs=patch_dirs, census=census, _no_carve=True)
         if carve_probe and var_carve is not None:
             if progress is not None:
-                progress(f"var carve: main block to ds:{var_carve[0]:04X}, "
-                         f"{code_units[var_carve[2]][0]} hosts the rest")
+                if var_carve.legacy:
+                    progress(f"var carve: main block to ds:"
+                             f"{var_carve.cut:04X}, "
+                             f"{code_units[var_carve.segments[0][2]][0]} "
+                             f"hosts the rest")
+                else:
+                    shares = ", ".join(
+                        f"{code_units[para][0]} ds:{lo:04X}..{hi:04X}"
+                        for lo, hi, para in var_carve.segments)
+                    progress(f"var carve: main block to ds:"
+                             f"{var_carve.cut:04X}, {shares}")
 
     # TPC resolves OMF external names while compiling a unit, so dependencies
     # must appear earlier in the bundle's source order. Order by
@@ -1814,11 +2041,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             extra_publics=extra_publics[start_para] or None)
 
     host_name = None
-    if var_carve is not None:
+    if var_carve is not None and var_carve.legacy:
         # The carve host stands: its block tiles the shared record.
-        host_para = var_carve[2]
+        host_para = var_carve.segments[0][2]
         host_name = code_units[host_para][0]
-    elif decoded_units:
+    elif var_carve is None and decoded_units:
         host_para = next((para for para in decoded_units if para == 0x1BC4),
                          next(iter(decoded_units)))
         host_name = code_units[host_para][0]
@@ -1840,7 +2067,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               bridge_ifaces=main_ifaces,
                               refined_items=refined_items
                               if var_carve is not None else None,
-                              var_carve=(var_carve[0], var_carve[1],
+                              var_carve=(var_carve.cut, var_carve.model_end,
                                          host_name)
                               if var_carve is not None else None)
     unit_sources = {stem: _fold_long_headers(source)

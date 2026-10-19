@@ -1,12 +1,11 @@
-"""Probe folded-statement codegen for long guest-unit lines (129D).
+"""Probe folded-statement codegen for long owner-qualified lines.
 
-129D's mixed WriteLn statements exceed the 120-column source cap
-once the host-qualified `TPD1BC4.Globals.` prefix names their
-variables (up to 128 chars; TPC rejects past 127 with Error 11).
-FLD: the same `WriteLn(Integer, String, Integer)` statement on one
-line versus folded after an argument comma. Expect identical code:
-Pascal statements are whitespace-insensitive, but the fold shape
-needs its byte proof before the emitter may use it.
+Mixed WriteLn statements can exceed the 120-column source cap once a
+unit-qualified owner name appears (up to 128 chars; TPC rejects past
+127 with Error 11). FLD: the same `WriteLn(Integer, String, Integer)`
+statement on one line versus folded after an argument comma. Expect
+identical code: Pascal statements are whitespace-insensitive, but the
+fold shape needs its byte proof before the emitter may use it.
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/fold_probe.py
 """

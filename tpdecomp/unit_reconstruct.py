@@ -4382,10 +4382,13 @@ def unit_var_evidence(data: bytes, paragraph: int
     """Word/integer/pointer variable evidence from one unit's spans.
 
     Walks every located span with the statement recognizers; each
-    referenced data offset reports its strongest evidenced kind
-    (`integer` wins: it satisfies every word shape, while `cdq`
-    promotion needs integer). String/text/file shapes are not
-    evidence (their sizes live in the var model already), and
+    referenced data offset reports its strongest evidenced kind:
+    `integer` (airtight signedness) wins over the generic `word`
+    evidence of stores, copies and Random arguments, and the
+    refinement carves a generic note as an Integer cell unless a
+    separately computed airtight unsigned set (see
+    _unsigned_word_refs) forces Word. String/text/file shapes are
+    not evidence (their sizes live in the var model already), and
     computed longs have no rendering. A far-pointer `les`
     load evidences Pointer (field layouts ride a separate
     sweep - see sweep_pointer_fields). None when any span fails
@@ -4410,8 +4413,8 @@ def unit_var_evidence(data: bytes, paragraph: int
     evidence: Dict[int, str] = {}
 
     def note(offset: int, kind: str) -> None:
-        # Integer satisfies every word shape, so it wins outright;
-        # word only fills gaps.
+        # Airtight signedness wins outright; the generic word
+        # note only fills gaps.
         if kind == "integer" or offset not in evidence:
             evidence[offset] = kind
 
@@ -4483,9 +4486,9 @@ def unit_var_evidence(data: bytes, paragraph: int
             # COND1/COND2): the binary proves signedness where
             # stores only suggest word, in either direction like
             # the main map's _integer_refs. Kind-free (je/jne)
-            # and unsigned jumps evidence nothing (a word note
-            # could conflict a main-map integer and fail the
-            # refinement).
+            # jumps evidence nothing here; airtight unsigned use is
+            # computed separately (see _unsigned_word_refs) and
+            # reaches the refinement as its word_cells set.
             if pos + 1 < len(body):
                 cmp, jump = body[pos], body[pos + 1]
                 if jump.branch_target is not None \
@@ -5358,7 +5361,8 @@ def scrub_var_evidence(global_items: Sequence[Tuple[str, int, int]],
 
 
 def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
-                        evidence: Dict[int, str]
+                        evidence: Dict[int, str],
+                        word_cells: Optional[Set[int]] = None
                         ) -> Optional[List[Tuple[str, int, int]]]:
     """Refine filler entries with unit-evidenced word/integer kinds.
 
@@ -5369,7 +5373,11 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
     only airtight signedness (a signed jump the compiler never
     emits for Word, like _integer_refs), so the field was
     under-evidenced, not contested - and every consumer declines
-    on kind mismatch, so bytes hold either way. Anything else
+    on kind mismatch, so bytes hold either way. A filler with
+    `word` evidence is the generic 2-byte shape (stores, copies,
+    Random limits): it carves Integer by default and Word only at
+    an offset in `word_cells` (airtight unsigned use; None keeps
+    the caller's evidence kind). Anything else
     uncarvable - an unknown kind, an odd offset, a gap overrun,
     an overlap, an offset no item covers - fails the whole
     refinement (None) so the unit keeps its OMF bytes. Layout is
@@ -5434,6 +5442,9 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
             if target < cursor or target + width > off + size \
                     or target % 2:
                 return None
+            if name == "word" and word_cells is not None \
+                    and target not in word_cells:
+                name = "integer"
             if target > cursor:
                 out.append(("filler", cursor, target - cursor))
             out.append((name, target, width))
@@ -6227,6 +6238,7 @@ def reconstruct_linked_unit(
         unit_entries: Dict[int, Dict[int, str]],
         global_items: Sequence[Tuple[str, int, int]],
         globals_host: Optional[str] = None,
+        name_prefix: Optional[Callable[[int], str]] = None,
         sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
         skip_vars: FrozenSet[int] = frozenset(),
         interface_deps: Sequence[str] = (),
@@ -6354,42 +6366,45 @@ def reconstruct_linked_unit(
     type_lines: List[str] = []
     # With fields_range set only this unit's own block's cells
     # (pointer/record declares included) belong to these lines.
-    for kind, off, size in carved_items:
-        # Pointer cells carve with their layouts (see
-        # sweep_pointer_fields): a layout-less pointer fails
-        # closed here exactly as in
-        # _global_record below, so the declaration can never
-        # dangle.
-        if kind != "pointer":
-            continue
-        if fields_range is not None and not (
-                fields_range[0] <= off
-                and off + size <= fields_range[1]):
-            continue
-        layout = layouts.get(off)
-        got = pointer_type_decl(off, layout) \
-            if layout is not None else None
-        if got is None:
-            note_span(None, "layouts")
-            return None
-        type_lines.extend(got[1])
-    for kind, off, size in carved_items:
-        # Record cells carve with their layouts (see
-        # sweep_record_tables): same dangling rule as
-        # pointers above.
-        if kind != "record":
-            continue
-        if fields_range is not None and not (
-                fields_range[0] <= off
-                and off + size <= fields_range[1]):
-            continue
-        record_layout = record_tables.get(off)
-        got = record_type_decl(off, record_layout[2]) \
-            if record_layout is not None else None
-        if got is None:
-            note_span(None, "layouts")
-            return None
-        type_lines.extend(got[1])
+    # A blockless per-owner guest declares no var section and
+    # needs none of these type declarations.
+    if name_prefix is None or fields_range is not None:
+        for kind, off, size in carved_items:
+            # Pointer cells carve with their layouts (see
+            # sweep_pointer_fields): a layout-less pointer fails
+            # closed here exactly as in
+            # _global_record below, so the declaration can never
+            # dangle.
+            if kind != "pointer":
+                continue
+            if fields_range is not None and not (
+                    fields_range[0] <= off
+                    and off + size <= fields_range[1]):
+                continue
+            layout = layouts.get(off)
+            got = pointer_type_decl(off, layout) \
+                if layout is not None else None
+            if got is None:
+                note_span(None, "layouts")
+                return None
+            type_lines.extend(got[1])
+        for kind, off, size in carved_items:
+            # Record cells carve with their layouts (see
+            # sweep_record_tables): same dangling rule as
+            # pointers above.
+            if kind != "record":
+                continue
+            if fields_range is not None and not (
+                    fields_range[0] <= off
+                    and off + size <= fields_range[1]):
+                continue
+            record_layout = record_tables.get(off)
+            got = record_type_decl(off, record_layout[2]) \
+                if record_layout is not None else None
+            if got is None:
+                note_span(None, "layouts")
+                return None
+            type_lines.extend(got[1])
     # The var-carve splits the shared record into one block per
     # home (see reconstruct_bundle): this unit declares only the
     # cells inside its own byte range, while the name maps below
@@ -6402,21 +6417,53 @@ def reconstruct_linked_unit(
     else:
         block_items = carved_items
         fields_base = 0x52
-    global_record = _global_record(block_items, base=fields_base,
-                                   skip=skip_vars,
-                                   pointer_layouts=layouts,
-                                   table_layouts=tables,
-                                   record_layouts=record_tables)
-    if global_record is None:
+    block_record = _global_record(block_items, base=fields_base,
+                                  skip=skip_vars,
+                                  pointer_layouts=layouts,
+                                  table_layouts=tables,
+                                  record_layouts=record_tables)
+    if block_record is None:
         note_span(None, "record")
         return None
-    fields, variables, global_size = global_record
-    arrays = _byte_arrays(carved_items, prefix)
-    for off, entry in _byte_cell_names(carved_items).items():
-        # Byte cells behind the condition catalog (see
-        # if_cond_text): element names without the prefix the
-        # callers add, kind "byte" no other consumer honors.
-        variables.setdefault(off, entry)
+    fields, block_vars, block_size = block_record
+    if name_prefix is not None:
+        # Per-owner names: the unit's own block stays bare, a
+        # foreign cell is bare when its owner is one of this
+        # unit's uses and qualified otherwise (the carve only
+        # assigns visible owners). The block record above is the
+        # declaration; the full record below is the name map.
+        if fields_range is None:
+            variables = block_vars
+            global_size = block_size
+        else:
+            full_record = _global_record(
+                carved_items, base=0x52, skip=skip_vars,
+                pointer_layouts=layouts, table_layouts=tables,
+                record_layouts=record_tables)
+            if full_record is None:
+                note_span(None, "record")
+                return None
+            _, variables, _ = full_record
+            global_size = block_size
+        for off, (name, kind) in list(variables.items()):
+            leader = name_prefix(off)
+            if leader:
+                variables[off] = (leader + name, kind)
+        arrays = _byte_arrays(carved_items, prefix_of=name_prefix)
+        for off, entry in _byte_cell_names(
+                carved_items, prefix_of=name_prefix).items():
+            # Byte cells behind the condition catalog (see
+            # if_cond_text): names carry the per-owner prefix.
+            variables.setdefault(off, entry)
+    else:
+        variables = block_vars
+        global_size = block_size
+        arrays = _byte_arrays(carved_items, prefix)
+        for off, entry in _byte_cell_names(carved_items).items():
+            # Byte cells behind the condition catalog (see
+            # if_cond_text): element names without the prefix the
+            # callers add, kind "byte" no other consumer honors.
+            variables.setdefault(off, entry)
 
     # Cross-unit recovered callees (item 5): a caller `lcall`
     # into another unit's span renders only when that callee
@@ -6668,7 +6715,8 @@ def reconstruct_linked_unit(
         run = tuple(record.offset for record in records
                     if _previous_span_end(start, analysis.spans)
                     <= record.offset < start)
-        ctx = _SpanCtx(helper_map, variables, prefix,
+        ctx = _SpanCtx(helper_map, variables,
+                       "" if name_prefix is not None else prefix,
                        {off: record_text[off] for off in run}, run,
                        run_ranges, tuple(starts), unit_entries,
                        unit_entries, code_units, system_seg, paragraph,
@@ -6772,10 +6820,13 @@ def reconstruct_linked_unit(
         # Split cycle member: these partners stay visible to the
         # interface while the rest resolves lazily below.
         lines.append("uses " + ", ".join(interface_deps) + ";")
-    if host == unit_name:
+    declare_block = fields_range is not None \
+        if name_prefix is not None else host == unit_name
+    if declare_block:
         # Plain vars, visible to guests and main through standard
-        # qualification: one holder keeps the shared data-segment
-        # tiling exact (see docs/analysis-log.md 2026-10-08).
+        # qualification: each unit's block keeps the shared
+        # data-segment tiling exact (see docs/analysis-log.md
+        # 2026-10-08 and the per-owner carve).
         if type_lines:
             # Pointer pointee types precede the var block (see
             # pointer_type_decl): TPC lays no bytes for them.

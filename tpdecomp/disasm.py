@@ -2921,14 +2921,12 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
             return f"Length({prefix}{entry[0]}) {rel} {b}"
         if entry[1] == "shortint":
             # ShortInt cells need no cast for signed and equality
-            # rows; unsigned ordering (and equality constants past
-            # 0x7F) take the Byte cast, which compiles to the same
-            # unsigned compare (probes SCAST, cellkind_probe).
-            if signed is None:
-                if b > 0x7F:
-                    return f"Byte({prefix}{entry[0]}) {rel} {b}"
-                return f"{prefix}{entry[0]} {rel} {b}"
-            if signed == "s":
+            # rows; unsigned ordering takes the Byte cast, which
+            # compiles to the same unsigned compare (probes SCAST,
+            # cellkind_probe). Equality is sign-free: a raw byte
+            # constant past 0x7F is spelled as its signed value
+            # instead of casting the variable.
+            if signed is None or signed == "s":
                 value = b if b < 0x80 else b - 0x100
                 return f"{prefix}{entry[0]} {rel} {value}"
             return f"Byte({prefix}{entry[0]}) {rel} {b}"

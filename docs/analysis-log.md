@@ -7297,3 +7297,64 @@ and (25, 0) throughout and are omitted.
   param_compile + param_roundtrip, stackcheck, sysdrop,
   vn_subprobe, vsec) ran 7 clean, and the fast suite is
   unaffected: 345 passed, 97 deselected.
+- Per-owner var carve 2026-10-19: `_var_carve_partition` now
+  partitions the unit-side data items into one contiguous block per
+  candidate unit in data-segment order (ascending paragraph, the
+  reverse of the main's uses list; the transitive LINKORDER case
+  confirms unit-internal uses do not change that order). A dynamic
+  program over (unit, item) boundaries minimizes each reference's
+  cost - 0 on the consuming unit, 1 through an existing uses edge,
+  2 through a new forward edge - and, on ties, referenced cells
+  declared in a unit that does not consume them. New var edges are
+  allowed only from an earlier consumer to a later owner and only
+  when they close no cycle; they are applied after the var evidence
+  and layout sweeps, so the 1BC4 host-cycle filter keeps reading the
+  original code dependencies. `VarCarve` carries the segments and
+  edges; the historical single-host carve remains the fallback.
+  `reconstruct_linked_unit` now takes a per-offset `name_prefix`:
+  an owner's own block and any block it uses render bare, while the
+  full name map still covers foreign cells (the legacy path keeps
+  its uniform host prefix). The main passes `global_unit=None` for
+  the per-owner carve and declares only its below-cut extract.
+  BOMBKI: main 0050h..017Dh, TPD129D 017Eh..0663h, TPD1BC4
+  0664h..08A1h, TPD0F5D empty. 1BC4's lowest reference at 0664h
+  forces the suffix into its own block because 129D gains the
+  forward edge to 1BC4 and the reverse edge would cycle; 0F5D reads
+  both through its uses. Every data reference is undecorated (no
+  `TPD1BC4.` qualifier anywhere in the bundle). The rebuilt EXE is
+  byte-identical (0 of 141264 bytes differ, 2026-10-19). Pins moved:
+  main ratio 2197 -> 2163, TPD129D 2346 -> 2457, TPD1BC4 199 -> 71,
+  main percentage 61.9 -> 61.5; text pins for the old prefixes,
+  folded until/or headers, and the B024C declaration file updated.
+  Fast suite 345 passed, 97 deselected (72.13s); full suite 442
+  passed (183.87s); BOMBKI `--only-main` smoke 1.4s (1.61s wall),
+  with the byte-perfect bundle test green in the same run.
+- Variable typing defaults 2026-10-19: word references now default
+  to Integer; Word is emitted only for airtight unsigned use (a
+  direct `cmp word ptr [X], imm` feeding ja/jae/jb/jbe, a load
+  feeding `xor dx,dx`, or an unsigned mul/div word-memory operand),
+  with signed evidence (jl/jle/jg/jge, cwd, imul/idiv) outranking
+  it when both appear. The evidence spans the main stream and the
+  decoded unit spans (`kind_code` in `_var_items`), and
+  `refine_global_items` now receives the same airtight unsigned set
+  so unit-evidenced filler cells with only store/copy/Random shapes
+  carve Integer rather than Word; `word_cells=None` keeps the old
+  caller-supplied kind for low-level callers. Scalar byte cells now
+  default to ShortInt: ties and cells with no signedness evidence
+  no longer fall back to Byte; only strictly stronger unsigned
+  evidence does. Unreferenced holes inside a scalar byte run stay
+  fillers (main or unit-side byte references keep a cell named),
+  which turns BOMBKI's 025Ah from `B025A: Byte` into `F025A`.
+  ShortInt equality constants past 0x7F are spelled signed
+  (`B0262 = -125`) instead of casting the variable
+  (`Byte(B0262) = 131`); both compile to the same cmp imm8/je.
+  BOMBKI bundle: 0 Word declarations (was 13), 0 `Byte(...)` casts,
+  F025A filler; rebuilt EXE byte-identical (0 of 141264 bytes
+  differ, 2026-10-19). Single-file section: 95 Integer, 22
+  ShortInt, 2 LongInt, 2 string, 3 Text, 12 fillers, no Word or
+  Byte. Pins updated (G01BA/G01BC/G0214 Integer, OTCHLAN
+  G31E4/G586A/G586C and G00C4 Integer, refinement test now checks
+  the word_cells default; new BOMBKI typing pin). Fast suite 346
+  passed, 97 deselected (71.17s); full suite 443 passed (202.07s);
+  BOMBKI `--only-main` smoke 1.6s (1.76s wall), OTCHLAN 4.1s
+  (4.39s wall); `git diff --check` clean.

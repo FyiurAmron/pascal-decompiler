@@ -920,10 +920,10 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # or-chain disjuncts tally separately below).
     if_lines = [line for line in sources["BOMBKI"].splitlines()
                 if re.match(r"^[ \t]*if ", line) and " or " not in line]
-    assert "  TPD1BC4.G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
+    assert "  G0564 := 'PAMIETAJ';" in sources["BOMBKI"]
     assert sources["BOMBKI"].count(
-        "  Write(TPD1BC4.G019C, '%.',"
-        " TPD1BC4.G01D4, '>');") == 45
+        "  Write(G019C, '%.',"
+        " G01D4, '>');") == 45
     # Near `and`-chain heads (BOMKI 291Ch and siblings, then the
     # plain pieces' 3E8Eh/4F53h/548Ah/68BCh heads): the natural
     # wrapper replaces each `if <> there goto join;` row and its
@@ -933,13 +933,13 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # them), and the body's far-jump tails stay data (the raw
     # `db 0E9h` form), keeping their `<>` heads: 322 `=` and 23
     # `<>` for the landed one-part body.
-    assert sum(line.count("TPD1BC4.G0564 = '") for line in if_lines) == 322
+    assert sum(line.count("G0564 = '") for line in if_lines) == 322
     # Far-goto exits convert through the suffix rule (stale
     # goto indexes once dissolved them all; re-resolved by
     # site, 27 WYJSCIE gotos convert): a converted jump
     # cannot cross a statement part, so pinning heads yield
     # through far-goto feedback until parts link.
-    assert sum(line.count("TPD1BC4.G0564 <> '") for line in if_lines) == 23
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 23
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     # Dropped StackCheck prologues (source units compile checked
@@ -1321,9 +1321,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert len(qualified_reads) == 80
     assert sources["BOMBKI"].count("Read(G007E, ") == 80
     assert sources["BOMBKI"].count(
-        "ReadLn(G007E, TPD1BC4.B0261);") == 1
+        "ReadLn(G007E, B0261);") == 1
     assert sources["BOMBKI"].count(
-        "Read(G007E, TPD1BC4.G021A);") == 1
+        "Read(G007E, G021A);") == 1
     for address, (_, _, terminator, length) in sorted(qualified_reads.items()):
         base = anchored(address, 8)
         expected_read = bytearray(split.pre_entry[address:address + length])
@@ -1350,7 +1350,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         _longdiv_sites(split.pre_entry, pre_relocs, helpers),
         gate_long_names, gate_int_names, file_targets, file_spans)
     assert sorted(qualified_divs) == [0x7FA4]
-    assert "TPD1BC4.G021A := TPD1BC4.G021A div TPD1BC4.G018C;" \
+    assert "G021A := G021A div G018C;" \
         in sources["BOMBKI"]
     for address, (_, _, length) in sorted(qualified_divs.items()):
         base = anchored(address, 18)
@@ -1369,8 +1369,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         _lsubrand_sites(split.pre_entry, pre_relocs, helpers),
         var_names, file_targets, file_spans, plain)
     assert sorted(qualified_lsubrands) == [0x37E2]
-    assert "TPD1BC4.G01D4 := TPD1BC4.G01D4 - 250 + Random(50) - " \
-        "5 * TPD1BC4.B025C;" in sources["BOMBKI"]
+    assert "G01D4 := G01D4 - 250 + Random(50) - " \
+        "5 * B025C;" in sources["BOMBKI"]
     for address, (_, length, _) in sorted(qualified_lsubrands.items()):
         base = anchored(address, 22)
         expected_lsr = bytearray(split.pre_entry[address:address + length])
@@ -1539,7 +1539,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
             continue
         readln_converted += 1
     assert readln_converted == 30
-    assert sources["BOMBKI"].count("ReadLn(TPD1BC4.G0564);") == 49
+    assert sources["BOMBKI"].count("ReadLn(G0564);") == 49
     # Body ReadLn(Input, integer) statements (see read_int_call):
     # the same file setup, integer arm, word store, terminator, and
     # IOResult as the string form, so three fixups each - but the
@@ -1565,7 +1565,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     assert readint_converted == 3
     assert sources["BOMBKI"].count("ReadLn(") == 53
     for dest in ("G01CA", "G01CC", "G01D0"):
-        assert f"ReadLn(TPD1BC4.{dest});" in sources["BOMBKI"]
+        assert f"ReadLn({dest});" in sources["BOMBKI"]
     converted += 3 * readln_converted + 3 * readint_converted
     # Chunk and plain-piece Read/ReadLn statements (item 4,
     # probes RD/RD1/RDBARE): four ReadLn(Text, s) plus one
@@ -1594,8 +1594,8 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                     if in_plain_span(address))
     assert pre_strif == 112
     strif_converted = (
-        sum(line.count("TPD1BC4.G0564 = '") for line in if_lines)
-        + sum(line.count("TPD1BC4.G0564 <> '") for line in if_lines)
+        sum(line.count("G0564 = '") for line in if_lines)
+        + sum(line.count("G0564 <> '") for line in if_lines)
         - pre_strif)
     # Far goto-dispatch exits dissolve back to assembler bytes
     # (see _BlockedByFarGoto): the `=` total keeps only plain
@@ -1611,7 +1611,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # direct length-byte test with no equality call, so they move
     # no fixup and stay out of the tally.
     other_strif = sum(
-        len(re.findall(r"TPD1BC4\.G0264 (?:<>|=) '(?!')", line))
+        len(re.findall(r"G0264 (?:<>|=) '(?!')", line))
         for line in if_lines)
     assert other_strif == 4
     converted += other_strif
@@ -1621,7 +1621,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # _body_items. Its literal pools per procedure exactly
     # like the compares above.
     assert sources["BOMBKI"].count(
-        "TPD1BC4.G0564 := 'ZDOLNOSCI';") == 1
+        "G0564 := 'ZDOLNOSCI';") == 1
     converted += 1
     # Converted pre-entry ReadLn sites move three fixups each, exactly
     # like the body ones; the per-site loop above already verified
@@ -1683,7 +1683,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # to TPC's System segment (probe ORCHAIN: je-to-body per `=`
     # disjunct, jne-to-join terminal). Parenthesized disjuncts
     # never trip the single-if tallies above.
-    or_disjuncts = sum(line.count("(TPD1BC4.G0564 = '")
+    or_disjuncts = sum(line.count("(G0564 = '")
                         for line in sources["BOMBKI"].splitlines()
                         if " and " not in line)
     assert or_disjuncts == 10
@@ -1699,10 +1699,9 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
         if main_segment * 16 <= site < main_segment * 16 + bombki_end)
     assert rebuilt_targets == expected
     # Every supplied unit lands on its original paragraph: the var
-    # carve hosts the shared block in the last unit, so all generated
-    # uses edges point forward in fixed segment order and none of the
-    # reverse-uses links move. The supplied units keep their
-    # paragraphs (0F5Dh/129Dh/1BC4h/1C71h).
+    # carve adds only forward uses edges (earlier consumer to later
+    # owner), so none of the reverse-uses links move. The supplied
+    # units keep their paragraphs (0F5Dh/129Dh/1BC4h/1C71h).
     ordered = [linked_segments[para] for para in sorted(linked_segments)]
     assert ordered == [3933, 4765, 7108, 7281]
     ranges = original.relocation_segment_ranges()[1:]

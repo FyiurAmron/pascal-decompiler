@@ -77,10 +77,16 @@
   call, or a second pointer pushed inside the same statement, means a string; a lone first
   pointer of a file operation means a Text file); word references moving together in adjacent
   pairs (consecutive pair pushes, or paired loads into two different registers, two bytes
-  apart) are 32-bit longint halves; word references used signed are Integer variables
-  (a `cmp word ptr [X], imm` feeding jl/jle/jg/jge, or a `mov r16, word ptr [X]` feeding
-  cwd - a Word operand takes ja/jae/jb/jbe and `xor dx,dx`); dense byte references form
-  byte arrays bridging single unreferenced bytes; gaps between variables become fillers. A gap
+  apart) are 32-bit longint halves; word references default to Integer variables. Only airtight
+  unsigned use forces Word: a `cmp word ptr [X], imm` feeding ja/jae/jb/jbe, a load feeding
+  `xor dx,dx`, or an unsigned `mul`/`div` memory operand (a signed use - jl/jle/jg/jge,
+  `cwd`, or `imul`/`idiv` - keeps Integer and outranks the unsigned note when both appear).
+  This uses the main stream plus the decoded unit spans; equality-only and store-only cells
+  stay Integer. Dense byte references form byte runs: runs up to 32 bytes split into per-cell
+  ShortInt scalars (ShortInt by default; Byte only where unsigned compares and cbw widenings
+  outweigh the signed evidence), and unreferenced holes inside a scalar run stay fillers;
+  longer runs stay byte arrays bridging single unreferenced bytes. Gaps between variables
+  become fillers. A gap
   prefers the most common inferred scalar type of the same size, with a conventional TP 7.0 scalar
   as fallback for common sizes; unknown sizes and odd-offset multi-byte gaps remain byte arrays
   because TPC word-aligns ordinary globals. This is a storage-only heuristic, not a recovered
@@ -94,8 +100,8 @@
   derives an OTCHLAN section (an unreferenced-gap filler F0052 spanning ds:0052h..00C3h, then
   G00C4 first) - the two render flavors disagree for OTCHLAN until that path aligns. Verified
   for BOMBKI:
-  the emitted section (23 Word, 72 Integer, 2 LongInt, 2 string, 3 Text, one 23-byte
-  array, 11 fillers, contiguous ds:0052h..ds:08A1h) matches the hand-derived reference exactly, a probe program
+  the emitted section (95 Integer, 22 ShortInt, 2 LongInt, 2 string, 3 Text, 12 fillers,
+  contiguous ds:0052h..ds:08A1h) matches the hand-derived reference exactly, a probe program
   declaring exactly these variables places all 127 referenced offsets at their original ds
   addresses under TPC 7.0, and the listing with and without the section rebuilds
   byte-identical executables (zero-initialized data is omitted from the MZ image).
@@ -110,46 +116,50 @@
   uses clause, not by link order. The implicit Input/Output file cells (100h bytes each) and
   System's interrupt-save words follow all user data (Input at ds:005Ah in the probe). The
   inverse order (units' data before the program's own globals) is wrong; no repo document had
-  previously stated either order. Consequence for the bundle: today's host-lump emission stays
-  byte-identical only while the main program declares no own globals, because the host unit's
-  lump then occupies exactly the program-block window at ds:0050h..; per-owner var homes must
-  follow the order above (realized 2026-10-17 through the var carve, next bullet; mains the
-  model rejects - OTCHLAN - stay on the host lump with no main var section). The unit ordering
-  is shown for two sibling units with no cross-uses;
-  deeper chains await their own probe.
+  previously stated either order. Consequence for the bundle: every per-owner var home must
+  follow the order above, so the carve in the next bullet splits the unit-side record into
+  ascending-paragraph blocks (mains the model rejects - OTCHLAN - stay on the host lump with no
+  main var section). The direct two-unit probe shows the sibling order; the transitive case in
+  `probes/py/linkorder_probe.py` confirms that unit-internal uses do not change it.
 
-- The var carve lands those per-owner homes (2026-10-17; host rule revised
+- The var carve lands those per-owner homes (2026-10-17; per-owner rule
   2026-10-19). `_var_carve_partition` in `tpdecomp/project.py` decides every
   cell's home before any emission: cells only the main references own the data
   prefix and stay main globals (bare names, declared in the main var section),
-  and everything from the first unit-referenced cell hosts in one unit - the
-  last candidate in fixed segment order. The last slot is what keeps the link
-  fixed: TPC compiles a unit after the units it names and links segments in
-  reverse compile order, so a host anywhere earlier pulls its guests out of
-  paragraph order (probes LINKORDER for reverse uses, ORD for the user-first
-  override). Hosting last means every generated uses edge points forward, and
-  the host declares cells only earlier units reference - the original's own
-  irregularity, whose last data block belongs to a code-only unit. The host's
-  interface declares the carved range as plain var cells (`fields_range`
-  filters `reconstruct_linked_unit`'s var and type emission to that window);
-  guests gain forward uses edges (the host is excluded from its own
-  self-edge, the Error-4 fix), name maps keep full coverage with a per-cell
-  prefix switch, and the main block keeps a tail filler when the model window
-  ends short of the carve cut. Vetoes leave the bundle on the host-lump shape
-  unchanged (a unit-referenced cell below the cut, a straddling cell, the
-  host inside a referencing unit's dependency set, or undecodable
-  references); an undecoded host reruns the reconstruction without the carve
+  and the remaining items are split into one contiguous block per candidate
+  unit in data-segment order (ascending paragraph, the reverse of the main's
+  uses list). A dynamic program picks the block boundaries that minimize each
+  reference's cost: 0 when the declaring unit is the consumer, 1 through an
+  existing uses edge, 2 through a new forward edge; ties prefer declaring
+  fewer referenced cells in a unit that does not consume them. A new edge is
+  allowed only from an earlier consumer to a later owner and only when it
+  closes no cycle, so the original paragraph order stays fixed (probes
+  LINKORDER for reverse uses, ORD for the user-first override; its transitive
+  case shows unit-internal uses do not change the data order). Each owner's
+  interface declares its block as plain var cells (`fields_range` filters
+  `reconstruct_linked_unit`'s var and type emission to that window); guests
+  gain the forward uses edges their references need (the owner is excluded
+  from its own self-edge, the Error-4 fix), and name maps resolve each cell
+  bare when its owner is the unit itself or one of its uses. The main block
+  keeps a tail filler when the model window ends short of the carve cut.
+  Vetoes leave the bundle on the historical single-host shape unchanged (a
+  unit-referenced cell below the cut, a straddling cell, a host inside a
+  referencing unit's dependency set, or undecodable references); an
+  undecoded block owner reruns the reconstruction without the carve
   (`_no_carve=True`). BOMBKI cuts at ds:017Eh: the main owns
   ds:0050h..017Dh (Integers G0052h..G0062h, filler F0064, words
   0066h..006Ah and Integers through 007Ch with filler F0072, one 256-byte
-  Text at 007Eh) and the last unit, TPD1BC4 (1200 code bytes), hosts
-  ds:017Eh..08A1h as interface vars (including the 208-byte array B024C and
-  the unit-only cells). Every supplied unit keeps its original paragraph
-  (0F5Dh/129Dh/1BC4h/1C71h), guests name cells `TPD1BC4.`-qualified, and the
-  rebuilt EXE matches the original file byte for byte (raw cmp: 0 of 141264
-  bytes differ, 2026-10-19). Unit-render byte invisibility holds: which unit
-  declares a cell does not move bytes as long as the tiling (offsets, extents,
-  block order) is preserved.
+  Text at 007Eh); TPD129D owns ds:017Eh..0663h (the consuming prefix,
+  including the 208-byte array B024C), and TPD1BC4 owns ds:0664h..08A1h
+  because its lowest reference at 0664h forces the suffix into its own block
+  (129Dh gains the forward edge to 1BC4h, so the reverse edge would close a
+  cycle). TPD0F5D owns no block and reads both through its uses. Every
+  supplied unit keeps its original paragraph (0F5Dh/129Dh/1BC4h/1C71h),
+  every reference is undecorated, and the rebuilt EXE matches the original
+  file byte for byte (raw cmp: 0 of 141264 bytes differ, 2026-10-19).
+  Unit-render byte invisibility holds: which unit declares a cell does not
+  move bytes as long as the tiling (offsets, extents, block order) is
+  preserved.
 
 ## Native statements in pre-entry procedures (TP 7.0)
 
@@ -869,17 +879,17 @@ never a measured constant.
 
 ## Shared vars without the record
 
-One unit declares the shared data model as ordinary
-interface `var`s; guests and the main program name them
-qualified one level up (`TPD1BC4.G0052`). Interface plain
-vars are visible cross-unit, so sharing never needed the
+Each source unit declares its own contiguous interface `var`
+block (the per-owner carve); a reference is a plain name when
+its owner is the unit itself or one of its uses. Interface
+plain vars are visible cross-unit, so sharing never needed the
 `TGlobalData` wrapper, and `packed` never mattered (no
 odd-start multi-byte item exists). Per-file layouts are
 refused - identical models land 10 bytes apart in link
 order, so every module's offsets are link-positional, and
-the measured ref spreads interleave fully - but the single
-holder keeps the concatenated tiling exact, and the bundle
-gate rebuilds byte-identical.
+the measured ref spreads interleave fully - but the tiled
+per-owner blocks keep the concatenated layout exact, and the
+bundle gate rebuilds byte-identical.
 
 ## Pre-entry plain checks via ambient {$S+}
 
@@ -1634,21 +1644,22 @@ wrapper stays one balanced Pascal comment.
 
 ## ShortInt byte-run reading (TP 7.0)
 
-A byte run whose cells are referenced only by compare and
-plain mov shapes and carry signed-jump evidence is a
-ShortInt element run, not a Byte array: the declaration
-becomes `array[..] of ShortInt` and accesses drop the
-`ShortInt(...)` cast (probe SCAST: signed compares,
-equality, Write, Read and stores all compile
-byte-identically; BYTECMP proves signed jumps never
-target Bytes). Cells with any other use shape keep the
-Byte reading, cast and all. The machinery (`_signed_byte_refs`
-+ `_safe_byte_refs` + the shbytes run kind + the shortint
-cell kind) ships with `--conservative-bytes` /
-`set_conservative_bytes`; the conservative reading is
-still the default pending the unit-side consumer sweep
-and a +32-byte main deviation (render diff = exactly the
-cast suppressions) - see TODO.
+A dense byte run is read as independent scalar cells by default
+(`scalar_bytes`): runs up to 32 bytes declare per-cell names, and
+unreferenced holes inside the run stay fillers. The compiled bytes
+are identical under either cell kind because every use has a
+kind-neutral spelling (probe cellkind_probe.py: `Byte(cell)` equals
+a Byte cell's unsigned compare; bare ShortInt equals the casted
+forms for Random arguments, byte-vs-Integer compares, RMW stores and
+equality). Each referenced cell is therefore ShortInt unless
+airtight unsigned compares plus cbw uses strictly outnumber the
+signed evidence, in which case it is Byte; no signedness evidence
+keeps ShortInt. `--byte-arrays` keeps small runs as arrays
+(`set_scalar_bytes(False)`): a run with any short cell becomes
+`array[..] of ShortInt`, otherwise `array[..] of Byte`.
+`--conservative-bytes` restores the all-Byte reading with its
+casts. All three spellings compile byte-identically; SCAST and
+BYTECMP pin the signed-jump and cast equivalences.
 
 ## Pre-entry word arithmetic (TP 7.0)
 
@@ -1800,19 +1811,22 @@ under either declaration because every use has a kind-neutral
 spelling (probe cellkind_probe.py: `Byte(cell)` equals a Byte
 cell's unsigned compare; bare ShortInt equals the casted forms
 for Random arguments, byte-vs-Integer compares, RMW stores and
-equality), so each cell takes whichever kind needs fewer
-decorations - ShortInt when signed compares plus cbw-widened
-uses outnumber unsigned compares, Byte otherwise (ties keep
-Byte). Kind evidence spans the whole project: the bundle hands
-the unit spans' instruction streams to the model (`kind_code` in
-`_var_items`; the layout still comes from the main model, since
-widening that re-carves the bundle and drops source units), so a
-compare inside a unit counts toward its host cell's kind. With
-the unit-side byte-add-word render also made kind-aware, the
+equality), so each cell is ShortInt unless unsigned compares
+strictly outnumber signed plus cbw-widened evidence, in which
+case it is Byte; ties and cells with no signedness evidence keep
+the ShortInt default. Kind evidence spans the whole project: the
+bundle hands the unit spans' instruction streams to the model
+(`kind_code` in `_var_items`; the layout still comes from the
+main model, since widening that re-carves the bundle and drops
+source units), so a compare inside a unit counts toward its host
+cell's kind, and a unit-only byte reference keeps that cell named
+instead of letting it fall into a hole. Unreferenced holes inside
+a scalar run stay fillers (`F025A` in BOMBKI, not a `B` cell).
+With the unit-side byte-add-word render also made kind-aware, the
 render carries zero `ShortInt(...)` casts across BOMBKI's main
 and units - matching the original's sources, which have none -
 and across OTCHLAN's files. BOMBKI's cells settle at 22 ShortInt
-/ 1 Byte.
+/ 0 Byte.
 `--conservative-bytes` restores the all-Byte reading, and
 `--byte-arrays` keeps small runs as arrays
 (`set_scalar_bytes(False)`) - both spellings compile
@@ -2023,6 +2037,36 @@ the statement split sees the same code). All three are
 byte-neutral (diff tool 21299, ledger 22307); BOMBKI's
 `then begin` headers drop 404 -> 262 at the default and the
 ratio pin is 2180/1318 (CLI 62.3).
+
+## Word and Integer defaults (TP 7.0)
+
+A word reference declares Integer by default; Word is emitted only
+when airtight unsigned evidence forces it: a direct
+`cmp word ptr [X], imm` feeding ja/jae/jb/jbe, a load feeding
+`xor dx, dx`, or an unsigned `mul`/`div` word-memory operand.
+Signed evidence (jl/jle/jg/jge, `cwd`, `imul`/`idiv`) outranks the
+unsigned note when both appear, so a cell used both ways stays
+Integer and the unsigned row declines or casts. The evidence spans
+the main stream plus the decoded unit spans (`_var_items`'s
+`kind_code`), so a unit-only signed or unsigned use classifies the
+shared cell. Unit-evidenced filler cells with only the generic
+2-byte shape (stores, copies, Random limits) carve Integer too;
+`refine_global_items` receives the airtight unsigned set and keeps
+Word only there. Equality and store-only cells therefore read
+Integer, matching the original sources' default reading.
+
+ShortInt equality literals past 0x7F are spelled as their signed
+value instead of casting the variable: `if B0262 = -125 then`
+rather than `if Byte(B0262) = 131 then` (both compile to the same
+cmp imm8 plus je). Unsigned ordering on a ShortInt cell still
+takes `Byte(cell)`, or the cell is Byte when the unsigned evidence
+dominates. Probes SCAST/cellkind_probe cover the kind-neutral
+forms; the BOMBKI byte-perfect rebuild covers the signed equality
+literal.
+BOMBKI's bundle now carries zero Word declarations (was 13) and
+zero `Byte(...)` casts, and stays byte-identical (0 of 141264
+bytes differ); the single-file section is 95 Integer / 22 ShortInt
+with no Word or Byte declarations.
 
 ## Probe archive
 

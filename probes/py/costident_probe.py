@@ -1,7 +1,7 @@
 """Does TPC charge identifier length in Error124 (metric step)?
 
-Our emitted names are long (`TPD1BC4.G0564`, 14 chars) where the
-original author's were short. N assigns through a 3-char vs a
+Emitted names grow when a unit qualifies a foreign owner, and the
+synthetic cells add four hex digits. N assigns through a 3-char vs a
 30-char variable name, bisected: equal thresholds mean names are
 free; earlier failure at long names means per-char cost (and a
 renaming lever for fitting).

@@ -10130,11 +10130,13 @@ def _splice_pre_entry_unit_spans(
 # - Word references that move in adjacent pairs (consecutive pair
 #   pushes, or paired loads into two different registers) are the
 #   halves of 32-bit longints.
-# - Word references used signed (a compare feeding jl/jle/jg/jge,
-#   or a load feeding cwd) are Integer variables; the remaining
-#   word references are Word variables. Dense byte
-#   references form byte arrays, and gaps between variables are
-#   unreferenced storage. Common sizes prefer the most frequent
+# - Word references used unsigned (a direct compare feeding
+#   ja/jae/jb/jbe, a load feeding `xor dx, dx`, or an unsigned
+#   mul/div operand) are Word variables; every other word
+#   reference defaults Integer. Dense byte
+#   references form byte runs (per-cell scalars up to 32 bytes,
+#   arrays beyond), and gaps between variables are unreferenced
+#   storage. Common sizes prefer the most frequent
 #   inferred scalar of the same size; other sizes stay byte arrays.
 #
 # The derivation bails out without a section whenever the image does
@@ -10290,15 +10292,17 @@ def _longint_pairs(code: List[Insn]
 
 
 def _integer_refs(code: List[Insn]) -> Set[int]:
-    """Word offsets used signed, so declared Integer.
+    """Word offsets with airtight signed use.
 
-    Two markers, both airtight: `cmp word ptr [X], <imm>`
-    feeding a signed jump (a Word operand takes
-    ja/jae/jb/jbe), and `mov r16, word ptr [X]` feeding
-    cwd (single 0x99 byte - int-to-long promotion; a Word
-    operand takes `xor dx,dx`). Register-fed compares
-    (`cmp reg, [X]`) are skipped: the register may hold
-    a converted value, so marking X would be a guess.
+    Three markers: `cmp word ptr [X], <imm>` feeding a signed
+    jump (a Word operand takes ja/jae/jb/jbe), `mov r16, word
+    ptr [X]` feeding cwd (single 0x99 byte - int-to-long
+    promotion; a Word operand takes `xor dx,dx`), and an
+    `imul`/`idiv` word-memory operand. Register-fed compares
+    (`cmp reg, [X]`) are skipped: the register may hold a
+    converted value, so marking X would be a guess. Signed
+    evidence outranks unsigned (_unsigned_word_refs): the cell
+    stays Integer when both appear.
     """
     marked: Set[int] = set()
     load = re.compile(
@@ -10307,6 +10311,7 @@ def _integer_refs(code: List[Insn]) -> Set[int]:
     cmp_imm = re.compile(
         r"^cmp word ptr \[(0x[0-9a-f]+)\], "
         r"(-?(?:0x[0-9a-f]+|\d+))$")
+    mul_mem = re.compile(r"^(?:imul|idiv) word ptr \[(0x[0-9a-f]+)\]$")
     n = len(code)
     for i, ins in enumerate(code):
         if ins.raw == b"\x99" and i > 0:
@@ -10316,6 +10321,48 @@ def _integer_refs(code: List[Insn]) -> Set[int]:
         elif ins.mnemonic in ("jl", "jle", "jg", "jge") \
                 and i > 0:
             m = cmp_imm.match(code[i - 1].text)
+            if m:
+                marked.add(int(m.group(1), 16))
+        elif ins.mnemonic in ("imul", "idiv"):
+            m = mul_mem.match(ins.text)
+            if m:
+                marked.add(int(m.group(1), 16))
+    return marked
+
+
+def _unsigned_word_refs(code: List[Insn]) -> Set[int]:
+    """Word offsets with airtight unsigned use, so declared Word.
+
+    Markers mirror _integer_refs on the unsigned side: a direct
+    `cmp word ptr [X], <imm>` feeding ja/jae/jb/jbe (the original
+    compiler never emits those for an Integer operand), a load
+    feeding `xor dx, dx` (zero extension - a Word takes it, an
+    Integer takes cwd), and a `mul`/`div` word-memory operand.
+    Integer is the default: a reference with no unsigned marker
+    declares Integer even when its uses are equality or stores.
+    """
+    marked: Set[int] = set()
+    load = re.compile(
+        r"^mov (ax|bx|cx|dx|si|di), "
+        r"word ptr \[(0x[0-9a-f]+)\]$")
+    cmp_imm = re.compile(
+        r"^cmp word ptr \[(0x[0-9a-f]+)\], "
+        r"(-?(?:0x[0-9a-f]+|\d+))$")
+    mul_mem = re.compile(r"^(?:mul|div) word ptr \[(0x[0-9a-f]+)\]$")
+    n = len(code)
+    for i, ins in enumerate(code):
+        if ins.mnemonic == "xor" and ins.text == "xor dx, dx" \
+                and i > 0:
+            m = load.match(code[i - 1].text)
+            if m:
+                marked.add(int(m.group(2), 16))
+        elif ins.mnemonic in ("ja", "jae", "jb", "jbe") \
+                and i > 0 and not ins.reloc:
+            m = cmp_imm.match(code[i - 1].text)
+            if m:
+                marked.add(int(m.group(1), 16))
+        elif ins.mnemonic in ("mul", "div"):
+            m = mul_mem.match(ins.text)
             if m:
                 marked.add(int(m.group(1), 16))
     return marked
@@ -10500,9 +10547,10 @@ def _var_layout(base: int, data_size: int,
                 push_offs: Set[int],
                 longints: Dict[Tuple[int, int], FrozenSet[str]],
                 strings: Set[int],
-                integers: Set[int],
+                word_cells: Set[int],
                 shortstrings: Set[int] = frozenset(),
-                short_cells: Set[int] = frozenset()):
+                short_cells: Set[int] = frozenset(),
+                extra_bytes: Set[int] = frozenset()):
     """Ordered (kind, offset, size) declarations, or None
     when the references do not fit the variable model.
 
@@ -10593,15 +10641,19 @@ def _var_layout(base: int, data_size: int,
             arrays.append([off, off + 1])
     spans = [(off, size, kind)
              for off, (kind, size) in vars_.items()]
-    spans += [(off, 2, "integer") for off in words
-              if off in integers]
     spans += [(off, 2, "word") for off in words
-              if off not in integers]
+              if off in word_cells]
+    spans += [(off, 2, "integer") for off in words
+              if off not in word_cells]
     for start, end in arrays:
         if _SCALAR_BYTES and end - start <= _SCALAR_RUN_MAX:
+            # Scalar mode names only byte cells something references
+            # (main or unit side); an unclaimed hole between two
+            # scalars stays filler instead of minting a B cell.
+            claimed = set(pure) | extra_bytes
             spans += [(off, 1,
                        "shortint" if off in short_cells else "byte")
-                      for off in range(start, end)]
+                      for off in range(start, end) if off in claimed]
         else:
             spans.append((start, end - start,
                           "shbytes" if any(o in short_cells
@@ -10743,7 +10795,8 @@ def _byte_kind_weights(code: List[Insn]) -> Dict[int, Tuple[int, int, int]]:
     Random arguments, byte-vs-Integer compares, RMW stores and
     equality). So the kind is chosen to minimize casts: signed
     compares and cbw-widened uses prefer ShortInt, unsigned
-    compares prefer Byte; ties keep Byte.
+    compares prefer Byte; ties and cells with no signedness
+    evidence stay ShortInt (the default reading).
     """
     weights: Dict[int, List[int]] = {}
     for i, ins in enumerate(code):
@@ -10777,9 +10830,11 @@ def _var_items(data: bytes, split: Split,
 
     `kind_code` adds instruction streams outside the main segment
     (the bundle's unit spans) for the cell-kind evidence only: a
-    unit-side compare must count toward the cell's kind, but the
-    layout and run membership stay the main model's (widening the
-    layout there re-carves the bundle and drops source units).
+    unit-side compare must count toward the cell's kind, and a
+    unit-side byte reference keeps that byte a named scalar instead
+    of a hole, but the layout and run construction stay the main
+    model's (widening the layout there re-carves the bundle and
+    drops source units).
     """
     code = _verified_code(split, pre_relocs)
     if not code:
@@ -10793,24 +10848,34 @@ def _var_items(data: bytes, split: Split,
     push_offs = {off for off, _ in sites}
     longints = _longint_pairs(code)
     strings = _classify_256(code, sites)
-    integers = _integer_refs(code)
+    signed = _integer_refs(code)
+    unsigned = _unsigned_word_refs(code)
+    unit_bytes: Set[int] = set()
+    unit_list: List[Insn] = []
+    if kind_code:
+        unit_list = list(kind_code)
+        _, unit_bytes, _ = _collect_ds_refs(unit_list)
+        signed |= _integer_refs(unit_list)
+        unsigned |= _unsigned_word_refs(unit_list)
+    word_cells = unsigned - signed
     short_cells: Set[int] = set()
     if not _CONSERVATIVE_BYTES:
         weights = _byte_kind_weights(code)
-        if kind_code:
-            for off, (signed, unsigned, widened) \
-                    in _byte_kind_weights(list(kind_code)).items():
+        if unit_list:
+            for off, (signed_w, unsigned_w, widened) \
+                    in _byte_kind_weights(unit_list).items():
                 cur = weights.get(off, (0, 0, 0))
-                weights[off] = (cur[0] + signed, cur[1] + unsigned,
+                weights[off] = (cur[0] + signed_w,
+                                cur[1] + unsigned_w,
                                 cur[2] + widened)
-        for off, (signed, unsigned, widened) in weights.items():
-            if signed + widened > unsigned:
+        for off, (signed_w, unsigned_w, widened) in weights.items():
+            if signed_w + widened >= unsigned_w:
                 short_cells.add(off)
     return _var_layout(base, data_size, word_refs,
                        byte_refs, push_offs, longints,
-                       strings, integers,
+                       strings, word_cells,
                        _shortstring_cmps(code, sites),
-                       short_cells)
+                       short_cells, unit_bytes)
 
 
 def _var_name_map(items, global_unit: Optional[str] = None,
@@ -10842,8 +10907,9 @@ def _var_name_map(items, global_unit: Optional[str] = None,
                 or (kind == "record")
                 or kind in ("text", "string")}
     # Var-carve partition: cells the main block owns (below cut)
-    # render bare in main code; cells above the cut stay
-    # host-qualified (see reconstruct_bundle).
+    # render bare in main code; above the cut the bundle chooses
+    # per-owner names (bare when the owner is in the main's uses,
+    # qualified on the legacy single-host fallback).
     return {off: (f"{'' if off < cut else prefix}G{off:04X}", kind)
             for kind, off, size in items
             if (kind in ("word", "integer") and size == 2)
@@ -10855,7 +10921,9 @@ def _var_name_map(items, global_unit: Optional[str] = None,
 
 
 def _byte_arrays(items, prefix: str = "",
-                 cut: Optional[int] = None) -> Dict[int, Tuple[str, int]]:
+                 cut: Optional[int] = None,
+                 prefix_of: Optional[Callable[[int], str]] = None
+                 ) -> Dict[int, Tuple[str, int]]:
     """Byte-array members for indexed rendering: base -> (name, size).
 
     Only `bytes`-kind items qualify (dense-evidence arrays, probe
@@ -10864,30 +10932,43 @@ def _byte_arrays(items, prefix: str = "",
     hex, holding element 0 at the base), qualified with `prefix`
     like `_var_name_map` so cross-unit references render the same
     way scalar ones do. `cut` spells the var-carve split: cells
-    below it are main-owned and render bare.
+    below it are main-owned and render bare. `prefix_of` resolves
+    the prefix per base offset (the per-owner carve; it wins over
+    `prefix`/`cut`).
     """
-    return {off: (f"{'' if cut is not None and off < cut else prefix}B{off:04X}",
-                  size)
-            for kind, off, size in items
-            if kind in ("bytes", "shbytes")}
+    arrays: Dict[int, Tuple[str, int]] = {}
+    for kind, off, size in items:
+        if kind not in ("bytes", "shbytes"):
+            continue
+        if prefix_of is not None:
+            owner = prefix_of(off)
+        else:
+            owner = "" if cut is not None and off < cut else prefix
+        arrays[off] = (f"{owner}B{off:04X}", size)
+    return arrays
 
 
 def _byte_cell_names(items, prefix: str = "",
-                     cut: Optional[int] = None
+                     cut: Optional[int] = None,
+                     prefix_of: Optional[Callable[[int], str]] = None
                      ) -> Dict[int, Tuple[str, str]]:
     """Per-offset ("Bx[i]", "byte") entries for byte arrays.
 
     Shared cell-naming rule for the main block and unit
     models (see if_cond_text): element names without any
-    model-specific decoration beyond `prefix`, kind "byte"
+    model-specific decoration beyond the prefix, kind "byte"
     which no word/integer consumer honors. Callers merge with
     setdefault so scalar entries always win. `cut` spells the
     var-carve split: cells below it are main-owned and render
-    bare.
+    bare; `prefix_of` resolves the prefix per base offset (the
+    per-owner carve, wins over `prefix`/`cut`).
     """
     names: Dict[int, Tuple[str, str]] = {}
     for kind, off, size in items:
-        owner = "" if cut is not None and off < cut else prefix
+        if prefix_of is not None:
+            owner = prefix_of(off)
+        else:
+            owner = "" if cut is not None and off < cut else prefix
         if kind in ("byte", "shortint"):
             names[off] = (f"{owner}B{off:04X}", kind)
         elif kind in ("bytes", "shbytes"):
@@ -11137,7 +11218,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 bridge_ifaces: Optional[
                     Dict[Tuple[int, int], Tuple]] = None,
                 refined_items: Optional[Sequence[Tuple[str, int, int]]] = None,
-                var_carve: Optional[Tuple[int, int, str]] = None,
+                var_carve: Optional[Tuple[int, int, Optional[str]]] = None,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -11174,9 +11255,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         if var_carve is not None:
             # Bundle mode with the var-carve landed (see
             # reconstruct_bundle): the main block owns the prefix
-            # below the cut and declares it plainly; everything
-            # from the first unit-referenced cell on stays
-            # host-qualified. Cells come from the bundle's
+            # below the cut and declares it plainly; unit-side
+            # cells belong to their per-owner blocks (or the
+            # legacy single host). Cells come from the bundle's
             # refined record so every emitter shares one model;
             # its shape must match the internal derivation.
             cut, _, _ = var_carve
@@ -11194,7 +11275,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                                 cut - extract_end))
             var_section = _emit_var_section(extract)
         if var_items:
-            if global_unit is None:
+            if global_unit is None and var_carve is None:
                 var_section = _emit_var_section(var_items)
             var_names = _var_name_map(var_items, global_unit, cut=cut)
         arrays = _byte_arrays(
@@ -11236,7 +11317,8 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # own the bytes - a `--only-main` render derives cells
         # while the bundle main has no var section (a static test
         # pins the intended divergence).
-        if global_unit is None and var_items and var_items[0][1] == 0x52 \
+        if global_unit is None and var_carve is None and var_items \
+                and var_items[0][1] == 0x52 \
                 and not _visible_file_io(pre_groups, body_groups):
             var_items = [("pad", 0x50, 2)] + var_items
             var_section = _emit_var_section(var_items)

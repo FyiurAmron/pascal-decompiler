@@ -900,10 +900,10 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2197, 1354)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2163, 1354)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2346, 0)
-    assert code_ratio(bundle["TPD1BC4.PAS"]) == (199, 0)
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
+    assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (24, 0)
     assert code_ratio(bundle["_TPD1C71.PAS"]) == (8, 0)
 
@@ -1782,10 +1782,10 @@ def test_body_computed_writes_render_expressions(bombki_bundle):
     """
     bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
-    assert "TPD1BC4.G0182 - G0062, ' ZA DUZO" in main
-    assert "(TPD1BC4.G0182 - G0062) * 10, '% ENERGI" in main
-    assert "25 - TPD1BC4.G0190" in main
-    assert "TPD1BC4.G018C * 2" in main
+    assert "G0182 - G0062, ' ZA DUZO" in main
+    assert "(G0182 - G0062) * 10, '% ENERGI" in main
+    assert "25 - G0190" in main
+    assert "G018C * 2" in main
 
 
 def test_str_const_assign_shape_recognised(bombki_text, bombki_analysis):
@@ -3665,21 +3665,23 @@ def test_word_refinement_declares_index():
 
 
 def test_word_refinement_declares_shared():
-    """Refined words declare once in the host.
+    """Generic word evidence declares shared Integer cells once.
 
-    The shared index and counters declare as host Words
-    (guests qualify); the decl, not any single row, is
-    the slice's contract - parked bodies keep pooling
-    where their other gates fail.
+    The shared index and counters carry only the generic
+    2-byte shape (stores/copies); no airtight unsigned use
+    forces Word, so the host declares Integers (guests
+    qualify); the decl, not any single row, is the slice's
+    contract - parked bodies keep pooling where their other
+    gates fail.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     census = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
     src = bundle["TPD0CFB.PAS"]
-    assert "  G31E4: Word;" in src
-    assert "  G586A: Word;" in src
-    assert "  G586C: Word;" in src
+    assert "  G31E4: Integer;" in src
+    assert "  G586A: Integer;" in src
+    assert "  G586C: Integer;" in src
 
 
 def test_str_eq_cmp_shape_recognised(bombki_analysis):
@@ -4006,7 +4008,7 @@ def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
                if line.startswith("  WriteLn(")) <= 120
     assert "P0050" not in otchlan_text     # pad gone: the OTCHLAN-RTL
     assert "WriteLn(G5A02" in otchlan_text  # WriteLn/io_check fingerprints
-    assert "  G00C4: Word;" in otchlan_text  # layout unchanged either way
+    assert "  G00C4: Integer;" in otchlan_text  # layout unchanged either way
     assert not _visible_file_io([], [[_Line("  G01D6 := 11;", stmt=True)]])
     assert _visible_file_io([], [[_Line("  Writeln(T, S);", stmt=True)]])
     assert not _visible_file_io(
@@ -4630,8 +4632,8 @@ def test_unit_numeric_or_pairs_convert(bombki_bundle):
               if line.strip().startswith("if (") and " or " in line
               and "'" not in line]
     assert len(firsts) == 34
-    assert "if (TPD1BC4.G01B2 = 1) or (TPD1BC4.G01B2 = 2) then begin" in firsts
-    assert "if (TPD1BC4.G01B2 = 3) or (TPD1BC4.G01B2 = 4) then begin" in firsts
+    assert "if (G01B2 = 1) or (G01B2 = 2) then begin" in firsts
+    assert "if (G01B2 = 3) or (G01B2 = 4) then begin" in firsts
 
 
 def test_unit_var_evidence_129d(bombki_analysis):
@@ -4639,20 +4641,22 @@ def test_unit_var_evidence_129d(bombki_analysis):
 
     The emitter's own kind rules run over the spans: `cdq` longs
     and signed loop-continue jumps evidence Integer, stores and
-    Random evidence Word (Integer wins on merge). Six offsets
-    hit filler gaps (01B4/0214 retype, 01BA/01BC/01C0/01BE carve
-    out of the 8-byte gap - signed jumps evidence independently
-    of direction, like the main map); signed-tested vars upgrade
-    their word fields (the binary proves signedness TPC never emits for
-    Word); everything else agrees with the main-segment model,
-    and hosts/guests evidence nothing conflicting.
+    Random evidence the generic 2-byte shape (Word evidence), and
+    Integer wins on merge. Six offsets hit filler gaps
+    (01B4/0214 retype, 01BA/01BC/01C0/01BE carve out of the
+    8-byte gap - signed jumps evidence independently of
+    direction, like the main map). The main-only model already
+    reads the TPD1BC4 counters as Integer (no airtight unsigned
+    use anywhere), so the unit notes agree instead of upgrading
+    Word cells; everything else agrees with the main-segment
+    model, and hosts/guests evidence nothing conflicting.
     """
     from tpdecomp.unit_reconstruct import refine_global_items, unit_var_evidence
     from tpdecomp.reconstruct import _var_items, analyse
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     _, main_split, _, _, main_relocs = bombki_analysis
-    model = {off: kind for kind, off, _ in
-             _var_items(data, main_split, main_relocs)}
+    items = _var_items(data, main_split, main_relocs)
+    model = {off: kind for kind, off, _ in items}
     merged = {}
     for para in (0x1BC4, 0x0F5D, 0x129D):
         for off, kind in (unit_var_evidence(data, para) or {}).items():
@@ -4663,26 +4667,58 @@ def test_unit_var_evidence_129d(bombki_analysis):
     assert merged[0x01BC] == "word" and 0x01BC not in model
     assert merged[0x01C0] == "integer" and 0x01C0 not in model
     assert merged[0x0214] == "word" and model[0x0214] == "filler"
-    upgraded = {off for off, kind in merged.items()
-                if model.get(off) == "word" and kind == "integer"}
-    assert upgraded == {0x666, 0x668, 0x66A, 0x66C, 0x66E,
-                        0x670, 0x672, 0x674, 0x676, 0x678}
+    for off in (0x666, 0x668, 0x66A, 0x66C, 0x66E,
+                0x670, 0x672, 0x674, 0x676, 0x678):
+        assert model[off] == "integer" and merged[off] == "integer"
     for off, kind in merged.items():
         if off in model and model[off] not in ("filler", "word", "integer"):
             raise AssertionError((hex(off), kind, model[off]))
         if model.get(off) == "word":
             assert kind in ("word", "integer"), hex(off)
-    refined = refine_global_items(_var_items(data, main_split, main_relocs),
-                                  merged)
+    refined = refine_global_items(items, merged)
     assert refined is not None
     got = {off: kind for kind, off, _ in refined}
     assert got[0x01B4] == "integer" and got[0x01BA] == "word"
     assert got[0x01BC] == "word" and got[0x01C0] == "integer"
     assert got[0x01BE] == "integer" and got[0x0214] == "word"
+    # The bundle passes the airtight unsigned set: generic word
+    # evidence carves Integer there, Word only on a forced offset.
+    carved = {off: kind for kind, off, _ in
+              refine_global_items(items, merged, set())}
+    assert carved[0x01BA] == "integer"
+    assert carved[0x01BC] == "integer"
+    assert carved[0x01BE] == "integer"
+    assert carved[0x01C0] == "integer"
+    assert carved[0x0214] == "integer"
+    kept = {off: kind for kind, off, _ in
+            refine_global_items(items, merged, {0x01BA})}
+    assert kept[0x01BA] == "word" and kept[0x01BC] == "integer"
     assert refine_global_items([("filler", 0x100, 2)], {0x101: "word"}) is None
     assert refine_global_items([("word", 0x100, 2)],
                                {0x100: "integer"}) == [("integer", 0x100, 2)]
     assert refine_global_items([("string", 0x100, 9)], {0x100: "word"}) is None
+
+
+def test_typing_defaults_and_equality_literals(bombki_bundle):
+    """BOMBKI typing defaults: Integer, ShortInt, signed literals.
+
+    Word needs airtight unsigned use; every BOMBKI 2-byte cell is
+    Integer. An unreferenced hole inside a scalar byte run stays a
+    filler (F025A, not B025A), and ShortInt equality constants past
+    0x7F are spelled as their signed value instead of casting the
+    variable.
+    """
+    host = bombki_bundle["TPD129D.PAS"]
+    assert "  F025A: Byte; { unreferenced gap at ds:025Ah }" in host
+    assert "B025A" not in host
+    assert "if B0262 = -125 then begin" in host
+    assert "Byte(B0262)" not in host
+    for name, value in bombki_bundle.items():
+        if not name.endswith(".PAS"):
+            continue
+        assert isinstance(value, str)
+        assert ": Word;" not in value, name
+        assert "Byte(" not in value, name
 
 
 def test_noncanonical_direction_emits_data():
@@ -5013,8 +5049,8 @@ def test_chunk_word_arith_assigns(bombki_bundle):
         set(), [(0x100, 0x110)], {0x100}) == {}
     main = bombki_bundle["BOMBKI.PAS"]
     assert "G0062 := G0062 + 4;" in main
-    assert "TPD1BC4.G01C8 := TPD1BC4.G01C8 + TPD1BC4.G018C;" in main
-    assert "TPD1BC4.G0194 := TPD1BC4.G0194 - 1;" in main
+    assert "G01C8 := G01C8 + G018C;" in main
+    assert "G0194 := G0194 - 1;" in main
 
 
 def test_chunk_trivial_shapes(bombki_bundle):
@@ -5087,12 +5123,12 @@ def test_chunk_trivial_shapes(bombki_bundle):
         {0x100: (0x54, 1, 6)}, var_names,
         set(), [(0x100, 0x110)], {0x100}) == {}
     main = bombki_bundle["BOMBKI.PAS"]
-    assert "TPD1BC4.G021A := TPD1BC4.G021A + 30;" in main
-    assert "TPD1BC4.G021A := TPD1BC4.G021A + TPD1BC4.G019E;" in main
-    assert "TPD1BC4.G019C := 50;" in main
-    assert "TPD1BC4.B025C := 1;" in main
-    assert "TPD1BC4.G01AC := TPD1BC4.G01AE;" in main
-    assert "TPD1BC4.G0668 := 0;" in main
+    assert "G021A := G021A + 30;" in main
+    assert "G021A := G021A + G019E;" in main
+    assert "G019C := 50;" in main
+    assert "B025C := 1;" in main
+    assert "G01AC := G01AE;" in main
+    assert "G0668 := 0;" in main
 
 
 def test_chunk_expr_stores(bombki_bundle, bombki_analysis):
@@ -5152,12 +5188,12 @@ def test_chunk_expr_stores(bombki_bundle, bombki_analysis):
                                      ("addv", 0x1C2)), 14)},
         mixed, set(), [(0, 0x10000)], set()) == {}
     main = bombki_bundle["BOMBKI.PAS"]
-    assert "G006E := 10 * TPD1BC4.G01C4 + TPD1BC4.G01C2;" in main
-    assert ("TPD1BC4.G01CE := TPD1BC4.G01CE + TPD1BC4.G018C + "
-            "TPD1BC4.G0190 - 5;") in main
-    assert "G0078 := TPD1BC4.G018C * 2 + G0078 - 3;" in main
-    assert ("TPD1BC4.G01C6 := TPD1BC4.G01C6 + TPD1BC4.G018C + "
-            "TPD1BC4.G0190 - 14;") in main
+    assert "G006E := 10 * G01C4 + G01C2;" in main
+    assert ("G01CE := G01CE + G018C + "
+            "G0190 - 5;") in main
+    assert "G0078 := G018C * 2 + G0078 - 3;" in main
+    assert ("G01C6 := G01C6 + G018C + "
+            "G0190 - 14;") in main
 
 
 def test_long_cond_goto_twin():
@@ -5519,49 +5555,38 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     src = bombki_bundle["TPD129D.PAS"]
-    assert "  until (TPD1BC4.G0666 > 19) and (TPD1BC4.G0668 > 19) and " \
-        "(TPD1BC4.G066E > 19) and\n" \
-        "    (TPD1BC4.G066A > 19) and (TPD1BC4.G066C > 19);" in src
-    assert "  until (TPD1BC4.G0670 > 19) and (TPD1BC4.G0672 > 19) and " \
-        "(TPD1BC4.G0674 > 19) and\n" \
-        "    (TPD1BC4.G0676 > 19) and (TPD1BC4.G0678 > 19);" in src
-    assert "  until (TPD1BC4.G01D8 = 0) or (TPD1BC4.G01D6 = 1000);" in src
-    assert "  until (TPD1BC4.G019C < 1) or (TPD1BC4.G01B0 < 1) or " \
-        "(TPD1BC4.G01D2 = 1);" in src
-    assert "  until (TPD1BC4.G01DE > 32) and (TPD1BC4.G01E0 > 32) and " \
-        "(TPD1BC4.G01E2 > 32) and\n" \
-        "    (TPD1BC4.G01E4 > 32) and (TPD1BC4.G01E6 > 32) and " \
-        "(TPD1BC4.G01E8 > 32) and\n" \
-        "    (TPD1BC4.G01EA > 32) and (TPD1BC4.G01EE > 32) and " \
-        "(TPD1BC4.G01EC > 32) and (TPD1BC4.G01F0 > 32);" in src
-    assert "  until (TPD1BC4.G01FA > 32) and (TPD1BC4.G01FC > 32) and " \
-        "(TPD1BC4.G01FE > 32) and\n" \
-        "    (TPD1BC4.G0200 > 32) and (TPD1BC4.G0202 > 32) and " \
-        "(TPD1BC4.G0204 > 32) and\n" \
-        "    (TPD1BC4.G0206 > 32) and (TPD1BC4.G0208 > 32) and " \
-        "(TPD1BC4.G020A > 32);" in src
-    assert "  until (TPD1BC4.G0232 < 84) and (TPD1BC4.G0234 < 84) and " \
-        "(TPD1BC4.G0236 < 84) and\n" \
-        "    (TPD1BC4.G0238 < 84) and (TPD1BC4.G023A < 84) and " \
-        "(TPD1BC4.G023C < 84) and\n" \
-        "    (TPD1BC4.G0240 < 84) and (TPD1BC4.G0244 < 84);" in src
+    assert "  until (G0666 > 19) and (G0668 > 19) and (G066E > 19) " \
+        "and (G066A > 19) and (G066C > 19);" in src
+    assert "  until (G0670 > 19) and (G0672 > 19) and (G0674 > 19) " \
+        "and (G0676 > 19) and (G0678 > 19);" in src
+    assert "  until (G01D8 = 0) or (G01D6 = 1000);" in src
+    assert "  until (G019C < 1) or (G01B0 < 1) or (G01D2 = 1);" in src
+    assert "  until (G01DE > 32) and (G01E0 > 32) and (G01E2 > 32) " \
+        "and (G01E4 > 32) and (G01E6 > 32) and\n" \
+        "    (G01E8 > 32) and (G01EA > 32) and (G01EE > 32) " \
+        "and (G01EC > 32) and (G01F0 > 32);" in src
+    assert "  until (G01FA > 32) and (G01FC > 32) and (G01FE > 32) " \
+        "and (G0200 > 32) and (G0202 > 32) and\n" \
+        "    (G0204 > 32) and (G0206 > 32) and (G0208 > 32) " \
+        "and (G020A > 32);" in src
+    assert "  until (G0232 < 84) and (G0234 < 84) and (G0236 < 84) " \
+        "and (G0238 < 84) and (G023A < 84) and\n" \
+        "    (G023C < 84) and (G0240 < 84) and (G0244 < 84);" in src
     assert src.count("  repeat") == 12
-    assert "  until (TPD1BC4.B024C > 60) and (TPD1BC4.B024D > 60) and " \
-        "(TPD1BC4.B024E > 60) and\n" \
-        "    (TPD1BC4.B024F > 60) and (TPD1BC4.B0250 > 60);" in src
-    assert "  until (TPD1BC4.G020C > 32) and (TPD1BC4.G020E > 32) and " \
-        "(TPD1BC4.G0210 > 32);" in src
+    assert "  until (B024C > 60) and (B024D > 60) and (B024E > 60) " \
+        "and (B024F > 60) and (B0250 > 60);" in src
+    assert "  until (G020C > 32) and (G020E > 32) and (G0210 > 32);" in src
     # Length-byte sites render inline (probes LENNE/LENEQ/SEMP):
     # emptiness tests as the empty literal (probe LEN2: `S = ''`
     # lowers exactly like `Length(S) = 0`), clearings as
     # empty-string assignments.
     assert sum(1 for line in src.splitlines()
                if ("G0264 = ''" in line or "G0264 <> ''" in line)) == 2
-    assert ("if (TPD1BC4.G0564 = 'UZYJ KOMPLET') and "
-            "(TPD1BC4.G0216 <= -10) and (TPD1BC4.G0264 = '') then begin"
+    assert ("if (G0564 = 'UZYJ KOMPLET') and "
+            "(G0216 <= -10) and (G0264 = '') then begin"
             ) in [line.strip() for line in src.splitlines()]
     assert sum(1 for line in src.splitlines()
-               if line.strip() == "TPD1BC4.G0264 := '';") == 2
+               if line.strip() == "G0264 := '';") == 2
 
 
 def test_close_call_shapes(bombki_analysis):
@@ -6423,16 +6448,17 @@ def test_body_or_chains_emit(bombki_bundle, bombki_analysis):
     from tpdecomp.project import reconstruct_bundle
     unit = bombki_bundle["BOMBKI.PAS"]
     stripped = [line.strip() for line in unit.splitlines()]
-    assert "if (TPD1BC4.G0564 = 'UNMODE') or " \
-        "(TPD1BC4.G0564 = 'UM') then begin" in stripped
+    assert "if (G0564 = 'UNMODE') or " \
+        "(G0564 = 'UM') then begin" in stripped
     assert stripped.count(
-        "if (TPD1BC4.G0564 = 'ODRZUC PACZEK') or "
-        "(TPD1BC4.G0564 = 'ODRZUC CIASTKO') or") == 1
+        "if (G0564 = 'ODRZUC PACZEK') or "
+        "(G0564 = 'ODRZUC CIASTKO') or "
+        "(G0564 = 'ODRZUC SUCHA RACJA') or") == 1
     folded = [line.strip() for line in unit.splitlines()
-              if line.strip().startswith("(TPD1BC4.G0564 = 'ODRZUC ")]
-    assert len(folded) == 3
+              if line.strip().startswith("(G0564 = 'ODRZUC ")]
+    assert len(folded) == 2
     assert max(len(line) for line in unit.splitlines()
-               if "TPD1BC4.G0564 = '" in line) <= 127
+               if "G0564 = '" in line) <= 127
 
 
 def test_qualify_segments_bombki(bombki_segments):
@@ -6957,7 +6983,7 @@ def test_file_argument_implicit_standard_pair():
     from tpdecomp.reconstruct import _file_argument
     assert _file_argument("G06A2", 0x06A2) == ""
     assert _file_argument("G07A2", 0x07A2) == ""
-    assert _file_argument("TPD1BC4.Globals.G07A2", 0x07A2) == ""
+    assert _file_argument("Unit.Globals.G07A2", 0x07A2) == ""
     assert _file_argument("G007E", 0x007E) == "G007E, "
     assert _file_argument("T", 0x1234) == "T, "
 
@@ -7306,7 +7332,7 @@ def test_then_goto_peephole_collapses_main_guards(bombki_bundle):
     for lit, label in (("LISTA", "L3AA0"), ("LISTA", "L4BDB"),
                        ("ZABIJ MINI-BARMAN", "L745C"),
                        ("ZABIJ D.J", "L78DC")):
-        assert (f"if TPD1BC4.G0564 <> '{lit}' then goto {label};"
+        assert (f"if G0564 <> '{lit}' then goto {label};"
                 not in stripped), (lit, label)
     lines = text.splitlines()
     left = []
@@ -7917,14 +7943,14 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             rows[tokens[0]] = tokens[1:]
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"][:3] == ["2346", "0", "100.0"]
+    assert rows["TPD129D.PAS"][:3] == ["2457", "0", "100.0"]
     assert rows["TPD129D.PAS"][3:6] == ["37488", "/", "37488"]
     assert rows["TPD129D.PAS"][6] == "129D"
     assert rows["TPD129D.PAS"][7] == "0"
     assert rows["TPD129D.PAS"][8:11] == ["1288", "/", "1288"]
     assert rows["TPD129D.PAS"][11:14] == ["33", "/", "33"]
     assert rows["TPD0F5D.PAS"][:3] == ["561", "0", "100.0"]
-    assert rows["TPD1BC4.PAS"][:3] == ["199", "0", "100.0"]
+    assert rows["TPD1BC4.PAS"][:3] == ["71", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["24", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
@@ -7936,7 +7962,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C71.PAS"][10] == "0"
     assert rows["_TPD1C71.PAS"][12:] == [
         "[PAS+OBJ", "==", "System", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2197", "1354", "61.9"]
+    assert rows["BOMBKI.PAS"][:3] == ["2163", "1354", "61.5"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     assert extra["System"][3:6] == ["-", "/", "3456"]
@@ -7981,7 +8007,7 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
         tokens = line.split()
         if tokens and tokens[0].endswith(".PAS"):
             rows[tokens[0]] = tokens[1:]
-    assert rows["TPD129D.PAS"] == ["2346", "0", "100.0", "-", "-",
+    assert rows["TPD129D.PAS"] == ["2457", "0", "100.0", "-", "-",
                                    "-", "-", "33", "/", "33"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
@@ -8326,17 +8352,17 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
         "  WriteLn('JESTES NA CZWARTYM LEVELU A DO NASTEPNEGO BRAKUJE CI ', "
         "735 - G01D4 + B025C, ' KUNSZTU');",)
     # Overlong statements fold (listing limit 120); the
-    # carve-hosted shorter names keep the continuation on
+    # per-owner shorter names keep the continuation on
     # one line and it still holds.
     folded = "    WriteLn('CWICZYSZ POWRACANIE - PRAWDOPODOBIENSTWO " \
-        "JEST TERAZ ', G0078, '% MASZ ', TPD1BC4.G0194, ' PRAKTYK');"
+        "JEST TERAZ ', G0078, '% MASZ ', G0194, ' PRAKTYK');"
     assert folded in bombki_bundle["BOMBKI.PAS"]
     main = bombki_bundle["BOMBKI.PAS"]
-    assert "TPD1BC4.G01A0:10" in main
-    assert "700 - TPD1BC4.G01D4" in main
+    assert "G01A0:10" in main
+    assert "700 - G01D4" in main
     assert "{ code-referenced Pascal short string at 0397h }" not in main
-    assert "TPD1BC4.G024A - 150" in main
-    assert "TPD1BC4.G01AC * 4" in main
+    assert "G024A - 150" in main
+    assert "G01AC * 4" in main
 
 
 def test_chunk_funcall_shapes(otchlan_bundle):
@@ -8583,8 +8609,8 @@ def test_chunk_read_family(bombki_bundle, bombki_analysis):
         by_addr[addr] = stmt
     assert by_addr[0x3832] == ("  ReadLn;",)
     main = bombki_bundle["BOMBKI.PAS"]
-    assert main.count("ReadLn(TPD1BC4.G0564);") == 49
-    assert main.count("Read(G007E, TPD1BC4.G0264);") == 1
+    assert main.count("ReadLn(G0564);") == 49
+    assert main.count("Read(G007E, G0264);") == 1
     assert "  ReadLn;" in main.splitlines()
 
 
@@ -8634,7 +8660,7 @@ def test_chunk_assign_family(bombki_bundle, bombki_analysis):
     assert by_addr[0x2BAB] == ("  G0564 := 'JA';",)
     assert by_addr[0x381F] == ("  G0564 := 'PAMIETAJ';",)
     main = bombki_bundle["BOMBKI.PAS"]
-    assert "  TPD1BC4.G0564 := 'JA';" in main.splitlines()
+    assert "  G0564 := 'JA';" in main.splitlines()
     assert "{ code-referenced Pascal short string at 2B75h }" \
         not in main
 
@@ -8697,9 +8723,9 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     # single-statement body drops its begin-end block and joins
     # its header ([output] elide_begin_end).
     import re
-    assert "  if TPD1BC4.G0264 = 'SYF' then " \
+    assert "  if G0264 = 'SYF' then " \
         "WriteLn('MASZ NA SOBIE KOMPLET UBRAN FIRMY \"SYF\"');\n" \
-        "  if TPD1BC4.G0264 = 'GARNITUR' then " \
+        "  if G0264 = 'GARNITUR' then " \
         "WriteLn('MASZ NA SOBIE GRANITUR Z KOLCAMI ');" in main
     cond_gotos = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' "
@@ -8712,14 +8738,14 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     # does not apply; their regenerated near jump stays the
     # original's encoding.
     assert cond_gotos == [
-        "    if TPD1BC4.G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;",
-        "    if TPD1BC4.G0564 <> 'UZYJ SCROLL POWROT' then goto LF2D9;",
+        "    if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;",
+        "    if G0564 <> 'UZYJ SCROLL POWROT' then goto LF2D9;",
     ]
     cond_exits = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
                               line)]
     assert len(cond_exits) == 13
-    assert "TPD1BC4.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
+    assert "G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 
 def test_chunk_numeric_if_family(bombki_bundle, bombki_analysis):
@@ -8794,11 +8820,11 @@ def test_elide_begin_end_switch(bombki_bundle):
     # goto bodies elide too (the bare goto row is what the pair
     # fusions read); the default render joins them onto the
     # header.
-    assert "    if TPD1BC4.G018C <= 10 then begin\n" \
+    assert "    if G018C <= 10 then begin\n" \
         "      goto L291C;\n" \
         "    end;" in main
     default_main = bombki_bundle["BOMBKI.PAS"]
-    assert "    if TPD1BC4.G018C <= 10 then " \
+    assert "    if G018C <= 10 then " \
         "goto L291C;" in default_main
 
 
@@ -8853,9 +8879,9 @@ def test_byte_arrays_switch(bombki_bundle):
     finally:
         set_scalar_bytes(True)
     unit = bundle["TPD129D.PAS"]
-    assert "B024C: array[0..23] of ShortInt;" in bundle["TPD1BC4.PAS"]
+    assert "B024C: array[0..23] of ShortInt;" in bundle["TPD129D.PAS"]
     assert unit.count("B024C[") == 80
-    assert "B024C: ShortInt;" in bombki_bundle["TPD1BC4.PAS"]
+    assert "B024C: ShortInt;" in bombki_bundle["TPD129D.PAS"]
     # The conservative combination restores the pre-flip spelling.
     from tpdecomp.reconstruct import set_conservative_bytes
     set_scalar_bytes(False)
@@ -8865,23 +8891,24 @@ def test_byte_arrays_switch(bombki_bundle):
     finally:
         set_conservative_bytes(False)
         set_scalar_bytes(True)
-    assert "B024C: array[0..23] of Byte;" in old["TPD1BC4.PAS"]
+    assert "B024C: array[0..23] of Byte;" in old["TPD129D.PAS"]
 
 
 def test_otchlan_var_section_flavors(otchlan_bundle, otchlan_text):
     """The single-file and bundle mains declare different var flavors.
 
-    The bundle main is carved against the host unit's record
-    (`var_carve`), so OTCHLAN's main stays varless where the units
-    own the data bytes; a `--only-main` render has no host and
-    derives the pre-entry's own section (F0052 gap filler, G00C4
-    first). Intended divergence, pinned here: the single-file render
-    is a self-contained preview, not a linkable part (see the
-    comment at the emission site in reconstruct()).
+    The bundle main follows the unit-side carve model
+    (`var_carve`; OTCHLAN's evidence falls back to a single host),
+    so its main stays varless where the units own the data bytes; a
+    `--only-main` render has no host and derives the pre-entry's own
+    section (F0052 gap filler, G00C4 first). Intended divergence,
+    pinned here: the single-file render is a self-contained preview,
+    not a linkable part (see the comment at the emission site in
+    reconstruct()).
     """
     assert "\nvar\n" in otchlan_text
     assert "  F0052: array[0..113] of Byte;" in otchlan_text
-    assert "  G00C4: Word;" in otchlan_text
+    assert "  G00C4: Integer;" in otchlan_text
     assert "\nvar\n" not in otchlan_bundle["OTCHLAN.PAS"]
 
 
@@ -9046,15 +9073,15 @@ def test_bundle_table_full_pas_goes_green(capsys):
 
 
 def test_bundle_decodes_second_unit(bombki_bundle):
-    """129Dh emits as 33 source procedures plus its hosted vars.
+    """129Dh emits as 33 source procedures plus its prefix vars.
 
     Thirty observed entries stay interface publics; three private
     spans keep `far` on their implementation definition (probe PV).
     Near calls between spans rebuild as manual far calls, string
     dispatch chains as `or` conditions, and six filler gaps refine
-    to word/integer fields. The carve hosts the global cells here,
-    so 129D is a guest naming the last unit's block (TPD1BC4.-qualified)
-    and carries the forward uses edge to it. Site counts
+    to word/integer fields. The carve gives 129D the shared prefix
+    block (ds:017Eh..0664h); its cells and the TPD1BC4 suffix it
+    names stay bare through the visible uses edge. Site counts
     mirror the byte gate (274 writes, 196 conditions, 2 ReadLns, 77
     Randoms, 422 numeric ifs, 4 numeric repeats).
     """
@@ -9073,10 +9100,10 @@ def test_bundle_decodes_second_unit(bombki_bundle):
         assert f"procedure P{entry}; far;" not in interface
         assert f"\nprocedure P{entry}; far;\n" in implementation
     assert "TGlobalData" not in unit
-    # The carve hosts the globals here, so the unit owns its
-    # cells and no longer qualifies the former host TPD1BC4.
-    assert "TPD1BC4." in unit
-    assert "uses Crt, TPD1BC4;" in unit
+    # The carve gives this unit the prefix block, so its own
+    # cells and the suffix it reads from TPD1BC4 stay bare.
+    assert "TPD1BC4." not in unit
+    assert "uses TPD1BC4, Crt;" in unit
     assert "TPD1C71" not in unit
     assert "{$L TPD129D.OBJ}" not in unit
     assert "TPD129D.OBJ" not in bundle
@@ -9104,53 +9131,53 @@ def test_bundle_decodes_second_unit(bombki_bundle):
     # retry-loop until-ands (game sites L0104/L0285/L05CC -
     # the retry gotos fold into the until, so only
     # single-line untils tally here); the other
-    # exit's top label joins from outside. (Multi-test untils
-    # fold past one line, and the guest's TPD1BC4. prefixes
-    # push all but four past the wrap - pinned in
-    # test_unit_numeric_repeat_exits_convert.)
-    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 4
-    assert "        until 10 * TPD1BC4.G01C0 > TPD1BC4.G0224;" in unit.splitlines()
-    assert "    until (TPD1BC4.G01D8 = 0) or (TPD1BC4.G01D6 = 1000);" in unit.splitlines()
-    assert "  if TPD1BC4.G0190 = TPD1BC4.G01B8 then begin" in unit.splitlines()
+    # exit's top label joins from outside. Bare per-owner names
+    # put nine of these exits on one line (the former four plus
+    # five and-chains); the longest still fold. Pinned in
+    # test_unit_numeric_repeat_exits_convert.
+    assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 9
+    assert "        until 10 * G01C0 > G0224;" in unit.splitlines()
+    assert "    until (G01D8 = 0) or (G01D6 = 1000);" in unit.splitlines()
+    assert "  if G0190 = G01B8 then begin" in unit.splitlines()
     assert len(re.findall(r"^\s+if ", unit, re.M)) == 556
     assert unit.count("ReadLn(") == 4
-    assert unit.count("ReadLn(TPD1BC4.G019E);") == 2
+    assert unit.count("ReadLn(G019E);") == 2
     assert unit.count("Random(") == 170
     assert len(re.findall(r"\bB02[4-6][0-9A-F]\b(?!:)", unit)) == 80
-    assert "    TPD1BC4.B024C := Random(7) + 60;" in unit.splitlines()
+    assert "    B024C := Random(7) + 60;" in unit.splitlines()
     # Checked prologues regenerate under the ambient {$S+}
     # (probe STACKCHECK): no hand-emitted pair, no directives.
     assert "TPDR1C71 + 02CDh" not in unit
     assert "{$S-}" not in unit and "{$S+}" not in unit
-    assert len(re.findall(r"^\s+TPD1BC4\.G[0-9A-F]{4} := 0;$",
+    assert len(re.findall(r"^\s+G[0-9A-F]{4} := 0;$",
                           unit, re.M)) == 56
-    assert len(re.findall(r"^\s+TPD1BC4\.G[0-9A-F]{4} := "
-                          r"TPD1BC4\.G[0-9A-F]{4} [+-] -?\d+;$",
+    assert len(re.findall(r"^\s+G[0-9A-F]{4} := "
+                          r"G[0-9A-F]{4} [+-] -?\d+;$",
                           unit, re.M)) == 180
-    assert len(re.findall(r"^\s+TPD1BC4\.G[0-9A-F]{4} := "
-                          r"TPD1BC4\.G[0-9A-F]{4} [+-] "
-                          r"TPD1BC4\.G[0-9A-F]{4};$",
+    assert len(re.findall(r"^\s+G[0-9A-F]{4} := "
+                          r"G[0-9A-F]{4} [+-] "
+                          r"G[0-9A-F]{4};$",
                           unit, re.M)) == 24
     # Same-kind integer arithmetic converts (probe ARTOP3 widens only
     # truly mixed pairs): the 44A6 `G01B2 := G018E - G01B6` shapes go
     # native once propagation unites their kinds.
-    assert "TPD1BC4.G01B2 := TPD1BC4.G018E - TPD1BC4.G01B6;" in unit
-    assert "TPD1BC4.G01B6 - TPD1BC4.G018E;" in unit
-    # The carve hosts the globals in the last unit; the unit-only
-    # cells (0x1B4/0x1BA/0x1BC/0x1C0/0x214) stay in the interface.
-    host = bundle["TPD1BC4.PAS"]
-    for field in ("G01B4: Integer;", "G01BA: Word;", "G01BC: Word;",
-                  "G01C0: Integer;", "G0214: Word;"):
+    assert "G01B2 := G018E - G01B6;" in unit
+    assert "G01B6 - G018E;" in unit
+    # The carve puts the prefix block in 129D; the consumed cells
+    # (0x1B4/0x1BA/0x1BC/0x1C0/0x214) are declared there.
+    host = bundle["TPD129D.PAS"]
+    for field in ("G01B4: Integer;", "G01BA: Integer;", "G01BC: Integer;",
+                  "G01C0: Integer;", "G0214: Integer;"):
         assert field in host
 
 
 def test_bundle_decodes_multispan_unit(bombki_bundle):
-    """0F5Dh emits as twelve source procedures naming the host vars.
+    """0F5Dh emits as twelve source procedures naming the shared vars.
 
     Every span becomes one far procedure in segment order, each
-    preceded by its TPC-hoisted literal run; the guest names the
-    title unit's vars qualified and gains a uses edge to it, so
-    it declares no vars of its own and keeps no OMF object. Site
+    preceded by its TPC-hoisted literal run; the unit declares no
+    vars of its own, reads the 129D prefix and the TPD1BC4 suffix
+    bare through its uses edges, and keeps no OMF object. Site
     counts mirror the byte gate (141 writes, 93 conditions, 15
     ReadLns, 4 Randoms, 12 numeric repeats, 25 numeric ifs).
     """
@@ -9168,9 +9195,9 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
     assert "; far;" not in interface
     assert "TGlobalData" not in unit
     assert "var Globals" not in unit
-    # The carve moved the template's cells into the last unit, so
-    # 0F5D names TPD1BC4 qualified and the TPD129D edge is gone.
-    assert "TPD1BC4." in unit
+    # 0F5D reads both carved blocks bare: the 129D prefix and the
+    # TPD1BC4 suffix are both visible through its uses edges.
+    assert "TPD1BC4." not in unit
     assert "uses TPD129D, TPD1BC4;" in unit
     assert "TPD1C71" not in unit
     assert "{$L TPD0F5D.OBJ}" not in unit
@@ -9197,26 +9224,26 @@ def test_bundle_decodes_multispan_unit(bombki_bundle):
     # guards - no `L15ED`/`L1707`/`L1821` labels or gotos remain.
     assert len(re.findall(r"^\s+until .+;$", unit, re.M)) == 15
     assert len(re.findall(r"^\s+repeat$", unit, re.M)) == 15
-    assert "  until TPD1BC4.G01D6 <> 5;" in unit.splitlines()
+    assert "  until G01D6 <> 5;" in unit.splitlines()
     for num in (6, 8, 7):
-        assert f"    until TPD1BC4.G01D6 <> {num};" in unit.splitlines()
-    assert "  until TPD1BC4.G01D6 <> 13;" in unit.splitlines()
+        assert f"    until G01D6 <> {num};" in unit.splitlines()
+    assert "  until G01D6 <> 13;" in unit.splitlines()
     assert len(re.findall(r"^\s+if ", unit, re.M)) == 120
     # Fused `and` headers keep every condition text once, so the
     # 93 string conditions tally as occurrences in non-or `if`
     # lines, not line heads.
     if_lines = [line for line in unit.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
-    assert sum(line.count("TPD1BC4.G0564 = '") for line in if_lines) \
-        + sum(line.count("TPD1BC4.G0564 <> '") for line in if_lines) == 93
-    assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := 0;$",
+    assert sum(line.count("G0564 = '") for line in if_lines) \
+        + sum(line.count("G0564 <> '") for line in if_lines) == 93
+    assert len(re.findall(r"G[0-9A-F]{4} := 0;$",
                           unit, re.M)) == 10
-    assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := "
-                          r"TPD1BC4\.G[0-9A-F]{4} [+-] -?\d+;$",
+    assert len(re.findall(r"G[0-9A-F]{4} := "
+                          r"G[0-9A-F]{4} [+-] -?\d+;$",
                           unit, re.M)) == 16
-    assert len(re.findall(r"TPD1BC4\.G[0-9A-F]{4} := "
-                          r"TPD1BC4\.G[0-9A-F]{4} [+-] "
-                          r"TPD1BC4\.G[0-9A-F]{4};$",
+    assert len(re.findall(r"G[0-9A-F]{4} := "
+                          r"G[0-9A-F]{4} [+-] "
+                          r"G[0-9A-F]{4};$",
                           unit, re.M)) == 1
 
 
@@ -9247,17 +9274,17 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     # free-standing exit pairs (5494h-class) add four back.
     if_lines = [line for line in main.splitlines()
                 if re.match(r"^\s*if ", line) and " or " not in line]
-    const = sum(len(re.findall(r"(?:TPD1BC4\.)?G[0-9A-F]{4} [<>=]+ -?\d+", line))
+    const = sum(len(re.findall(r"G[0-9A-F]{4} [<>=]+ -?\d+", line))
                 for line in if_lines)
-    var = sum(len(re.findall(r"(?:TPD1BC4\.)?G[0-9A-F]{4} [<>=]+ "
-                             r"(?:TPD1BC4\.)?G[0-9A-F]{4}", line))
+    var = sum(len(re.findall(r"G[0-9A-F]{4} [<>=]+ "
+                             r"G[0-9A-F]{4}", line))
               for line in if_lines)
     assert const == 228
     assert var == 36
     assert "  if G005A = 14 then" in main
-    assert "  if TPD1BC4.G019C > 0 then" in main
-    assert "  if TPD1BC4.G019E < 7 then" in main
-    assert "  if TPD1BC4.G0688 <> 0 then" in main
+    assert "  if G019C > 0 then" in main
+    assert "  if G019E < 7 then" in main
+    assert "  if G0688 <> 0 then" in main
 
 
 def test_body_repeat_loops_emit(bombki_bundle):
@@ -9280,7 +9307,7 @@ def test_body_repeat_loops_emit(bombki_bundle):
     untils = [line.strip() for line in main.splitlines()
               if line.strip().startswith("until ")]
     assert len(untils) == 30
-    assert "until TPD1BC4.G01D6 <> 24;" in untils
+    assert "until G01D6 <> 24;" in untils
     assert "until KeyPressed;" in untils
     assert not [line for line in untils if "193" in line]
 
@@ -9336,7 +9363,7 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # The 5499h pair's target was the piece's own regenerated
     # epilogue, so it renders as an early exit (see _rewrite_exits
     # and _qualify_chunk_exit_pairs) instead of a db transfer.
-    assert "if TPD1BC4.G01D6 <> 2 then Exit;" in main
+    assert "if G01D6 <> 2 then Exit;" in main
     assert "{ jmp 0x5650 -- label in another asm statement, " not in main
     # One declaration dissolved whole: the LISTA near-head
     # wrapper (445Dh) absorbed its only label, so its piece no
@@ -9399,8 +9426,9 @@ def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
     decoded_interface = bundle["TPD1BC4.PAS"]
     assert "procedure P022B;\n" in decoded_interface
     assert "TGlobalData" not in decoded_interface
-    # The carve moved the whole var lump to the main and the
-    # 129D host; 1BC4 keeps only its title procedure.
+    # The carve keeps the main prefix in the program and gives
+    # 1BC4 the 0664h suffix; its own cells and title procedure
+    # stay in this unit.
     assert "  G0052" not in decoded_interface
     assert "  G0052: Integer; { ds:0052h }" in main
     assert "WriteLn(Globals." not in decoded_interface
@@ -9432,7 +9460,7 @@ def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
     assert "TPD1BC4.OBJ" not in bundle
     # The main owns the ds:0052..017E pool after the carve.
     assert "\nvar\n" in main
-    assert "TPD1BC4.G0564" in main
+    assert "G0564" in main
     assert "P022B;" in main
     assert "TPDR1BC4 + 022Bh" not in main
     frameless_unit = bundle["_TPD1C0F.PAS"]
