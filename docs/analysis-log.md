@@ -7017,7 +7017,33 @@ and (25, 0) throughout and are omitted.
   quarantine. The runner gained `--only REL...` (rerun exactly
   the named probes, recorded or not).
 
-- Probe-sweep recount (2026-10-19): 881 archived probes, 803 pass,
+- System stub status (2026-10-19): the three remaining
+  `call TPDR1C71 + 09D7h` sites (str_eq; ledger {"09D7": 3})
+  now have a proven source form, and the measured blocker is
+  not the form. STREQIF (probes/py/streq_if_probe.py) banks the
+  lowering on both 7.0 and 7.01: keeping the compare as the if
+  head and emitting the flags consumer's whole tail as the
+  then-body is byte-identical for both residual shapes -
+  `if S = 'lit' then asm cmp word ptr [W],0; jg L end;` emits
+  `str_eq ; jne +7 ; cmp ; jg +1C` (the game's 0xF1BE shape,
+  no terminal jmp), and `if S = 'lit' then asm db 0E9h,.. end;`
+  emits `str_eq ; jne +3 ; jmp` (the two F5C2 tails). The old
+  "awaiting a source form" reading (ANDGOTO/ANDNEST) holds for
+  the `and`-form and nested-if forms only.
+  The blocker is the body literal pool: the sites reference the
+  main body's pooled copies ('WYJSCIE' at 0x8CD8, 'POWROT' at
+  0xAEFC), and the existing body split makes TPC hoist per-piece
+  pools instead - measured by POOLDRIFT
+  (probes/py/pool_drift_probe.py) on a current rebuild:
+  'POWROT' moves 0xAEFC -> 0x8DCA and 'WYJSCIE' 0x8CD8 ->
+  {0x8BAE, 0x994C} (one copy lost, an extra gained). That is the
+  8C00h-0xBD00h layout reorder item (split pieces each hoist
+  their own literal pool, so EXIT/MODE/WYJSCIE runs repeat);
+  until the cuts land the pool copies where the original has
+  them, converting the three sites cannot be byte-exact, so the
+  TPD1C71 PAS+OBJ pair stays linked and demand stays 3.
+
+- Probe-sweep recount (2026-10-19): 883 archived probes, 805 pass,
   78 need attention - 66 target internals that moved on or now
   take different arguments (16 import-level, 29 call/attribute
   shapes, 17 missing CLI arguments, 4 other shape breaks), 3 use
@@ -7028,6 +7054,86 @@ and (25, 0) throughout and are omitted.
   (bunits), 1 (rte200_ctbppat_run) exceeds the per-probe cap by
   design. The 16 re-runs are recorded in
   build/tmp/_probe_runs/results.tsv.
+
+- Pool/cut layout landed; BOMBKI main byte-identical (2026-10-19): the
+  main block renders as one inline statement part beside the 19 framed
+  pre-entry span procedures (`_BODY_TARGET = 36600.0`, from the
+  INLINE124 measurement ~31755 against the model 35605 and the old
+  32759 envelope; the earlier two-part shape and the `forced body
+  merges Error 124` verdict are superseded). Supporting changes:
+  * body_cond_drops: the body is built before the pre-entry lists, and
+    a body literal record drops only when every body `mov di` namer
+    lies in converted ranges and no pre-entry namer exists. The
+    643-byte duplicated db run and the flipped `{$S-}` transitions
+    resolved (the render needs no stack-check toggle now).
+  * STREQIF raw-tail ifs: `str_eq_cmp` accepts a cross-unit System
+    call, and a raw call whose tail is the flags consumer renders as
+    the `if` head plus the raw tail (probes/py/streq_if_probe.py,
+    re-run clean: five forms dumped under 7.01, exit 0). The last
+    three `call TPDR1C71 + 09D7h` sites convert, so the phantom text
+    demand ledger is `{}` and the ratchet reads 0.
+  * begin-block auto-calls also count assembler-text piece names.
+  * `_convert_cross_chunk` takes the `_piece_entries` starts captured
+    before `_mark_plain`: a call into a frame-dropped piece entry (the
+    4F53h piece, eight sites in piece 10) no longer falls to db data,
+    the piece is named as a declared procedure (`call
+    TPD_CODE_PREFIX_0A`), and the begin-block auto-call disappears -
+    the last 3 bytes (and their 24 displacement knock-ons).
+  Trial-link gate (probes/py/gate_bombki.py metric, TPC 7.01 under
+  dosbox-x, relocation words zeroed on both sides): BOMBKI main
+  62928 bytes, ratio 1.000000, 0 diffs, 3282 masked. This is a
+  reloc-masked comparison, not file identity: a raw compare of the
+  rebuilt EXE against the original still differs in 42042 of 141264
+  bytes - 36637 in 129Dh..1BC4h and 1181 in 1BC4h..1C0Fh from the
+  TPD129D/TPD1BC4 paragraph swap, 4046 in the MZ relocation table,
+  157 in the main and 21 in TPD0F5D (segment words into the swapped
+  blocks); Crt, System and the filler match exactly. So the segment
+  contents are exact but the file is not byte-perfect yet; the
+  link-order item stays open. pool_drift_probe
+  reports no drift: WYJSCIE 0x8CD8 and POWROT 0xAEFC are single
+  copies at the original offsets in the rebuilt image.
+  OTCHLAN trial-link gate, scoped: not byte-identical before or after
+  (HEAD rebuilt main 53296 against 53168, ratio 0.8497, 16004 diffs;
+  with the landed layout 53216, ratio 0.8477, 16200 diffs) - the
+  rebuilt surplus shrank by 80 bytes, and the remaining OTCHLAN diffs
+  are open, not claimed.
+  Pins re-measured for the landed render: BOMBKI.PAS ratio (2197,
+  1354), bare gotos 9, G0564 `=` 322 / `<>` 23, db-transfer notes 69
+  (55 jmp, 14 conditional jumps), label declarations 15, phantom
+  system calls 0, demand `{}`. The pre-entry high-byte pin moved from
+  `0E0h` to `0FFh` (the 0E0h run was the converted call's data), and
+  the comment-free render keeps the stubs' `{$L ...OBJ}` directives
+  (no `{$S}` toggles are emitted).
+  Source hygiene: `tpdecomp/` no longer names a test executable, its
+  unit paragraphs or a `game XXXX:YYYY` citation; those spellings live
+  in tests, probes and docs only.
+  Smoke: `de.py tests/BOMBKI.EXE --only-main -v` 1.6 s (baseline
+  13.0 s; the one-part body removes the per-piece splitter cost),
+  OTCHLAN 4.4 s (baseline 5.1 s). Fast suite: 341 passed, 99
+  deselected (pin updates above). `git diff --check` clean. Probes:
+  pool_drift_probe and streq_if_probe re-run, inline124_probe updated
+  to the landed cap (no re-measurement claimed).
+  Slow-suite realignment: the trial-link bundle test now follows the
+  landed link. The System paragraph resolves to the toolchain's own
+  `System` segment (nothing names the stub's publics, so its OBJ
+  segment is not pulled in; the code is the same stock System,
+  compared over the whole original segment window with relocation
+  words masked), the supplied units take their original paragraphs
+  again (0F5Dh/129Dh/1BC4h/1C71h), and the string-if tallies move to
+  322 `=` / 23 `<>` (233 converted body sites); the CLI high-byte pin
+  moves to 0FFh like the render test. `test_cli` and the round-trip,
+  stability and determinism slow checks pass.
+  Further slow pins realigned: the chunk-procedure metric test drops
+  its bare `assembler;` form check (the pieces render as framed
+  procedures now), the far-name proof moves to the OTCHLAN render
+  (BOMBKI's raw System calls all convert; OTCHLAN still carries 1546
+  raw `lcall` notes, named at 0x1BAEh/0x530h in the proof), the
+  P-call test drops the archived splice header and pins six `+ 31h`
+  calls, the CLI metric row moves to 2197/1354/61.9 with TPD129D at
+  12E8h, and the OTCHLAN Crt1 ledger row pairs at 1B52h (the main
+  segment's 80-byte shrink). Full slow selection: 16 static slow
+  tests and 73 DOSBox slow tests pass (one skipped; the two
+  signature-extraction CLI tests were not run).
 - Probe archive green (2026-10-19): the upkeep bucket is closed.
   A `--force` sweep of the current archive (875 probes) passes;
   the input-dependent probes were also re-run against an empty

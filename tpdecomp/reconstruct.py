@@ -261,10 +261,10 @@ def source_context() -> Tuple[str, str]:
 
 
 # Small byte runs declare as independent scalar variables: the
-# synthetic arrays were a modelling artifact (BOMBKI's B024C[9] and
-# B024C[17] sites are plain scalar variables in the original), and
-# per-cell scalars keep the identical layout while giving each cell
-# its natural name. Larger runs are layout buffers and stay arrays.
+# synthetic arrays were a modelling artifact (the analyzed images
+# spell those cells as plain scalar variables), and per-cell
+# scalars keep the identical layout while giving each cell its
+# natural name. Larger runs are layout buffers and stay arrays.
 _SCALAR_RUN_MAX = 32
 _SCALAR_BYTES = True
 
@@ -1299,10 +1299,10 @@ def _owned_cond_literals(chunk_conds: Dict[int, Tuple[str, int, int]],
 
     Every converted site names its literal in a Pascal
     statement, so TPC pools the record; a db copy would double
-    it in place (BOMBKI's chunk-cond conversions doubled the
-    SYF and GARNITUR records right after the TPD_CODE_PREFIX_00
-    prologue, shifting every later byte). A literal drops only
-    with every `mov di` + `push cs` namer inside a converted
+    it in place (an early render's chunk-cond conversions
+    doubled such records right after a piece prologue, shifting
+    every later byte). A literal drops only with every `mov di`
+    + `push cs` namer inside a converted
     chunk-cond range, like the write helper; literals already
     hoisted by another family, or shared with a raw site, stay
     listed.
@@ -1416,7 +1416,7 @@ def _cond_jump_targets(data: bytes, relocs: Set[int]) -> Dict[int, int]:
     target is the skip destination, while the twinned source
     (`if L rel C then goto J;`) jumps to J - the guard's transfer
     (probe LONGTWIN in probes/py/longtwin_probe.py banks every
-    relation's cascade plus that transfer, the game's guard-chain
+    relation's cascade plus that transfer, the original's guard-chain
     idiom).
     """
     _, _, insns = _pre_entry_segments(data, relocs)
@@ -1689,8 +1689,8 @@ def _qualify_or_ands_sites(
         ) -> Dict[int, Tuple[Tuple[str, ...], int, int, int]]:
     """Or-of-ands chains safe to convert in chunks.
 
-    Item 4 over the shared or_ands_chain shape (BOMBKI 872Eh
-    vision: docs/visions/vision_872e_dispatch.md; probes OR1-OR4, plus
+    Item 4 over the shared or_ands_chain shape (command
+    dispatch vision: docs/visions/vision_872e_dispatch.md; probes OR1-OR4, plus
     the mixed far/near `and` of MX1/MX2 in
     probes/py/vn_mxchain_probe.py): every guard and both edges must
     render from the named cells/words within one span, the chain's
@@ -2296,8 +2296,8 @@ def _qualify_plain_lsubrand_sites(
         if r_callee != ("helper", "random_limit"):
             # Signature-wide slot (probe SIGRAND in
             # probes/py/sigrand_probe.py); only the helper
-            # callee renders - unit and near callees (like
-            # OTCHLAN 0D57:66A7) need signature recovery.
+            # callee renders - unit and near callees need
+            # signature recovery.
             continue
         if r_kind not in ("imm", "mem"):
             # Pushed-variable limits combine only in the
@@ -3592,8 +3592,8 @@ def _classify_scalar_slot(body: List[Insn], off: int,
         # (TPC spells character literals as hex immediates, so
         # quoted characters never appear in disassembly.)
         # Boolean needs every compared immediate at 0/1: a slot
-        # tested against 2..N is a Byte case chain (OTCHLAN
-        # 0D57:1F34's +10 compares against 1, 2, 3, 4), never a
+        # tested against 2..N is a Byte case chain (a value
+        # laddered through 1, 2, 3, 4), never a
         # Boolean - one `cmp ..., 1` among them must not claim it.
         seen: Set[int] = set()
         for p in positions:
@@ -3954,8 +3954,8 @@ def _call_push_total(code: Sequence[Insn], n: int, far: bool = False) -> int:
     Counts every `push` since the previous control-flow break
     (call/jump/loop/return, up to 40 instructions back) - arg
     setup interleaves computes (mul, cwde, far pointer loads),
-    so a contiguous-push run undercounts (probe PARAM plus
-    OTCHLAN 40B0's three sites). A same-segment far call
+    so a contiguous-push run undercounts (probe PARAM and
+    observed sites). A same-segment far call
     synthesizes its return address with a `push cs`
     immediately before the call; that 2 bytes is not an
     argument and is subtracted (a `push cs` feeding a far
@@ -4399,9 +4399,9 @@ def _pre_entry_segments_cached(data: bytes,
     if code_offsets:
         claimed |= code_offsets
     # Prefer runs containing code-loaded addresses: a `mov di`
-    # plus push arm proves game code treats the address as data,
+    # plus push arm proves the original code treats the address as data,
     # so a referenced chain outranks an accidental longer one
-    # (game 0x85E9 outranks the 0x8600 length-80 accident).
+    # (an analyzed site outranks the length-80 accident).
     # Unreferenced runs keep their existing order (all counts
     # zero), and nothing new is admitted - only re-ranked.
     preferred: Set[int] = set()
@@ -4484,9 +4484,9 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
     assembler without the trivial-shape families must not gain
     its first statement from them: the mode flip re-encodes the
     piece's asm-local labels as Pascal ones, which turns every
-    short jump into a near jump (OTCHLAN's head piece holds one
-    byte-store site and would grow by 16 bytes; BOMBKI's pieces
-    carry statements already, so nothing there dissolves). A
+    short jump into a near jump (a head piece holding one
+    byte-store site would grow by 16 bytes; pieces carrying
+    statements already are unaffected). A
     shape line (see `_Line.shape_insns`) inside a span that holds
     no other statement and outside the plain set renders back as
     its instructions, exactly as the fallback arm would have.
@@ -4737,8 +4737,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             body (no jump, no return), so the plain rows'
             address-keyed shapes self-select exactly the same way
             they do at statement level. Without it, a plain family
-            such as the word constant store (`mov word ptr [62h]`,
-            BOMBKI) strands inside every chunk `if` body and its
+            such as the word constant store (`mov word ptr [62h]`)
+            strands inside every chunk `if` body and its
             variable stays invisible to readers.
             """
             usable = in_plain or nested
@@ -5105,8 +5105,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # the only byte-faithful spelling: a Pascal `goto`
                 # would shorten (probe nearjmp) and the
                 # `jmp near ptr` route carries the label-interplay
-                # blocker (see TODO). Verified on BOMBKI's first
-                # `db 0E9h` block (0x292D, join 0x29AD).
+                # blocker (see TODO). Verified on the first
+                # `db 0E9h` block (join far past its site).
                 head_jmp = insns[idx + 8] \
                     if idx + 8 < len(insns) else None
                 entry = conds.get(i.addr) if conds else None
@@ -5201,10 +5201,10 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # straight-line body renders structured
                 # (`if A rel B then begin ... end;`); a body
                 # carrying jumps else renders the taken-meaning
-                # goto (`if A rel' B then goto L;`) - BOMBKI's
-                # cascade iff compares jump straight to the next
-                # cascade head, labeled the way the string-con
-                # goto rows label theirs.
+                # goto (`if A rel' B then goto L;`) - a cascade's
+                # compares jump straight to the next cascade head,
+                # labeled the way the string-con goto rows label
+                # theirs.
                 header, goto_stmt, length, target, twin_target = wnum
                 sub = idx
                 total = 0
@@ -5426,6 +5426,19 @@ def _pre_entry_listing(data: bytes, indent: str = "    ", max_line: int = 120,
 # 24..40 units; the passing part bounds it below 57 for
 # composed parts).
 _STMT_TARGET = 32700.0
+
+# The main body's own cap. _STMT_TARGET was calibrated on
+# piece-shaped content; a merged body tolerates more, because the
+# model over-charges body content by ~11%: headroom padding a
+# merged body metering ~35.6k put its true cost at ~31.8k against
+# the 32.76k envelope (findings in docs/analysis-log.md), so the
+# envelope sits at 32700 * 35.6 / 31.8
+# ~= 36600 for this content. Below the cap the split is
+# artifactual: two body parts hoist the literal pool once each and
+# repeat its records, shifting every body reference that follows.
+# Content far past the measured envelope still splits, and the
+# bundle gate keeps the last word either way.
+_BODY_TARGET = 36600.0
 
 # Charges beyond the byte and per-line terms _Line documents, measured
 # with TPC 7.0 probes (build/tmp/stmtmetric[234]_probe.py, findings in
@@ -5710,7 +5723,8 @@ class _BlockedByFarGoto(Exception):
 
 def _split_statements(items: List[_Line],
                       progress: Optional[Callable[[str], None]] = None,
-                      block_extra: float = 0.0
+                      block_extra: float = 0.0,
+                      cap: Optional[float] = None
                       ) -> List[List[_Line]]:
     """Cut `items` into statement parts, each within TPC's Error 124 limit.
 
@@ -5728,12 +5742,18 @@ def _split_statements(items: List[_Line],
     structure fragments open blocks without adding bytes, and
     cap-riding parts then fail TPC's close-time check (probes
     IF124/IF124B vs the analyzed body). Piece paths keep 0.0; their
-    bounds come from spans and chunks instead.
+    bounds come from spans and chunks instead. `cap` overrides the
+    metric target for one call: the main block passes _BODY_TARGET,
+    whose envelope was measured on merged-body content (see there).
     `progress` hears about slow passes (one line per second at most).
     """
     tick = [time.monotonic()]
     passes = [0]
     converted: Set[int] = set()
+    # Resolve the cap at call time: tests monkeypatch the module
+    # constant, and the default only names it (a plain `target`
+    # name would collide with the label loops below).
+    stmt_cap = _STMT_TARGET if cap is None else cap
 
     def note(detail: str = "") -> None:
         now = time.monotonic()
@@ -5821,7 +5841,7 @@ def _split_statements(items: List[_Line],
             # line (a wrapped string line can cost over 80 units).
             # `pending` is the number of label edges spanning the cut
             # after line idx-1, which is where this cut would go.
-            if acc + cost > _STMT_TARGET:
+            if acc + cost > stmt_cap:
                 # Latest cut the constraints allow: dodge enclosing
                 # converted bodies to the nearest head, and step past
                 # label-spanned positions one line at a time. Nearest
@@ -6091,6 +6111,7 @@ def _tpd_piece_call(target: int, offset: int) -> str:
 
 def _convert_cross_chunk(pieces: List[List[_Line]],
                          bases: Optional[Dict[int, int]] = None,
+                         starts: Optional[Dict[int, int]] = None,
                          ) -> None:
     """Rewrite instructions whose label reference leaves their
     piece as data, in place (see _convert_crossed: a TPC asm
@@ -6108,47 +6129,80 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
     original entry bytes (see _splice_pre_entry_unit_spans):
     spliced pieces drop their const run (the unit statements
     re-pool it), so the surviving lines no longer start there.
-    A later piece is undeclared at that point and stays data,
-    as does a call whose target carries no label.
+    `starts` maps each piece to its entry address as captured
+    before _mark_plain drops the plain frame lines (see
+    _piece_entries): without it a call to a dropped-frame entry
+    matches no surviving line and stays data, and the piece gains
+    a `begin` call. A later piece is undeclared at that point and
+    stays data, as does a call whose target carries no label.
     """
     home: Dict[int, int] = {}
     piece_start: Dict[int, int] = {}
     for idx, lines in enumerate(pieces):
-        starts = [line.span[0] for line in lines if line.span is not None]
-        if starts:
-            piece_start[idx] = min(starts)
+        starts_here = [line.span[0] for line in lines
+                       if line.span is not None]
+        if starts_here:
+            piece_start[idx] = min(starts_here)
+        if starts is not None and idx in starts:
+            piece_start[idx] = starts[idx]
         for line in lines:
             for target in line.defs:
                 home.setdefault(target, idx)
+    # Every span start a piece carries names that piece: a call to
+    # any of them (the span's own entry, which carries no label)
+    # spells through the piece name plus the offset from the
+    # procedure's entry.
+    span_home: Dict[int, int] = {}
+    for idx, lines in enumerate(pieces):
+        if starts is not None and idx in starts:
+            span_home.setdefault(starts[idx], idx)
+        for line in lines:
+            if line.span is not None:
+                span_home.setdefault(line.span[0], idx)
     for idx, lines in enumerate(pieces):
         at = 0
         while at < len(lines):
             line = lines[at]
-            if line.insn is not None and line.refs and any(
-                    home.get(t) is not None and home[t] != idx
-                    for t in line.refs):
-                target = home.get(line.refs[0]) if len(line.refs) == 1 else None
-                base = bases.get(target) if bases is not None \
-                    and target is not None else None
-                if base is None:
-                    base = piece_start.get(target, None)
-                offset = (line.refs[0] - base
-                          if target is not None and base is not None
-                          else -1)
-                if target is not None and target < idx and offset >= 0 \
-                        and line.insn.branch_target == line.refs[0] \
-                        and line.insn.mnemonic == "call" \
-                        and line.insn.raw[:1] == b"\xE8":
-                    lines[at] = _Line(
-                        _tpd_piece_call(target, offset),
-                        nbytes=len(line.insn.raw), insn=line.insn,
-                        span=line.span)
-                    at += 1
-                else:
+            insn = line.insn
+            # A cross-piece transfer either calls an earlier piece's
+            # span start directly (the name route: a span start
+            # carries no label to reference) or carries a label
+            # reference that leaves its piece (the `refs` route).
+            # Only a near call into a declared earlier piece
+            # converts to `call TPD_CODE_PREFIX_NN[ + Kh]`;
+            # everything else keeps its bytes as data.
+            target = None
+            addr = None
+            is_call = (insn is not None and insn.mnemonic == "call"
+                       and insn.raw[:1] == b"\xE8"
+                       and insn.branch_target is not None)
+            if is_call:
+                entry = span_home.get(insn.branch_target)
+                if entry is not None and entry != idx:
+                    target, addr = entry, insn.branch_target
+            leaves = (insn is not None and line.refs
+                      and any(home.get(t) is not None
+                              and home[t] != idx for t in line.refs))
+            if target is None and leaves and len(line.refs) == 1:
+                target, addr = home.get(line.refs[0]), line.refs[0]
+            if target is None:
+                if leaves:
                     lines[at:at + 1] = _data_fallback(
-                        line.insn, span=line.span)
-            else:
+                        insn, span=line.span)
                 at += 1
+                continue
+            base = bases.get(target) if bases is not None else None
+            if base is None:
+                base = piece_start.get(target)
+            offset = addr - base if base is not None else -1
+            if target < idx and offset >= 0 and is_call \
+                    and insn.branch_target == addr:
+                lines[at] = _Line(
+                    _tpd_piece_call(target, offset),
+                    nbytes=len(insn.raw), insn=insn, span=line.span)
+            else:
+                lines[at:at + 1] = _data_fallback(insn, span=line.span)
+            at += 1
 
 
 def _procedure_labels(groups: List[List[_Line]]) -> Dict[int, str]:
@@ -6457,6 +6511,9 @@ def _asm_groups_once(data: bytes,
     int_names: Dict[int, str] = {}
     plain_spans: Set[int] = set()
     hoisted: Set[int] = set()
+    # Regenerated epilogues (see _rewrite_exits). Filled by the
+    # pre-entry pass below; pieces without one rewrite nothing.
+    exits: Dict[int, Tuple[int, int]] = {}
     pre_items: List[_Line] = []
     if split.pre_entry and system_seg is not None:
         from .mz import parse_mz
@@ -6771,6 +6828,19 @@ def _asm_groups_once(data: bytes,
     # one-for-one, so every downstream offset holds).
     body_write_sites, body_write_drops = _body_write_sites(
         split, helpers, var_names or {}, record_text)
+    # The body is built before the pre-entry listings so converted
+    # body string compares can contribute their records to the same
+    # drop set (see _body_items): the pre-entry const runs must not
+    # re-emit a record the main block pools itself.
+    body_cond_drops: Set[int] = set()
+    body_items = _body_items(split, labels, system_seg, code_units,
+                             far_names, var_names=var_names,
+                             unit_entries=unit_entries, helpers=helpers,
+                             literals=record_text, hoisted=hoisted,
+                             sigs=sigs, goto_skip=goto_skip,
+                             writes=body_write_sites,
+                             pre_insns=pre_insns,
+                             cond_drops=body_cond_drops)
     if split.pre_entry:
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
@@ -6779,7 +6849,7 @@ def _asm_groups_once(data: bytes,
             far_names=far_names, writeln=writeln_sites, literals=literals,
             text_names=text_names,
             hoisted=hoisted | file_hoisted | write_hoisted
-            | cond_hoisted | body_write_drops,
+            | cond_hoisted | body_write_drops | body_cond_drops,
             plain=plain_spans,
             unit_entries=unit_entries, assign=assign_sites,
             string_names=string_names, mixed=mixed_sites,
@@ -6804,12 +6874,6 @@ def _asm_groups_once(data: bytes,
     pre_items = _unshape_asm_only_span_stmts(
         pre_items, split.pre_entry, labels, system_seg, far_names,
         plain_spans, code_units)
-    body_items = _body_items(split, labels, system_seg, code_units,
-                             far_names, var_names=var_names,
-                             unit_entries=unit_entries, helpers=helpers,
-                             literals=record_text, hoisted=hoisted,
-                             sigs=sigs, goto_skip=goto_skip,
-                             writes=body_write_sites)
     if progress is not None:
         progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
     groups = _split_statements(pre_items + body_items, progress,
@@ -6826,7 +6890,7 @@ def _asm_groups_once(data: bytes,
         far_names=far_names, writeln=writeln_sites, literals=literals,
         text_names=text_names,
         hoisted=hoisted | file_hoisted | write_hoisted
-        | cond_hoisted | body_write_drops,
+        | cond_hoisted | body_write_drops | body_cond_drops,
         plain=plain_spans, unit_entries=unit_entries,
         assign=assign_sites, string_names=string_names,
         mixed=mixed_sites, int_names=int_names,
@@ -6909,12 +6973,13 @@ def _asm_groups_once(data: bytes,
                              literals=record_text, hoisted=hoisted,
                              sigs=sigs, goto_skip=goto_skip,
                              writes=body_write_sites)
-    _convert_cross_chunk(pre_groups + [body_fresh], pre_bases)
+    _convert_cross_chunk(pre_groups + [body_fresh], pre_bases, starts)
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
                  f"{len(body_fresh)} body lines")
     body_groups = [g for g in _split_statements(body_fresh, progress,
-                                                 _BLOCK_EXTRA) if g]
+                                                 _BLOCK_EXTRA,
+                                                 _BODY_TARGET) if g]
     pre_final = []
     for group in pre_groups:
         parts = [g for g in _split_statements(group, progress) if g]
@@ -7258,7 +7323,7 @@ def _goto_jmp_merge_at(items: List[_Line], idx: int,
     jmp B` when the jump is kept as data (shortenable) or as a
     plain asm line: the fall-through then walks a short jump to
     `A` past the near jump, two bytes the original does not
-    carry (BOMBKI's CWICZ and POWROT ladders). Folding both back
+    carry (the analyzed bodies' if/goto ladders). Folding both back
     into one goto restores the single lowering; the asm bytes
     drop and the `A` definition stays for any other jumper.
     """
@@ -7544,7 +7609,7 @@ def _goto_pair_fusion_at(items: List[_Line], idx: int,
         # the direct `jcc L; R; L`). Braces are inserted around `R`
         # and the run fuses into `if (<conjuncts>) then begin R end;`.
         # Trailing closers of an enclosing gate (a near `and`-chain
-        # head wraps a tail whole, e.g. BOMBKI 5D6B/5EFD) emit no
+        # head that wraps a tail whole) emit no
         # bytes between `R` and the label: they stay in place and
         # the inserted brace pair nests inside them.
         lab_idx = None
@@ -8123,6 +8188,8 @@ def _body_items(split: Split, labels: Dict[int, str],
                 writes: Optional[Dict[int, Tuple[
                     int, Tuple[Tuple[str, int], ...], bool, int,
                     Tuple[int, ...], str]]] = None,
+                pre_insns: Optional[Dict[int, List[Insn]]] = None,
+                cond_drops: Optional[Set[int]] = None,
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, instructions, and statements.
 
@@ -8135,6 +8202,17 @@ def _body_items(split: Split, labels: Dict[int, str],
     recognized (item 4): each becomes a Pascal statement, and the
     records only its converted ranges name drop from the pre-entry
     db listing (drop+hoist - TPC pools them at the part head).
+
+    `cond_drops` collects the record offsets of converted body
+    string compares, mirroring _owned_cond_literals: the statement
+    names the literal, so the main block pools the record at its
+    part head and a pre-entry db copy would double it in place. A
+    record drops only while every `mov di` namer on either side sits
+    inside a converted range - the body side checks the addresses
+    this scan converted, and any pre-entry namer vetoes the drop,
+    since only the containing statement's pooling keeps a raw
+    reference's bytes at their original offset - so a raw site
+    keeps its db copy.
 
     A word constant store to a known global (see word_const_assign)
     becomes a Pascal `Gxxxx := N;` line instead of its `mov` bytes:
@@ -8592,6 +8670,9 @@ def _body_items(split: Split, labels: Dict[int, str],
     # the 64KB code segment - see docs/analysis-log.md; only the
     # single assignment fits the remaining budget.)
     strassign_sites: Dict[int, Tuple[str, str, int]] = {}
+    # Converted string-compare sites and the records they name (the
+    # cond_drops out-param): site address -> literal offsets.
+    cond_lit: Dict[int, List[int]] = {}
     if var_names is not None:
         addr_index = {ins.addr: n for n, ins in enumerate(split.body)}
         addr_set = set(addr_index)
@@ -8670,6 +8751,9 @@ def _body_items(split: Split, labels: Dict[int, str],
                                          length, m - n)
                                 if first in candidates:
                                     or_folds[first] = folded
+                                    cond_lit[first] = [literal
+                                                       for _, literal
+                                                       in disjuncts]
                                     consumed.update(
                                         split.body[k].addr
                                         for k in range(n, m))
@@ -8701,6 +8785,51 @@ def _body_items(split: Split, labels: Dict[int, str],
                 if not text or slit in (hoisted or set()):
                     continue
                 sn = 8
+                cond_lit[first] = [slit]
+                # A cross-unit compare call (probe STREQIF in
+                # probes/py/streq_if_probe.py) is TPC's own implicit
+                # string-equality call, so the structured paths -
+                # which need a convertible disposition for the tail -
+                # decline it, and the dispatch-goto form, valid but
+                # over the Error 124 span on the observed sites,
+                # stays out. Its probe-proven lowering keeps the
+                # compare as the if condition and hands the whole
+                # tail to the body: the condition regenerates, the
+                # tail's bytes render as the body, byte for byte.
+                # The join must follow the conditional jump
+                # contiguously and no tail branch may leave before
+                # it (a branch out would cross the block).
+                raw_call = split.body[n + sn - 2] \
+                    if n + sn - 2 < len(split.body) else None
+                if raw_call is not None \
+                        and raw_call.far_call is not None \
+                        and system_seg is not None \
+                        and raw_call.far_call[0] == system_seg:
+                    jcc = split.body[n + sn - 1]
+                    tail_end = None
+                    for k in range(n + sn, len(split.body)):
+                        if split.body[k].addr == starget:
+                            tail_end = k
+                            break
+                    ok = (starget > jcc.end and tail_end is not None
+                          and tail_end > n + sn
+                          and split.body[tail_end - 1].end == starget)
+                    if ok:
+                        for k in range(n + sn, tail_end):
+                            b = split.body[k].branch_target
+                            if b is not None \
+                                    and not split.body[k].reloc \
+                                    and b < starget:
+                                ok = False
+                                break
+                    if ok:
+                        if_sites[first] = (
+                            f"{sentry[0]} {scond} "
+                            f"{_pas_string_literal(text)}",
+                            starget, slen)
+                        consumed.update(split.body[k].addr
+                                        for k in range(n, n + sn))
+                        continue
                 if scond == "<>":
                     # je-over-jmp FAR lowering (probe GOTOP2
                     # in probes/py/gotop2_probe.py):
@@ -9304,7 +9433,7 @@ def _body_items(split: Split, labels: Dict[int, str],
         # by site address. Stale indexes would leave goto
         # lines inside the splitter's chain (inflating every
         # tail past the cap) and revert wrong lines below
-        # (game F5C2 family).
+        # (the analyzed tail family).
         _addrs = set(goto_line_idx)
         goto_line_idx = {}
         for _k, _line in enumerate(items):
@@ -9397,18 +9526,43 @@ def _body_items(split: Split, labels: Dict[int, str],
                 # (the same lines the emission loop's tail
                 # emits); the jmp keeps the body-end reference
                 # the splitter re-enters as data, byte for byte
-                # the pre-conversion rendering.
+                # the pre-conversion rendering. The reverted
+                # bytes are no longer converted, so they leave
+                # `consumed` again (the literal-ownership rule
+                # at the end of this function reads it).
                 items[gidx:gidx + 1] = [
                     line for ins in goto_taken[addr]
                     for line in _insn_lines(
                         ins, labels, system_seg, code_units,
                         far_names, unit_entries)]
+                consumed.difference_update(
+                    ins.addr for ins in goto_taken[addr])
             if boundary == len(items):
                 # No tail fits: the label has no reference.
                 items.pop()
     _fuse_and_ifs(items, {line for folded in or_folds.values()
                           for line in folded})
     _fuse_then_begin(items)
+    # Converted body compares name their literals in Pascal
+    # statements, so the main block pools those records at its part
+    # head and a pre-entry db copy would double them in place (see
+    # cond_drops above). A record drops only while every `mov di`
+    # namer on either side sits inside a converted range: the body
+    # side checks `consumed` (every converted statement pools the
+    # records its shape names), and a pre-entry namer at all vetoes
+    # the drop, since only the containing statement's own pooling
+    # keeps a raw reference's bytes at their original offset.
+    if cond_drops is not None and cond_lit:
+        pre_refs = _literal_namers(pre_insns) if pre_insns else {}
+        body_refs = _literal_namers({0: split.body})
+        for first, lits in cond_lit.items():
+            for lit in lits:
+                if lit in hoisted or lit in cond_drops \
+                        or pre_refs.get(lit):
+                    continue
+                positions = body_refs.get(lit, [])
+                if positions and all(p in consumed for p in positions):
+                    cond_drops.add(lit)
     return items
 
 
@@ -10402,9 +10556,9 @@ def _var_layout(base: int, data_size: int,
         if "load" not in mine:
             continue                # consecutive pushes also
                                     # spell adjacent word arguments
-                                    # (game 5884/5886: a seven-push
+                                    # (an analyzed site: a seven-push
                                     # call-arg chain, and the program
-                                    # reads [5884] widened through
+                                    # reads one half widened through
                                     # cwd - an Integer use no LongInt
                                     # reproduces), so push-only proves
                                     # nothing; only a load-backed pair
@@ -10804,10 +10958,9 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                     assigned.add(hit[0])
                     continue
                 # A Reset/Rewrite target is live application
-                # state, never implicit (OTCHLAN's Crt init
-                # opens two app Texts the assign scan never
-                # sees): opened files declare like assigned
-                # ones.
+                # state, never implicit (a Crt init opening two
+                # app Texts the assign scan never sees): opened
+                # files declare like assigned ones.
                 opened = reset_rewrite_call(insns, pos, helpers)
                 if opened is not None:
                     assigned.add(opened[0])
@@ -11080,10 +11233,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # cells: a self-contained preview must read sanely. The
         # bundle's main is carved against the host's record
         # (`var_carve` above), so it stays varless where the units
-        # own the bytes - OTCHLAN's `--only-main` render derives
-        # F0052/G00C4 while the bundle main has no var section
-        # (test_otchlan_var_section_flavors pins the intended
-        # divergence).
+        # own the bytes - a `--only-main` render derives cells
+        # while the bundle main has no var section (a static test
+        # pins the intended divergence).
         if global_unit is None and var_items and var_items[0][1] == 0x52 \
                 and not _visible_file_io(pre_groups, body_groups):
             var_items = [("pad", 0x50, 2)] + var_items
@@ -11320,6 +11472,17 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # (see docs/analysis-log.md 2026-10-04 and 2026-10-08).
         called = {line.call_to for group in body_groups
                   for line in group if line.call_to is not None}
+        # Cross-piece calls become assembler text (`call
+        # TPD_CODE_PREFIX_NN[ + Kh]`, see _tpd_piece_call): those
+        # keep the piece emitted too, so the start-of-begin call is
+        # only for the pieces nothing names at all. A piece's own
+        # procedure header carries the name, so only the groups'
+        # lines count here.
+        for group in pre_groups + body_groups:
+            for line in group:
+                for hit in re.finditer(r"TPD_CODE_PREFIX_([0-9A-F]{2})",
+                                       line.text):
+                    called.add(int(hit.group(1), 16))
         # TPC drops a procedure that nothing calls (probe KEEP), so
         # these calls keep the pieces the body never names emitted at
         # all. A call must land on the piece's code, not on the const

@@ -421,11 +421,9 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     End to end on the real bundle: the returned files carry
     Crt1.TPU with _Crt1.PAS/_Crt1.OBJ audit beside it (no
     Crt1.PAS/Crt1.OBJ), exactly one row names the Crt1
-    segment (keyed on the TPU, paired at 0x1B7F - the main
-    program grew past 0x1B60 with newly converted statements
-    from compare-evidenced short strings, and decoded 0CFB
-    compiles to its own size now), and the
-    linked EXE matches the direct PAS+OBJ build byte for byte.
+    segment (keyed on the TPU, paired at the linked paragraph
+    the main segment's size selects), and the linked EXE
+    matches the direct PAS+OBJ build byte for byte.
     """
     _require_toolchain("7.01")
     from tpdecomp.ledger import link_ledger
@@ -443,7 +441,7 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     assert "Crt1.TPU" in names and "Crt1.PAS" not in names
     assert "_Crt1.PAS" not in names
     row = next(row for row in rows or [] if row.filename == "Crt1.TPU")
-    assert row.linked_para == 0x1B57
+    assert row.linked_para == 0x1B52
     assert row.orig_size == 1568 and row.linked_size == 1584
     sources = {fn[:-4]: c for fn, c in bundle.items()
                if fn.endswith(".PAS")}
@@ -924,17 +922,18 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # plain pieces' 3E8Eh/4F53h/548Ah/68BCh heads): the natural
     # wrapper replaces each `if <> there goto join;` row and its
     # db transfer, so the `G0564 = '` heads include the converted
-    # sites while their `<>` rows fold in; the exit targets then
-    # turn the surviving `<>` rows into early exits
-    # (`if G0564 = 'x' then Exit;`), so the `=` tally gains the
-    # 13 converted string sites and `<>` keeps 6.
-    assert sum(line.count("TPD129D.G0564 = '") for line in if_lines) == 336
+    # sites while their `<>` rows fold in; exit-targeted rows then
+    # read as early exits (`if G0564 = 'x' then Exit;`, 13 of
+    # them), and the body's far-jump tails stay data (the raw
+    # `db 0E9h` form), keeping their `<>` heads: 322 `=` and 23
+    # `<>` for the landed one-part body.
+    assert sum(line.count("TPD129D.G0564 = '") for line in if_lines) == 322
     # Far-goto exits convert through the suffix rule (stale
     # goto indexes once dissolved them all; re-resolved by
     # site, 27 WYJSCIE gotos convert): a converted jump
     # cannot cross a statement part, so pinning heads yield
     # through far-goto feedback until parts link.
-    assert sum(line.count("TPD129D.G0564 <> '") for line in if_lines) == 6
+    assert sum(line.count("TPD129D.G0564 <> '") for line in if_lines) == 23
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     # Dropped StackCheck prologues (source units compile checked
@@ -1389,9 +1388,16 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
             continue
         if f"_TPD{start_para:04X}.PAS" in bundle:
             continue
+        # The System paragraph links under the toolchain's own
+        # `System` segment: the stub's OBJ carries that SEGDEF name
+        # (its bytes are the stock System, see the stub's
+        # `stock code match` line), and once no emitted source names
+        # the stub's publics TPC supplies the helpers implicitly.
+        base_name = "System" if start_para == original_system_seg \
+            else f"TPD{start_para:04X}"
         linked_segments[start_para] = next(
             segment for segment, name in map_segments.items()
-            if name == f"TPD{start_para:04X}")
+            if name == base_name)
     # Demoted standard-library units link as the real thing under
     # their own names; their offsets come from the link itself.
     real_segments = {}
@@ -1584,7 +1590,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # (see _BlockedByFarGoto): the `=` total keeps only plain
     # then-block compares, each consuming the same one-call shape
     # and moving the same single equality-call fixup.
-    assert strif_converted == 230
+    assert strif_converted == 233
     converted += strif_converted
     # Chunk string-compare goto-ifs on other string variables
     # (item 4, _qualify_chunk_cond_sites - the tallies above
@@ -1688,7 +1694,10 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # (now code-only, 1200 bytes) links ahead of it; the swap is
     # legitimate while para/segment order stays otherwise stable.
     ordered = [linked_segments[para] for para in sorted(linked_segments)]
-    assert ordered == [3996, 4903, 4828, 7344]
+    # The inline one-part body lands the main segment on the
+    # original's size, so the supplied units take their original
+    # paragraphs again (0F5Dh/129Dh/1BC4h/1C71h).
+    assert ordered == [3933, 4840, 4765, 7281]
     ranges = original.relocation_segment_ranges()[1:]
     crt_entries = {0x01CC: "ClrScr", 0x0263: "TextColor",
                    0x027D: "TextBackground", 0x02A8: "Delay",
@@ -1965,7 +1974,30 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                                         "strassign": 10, "readint": 2}, \
                 converted_counts
         start = linked_segment * 16
-        assert rebuilt.image[start:start + len(expected)] == expected, unit
+        if unit == "TPD1C71":
+            # The System paragraph now links the toolchain's own
+            # stock System (no emitted source names the stub's
+            # publics, so its OBJ segment is not pulled in): its
+            # code is byte-identical to the original's System
+            # segment up to relocation words, which follow the link
+            # (the System data segment moves), so compare the whole
+            # original segment window with relocations masked.
+            end_para = next(end for begin, end in ranges
+                            if begin == original_system_seg)
+            orig_lo = original_system_seg * 16
+            want = bytearray(original.image[orig_lo:end_para * 16])
+            got = bytearray(rebuilt.image[start:start + len(want)])
+            for site in rebuilt.reloc_linear():
+                pos = site - start
+                if 0 <= pos + 1 < len(got):
+                    got[pos] = got[pos + 1] = 0
+            for holder, offset in original.relocs:
+                if holder == original_system_seg \
+                        and 0 <= offset + 1 < len(want):
+                    want[offset] = want[offset + 1] = 0
+            assert got == want, unit
+        else:
+            assert rebuilt.image[start:start + len(expected)] == expected, unit
 
 
 def _require_toolchain(version):

@@ -436,7 +436,7 @@ def byte_arith_test(insns: List[Insn], index: int
 
     Item 4 statement catalog: computed comparisons of a word
     variable against a signed-byte expression, the disjunct guards
-    of BOMBKI's level-up chain (vision:
+    of the command dispatch chain (vision:
     docs/visions/vision_872e_dispatch.md; probes OR4-OR9 in
     probes/py/vn_orofands_probe.py):
 
@@ -509,7 +509,7 @@ def or_ands_chain(insns: List[Insn], index: int
                   ) -> Optional[Tuple[List[List[Tuple]], int, int, int]]:
     """(disjuncts, body, end, byte length) for an or-of-ands if.
 
-    Item 4 statement catalog (BOMBKI 872Eh vision:
+    Item 4 statement catalog (command dispatch vision:
     docs/visions/vision_872e_dispatch.md; probes OR1-OR4 in
     probes/py/vn_orofands_probe.py): a compound `if (a and b) or
     (c and d) ... then begin BODY end` compiles its guards as a run
@@ -1128,10 +1128,10 @@ def param_copy_sequence(insns: List[Insn], index: int
     fix them); any relocated instruction stays bytes. Temp
     slots pack in parameter order with true sizes (W9: an
     array value temp shifts later string temps), so the
-    depth need not be 256-aligned (game 13ED:365B copies
+    depth need not be 256-aligned (an analyzed site copies
     to 0x102/0x202 under two unexplained prefix bytes -
     the slots still number by quotient, and a functioning
-    game forces 256-byte open regions there). The caller
+    build forces 256-byte open regions there). The caller
     checks O against the recovered value-string slots
     and D against the slot count, then drops the
     sequence - TPC regenerates it from the parameter
@@ -1209,7 +1209,7 @@ def lea_str_assign(insns: List[Insn], index: int,
 
     Item 6 statement catalog. Insert-assign shapes with a
     frame-tier arm (probes T2 in probes/py/strstmt_probe.py
-    for arm order, game sites 0D57:061E-0649): two address
+    for arm order): two address
     arms - each a literal (`mov di ; push cs ; push di`), a
     near variable (`mov di ; push ds ; push di`), or a local
     (`lea di ; push ss ; push di`, see lea_str_arm) - plus
@@ -1360,7 +1360,7 @@ def str_expr_def(insns: List[Insn], index: int,
 
     Item 6 statement catalog. The accumulator-defining call
     of a string expression (probes Q2/Q3 in
-    probes/py/strexpr_probe.py, game 0D57:05A7): an explicit
+    probes/py/strexpr_probe.py): an explicit
     frame-temp destination arm plus inputs plus the core -
 
         lea di, [bp-D] ; push ss ; push di (temp T)
@@ -1429,7 +1429,7 @@ def str_expr_calldef(insns: List[Insn], index: int,
 
     Item 6 statement catalog. A string-function call
     defining a chain accumulator (probe R1 in
-    probes/py/funcresult_probe.py, game 0D57:5A2A): a
+    probes/py/funcresult_probe.py): a
     frame-temp result arm plus argument pushes plus the
     (near or same-paragraph far) call -
 
@@ -1469,8 +1469,8 @@ def str_expr_append(insns: List[Insn], index: int,
     """(src arm, byte length) appending to an open chain temp.
 
     Item 6 statement catalog. One source arm plus the
-    append core (probes Q3 in probes/py/strexpr_probe.py,
-    game 0D57:05B8): the destination is the chain's open
+    append core (probes Q3 in probes/py/strexpr_probe.py):
+    the destination is the chain's open
     temp, implicit. Any relocated instruction stays bytes.
     """
     src = str_chain_arm(insns, index)
@@ -1540,7 +1540,7 @@ def str_expr_chain(insns: List[Insn], index: int,
 
     Item 6 statement catalog. One string-expression chain,
     matched atomically (probes Q2/Q3 in
-    probes/py/strexpr_probe.py, game 0D57:05A7): a definer
+    probes/py/strexpr_probe.py): a definer
     (see str_expr_def) plus any number of accumulator
     appends (see str_expr_append) plus the assignback (see
     str_expr_tail), all strictly adjacent - a gap means a
@@ -1659,13 +1659,13 @@ def sweep_table_uses(instructions: Sequence[Insn], scope: object = None
     """(counter, factor, base-or-None, endpos) per index chain.
 
     Item 6 statement catalog. Scaled-index computations
-    (probes W1/W2 in probes/py/tableidx_probe.py, game
-    17C6:02C6/13ED:004A): `mov al, MEM ; xor ah, ah ;
+    (probes W1/W2 in probes/py/tableidx_probe.py):
+    `mov al, MEM ; xor ah, ah ;
     mov dx, K ; mul dx ; mov di, ax`, optionally `add di,
     BASE`, with MEM a byte counter (frame-local depth or
-    data offset, scope-tagged like the bounds). Game
-    shl-scaled chains (`shl di, 1` after a word load) are
-    future work; consumers attach tables by (factor, base).
+    data offset, scope-tagged like the bounds). A shl-scaled
+    chain (`shl di, 1` after a word load) is future work;
+    consumers attach tables by (factor, base).
     """
     uses = []
     n = len(instructions)
@@ -1725,8 +1725,8 @@ def indexed_str_assign(insns: List[Insn], index: int,
     """(literal, counter, factor, base, maxlen, length) for `T[I] := 'lit'`.
 
     Item 6 statement catalog. Table-assign through a
-    scaled index (probe W1 in probes/py/tableidx_probe.py,
-    game 17C6:0320): a literal arm, an index chain (`mov
+    scaled index (probe W1 in probes/py/tableidx_probe.py):
+    a literal arm, an index chain (`mov
     al, MEM ; xor ah, ah ; mov dx, K ; mul dx ;
     mov di, ax`), `add di, BASE`, a near destination arm,
     `mov ax, maxlen ; push ax`, and the bounded-copy call.
@@ -1802,8 +1802,8 @@ def str_num_call(insns: List[Insn], index: int,
     """(value, dest, maxlen, byte length) for `Str(v, s)`, else None.
 
     Item 6 statement catalog. The bounded integer-to-string
-    core (probes S1/S2 in probes/py/str124e_probe.py, game
-    17C6:15D4): a dx:ax value, a zero width word, a string
+    core (probes S1/S2 in probes/py/str124e_probe.py):
+    a dx:ax value, a zero width word, a string
     destination, a maxlen, and the fingerprinted call -
 
         push word [HI] ; push word [LO]               (LongInt global)
@@ -1815,8 +1815,8 @@ def str_num_call(insns: List[Insn], index: int,
 
     The two global pushes read a LongInt hi/lo pair; the
     mem form zero/sign-extends one word (`xor dx, dx` for
-    game Word counters, `cdq` for Integers - probe S2) or
-    one byte (`mov al` plus `cbw` - game 2F05), then pushes
+    Word counters, `cdq` for Integers - probe S2) or
+    one byte (`mov al` plus `cbw`), then pushes
     dx:ax. Only the default width converts; relocated
     setups stay bytes. Value returns ("long", hi, lo) or
     ("mem", signed, space, id, size) with space in
@@ -1985,7 +1985,8 @@ def str_const_assign(insns: List[Insn], index: int,
 
 def str_eq_cmp(insns: List[Insn], index: int,
                helpers: Dict[int, HelperShape],
-               local: bool = False
+               local: bool = False,
+               system_seg: Optional[int] = None
                ) -> Optional[Tuple[int, int, int, int, str]]:
     """(var, literal, jump target, byte length, condition) for a string compare.
 
@@ -2016,7 +2017,7 @@ def str_eq_cmp(insns: List[Insn], index: int,
     the result test differ - flags with a bare conditional jump for
     the helper versus `or al, al` plus a jump for a Boolean result).
     Only the helper callee renders here (user string callees need
-    signature recovery first, e.g. OTCHLAN's unit-local callers -
+    signature recovery first, e.g. unit-local callers -
     census in build/tmp/sigcensus_out.txt); the gate stays
     helper-specific by rendering reach, not by shape ownership.
     The trailing
@@ -2073,7 +2074,15 @@ def str_eq_cmp(insns: List[Insn], index: int,
         return None
     found = helpers.get(call.far_call[1])
     if found is None or found.name != "str_eq":
-        return None
+        # A cross-unit call into the System segment is TPC's own
+        # implicit string-equality call: probe STREQIF in
+        # probes/py/streq_if_probe.py shows `if S = 'lit' then ...`
+        # against implicit System emitting exactly this two-string-arm
+        # setup plus the cross-unit call, where a user
+        # `function (string, string): Boolean` callee tests its
+        # result with `or al, al` instead (probe SIGSTR).
+        if system_seg is None or call.far_call[0] != system_seg:
+            return None
     jump = insns[index + len(want) + 1]
     if jump.branch_target is None or jump.mnemonic not in ("je", "jne"):
         return None
@@ -2641,8 +2650,8 @@ def repeat_cond_near_end(insns: List[Insn], index: int
             return None
         if jump.branch_target >= jump.addr:
             # Far retry rung: taken-meaning to NEXT past a far
-            # E9 transfer back to top (game sites L0104/L0285/
-            # L05CC - AFAR threading with a backward join: the
+            # E9 transfer back to top (analyzed sites - AFAR
+            # threading with a backward join: the
             # taken test continues while the fallthrough
             # retries). The tuple keeps the skip-meaning twin
             # so the row renders the until-disjunct through
@@ -2691,7 +2700,7 @@ def repeat_cond_near_end(insns: List[Insn], index: int
     if not tests:
         return None
     # Far terminal (probes RAND/RANDFAR in
-    # probes/py/repand_probe.py, game site 84): the last
+    # probes/py/repand_probe.py): the last
     # disjunct jumps taken-meaning to the forward exit past a
     # far E9 transfer back to top - `until (A) and (B)` with a
     # top past short range threads every test by its own
@@ -2731,8 +2740,8 @@ def repeat_cond_or_end(insns: List[Insn], index: int
 
     Item 4 statement catalog. One or more `cmp` plus
     taken-to-EXIT tests and one terminal `cmp` plus
-    taken-to-EXIT plus E9 transfer back to top (game site
-    1413, `repeat body until (A < 1) or (B < 1) or (D = 1)`):
+    taken-to-EXIT plus E9 transfer back to top (an analyzed
+    site, `repeat body until (A < 1) or (B < 1) or (D = 1)`):
     `repeat body until (A) or (B)` exits on any true
     disjunct, threading every test by its own distance like
     the `or` far forms - near exits stay bare taken while the
@@ -2926,7 +2935,7 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
         if entry[1] == "byte":
             # Byte cells compare widened to signed Integer:
             # TPC 7.01 emits unsigned jumps for Byte operands
-            # (probes BYTECMP), so the game's signed jumps
+            # (probes BYTECMP), so the original's signed jumps
             # reproduce only through ShortInt (probes
             # BYTECAST/RPT); equality is kind-free and needs no
             # cast. A ShortInt holds -128..127, so a raw byte
@@ -2976,9 +2985,9 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
             or bentry[1] not in ("word", "integer"):
         return None
     # Mixed word/integer pairs widen to 32-bit under TPC (probe
-    # ARTOP3 for stores; the 129D P44A6 `G01D6 <> G01DA` site
-    # proves it for comparisons too: `xor dx, dx` plus a long
-    # compare), so only same-kind pairs convert.
+    # ARTOP3 for stores; an analyzed comparison site proves it
+    # too: `xor dx, dx` plus a long compare), so only
+    # same-kind pairs convert.
     if entry[1] != bentry[1]:
         return None
     if signed == "s" and entry[1] != "integer":
@@ -3233,7 +3242,7 @@ def long_cond(insns: List[Insn], index: int
     (jump_probe P2), `< 0` is `cmp hi,0 ; jl body ; jg past ;
     cmp lo,0 ; jae past` (jump_probe P1/Q1), `<= -k` is
     `cmp hi,-1 ; jl body ; jg past ; cmp lo,imm ; ja past`
-    (game-observed, bundle-gate verified), and `= 0` is
+    (observed, bundle-gate verified), and `= 0` is
     `mov ax,lo ; or ax,hi ; jne past` (jump_probe P4), and the
     mirror images `mov ax,lo ; or ax,hi ; je past` (`<> 0`)
     and `cmp hi,0 ; jl past ; jg body ; cmp lo,imm ; jb
@@ -3272,7 +3281,7 @@ def long_cond(insns: List[Insn], index: int
     hi, hiv = got
     if hiv == -1 and index + 8 <= len(insns):
         # Far taken-first `<=` (probe LN10 in
-        # probes/py/longle10_probe.py, game site 1610): one
+        # probes/py/longle10_probe.py): one
         # check split in hi/lo halves, each threading
         # taken-to-BODY plus a far transfer to JOIN -
         #
@@ -3556,8 +3565,8 @@ def num_or_chain(insns: List[Insn], index: int
     Distance-driven far forms (probe OR24 in
     probes/py/or24_probe.py: each rung threads by its own
     distance - near rungs stay bare taken while far ones take
-    skip plus transfer; probes ORMIX2/BFLIP and game sites
-    1750/1938 show the terminal the same way when the join is
+    skip plus transfer; probes ORMIX2/BFLIP and observed sites
+    show the terminal the same way when the join is
     far): a rung may instead be `cmp` plus skip-past plus an
     E9 transfer to BODY, and the terminal may instead be
     `cmp` plus taken-to-BODY plus an E9 transfer to JOIN,
@@ -4555,8 +4564,8 @@ def call_with_args(insns: List[Insn], index: int,
     width decides Byte versus Word, not the setup register.
     Two far forms share the argument rows: a same-segment
     far call synthesizes its return address with a `push cs`
-    immediately before a near call (OTCHLAN 0D57:1F34's
-    intra-unit sites), and a true far call spells `lcall`
+    immediately before a near call (intra-unit sites),
+    and a true far call spells `lcall`
     (the main-code sites) - both validate the pushed
     argument bytes, excluding the synthesizing `push cs`,
     against the target's `ret N`. The `lcall` form needs
@@ -4746,7 +4755,7 @@ def or_chain(insns: List[Insn], index: int,
     sequential empty-then ifs, which TPC keeps as `74 00` per probe
     EMT and which the plain condition path handles).
     Distance-driven far forms (probe STROR in
-    probes/py/stror_probe.py, game SLON site: each rung threads
+    probes/py/stror_probe.py: each rung threads
     by its own distance like the numeric far forms): a rung may
     instead be str_eq plus `jne`-past plus an E9 transfer to
     H (taken-to-NEXT on difference, transfer on equality),
@@ -5319,7 +5328,7 @@ def assign_local_call(insns: List[Insn], index: int,
     """(file depth, name offset, byte length) for Assign(f, local).
 
     Item 4 statement catalog. The `Assign(Text, name)` shape
-    with a frame-local file variable (game 13ED:390B): a
+    with a frame-local file variable: a
     `lea` file arm (address registers only, frame slots -
     parameters decline like everywhere), the same
     code-segment name arm, and the far Assign core. The
@@ -5420,7 +5429,7 @@ def reset_rewrite_unchecked(insns: List[Insn], index: int,
 
     Item 6 statement catalog. The `{$I-}` spelling of
     Reset/Rewrite (probe J1 in probes/py/iominus_probe.py,
-    game 1B4C Crt init): the argument setup matches
+    the analyzed Crt init): the argument setup matches
     reset_rewrite_call but no io_check call follows -
 
         mov di, file ; push ds ; push di
@@ -5650,7 +5659,7 @@ def readln_local_call(insns: List[Insn], index: int,
 
     Item 4 statement catalog. The `ReadLn(Text, s)` shape
     with a frame-local destination (probes RL1/RL2 in
-    probes/py/readlocal_probe.py, game 0D57:20C9): a global
+    probes/py/readlocal_probe.py): a global
     file setup, a `lea` dest arm, a maxlen (0xFF open, the
     capacity for `string[N]`), and the same read triple.
     The lea depth resolves at the row; positive
@@ -6071,7 +6080,7 @@ def write_stmt(insns: List[Insn], index: int,
                         continue
         # LongInt-pair group: a carved LongInt pushed high word
         # first, then low word (probe W1 in
-        # probes/py/writelongint_probe.py, game BOMBKI 0x352) -
+        # probes/py/writelongint_probe.py) -
         # no `cdq`, the pair carries both halves.
         if pos + 5 <= total:
             window = insns[pos:pos + 5]

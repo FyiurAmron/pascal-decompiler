@@ -63,29 +63,34 @@ are recorded in `docs/implemented-features.md`. EXE/TPU evidence is authoritativ
 
 1. BOMBKI whole-image byte-perfection.
    - Convert the remaining P2 statements to native Pascal (driven by item 4).
-   - Main segment (original 62928 bytes): keep the fewest trial-linked parts
-     (currently two) via the calibrated Error-124 split plus far-goto feedback -
-     a single merged part cannot link (forced merges genuinely Error124). Every
-     db byte is live original content: nothing is dropped. Main size trends down
-     to 62928 (63936 as of 2026-10-17, diff bytes 22307). Byte-fight runs in
-     linear order from the top; the goto-chain classes are fixed (chunk-cond
-     db copies, label-sharing pairs with head wrappers, `goto A` + asm
-     `jmp B` merges, and-goto ladders, head-less runs with inserted braces,
-     regenerated `pop bp`, and the 873Eh ladder rungs now restructure
-     through the trivial-jump conversions plus the re-run fusions); the
-     8C00h-0xBD00h layout reorder (split pieces each hoist their own
-     literal pool, so EXIT/MODE/WYJSCIE runs repeat - fewer/smarter cuts
-     needed); AEFCh 'POWROT', D81Ch immediate and the F5C3h frame tail.
+   - Main segment (original 62928 bytes): reloc-masked byte-identical
+     (trial-link gate 2026-10-19, ratio 1.000000, 0 diffs; both sides
+     62928 bytes, 3282 relocation words masked). This is not file
+     identity: a raw compare of the rebuilt EXE still differs in 42042
+     of 141264 bytes, dominated by the TPD129D/TPD1BC4 paragraph swap
+     (36637 + 1181 bytes) plus the MZ relocation table (4046) and the
+     segment words that point into the swapped blocks (the whole-image
+     target below stays open). The layout is 19 framed pre-entry span
+     procedures plus one inline body statement part (the old "two parts"
+     shape and the `forced body merges Error 124` verdict are superseded:
+     the body merges at its measured cap, see reconstruct._BODY_TARGET).
+     The former 8C00h-0xBD00h pool reorder, AEFCh 'POWROT', D81Ch immediate
+     and the F5C3h frame tail all land in that arrangement; the pool
+     sequence is byte-exact (one body part, TPC hoists body literals once).
+     The 4F53h piece-entry calls (dropped-frame entry) now name the piece
+     as a declared procedure call (see _convert_cross_chunk's `starts`).
    - Drop the TPD1C71 System-equivalent segment: the linker provides System
      implicitly in every build, so convert every raw `call TPDR1C71 + xxxx` site
      to the Pascal statement lowering to that helper (demand ledger in
-     test_phantom_system_demand_ledger: 3 sites - 3 str_eq (two
-     F5C2 tails parked by measured part budget, one compound
-     awaiting a source form); never grows; at zero demand
-     `_demote_unreferenced_system` strips uses entries). No BASM/Pascal spelling
-     names implicit System internals, so there is no repointing shortcut and no
-     TPL surgery. Phases: write residues, then equality/Random/Read. Link order:
-     reverse uses, System always last.
+     test_phantom_system_demand_ledger). DONE 2026-10-19: the last three
+     str_eq sites take the STREQIF raw-tail form (keep the compare as the
+     `if` head, emit the flags consumer's tail as the then-body; proven by
+     probes/py/streq_if_probe.py on 7.0/7.01), so the ledger is empty and
+     test_phantom_system_refs_ratchet reads 0. The PAS+OBJ pair still stays
+     linked: the units' OBJs import its publics as OMF externals, which
+     `_demote_unreferenced_system`'s `pinned` set honours (no emitted
+     source names it). No BASM/Pascal spelling names implicit System
+     internals, so there is no repointing shortcut and no TPL surgery.
    - Target: whole-image byte-perfection (demonstrated achievable by the
      maintainer with a stock TPC 7.x toolchain; the pipeline must learn the
      build recipe - unit inits link, relocations land exact, System keeps its

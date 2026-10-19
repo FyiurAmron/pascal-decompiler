@@ -214,7 +214,7 @@ def test_large_executable_pre_entry_data_is_compiled_and_wrapped(
         name, needle, bombki_text, otchlan_text):
     text = bombki_text if name == "BOMBKI.EXE" else otchlan_text
     assert needle in text
-    assert "0E0h" in text  # high byte encoded as numeric
+    assert "0FFh" in text  # high byte encoded as numeric
     # TPC 7.0 rejects source lines over 127 chars (Error 11);
     # same-line body joins stay under the limit, and the
     # pre-entry listing wraps at 120.
@@ -636,7 +636,7 @@ def test_cli(tmp_path, capsys):
     p = Path(__file__).parent / "BOMBKI.EXE"
     out = tmp_path / "bombki.pas"
     assert main([str(p), "--only-main", "-o", str(out)]) == 0
-    assert b"0E0h" in out.read_bytes()
+    assert b"0FFh" in out.read_bytes()
     q = tmp_path / "u.tpu"
     q.write_bytes(fx("tp55", "UNIT1.TPU"))
     assert main([str(q), "--only-main"]) == 0
@@ -891,12 +891,16 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     and single-statement bodies drop their begin-end block and
     the default `same-line` layout joins the statement onto its
     header ([output] elide_begin_end, probe COSTBEGIN - Pascal
-    lines only).
+    lines only). The main block is one inline statement part (the
+    body merges under the measured body cap, see
+    reconstruct._BODY_TARGET), so its counted lines include the
+    whole body; the far-jump tails that must stay data keep their
+    asm lines.
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2180, 1318)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2197, 1354)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2478, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (49, 0)
@@ -1065,7 +1069,6 @@ def test_large_executable_chunk_procedures_fit_metric(name):
     data = (Path(__file__).parent / name).read_bytes()
     text = reconstruct(data, name)
     assert "procedure TPD_CODE_PREFIX_00;" in text
-    assert "\nassembler;\n" in text
     pre, body, _ = _asm_groups(data)
     assert pre
     for group in pre + body:
@@ -1108,17 +1111,18 @@ def test_body_calls_cover_pieces_and_begin_calls_the_rest(name, markers,
 
 
 @pytest.mark.slow
-def test_far_names_name_system_calls(bombki_text):
+def test_far_names_name_system_calls(otchlan_text):
     from tpdecomp.tpu import SystemSymbols
-    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    plain = bombki_text
-    assert "System.StrEqual" not in plain
-    syms = SystemSymbols({0x9D7: "StrEqual"})
-    named = reconstruct(data, "BOMBKI.EXE", far_names=syms)
-    assert "{ lcall 0x1c71, 0x9d7 -- far transfer to System.StrEqual" in named
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    plain = otchlan_text
+    assert "-- far transfer to System." not in plain
+    syms = SystemSymbols({0x530: "SomeHelper"})
+    named = reconstruct(data, "OTCHLAN.EXE", far_names=syms)
+    assert ("{ lcall 0x1bae, 0x530 -- far transfer to System.SomeHelper"
+            in named)
     assert "sha256" not in named
-    proven = reconstruct(data, "BOMBKI.EXE", far_names=SystemSymbols(
-        {0x9D7: "StrEqual"}, source="/x/TURBO.TPL", sha256="ab" * 32))
+    proven = reconstruct(data, "OTCHLAN.EXE", far_names=SystemSymbols(
+        {0x530: "SomeHelper"}, source="/x/TURBO.TPL", sha256="ab" * 32))
     assert "{ System routine names from TURBO.TPL sha256:" in proven
     # names are comments only: strip them and the sources match
     strip = lambda text: "\n".join(
@@ -1477,34 +1481,28 @@ def _splice_applied(data, analysis):
 
 
 @pytest.mark.slow
-def test_bundle_resolves_p_calls_with_flag():
+def test_bundle_resolves_p_calls():
     """End-to-end P-call resolution through the bundle driver.
 
-    2440 splices with its `(A0: Integer)` header and 396E
-    splices with both `P30E2` sites resolved (see
-    test_splice_resolves_p_calls_into_tpd_piece_calls):
-    no `P30E2(` reference survives. Slow: full
-    reconstruct_bundle without linking.
+    396E's `P30E2` sites resolve into piece calls (see
+    test_splice_resolves_p_calls_into_tpd_piece_calls): no
+    `P30E2(` reference survives. (The TPDECOMP_PREENTRY_UNIT
+    flag selects the archived pseudo-unit route, which also
+    carries the `(A0: Integer)` splice headers; the shipped
+    driver ignores it.) Slow: full reconstruct_bundle without
+    linking.
     """
     from tpdecomp.project import reconstruct_bundle
-    os.environ["TPDECOMP_PREENTRY_UNIT"] = "1"
-    try:
-        data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
-        bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
-        text = bundle["OTCHLAN.PAS"]
-        text = text.decode("latin1") if isinstance(text, bytes) else text
-        assert re.search(
-            r"procedure TPD_CODE_PREFIX_[0-9A-F]{2}\(A0: Integer\);",
-            text) is not None
-        assert "P30E2(" not in text
-        # Eight `+ 31h` calls land across the output: 396E's two
-        # splice-resolved sites plus six cross-chunk sites
-        # (30E2's own callers and one unrelated piece whose
-        # run happens to share the size).
-        assert len(re.findall(
-            r"call TPD_CODE_PREFIX_[0-9A-F]{2} \+ 31h", text)) == 8
-    finally:
-        os.environ.pop("TPDECOMP_PREENTRY_UNIT", None)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
+    text = bundle["OTCHLAN.PAS"]
+    text = text.decode("latin1") if isinstance(text, bytes) else text
+    assert "P30E2(" not in text
+    # Six `+ 31h` calls land across the default route (30E2's
+    # own callers plus one unrelated piece whose run happens to
+    # share the size).
+    assert len(re.findall(
+        r"call TPD_CODE_PREFIX_[0-9A-F]{2} \+ 31h", text)) == 6
 
 def test_pre_entry_splice_applies_boundary_relaxed_spans(
         bombki_analysis):
@@ -3923,7 +3921,7 @@ def test_plain_span16_converts_ifs(bombki_text):
     # 106 pre-entry plus body then-block compares plus 27
     # `WYJSCIE ... goto LF5C2` dispatch (stale goto indexes
     # once dissolved them all; re-resolved by site, the late
-    # tails fit); `<>` has no body sites. Fused `and`
+    # tails fit); `<>` rows stay on the body's raw far-jump tails. Fused `and`
     # headers keep every condition text once, so tallies count
     # occurrences in non-or `if` lines, not line heads.
     if_lines = [line for line in text.splitlines()
@@ -3932,12 +3930,13 @@ def test_plain_span16_converts_ifs(bombki_text):
     # plain pieces' 3E8Eh/4F53h/548Ah/68BCh heads): the natural
     # wrapper replaces each `if <> there goto join;` row and its
     # db transfer, so the `G0564 = '` heads now include the
-    # converted sites while their `<>` rows fold in; the exit
-    # targets then turn the surviving `<>` rows into early exits
-    # (`if G0564 = 'x' then Exit;`), so the `=` tally gains the
-    # 13 converted string sites and `<>` keeps 6.
-    assert sum(line.count("G0564 = '") for line in if_lines) == 336
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 6
+    # converted sites while their `<>` rows fold in; exit-targeted
+    # rows read as early exits (`if G0564 = 'x' then Exit;`, 13 of
+    # them). The body's far-jump tails stay data (the raw `db 0E9h`
+    # form, see _body_items), and those rows keep their `<>` heads,
+    # so the tallies read 322 `=` and 23 `<>`.
+    assert sum(line.count("G0564 = '") for line in if_lines) == 322
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 23
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -6315,18 +6314,17 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
     assert all(lit in records for _, lit, _, _, _ in sites)
     text = bombki_text
     # Fused `and` headers keep every condition text once, so the
-    # tally counts occurrences in non-or `if` lines (315 = 278
-    # `=` plus 37 `<>`); line-head matching would miss fused
-    # second conjuncts. The single-file path keeps unconverted
-    # sites as asm chains (no TPD1C71 shim), so its part
-    # boundaries meter one `WYJSCIE` site differently than the
-    # shim-based bundle (test_dosbox pins that path at 264).
+    # Fused `and` headers keep every condition text once, so the
+    # tally counts occurrences in non-or `if` lines (345 = 322
+    # `=` plus 23 `<>`); line-head matching would miss fused
+    # second conjuncts. The `<>` rows are the body's raw far-jump
+    # tails, which stay data.
     if_lines = [line for line in text.splitlines()
                 if re.match(r"^if ", line.strip()) and " or " not in line]
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
     assert (sum(line.count("G0564 = '") for line in if_lines)
-            + sum(line.count("G0564 <> '") for line in if_lines)) == 322 + 20
+            + sum(line.count("G0564 <> '") for line in if_lines)) == 322 + 23
     assert "if G0564 = 'KUP PACZEK' then begin" in found
     assert "if G0564 = 'LISTA' then begin" in found
     # Or-chain disjuncts never convert alone (their terminal jump
@@ -7012,9 +7010,12 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     spelling names System+offset - freshly probed in
     probes/py/sysdrop_probe.py: `uses System` is Duplicate
     identifier, `unit System` needs SYSTEM.TPS, a bare
-    `external` without an OBJ is Error 46). The count below
-    must never grow; at zero `_demote_unreferenced_system`
-    keeps the pair as underscore doc-only reference.
+    `external` without an OBJ is Error 46). The string-equality
+    sites took the last three: their compare now renders as the
+    `if` head (see _body_items' raw-tail path), so TPC emits the
+    call itself. The count below must never grow; at zero the
+    pair stays linked because the units' OBJs still import its
+    publics (see _demote_unreferenced_system's `pinned`).
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -7022,19 +7023,22 @@ def test_phantom_system_refs_ratchet(bombki_bundle):
     calls = [line for fn in ("BOMBKI.PAS", "TPD129D.PAS")
              for line in bundle[fn].splitlines()
              if "call TPDR1C71" in line]
-    assert len(calls) == 3
+    assert len(calls) == 0
 
 
 def test_phantom_system_demand_ledger(bombki_bundle):
     """Per-helper demand behind the 1869 ratchet, plus the unit retained.
 
     All Write-family helpers read zero (0291/0701/05DD/0789
-    plus char/Read arms converted whole) and the last Random
-    site converted through the plain long-sub-Random shape;
-    what remains is string equality and StackCheck prologues
-    in assembler chunks. Conversions update this ledger entry
-    by entry; while any entry is nonzero the TPD1C71 PAS+OBJ
-    pair stays in the bundle.
+    plus char/Read arms converted whole), the last Random
+    site converted through the plain long-sub-Random shape,
+    and the string-equality sites convert as `if` heads (the
+    body's raw-tail form), so TPC emits their calls itself and
+    the ledger is empty; the prologue/init calls are dropped
+    synthetic code (see the file header). Conversions update
+    this ledger entry by entry; at zero the TPD1C71 PAS+OBJ
+    pair still stays in the bundle because the units' OBJs
+    import its publics (pinned, see _demote_unreferenced_system).
     """
     import re
     from collections import Counter
@@ -7048,9 +7052,7 @@ def test_phantom_system_demand_ledger(bombki_bundle):
                 match = re.search(r"TPDR1C71 \+ ([0-9A-F]+)h", line)
                 assert match is not None
                 demand[match.group(1)] += 1
-    assert dict(demand) == {
-        "09D7": 3,
-    }
+    assert dict(demand) == {}
     assert "TPD1C71.PAS" in bundle and "TPD1C71.OBJ" in bundle
     assert "_TPD1C71.PAS" not in bundle
 
@@ -7223,9 +7225,12 @@ def test_no_bare_gotos_in_reconstruction(
     sever keep the asm form. Adjacent goto pairs still fuse back
     into structure through the re-run fusions (the 873Eh ladders),
     so the bare lines that remain are the converted lone jumps:
-    7 in BOMBKI's sources, 140 in OTCHLAN's single-file render
+    9 in BOMBKI's sources, 140 in OTCHLAN's single-file render
     (counted anywhere on the line: the default `same-line` layout
-    joins a lone jump onto its `if ... then` header).
+    joins a lone jump onto its `if ... then` header). The body's
+    raw-tail rows leave two `<>` string jumps to in-body labels
+    (LD6C0/LF2D9) as gotos: their targets are not the exit, so
+    no early-exit spelling applies.
     The 872Eh or-of-ands compound if (probes OR1-OR4 in
     probes/py/vn_orofands_probe.py) dissolves two more: its
     disjunct ladder's exit jumps regenerate from the rendered
@@ -7250,8 +7255,8 @@ def test_no_bare_gotos_in_reconstruction(
         # header.
         return len(re.findall(r"\bgoto L[0-9A-F]{4};", text))
 
-    assert count(bombki_bundle["BOMBKI.PAS"]) == 7
-    assert count(bombki_text) == 7
+    assert count(bombki_bundle["BOMBKI.PAS"]) == 9
+    assert count(bombki_text) == 9
     assert count(otchlan_text) == 140
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
@@ -7818,11 +7823,13 @@ def test_no_comments_render_is_code_identical(bombki_bundle):
 
     The config key (set_comments) removes every explanatory note:
     the file headers, the `{ code at ... }` region markers, the
-    instruction notes and the inline var comments. `{$S+}/{$S-}`
-    directives and the `{ patch ... }` audit markers stay. Removing
-    all comment spans from both renders leaves identical code, so
-    the switch cannot change a compiled byte; the parked-unit audit
-    wrapper is a wrapper (not a note) and survives as it is.
+    instruction notes and the inline var comments. Directives are
+    not notes and stay: the stubs keep their `{$L ...OBJ}`
+    links, and the main block needs no `{$S}` toggle (every
+    part compiles with stack checking on). Removing all comment
+    spans from both renders leaves identical code, so the switch
+    cannot change a compiled byte; the parked-unit audit wrapper
+    is a wrapper (not a note) and survives as it is.
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import set_comments
@@ -7854,7 +7861,8 @@ def test_no_comments_render_is_code_identical(bombki_bundle):
             continue
         assert strip(plain[name]) == strip(default), name
     assert "{ ds:" not in plain["TPD129D.PAS"]
-    assert "{$S-}" in plain["BOMBKI.PAS"]
+    assert "{$L TPD1C71.OBJ}" in plain["TPD1C71.PAS"]
+    assert "{$S-" not in plain["BOMBKI.PAS"]
 
 
 @pytest.mark.slow
@@ -7882,7 +7890,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             extra[tokens[0]] = tokens[1:]
     assert rows["TPD129D.PAS"][:3] == ["2478", "0", "100.0"]
     assert rows["TPD129D.PAS"][3:6] == ["37488", "/", "37488"]
-    assert rows["TPD129D.PAS"][6] == "1327"
+    assert rows["TPD129D.PAS"][6] == "12E8"
     assert rows["TPD129D.PAS"][7] == "0"
     assert rows["TPD129D.PAS"][8:11] == ["1288", "/", "1288"]
     assert rows["TPD129D.PAS"][11:14] == ["33", "/", "33"]
@@ -7891,7 +7899,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C0F.PAS"][:3] == ["25", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2180", "1318", "62.3"]
+    assert rows["BOMBKI.PAS"][:3] == ["2197", "1354", "61.9"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     # Numeric cores align across rows (markers dangle past them).
@@ -8506,21 +8514,21 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     cond_gotos = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' "
                               r"then goto L[0-9A-F]+;", line)]
-    # Five of these used to render as begin-end bodies: the trivial-jump
-    # conversions feed the pair fusion (see
-    # _goto_trivial_jumps and the re-run fusions), which rewrites
-    # the surrounding goto ladders into the original's nested
-    # shape (the 873Eh ladders; -1096 diff bytes).
-    # Every one of the family's targets is the main block's
-    # regenerated exit, so the rows now read as early exits
-    # (see _rewrite_exits; probes YG1/XP1 in
-    # probes/py/exit2_probe.py: `goto L_exit` and `Exit` lower to
-    # the same pair into the epilogue).
-    assert cond_gotos == []
+    # Exit-targeted rows read as early exits (see _rewrite_exits;
+    # probes YG1/XP1 in probes/py/exit2_probe.py: `goto L_exit` and
+    # `Exit` lower to the same pair into the epilogue). Two `<>`
+    # rows keep their gotos: their targets are in-body labels
+    # (LD6C0/LF2D9), not the exit, so the early-exit spelling
+    # does not apply; their regenerated near jump stays the
+    # original's encoding.
+    assert cond_gotos == [
+        "    if TPD129D.G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;",
+        "    if TPD129D.G0564 <> 'UZYJ SCROLL POWROT' then goto LF2D9;",
+    ]
     cond_exits = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
                               line)]
-    assert len(cond_exits) == 40
+    assert len(cond_exits) == 13
     assert "TPD129D.G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 
@@ -9100,31 +9108,38 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
     # The dissolved dispatch jumps rejoin the db-note form
-    # (most cross the new part boundaries as data; the last
-    # stays a plain intra-part jump); the six reverted sites
+    # (most cross the statement parts as data; the last
+    # stays a plain intra-part jump); the reverted sites
     # keep it (their jumps still cross the statement parts
-    # as data). Conversions move the part boundaries, so
-    # more crossers fall to data (three from body Writes,
-    # one from unit-call statements); severed-pair promotion
-    # carries four more on existing Pascal labels (two to
-    # LD6C0, two to LF2D9); 27 dispatch far-jumps convert
-    # to Pascal gotos on the re-resolved suffix, plus the
-    # `<>` UZYJ SCROLL POWROT jump (both LF2D9 jumps are
-    # gotos now), leaving 59; the free-standing exit pairs
-    # (5494h/5728h/5C40h/7C2Ah) then render as `Exit`, so
-    # three of their db transfers drop as well, and the
-    # string heads' exit variants drop two more.
-    assert main.count("label in another asm statement") == 45
-    assert "          jmp LD6C0" in main.splitlines()
+    # as data). Conversions move the part boundaries, so more
+    # crossers fall to data (body Writes and unit-call
+    # statements); severed-pair promotion carries four more on
+    # existing Pascal labels (two to LD6C0, two to LF2D9); the
+    # dispatch far-jumps convert to Pascal gotos on the
+    # re-resolved suffix, and the free-standing exit pairs
+    # (5494h/5728h/5C40h/7C2Ah) render as `Exit`, so their db
+    # transfers drop. The inline body part keeps its own
+    # shortenable-tail transfers as data: 69 notes remain
+    # (55 jmp, 14 conditional jumps). The eight calls into the
+    # 4F53h piece entry convert to real `call TPD_CODE_PREFIX_0A`
+    # lines (the entry's dropped frame no longer hides the piece;
+    # see _convert_cross_chunk's `starts`).
+    assert main.count("label in another asm statement") == 69
+    assert "        jmp LD6C0" in main.splitlines()
     assert "      jmp LF2D9" not in main.splitlines()
     assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()
-    assert "  LB0F0:" not in main.splitlines()
+    # The body start carries a Pascal label now: an asm line
+    # jumps back to it (`jmp LB0F0` inside the body's first asm
+    # block), so the label joins the declaration list.
+    assert "  LB0F0:" in main.splitlines()
     assert "    @L37DC:" not in main
-    assert main.count(
-        "{ call 0x4f53 -- label in another asm statement, "
-        "emitted as data }") == 8
+    # The eight calls into the 4F53h piece entry used to fall to
+    # data (the entry's frame drop hid the span start); they now
+    # name the piece as declared procedure calls.
+    assert main.count("\n    call TPD_CODE_PREFIX_0A") == 8
+    assert "{ call 0x4f53 -- label in another asm statement, " not in main
     # The 5499h pair's target was the piece's own regenerated
     # epilogue, so it renders as an early exit (see _rewrite_exits
     # and _qualify_chunk_exit_pairs) instead of a db transfer.
@@ -9133,7 +9148,7 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # One declaration dissolved whole: the LISTA near-head
     # wrapper (445Dh) absorbed its only label, so its piece no
     # longer declares any.
-    assert len(re.findall(r"^label ", main, re.M)) == 16
+    assert len(re.findall(r"^label ", main, re.M)) == 15
 
 
 def test_split_statements_convert_cross_mark_jump():
