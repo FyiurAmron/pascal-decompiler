@@ -21,6 +21,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       arith_test, assign_call, assign_local_call, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       frame_byte_const,
+                      far_slot_ptr_load, far_slot_random, far_slot_store,
+                      far_slot_write_group,
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
@@ -29,7 +31,9 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       near_call_pair, num_cond, num_or_chain, or_chain,
                       or_rung_text,
                       param_copy_sequence, ptr_byte_store, ptr_str_assign,
-                      ptr_str_source,
+                      ptr_str_source, ptr_table_arm, ptr_table_byte_store,
+                      ptr_table_empty_cmp, ptr_table_field_arm,
+                      ptr_table_push_arm,
                       random_add_call,
                       random_call, random_sub_call, read_int_call,
                       readln_call, readln_local_call,
@@ -42,7 +46,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_table_arm, str_table_eq_cmp,
                       str_eq_cmp, str_expr_append, str_expr_calldef,
                       str_expr_chain,
-                      str_expr_def, str_expr_tail, str_num_call,
+                      str_expr_def, str_expr_append_calldef, str_expr_tail,
+                      str_num_call,
                       sweep_table_bounds, sweep_table_uses,
                       word_arith_assign, word_const_assign,
                       word_copy, word_zero_assign, write_stmt)
@@ -218,7 +223,19 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
             elif elem == "pointer":
                 if stride != 4:
                     return None
-                elem_text = "Pointer"
+                # A layout-backed pointer table uses the pointee
+                # type its first pointer cell evidences (the
+                # individual cells are superseded by the carve).
+                pointer_layout = (pointer_layouts or {}).get(
+                    offset + stride)
+                if pointer_layout is not None:
+                    got = pointer_type_decl(offset + stride,
+                                            pointer_layout)
+                    if got is None:
+                        return None
+                    elem_text = f"^{got[0]}"
+                else:
+                    elem_text = "Pointer"
             else:
                 return None
             name = f"G{offset:04X}"
@@ -587,10 +604,9 @@ def _table_source_text(ctx: _SpanCtx, part: Tuple,
     """Pascal text for one scaled string-table or record field.
 
     `str_table_arm` leaves the folded base: a 1-based record
-    table folds one stride out of the address (game 13ED: the
-    first record sits at 0x31EA while the code adds 0x31C8), so
-    both the folded field base and the actual field base map to
-    the same element. Without a carved host record or table the
+    table folds one stride out of the address, so both the
+    folded field base and the actual field base map to the
+    same element. Without a carved host record or table the
     source stays unresolved. `capacity` asks for a destination
     element of exactly that string capacity.
     """
@@ -641,6 +657,70 @@ def _table_source_text(ctx: _SpanCtx, part: Tuple,
     return f"{name}[{index_text}]"
 
 
+def _ptr_table_field(ctx: _SpanCtx, part: Tuple
+                     ) -> Optional[Tuple[str, str, Optional[int]]]:
+    """(field text, kind, capacity) for a pointer table field.
+
+    A `ptable` part carries (space, counter, adjust, stride,
+    base, field); the carved host declares `G....[0..N-1]` of
+    pointers, and the pointee layout comes from the individual
+    pointer cells the table superseded.
+    """
+    if len(part) < 7:
+        return None
+    _, space, ident, adjust, factor, base, field = part[:7]
+    if space == "local":
+        entry = ctx.frame_locals.get(ident)
+        if entry is None or entry[1] not in ("byte", "word", "integer"):
+            return None
+        counter = entry[0]
+    else:
+        var = ctx.variables.get(ident)
+        if var is None or var[1] not in ("byte", "word", "integer"):
+            return None
+        counter = _var_text(ctx, ident, var)
+    if adjust:
+        counter = (f"{counter} - {-adjust}" if adjust < 0
+                   else f"{counter} + {adjust}")
+    layout = ctx.table_layouts.get(base)
+    var = ctx.variables.get(base)
+    if layout is None or var is None or var[1] != "table" \
+            or layout[1] != factor or layout[2] != "pointer":
+        return None
+    count, stride = layout[0], layout[1]
+    if field < 0 or field >= count * stride:
+        return None
+    fields = None
+    for probe in range(base, base + count * stride, stride):
+        got = ctx.pointer_layouts.get(probe)
+        if got is not None:
+            fields = got
+            break
+    if fields is None or field not in fields:
+        return None
+    kind, capacity = fields[field]
+    name = var[0] if base in ctx.local_tables \
+        else f"{ctx.prefix}{var[0]}"
+    element = f"{name}[{counter}]"
+    if field == 0 and set(fields) == {0} and kind == "string":
+        return f"{element}^", kind, capacity
+    return f"{element}^.F{field:04X}", kind, capacity
+
+
+def _ptr_table_text(ctx: _SpanCtx, part: Tuple,
+                    capacity: Optional[int] = None) -> Optional[str]:
+    """Pascal string text for a pointer table field."""
+    got = _ptr_table_field(ctx, part)
+    if got is None:
+        return None
+    text, kind, cap = got
+    if kind != "string":
+        return None
+    if capacity is not None and cap != capacity:
+        return None
+    return text
+
+
 def _table_field_text(ctx: _SpanCtx, group: Tuple) -> Optional[str]:
     """Pascal text for a scaled record byte/word used as Write value."""
     _, space, ident, adjust, factor, addbase, fd, width, explicit = group
@@ -679,6 +759,15 @@ def _table_field_text(ctx: _SpanCtx, group: Tuple) -> Optional[str]:
             else:
                 continue
             return f"{ctx.prefix}{var[0]}[{index}].F{off:04X}"
+    return None
+
+
+def _far_param_name(ctx: _SpanCtx, depth: int) -> Optional[str]:
+    """Parameter name for a far `var` slot at stack depth `depth`."""
+    from .reconstruct import param_slot_name
+    for index, slot in enumerate(ctx.slots):
+        if slot.offset == depth and slot.is_var:
+            return param_slot_name(index)
     return None
 
 
@@ -773,6 +862,11 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             if text is None:
                 return None
             args.append(text)
+        elif kind == "farparam":
+            name = _far_param_name(ctx, group[1])
+            if name is None:
+                return None
+            args.append(name)
         elif kind == "tablefield":
             text = _table_field_text(ctx, group)
             if text is None:
@@ -990,8 +1084,8 @@ def _word_result_idiom(instructions: Sequence[Insn]) -> bool:
     probes/py/funcres_probe.py: TPC materializes scalar
     function results this way (Word and Integer alike),
     while procedures end with a bare store or computation
-    and never reload-after-store; game 0D57:6779 stores at
-    6838 and reloads at 686E after its loop. The span shell
+    and never reload-after-store; a function result stores
+    and reloads after its loop. The span shell
     already guarantees the standard far epilogue after the
     body (nonstandard tails keep the OMF path), and
     frame-local addressing excludes frameless spans;
@@ -1010,8 +1104,8 @@ def _word_result_idiom(instructions: Sequence[Insn]) -> bool:
         return False
     # The result store may sit anywhere before the final
     # reload: a loop or branch between the assignment and
-    # the exit keeps the same local (game 0D57:6779 stores
-    # at 6838, runs its loop, then reloads at 686E). A
+    # the exit keeps the same local (a result stores, runs
+    # its loop, then reloads). A
     # procedure never ends on a bare reload of a stored
     # local (probe FUNCRES PR ends on a global store).
     for ins in instructions[:-1]:
@@ -1793,6 +1887,110 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.conds[first.addr] = (target, statement, header_stop)
         return ("commit", stop)
 
+    def attempt_ptr_empty(pos):
+        # `Tab[I]^.S = ''` on a pointer table field: the
+        # compiler tests the length byte (see
+        # ptr_table_empty_cmp; probe PT1 in
+        # probes/py/ptrfield_probe.py).
+        # A taken-first header may carry a far else transfer:
+        # `je then ; jmp else`, normalized to a fall-through
+        # then body with the else at the join.
+        first = instructions[pos]
+        try:
+            cond = ptr_table_empty_cmp(instructions, pos)
+        except Exception:
+            cond = None
+        if cond is None:
+            return "next"
+        part, field, value, byte_length = cond
+        if value != 0:
+            return "next"
+        side = _ptr_table_field(
+            ctx, ("ptable",) + part[1:] + (field,))
+        if side is None or side[1] != "string":
+            return "next"
+        text = side[0]
+        stop = take(pos, byte_length)
+        if stop is None or stop >= len(instructions):
+            return "next"
+        jcc = instructions[stop]
+        if jcc.reloc or jcc.mnemonic not in ("je", "jne") \
+                or jcc.branch_target is None:
+            return "next"
+        then_start = jcc.end
+        if stop + 1 < len(instructions) \
+                and instructions[stop + 1].mnemonic == "jmp" \
+                and not instructions[stop + 1].reloc:
+            jump = instructions[stop + 1]
+            join = jump.branch_target
+            if join is None or jcc.branch_target != jump.end \
+                    or join <= jump.end:
+                return "next"
+            rel = "=" if jcc.mnemonic == "je" else "<>"
+            header = f"  if {text} {rel} '' then"
+            if len(header) > _STATEMENT_CAP \
+                    or not far_then_body_ok(first.addr, jump.end, join):
+                return "next"
+            consumed.update(range(pos, stop + 2))
+            found.conds[first.addr] = (join, header, jump.end)
+            return ("commit", stop + 2)
+        if jcc.mnemonic != "jne":
+            return "next"
+        join = jcc.branch_target
+        if join <= then_start or join != ctx.body_end \
+                and join not in by_addr:
+            return "next"
+        header = f"  if {text} = '' then"
+        if len(header) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop + 1))
+        found.conds[first.addr] = (join, header, jcc.end)
+        return ("commit", stop + 1)
+
+    def attempt_str_eq_local_far(pos):
+        # A caller-frame string compare with a far then block
+        # (`je then ; jmp else`): same guard-to-then flip as
+        # attempt_str_eq, with the variable resolved through
+        # frame_locals or a copied value-string temp.
+        if not ctx.frame_locals and not ctx.param_temps:
+            return "next"
+        first = instructions[pos]
+        try:
+            cond = str_eq_cmp(instructions, pos, ctx.helpers,
+                              local=True)
+        except Exception:
+            cond = None
+        if cond is None:
+            return "next"
+        depth, literal, target, byte_length, text = cond
+        stop = take(pos, byte_length)
+        variable = ctx.frame_locals.get(depth)
+        if variable is None:
+            if depth not in ctx.param_temps:
+                return "next"
+            variable = (ctx.param_temps[depth], "string")
+        if variable is None or variable[1] != "string" \
+                or stop is None or not note_literal(literal):
+            return "next"
+        if stop >= len(instructions):
+            return "next"
+        jmp = instructions[stop]
+        if jmp.reloc or jmp.mnemonic != "jmp" \
+                or jmp.branch_target is None:
+            return "next"
+        join = jmp.branch_target
+        if target != jmp.end or join <= jmp.end:
+            return "next"
+        taken_rel = "=" if text == "<>" else "<>"
+        header = (f"  if {variable[0]} {taken_rel} "
+                  f"{_pas_string_literal(ctx.record_text[literal])} then")
+        if len(header) > _STATEMENT_CAP \
+                or not far_then_body_ok(first.addr, jmp.end, join):
+            return "next"
+        consumed.update(range(pos, stop + 1))
+        found.conds[first.addr] = (join, header, jmp.end)
+        return ("commit", stop + 1)
+
     def attempt_str_eq_local(pos):
         # A string compare against a caller-frame local: the
         # same shape with a `lea` variable side (see
@@ -2193,7 +2391,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return True
         # A Copy() result arm with a computed source still
         # writes its first-pushed temp, even though the source
-        # row declines (game 0D57:22FD pointer fields): count
+        # row declines (computed pointer fields): count
         # that arm as a redefinition so sibling chains sharing
         # the scratch slot stay convertible.
         if n > 0 and instructions[n - 1].mnemonic != "push":
@@ -2332,6 +2530,189 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         length = sum(len(ins.raw) for ins in instructions[pos:stop])
         return temp, parts, dst_kind, dst, maxlen, length
 
+    def attempt_expr_call(pos):
+        # A string-expression chain passed as a call argument
+        # (`F('s' + L)` and `G(H(X), 1, 1, L)`): the accumulator
+        # far pointer left on the stack supplies the first
+        # string slot, then the remaining arguments and the
+        # call follow. No str_insert tail exists.
+        first = instructions[pos]
+        parts: List[Tuple] = []
+        try:
+            defn = str_expr_def(instructions, pos, ctx.helpers)
+        except Exception:
+            defn = None
+        if defn is not None:
+            core, temp, inputs, deflen = defn
+            cursor = _adv_chain(instructions, pos, deflen)
+            if cursor is None:
+                return "next"
+            if core == "copyfn":
+                src, idx, cnt = inputs
+                parts = [("copyfn", src, idx, cnt)]
+            elif inputs[0][0] in ("table", "ptable"):
+                parts = [inputs[0]]
+            else:
+                parts = [("src",) + inputs[0]]
+            while True:
+                got = None
+                try:
+                    got = str_expr_append(instructions, cursor,
+                                          ctx.helpers)
+                except Exception:
+                    got = None
+                if got is not None:
+                    part, alen = got
+                    cursor = _adv_chain(instructions, cursor, alen)
+                    if cursor is None:
+                        return "next"
+                    parts.append(part)
+                    continue
+                if not ret_plus:
+                    break
+                try:
+                    cgot = str_expr_append_calldef(
+                        instructions, cursor, span_set, ret_plus,
+                        ctx.helpers, ctx.paragraph)
+                except Exception:
+                    cgot = None
+                if cgot is None:
+                    break
+                (_, target, args), alen = cgot
+                cursor = _adv_chain(instructions, cursor, alen)
+                if cursor is None:
+                    return "next"
+                parts.append(("callsrc", target, args))
+            call_pos = cursor
+        else:
+            if not ret_plus:
+                return "next"
+            try:
+                cgot = str_expr_calldef(
+                    instructions, pos, span_set, ret_plus,
+                    ctx.helpers, ctx.paragraph)
+            except Exception:
+                cgot = None
+            if cgot is None:
+                return "next"
+            temp, target, args, deflen = cgot
+            parts = [("callsrc", target, args)]
+            call_pos = _adv_chain(instructions, pos, deflen)
+            if call_pos is None:
+                return "next"
+        try:
+            hit = call_with_args(instructions, call_pos, span_set,
+                                 ret_of, ctx.paragraph, pushed_bias=4)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        target, args, call_len = hit
+        slots = ctx.params.get(target)
+        if slots is None:
+            return "next"
+        declarable = [s for s in slots
+                      if not getattr(s, "is_link", False)
+                      and not getattr(s, "is_result", False)]
+        if not declarable or declarable[0].size != 4 \
+                or declarable[0].typename != "string" \
+                or len(declarable) != len(args) + 1:
+            return "next"
+        rendered: List[str] = []
+        for part in parts:
+            if part[0] == "copyfn":
+                _, src, idx, cnt = part
+                src_text = _str_src_text(src[0], src[1])
+                idx_text = _index_text(idx[0], idx[1])
+                cnt_text = _index_text(cnt[0], cnt[1])
+                if src_text is None or idx_text is None \
+                        or cnt_text is None:
+                    return "next"
+                rendered.append(
+                    f"Copy({src_text}, {idx_text}, {cnt_text})")
+            elif part[0] == "callsrc":
+                _, callee, cargs = part
+                cslots = ctx.params.get(callee)
+                if cslots is None:
+                    return "next"
+                cdecl = [s for s in cslots
+                         if not getattr(s, "is_link", False)
+                         and not getattr(s, "is_result", False)]
+                if len(cdecl) != len(cargs) - 1:
+                    return "next"
+                texts: List[str] = []
+                for slot, (kind, pushes, start) in zip(cdecl,
+                                                       cargs[1:]):
+                    if (slot.size == 2
+                            and (kind, pushes) != ("word", 1)) \
+                            or (slot.size in (4, 6)
+                                and (kind, pushes) not in
+                                (("far", 2), ("table", 2))):
+                        return "next"
+                    text = _param_arg_text(
+                        instructions, start, slot, ctx.variables,
+                        ctx.record_text, ctx.prefix, found.order,
+                        ctx.frame_locals, ctx.slots, ctx.table_layouts)
+                    if text is None:
+                        return "next"
+                    texts.append(text)
+                rendered.append(
+                    f"P{callee:04X}({', '.join(texts)})")
+            elif part[0] == "table":
+                text = _table_source_text(ctx, part)
+                if text is None:
+                    return "next"
+                rendered.append(text)
+            elif part[0] == "ptable":
+                text = _ptr_table_text(ctx, part)
+                if text is None:
+                    return "next"
+                rendered.append(text)
+            else:
+                src_text = _str_src_text(part[1], part[2])
+                if src_text is None:
+                    return "next"
+                rendered.append(src_text)
+        expr = rendered[0]
+        for part in rendered[1:]:
+            expr += f" + {part}"
+        texts = [expr]
+        for slot, (kind, pushes, start) in zip(declarable[1:], args):
+            if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
+                    or (slot.size in (4, 6)
+                        and (kind, pushes) not in
+                        (("far", 2), ("table", 2))):
+                return "next"
+            text = _param_arg_text(
+                instructions, start, slot, ctx.variables,
+                ctx.record_text, ctx.prefix, found.order,
+                ctx.frame_locals, ctx.slots, ctx.table_layouts)
+            if text is None:
+                return "next"
+            texts.append(text)
+        statement = f"  P{target:04X}({', '.join(texts)});"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop_pos = _adv_chain(instructions, call_pos, call_len)
+        if stop_pos is None:
+            return "next"
+        byte_length = instructions[stop_pos - 1].end - first.addr
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        for mid in range(pos, stop):
+            for origin in jumpers.get(instructions[mid].addr, []):
+                opos = by_addr.get(origin)
+                if opos is None or (opos < pos and mid > pos):
+                    return "next"
+        if not _temp_scratch_free(temp, stop) \
+                and not _temp_dead_slot(temp, pos, stop):
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_expr_chain(pos):
         first = instructions[pos]
         # One string-expression chain, matched atomically
@@ -2392,6 +2773,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             dest = _table_source_text(ctx, dst, maxlen)
             if dest is None:
                 return "next"
+        elif dst_kind == "ptable":
+            dest = _ptr_table_text(ctx, dst, maxlen)
+            if dest is None:
+                return "next"
         else:
             resolved = _frame_string(dst)
             if resolved is None:
@@ -2445,6 +2830,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     f"P{target:04X}({', '.join(texts)})")
             elif part[0] == "table":
                 text = _table_source_text(ctx, part)
+                if text is None:
+                    return "next"
+                rendered.append(text)
+            elif part[0] == "ptable":
+                text = _ptr_table_text(ctx, part)
                 if text is None:
                     return "next"
                 rendered.append(text)
@@ -2926,6 +3316,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if var is None or var[1] != "string":
                 return None
             return f"{ctx.prefix}{var[0]}"
+        if kind == "ptable":
+            return _ptr_table_text(ctx, val)
         resolved = _frame_string(val)
         if resolved is None:
             return None
@@ -2981,6 +3373,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if var is None or var[1] != "string":
                 return "next"
             source = f"{ctx.prefix}{var[0]}"
+        elif src_kind == "ptable":
+            source = _ptr_table_text(ctx, src)
+            if source is None:
+                return "next"
         else:
             resolved = _frame_string(src)
             if resolved is None:
@@ -2992,6 +3388,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     or ctx.string_caps.get(dst, 0xFF) != maxlen:
                 return "next"
             dest = f"{ctx.prefix}{var[0]}"
+        elif dst_kind == "ptable":
+            dest = _ptr_table_text(ctx, dst, maxlen)
+            if dest is None:
+                return "next"
         else:
             resolved = _frame_string(dst)
             if resolved is None:
@@ -3007,19 +3407,52 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
-    def _pointer_dest(variable: Tuple[str, str],
+    def _pointer_cell(addr: int):
+        """(pointer text, field layout) for a direct or table cell.
+
+        A carved pointer table supersedes its individual pointer
+        cells, so an address inside the table resolves to
+        `Tab[(addr-base)/stride]` with the pointee layout the
+        original pointer cell evidenced.
+        """
+        variable = ctx.variables.get(addr)
+        layout = ctx.pointer_layouts.get(addr)
+        if variable is not None and variable[1] == "pointer" \
+                and layout is not None:
+            return f"{ctx.prefix}{variable[0]}", layout
+        for base, (count, stride, kind, _) in ctx.table_layouts.items():
+            if kind != "pointer" or not stride:
+                continue
+            var = ctx.variables.get(base)
+            if var is None or var[1] != "table":
+                continue
+            rel = addr - base
+            if rel < 0 or rel % stride:
+                continue
+            index = rel // stride
+            if index >= count:
+                continue
+            for probe in range(base, base + count * stride, stride):
+                layout = ctx.pointer_layouts.get(probe)
+                if layout is not None:
+                    name = var[0] if base in ctx.local_tables \
+                        else f"{ctx.prefix}{var[0]}"
+                    return f"{name}[{index}]", layout
+        return None
+
+    def _pointer_dest(pointer: str,
                       layout: Dict[int, Tuple[str, Optional[int]]],
                       field: int) -> Optional[str]:
         # Through-pointer destination spelling for a carved
-        # pointer cell (see pointer_type_decl): a sole
-        # whole-pointee string field reads `P^`, anything else
-        # `P^.F....`. None when the layout owns no such field -
-        # the rows decline instead of guessing a type.
+        # pointer cell or table element (see pointer_type_decl):
+        # a sole whole-pointee string field reads `P^`, anything
+        # else `P^.F....`. None when the layout owns no such
+        # field - the rows decline instead of guessing a type.
         if field == 0 and set(layout) == {0} \
                 and layout[0][0] == "string":
-            return f"{ctx.prefix}{variable[0]}^"
+            return f"{pointer}^"
         if field in layout:
-            return f"{ctx.prefix}{variable[0]}^.F{field:04X}"
+            return f"{pointer}^.F{field:04X}"
         return None
 
     def attempt_ptr_assign(pos):
@@ -3039,12 +3472,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         ptr, field, literal, maxlen, byte_length = got
         stop = take(pos, byte_length)
-        variable = ctx.variables.get(ptr)
-        layout = ctx.pointer_layouts.get(ptr)
-        if stop is None or variable is None \
-                or variable[1] != "pointer" or layout is None:
+        cell = _pointer_cell(ptr)
+        if stop is None or cell is None:
             return "next"
-        dest = _pointer_dest(variable, layout, field)
+        pointer, layout = cell
+        dest = _pointer_dest(pointer, layout, field)
         entry = layout.get(field)
         if dest is None or entry is None or entry[0] != "string" \
                 or entry[1] != maxlen or not note_literal(literal):
@@ -3077,14 +3509,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if maxlen != 0xFF:
             return "skip"
         stop = take(pos, byte_length)
-        variable = ctx.variables.get(ptr)
-        layout = ctx.pointer_layouts.get(ptr)
+        cell = _pointer_cell(ptr)
         target = ctx.variables.get(var_off)
-        if stop is None or variable is None \
-                or variable[1] != "pointer" or layout is None \
+        if stop is None or cell is None \
                 or target is None or target[1] != "string":
             return "next"
-        dest = _pointer_dest(variable, layout, 0)
+        pointer, layout = cell
+        dest = _pointer_dest(pointer, layout, 0)
         if dest is None or layout.get(0, (None,))[0] != "string":
             return "next"
         statement = f"  {ctx.prefix}{target[0]} := {dest};"
@@ -3110,16 +3541,23 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         ptr, field, disp, value, byte_length = got
         stop = take(pos, byte_length)
-        variable = ctx.variables.get(ptr)
-        layout = ctx.pointer_layouts.get(ptr)
-        if stop is None or variable is None \
-                or variable[1] != "pointer" or layout is None:
+        cell = _pointer_cell(ptr)
+        if stop is None or cell is None:
             return "next"
-        dest = _pointer_dest(variable, layout, field + disp)
+        pointer, layout = cell
+        dest = _pointer_dest(pointer, layout, field + disp)
         entry = layout.get(field + disp)
-        if dest is None or entry is None or entry[0] != "byte":
+        if dest is None or entry is None:
             return "next"
-        statement = f"  {dest} := {value};"
+        if entry[0] == "string":
+            # A zero length byte clears the field: `P^.S := ''`.
+            if value != 0:
+                return "next"
+            statement = f"  {dest} := '';"
+        elif entry[0] == "byte":
+            statement = f"  {dest} := {value};"
+        else:
+            return "next"
         if len(statement) > _STATEMENT_CAP:
             return "next"
         consumed.update(range(pos, stop))
@@ -3187,6 +3625,109 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         suffix = f" + {addend}" if addend else ""
         statement = f"  {ctx.prefix}{entry[0]} := " \
             f"{name}({argument}){suffix};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_far_param_store(pos):
+        first = instructions[pos]
+        # A far var parameter store (`A1 := 0` in a far
+        # procedure compiles through LES; probe PT2 in
+        # probes/py/ptrfield_probe.py).
+        try:
+            got = far_slot_store(instructions, pos)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        depth, kind, value, byte_length = got
+        name = _far_param_name(ctx, depth)
+        stop = take(pos, byte_length)
+        if name is None or stop is None:
+            return "next"
+        statement = f"  {name} := {value};"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_far_call_result(pos):
+        first = instructions[pos]
+        # A user-function result stored through a far var
+        # parameter (`A1 := F(30) + 50`):
+        # the random_call head, then an `es:` store.
+        try:
+            hit = far_slot_random(instructions, pos, ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        depth, kind, limit, is_var, addend, callee, byte_length = hit
+        name = _far_param_name(ctx, depth)
+        if name is None:
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        if callee == ("helper", "random_limit"):
+            if is_var:
+                entry = ctx.variables.get(limit)
+                if entry is None or entry[1] not in ("word", "integer"):
+                    return "next"
+                argument = f"{ctx.prefix}{entry[0]}"
+            else:
+                argument = str(limit)
+            suffix = f" + {addend}" if addend else ""
+            statement = f"  {name} := Random({argument}){suffix};"
+        else:
+            slots = None
+            call_name = None
+            result = None
+            if callee[0] in ("manual", "near"):
+                target = callee[1]
+                if target is None:
+                    return "next"
+                slots = ctx.params.get(target)
+                result = ctx.results.get(target)
+                observed = ctx.entries.get(ctx.paragraph, {})
+                if target not in observed and target >= ctx.body_start - 3:
+                    return "next"
+                call_name = f"P{target:04X}"
+            elif callee[0] == "far":
+                seg, off = callee[1], callee[2]
+                if seg == ctx.paragraph:
+                    slots = ctx.params.get(off)
+                    result = ctx.results.get(off)
+                    if off not in ctx.entries.get(ctx.paragraph, {}) \
+                            and off >= ctx.body_start - 3:
+                        return "next"
+                    call_name = f"P{off:04X}"
+                else:
+                    key = (seg, off)
+                    slots = ctx.cross_slots.get(key)
+                    result = ctx.cross_results.get(key)
+                    call_name = ctx.cross_names.get(key)
+                    if off not in ctx.entries.get(seg, {}):
+                        return "next"
+            if slots is None or call_name is None or result != "Word":
+                return "next"
+            declarable = [s for s in slots
+                          if not getattr(s, "is_link", False)
+                          and not getattr(s, "is_result", False)]
+            if len(declarable) != 1 or declarable[0].size != 2:
+                return "next"
+            if is_var:
+                entry = ctx.variables.get(limit)
+                if entry is None or entry[1] not in ("word", "integer"):
+                    return "next"
+                argument = f"{ctx.prefix}{entry[0]}"
+            else:
+                argument = str(limit)
+            suffix = f" + {addend}" if addend else ""
+            statement = f"  {name} := {call_name}({argument}){suffix};"
         if len(statement) > _STATEMENT_CAP:
             return "next"
         consumed.update(range(pos, stop))
@@ -4312,7 +4853,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_bool_call_or(pos):
         # `if F1(args) or F2(args) then body` with recovered
-        # Boolean callees (game 17C6:1AD0): each call tests its
+        # Boolean callees: each call tests its
         # AL result with `or al, al`; every call but the last
         # jumps to the body on true, and the last jumps past the
         # body on false. Probe BCT2 in
@@ -4577,8 +5118,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("num_or", attempt_num_or),
         ("far_and", attempt_far_and),
         ("str_eq", attempt_str_eq),
+        ("str_eq_local_far", attempt_str_eq_local_far),
         ("str_eq_local", attempt_str_eq_local),
         ("str_eq_table", attempt_str_eq_table),
+        ("ptr_empty", attempt_ptr_empty),
         ("bool_call_if", attempt_bool_call_if),
         ("bool_call_or", attempt_bool_call_or),
         ("param_cond", attempt_param_cond),
@@ -4598,10 +5141,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("indexed_assign", attempt_indexed_assign),
         ("record_str_assign", attempt_record_str_assign),
         ("str_num", attempt_str_num),
+        ("expr_call", attempt_expr_call),
         ("expr_chain", attempt_expr_chain),
         ("ptr_assign", attempt_ptr_assign),
         ("ptr_source", attempt_ptr_source),
         ("ptr_store", attempt_ptr_store),
+        ("far_store", attempt_far_param_store),
+        ("far_call_result", attempt_far_call_result),
         ("call_result", attempt_call_result),
         ("random", attempt_random),
         ("random_add", attempt_random_add),
@@ -5732,7 +6278,7 @@ def _carve_table_cells(
     tile its exact extent (the same cluster evidence that
     proves its fields), so a folded 1-based table whose
     direct field accesses split the data model still
-    declares (game 0x46D0); word-only records keep their
+    declares; word-only records keep their
     scalar names. A Text cell or another table/record inside
     the extent vetoes the overlay. Table and record extents
     must not overlap.
@@ -5785,7 +6331,7 @@ def _carve_table_cells(
         # A string field cannot be spelled by its split scalar
         # cells: the record must supersede them to be usable.
         # Word-only records stay compatible with the existing
-        # scalar names (main's 0x58CA keeps G58D0/G58D2).
+        # scalar names.
         if not any(kind == "string" for _, kind, _ in fields):
             continue
         span = (base, base + count * stride)
@@ -5798,6 +6344,22 @@ def _carve_table_cells(
         if cover is not None:
             overlays.append((span, cover))
 
+    for base, (count, stride, kind, _) in sorted(tables.items()):
+        # A pointer table supersedes the individual pointer cells
+        # and filler it tiles (a pointer array at stride 4);
+        # the pointee storage is elsewhere, so a
+        # folded record base overlapping the numeric extent does
+        # not veto this overlay.
+        if kind != "pointer":
+            continue
+        span = (base, base + count * stride)
+        if any(overlaps(span, other) for other in record_spans):
+            continue
+        cover = record_cover(*span)
+        if cover is not None:
+            overlays.append((span, cover))
+
+    overlays.sort(key=lambda item: item[0][0])
     if overlays:
         source = list(items)
         merged: List[Tuple[str, int, int]] = []
@@ -6051,9 +6613,27 @@ def sweep_data_tables(
     for scope, body in scoped:
         for counter, factor, base, end in sweep_table_uses(
                 body, scope):
+            explicit_pointer = False
+            if base is None and end < len(body):
+                # A far-pointer table carries the base in the LES
+                # displacement instead of an ADD:
+                # `les di, ptr [di + BASE]` is itself the pointer
+                # evidence, and the use end stays on the LES so
+                # elem() sees it as the consumer.
+                les = body[end]
+                if les.mnemonic == "les" and not les.reloc \
+                        and len(les.raw) in (3, 4) \
+                        and les.raw[:1] == b"\xc4" \
+                        and les.raw[1] in (0x3D, 0x7D, 0xBD):
+                    if len(les.raw) == 4:
+                        base = int.from_bytes(les.raw[2:4], "little")
+                    else:
+                        base = les.raw[2]
+                    explicit_pointer = True
             if base is None or factor <= 0:
                 continue
-            entry = elem(counter, factor, base, end, body)
+            entry = ("pointer", None) if explicit_pointer \
+                else elem(counter, factor, base, end, body)
             if entry is None:
                 continue
             if entry == ("string", None):
@@ -6078,8 +6658,13 @@ def sweep_data_tables(
         count = max(cell["bounds"]) + 1  # type: ignore[operator]
         kind, capacity = next(iter(cell["elems"]))  # type: ignore[union-attrs]
         extent = count * factor
-        if any(other < base + extent and base < other_end
-               for other, other_end in spans if other != base):
+        # A pointer table owns pointer-sized cells, not the pointee
+        # storage; a folded record-field base can numerically overlap
+        # its phantom string extent, so pointer tables skip
+        # that veto.
+        if kind != "pointer" and any(
+                other < base + extent and base < other_end
+                for other, other_end in spans if other != base):
             continue
         layouts[base] = (count, factor, kind, capacity)
     return layouts
@@ -6155,9 +6740,8 @@ def sweep_absolute_tables(data: bytes, paragraph: int, limit: int,
                           ) -> Dict[int, Tuple[int, int]]:
     """Absolute string-table views below the host var block.
 
-    A unit can index linked typed constants at low DS offsets
-    (game 17C6:1AD0 uses the TPD1CDD keyboard tables at
-    0000h/002Eh/005Bh). They allocate no source bytes and the
+    A unit can index linked typed constants at low DS offsets.
+    They allocate no source bytes and the
     host block starts after them, so a unit-local `absolute`
     alias reproduces the same addresses without shifting the
     layout. Sweep every scaled source arm in the unit's spans;
@@ -6196,8 +6780,8 @@ def sweep_absolute_vars(data: bytes, paragraph: int,
     """Unit-local absolute aliases for unnamed table counters.
 
     A scaled source's counter can live in a host gap that the
-    main-side layout does not name (game 17C6:1AD0's Word
-    counter at 5870h). The unit declares its own absolute view
+    main-side layout does not name. The unit declares its own
+    absolute view
     instead: no bytes allocate, and the host gap declaration
     stays untouched. Returns offset -> (name, kind, type).
     """
@@ -6244,8 +6828,8 @@ def sweep_record_tables(
     the folded cluster does not tile but direct field
     accesses confirm the next stride's base, the layout
     shifts there, uses the maximum bound as the count, and
-    supersedes the folded string table it contains (game
-    13ED:0x31EA). Single-anchor clusters stay with the
+    supersedes the folded string table it contains.
+    Single-anchor clusters stay with the
     unanimous path. Rows decline without a layout instead
     of guessing shapes.
     Returns base -> (count, stride, ((off, kind, capacity),
@@ -7535,6 +8119,7 @@ def reconstruct_linked_unit(
     # A blockless per-owner guest declares no var section and
     # needs none of these type declarations.
     if name_prefix is None or fields_range is not None:
+        emitted_type_names: Set[str] = set()
         for kind, off, size in carved_items:
             # Pointer cells carve with their layouts (see
             # sweep_pointer_fields): a layout-less pointer fails
@@ -7554,6 +8139,29 @@ def reconstruct_linked_unit(
                 note_span(None, "layouts")
                 return None
             type_lines.extend(got[1])
+            emitted_type_names.add(got[0])
+        for base, (count, stride, kind, _) in sorted(tables.items()):
+            # A carved pointer table declares its pointee type
+            # from the first pointer cell it superseded; that
+            # cell no longer emits the type itself.
+            if kind != "pointer" or not stride:
+                continue
+            if fields_range is not None and not (
+                    fields_range[0] <= base
+                    and base + count * stride <= fields_range[1]):
+                continue
+            for probe in range(base, base + count * stride, stride):
+                layout = layouts.get(probe)
+                if layout is None:
+                    continue
+                got = pointer_type_decl(probe, layout)
+                if got is None:
+                    note_span(None, "layouts")
+                    return None
+                if got[0] not in emitted_type_names:
+                    type_lines.extend(got[1])
+                    emitted_type_names.add(got[0])
+                break
         for kind, off, size in carved_items:
             # Record cells carve with their layouts (see
             # sweep_record_tables): same dangling rule as
@@ -7622,7 +8230,22 @@ def reconstruct_linked_unit(
             # if_cond_text): names carry the per-owner prefix.
             variables.setdefault(off, entry)
     else:
-        variables = block_vars
+        variables = dict(block_vars)
+        if fields_range is not None:
+            # Legacy host-lump carve: this unit declares only its
+            # own block, but the original data segment is shared.
+            # Foreign cells still need reference names, which
+            # the host interface exposes qualified.
+            full_record = _global_record(
+                carved_items, base=0x52, skip=skip_vars,
+                pointer_layouts=layouts, table_layouts=tables,
+                record_layouts=record_tables)
+            if full_record is None:
+                note_span(None, "record")
+                return None
+            _, full_vars, _ = full_record
+            for off, entry in full_vars.items():
+                variables.setdefault(off, entry)
         global_size = block_size
         arrays = _byte_arrays(carved_items, prefix)
         for off, entry in _byte_cell_names(carved_items).items():
@@ -8098,9 +8721,8 @@ def reconstruct_linked_unit(
     if absolute_tables or absolute_vars:
         # Linked typed constants below the host block: an
         # absolute view allocates no bytes and keeps the code
-        # address (game 17C6:1AD0's keyboard tables). Missing
-        # counters inside a host gap get the same treatment
-        # (17C6:1AD0's Word counter at 5870h).
+        # address. Missing counters inside a host gap get the
+        # same treatment.
         lines.append("var")
         for base, (count, factor) in sorted(absolute_tables.items()):
             lines.append(

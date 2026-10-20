@@ -563,9 +563,10 @@ def test_unit_span_census_reports_progress():
     first blocking gate per decoded-candidate unit (driven
     read-only: emissions are discarded, so OBJ output never
     changes): decoded units read N/N with no gate, parked
-    ones their share (0CFB and 17C6 whole; 0D57 most spans
-    with shapes the first wall; 13ED partial). BOMBKI's
-    decoded units read whole too.
+    ones their share (0CFB and 17C6 whole; 0D57 now whole
+    but parked on its absolute data view; 13ED is whole but
+    parked on the host uses cycle).
+    BOMBKI's decoded units read whole too.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -579,8 +580,8 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (47, 49, "shapes")
-    assert census["TPD13ED.PAS"] == (14, 15, "recover")
+    assert census["TPD0D57.PAS"] == (49, 49, None)
+    assert census["TPD13ED.PAS"] == (15, 15, None)
     assert census["TPD17C6.PAS"] == (11, 11, None)
 
 
@@ -612,21 +613,23 @@ def test_audit_comment_wraps_partial_text():
     assert full.count("{") == full.count("}")
 
 
-def test_parked_wrappers_carry_partial_reconstruction():
-    """OTCHLAN parked units embed their partial reconstruction.
+def test_parked_wrappers_carry_audit_reconstruction():
+    """OTCHLAN parked units embed their audit reconstruction.
 
-    13ED (14/15) names a converted procedure inside the
-    audit comment while braces stay balanced; 17C6 (11/11)
-    uses the full parked banner and fully decoded 0CFB
-    carries no comment.
+    13ED (15/15) parks its full source on the host uses cycle;
+    17C6 (11/11) uses the absolute-data banner, and fully
+    decoded 0CFB carries no comment.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     census: dict = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
     src = bundle["TPD13ED.PAS"]
-    assert ("{ Partial reconstruction: 14/15 spans convert "
-            "(first gate: recover);" in src)
+    assert ("{ Full reconstruction parked: 15/15 spans convert; "
+            "host uses cycle," in src)
+    assert "procedure P16CF(A0: Byte;" in src
+    assert "A22: Pointer" in src
+    assert "A29: Pointer" in src
     assert "Partial reconstruction" not in bundle["TPD0CFB.PAS"]
     assert ("Full reconstruction parked: 11/11 spans convert"
             in bundle["TPD17C6.PAS"])
@@ -3816,7 +3819,7 @@ def test_p66a7_declares_word_function():
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     assert "function P66A7(A0: Word): Word;" in \
         bundle["TPD0D57.PAS"]
-    assert "TPD0CFB.G31DC := P66A7(7) + 80;" in \
+    assert "G31DC := P66A7(7) + 80;" in \
         bundle["TPD0D57.PAS"]
 
 
@@ -3866,6 +3869,46 @@ def test_unit_string_chain_game_sites():
     assert ("TPD0CFB.G31EA[0].F0002 := 'miecze';"
             in bundle["TPD13ED.PAS"])
     assert "TPD0CFB.G31EA[L1 - 1].F0001" in bundle["TPD13ED.PAS"]
+
+
+@pytest.mark.slow
+def test_55ca_pointer_table_and_far_params():
+    """OTCHLAN 0D57:55CA walks a 101-element far-pointer table.
+
+    The pointer array at ds:3048h is carved as one table (its
+    individual pointer cells stay superseded), the pointee
+    record type is emitted for its `^T304C` element, and the
+    span names indexed fields, empty-string clears, far var
+    parameter stores, and string-expression call arguments.
+    Probe PT1/PT2 in probes/py/ptrfield_probe.py compile the
+    same source shapes. The unit converts whole but stays
+    OBJ-backed on its absolute data view.
+    """
+    from pathlib import Path
+    from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.unit_reconstruct import sweep_data_tables
+    data = Path(__file__).parent.joinpath("OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    text = bundle["TPD0D57.PAS"]
+    host = bundle["TPD0CFB.PAS"]
+    assert "G3048: array[0..100] of ^T304C;" in host
+    assert "T304C = record" in host
+    assert "procedure P55CA(A0: string; var A1: Byte; " \
+        "var A2: Word);" in text
+    assert ("TPD0CFB.G3048[TPD0CFB.G31E4]^.F0000 := "
+            "L802;") in text
+    assert ("TPD0CFB.G3048[TPD0CFB.G31E4]^.F0009 := "
+            "TPD0CFB.G3048[TPD0CFB.G31E4]^.F0009 + "
+            "P6912(TPD0CFB.G31DC) + ';';") in text
+    assert "P1A17('wstep' + L286);" in text
+    assert ("P1F34(P6912(TPD0CFB.G31DC), 1, 1, "
+            "L1058);") in text
+    assert "A1 := P66A7(30) + 50;" in text
+    assert "A2 := P66A7(20) + 20;" in text
+    assert "WriteLn(TPD0CFB.G5A02, 'Zdobywasz ', A1, " \
+        "' punkty doswiadczenia');" in text
+    tables = sweep_data_tables(data, [0xD57], [])
+    assert tables[0x3048] == (101, 4, "pointer", None)
 
 
 @pytest.mark.slow
@@ -10751,7 +10794,7 @@ def test_unit_recovery_chain_counts(otchlan_analysis):
                           (10, 4, False, "string"),
                           (6, 4, True, "string")]),
             (0x55CA, 2, [(14, 4, False, "string"),
-                         (10, 4, True, "Word"),
+                         (10, 4, True, "Byte"),
                          (6, 4, True, "Word")])):
         totals, shapes = caller_map[start]
         assert set(totals) == {ret_of[start]}, (hex(start), totals)

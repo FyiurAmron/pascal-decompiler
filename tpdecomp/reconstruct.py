@@ -3467,6 +3467,13 @@ def _classify_far_slot(body: List[Insn], off: int,
         if body[pos].mnemonic != "les":
             continue
         window = body[pos + 1:pos + 14]
+        # Stop at the next `les`: its stores belong to another
+        # pointer slot (back-to-back pointers would otherwise
+        # share one window and misread a byte var as a word).
+        for at, nxt in enumerate(window):
+            if nxt.mnemonic == "les":
+                window = window[:at]
+                break
         stores = [n for n in window if re.search(r"\bes:\[", n.text)]
         if not stores:
             continue
@@ -11388,8 +11395,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             # A carved string-bearing record owns its field
             # addresses. The host declares the array, so main
             # statements must name `G....[i].F....` instead of
-            # the scalar cells the record superseded (game
-            # 17C6: G4966 -> G46D0[44].F0002). Word-only
+            # the scalar cells the record superseded. Word-only
             # records keep scalar names (see
             # _carve_table_cells).
             prefix = f"{global_unit}." if global_unit else ""

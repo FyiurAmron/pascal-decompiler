@@ -610,21 +610,22 @@ def _record_census(census: Dict[str, Tuple[int, int, Optional[str]]],
 
 
 def _audit_comment(source: str, converted: int, total: int,
-                   gate: Optional[str], parked_full: bool = False) -> str:
+                   gate: Optional[str], parked_full: bool = False,
+                   reason: str = "absolute data view") -> str:
     """Partial reconstruction as audit comment text.
 
     `{` opens a comment through the next `}`, so content
     braces substitute to `]` (counted in the banner when
     nonzero) - the linked bytes never change either way.
     Empty source yields the banner alone. `parked_full` marks a
-    complete conversion kept OBJ-backed because its absolute
-    data view cannot link byte-identically.
+    complete conversion kept OBJ-backed; `reason` names the
+    structural blocker (absolute data view or host uses cycle).
     """
     changed = sum(line.count("{") + line.count("}")
                   for line in source.splitlines())
     if parked_full:
         banner = (f"{{ Full reconstruction parked: {converted}/{total} "
-                  f"spans convert; absolute data view, OBJ-backed "
+                  f"spans convert; {reason}, OBJ-backed "
                   f"audit copy, not compiled"
                   + (f"; braces substituted: {changed}" if changed else "")
                   + ". }")
@@ -922,6 +923,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        census: Optional[Dict[str, Tuple[int, int,
                                                         Optional[str]]]] = None,
                        _no_carve: bool = False,
+                       _carry_partial: Optional[Dict[int, Tuple[
+                           str, int, int, Optional[str]]]] = None,
+                       _carry_parked_reason: Optional[Dict[int, str]] = None,
                        ) -> Dict[str, Union[str, bytes]]:
     """Return a compilable multi-file TP 7.0 project with linked code segments.
 
@@ -1409,8 +1413,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     carve_ranges: Dict[int, Tuple[int, int]] = {}
     refined_items: Optional[List[Tuple[str, int, int]]] = None
     decoded_units: Dict[int, UnitSource] = {}
-    partial_sources: Dict[int, Tuple[str, int, int, Optional[str]]] = {}
+    partial_sources: Dict[int, Tuple[str, int, int, Optional[str]]] = \
+        dict(_carry_partial or {})
     parked_full: Set[int] = set()
+    parked_reason: Dict[int, str] = dict(_carry_parked_reason or {})
     # Recovered unit interfaces for declaration synthesis and
     # cross-unit callers: (paragraph, offset) -> (name, params
     # text, result or None, argument words, recovered slots),
@@ -1664,6 +1670,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         dep_paras=frozenset(dependencies.get(paragraph, ()))))
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
+                    entry = census.get(code_units[paragraph][0] + ".PAS")
+                    if entry is not None and entry[0] == entry[1]:
+                        parked_full.add(paragraph)
+                        parked_reason.setdefault(paragraph,
+                                                 "host uses cycle")
                     collect_partial(paragraph, [])
                 else:
                     # Gate builds need recovered interfaces too
@@ -1777,6 +1788,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 # sweep_absolute_tables) keeps its OBJ; the full
                 # source rides the wrapper's audit comment.
                 parked_full.add(paragraph)
+                parked_reason.setdefault(paragraph, "absolute data view")
                 collect_partial(paragraph, deps)
             elif emission is not None:
                 decoded_units[paragraph] = emission
@@ -1816,7 +1828,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                          "unit")
             return reconstruct_bundle(
                 data, name, far_names=far_names, progress=progress,
-                patch_dirs=patch_dirs, census=census, _no_carve=True)
+                patch_dirs=patch_dirs, census=census, _no_carve=True,
+                _carry_partial=partial_sources,
+                _carry_parked_reason=parked_reason)
         if carve_probe and var_carve is not None:
             if progress is not None:
                 if var_carve.legacy:
@@ -1980,7 +1994,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 + "".join(
                     _audit_comment(partial_sources[member][0],
                                    *partial_sources[member][1:],
-                                   parked_full=member in parked_full)
+                                   parked_full=(
+                                       member in parked_full
+                                       or (member in partial_sources
+                                           and partial_sources[member][1]
+                                           == partial_sources[member][2])),
+                                   reason=parked_reason.get(
+                                       member, "absolute data view"))
                     for member in members
                     if member in partial_sources)
             )
@@ -2060,7 +2080,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                              demoted, extra_publics)
                 + (_audit_comment(partial_sources[start_para][0],
                                   *partial_sources[start_para][1:],
-                                  parked_full=start_para in parked_full)
+                                  parked_full=(
+                                      start_para in parked_full
+                                      or (start_para in partial_sources
+                                          and partial_sources[start_para][1]
+                                          == partial_sources[start_para][2])),
+                                  reason=parked_reason.get(
+                                      start_para, "absolute data view"))
                    if start_para in partial_sources else "")
             )
         objects[object_name] = make_binary_object(

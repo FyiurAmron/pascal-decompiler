@@ -7651,3 +7651,108 @@ and (25, 0) throughout and are omitted.
   455 passed (241.83s); smokes BOMBKI 1.62s, OTCHLAN 4.05s;
   `git diff --check` clean. OTCHLAN compile/link gates pass with
   TPD17C6 still OBJ-backed.
+- 0D57:55CA pointer table and call-argument chains 2026-10-20:
+  the last converting 0D57 span walks a 101-element array of far
+  pointers at ds:3048h (stride 4, entries 1..100) whose pointee
+  is the 38-byte record already named T304C. `sweep_data_tables`
+  now takes the base from a `les di, [di+BASE]` consumer when no
+  `add` is present; pointer tables skip the folded-record overlap
+  veto (13ED's phantom 31CAh string base), and the table carve
+  supersedes the individual pointer cells plus filler it tiles.
+  The host declares `G3048: array[0..100] of ^T304C`, and the
+  pointee type stays emitted although its superseded cell no
+  longer declares it.
+  New rows cover far `var` parameter stores (a far procedure
+  passes every var as a four-byte far pointer; probe PT2 in
+  probes/py/ptrfield_probe.py), pointer-table empty-string tests
+  and clears, and string-expression call arguments: the
+  accumulator far pointer on the stack supplies the first string
+  slot, then the remaining arguments and the call follow
+  (`P1A17('wstep' + L)`, `P1F34(P6912(G31DC), 1, 1, L)`). The
+  far-var classifier now stops its store window at the next
+  `les`; 55CA's back-to-back A1 byte and A2 word stores had been
+  misread as one Word var, so the header is `var A1: Byte;
+  var A2: Word`.
+  Probe PT1 compiles the pointer table, empty compare, insert,
+  and Data chain and matches 55CA instruction for instruction up
+  to relocation values. Vision: `docs/visions/vision_55ca.md`.
+  0D57 rises 47/49 -> 49/49 but is byte-unsafe on its low
+  absolute data view, so the complete source parks in the
+  OBJ-backed audit comment. The no-carve retry carries the
+  parked audit across the recursive bundle run; otherwise the
+  first-pass full source was dropped and the wrapper lost its
+  comment. The same pointer-table source arm retires the old
+  5DCF append-first reading: 5DCF's chain starts with a
+  `str_copy` definer whose source is `G3048[I]^.F0009`, then
+  appends A0 and ';' and inserts back; the missing source arm,
+  not a distinct accumulator form, had blocked it. Census:
+  0D57 49/49 parked, 13ED 14/15 (recover), 17C6 11/11 parked.
+  Only 13ED:16CF remains outside converted spans.
+- Gates for the 55CA work: full `PYTHONPATH=. pytest -q -m ""`
+  456 passed (246.24s); smokes BOMBKI 1.74s, OTCHLAN 4.20s;
+  `git diff --check` clean. OTCHLAN compile/link gates pass with
+  TPD0D57 and TPD17C6 OBJ-backed.
+- 13ED:16CF pre-entry caller evidence 2026-10-20: a verified
+  pre-entry stream contains a 51-word `lcall` to the span.
+  `_verified_code` already included it, and the caller-push
+  total matched the span's `retf 66h`, but the push-shape
+  parser declined at the first scaled record-field argument.
+  Shape-only parsing now accepts the `mov al,[bp+4] ; xor
+  ah,ah ; mov dx,STRIDE ; mul dx ; mov di,ax ; push word
+  [di+BASE]` word element and the matching `add di,BASE ;
+  push ds ; push di` far pointer. All 31 arguments parse, so
+  the two unused four-byte holes at +06h/+0Ah are covered by
+  caller far pushes; the +0Ah hole becomes Pointer and the
+  +06h slot is read through `les` and passed on to P0573 as a
+  var string (its header spelling remains `var Word` because
+  the slot is also accessed; type refinement is open and does
+  not affect parked bytes). 13ED rises 14/15 -> 15/15.
+  Structure and evidence are recorded in
+  `docs/visions/vision_16cf.md`.
+  The unit still cannot link as Pascal: the host calls 13ED,
+  and 13ED names host vars, so the uses cycle keeps it
+  OBJ-backed. A complete blocked unit now parks its full
+  source with the structural reason in the banner (`host uses
+  cycle`) instead of dropping the audit text; a partial
+  reconstruction keeps the existing partial banner. The
+  host-cycle branch adds the full entry to `parked_full`
+  before `collect_partial`, and the reason survives the
+  no-carve retry with the parked source.
+  Generality cleanup: shipped comments now name compiler
+  shapes and probes only; application/unit/absolute-address
+  references were removed from `tpdecomp/` comments. Application
+  evidence remains in tests, TODO, docs, and analysis entries.
+- Gates for the 16CF work: full `PYTHONPATH=. pytest -v -m ""`
+  456 passed (262.04s); earlier fast subset 350 passed, 106
+  deselected (78.17s); verbose `de.py --only-main` smokes BOMBKI
+  1.75s, OTCHLAN 4.22s; `git diff --check` clean. `recordfold_probe.py` R4
+  (Byte index, stride 15) emits the exact shape-only caller
+  arms: `mov al,[bp-1] ; xor ah,ah ; mov dx,0Fh ; mul dx ;
+  mov di,ax ; push word [di+41h]` and `add di,41h ; push ds ;
+  push di`, backing the 16CF parameter-hole evidence. OTCHLAN
+  compile/link gates pass with TPD0D57, TPD13ED, and TPD17C6
+  OBJ-backed.
+- 13ED split-uses link probe 2026-10-20: the per-owner carve
+  (0D57 ds:00C4..58B6, 13ED ds:58B6..5B02) reaches 13ED 15/15,
+  and a parked 0D57 wrapper can declare its audit data block so
+  the emitted 13ED source compiles. The link then stops at
+  `TPD0D57.PAS(327): Error 46: Undefined external (TPDR13ED)`:
+  0D57.OBJ calls 13ED's init entry, while a source TPU exports
+  no such public and its entry 0 has no init block. The original
+  init at 13ED:0015 calls Crt1 helpers 0530h/0964h/0840h/04F4h
+  and sets up the G5A02 Text; it sits outside all 15 procedure
+  spans, and the parked audit source ends without a `begin`
+  section. The experimental wrapper-data-block and parked-owner
+  retry changes were reverted, leaving the audited parked bundle.
+  Next gate: recover app-unit init sections (then the init public
+  resolves from source), or prove a byte-neutral alias; do not
+  claim the host uses cycle as the only 13ED link blocker.
+- Gates after the revert: full `PYTHONPATH=. pytest -v -m ""`
+  456 passed (262.04s) at commit 439e057; no code change in this
+  probe. `git diff --check` clean.
+- TODO cleanup 2026-10-20 (second): removed re-added completed
+  narration from the pseudo-unit section (span counts, 55CA/5DCF/16CF
+  wins, row-family conversions, 1AD0) plus the probe/trial history in
+  the chain-depth and plain-piece entries. `TODO.md` now states only
+  open blockers and actions; the conversion details stay here and in
+  `docs/implemented-features.md`.

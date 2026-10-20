@@ -362,9 +362,9 @@ def byte_const_assign(ins: Insn) -> Optional[Tuple[int, int]]:
 def frame_byte_const(ins: Insn) -> Optional[Tuple[int, int, int]]:
     """(frame depth, value, byte length) for `mov byte [bp-N], imm`.
 
-    A source-local byte/Boolean initializer (game 13ED:004A
-    writes its loop flags this way). The frame model names the
-    depth; unclaimed depths stay BASM at the row.
+    A source-local byte/Boolean initializer (the pre-entry
+    bridge writes loop flags this way). The frame model names
+    the depth; unclaimed depths stay BASM at the row.
     """
     if ins.reloc or ins.mnemonic != "mov" or ins.raw[:1] != b"\xC6":
         return None
@@ -1273,10 +1273,19 @@ def lea_str_assign(insns: List[Insn], index: int,
             pos += 3
         else:
             got = lea_str_arm(insns, pos)
-            if got is None:
-                return None
-            arms.append(("lea", got[0]))
-            pos += 3
+            if got is not None:
+                arms.append(("lea", got[0]))
+                pos += 3
+            else:
+                # A pointer table field is a far destination
+                # arm (`Tab[I]^.Name := local`).
+                push = ptr_table_push_arm(insns, pos)
+                if push is None:
+                    return None
+                part, field, armlen = push
+                arms.append(("ptable",
+                             ("ptable",) + part[1:] + (field,)))
+                pos += armlen
     if all(kind != "lea" for kind, _ in arms):
         return None
     if pos + 3 > len(insns):
@@ -1310,7 +1319,7 @@ def str_table_eq_cmp(insns: List[Insn], index: int,
 
     One scaled string-table or record-field side compared with
     a code literal through the equality helper, then a bare
-    je/jne (game 17C6:1AD0's `if T[I].S = '...'` dispatch):
+    je/jne (a record-field dispatch `if T[I].S = '...'`):
 
         <scaled table arm>        (see str_table_arm)
         mov di, lit ; push cs ; push di
@@ -1457,14 +1466,21 @@ def str_expr_def(insns: List[Insn], index: int,
     if src is not None:
         pos += 3
     else:
-        # A scaled table element can open the chain too
-        # (game 17C6:1AD0 `K[G586A] + ...`).
+        # A scaled table element or a pointer-table field can
+        # open the chain too.
         table = str_table_arm(insns, pos)
-        if table is None:
-            return None
-        src, arm = table
-        pos += arm
-        table_src = True
+        if table is not None:
+            src, arm = table
+            pos += arm
+            table_src = True
+        else:
+            push = ptr_table_push_arm(insns, pos)
+            if push is None:
+                return None
+            part, field, arm = push
+            src = ("ptable",) + part[1:] + (field,)
+            pos += arm
+            table_src = True
     if pos >= len(insns):
         return None
     call = None
@@ -1554,7 +1570,7 @@ def str_table_arm(insns: List[Insn], index: int
 
     Item 6 statement catalog. One scaled table-element
     address used as a string source (probe W6 in
-    probes/py/tableidx_probe.py; game 0D57:1F43): a word or
+    probes/py/tableidx_probe.py): a word or
     byte counter, optional lower-bound subtract, stride
     multiply, base add, and the DS far arm. The table layout
     and counter name resolve at the row; relocated
@@ -1592,8 +1608,7 @@ def str_table_arm(insns: List[Insn], index: int
             space, ident, size = "global", int.from_bytes(load.raw[1:3],
                                                           "little"), 1
         elif load.raw[:2] == b"\x8b\x3e" and len(load.raw) == 4:
-            # Word counter loaded into DI, then a shift-multiply
-            # (game 17C6:1AD0 `mov di,[G586A] ; shl di,1`).
+            # Word counter loaded into DI, then a shift-multiply.
             space, ident = "global", int.from_bytes(load.raw[2:4],
                                                     "little")
         elif load.raw[:2] == b"\x8b\xbe" and len(load.raw) == 4:
@@ -1638,7 +1653,7 @@ def str_table_arm(insns: List[Insn], index: int
         # Immediate-first word product: TPC spells a Word
         # counter's stride multiply as `mov ax, K ; mul word
         # [bp-N]` instead of loading the counter into AX
-        # first (game 13ED:328E/3466).
+        # first.
         factor = int.from_bytes(load.raw[1:3], "little")
         mul = insns[pos + 1]
         mov_di = insns[pos + 2]
@@ -1701,6 +1716,196 @@ def str_table_arm(insns: List[Insn], index: int
     return ("table", space, ident, adjust, factor, base), pos + 2 - index
 
 
+def ptr_table_arm(insns: List[Insn], index: int
+                  ) -> Optional[Tuple[Tuple, int]]:
+    """(("ptable", space, id, adjust, factor, base), length).
+
+    A scaled index loads one far pointer from a table of
+    pointers (`Tab[I]^`):
+
+        mov di, [counter] [; shl di, 1 ...]
+        les di, [di + BASE]
+
+    The counter and factor spellings match str_table_arm; the
+    base rides the LES displacement instead of an ADD. Any
+    relocated instruction stays bytes.
+    """
+    pos = index
+    total = len(insns)
+    if pos >= total:
+        return None
+    load = insns[pos]
+    space = None
+    ident = 0
+    size = 2
+    if load.mnemonic == "mov" and not load.reloc:
+        if load.raw[:2] == b"\x8b\x86" and len(load.raw) == 4:
+            disp = int.from_bytes(load.raw[2:4], "little", signed=True)
+            if disp < 0:
+                space, ident = "local", -disp
+        elif load.raw[:2] == b"\x8b\x46" and len(load.raw) == 3:
+            disp = int.from_bytes(load.raw[2:3], "little", signed=True)
+            if disp < 0:
+                space, ident = "local", -disp
+        elif load.raw[:1] == b"\xa1" and len(load.raw) == 3:
+            space, ident = "global", int.from_bytes(load.raw[1:3],
+                                                    "little")
+        elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
+            disp = int.from_bytes(load.raw[2:4], "little", signed=True)
+            if disp < 0:
+                space, ident, size = "local", -disp, 1
+        elif load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
+            disp = int.from_bytes(load.raw[2:3], "little", signed=True)
+            if disp < 0:
+                space, ident, size = "local", -disp, 1
+        elif load.raw[:1] == b"\xa0" and len(load.raw) == 3:
+            space, ident, size = "global", int.from_bytes(load.raw[1:3],
+                                                          "little"), 1
+        elif load.raw[:2] == b"\x8b\x3e" and len(load.raw) == 4:
+            space, ident = "global", int.from_bytes(load.raw[2:4],
+                                                    "little")
+        elif load.raw[:2] == b"\x8b\xbe" and len(load.raw) == 4:
+            disp = int.from_bytes(load.raw[2:4], "little", signed=True)
+            if disp < 0:
+                space, ident = "local", -disp
+        elif load.raw[:2] == b"\x8b\x7e" and len(load.raw) == 3:
+            disp = int.from_bytes(load.raw[2:3], "little", signed=True)
+            if disp < 0:
+                space, ident = "local", -disp
+    if space is None:
+        return None
+    pos += 1
+    if size == 1:
+        if pos + 2 > total:
+            return None
+        xor, mov_di = insns[pos:pos + 2]
+        if xor.raw != b"\x30\xe4" or xor.reloc \
+                or mov_di.raw != b"\x8b\xf8" or mov_di.reloc:
+            return None
+        pos += 2
+    factor = 1
+    if pos + 2 < total:
+        mov_si, shl, add = insns[pos:pos + 3]
+        if not mov_si.reloc and mov_si.raw == b"\x8b\xf7" \
+                and not shl.reloc and shl.raw == b"\xd1\xe7" \
+                and not add.reloc and add.raw in (b"\x01\xf7", b"\x03\xf7"):
+            factor = 3
+            pos += 3
+    while factor != 3 and pos < total:
+        shl = insns[pos]
+        if shl.reloc or shl.raw != b"\xd1\xe7":
+            break
+        factor *= 2
+        pos += 1
+    if factor <= 1:
+        return None
+    if pos >= total:
+        return None
+    les = insns[pos]
+    base = None
+    if not les.reloc and les.mnemonic == "les":
+        if les.raw[:2] == b"\xc4\xbd" and len(les.raw) == 4:
+            base = int.from_bytes(les.raw[2:4], "little")
+        elif les.raw[:2] == b"\xc4\x7d" and len(les.raw) == 3:
+            base = les.raw[2]
+    if base is None or factor != 4:
+        return None
+    return (("ptable", space, ident, 0, factor, base), pos + 1 - index)
+
+
+def ptr_table_field_arm(insns: List[Insn], index: int
+                        ) -> Optional[Tuple[Tuple, int, int]]:
+    """(part, field offset, length) for a pointer table field load.
+
+    `ptr_table_arm` plus an optional `add di, F` selecting
+    a later field.
+    """
+    got = ptr_table_arm(insns, index)
+    if got is None:
+        return None
+    part, length = got
+    pos = index + length
+    field = 0
+    if pos < len(insns):
+        add = insns[pos]
+        if not add.reloc and add.mnemonic == "add" \
+                and add.raw[:2] in (b"\x81\xc7", b"\x83\xc7") \
+                and len(add.raw) in (4, 3):
+            field = int.from_bytes(add.raw[2:], "little")
+            length += 1
+    return part, field, length
+
+
+def ptr_table_push_arm(insns: List[Insn], index: int
+                       ) -> Optional[Tuple[Tuple, int, int]]:
+    """(part, field offset, length) for a pushed pointer table field."""
+    got = ptr_table_field_arm(insns, index)
+    if got is None:
+        return None
+    part, field, length = got
+    pos = index + length
+    if pos + 2 > len(insns):
+        return None
+    push_es, push_di = insns[pos:pos + 2]
+    if push_es.raw != b"\x06" or push_es.reloc \
+            or push_di.raw != b"\x57" or push_di.reloc:
+        return None
+    return part, field, length + 2
+
+
+def ptr_table_empty_cmp(insns: List[Insn], index: int
+                        ) -> Optional[Tuple[Tuple, int, int, int]]:
+    """(part, field, value, length) for `Tab[I]^.S = ''`.
+
+    The compiler tests a short string's length byte:
+    `cmp byte ptr es:[di+d], 0` after the pointer table load
+    (probe PT1 in probes/py/ptrfield_probe.py).
+    """
+    got = ptr_table_field_arm(insns, index)
+    if got is None:
+        return None
+    part, field, length = got
+    pos = index + length
+    if pos >= len(insns):
+        return None
+    cmp = insns[pos]
+    if cmp.reloc or cmp.mnemonic != "cmp":
+        return None
+    disp = 0
+    if cmp.raw[:3] == b"\x26\x80\x3d" and len(cmp.raw) == 4:
+        value = cmp.raw[3]
+    elif cmp.raw[:3] == b"\x26\x80\x7d" and len(cmp.raw) == 5:
+        disp = cmp.raw[3]
+        value = cmp.raw[4]
+    else:
+        return None
+    return part, field + disp, value, length + 1
+
+
+def ptr_table_byte_store(insns: List[Insn], index: int
+                         ) -> Optional[Tuple[Tuple, int, int, int]]:
+    """(part, field, value, length) for `Tab[I]^.B := N` or a clear."""
+    got = ptr_table_field_arm(insns, index)
+    if got is None:
+        return None
+    part, field, length = got
+    pos = index + length
+    if pos >= len(insns):
+        return None
+    store = insns[pos]
+    if store.reloc or store.mnemonic != "mov":
+        return None
+    disp = 0
+    if store.raw[:3] == b"\x26\xc6\x05" and len(store.raw) == 4:
+        value = store.raw[3]
+    elif store.raw[:3] == b"\x26\xc6\x45" and len(store.raw) == 5:
+        disp = store.raw[3]
+        value = store.raw[4]
+    else:
+        return None
+    return part, field + disp, value, length + 1
+
+
 def str_expr_append(insns: List[Insn], index: int,
                     helpers: Dict[int, HelperShape]
                     ) -> Optional[Tuple[Tuple, int]]:
@@ -1719,10 +1924,16 @@ def str_expr_append(insns: List[Insn], index: int,
         pos = index + 3
     else:
         table = str_table_arm(insns, index)
-        if table is None:
-            return None
-        part, arm = table
-        pos = index + arm
+        if table is not None:
+            part, arm = table
+            pos = index + arm
+        else:
+            push = ptr_table_push_arm(insns, index)
+            if push is None:
+                return None
+            got, field, arm = push
+            part = ("ptable",) + got[1:] + (field,)
+            pos = index + arm
     if pos >= len(insns):
         return None
     call = insns[pos]
@@ -1744,7 +1955,7 @@ def str_expr_append_calldef(
 
     Item 6 statement catalog. A string-function call used as
     one operand inside an open chain (probe R2 in
-    probes/py/funcresult_probe.py and OTCHLAN 0D57:5A1A):
+    probes/py/funcresult_probe.py):
     the hidden result arm and user arguments followed by the
     call, then the append core. The call leaves its result
     pointer on the stack, so the same pointer is the append
@@ -1791,14 +2002,20 @@ def str_expr_tail(insns: List[Insn], index: int,
         kind, val, _ = arm
         pos = index + 3
     else:
-        # A scaled record string field can close the chain
-        # (game 17C6:1AD0 `T[I].S := ...`).
+        # A scaled record string field or a pointer-table
+        # field can close the chain.
         table = str_table_arm(insns, index)
-        if table is None:
-            return None
-        part, armlen = table
-        kind, val = "table", part
-        pos = index + armlen
+        if table is not None:
+            part, armlen = table
+            kind, val = "table", part
+            pos = index + armlen
+        else:
+            push = ptr_table_push_arm(insns, index)
+            if push is None:
+                return None
+            got, field, armlen = push
+            kind, val = "ptable", ("ptable",) + got[1:] + (field,)
+            pos = index + armlen
     if pos + 2 >= len(insns):
         return None
     mov_ax, push_ax, call = insns[pos:pos + 3]
@@ -1861,7 +2078,7 @@ def str_expr_chain(insns: List[Insn], index: int,
     if core == "copyfn":
         _, src, idx, cnt = inputs
         parts: list = [("copyfn", src, idx, cnt)]
-    elif inputs[0][0] == "table":
+    elif inputs[0][0] in ("table", "ptable"):
         parts = [inputs[0]]
     else:
         parts = [("src",) + inputs[0]]
@@ -2498,6 +2715,216 @@ def str_eq_cmp(insns: List[Insn], index: int,
     # `if S = 'lit'` compiles to JNE over the body, `<>` to JE.
     cond = "=" if jump.mnemonic == "jne" else "<>"
     return variable, literal, jump.branch_target, length, cond
+
+
+def far_slot_ptr_load(insns: List[Insn], index: int
+                      ) -> Optional[Tuple[int, int]]:
+    """(stack depth, byte length) for `les di, [bp + D]`.
+
+    A far procedure passes every `var` parameter as a far
+    pointer (probe PT2 in probes/py/ptrfield_probe.py): the
+    callee loads it with LES before an `es:` access.
+    """
+    if index >= len(insns):
+        return None
+    ins = insns[index]
+    if ins.reloc or ins.mnemonic != "les":
+        return None
+    if ins.raw[:2] == b"\xc4\x7e" and len(ins.raw) == 3:
+        return ins.raw[2], len(ins.raw)
+    if ins.raw[:2] == b"\xc4\xbe" and len(ins.raw) == 4:
+        return int.from_bytes(ins.raw[2:4], "little"), len(ins.raw)
+    return None
+
+
+def far_slot_store(insns: List[Insn], index: int
+                   ) -> Optional[Tuple[int, str, int, int]]:
+    """(depth, kind, value, byte length) for `A := N` far var params.
+
+    Probes PT2 in probes/py/ptrfield_probe.py: a byte zero is
+    `les di, [bp+D] ; mov byte ptr es:[di], 0`, a word zero is
+    `... ; xor ax, ax ; mov word ptr es:[di], ax`, and other
+    constants use `mov byte/word ptr es:[di], imm`.
+    """
+    got = far_slot_ptr_load(insns, index)
+    if got is None:
+        return None
+    depth, length = got
+    pos = index + 1
+    if pos >= len(insns):
+        return None
+    first = insns[pos]
+    if first.reloc:
+        return None
+    if first.raw == b"\x31\xc0" and pos + 1 < len(insns):
+        store = insns[pos + 1]
+        if not store.reloc and store.raw == b"\x26\x89\x05":
+            return depth, "word", 0, length + 2 + len(store.raw)
+        return None
+    if first.raw[:3] == b"\x26\xc6\x05" and len(first.raw) == 4:
+        return depth, "byte", first.raw[3], length + len(first.raw)
+    if first.raw[:3] == b"\x26\xc7\x05" and len(first.raw) == 5:
+        return (depth, "word",
+                int.from_bytes(first.raw[3:5], "little"),
+                length + len(first.raw))
+    return None
+
+
+def far_slot_random(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape]
+                    ) -> Optional[Tuple[int, str, int, bool, int,
+                                       Tuple, int]]:
+    """(depth, kind, limit, limit-is-var, addend, callee, length).
+
+    The Random result stored through a far var parameter:
+    the random_call head followed by
+    `les di, [bp+D] ; mov byte/word ptr es:[di], al/ax`.
+    """
+    if index + 3 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc:
+        return None
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+            and len(first.raw) == 3:
+        limit = int.from_bytes(first.raw[1:3], "little")
+        is_var = False
+        rest = insns[index + 1:]
+    elif first.mnemonic == "push" and first.raw[:2] == b"\xff\x36" \
+            and len(first.raw) == 4:
+        limit = int.from_bytes(first.raw[2:4], "little")
+        is_var = True
+        rest = insns[index + 1:]
+    else:
+        return None
+    push = None
+    if not is_var:
+        if not rest or rest[0].mnemonic != "push" or rest[0].reloc \
+                or rest[0].raw != b"\x50":
+            return None
+        push = rest[0]
+        rest = rest[1:]
+    if not rest:
+        return None
+    head = rest[0]
+    callee: Tuple
+    if head.mnemonic == "lcall" and head.far_call is not None:
+        found = helpers.get(head.far_call[1])
+        callee = ("helper", found.name) if found is not None \
+            else ("far", head.far_call[0], head.far_call[1])
+        used = [first, head] if is_var else [first, push, head]
+        rest = rest[1:]
+    elif head.mnemonic == "push" and head.raw == b"\x0e" \
+            and not head.reloc and len(rest) > 1 \
+            and rest[1].mnemonic == "call" \
+            and not rest[1].reloc \
+            and rest[1].raw[:1] == b"\xE8" \
+            and len(rest[1].raw) == 3:
+        callee = ("manual", rest[1].branch_target)
+        used = [first, head, rest[1]] if is_var \
+            else [first, push, head, rest[1]]
+        rest = rest[2:]
+    elif head.mnemonic == "call" and not head.reloc \
+            and head.raw[:1] == b"\xE8" and len(head.raw) == 3:
+        callee = ("near", head.branch_target)
+        used = [first, head] if is_var else [first, push, head]
+        rest = rest[1:]
+    else:
+        return None
+    addend = 0
+    while rest and rest[0].mnemonic == "inc" and not rest[0].reloc \
+            and rest[0].raw == b"\x40":
+        addend += 1
+        used.append(rest[0])
+        rest = rest[1:]
+    if rest and rest[0].mnemonic == "add" and not rest[0].reloc \
+            and rest[0].raw[:1] == b"\x05" and len(rest[0].raw) == 3:
+        addend += int.from_bytes(rest[0].raw[1:3], "little")
+        used.append(rest[0])
+        rest = rest[1:]
+    if not rest:
+        return None
+    load = far_slot_ptr_load(rest, 0)
+    if load is None:
+        return None
+    depth, loadlen = load
+    if len(rest) < 2:
+        return None
+    store = rest[1]
+    if store.reloc:
+        return None
+    if store.raw == b"\x26\x88\x05":
+        kind = "byte"
+    elif store.raw == b"\x26\x89\x05":
+        kind = "word"
+    else:
+        return None
+    length = sum(len(ins.raw) for ins in used) + loadlen \
+        + len(store.raw)
+    return depth, kind, limit, is_var, addend, callee, length
+
+
+def far_slot_write_group(insns: List[Insn], index: int,
+                         helpers: Dict[int, HelperShape]
+                         ) -> Optional[Tuple[int, Optional[int], int]]:
+    """(depth, width, length) for a far var param Write argument.
+
+    A Byte var parameter written as a zero-extended LongInt:
+    `les di, [bp+D] ; mov al, es:[di] ; xor ah, ah ;
+    xor dx, dx ; push dx ; push ax ; <width> ; call WriteLong`.
+    Returns the explicit field width when one is present.
+    """
+    got = far_slot_ptr_load(insns, index)
+    if got is None:
+        return None
+    depth, loadlen = got
+    pos = index + 1
+    kind = None
+    if pos < len(insns) and not insns[pos].reloc:
+        load = insns[pos]
+        if load.raw == b"\x26\x8a\x05":
+            kind = "byte"
+            pos += 1
+            if pos < len(insns) and not insns[pos].reloc \
+                    and insns[pos].raw == b"\x30\xe4":
+                pos += 1
+        elif load.raw == b"\x26\x8b\x05":
+            kind = "word"
+            pos += 1
+    if kind is None or pos + 3 > len(insns):
+        return None
+    seq = insns[pos:pos + 3]
+    if [ins.raw for ins in seq] != [b"\x31\xd2", b"\x52", b"\x50"] \
+            or any(ins.reloc for ins in seq):
+        return None
+    pos += 3
+    width = 0
+    if pos >= len(insns) or insns[pos].reloc:
+        return None
+    if insns[pos].raw == b"\x31\xc0" \
+            and pos + 1 < len(insns) \
+            and insns[pos + 1].raw == b"\x50" \
+            and not insns[pos + 1].reloc:
+        pos += 2
+    elif insns[pos].raw[:1] == b"\xb8" \
+            and len(insns[pos].raw) == 3 \
+            and pos + 1 < len(insns) \
+            and insns[pos + 1].raw == b"\x50" \
+            and not insns[pos + 1].reloc:
+        width = int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 2
+    else:
+        return None
+    if pos >= len(insns):
+        return None
+    call = insns[pos]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "text_write_long":
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:pos + 1])
+    return depth, width, length
 
 
 def write_mixed_call(insns: List[Insn], index: int,
@@ -4946,6 +5373,7 @@ def call_with_args(insns: List[Insn], index: int,
                    paragraph: Optional[int] = None,
                    shapes_only: bool = False,
                    cross_bytes: Optional[Dict[int, int]] = None,
+                   pushed_bias: int = 0,
                    ) -> Optional[Tuple[int, List[Tuple[str, int, int]], int]]:
     """(target, args, byte length) for a near call with arguments.
 
@@ -5024,7 +5452,8 @@ def call_with_args(insns: List[Insn], index: int,
             if target is None or target not in span_starts:
                 return None
             want = ret_bytes.get(target)
-            if want is None or pushed != want or not args:
+            if want is None or pushed + pushed_bias != want \
+                    or (not args and not pushed_bias):
                 return None
             length = sum(len(insns[k].raw)
                          for k in range(index, pos + 1))
@@ -5045,7 +5474,8 @@ def call_with_args(insns: List[Insn], index: int,
                 if target is None or target not in span_starts:
                     return None
                 want = ret_bytes.get(target)
-                if want is None or pushed != want or not args:
+                if want is None or pushed + pushed_bias != want \
+                        or (not args and not pushed_bias):
                     return None
                 length = sum(len(insns[k].raw)
                              for k in range(index, pos + 2))
@@ -5067,7 +5497,8 @@ def call_with_args(insns: List[Insn], index: int,
             seg, off = ins.far_call
             if seg == paragraph and off in span_starts:
                 want = ret_bytes.get(off)
-                if want is None or pushed != want or not args:
+                if want is None or pushed + pushed_bias != want \
+                        or (not args and not pushed_bias):
                     return None
                 length = sum(len(insns[k].raw)
                              for k in range(index, pos + 1))
@@ -5075,15 +5506,15 @@ def call_with_args(insns: List[Insn], index: int,
             if cross_bytes is not None:
                 key = (seg << 16) | off
                 want = cross_bytes.get(key)
-                if want is None or pushed != want or not args:
+                if want is None or pushed + pushed_bias != want \
+                        or (not args and not pushed_bias):
                     return None
                 length = sum(len(insns[k].raw)
                              for k in range(index, pos + 1))
                 return key, args, length
             return None
         # Scaled table-element arg: the same DS far arm a
-        # string expression source uses (str_table_arm; game
-        # 17C6:2C35 passes `G457B[L202 - 200]` to P3645).
+        # string expression source uses (str_table_arm).
         if not shapes_only:
             table = str_table_arm(insns, pos)
             if table is not None:
@@ -5092,10 +5523,57 @@ def call_with_args(insns: List[Insn], index: int,
                 pushed += 4
                 pos += arm
                 continue
-        # Far-pointer arg: setup + push seg + push off.
+        # A folded/record-table Word element (shape-only):
+        # callers compute `base + stride*index` and push the
+        # word, e.g. `mov al,[bp+4] ; xor ah,ah ; mov dx,0Fh ;
+        # mul dx ; mov di,ax ; push word [di+BASE]`. Rendering
+        # needs the table row, so only hole sizing accepts it.
+        if shapes_only and pos + 6 <= total:
+            seq = insns[pos:pos + 6]
+            if seq[0].mnemonic == "mov" \
+                    and seq[0].raw[:2] in (b"\x8a\x46",
+                                           b"\x8a\x86") \
+                    and seq[1].raw == b"\x30\xe4" \
+                    and seq[2].raw[:1] == b"\xba" \
+                    and len(seq[2].raw) == 3 \
+                    and seq[3].raw == b"\xf7\xe2" \
+                    and seq[4].raw == b"\x8b\xf8" \
+                    and seq[5].mnemonic == "push" \
+                    and seq[5].raw[:2] in (b"\xff\xb5",
+                                           b"\xff\x75"):
+                args.append(("word", 1, pos))
+                pushed += 2
+                pos += 6
+                continue
+        # A scaled record/table far pointer (shape-only): the same
+        # multiply as above, then `add di,BASE ; push ds ; push di`.
+        if shapes_only and pos + 8 <= total:
+            seq = insns[pos:pos + 8]
+            if seq[0].mnemonic == "mov" \
+                    and seq[0].raw[:2] in (b"\x8a\x46",
+                                           b"\x8a\x86") \
+                    and seq[1].raw == b"\x30\xe4" \
+                    and seq[2].raw[:1] == b"\xba" \
+                    and len(seq[2].raw) == 3 \
+                    and seq[3].raw == b"\xf7\xe2" \
+                    and seq[4].raw == b"\x8b\xf8" \
+                    and seq[5].mnemonic == "add" \
+                    and seq[5].raw[:2] in (b"\x81\xc7",
+                                           b"\x83\xc7") \
+                    and seq[6].raw == b"\x1e" \
+                    and seq[7].raw == b"\x57":
+                args.append(("far", 2, pos))
+                pushed += 4
+                pos += 8
+                continue
+        # Far-pointer arg: setup + push seg + push off. An `add`
+        # setup is shape-only: a folded table base is added to a
+        # scaled index before the far push, but rendering needs
+        # the table row.
         if pos + 2 < total:
             setup, seg, off = insns[pos], insns[pos + 1], insns[pos + 2]
-            if setup.mnemonic in ("mov", "lea", "les", "lds") \
+            if (setup.mnemonic in ("mov", "lea", "les", "lds")
+                    or (shapes_only and setup.mnemonic == "add")) \
                     and (shapes_only or not setup.reloc) \
                     and seg.mnemonic == "push" \
                     and (shapes_only or not seg.reloc) \
@@ -6397,7 +6875,7 @@ def write_stmt(insns: List[Insn], index: int,
     while pos < total:
         # Word-valued user function: the call's AX result is
         # zero-extended into dx:ax and written through the
-        # long core (game 0D57:0C13). The call argument row
+        # long core. The call argument row
         # supplies names; a width must stay default in units.
         if call_spans is not None and call_rets is not None:
             try:
@@ -6436,6 +6914,24 @@ def write_stmt(insns: List[Insn], index: int,
                             used.extend(insns[pos:call_pos + 1])
                             pos = call_pos + 1
                             continue
+        # Far var parameter written as a zero-extended LongInt
+        # (a Byte slot loaded through `les`).
+        try:
+            far = far_slot_write_group(insns, pos, helpers)
+        except Exception:
+            far = None
+        if far is not None:
+            depth, width, byte_length = far
+            if width == 0:
+                groups.append(("farparam", depth))
+                stop = pos
+                got = 0
+                while stop < total and got < byte_length:
+                    got += len(insns[stop].raw)
+                    stop += 1
+                used.extend(insns[pos:stop])
+                pos = stop
+                continue
         # Scaled record/table string field (see str_table_arm):
         # the arm already carries the DS push of the far pointer,
         # so the WriteStr tail follows directly.
@@ -6525,8 +7021,7 @@ def write_stmt(insns: List[Insn], index: int,
                         continue
         # Scaled record-field byte/word written as a number:
         # `index chain ; mov al, [di + FIELD] ; xor ah, ah ;
-        # xor dx, dx ; push dx ; push ax ; <width> ; WriteLong`
-        # (game 13ED:004A writes a weapon-table byte field).
+        # xor dx, dx ; push dx ; push ax ; <width> ; WriteLong`.
         if pos + 12 <= total and insns[pos].mnemonic == "mov" \
                 and not insns[pos].reloc:
             load = insns[pos]

@@ -608,6 +608,19 @@ the frame size. BOMBKI's 19 spans all recover empty frames
 declared signatures (FRAME_SRC in tests/probes.py) and
 anchored on both sample EXEs.
 
+Caller evidence includes verified pre-entry streams, not
+only the main block. Their far calls contribute push totals
+and, for shape-only parsing, scaled record/table element
+pushes (`base + stride*index` word and far-pointer forms).
+An unaccessed 4-byte hole that every agreeing call site
+covers with one far push becomes `Pointer`; a hole covered by
+two word pushes would become two `Word` slots instead. Probe
+R4 in `probes/py/recordfold_probe.py` compiles the two
+shape-only caller arms (scaled record Word and far record). A
+span whose parameter list only becomes exact this way can
+then decode its body; the host uses cycle may still keep the
+unit OBJ-backed (see the parked-full banner below).
+
 ## Compiler intrinsics
 
 The complete list of statements the reconverter special-cases
@@ -1089,7 +1102,15 @@ probes/py/tableidx_probe.py) carry element evidence from
 their consumers (Insert maxlen names string capacity,
 `[di+d]` its width, `les` a pointer), and exact tiling
 declares `array[0..N] of ...` (read-only string elements
-size at stride minus one by packed density). Same-base
+size at stride minus one by packed density). A `les di,
+[di+BASE]` consumer carries its base in the displacement
+instead of an `add`; that is a pointer table at stride 4
+(game 0D57's 101-pointer array at 0x3048h, probe PT1 in
+probes/py/ptrfield_probe.py). The carve supersedes the
+individual pointer cells and filler it tiles, and the
+element type reuses the first pointee layout (`^T304C`),
+whose type line stays emitted even though the superseded
+cell no longer declares it. Same-base
 factor conflicts, overlapping extents, and sizes
 disagreeing with the stride decline; rows decline
 without a layout. `T[I] := 'lit'` renders through the
@@ -1140,6 +1161,36 @@ consumer agree. Direct writes keep `G31EA[I].F....`; folded
 scaled fields subtract one from the code counter, and
 Write rows name string and byte fields inside composed
 argument lists (13ED:004A/0468/328E/3466/3767, 17C6:0721).
+
+## Pointer-table fields and far var parameters (TP 7.0)
+
+A pointer table's indexed field spells `G3048[I]^.F0000`
+(or `^` for a sole pointee string), and an empty short
+string tests/clears through the length byte (`cmp byte ptr
+es:[di],0` / `mov byte ptr es:[di],0`). The same rows name
+direct pointer cells that survive outside a carved table
+and table elements that replaced them.
+
+A far procedure passes every `var` parameter as a four-byte
+far pointer (probe PT2 in probes/py/ptrfield_probe.py).
+`A1 := 0`, `A2 := 0`, and constants lower through `les di,
+[bp+D] ; mov byte/word ptr es:[di], ...`; a user function
+result stored through the slot renders `A1 := P66A7(30) +
+50`. Byte-width stores and reads decide a `var` parameter's
+`Byte` versus `Word` type by looking only at stores before
+the next `les` (back-to-back pointers no longer share one
+window; game 0D57:55CA).
+
+## String-expression call arguments (TP 7.0)
+
+An expression chain that ends in a call instead of an
+insert supplies the callee's first string slot through the
+accumulator pointer already on the stack. The row parses
+the chain definer/appends or a string-function result,
+then the remaining arguments with a four-byte pushed bias:
+`P1A17('wstep' + L)`, and `P1F34(P6912(G31DC), 1, 1, L)`
+(game 0D57:55CA, probes PT1/PT2). The scratch temp obeys
+the same dead-slot rule as assigned chains.
 
 ## Caller frame locals as call arguments (TP 7.0)
 
@@ -1662,9 +1713,19 @@ allocating bytes. Turbo Pascal only accepts those views as
 the artifact's direct DS form. A complete conversion that
 needs such a view therefore keeps its original OBJ and the
 full source rides the wrapper's audit comment
-(`Full reconstruction parked: N/N spans convert`). Linked
-bytes stay original; the census still reports the converted
-spans. 17C6:1AD0 is the first such unit (11/11 spans).
+(`Full reconstruction parked: N/N spans convert; absolute
+data view`). A uses cycle between the host and a guest has
+the same parking treatment with `host uses cycle` as the
+reason; splitting interface from implementation uses is one
+part of the future link path. A parked unit also has to keep
+the unit-base public that linked OMF objects reference
+(`TPDRxxxx`); a source TPU does not export the wrapper's
+`procedure TPDRxxxx; external;` name, so an OBJ caller keeps
+that external undefined until an init/segment alias exists.
+Linked bytes stay original; the census still reports the
+converted spans. 17C6:1AD0 (11/11) and 0D57 (49/49) park on
+absolute views; 13ED (15/15) parks on the host uses cycle and
+the unit-base external.
 
 ## Cross-unit function calls in expressions (TP 7.0)
 

@@ -7,11 +7,15 @@ Open work only. History is in `docs/analysis-log.md`; implemented behavior is in
 
 ### 1. Pseudo-unit pre-entry bridge (experimental)
 
-Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order: 0D57, 13ED, 17C6.
+Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order and open blockers: 0D57
+and 17C6 need the low absolute-data model; 13ED needs its unit-base
+external/init resolved.
 
-- 13ED:16CF still fails parameter recovery at the unused 4-byte hole `+0xA`
-  (no direct call sites; `retf 0x66`). Do not guess the hole's kind; either
-  find caller shapes or leave the span parked.
+- Low absolute-data model: a DS-relative form for the low 0..51h block so
+  0D57 and 17C6 can link byte-identically. TPC compiles the current
+  unit-local aliases as ES-relative `segment:offset` accesses.
+- Resolve 0D57.OBJ's undefined `TPDR13ED` unit-base external by recovering
+  the 13ED unit init or a byte-neutral alias.
 - 30E2 Insert (needed by 016E, with carving) and file-helper Crt rows.
 - Caller-locals: Boolean call-condition bodies whose transfers pass the join
   still need a dedicated row.
@@ -24,14 +28,8 @@ Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order: 0D57, 13ED, 17C6.
 - Main-decoder call-with-arguments rendering and the converted-lines report.
 - 10A3/108F/109F entry wrappers: implement when a converting span needs them.
 - str_eq-family hoisting in `_plain_spans` (needed by item 5).
-- 0D57/13ED split-uses decode (host-cycle rule).
 - Global word carving: remaining carve-plus rows 016E (byte pairs + Insert)
   and 55D9/5DDE (index + chains).
-- Absolute data views: 17C6:1AD0 uses low DS tables and a host-gap Word
-  counter. Unit-local aliases keep the audit source readable, but TPC only
-  compiles them as ES-relative `segment:offset` accesses, so the full unit
-  stays OBJ-backed. Byte-identical source emission needs a DS-relative data
-  model for the low 0..51h block before 17C6 can leave the parked set.
 
 ### 2. Emission polish round 2
 

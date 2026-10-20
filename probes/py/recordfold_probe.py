@@ -26,7 +26,9 @@ the narrow hypothesis for that region: a 210-element 1-based
 array whose loop writes B, S, A, C in game order, followed by
 `A := 20 * B`. It predicts the folded `I*15 + base - 15`
 addresses, the immediate-first MUL read of field B, and the
-string-insert destination at +6.
+string-insert destination at +6. R4 isolates the caller
+shapes for a scaled record Word field and a far record
+argument, the two push forms parameter-hole sizing accepts.
 """
 import sys
 sys.path.insert(0, "tests")
@@ -62,6 +64,23 @@ CANDS = {
         "end;\n"
         "begin\n"
         "  F;\n"
+        "end.\n"),
+    "R4": (
+        "program R4;\n"
+        "type TRec = record A, B, C: Word; S: string[8]; end;\n"
+        "var T: array[1..20] of TRec;\n"
+        "procedure Q(A: Word; var R: TRec); far;\n"
+        "begin\n"
+        "  R.A := A;\n"
+        "end;\n"
+        "procedure P; far;\n"
+        "var I: Byte;\n"
+        "begin\n"
+        "  I := 3;\n"
+        "  Q(T[I].A, T[I]);\n"
+        "end;\n"
+        "begin\n"
+        "  P;\n"
         "end.\n"),
     "R3": (
         "program R3;\n"
