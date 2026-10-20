@@ -38,6 +38,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       repeat_exit_text,
                       shortenable_jump,
                       str_chain_arm, str_const_assign, indexed_str_assign,
+                      str_table_arm,
                       str_eq_cmp, str_expr_append, str_expr_calldef,
                       str_expr_chain,
                       str_expr_def, str_expr_tail, str_num_call,
@@ -46,7 +47,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context
+from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context, ParamSlot
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -534,7 +535,8 @@ def _fold_call(opener: str, items: List[str], closer: str = ");",
 
 
 def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
-                  is_writeln: bool) -> Optional[List[str]]:
+                  is_writeln: bool, instructions: Sequence[Insn],
+                  order: List[int]) -> Optional[List[str]]:
     """Pascal text for a compositional Write/WriteLn statement."""
     from .reconstruct import _pas_string_literal
 
@@ -589,6 +591,35 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             # carry none, and expression rendering lives in
             # _body_write_sites, not here.
             return None
+        elif kind == "wordcall":
+            target, raw_args, width = group[1], group[2], group[3]
+            if width or target >= 1 << 16 \
+                    or ctx.results.get(target) != "Word":
+                return None
+            slots = ctx.params.get(target)
+            if slots is None:
+                return None
+            declarable = [s for s in slots
+                          if not s.is_link and not s.is_result]
+            if len(declarable) != len(raw_args):
+                return None
+            items = []
+            for slot, (arg_kind, pushes, start) in zip(declarable,
+                                                       raw_args):
+                if (slot.size == 2
+                        and (arg_kind, pushes) != ("word", 1)) \
+                        or (slot.size in (4, 6)
+                            and (arg_kind, pushes) not in
+                            (("far", 2), ("table", 2))):
+                    return None
+                text = _param_arg_text(
+                    instructions, start, slot, ctx.variables,
+                    ctx.record_text, ctx.prefix, order,
+                    ctx.frame_locals, ctx.slots, ctx.table_layouts)
+                if text is None:
+                    return None
+                items.append(text)
+            args.append(f"P{target:04X}({', '.join(items)})")
         elif kind == "char":
             args.append(_pas_string_literal(bytes([group[1]])))
         else:
@@ -610,7 +641,8 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     record_text: Dict[int, bytes], prefix: str,
                     order: List[int],
                     frame_locals: Optional[Dict[int, Tuple[str, str]]] = None,
-                    own_slots: Tuple = ()
+                    own_slots: Tuple = (),
+                    table_layouts: Optional[Dict[int, Tuple]] = None
                     ) -> Optional[str]:
     """Pascal text for one call_with_args argument, else None.
 
@@ -624,9 +656,10 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
     frame locals: a `lea` destination through `push ss`
     names a frame-local string (see the caller-locals
     model - capacities never matter for an address, only
-    the kind). Other caller-frame values (computed
-    addresses) and reals decline - the call site stays
-    BASM.
+    the kind), and a scaled string-table element names
+    through its carved table layout (see str_table_arm).
+    Other caller-frame values (computed addresses) and
+    reals decline - the call site stays BASM.
     """
     from .reconstruct import _pas_string_literal, param_slot_name
 
@@ -689,6 +722,35 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
             return "True" if value else "False"
         return str(value)
     if slot.size == 4:
+        if not getattr(slot, "is_var", False) \
+                and slot.typename == "string" and table_layouts is not None:
+            table = str_table_arm(instructions, pos)
+            if table is not None:
+                part, _ = table
+                _, space, ident, adjust, factor, base = part
+                layout = table_layouts.get(base)
+                entry = variables.get(base)
+                if layout is None or layout[1] != factor \
+                        or layout[2] != "string" \
+                        or entry is None or entry[1] != "table":
+                    return None
+                if space == "local":
+                    counter = (frame_locals or {}).get(ident)
+                    if counter is None or counter[1] not in (
+                            "byte", "word", "integer"):
+                        return None
+                    index_text = counter[0]
+                else:
+                    counter = variables.get(ident)
+                    if counter is None or counter[1] not in (
+                            "byte", "word", "integer"):
+                        return None
+                    index_text = f"{prefix}{counter[0]}"
+                if adjust:
+                    index_text = (f"{index_text} - {-adjust}"
+                                  if adjust < 0
+                                  else f"{index_text} + {adjust}")
+                return f"{prefix}{entry[0]}[{index_text}]"
         if pos + 2 >= len(instructions):
             return None
         setup, seg, off = (instructions[pos], instructions[pos + 1],
@@ -717,10 +779,16 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
             depth = -int.from_bytes(disp, "little", signed=True)
             if depth <= 0:
                 return None
+            want = {"Byte": "byte", "Boolean": "byte",
+                    "Word": "word", "Integer": "integer",
+                    "Text": "text", "string": "string"}
             entry = (frame_locals or {}).get(depth)
-            if entry is None or entry[1] != "string":
+            if entry is None:
                 return None
-            if getattr(slot, "typename", "string") != "string":
+            if getattr(slot, "is_var", False):
+                if entry[1] != want.get(slot.typename):
+                    return None
+            elif entry[1] != "string" or slot.typename != "string":
                 return None
             return entry[0]
         addr = re.fullmatch(r"(0x[0-9a-f]+|\d+)", src)
@@ -730,10 +798,21 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
             if addr.group(1)[:2] == "0x" else int(addr.group(1))
         if seg.text == "push ds":
             entry = variables.get(value)
-            if entry is None or entry[1] not in ("string", "text"):
+            if entry is None:
+                return None
+            if getattr(slot, "is_var", False):
+                want = {"Byte": "byte", "Boolean": "byte",
+                        "Word": "word", "Integer": "integer",
+                        "Text": "text", "string": "string"}
+                if entry[1] != want.get(slot.typename):
+                    return None
+            elif entry[1] not in ("string", "text"):
                 return None
             return f"{prefix}{entry[0]}"
         if seg.text == "push cs":
+            if getattr(slot, "is_var", False) \
+                    or slot.typename != "string":
+                return None
             if value not in record_text:
                 return None
             if value not in order:
@@ -746,30 +825,47 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
 def _word_result_idiom(instructions: Sequence[Insn]) -> bool:
     """Scalar-result exit idiom at a body end, else False.
 
-    The last two body instructions store AX to a frame
-    local and reload it (`mov [bp-N], ax ; mov ax, [bp-N]`
-    with one negative displacement). Probe FUNCRES in
+    A body ends by reloading AX from a frame local
+    (`mov ax, [bp-N]` with a negative displacement) whose
+    word was stored earlier (`mov [bp-N], ax`), with any
+    loop or branch between them. Probe FUNCRES in
     probes/py/funcres_probe.py: TPC materializes scalar
     function results this way (Word and Integer alike),
     while procedures end with a bare store or computation
-    and never reload-after-store; no procedure in the four
-    analyzed units matches. The span shell already guarantees
-    the standard far epilogue after the body (nonstandard
-    tails keep the OMF path), and frame-local addressing
-    excludes frameless spans; relocated instructions never
-    do.
+    and never reload-after-store; game 0D57:6779 stores at
+    6838 and reloads at 686E after its loop. The span shell
+    already guarantees the standard far epilogue after the
+    body (nonstandard tails keep the OMF path), and
+    frame-local addressing excludes frameless spans;
+    relocated instructions never do.
     """
     if len(instructions) < 2:
         return False
-    store, load = instructions[-2:]
-    if store.reloc or store.mnemonic != "mov" \
-            or len(store.raw) != 3 or store.raw[:2] != b"\x89\x46" \
-            or store.raw[2] < 0x80:
+    load = instructions[-1]
+    if load.reloc or load.mnemonic != "mov":
         return False
-    if load.reloc or load.mnemonic != "mov" \
-            or load.raw != b"\x8b\x46" + store.raw[2:]:
+    if load.raw[:2] == b"\x8b\x46" and len(load.raw) == 3:
+        disp = load.raw[2:3]
+    elif load.raw[:2] == b"\x8b\x86" and len(load.raw) == 4:
+        disp = load.raw[2:4]
+    else:
         return False
-    return True
+    # The result store may sit anywhere before the final
+    # reload: a loop or branch between the assignment and
+    # the exit keeps the same local (game 0D57:6779 stores
+    # at 6838, runs its loop, then reloads at 686E). A
+    # procedure never ends on a bare reload of a stored
+    # local (probe FUNCRES PR ends on a global store).
+    for ins in instructions[:-1]:
+        if ins.reloc or ins.mnemonic != "mov":
+            continue
+        if ins.raw[:2] == b"\x89\x46" and len(ins.raw) == 3 \
+                and ins.raw[2:3] == disp:
+            return True
+        if ins.raw[:2] == b"\x89\x86" and len(ins.raw) == 4 \
+                and ins.raw[2:4] == disp:
+            return True
+    return False
 
 
 def _bool_result_idiom(instructions: Sequence[Insn]) -> bool:
@@ -1182,12 +1278,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_write(pos):
         first = instructions[pos]
-        hit = write_stmt(instructions, pos, ctx.helpers)
+        hit = write_stmt(instructions, pos, ctx.helpers, span_set,
+                         ret_of, ctx.paragraph)
         if hit is None:
             return "next"
         file_off, groups, is_writeln, byte_length = hit
         stop = take(pos, byte_length)
-        statement = _render_write(ctx, file_off, groups, is_writeln) \
+        statement = _render_write(ctx, file_off, groups, is_writeln,
+                                  instructions, found.order) \
             if stop is not None else None
         if statement is None:
             return "abort"
@@ -2002,7 +2100,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             text = _param_arg_text(instructions, cursor, slot,
                                    ctx.variables, ctx.record_text,
                                    ctx.prefix, found.order,
-                                   ctx.frame_locals, ctx.slots)
+                                   ctx.frame_locals, ctx.slots, ctx.table_layouts)
             if text is None:
                 return None
             texts.append(text)
@@ -2125,12 +2223,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     if (slot.size == 2
                             and (kind, pushes) != ("word", 1)) \
                             or (slot.size in (4, 6)
-                                and (kind, pushes) != ("far", 2)):
+                                and (kind, pushes) not in
+                                (("far", 2), ("table", 2))):
                         return "next"
                     text = _param_arg_text(
                         instructions, start, slot, ctx.variables,
                         ctx.record_text, ctx.prefix, found.order,
-                        ctx.frame_locals, ctx.slots)
+                        ctx.frame_locals, ctx.slots, ctx.table_layouts)
                     if text is None:
                         return "next"
                     texts.append(text)
@@ -3764,6 +3863,118 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def attempt_bool_call_if(pos):
+        # `if F(args) then body` with a recovered Boolean
+        # callee: argument setup, call, `or al, al`, and a
+        # short je/jne over the then body (probe FUNCRES
+        # compiles `if FB(100) then G := 1;` to this shape).
+        # Same- and cross-unit callees share call_with_args;
+        # the shared linear then-block validator keeps bodies
+        # with transfers out. Weak like the other if rows.
+        if not (ctx.params or ctx.cross_slots) \
+                or pos >= len(instructions):
+            return "next"
+        first = instructions[pos]
+        try:
+            hit = call_with_args(instructions, pos, span_set,
+                                 ret_of, ctx.paragraph,
+                                 cross_bytes=ctx.cross_bytes)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        target, args, byte_length = hit
+        crossed = None
+        if target >= 1 << 16:
+            seg, off = target >> 16, target & 0xFFFF
+            slots = ctx.cross_slots.get((seg, off))
+            callee = ctx.cross_names.get((seg, off))
+            result = ctx.cross_results.get((seg, off))
+            if slots is None or callee is None or result != "Boolean" \
+                    or off not in ctx.entries.get(seg, {}):
+                return "next"
+            crossed = (seg, off)
+        else:
+            slots = ctx.params.get(target)
+            callee = f"P{target:04X}"
+            result = ctx.results.get(target)
+            observed = ctx.entries.get(ctx.paragraph, {})
+            if slots is None or result != "Boolean" \
+                    or (target not in observed
+                        and target >= ctx.body_start - 3):
+                return "next"
+        declarable = [s for s in slots
+                      if not s.is_link and not s.is_result]
+        if len(declarable) != len(args):
+            return "next"
+        call_stop = take(pos, byte_length)
+        if call_stop is None or call_stop + 1 >= len(instructions):
+            return "next"
+        test, jump = instructions[call_stop], instructions[call_stop + 1]
+        if test.raw != b"\x08\xc0" or test.reloc \
+                or jump.reloc or len(jump.raw) != 2 \
+                or jump.mnemonic not in ("je", "jne") \
+                or jump.branch_target is None:
+            return "next"
+        total = byte_length + len(test.raw) + len(jump.raw)
+        stop = take(pos, total)
+        if stop is None:
+            return "next"
+        join = jump.branch_target
+        header_stop = instructions[stop - 1].end
+        if join <= header_stop:
+            return "next"
+        if check_then_body(instructions, pos, stop - pos, join,
+                           ctx.body_end, by_addr, jumpers,
+                           jumpers) is None:
+            return "next"
+        mark = len(found.order)
+        items: List[str] = []
+        ok = True
+        for slot, (kind, pushes, start) in zip(declarable, args):
+            if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
+                    or (slot.size in (4, 6)
+                        and (kind, pushes) not in (("far", 2),
+                                                   ("table", 2))):
+                ok = False
+                break
+            text = _param_arg_text(
+                instructions, start, slot, ctx.variables,
+                ctx.record_text, ctx.prefix, found.order,
+                ctx.frame_locals, ctx.slots, ctx.table_layouts)
+            if text is None:
+                ok = False
+                break
+            items.append(text)
+        if not ok:
+            del found.order[mark:]
+            return "next"
+        call_text = f"{callee}({', '.join(items)})"
+        if jump.mnemonic == "jne":
+            call_text = f"not {call_text}"
+        statement = f"  if {call_text} then"
+        if len(statement) > _STATEMENT_CAP:
+            del found.order[mark:]
+            return "next"
+        spans = [(addr, stop2) for addr, (stop2, _)
+                 in found.flats.items()]
+        spans += [(addr, t) for addr, (t, _, _)
+                  in found.conds.items()]
+        spans += [(addr, t) for addr, (_, t, _)
+                  in found.ors.items()]
+        spans += [(t2, s2) for _, (t2, s2, _)
+                  in found.repeats.items()]
+        for lo, hi in spans:
+            if first.addr < lo < join < hi \
+                    or lo < first.addr < hi < join:
+                del found.order[mark:]
+                return "next"
+        consumed.update(range(pos, stop))
+        found.conds[first.addr] = (join, statement, header_stop)
+        if crossed is not None:
+            found.crossed.add(crossed)
+        return ("commit", stop)
+
     def attempt_param_cond(pos):
         # `cmp (byte|word) ptr [bp+OFF], IMM ; jcc` on a
         # recovered parameter: the shared weak-condition path
@@ -3849,9 +4060,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # call_with_args family): `Pxxxx(args);` - cross targets
         # qualified through their owning unit - with each
         # argument spelled from its slot. Unnameable arguments
-        # (caller locals, computed values, reals) fall through
-        # to BASM; never aborts except the shared
-        # undefined-target guard below.
+        # (caller locals, computed values other than scaled
+        # table elements, reals) fall through to BASM; never
+        # aborts except the shared undefined-target guard
+        # below.
         if not (ctx.params or ctx.cross_slots) \
                 or pos >= len(instructions):
             return "next"
@@ -3887,29 +4099,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if stop is None:
             return "next"
         items: List[str] = []
-        cursor = pos
         ok = True
-        for slot, (kind, pushes, _) in zip(declarable, args):
+        for slot, (kind, pushes, start) in zip(declarable, args):
             if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
                     or (slot.size in (4, 6)
-                        and (kind, pushes) != ("far", 2)):
+                        and (kind, pushes) not in (("far", 2),
+                                                   ("table", 2))):
                 ok = False
                 break
-            text = _param_arg_text(instructions, cursor, slot,
-                                   ctx.variables, ctx.record_text,
-                                   ctx.prefix, found.order,
-                                   ctx.frame_locals, ctx.slots)
+            text = _param_arg_text(
+                instructions, start, slot, ctx.variables,
+                ctx.record_text, ctx.prefix, found.order,
+                ctx.frame_locals, ctx.slots, ctx.table_layouts)
             if text is None:
                 ok = False
                 break
             items.append(text)
-            if kind == "word":
-                # A word arg is its push plus a mov setup when
-                # one precedes it (see call_with_args).
-                cursor += 2 if instructions[cursor].mnemonic == "mov" \
-                    else 1
-            else:
-                cursor += 3
         if not ok or len(items) != len(declarable):
             return "next"
         if target >= 1 << 16:
@@ -3953,6 +4158,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("far_and", attempt_far_and),
         ("str_eq", attempt_str_eq),
         ("str_eq_local", attempt_str_eq_local),
+        ("bool_call_if", attempt_bool_call_if),
         ("param_cond", attempt_param_cond),
         ("num_if", attempt_num_if),
         ("local_if", attempt_local_if),
@@ -6552,6 +6758,7 @@ def reconstruct_linked_unit(
     from .reconstruct import analyse, frame_of
 
     failed = False
+    failed_starts: Set[int] = set()
 
     def note_span(start: Optional[int], gate: str) -> None:
         nonlocal failed
@@ -6896,18 +7103,27 @@ def reconstruct_linked_unit(
     var_sections: List[List[Tuple[str, str, int]]] = []
 
     def partial_fallback(procedure: str, insns: Sequence[Insn],
-                         needs: bool = False) -> None:
+                         needs: bool = False,
+                         slots: Optional[Tuple[ParamSlot, ...]] = None
+                         ) -> None:
         # Audit BASM body for a failed span in partial mode,
-        # aligned with the success-path lists (no header or
-        # var block - the bytes address numerically).
+        # aligned with the success-path lists. Recovered slots
+        # still name the interface (the BASM addresses stack
+        # offsets numerically), so cross-unit calls can render
+        # against a matching declaration.
         lines = [line.text for line in _asm_block(
             list(insns), code_units, unit_entries, system_seg)]
         procedures.append(procedure)
-        headers.append("")
-        functs.append(None)
+        headers.append(param_decl_text(slots) if slots is not None else "")
+        functs.append(_result_decl_text(slots, insns)
+                      if slots is not None else None)
         var_sections.append([])
         bodies.append((lines, {}))
         needs_check.append(needs)
+        for start, name in entries.items():
+            if name == procedure:
+                failed_starts.add(start)
+                break
 
     # Callee interfaces for caller rows: recover every
     # body's slots up front (same call as in the loop
@@ -6916,7 +7132,9 @@ def reconstruct_linked_unit(
     # out of params (an unknown interface never renders
     # arguments); argless bodies map to ().
     recovered: Dict[int, object] = {}
+    body_by_start: Dict[int, Sequence[Insn]] = {}
     for _, start, _, instructions, _, _, ret, _, _, needs_rec in middles:
+        body_by_start[start] = instructions
         if needs_rec:
             totals, shapes_ = caller_map.get(start, ([], []))
             got, _ = recover_params(instructions, ret, far_of[start],
@@ -6946,7 +7164,7 @@ def reconstruct_linked_unit(
                 if span_census is None and not partial:
                     return None
                 if partial:
-                    partial_fallback(procedure, instructions, needs)
+                    partial_fallback(procedure, instructions, needs, None)
                 continue
             slots = got
         else:
@@ -6957,7 +7175,7 @@ def reconstruct_linked_unit(
             if span_census is None and not partial:
                 return None
             if partial:
-                partial_fallback(procedure, instructions, needs)
+                partial_fallback(procedure, instructions, needs, slots)
             continue
         array = sub_sp - temps
         if array < 0 or array % 2:
@@ -6965,7 +7183,7 @@ def reconstruct_linked_unit(
             if span_census is None and not partial:
                 return None
             if partial:
-                partial_fallback(procedure, instructions, needs)
+                partial_fallback(procedure, instructions, needs, slots)
             continue
         frame_caps = sweep_frame_caps(instructions, helper_map)
         op_depths = sweep_string_op_depths(instructions, helper_map)
@@ -7024,7 +7242,7 @@ def reconstruct_linked_unit(
                 if span_census is None and not partial:
                     return None
                 if partial:
-                    partial_fallback(procedure, instructions, needs)
+                    partial_fallback(procedure, instructions, needs, slots)
                 continue
         unit_crossed.update(shapes.crossed)
         # A far relocation must remain an assembler instruction to
@@ -7054,7 +7272,7 @@ def reconstruct_linked_unit(
             if span_census is None and not partial:
                 return None
             if partial:
-                partial_fallback(procedure, instructions, needs)
+                partial_fallback(procedure, instructions, needs, slots)
             continue
         emitted = _emit_span(instructions, shapes, ctx)
         if emitted is None:
@@ -7062,7 +7280,7 @@ def reconstruct_linked_unit(
             if span_census is None and not partial:
                 return None
             if partial:
-                partial_fallback(procedure, instructions, needs)
+                partial_fallback(procedure, instructions, needs, slots)
             continue
         source_ids, pascal_labels = emitted
         # A physical unit never splits on Error 124, so it
@@ -7079,6 +7297,23 @@ def reconstruct_linked_unit(
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)
 
+    if partial:
+        # A parked unit still publishes the recovered
+        # interfaces of its failed spans: cross-unit callers
+        # use the slot list to render arguments, while the
+        # failed body itself stays BASM. Unknown interfaces
+        # stay out, exactly like the success path.
+        for start in sorted(failed_starts):
+            if start in sig_info:
+                continue
+            slots = recovered.get(start)
+            procedure = entries.get(start)
+            if slots is None or procedure is None:
+                continue
+            sig_info[start] = (
+                procedure, param_decl_text(slots),
+                _result_decl_text(slots, body_by_start.get(start, ())),
+                slots)
     if any(segment[analysis.spans[-1][1]:]):
         note_span(None, "tail")
         return None

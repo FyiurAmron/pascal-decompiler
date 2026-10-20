@@ -1524,11 +1524,14 @@ its monster; demand 4 to 3, Random helpers zero.
 Spans ending with a computed local stored and reloaded
 to AX (`mov [bp-N],ax ; mov ax,[bp-N]`, probe FUNCRES
 in probes/py/funcres_probe.py) declare scalar-result
-functions; procedures never show the reload. Word and
-Integer lower identically, so the rule spells Word
-(all observed callers zero-extend; the gate guards
-every converted caller). Game OTCHLAN declares
-`function P66A7(A0: Word): Word`. The main chunk path
+functions; procedures never show the reload. The reload
+may be separated from the store by a loop or branch
+(game 0D57:6779 stores at 6838, runs its loop, and
+reloads at 686E). Word and Integer lower identically, so
+the rule spells Word (all observed callers zero-extend;
+the gate guards every converted caller). Game OTCHLAN
+declares `function P66A7(A0: Word): Word` and
+`function P6779(A0: Word; A1: Byte): Word`. The main chunk path
 already renders its call sites; the unit backend now
 reads the same result map and renders
 `W := P(N) + C` over the shared random_call grammar
@@ -1545,11 +1548,18 @@ probes/py/funcres_probe.py; the Word rule is unchanged
 and procedures never show the reload). Game OTCHLAN
 declares `function P3645(A0: string; A1: string):
 Boolean`; 13ED:3767 and 17C6:0386 match the same idiom.
-The result is recovered in the unit callee map, but
-Boolean call-condition rows are not committed: every
-observed P3645 then-if site has a body jump past the
-join, so the shared then-block validator declines and
-the call sites stay BASM for now.
+The result is recovered in the unit callee map. A Boolean
+call condition (`if F(args) then`, probe FUNCRES and unit
+probe BCT in probes/py/boolcall_probe.py) renders through
+the call's argument rows followed by `or al, al ; je/jne`;
+same- and cross-unit callees share the call map. Scaled
+string-table elements are valid far arguments (the shared
+`str_table_arm`), so 17C6:273F renders both
+`if TPD13ED.P3645('a', L1290) then` and
+`if TPD13ED.P3645('a', G457B[L514 - 200]) then`. Bodies
+that pass the shared linear then-block validator convert;
+Boolean call `or` chains (17C6:1AD0) and bodies with
+transfers past the join still stay BASM.
 
 ## String-function results as chain operands (TP 7.0)
 
@@ -1599,6 +1609,42 @@ callees; recovered interfaces flow from unit builds
 into interface synthesis (stock first) and chunk
 qualifiers. Game OTCHLAN converts nine P66A7 sites;
 the rest wait on frame/index models.
+
+## Parked callee interfaces and scalar var arguments (TP 7.0)
+
+A partial unit publishes the recovered interfaces of
+its failed spans as well as its converted ones, so a
+cross-unit call can render against a callee whose body
+still pools to BASM. A 4-byte far slot is classified
+`var Byte` when every store-through accesses a byte
+(probes V3/V4 in probes/py/valstr_probe.py: the callee
+uses `mov byte ptr es:[di]` and `retf 0xc`; the caller
+passes frame-local flags with `lea` plus `push ss`).
+Such scalar `var` pointers name frame locals or globals
+of the matching Byte/Boolean/Word/Integer/Text kind;
+a literal never stands for a `var` slot. Game
+13ED:3466 publishes `(A0: string; var A1: Byte; var
+A2: Byte)`, so 0D57:0FC7/3F97 call it as
+`P3466('targowanie', L1572, L1573);`. OTCHLAN 0D57
+rises from 44/49 to 46/49; the unit stays parked, so
+linked bytes are unchanged.
+
+## Word function results in Write (TP 7.0)
+
+A Word-valued function call can be one Write/WriteLn
+argument. TPC pushes the call arguments, synthesizes the
+return segment with `push cs`, calls the function, then
+zero-extends AX (`xor dx, dx ; push dx ; push ax`) into
+the long Write core (probe WCall in
+probes/py/writewordcall_probe.py). The Write grammar now
+accepts that word-call group when the callee has a
+recovered Word result and named slots, renders
+`Pxxx(args)` through the same argument rows as ordinary
+calls, and claims any literals in those arguments. Game
+0D57:0C13 renders
+`WriteLn(G5A02, '[', P6779(L260, 1), '  ', P6779(L260, 2), ']  ', ...)`;
+0D57 rises from 46/49 to 47/49 and linked bytes stay
+unchanged.
 
 ## LongInt constant assignment (TP 7.0)
 

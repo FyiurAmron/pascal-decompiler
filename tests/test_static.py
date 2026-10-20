@@ -579,9 +579,9 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (44, 49, "shapes")
+    assert census["TPD0D57.PAS"] == (47, 49, "shapes")
     assert census["TPD13ED.PAS"] == (10, 15, "shapes")
-    assert census["TPD17C6.PAS"] == (8, 11, "shapes")
+    assert census["TPD17C6.PAS"] == (9, 11, "shapes")
 
 
 def test_audit_comment_wraps_partial_text():
@@ -609,7 +609,7 @@ def test_audit_comment_wraps_partial_text():
 def test_parked_wrappers_carry_partial_reconstruction():
     """OTCHLAN parked units embed their partial reconstruction.
 
-    17C6 (8/11) names a converted procedure inside the
+    17C6 (9/11) names a converted procedure inside the
     audit comment while braces stay balanced; fully
     decoded 0CFB carries no comment.
     """
@@ -618,7 +618,7 @@ def test_parked_wrappers_carry_partial_reconstruction():
     census: dict = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
     src = bundle["TPD17C6.PAS"]
-    assert ("{ Partial reconstruction: 8/11 spans convert "
+    assert ("{ Partial reconstruction: 9/11 spans convert "
             "(first gate: shapes);" in src)
     assert "procedure P02C6(A0: string);" in src
     assert src.count("{") == src.count("}")
@@ -3760,6 +3760,8 @@ def test_result_slot_declares_function():
     idiom = list(disassemble(bytes.fromhex("8946fe8b46fe"), 0, set()))
     assert _word_result_idiom(idiom) is True
     assert _result_decl_text(slots[1:], idiom) == "Word"
+    looped = list(disassemble(bytes.fromhex("8946fe908b46fe"), 0, set()))
+    assert _word_result_idiom(looped) is True
     bare = list(disassemble(bytes.fromhex("8946fea35200"), 0, set()))
     assert _word_result_idiom(bare) is False
     assert _result_decl_text(slots[1:], bare) is None
@@ -3808,7 +3810,13 @@ def test_unit_string_chain_game_sites():
     results and table elements are chain operands, and a
     Copy result arm counts as a scratch redefinition, so
     the audit source names the chains instead of leaving
-    them BASM and stranding their literals.
+    them BASM and stranding their literals. The parked
+    13ED:3466 callee publishes its recovered
+    `(string; var Byte; var Byte)` interface, so 0D57
+    calls it with the literal and two local flags; 0D57:0C13
+    writes Word function results through the long core, and
+    6779's loop-separated result reload declares it a Word
+    function.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
@@ -3821,6 +3829,37 @@ def test_unit_string_chain_game_sites():
     assert "L824 := P6912(" in text
     assert ("TPD0CFB.G14DA := TPD0CFB.G14DA + "
             "P6912(") in text
+    assert ("TPD13ED.P3466('targowanie', "
+            "L1572, L1573);") in text
+    assert ("procedure P3466(A0: string; var A1: Byte; "
+            "var A2: Byte);") in bundle["TPD13ED.PAS"]
+    assert "function P6779(A0: Word; A1: Byte): Word;" in text
+    assert ("WriteLn(TPD0CFB.G5A02, '[', "
+            "P6779(L260, 1)") in text
+
+
+@pytest.mark.slow
+def test_boolean_call_condition_game_sites():
+    """OTCHLAN 17C6:273F conditions call the Boolean function P3645.
+
+    The second site passes the scaled `G457B[L514 - 200]`
+    table element as the second string argument, and both
+    sites test the AX result with `or al, al ; je`. The
+    Boolean call-condition row plus the shared scaled-table
+    argument arm render the source; probe BCT in
+    probes/py/boolcall_probe.py reproduces the call, table
+    setup, and result test. The unit rises 8/11 -> 9/11.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    text = bundle["TPD17C6.PAS"]
+    assert ("Partial reconstruction: 9/11 spans convert"
+            in text)
+    assert ("if TPD13ED.P3645('a', "
+            "TPD0CFB.G457B[L514 - 200]) then begin" in text)
+    assert ("if not TPD13ED.P3645('w', L768) then begin"
+            in text)
 
 
 def test_scrub_var_evidence_keeps_honest():

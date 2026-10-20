@@ -3474,6 +3474,13 @@ def _classify_far_slot(body: List[Insn], off: int,
             reasons.append(f"var-longint@{off}")
             return ParamSlot(off, 4, True, "LongInt", None,
                              False, False)
+        byte_store = re.compile(
+            r"es:\[[^\]]+\],\s*(al|ah|bl|bh|cl|ch|dl|dh)\b")
+        if all("byte ptr" in n.text or byte_store.search(n.text)
+               for n in stores):
+            reasons.append(f"var-byte@{off}")
+            return ParamSlot(off, 4, True, "Byte", None,
+                             False, False)
         reasons.append(f"var-word@{off}")
         return ParamSlot(off, 4, True, "Word", None,
                          False, False)

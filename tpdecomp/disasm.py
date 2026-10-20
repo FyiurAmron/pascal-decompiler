@@ -4806,15 +4806,18 @@ def call_with_args(insns: List[Insn], index: int,
     Each argument is one simple shape: a word arg is an
     optional `mov` setup plus one `push` (or a self-contained
     `push word ptr [...]`); a far-pointer arg is a
-    `mov`/`lea` setup plus `push seg` plus `push off`. Bare
+    `mov`/`lea` setup plus `push seg` plus `push off`; a
+    scaled string-table element is the `str_table_arm`
+    sequence through its `push ds ; push di`. Bare
     `push reg` with no setup in this window never matches
     (the value is computed earlier - a renderer cannot name
     it). The call target must be a located span start, and
     the pushed total must equal its `ret N` (from
     `ret_bytes`). Returns per-arg (kind, push_count,
-    start_offset) with kind "word"/"far", push_count 1/2,
-    and start_offset the setup position - plus the total
-    byte length from the first setup through the call.
+    start_offset) with kind "word"/"far"/"table",
+    push_count 1/2, and start_offset the setup position -
+    plus the total byte length from the first setup through
+    the call.
     Anything else (computed pushes, gaps, push totals
     disagreeing with `ret N`, a `push cs` not immediately
     before the call) returns None. With `shapes_only` (hole
@@ -4906,6 +4909,17 @@ def call_with_args(insns: List[Insn], index: int,
                              for k in range(index, pos + 1))
                 return key, args, length
             return None
+        # Scaled table-element arg: the same DS far arm a
+        # string expression source uses (str_table_arm; game
+        # 17C6:2C35 passes `G457B[L202 - 200]` to P3645).
+        if not shapes_only:
+            table = str_table_arm(insns, pos)
+            if table is not None:
+                _, arm = table
+                args.append(("table", 2, pos))
+                pushed += 4
+                pos += arm
+                continue
         # Far-pointer arg: setup + push seg + push off.
         if pos + 2 < total:
             setup, seg, off = insns[pos], insns[pos + 1], insns[pos + 2]
@@ -6133,7 +6147,10 @@ def _computed_value(expr: List[Insn]) -> Optional[Tuple]:
 
 
 def write_stmt(insns: List[Insn], index: int,
-               helpers: Dict[int, HelperShape]
+               helpers: Dict[int, HelperShape],
+               call_spans: Optional[Set[int]] = None,
+               call_rets: Optional[Dict[int, int]] = None,
+               paragraph: Optional[int] = None
                ) -> Optional[Tuple[int, Tuple[Tuple, ...], bool, int]]:
     """(file offset, groups, is-writeln, byte length) for Write/WriteLn.
 
@@ -6158,6 +6175,9 @@ def write_stmt(insns: List[Insn], index: int,
                      a LongInt calls long_mul (probe LONGMUL).
         CharGroup := mov al, c ; push ax ; xor ax, ax ; push ax ;
                      call WriteChar
+        WordCallGroup := <call args> [push cs] ; call F ;
+                     xor dx, dx ; push dx ; push ax ; <width> ;
+                     call WriteLong
         Tail      := call WriteClose ; call IOResult            (Write)
                    | call WriteLnTerm ; call IOResult           (WriteLn)
 
@@ -6174,7 +6194,10 @@ def write_stmt(insns: List[Insn], index: int,
     ("dxsub", byteoff, imm, memoff, width),
     ("dxshl", byteoff, imm, memoff, width),
     ("randsub", memoff, const, width),
-    ("char", byte): computed
+    ("char", byte),
+    ("wordcall", target, args, width): the word-call arm
+    is enabled only with call_spans/call_rets/paragraph
+    (unit spans); args are call_with_args shapes. Computed
     subgroups carry ("mem", offset) or ("imm", value)
     operands, and widths are 0 for default. Helpers match by fingerprint, not offset; the three far
     calls carry relocated segment words but every setup
@@ -6200,6 +6223,47 @@ def write_stmt(insns: List[Insn], index: int,
     pos = index + 3
     total = len(insns)
     while pos < total:
+        # Word-valued user function: the call's AX result is
+        # zero-extended into dx:ax and written through the
+        # long core (game 0D57:0C13). The call argument row
+        # supplies names; a width must stay default in units.
+        if call_spans is not None and call_rets is not None:
+            try:
+                hit = call_with_args(insns, pos, call_spans,
+                                     call_rets, paragraph)
+            except Exception:
+                hit = None
+            if hit is not None:
+                target, args, byte_length = hit
+                stop = pos
+                got = 0
+                while stop < total and got < byte_length:
+                    got += len(insns[stop].raw)
+                    stop += 1
+                ext = insns[stop:stop + 3] \
+                    if got == byte_length else []
+                if len(ext) == 3 \
+                        and ext[0].raw == b"\x31\xd2" \
+                        and not ext[0].reloc \
+                        and ext[1].raw == b"\x52" \
+                        and not ext[1].reloc \
+                        and ext[2].raw == b"\x50" \
+                        and not ext[2].reloc:
+                    width_at = _width_at(insns, stop + 3, total)
+                    if width_at is not None:
+                        width, call_pos = width_at
+                        call = insns[call_pos]
+                        found = helpers.get(call.far_call[1]) \
+                            if call.far_call is not None else None
+                        if call.mnemonic == "lcall" \
+                                and found is not None \
+                                and found.name == "text_write_long" \
+                                and width == 0:
+                            groups.append(("wordcall", target,
+                                           tuple(args), width))
+                            used.extend(insns[pos:call_pos + 1])
+                            pos = call_pos + 1
+                            continue
         # String group: literal (cs), string variable (ds),
         # or frame string (ss: a compiler-copied temp or a
         # named local, see attempt_param_copy).

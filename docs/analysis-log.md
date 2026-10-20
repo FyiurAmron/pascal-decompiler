@@ -7513,3 +7513,52 @@ and (25, 0) throughout and are omitted.
   unchanged. Gates: fast 350 passed/102 deselected (68.73s),
   full 452 passed (212.55s); smokes BOMBKI 1.4s, OTCHLAN 3.9s;
   `git diff --check` clean.
+- Parked interfaces and scalar var args 2026-10-20: a partial
+  unit now publishes the recovered signatures of its failed spans,
+  not only converted ones. 13ED:3466 therefore exposes
+  `(A0: string; var A1: Byte; var A2: Byte)` while its body stays
+  BASM. Byte store-throughs classify a far slot as `var Byte`
+  (probes V3/V4 in `probes/py/valstr_probe.py`: callee
+  `mov byte ptr es:[di]` plus `retf 0xc`, caller frame addresses
+  through `push ss`), and `_param_arg_text` names scalar var
+  pointers of the matching frame/global kind while refusing
+  literals for a var slot. 0D57:0FC7/3F97 now render
+  `P3466('targowanie', L1572, L1573);`; 0D57 rises 44/49 ->
+  46/49 and linked bytes stay unchanged. Gates: fast 350
+  passed/102 deselected (74.63s), full 452 passed (199.47s);
+  smokes BOMBKI 1.4s, OTCHLAN 3.9s; `git diff --check` clean.
+- Word function results in Write 2026-10-20: 0D57:0C13
+  writes `P6779(L260, 1)` and `P6779(L260, 2)` inside one
+  WriteLn. The Write grammar now accepts a word-call group
+  (argument pushes, `push cs`, near call, `xor dx,dx`, pushed
+  dx:ax, default width, long core) when `write_stmt` receives
+  the span's call map; `_render_write` names the callee and
+  arguments through `_param_arg_text`. Probe WCall in
+  `probes/py/writewordcall_probe.py` reproduces the sequence.
+  `_word_result_idiom` now accepts the result store anywhere
+  before the final AX reload, so P6779's loop-separated result
+  declares `function P6779(A0: Word; A1: Byte): Word`. The
+  span's two Write literals are claimed; 0D57 rises 46/49 ->
+  47/49 and linked bytes stay unchanged. Gates: fast 350
+  passed/102 deselected (73.14s), full 452 passed (206.29s);
+  smokes BOMBKI 1.6s, OTCHLAN 3.9s; `git diff --check` clean.
+- Boolean call conditions 2026-10-20: `if F(args) then`
+  now converts when F has a recovered Boolean result. The
+  row accepts the `call_with_args` argument setup (near,
+  manual-far, same-unit, and cross-unit), then
+  `or al, al ; je/jne` and the shared linear then-block
+  validator. Scaled table elements join the far-argument
+  grammar through the existing `str_table_arm`, and
+  `_param_arg_text` resolves them through the table layout
+  and counter names. Probe BCT in
+  `probes/py/boolcall_probe.py` reproduces
+  `if F('a', A[I - 200]) then` with the scaled table setup
+  and the AL result test. 17C6:273F now renders
+  `if TPD13ED.P3645('a', G457B[L514 - 200]) then begin`
+  plus the literal-only site; 17C6 rises 8/11 -> 9/11 and
+  linked bytes stay unchanged. Boolean call or-chains
+  (17C6:1AD0) still need a chain row, and bodies with
+  transfers past the join still decline. Gates: fast 350
+  passed/103 deselected (80.90s), full 453 passed
+  (235.52s); smokes BOMBKI 1.6s, OTCHLAN 3.7s;
+  `git diff --check` clean.
