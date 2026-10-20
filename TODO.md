@@ -14,8 +14,8 @@ Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order: 0D57, 13ED, 17C6.
   still need a dedicated row.
 - Unaligned param-copy temps: seven unit sites with game +2 offsets; verify
   the quotient-plus-offset premise with a reproducing toolchain.
-- Chain-depth dataflow: nested string results (596A), threaded dests without
-  pushed src (5DDE, 1F43-part, 230C).
+- Chain-depth dataflow: threaded dests without pushed src (5DDE) still need a
+  reproducing source form.
 - 4CBD write-abort triage: 44 TextColor sites wait on its 0x930-byte sized
   frame.
 - Main-decoder call-with-arguments rendering and the converted-lines report.

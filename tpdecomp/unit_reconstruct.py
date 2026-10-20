@@ -1894,6 +1894,34 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if got is not None and got[1] == depth:
             return True
         try:
+            call = str_expr_calldef(instructions, n, span_set, ret_plus,
+                                    ctx.helpers, ctx.paragraph)
+        except Exception:
+            call = None
+        if call is not None and call[0] == depth:
+            return True
+        # A Copy() result arm with a computed source still
+        # writes its first-pushed temp, even though the source
+        # row declines (game 0D57:22FD pointer fields): count
+        # that arm as a redefinition so sibling chains sharing
+        # the scratch slot stay convertible.
+        if n > 0 and instructions[n - 1].mnemonic != "push":
+            try:
+                arm = str_chain_arm(instructions, n)
+            except Exception:
+                arm = None
+            if arm is not None and arm[0] == "lea" and arm[1] == depth:
+                for nxt in instructions[n + 3:n + 16]:
+                    if nxt.far_call is not None:
+                        helper = ctx.helpers.get(nxt.far_call[1])
+                        if helper is not None \
+                                and helper.name == "str_copy_fn":
+                            return True
+                        break
+                    if nxt.mnemonic.startswith("j") \
+                            or nxt.mnemonic in ("call", "retf"):
+                        break
+        try:
             tail = str_expr_tail(instructions, n, ctx.helpers)
         except Exception:
             tail = None
@@ -1995,11 +2023,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 got = None
             if got is None:
                 break
-            (src_kind, src_val), alen = got
+            part, alen = got
             apos = _adv_chain(instructions, apos, alen)
             if apos is None:
                 return None
-            parts.append(("src", src_kind, src_val))
+            parts.append(part)
         try:
             got = str_expr_tail(instructions, apos, ctx.helpers)
         except Exception:
@@ -2028,7 +2056,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # the middle has no source position. Weak like the
         # plain assign; failures fall through.
         try:
-            got = str_expr_chain(instructions, pos, ctx.helpers)
+            got = str_expr_chain(instructions, pos, ctx.helpers,
+                                 span_starts=span_set,
+                                 ret_plus=ret_plus,
+                                 paragraph=ctx.paragraph)
         except Exception:
             got = None
         if got is None:
@@ -2078,10 +2109,56 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     return "next"
                 rendered.append(
                     f"Copy({src_text}, {idx_text}, {cnt_text})")
+            elif part[0] == "callsrc":
+                _, target, args = part
+                slots = ctx.params.get(target)
+                if slots is None:
+                    return "next"
+                declarable = [s for s in slots
+                              if not getattr(s, "is_link", False)
+                              and not getattr(s, "is_result", False)]
+                if len(declarable) != len(args) - 1:
+                    return "next"
+                texts: List[str] = []
+                for slot, (kind, pushes, start) in zip(declarable,
+                                                       args[1:]):
+                    if (slot.size == 2
+                            and (kind, pushes) != ("word", 1)) \
+                            or (slot.size in (4, 6)
+                                and (kind, pushes) != ("far", 2)):
+                        return "next"
+                    text = _param_arg_text(
+                        instructions, start, slot, ctx.variables,
+                        ctx.record_text, ctx.prefix, found.order,
+                        ctx.frame_locals, ctx.slots)
+                    if text is None:
+                        return "next"
+                    texts.append(text)
+                rendered.append(
+                    f"P{target:04X}({', '.join(texts)})")
             elif part[0] == "call":
                 _, target, texts = part
                 rendered.append(
                     f"P{target:04X}({', '.join(texts)})")
+            elif part[0] == "table":
+                _, space, ident, adjust, factor, base = part
+                layout = ctx.table_layouts.get(base)
+                variable = ctx.variables.get(base)
+                if layout is None or layout[1] != factor \
+                        or layout[2] != "string" \
+                        or variable is None or variable[1] != "table":
+                    return "next"
+                counter_text = _counter_text(space, ident)
+                if counter_text is None:
+                    return "next"
+                if adjust:
+                    index_text = (f"{counter_text} - {-adjust}"
+                                  if adjust < 0
+                                  else f"{counter_text} + {adjust}")
+                else:
+                    index_text = counter_text
+                rendered.append(
+                    f"{ctx.prefix}{variable[0]}[{index_text}]")
             else:
                 src_text = _str_src_text(part[1], part[2])
                 if src_text is None:

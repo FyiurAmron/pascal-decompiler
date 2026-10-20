@@ -19,6 +19,7 @@ CANDS = {
     "W3": "program W3;\nvar T: array[0..9] of Word;\nvar I: Word;\nprocedure F; far;\nbegin\n  T[I] := I;\n  I := T[I];\n  if T[I] = 5 then T[I] := 6;\nend;\nbegin\n  I := 3;\n  F;\nend.\n",
     "W4": "program W4;\ntype R = record A, B: Word; end;\nvar T: array[0..9] of R;\nvar I: Word;\nprocedure F; far;\nbegin\n  T[I].A := I;\n  I := T[I].B;\n  if T[I].A = 5 then T[I].A := 6;\nend;\nbegin\n  I := 3;\n  F;\nend.\n",
     "W5": "program W5;\ntype R = record A: Byte; B: Word; end;\nvar T: array[0..9] of R;\nvar I: Word;\nprocedure F; far;\nbegin\n  T[I].A := 1;\n  T[I].B := I;\n  I := T[I].B;\nend;\nbegin\n  I := 3;\n  F;\nend.\n",
+    "W6": "program W6;\nvar T: array[0..10] of string[30];\nvar S: string;\nprocedure F; far;\nvar I: Word;\nbegin\n  I := 205;\n  S := '*' + T[I - 200];\nend;\nbegin\n  F;\nend.\n",
 }
 if __name__ == "__main__":
     out = dosbox.compile_all("7.01", CANDS)

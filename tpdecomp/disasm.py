@@ -1463,20 +1463,105 @@ def str_expr_calldef(insns: List[Insn], index: int,
     return temp, target, args, length
 
 
+def str_table_arm(insns: List[Insn], index: int
+                  ) -> Optional[Tuple[Tuple, int]]:
+    """(("table", space, id, adjust, factor, base), insns) or None.
+
+    Item 6 statement catalog. One scaled table-element
+    address used as a string source (probe W6 in
+    probes/py/tableidx_probe.py; game 0D57:1F43): a word or
+    byte counter, optional lower-bound subtract, stride
+    multiply, base add, and the DS far arm. The table layout
+    and counter name resolve at the row; relocated
+    instructions stay bytes.
+    """
+    pos = index
+    total = len(insns)
+    if pos >= total:
+        return None
+    load = insns[pos]
+    space = None
+    ident = 0
+    size = 2
+    if load.mnemonic == "mov" and not load.reloc:
+        if load.raw[:2] == b"\x8b\x86" and len(load.raw) == 4:
+            disp = int.from_bytes(load.raw[2:4], "little", signed=True)
+            if disp < 0:
+                space, ident = "local", -disp
+        elif load.raw[:2] == b"\x8b\x46" and len(load.raw) == 3:
+            disp = int.from_bytes(load.raw[2:3], "little", signed=True)
+            if disp < 0:
+                space, ident = "local", -disp
+        elif load.raw[:1] == b"\xa1" and len(load.raw) == 3:
+            space, ident = "global", int.from_bytes(load.raw[1:3],
+                                                    "little")
+        elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
+            disp = int.from_bytes(load.raw[2:4], "little", signed=True)
+            if disp < 0:
+                space, ident, size = "local", -disp, 1
+        elif load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
+            disp = int.from_bytes(load.raw[2:3], "little", signed=True)
+            if disp < 0:
+                space, ident, size = "local", -disp, 1
+        elif load.raw[:1] == b"\xa0" and len(load.raw) == 3:
+            space, ident, size = "global", int.from_bytes(load.raw[1:3],
+                                                          "little"), 1
+    if space is None:
+        return None
+    pos += 1
+    if size == 1:
+        if pos >= total or insns[pos].raw != b"\x30\xe4" \
+                or insns[pos].reloc:
+            return None
+        pos += 1
+    adjust = 0
+    if pos < total and insns[pos].raw[:1] == b"\x2d" \
+            and len(insns[pos].raw) == 3 and not insns[pos].reloc:
+        adjust = -int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 1
+    if pos + 4 > total:
+        return None
+    mov_dx, mul, mov_di, add = insns[pos:pos + 4]
+    if mov_dx.raw[:1] != b"\xba" or len(mov_dx.raw) != 3 \
+            or mov_dx.reloc or mul.raw != b"\xf7\xe2" or mul.reloc \
+            or mov_di.raw != b"\x8b\xf8" or mov_di.reloc \
+            or add.raw[:2] != b"\x81\xc7" or len(add.raw) != 4 \
+            or add.reloc:
+        return None
+    factor = int.from_bytes(mov_dx.raw[1:3], "little")
+    base = int.from_bytes(add.raw[2:4], "little")
+    pos += 4
+    if pos + 2 > total:
+        return None
+    push_ds, push_di = insns[pos:pos + 2]
+    if push_ds.raw != b"\x1e" or push_ds.reloc \
+            or push_di.raw != b"\x57" or push_di.reloc:
+        return None
+    return ("table", space, ident, adjust, factor, base), pos + 2 - index
+
+
 def str_expr_append(insns: List[Insn], index: int,
                     helpers: Dict[int, HelperShape]
-                    ) -> Optional[Tuple[Tuple[str, int], int]]:
-    """(src arm, byte length) appending to an open chain temp.
+                    ) -> Optional[Tuple[Tuple, int]]:
+    """(src part, byte length) appending to an open chain temp.
 
     Item 6 statement catalog. One source arm plus the
     append core (probes Q3 in probes/py/strexpr_probe.py):
     the destination is the chain's open
-    temp, implicit. Any relocated instruction stays bytes.
+    temp, implicit. The source is a direct arm or a scaled
+    table element (see str_table_arm). Any relocated
+    instruction stays bytes.
     """
     src = str_chain_arm(insns, index)
-    if src is None:
-        return None
-    pos = index + 3
+    if src is not None:
+        part = ("src", src[0], src[1])
+        pos = index + 3
+    else:
+        table = str_table_arm(insns, index)
+        if table is None:
+            return None
+        part, arm = table
+        pos = index + arm
     if pos >= len(insns):
         return None
     call = insns[pos]
@@ -1486,7 +1571,45 @@ def str_expr_append(insns: List[Insn], index: int,
     if found is None or found.name != "str_append":
         return None
     length = sum(len(ins.raw) for ins in insns[index:pos + 1])
-    return (src[0], src[1]), length
+    return part, length
+
+
+def str_expr_append_calldef(
+        insns: List[Insn], index: int, span_starts: Set[int],
+        ret_plus: Dict[int, int], helpers: Dict[int, HelperShape],
+        paragraph: Optional[int] = None
+        ) -> Optional[Tuple[Tuple[str, int, Tuple], int]]:
+    """(("call", target, args), length) appending a string result.
+
+    Item 6 statement catalog. A string-function call used as
+    one operand inside an open chain (probe R2 in
+    probes/py/funcresult_probe.py and OTCHLAN 0D57:5A1A):
+    the hidden result arm and user arguments followed by the
+    call, then the append core. The call leaves its result
+    pointer on the stack, so the same pointer is the append
+    source and `retf 4` consumes it while the chain
+    destination survives. Args include the hidden result arm
+    first; callers strip it and render the declarable slots.
+    """
+    try:
+        hit = str_expr_calldef(insns, index, span_starts, ret_plus,
+                               helpers, paragraph)
+    except Exception:
+        return None
+    if hit is None:
+        return None
+    _, target, args, deflen = hit
+    pos = _adv_chain(insns, index, deflen)
+    if pos is None or pos >= len(insns):
+        return None
+    call = insns[pos]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_append":
+        return None
+    length = deflen + len(call.raw)
+    return ("call", target, args), length
 
 
 def str_expr_tail(insns: List[Insn], index: int,
@@ -1534,7 +1657,10 @@ def _adv_chain(insns: List[Insn], pos: int, bytelen: int) -> Optional[int]:
 
 
 def str_expr_chain(insns: List[Insn], index: int,
-                   helpers: Dict[int, HelperShape]
+                   helpers: Dict[int, HelperShape],
+                   span_starts: Optional[Set[int]] = None,
+                   ret_plus: Optional[Dict[int, int]] = None,
+                   paragraph: Optional[int] = None
                    ) -> Optional[Tuple[int, list, str, int, int, int]]:
     """(temp, parts, dst kind, dst, maxlen, length) for `D := expr`.
 
@@ -1542,12 +1668,15 @@ def str_expr_chain(insns: List[Insn], index: int,
     matched atomically (probes Q2/Q3 in
     probes/py/strexpr_probe.py): a definer
     (see str_expr_def) plus any number of accumulator
-    appends (see str_expr_append) plus the assignback (see
-    str_expr_tail), all strictly adjacent - a gap means a
-    separate statement, and an unclosed chain stays bytes
-    (the order gate would strand its literals otherwise).
-    Parts list the rendered inputs in order: ("src", kind,
-    val) and ("copyfn", src, idx, cnt) tuples.
+    appends (see str_expr_append, including a string
+    function result through str_expr_append_calldef) plus
+    the assignback (see str_expr_tail), all strictly
+    adjacent - a gap means a separate statement, and an
+    unclosed chain stays bytes (the order gate would strand
+    its literals otherwise). Parts list the rendered inputs
+    in order: ("src", kind, val), ("copyfn", src, idx, cnt),
+    ("callsrc", target, args), and ("table", space, id, adjust,
+    factor, base) tuples.
     """
     try:
         got = str_expr_def(insns, index, helpers)
@@ -1569,13 +1698,27 @@ def str_expr_chain(insns: List[Insn], index: int,
             got = str_expr_append(insns, pos, helpers)
         except Exception:
             got = None
+        if got is None and span_starts is not None and ret_plus:
+            try:
+                cgot = str_expr_append_calldef(
+                    insns, pos, span_starts, ret_plus, helpers,
+                    paragraph)
+            except Exception:
+                cgot = None
+            if cgot is not None:
+                (_, target, args), alen = cgot
+                pos = _adv_chain(insns, pos, alen)
+                if pos is None:
+                    return None
+                parts.append(("callsrc", target, args))
+                continue
         if got is None:
             break
-        (src_kind, src_val), alen = got
+        part, alen = got
         pos = _adv_chain(insns, pos, alen)
         if pos is None:
             return None
-        parts.append(("src", src_kind, src_val))
+        parts.append(part)
     try:
         got = str_expr_tail(insns, pos, helpers)
     except Exception:

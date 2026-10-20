@@ -579,7 +579,7 @@ def test_unit_span_census_reports_progress():
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
-    assert census["TPD0D57.PAS"] == (41, 49, "shapes")
+    assert census["TPD0D57.PAS"] == (44, 49, "shapes")
     assert census["TPD13ED.PAS"] == (10, 15, "shapes")
     assert census["TPD17C6.PAS"] == (8, 11, "shapes")
 
@@ -3612,6 +3612,131 @@ def test_calldef_chain_renders_call():
     assert shapes.order == [0x42]
 
 
+def test_calldef_append_chain_renders_call_result():
+    """A string call appends as a chain operand (game 0D57:5A1A).
+
+    The operands are a copy definer, a string-function call
+    whose hidden result remains on the stack, a literal
+    append, and the assignback; the call result renders as
+    `P0400(7)` inside `LD := S + P0400(7) + ';';` and the
+    literal is claimed once.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xA6A: HelperShape("str_copy", 4, False, ""),
+               0xAE9: HelperShape("str_append", 4, False, ""),
+               0xA84: HelperShape("str_insert", 10, False, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbe00fd"), "lea",
+                 "di, [bp - 0x300]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("bf5000"), "mov", "di, 0x50"),
+            Insn(0x309, bytes.fromhex("1e"), "push", "ds"),
+            Insn(0x30A, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30B, bytes.fromhex("9a6a0aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA6A)),
+            Insn(0x310, bytes.fromhex("8dbe00fb"), "lea",
+                 "di, [bp - 0x500]"),
+            Insn(0x314, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x315, bytes.fromhex("57"), "push", "di"),
+            Insn(0x316, bytes.fromhex("b80700"), "mov", "ax, 7"),
+            Insn(0x319, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x31A, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x31B, bytes.fromhex("e8e200"), "call", "0x400",
+                 branch_target=0x400),
+            Insn(0x31E, bytes.fromhex("9ae90aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xAE9)),
+            Insn(0x323, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x326, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x327, bytes.fromhex("57"), "push", "di"),
+            Insn(0x328, bytes.fromhex("9ae90aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xAE9)),
+            Insn(0x32D, bytes.fromhex("8dbe00fe"), "lea",
+                 "di, [bp - 0x200]"),
+            Insn(0x331, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x332, bytes.fromhex("57"), "push", "di"),
+            Insn(0x333, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(0x336, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x337, bytes.fromhex("9a840aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA84))]
+    record = {0x42: b";"}
+    slots = (ParamSlot(8, 4, False, "string", None, False, True),
+             ParamSlot(6, 2, False, "Word", None, False, False))
+    ctx = _SpanCtx(
+        helpers, {0x50: ("S", "string")}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300, 0x400), {}, {}, {}, None, 0xD57,
+        0x300, 0x33C, {}, {},
+        params={0x400: slots},
+        frame_locals={0x300: ("LT", "string"),
+                      0x200: ("LD", "string")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  LD := S + P0400(7) + ';';"]
+    assert shapes.order == [0x42]
+
+
+def test_table_source_chain_renders_element():
+    """A scaled string-table element is a chain operand (0D57:1F43).
+
+    The chain starts with a literal copy definer, appends the
+    element selected by a Word counter minus its lower bound,
+    and inserts into the result local. The table layout names
+    the element and the literal is claimed once.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xA6A: HelperShape("str_copy", 4, False, ""),
+               0xAE9: HelperShape("str_append", 4, False, ""),
+               0xA84: HelperShape("str_insert", 10, False, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbe00fe"), "lea",
+                 "di, [bp - 0x200]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x309, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30A, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30B, bytes.fromhex("9a6a0aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA6A)),
+            Insn(0x310, bytes.fromhex("8b86f2fb"), "mov",
+                 "ax, word ptr [bp - 0x40e]"),
+            Insn(0x314, bytes.fromhex("2dc800"), "sub", "ax, 0xc8"),
+            Insn(0x317, bytes.fromhex("ba1f00"), "mov", "dx, 0x1f"),
+            Insn(0x31A, bytes.fromhex("f7e2"), "mul", "dx"),
+            Insn(0x31C, bytes.fromhex("8bf8"), "mov", "di, ax"),
+            Insn(0x31E, bytes.fromhex("81c77b45"), "add", "di, 0x457b"),
+            Insn(0x322, bytes.fromhex("1e"), "push", "ds"),
+            Insn(0x323, bytes.fromhex("57"), "push", "di"),
+            Insn(0x324, bytes.fromhex("9ae90aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xAE9)),
+            Insn(0x329, bytes.fromhex("8dbe00ff"), "lea",
+                 "di, [bp - 0x100]"),
+            Insn(0x32D, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x32E, bytes.fromhex("57"), "push", "di"),
+            Insn(0x32F, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(0x332, bytes.fromhex("50"), "push", "ax"),
+            Insn(0x333, bytes.fromhex("9a840aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA84))]
+    record = {0x42: b"*"}
+    ctx = _SpanCtx(
+        helpers, {0x457B: ("T", "table")}, "", record, (0x42,),
+        ((0x40, 0x50),), (0x300,), {}, {}, {}, None, 0xD57,
+        0x300, 0x33C, {}, {},
+        frame_locals={0x100: ("LO", "string"),
+                      0x200: ("LT", "string"),
+                      0x40E: ("L1038", "word")},
+        frame_caps={0x100: 0xFF},
+        table_layouts={0x457B: (11, 31, "string", 30)})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  LO := '*' + T[L1038 - 200];"]
+    assert shapes.order == [0x42]
+
+
 def test_result_slot_declares_function():
     """String-result slots declare functions; scalar exits declare Word/Boolean.
 
@@ -3668,6 +3793,34 @@ def test_p66a7_declares_word_function():
         bundle["TPD0D57.PAS"]
     assert "TPD0CFB.G31DC := P66A7(7) + 80;" in \
         bundle["TPD0D57.PAS"]
+
+
+@pytest.mark.slow
+def test_unit_string_chain_game_sites():
+    """OTCHLAN 0D57 chains with call results, tables, and scratch reuse.
+
+    0D57:5A1A copies G15DA to a temp, calls the string
+    function P6912 at 5A35 on a Word, appends `;`, and
+    assigns back; 0D57:1F43 copies a literal, appends the
+    scaled `G457B` element, and inserts into A0; 0D57:22FD
+    reuses one scratch slot across Copy result arms with
+    computed pointer sources and sibling chains. Call
+    results and table elements are chain operands, and a
+    Copy result arm counts as a scratch redefinition, so
+    the audit source names the chains instead of leaving
+    them BASM and stranding their literals.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    text = bundle["TPD0D57.PAS"]
+    assert "function P6912(A1: Word): string;" in text
+    assert ("TPD0CFB.G15DA := TPD0CFB.G15DA + "
+            "P6912(L1026) + ';';") in text
+    assert "TPD0CFB.G457B[L1038 - 200]" in text
+    assert "L824 := P6912(" in text
+    assert ("TPD0CFB.G14DA := TPD0CFB.G14DA + "
+            "P6912(") in text
 
 
 def test_scrub_var_evidence_keeps_honest():

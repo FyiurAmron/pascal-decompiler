@@ -7450,3 +7450,66 @@ and (25, 0) throughout and are omitted.
   the sites stay BASM. Unit census and linked bytes are unchanged
   (41/49, 10/15, 8/11). Fast suite after the withdrawal: 348
   passed, 101 deselected; `git diff --check` clean.
+- String-call chain operands 2026-10-20: 0D57:5A1A copies G15DA to a
+  temp, calls the same-unit string function P6912 at 5A35 on a Word
+  (hidden result pointer left on the stack by `retf 2`), appends
+  `;`, and assigns back. `str_expr_append_calldef` now parses the
+  hidden-result arm plus user args plus the call, then requires the
+  append core; `str_expr_chain` threads the part as
+  `("callsrc", target, args)` and the row renders `P6912(L1026)`
+  with the callee's declarable slots. The game assignment is
+  `TPD0CFB.G15DA := TPD0CFB.G15DA + P6912(L1026) + ';';` in the
+  parked audit source; 0D57 rises 41/49 -> 42/49. Linked bytes
+  are unchanged because the unit still has failing spans. Probe R2
+  in `probes/py/funcresult_probe.py` compiles
+  `D := S + F(X) + ';'` to the same copy definer, call result,
+  append, literal, append, and insert sequence, and unit probe UC1
+  in `probes/py/uncchain_probe.py` reproduces the `push cs` plus
+  near-call form before the same append core; synthetic test
+  `test_calldef_append_chain_renders_call_result` plus game
+  anchor `test_calldef_append_chain_game_site`. Gates: fast 349
+  passed/102 deselected (70.52s), full 451 passed (206.49s),
+  OTCHLAN split-unit link 1 passed (11.94s); smokes BOMBKI 1.4s,
+  OTCHLAN 3.9s; `git diff --check` clean.
+- 5DCF append-first falsification 2026-10-20: 5DCF opens its live
+  accumulator chain with `str_append` (no copy definer), so a row
+  for `D := D + ...` was tried. Live-accumulator probes do not
+  reproduce it: Q4 (`S := S + 'xy'`, local), Q6 (`E := D + 'xy'`,
+  value param), and Q7 (`E := D + S + 'xy'`, two params) in
+  `probes/py/strexpr_probe.py`, plus UC2/UC3/UC4 in
+  `probes/py/uncchain_probe.py` (unit value/var params and a
+  var-self assignment), all emit `str_copy` into a temp first,
+  then append, then insert. UC2 and UC4 also do so under TPC 7.0;
+  UC4 does so under 5.5. The trial row matched only its synthetic
+  shape, left the census at 42/49, and was withdrawn: 5DCF stays
+  BASM until a source form reproduces append-first or the bytes
+  prove non-TPC. Gates: fast 349 passed/102 deselected (95.11s),
+  full 451 passed (218.56s); `git diff --check` clean.
+- Scaled table sources 2026-10-20: 0D57:1F43 appends
+  `G457B[L1038 - 200]` (stride 31, string[30]) to a literal
+  copy and inserts into A0. `str_table_arm` recognizes the
+  Word/byte counter, optional lower-bound `sub`, stride
+  multiply, base add, and DS arm; `str_expr_append` returns
+  the `("table", space, id, adjust, factor, base)` part and
+  the row resolves it through `table_layouts` plus the carved
+  `G457B` variable. Probe W6 in
+  `probes/py/tableidx_probe.py` compiles `S := '*' + T[I - 200]`
+  to the same copy-definer/table-source/append/insert sequence.
+  The span's stray literal disappears; 0D57 rises 42/49 ->
+  43/49 and linked bytes stay unchanged. Synthetic test
+  `test_table_source_chain_renders_element` plus game anchor
+  `test_unit_string_chain_game_sites`. Gates: fast 350
+  passed/102 deselected (75.79s), full 452 passed (212.40s);
+  smokes BOMBKI 1.5s, OTCHLAN 4.1s; `git diff --check` clean.
+- Shared chain scratch 2026-10-20: 0D57:22FD reuses slot
+  0xA5A for `Copy` hidden results and sibling chain
+  accumulators. The liveness guard now counts a string-call
+  result arm and a first-pushed `Copy` result as
+  redefinitions; the latter is recognized even when its
+  computed pointer-field source keeps that Copy statement in
+  BASM. Sibling chains therefore convert while the pointer
+  Copy stays ASM, and the span's last stray literal is
+  claimed. 0D57 rises 43/49 -> 44/49; linked bytes stay
+  unchanged. Gates: fast 350 passed/102 deselected (68.73s),
+  full 452 passed (212.55s); smokes BOMBKI 1.4s, OTCHLAN 3.9s;
+  `git diff --check` clean.

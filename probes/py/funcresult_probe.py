@@ -1,6 +1,6 @@
 """String-function result threading (OTCHLAN 0D57:5A35 chain).
 
-Game 596A threads one destination across a string
+Game 0D57:5A1A threads one destination across a string
 function call, appends, and an insert core: the call
 leaves its result pointer on the stack (only the
 explicit args pop - the hidden result reclaims at frame
@@ -8,7 +8,10 @@ teardown) exactly like copy/append threading. Battery: a
 far string function called inside a concat-assign (`D :=
 F(X) + ';'`) and standalone - the result-pointer arm,
 the arg pushes, and the append shapes must match the
-game sites.
+game sites. R2 adds the copied-left-operand form
+(`D := S + F(X) + ';'`, game 0D57:5A1A): the copy
+definer's destination survives the call result and both
+appends, matching the game's stack threading.
 """
 import sys
 sys.path.insert(0, ".")
@@ -29,6 +32,16 @@ CANDS = {
            "end;\n"
            "begin\n"
            "  P(3);\n"
+           "end.\n"),
+    "R2": ("program R2;\n"
+           "function F(X: Word): string; far;\n"
+           "begin\n"
+           "  F := 'q';\n"
+           "end;\n"
+           "var S, D: string;\n"
+           "begin\n"
+           "  S := 's';\n"
+           "  D := S + F(3) + ';';\n"
            "end.\n"),
 }
 if __name__ == "__main__":

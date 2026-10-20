@@ -1254,9 +1254,14 @@ incarnation the definer honestly destroys, later reads
 would consume garbage; redefinitions via another
 definer or assignback dest stay honest, param temps
 and named string/Text extents still veto (game
-17C6:2F05 shares its slot across definers; 0D57:1F43
-commits its first chain but waits on a computed
-append, 13ED:3654 on the param-copy variant).
+17C6:2F05 shares its slot across definers; 13ED:3654
+waits on the param-copy variant). A Copy result arm
+also counts as a redefinition when its source is a
+computed pointer field the source row cannot spell, and
+a string-call result arm counts as a write; sibling
+chains sharing the slot therefore convert while the
+computed Copy stays BASM. Game 0D57:22FD uses this on
+slot 0xA5A.
 
 ## Unaligned param-copy temp depths (TP 7.0)
 
@@ -1545,6 +1550,43 @@ Boolean call-condition rows are not committed: every
 observed P3645 then-if site has a body jump past the
 join, so the shared then-block validator declines and
 the call sites stay BASM for now.
+
+## String-function results as chain operands (TP 7.0)
+
+A string call can be one `+` operand inside a chain
+(probe R2 in probes/py/funcresult_probe.py compiles
+`D := S + F(X) + ';'` to the same copy definer, call
+result, append, literal, append, and insert shape; unit
+probe UC1 in probes/py/uncchain_probe.py reproduces the
+`push cs` plus near-call form; game 0D57:5A1A). The
+call's hidden result pointer stays on
+the stack after its user args pop, so the append core
+consumes that pointer as the source while the chain's
+earlier destination survives:
+`G15DA := G15DA + P6912(L1026) + ';';`. The chain
+recognizer now accepts the call-result arm between
+ordinary arms (`str_expr_append_calldef`), renders
+`Pxxxx(args)` through the callee slots, and claims the
+trailing literal. OTCHLAN 0D57 rises from 41/49 to
+42/49 converted spans; the unit stays parked, so linked
+bytes are unchanged.
+
+## Scaled string-table sources in chains (TP 7.0)
+
+A scaled table element can be one `+` operand in a
+string chain (probe W6 in probes/py/tableidx_probe.py;
+game 0D57:1F43). The source arm loads a Word or byte
+counter, optionally subtracts a lower bound, multiplies
+by the table stride, adds the base, and pushes the DS
+far pointer. The chain row resolves the counter name,
+base table, stride, and element kind through the table
+layout, then renders `T[I - lower]` as an ordinary
+operand. Probe W6 compiles `S := '*' + T[I - 200]` to the
+copy-definer, table-source, append, and insert sequence.
+OTCHLAN 1F43 renders
+`A0 := '*' + TPD0CFB.G457B[L1038 - 200];`; 0D57 rises
+from 42/49 to 43/49; the unit stays parked, so linked
+bytes are unchanged.
 
 ## Cross-unit function calls in expressions (TP 7.0)
 
