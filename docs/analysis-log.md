@@ -7405,3 +7405,14 @@ and (25, 0) throughout and are omitted.
   suite 449 passed (193.55s); BOMBKI `--only-main` smoke 1.5s
   (1.61s wall), OTCHLAN 3.8s (3.98s wall); `git diff --check`
   clean.
+- TODO cleanup 2026-10-20: `TODO.md` now lists open actions only. Removed
+  completed narration already recorded here and in
+  `docs/implemented-features.md`: the Exit conversion families, the 872Eh
+  or-of-ands and mixed and-chain renders, near-jump string-head handling,
+  `word_sub_byte_assign` and scaled subtraction, byte-variable arithmetic,
+  caller-locals and entry-program landings, splice counts/probe results, and the
+  global-word evidence scrub. Kept the open blockers (plain-piece LongInt ifs,
+  remaining near-ptr sites, OTCHLAN entries/image/System, pseudo-unit rows) and
+  condensed the future goals. The multi-pass refinement-loop goal was dropped:
+  the implementation already runs its refinement stages internally behind a
+  single-pass external API, so a separate scored outer loop is not queued.
