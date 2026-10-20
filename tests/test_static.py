@@ -563,8 +563,8 @@ def test_unit_span_census_reports_progress():
     first blocking gate per decoded-candidate unit (driven
     read-only: emissions are discarded, so OBJ output never
     changes): decoded units read N/N with no gate, parked
-    ones their share (0CFB whole; 0D57 most spans with
-    shapes the first wall; 13ED/17C6 partial). BOMBKI's
+    ones their share (0CFB and 17C6 whole; 0D57 most spans
+    with shapes the first wall; 13ED partial). BOMBKI's
     decoded units read whole too.
     """
     from tpdecomp.project import reconstruct_bundle
@@ -580,8 +580,8 @@ def test_unit_span_census_reports_progress():
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
     assert census["TPD0D57.PAS"] == (47, 49, "shapes")
-    assert census["TPD13ED.PAS"] == (10, 15, "shapes")
-    assert census["TPD17C6.PAS"] == (9, 11, "shapes")
+    assert census["TPD13ED.PAS"] == (14, 15, "recover")
+    assert census["TPD17C6.PAS"] == (11, 11, None)
 
 
 def test_audit_comment_wraps_partial_text():
@@ -604,25 +604,33 @@ def test_audit_comment_wraps_partial_text():
     assert "}" not in tricky.splitlines()[1]
     assert "braces substituted: 1" in tricky
     assert _audit_comment("", 0, 1, "shapes").count("{") == 1
+    full = _audit_comment("unit X;\nend.", 11, 11, None,
+                          parked_full=True)
+    assert full.startswith(
+        "{ Full reconstruction parked: 11/11 spans convert; "
+        "absolute data view, OBJ-backed audit copy, not compiled")
+    assert full.count("{") == full.count("}")
 
 
 def test_parked_wrappers_carry_partial_reconstruction():
     """OTCHLAN parked units embed their partial reconstruction.
 
-    17C6 (9/11) names a converted procedure inside the
-    audit comment while braces stay balanced; fully
-    decoded 0CFB carries no comment.
+    13ED (14/15) names a converted procedure inside the
+    audit comment while braces stay balanced; 17C6 (11/11)
+    uses the full parked banner and fully decoded 0CFB
+    carries no comment.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     census: dict = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
-    src = bundle["TPD17C6.PAS"]
-    assert ("{ Partial reconstruction: 9/11 spans convert "
-            "(first gate: shapes);" in src)
-    assert "procedure P02C6(A0: string);" in src
-    assert src.count("{") == src.count("}")
+    src = bundle["TPD13ED.PAS"]
+    assert ("{ Partial reconstruction: 14/15 spans convert "
+            "(first gate: recover);" in src)
     assert "Partial reconstruction" not in bundle["TPD0CFB.PAS"]
+    assert ("Full reconstruction parked: 11/11 spans convert"
+            in bundle["TPD17C6.PAS"])
+    assert census["TPD17C6.PAS"] == (11, 11, None)
 
 
 @pytest.mark.slow
@@ -2547,18 +2555,20 @@ def test_record_type_decl_spells_packed_fields():
         0x46C1, ((0, "real", None),)) is None
 
 
-def test_record_tables_yield_to_proven_tables():
-    """A record overlapping a proven table declines (game 0x46C1).
+def test_record_tables_fold_to_actual_base():
+    """A folded 1-based record table keeps its proven table.
 
     0x46C1 clusters mixed word/string evidence at stride
     15, but its first element lands inside the gate-proven
-    0x457B string table - the unanimous layout wins, and
-    the sweep keeps every other table intact. Main's
-    0x58CA table is the shl-indexed two-word record array
-    (probe W4): the loop bound local to its uses is 8, so
-    nine elements, not the unrelated global counter
-    maximum. Rows decline without a layout instead of
-    guessing shapes.
+    0x457B string table. The cluster tiles at the folded
+    code address, yet the table's coverage forces the
+    shifted base: the sweep declares the actual 0x46D0
+    record array (210 elements, abutting the string table)
+    and leaves 0x457B intact. Main's 0x58CA table is the
+    shl-indexed two-word record array (probe W4): the loop
+    bound local to its uses is 8, so nine elements, not the
+    unrelated global counter maximum. Rows decline without
+    a layout instead of guessing shapes.
     """
     from tpdecomp.reconstruct import analyse
     from tpdecomp.unit_reconstruct import (sweep_data_tables,
@@ -2571,16 +2581,21 @@ def test_record_tables_yield_to_proven_tables():
                                   tables)
     assert 0x46C1 not in records
     assert records == {
-        0x58CA: (9, 4, ((0, "word", None), (2, "word", None)))}
+        0x58CA: (9, 4, ((0, "word", None), (2, "word", None))),
+        0x46D0: (210, 15, ((0, "word", None), (2, "word", None),
+                           (4, "word", None), (6, "string", 8)))}
 
 
 def test_record_cells_carve_and_declare():
-    """Record extents carve from filler and declare arrays of records.
+    """Record extents carve from filler and evidenced fields.
 
     A layout-backed record carves its exact extent from a
     covering filler run and declares `G....: array[0..N]
-    of T....`; table/record overlaps and layout-less
-    records decline instead of guessing.
+    of T....`; it also supersedes the scalar/string cells
+    that tile the same extent (the field evidence that
+    proves the layout), while a Text cell, table/record
+    overlap, partial non-filler item, or layout-less record
+    declines instead of guessing.
     """
     from tpdecomp.unit_reconstruct import (_carve_table_cells,
                                            _global_record)
@@ -2596,6 +2611,14 @@ def test_record_cells_carve_and_declare():
     assert "  G0300: array[0..1] of T0300; { ds:0300h }" in packed
     assert _global_record([("record", 0x300, 30)], base=0x300,
                           record_layouts={}) is None
+    split = [("filler", 0x2F0, 16),
+             ("integer", 0x300, 2), ("integer", 0x302, 2),
+             ("integer", 0x304, 2), ("string", 0x306, 9),
+             ("filler", 0x30F, 15)]
+    assert _carve_table_cells(split, {}, records) == [
+        ("filler", 0x2F0, 16), ("record", 0x300, 30)]
+    text = [("filler", 0x300, 2), ("text", 0x302, 28)]
+    assert _carve_table_cells(text, {}, records) == text
     tables = {0x300: (2, 15, "word", None)}
     assert _carve_table_cells([("filler", 0x300, 30)], tables,
                               records) == [("filler", 0x300, 30)]
@@ -3836,6 +3859,13 @@ def test_unit_string_chain_game_sites():
     assert "function P6779(A0: Word; A1: Byte): Word;" in text
     assert ("WriteLn(TPD0CFB.G5A02, '[', "
             "P6779(L260, 1)") in text
+    # 13ED's 40-element 1-based record table is carved at its
+    # actual base; folded field arms subtract the folded element.
+    assert "TPD0CFB.G31EA[L257 - 1].F0002" in bundle["TPD13ED.PAS"]
+    assert "TPD0CFB.G31EA[L259 - 1].F0002" in bundle["TPD13ED.PAS"]
+    assert ("TPD0CFB.G31EA[0].F0002 := 'miecze';"
+            in bundle["TPD13ED.PAS"])
+    assert "TPD0CFB.G31EA[L1 - 1].F0001" in bundle["TPD13ED.PAS"]
 
 
 @pytest.mark.slow
@@ -3848,18 +3878,83 @@ def test_boolean_call_condition_game_sites():
     Boolean call-condition row plus the shared scaled-table
     argument arm render the source; probe BCT in
     probes/py/boolcall_probe.py reproduces the call, table
-    setup, and result test. The unit rises 8/11 -> 9/11.
+    setup, and result test. The unit now converts whole (the
+    complete source is parked in the OBJ-backed audit comment).
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     text = bundle["TPD17C6.PAS"]
-    assert ("Partial reconstruction: 9/11 spans convert"
-            in text)
+    assert "Partial reconstruction" not in text
     assert ("if TPD13ED.P3645('a', "
             "TPD0CFB.G457B[L514 - 200]) then begin" in text)
     assert ("if not TPD13ED.P3645('w', L768) then begin"
             in text)
+
+
+@pytest.mark.slow
+def test_folded_record_table_game_site():
+    """OTCHLAN 17C6:0721 uses the folded 0x46D0 record table.
+
+    The initialization loop and direct field writes address
+    one stride before the actual base, so the sweep declares
+    the 210-element array at 0x46D0 and the scaled/direct
+    record rows name its fields. Text writes come through
+    the direct string row and the scaled record-string row;
+    word constants use the record field row. Probe R3 in
+    probes/py/recordfold_probe.py pins the 1-based 15-byte
+    record lowering. The span now converts and the unit
+    converts whole (parked full on its absolute data view).
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    text = bundle["TPD17C6.PAS"]
+    assert "Partial reconstruction" not in text
+    assert "TPD0CFB.G46D0[L1 - 1].F0006 := 'ks332;';" in text
+    assert "TPD0CFB.G46D0[0].F0002 := 4;" in text
+    assert "TPD0CFB.G46D0[0].F0006 := 'ky348;';" in text
+    assert "TPD0CFB.G46D0[67].F0004 := 70;" in text
+    host = bundle["TPD0CFB.PAS"]
+    assert "G46D0: array[0..209] of T46D0;" in host
+    assert "F0006: string[8];" in host
+    assert "G4966: Integer;" not in host
+    main = bundle["OTCHLAN.PAS"]
+    assert ("TPD0CFB.G46D0[44].F0002 := "
+            "TPD0CFB.G58AC + 1;") in main
+
+
+@pytest.mark.slow
+def test_unit_1ad0_expression_chain_game_site():
+    """OTCHLAN 17C6:1AD0 converts whole (parked full).
+
+    The span builds a keyboard map string from three linked
+    byte tables, the two counters and the 5870h cursor, then
+    compares and rewrites scaled 0x46D0 record strings. The
+    low tables and the host-gap cursor become unit-local
+    absolute aliases, so the chain renders `K0000[...]` and
+    `K005B[W5870]` without allocating bytes. Probe EXPR9 in
+    probes/py/strexpr_probe.py pins the three-arm chain
+    lowering.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    census: dict = {}
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
+    assert census["TPD17C6.PAS"] == (11, 11, None)
+    text = bundle["TPD17C6.PAS"]
+    assert "Full reconstruction parked: 11/11 spans convert" in text
+    assert "K0000: array[0..97] of string[1] absolute $0000:$0000;" in text
+    assert "K002E: array[0..74] of string[1] absolute $0000:$002E;" in text
+    assert "K005B: array[0..34] of string[2] absolute $0000:$005B;" in text
+    assert "W5870: Word absolute $0000:$5870;" in text
+    assert "W5870 := W5870 + 1;" in text
+    assert ("TPD0CFB.G46D0[L1281 - 1].F0006 := "
+            "K0000[TPD0CFB.G586A] + K002E[TPD0CFB.G586C] + "
+            "L1024 + K005B[W5870] + ';';") in text
+    assert ("if TPD0CFB.G46D0[L1281 - 1].F0006 = 'le345;' then begin"
+            in text)
+    assert ("TPD0CFB.G46D0[L1281 - 1].F0006 := 'ld345;';" in text)
 
 
 def test_scrub_var_evidence_keeps_honest():
@@ -4149,6 +4244,7 @@ def test_pascal_string_literal_escapes_shortstring_bytes():
     from tpdecomp.reconstruct import _pas_string_literal
     assert _pas_string_literal(b"plain 'text'") == "'plain ''text'''"
     assert _pas_string_literal(b"A\x01B\x80\xff") == "'A'#1'B'#128#255"
+    assert _pas_string_literal(b"") == "''"
 
 
 def test_plain_span16_converts_ifs(bombki_text):

@@ -14,6 +14,7 @@ from tpdecomp.disasm import disassemble
 CANDS = {
     "F1": "program F1;\nprocedure F(I: Byte); far;\nvar W: Word;\nvar B: Byte;\nbegin\n  W := 0;\n  B := 0;\n  while W < 100 do begin\n    W := W + 1;\n    B := I;\n  end;\nend;\nbegin\n  F(3);\nend.\n",
     "F2": "program F2;\nprocedure F; far;\nvar S: string;\nvar W: Word;\nbegin\n  W := 0;\n  S := 'abc';\nend;\nbegin\n  F;\nend.\n",
+    "F3": "program F3;\nprocedure F; far;\nvar B: Byte;\nvar S: string;\nbegin\n  B := 1;\n  S := '';\nend;\nbegin\n  F;\nend.\n",
 }
 if __name__ == "__main__":
     out = dosbox.compile_all("7.01", CANDS)

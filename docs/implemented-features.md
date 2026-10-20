@@ -1094,6 +1094,10 @@ factor conflicts, overlapping extents, and sizes
 disagreeing with the stride decline; rows decline
 without a layout. `T[I] := 'lit'` renders through the
 layout and the counter (game 17C6:0320, probe W1).
+The immediate-first Word product `mov ax,K ; mul word
+[bp-N]` is the same stride multiply and feeds the same
+rows (game 13ED:328E). An empty literal renders as `''`,
+never as an empty argument.
 
 ## Record-table sweep (TP 7.0)
 
@@ -1102,16 +1106,40 @@ explicit bases and folded `[di+D]` consumers anchor
 displacements, and anchors inside one stride window form
 a record at the lowest anchor on unanimous per-field
 evidence with exact [0, stride) tiling from offset zero.
-Single anchors stay with the unanimous path; overlaps
-against proven tables decline two-sided (game 0x46C1
-yields to the gate-proven 0x457B string table). The
-shl/word-counter chains identify 0x58CA as a
-two-Word record table with nine elements: its count
-comes from the bound of the loop enclosing each use
-(the unrelated global counter maximum would over-count
-it). Records declare packed `T.... = record` types with
-`F....` fields; field rows land when a non-overlapping
-instance appears.
+Single anchors stay with the unanimous path; a record
+extent overlapping a proven table declines, while a
+folded cluster that tiles only at the code address tries
+the actual base before yielding. The shl/word-counter
+chains identify 0x58CA as a two-Word record table with
+nine elements: its count comes from the bound of the loop
+enclosing each use (the unrelated global counter maximum
+would over-count it). Records declare packed
+`T.... = record` types with `F....` fields; scalar and
+field rows land when a non-overlapping instance appears.
+
+A 1-based record array folds one whole stride out of the
+code address. The sweep shifts the layout to the actual
+base when direct field accesses and bounded copies
+confirm the next stride's base, uses the observed maximum
+bound as the count, and drops the folded string table it
+supersedes (game 13ED: `0x31EA`, 40 records,
+`A,B: Byte; S: string[30]; F: Byte`; probe
+`recordfold_probe.py`, R1/R2). The shift also applies when
+the folded cluster tiles on its own but overlaps the table
+it contains: 17C6's 210-element stride-15 table moves to
+`0x46D0` (Words at +0/+2/+4, string[8] at +6), abutting
+the 0x457B string table. Direct word/string constants,
+scaled record-string assignments, and folded field reads
+render `G46D0[I - 1].F....`; the carved record
+supersedes the evidenced word/string cells that tile its
+extent, because those cells are the field evidence itself
+(probe R3). Main statements that touched those cells name
+the record fields too (`G4966` becomes
+`G46D0[44].F0002`), so the host declaration and every
+consumer agree. Direct writes keep `G31EA[I].F....`; folded
+scaled fields subtract one from the code counter, and
+Write rows name string and byte fields inside composed
+argument lists (13ED:004A/0468/328E/3466/3767, 17C6:0721).
 
 ## Caller frame locals as call arguments (TP 7.0)
 
@@ -1557,9 +1585,11 @@ string-table elements are valid far arguments (the shared
 `str_table_arm`), so 17C6:273F renders both
 `if TPD13ED.P3645('a', L1290) then` and
 `if TPD13ED.P3645('a', G457B[L514 - 200]) then`. Bodies
-that pass the shared linear then-block validator convert;
-Boolean call `or` chains (17C6:1AD0) and bodies with
-transfers past the join still stay BASM.
+that pass the shared linear then-block validator convert. A short
+`or` chain renders as `if F(a) or F(b) then`: the first call
+tests `or al, al ; jne body`, the last `or al, al ; je join`
+(probe BCT2 in probes/py/boolcall_probe.py; 17C6:1AD0). Bodies
+with transfers past the join still stay BASM.
 
 ## String-function results as chain operands (TP 7.0)
 
@@ -1597,6 +1627,44 @@ OTCHLAN 1F43 renders
 `A0 := '*' + TPD0CFB.G457B[L1038 - 200];`; 0D57 rises
 from 42/49 to 43/49; the unit stays parked, so linked
 bytes are unchanged.
+
+## Multi-arm table string chains (TP 7.0)
+
+A chain can open with a scaled table element and continue
+with more table, variable, and literal arms (probe EXPR9 in
+probes/py/strexpr_probe.py; 17C6:1AD0). The first arm still
+lowers through the copy definer; every later arm appends. The
+recognizer now accepts a table arm at both the definer and the
+tail, and the scaled-table grammar adds Word counters loaded
+into DI with `shl di, 1` (factor 2) or
+`mov si, di ; shl di, 1 ; add di, si` (factor 3). The 1AD0
+chain renders as
+`G46D0[L1281 - 1].F0006 := K0000[G586A] + K002E[G586C] + L1024 + K005B[W5870] + ';'`.
+
+## Folded record-string equality (TP 7.0)
+
+`if T[I].S = 'literal' then` on a 1-based record array lowers
+to the scaled arm, a code-literal pointer, the equality helper,
+and an inverted `jne`/`je` (probe EQB in
+probes/py/tableidx_probe.py; 17C6:1AD0). The condition row
+resolves the folded field through the record layout and checks
+the string capacity, so it can also write the field after the
+test. `TPD0CFB.G46D0[L1281 - 1].F0006 = 'le345;'` and the
+`ld345;` rewrite convert through this row.
+
+## Absolute data views park complete units
+
+Low DS tables and counters below the modeled host block can
+be named as unit-local absolute aliases (`K0000`, `K002E`,
+`K005B`, `W5870`) so the audit source reads naturally without
+allocating bytes. Turbo Pascal only accepts those views as
+`segment:offset`, which compiles to ES-relative accesses, not
+the artifact's direct DS form. A complete conversion that
+needs such a view therefore keeps its original OBJ and the
+full source rides the wrapper's audit comment
+(`Full reconstruction parked: N/N spans convert`). Linked
+bytes stay original; the census still reports the converted
+spans. 17C6:1AD0 is the first such unit (11/11 spans).
 
 ## Cross-unit function calls in expressions (TP 7.0)
 

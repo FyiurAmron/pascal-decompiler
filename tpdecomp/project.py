@@ -610,21 +610,30 @@ def _record_census(census: Dict[str, Tuple[int, int, Optional[str]]],
 
 
 def _audit_comment(source: str, converted: int, total: int,
-                   gate: Optional[str]) -> str:
+                   gate: Optional[str], parked_full: bool = False) -> str:
     """Partial reconstruction as audit comment text.
 
     `{` opens a comment through the next `}`, so content
     braces substitute to `]` (counted in the banner when
     nonzero) - the linked bytes never change either way.
-    Empty source yields the banner alone.
+    Empty source yields the banner alone. `parked_full` marks a
+    complete conversion kept OBJ-backed because its absolute
+    data view cannot link byte-identically.
     """
     changed = sum(line.count("{") + line.count("}")
                   for line in source.splitlines())
-    banner = (f"{{ Partial reconstruction: {converted}/{total} "
-              f"spans convert (first gate: {gate}); OBJ-backed "
-              f"audit copy, not compiled"
-              + (f"; braces substituted: {changed}" if changed else "")
-              + ". }")
+    if parked_full:
+        banner = (f"{{ Full reconstruction parked: {converted}/{total} "
+                  f"spans convert; absolute data view, OBJ-backed "
+                  f"audit copy, not compiled"
+                  + (f"; braces substituted: {changed}" if changed else "")
+                  + ". }")
+    else:
+        banner = (f"{{ Partial reconstruction: {converted}/{total} "
+                  f"spans convert (first gate: {gate}); OBJ-backed "
+                  f"audit copy, not compiled"
+                  + (f"; braces substituted: {changed}" if changed else "")
+                  + ". }")
     body = [line.replace("{", "[").replace("}", "]")
             for line in source.splitlines()]
     if not body:
@@ -1401,6 +1410,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     refined_items: Optional[List[Tuple[str, int, int]]] = None
     decoded_units: Dict[int, UnitSource] = {}
     partial_sources: Dict[int, Tuple[str, int, int, Optional[str]]] = {}
+    parked_full: Set[int] = set()
     # Recovered unit interfaces for declaration synthesis and
     # cross-unit callers: (paragraph, offset) -> (name, params
     # text, result or None, argument words, recovered slots),
@@ -1425,6 +1435,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 in emission.signatures:
             recovered_ifaces[(paragraph, off)] = (
                 name, header, funct, argwords, tuple(callee_slots))
+    record_layouts = None
     if global_items:
         carve_probe = not _no_carve
         candidates = []
@@ -1546,7 +1557,12 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             # doc-only demotions keep today's output exactly.
             entry = (census or {}).get(
                 code_units[paragraph][0] + ".PAS")
-            if entry is None or not 0 < entry[0] < entry[1]:
+            if entry is None:
+                return
+            full = entry[0] == entry[1]
+            if full and paragraph not in parked_full:
+                return
+            if not full and not 0 < entry[0] < entry[1]:
                 return
             if kinds.get(paragraph) != "unit" \
                     or paragraph in renamed_patch \
@@ -1567,7 +1583,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 dep_paras=frozenset(dependencies.get(paragraph, ())))
             if partial is not None:
                 partial_sources[paragraph] = (
-                    partial.source, entry[0], entry[1], entry[2])
+                    partial.source, entry[0], entry[1],
+                    None if full else entry[2])
                 _harvest_ifaces(paragraph, partial)
         # Entries TPC provides itself stay undeclared: the standard
         # files (application Texts are always Assigned; the pair never is)
@@ -1754,7 +1771,14 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if census is not None:
                 _record_census(census, code_units[paragraph][0],
                                data, paragraph, hits or [])
-            if emission is not None:
+            if emission is not None and emission.byte_unsafe:
+                # A complete conversion whose absolute data view
+                # cannot link byte-identically (see
+                # sweep_absolute_tables) keeps its OBJ; the full
+                # source rides the wrapper's audit comment.
+                parked_full.add(paragraph)
+                collect_partial(paragraph, deps)
+            elif emission is not None:
                 decoded_units[paragraph] = emission
                 _harvest_ifaces(paragraph, emission)
                 # Compiled statements: their cross-unit callees'
@@ -1954,7 +1978,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 + _init_tail(members, inits, unit_entries, kinds,
                              demoted, extra_publics)
                 + "".join(
-                    _audit_comment(*partial_sources[member])
+                    _audit_comment(partial_sources[member][0],
+                                   *partial_sources[member][1:],
+                                   parked_full=member in parked_full)
                     for member in members
                     if member in partial_sources)
             )
@@ -2032,7 +2058,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 + external_declarations
                 + _init_tail([start_para], inits, unit_entries, kinds,
                              demoted, extra_publics)
-                + (_audit_comment(*partial_sources[start_para])
+                + (_audit_comment(partial_sources[start_para][0],
+                                  *partial_sources[start_para][1:],
+                                  parked_full=start_para in parked_full)
                    if start_para in partial_sources else "")
             )
         objects[object_name] = make_binary_object(
@@ -2070,6 +2098,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               var_carve=(var_carve.cut, var_carve.model_end,
                                          host_name)
                               if var_carve is not None else None,
+                              record_layouts=record_layouts,
                               drop_padding=False)
     unit_sources = {stem: _fold_long_headers(source)
                     for stem, source in unit_sources.items()}

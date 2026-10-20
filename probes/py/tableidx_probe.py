@@ -6,7 +6,9 @@ for Insert-assign destinations and computed stores.
 Battery: array-of-string assign and element stores with a
 byte index in a far procedure, plus the shl-scaled word
 and record forms (`shl di,1`; `mov si,di; shl di,1;
-add di,si`) that carry word counters.
+add di,si`) that carry word counters. EQB pins the folded
+1-based record string equality against a literal, the
+shape row EQB consumes in 17C6:1AD0.
 """
 import sys
 sys.path.insert(0, "tests")
@@ -20,6 +22,7 @@ CANDS = {
     "W4": "program W4;\ntype R = record A, B: Word; end;\nvar T: array[0..9] of R;\nvar I: Word;\nprocedure F; far;\nbegin\n  T[I].A := I;\n  I := T[I].B;\n  if T[I].A = 5 then T[I].A := 6;\nend;\nbegin\n  I := 3;\n  F;\nend.\n",
     "W5": "program W5;\ntype R = record A: Byte; B: Word; end;\nvar T: array[0..9] of R;\nvar I: Word;\nprocedure F; far;\nbegin\n  T[I].A := 1;\n  T[I].B := I;\n  I := T[I].B;\nend;\nbegin\n  I := 3;\n  F;\nend.\n",
     "W6": "program W6;\nvar T: array[0..10] of string[30];\nvar S: string;\nprocedure F; far;\nvar I: Word;\nbegin\n  I := 205;\n  S := '*' + T[I - 200];\nend;\nbegin\n  F;\nend.\n",
+    "EQB": "program EQB;\ntype R = record A, B, C: Word; S: string[8]; end;\nvar T: array[1..210] of R;\nvar I: Word;\nprocedure F; far;\nbegin\n  if T[I].S = 'le345;' then T[I].S := 'ld345;';\nend;\nbegin\n  I := 3;\n  F;\nend.\n",
 }
 if __name__ == "__main__":
     out = dosbox.compile_all("7.01", CANDS)

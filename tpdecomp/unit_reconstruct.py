@@ -20,6 +20,7 @@ from .data_layout import (gap_filler_type, gap_filler_types,
 from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_chain, arith_cond_text,
                       arith_test, assign_call, assign_local_call, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
+                      frame_byte_const,
                       bytefed_cond, call_with_args, check_then_body,
                       close_call, trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
@@ -38,7 +39,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       repeat_exit_text,
                       shortenable_jump,
                       str_chain_arm, str_const_assign, indexed_str_assign,
-                      str_table_arm,
+                      str_table_arm, str_table_eq_cmp,
                       str_eq_cmp, str_expr_append, str_expr_calldef,
                       str_expr_chain,
                       str_expr_def, str_expr_tail, str_num_call,
@@ -78,6 +79,11 @@ class UnitSource:
     (see _SpanShapes.crossed): the bundle spells their externals
     with the recovered params only for units whose statements
     compile (decoded emissions), never audit-only partials."""
+    byte_unsafe: bool = False
+    """True when the source spells an absolute data view whose
+    linked code would not be byte-identical (see
+    sweep_absolute_tables): the unit stays OBJ-backed while the
+    converted source rides an audit comment."""
 
 
 @dataclass(frozen=True)
@@ -284,11 +290,21 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
     return fields, names, cursor - base
 
 
+def _var_text(ctx, offset: int, entry: Tuple[str, str]) -> str:
+    """Pascal text for a named variable.
+
+    Unit-local absolute aliases (see sweep_absolute_vars) stay
+    bare: they are declared by this unit, not by the host.
+    """
+    return entry[0] if offset in ctx.local_names \
+        else f"{ctx.prefix}{entry[0]}"
+
+
 def _byte_target(ctx, offset: int) -> Optional[str]:
     """Pascal name for a byte destination: scalar cell or array member."""
     entry = ctx.variables.get(offset)
     if entry is not None and entry[1] in ("byte", "shortint"):
-        return f"{ctx.prefix}{entry[0]}"
+        return _var_text(ctx, offset, entry)
     element = _array_element(ctx.arrays, offset)
     if element is None:
         return None
@@ -416,6 +432,13 @@ class _SpanCtx:
     # data offset -> (count, stride, elem kind, capacity)
     # for carved data tables (see sweep_data_tables):
     # indexed shapes stay dormant without a layout.
+    local_tables: FrozenSet[int] = frozenset()
+    # table bases that name unit-local absolute aliases (see
+    # sweep_absolute_tables): their text never takes the host
+    # prefix.
+    local_names: FrozenSet[int] = frozenset()
+    # counter offsets that name unit-local absolute aliases
+    # (see sweep_absolute_vars): same prefix rule as above.
     record_layouts: Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]] = field(
         default_factory=dict)
     # data offset -> (count, stride, fields) for carved
@@ -534,6 +557,131 @@ def _fold_call(opener: str, items: List[str], closer: str = ");",
     return lines
 
 
+def _record_field_at(ctx: _SpanCtx, addr: int
+                     ) -> Optional[Tuple[str, str, Optional[int]]]:
+    """(field text, kind, capacity) for a direct record-field address.
+
+    The carved host declares the record table from its actual
+    base; a direct field access therefore names element zero
+    or its address-derived element. Folded scaled accesses go
+    through _table_source_text instead.
+    """
+    for rec_base, (count, stride, fields) in ctx.record_layouts.items():
+        var = ctx.variables.get(rec_base)
+        if var is None or var[1] != "record" or not stride:
+            continue
+        rel = addr - rec_base
+        if not 0 <= rel < count * stride:
+            continue
+        index, off = divmod(rel, stride)
+        for field_off, kind, capacity in fields:
+            if field_off != off:
+                continue
+            text = f"{ctx.prefix}{var[0]}[{index}].F{off:04X}"
+            return text, kind, capacity
+    return None
+
+
+def _table_source_text(ctx: _SpanCtx, part: Tuple,
+                       capacity: Optional[int] = None) -> Optional[str]:
+    """Pascal text for one scaled string-table or record field.
+
+    `str_table_arm` leaves the folded base: a 1-based record
+    table folds one stride out of the address (game 13ED: the
+    first record sits at 0x31EA while the code adds 0x31C8), so
+    both the folded field base and the actual field base map to
+    the same element. Without a carved host record or table the
+    source stays unresolved. `capacity` asks for a destination
+    element of exactly that string capacity.
+    """
+    _, space, ident, adjust, factor, base = part
+    if space == "local":
+        entry = ctx.frame_locals.get(ident)
+        if entry is None or entry[1] not in ("byte", "word", "integer"):
+            return None
+        counter = entry[0]
+    else:
+        var = ctx.variables.get(ident)
+        if var is None or var[1] not in ("byte", "word", "integer"):
+            return None
+        counter = var[0] if ident in ctx.local_names \
+            else f"{ctx.prefix}{var[0]}"
+    index_text = counter
+    if adjust:
+        index_text = (f"{index_text} - {-adjust}" if adjust < 0
+                      else f"{index_text} + {adjust}")
+    for rec_base, (_, stride, fields) in ctx.record_layouts.items():
+        if stride != factor:
+            continue
+        var = ctx.variables.get(rec_base)
+        if var is None or var[1] != "record":
+            continue
+        for off, kind, cap in fields:
+            if kind != "string":
+                continue
+            if capacity is not None and cap != capacity:
+                continue
+            if base == rec_base + off - stride:
+                # A 1-based source array folds one stride out of
+                # the code address; the host declares [0..count-1].
+                folded = f"({index_text}) - 1" \
+                    if any(c in index_text for c in " +-") \
+                    else f"{index_text} - 1"
+                return f"{ctx.prefix}{var[0]}[{folded}].F{off:04X}"
+            if base == rec_base + off:
+                return f"{ctx.prefix}{var[0]}[{index_text}].F{off:04X}"
+    layout = ctx.table_layouts.get(base)
+    var = ctx.variables.get(base)
+    if layout is None or layout[1] != factor or layout[2] != "string" \
+            or var is None or var[1] != "table":
+        return None
+    if capacity is not None and layout[3] != capacity:
+        return None
+    name = var[0] if base in ctx.local_tables else f"{ctx.prefix}{var[0]}"
+    return f"{name}[{index_text}]"
+
+
+def _table_field_text(ctx: _SpanCtx, group: Tuple) -> Optional[str]:
+    """Pascal text for a scaled record byte/word used as Write value."""
+    _, space, ident, adjust, factor, addbase, fd, width, explicit = group
+    if explicit:
+        return None
+    if space == "local":
+        entry = ctx.frame_locals.get(ident)
+        if entry is None or entry[1] not in ("byte", "word", "integer"):
+            return None
+        counter = entry[0]
+    else:
+        var = ctx.variables.get(ident)
+        if var is None or var[1] not in ("byte", "word", "integer"):
+            return None
+        counter = _var_text(ctx, ident, var)
+    if adjust:
+        counter = (f"{counter} - {-adjust}" if adjust < 0
+                   else f"{counter} + {adjust}")
+    field_addr = fd + (addbase or 0)
+    for rec_base, (_, stride, fields) in ctx.record_layouts.items():
+        if stride != factor:
+            continue
+        var = ctx.variables.get(rec_base)
+        if var is None or var[1] != "record":
+            continue
+        for off, kind, _ in fields:
+            if (width == 1 and kind != "byte") \
+                    or (width == 2 and kind != "word"):
+                continue
+            if field_addr == rec_base + off - stride:
+                index = f"({counter}) - 1" \
+                    if any(c in counter for c in " +-") \
+                    else f"{counter} - 1"
+            elif field_addr == rec_base + off:
+                index = counter
+            else:
+                continue
+            return f"{ctx.prefix}{var[0]}[{index}].F{off:04X}"
+    return None
+
+
 def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                   is_writeln: bool, instructions: Sequence[Insn],
                   order: List[int]) -> Optional[List[str]]:
@@ -620,6 +768,16 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                     return None
                 items.append(text)
             args.append(f"P{target:04X}({', '.join(items)})")
+        elif kind == "table":
+            text = _table_source_text(ctx, group)
+            if text is None:
+                return None
+            args.append(text)
+        elif kind == "tablefield":
+            text = _table_field_text(ctx, group)
+            if text is None:
+                return None
+            args.append(text)
         elif kind == "char":
             args.append(_pas_string_literal(bytes([group[1]])))
         else:
@@ -1685,6 +1843,41 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.conds[first.addr] = (target, statement, header_stop)
         return ("commit", stop)
 
+    def attempt_str_eq_table(pos):
+        # A scaled table or record string field compared
+        # against a code literal (see str_table_eq_cmp). The
+        # side resolves through the same sweep layouts as
+        # Write and expression rows; folded record fields
+        # subtract one from the code counter. Simple
+        # then-header shape only; goto/far variants stay for
+        # later rows.
+        first = instructions[pos]
+        try:
+            cond = str_table_eq_cmp(instructions, pos, ctx.helpers)
+        except Exception:
+            cond = None
+        if cond is None:
+            return "next"
+        part, literal, target, byte_length, text = cond
+        side = _table_source_text(ctx, part)
+        if side is None:
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None or not note_literal(literal):
+            return "abort"
+        header_stop = instructions[stop - 1].end
+        if target <= header_stop:
+            return "next"
+        if target != ctx.body_end and target not in by_addr:
+            return "abort"
+        statement = (f"  if {side} {text} "
+                     f"{_pas_string_literal(ctx.record_text[literal])} then")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.conds[first.addr] = (target, statement, header_stop)
+        return ("commit", stop)
+
     def attempt_arith_if(pos):
         first = instructions[pos]
         # A computed compare (`10 * V rel W`, `(A - N) rel B`)
@@ -2183,11 +2376,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 if opos < pos and mid > pos:
                     return "next"
         if dst_kind == "mov":
-            var = ctx.variables.get(dst)
-            if var is None or var[1] != "string" \
-                    or ctx.string_caps.get(dst, 0xFF) != maxlen:
+            record = _record_field_at(ctx, dst)
+            if record is not None:
+                target, kind, capacity = record
+                if kind != "string" or capacity != maxlen:
+                    return "next"
+                dest = target
+            else:
+                var = ctx.variables.get(dst)
+                if var is None or var[1] != "string" \
+                        or ctx.string_caps.get(dst, 0xFF) != maxlen:
+                    return "next"
+                dest = f"{ctx.prefix}{var[0]}"
+        elif dst_kind == "table":
+            dest = _table_source_text(ctx, dst, maxlen)
+            if dest is None:
                 return "next"
-            dest = f"{ctx.prefix}{var[0]}"
         else:
             resolved = _frame_string(dst)
             if resolved is None:
@@ -2240,24 +2444,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 rendered.append(
                     f"P{target:04X}({', '.join(texts)})")
             elif part[0] == "table":
-                _, space, ident, adjust, factor, base = part
-                layout = ctx.table_layouts.get(base)
-                variable = ctx.variables.get(base)
-                if layout is None or layout[1] != factor \
-                        or layout[2] != "string" \
-                        or variable is None or variable[1] != "table":
+                text = _table_source_text(ctx, part)
+                if text is None:
                     return "next"
-                counter_text = _counter_text(space, ident)
-                if counter_text is None:
-                    return "next"
-                if adjust:
-                    index_text = (f"{counter_text} - {-adjust}"
-                                  if adjust < 0
-                                  else f"{counter_text} + {adjust}")
-                else:
-                    index_text = counter_text
-                rendered.append(
-                    f"{ctx.prefix}{variable[0]}[{index_text}]")
+                rendered.append(text)
             else:
                 src_text = _str_src_text(part[1], part[2])
                 if src_text is None:
@@ -2276,6 +2466,46 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
         return ("commit", stop)
+
+    def attempt_record_str_assign(pos):
+        first = instructions[pos]
+        try:
+            lit = str_chain_arm(instructions, pos)
+            dest = str_chain_arm(instructions, pos + 3)
+        except Exception:
+            return "next"
+        if lit is None or lit[0] != "lit" \
+                or dest is None or dest[0] != "mov":
+            return "next"
+        stop = pos + 6
+        if stop + 3 > len(instructions):
+            return "next"
+        mov_ax, push_ax, call = instructions[stop:stop + 3]
+        if mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+                or mov_ax.reloc or push_ax.raw != b"\x50" \
+                or push_ax.reloc or call.mnemonic != "lcall" \
+                or call.far_call is None:
+            return "next"
+        shape = ctx.helpers.get(call.far_call[1])
+        if shape is None or shape.name != "str_insert":
+            return "next"
+        maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+        field = _record_field_at(ctx, dest[1])
+        if field is None:
+            return "next"
+        target, kind, capacity = field
+        if kind != "string" or capacity != maxlen:
+            return "next"
+        literal = ctx.record_text.get(lit[1])
+        if literal is None or not note_literal(lit[1]):
+            return "next"
+        statement = f"  {target} := {_pas_string_literal(literal)};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop + 3))
+        found.flats[first.addr] = (instructions[stop + 2].end,
+                                   [statement])
+        return ("commit", stop + 3)
 
     def _counter_text(space: str, ident: int) -> Optional[str]:
         # Index-counter spelling shared by the indexed
@@ -2310,26 +2540,60 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         stop = take(pos, byte_length)
         if stop is None:
             return "next"
-        layout = ctx.table_layouts.get(base)
-        if layout is None or layout[1] != factor:
-            return "next"
-        count, _, elem, capacity = layout
-        if elem != "string" or capacity != maxlen:
-            return "next"
-        variable = ctx.variables.get(base)
-        if variable is None or variable[1] != "table":
-            return "next"
         index_text = _counter_text(counter[0], counter[1])
-        if index_text is None or not note_literal(literal):
+        if index_text is None:
             return "next"
-        statement = (f"  {ctx.prefix}{variable[0]}[{index_text}] := "
-                     f"{_pas_string_literal(ctx.record_text[literal])};")
-        if len(statement) > _STATEMENT_CAP:
-            return "next"
-        consumed.update(range(pos, stop))
-        found.flats[first.addr] = (instructions[stop - 1].end,
-                                   [statement])
-        return ("commit", stop)
+        layout = ctx.table_layouts.get(base)
+        if layout is not None and layout[1] == factor:
+            count, _, elem, capacity = layout
+            if elem != "string" or capacity != maxlen:
+                return "next"
+            variable = ctx.variables.get(base)
+            if variable is None or variable[1] != "table":
+                return "next"
+            if not note_literal(literal):
+                return "next"
+            statement = (
+                f"  {ctx.prefix}{variable[0]}[{index_text}] := "
+                f"{_pas_string_literal(ctx.record_text[literal])};")
+            if len(statement) > _STATEMENT_CAP:
+                return "next"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end,
+                                       [statement])
+            return ("commit", stop)
+        # A scaled record string field: the swept base may fold
+        # one stride out of the code address (see
+        # _table_source_text), so subtract the folded element.
+        for rec_base, (_, stride, fields) in ctx.record_layouts.items():
+            if stride != factor:
+                continue
+            variable = ctx.variables.get(rec_base)
+            if variable is None or variable[1] != "record":
+                continue
+            for off, kind, capacity in fields:
+                if kind != "string" or capacity != maxlen:
+                    continue
+                folded = base == rec_base + off - stride
+                if not (folded or base == rec_base + off):
+                    continue
+                target = index_text
+                if folded:
+                    target = f"({target}) - 1" \
+                        if any(c in target for c in " +-") \
+                        else f"{target} - 1"
+                if not note_literal(literal):
+                    return "next"
+                statement = (
+                    f"  {ctx.prefix}{variable[0]}[{target}].F{off:04X} := "
+                    f"{_pas_string_literal(ctx.record_text[literal])};")
+                if len(statement) > _STATEMENT_CAP:
+                    return "next"
+                consumed.update(range(pos, stop))
+                found.flats[first.addr] = (instructions[stop - 1].end,
+                                           [statement])
+                return ("commit", stop)
+        return "next"
 
     def attempt_str_num(pos):
         first = instructions[pos]
@@ -2598,6 +2862,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if assign is None:
             return "next"
         var_off, literal, maxlen, byte_length = assign
+        record = _record_field_at(ctx, var_off)
+        if record is not None:
+            target, kind, capacity = record
+            if kind != "string" or capacity != maxlen:
+                return "skip"
+            stop = take(pos, byte_length)
+            if stop is None or not note_literal(literal):
+                return "abort"
+            statement = f"  {target} := " \
+                        f"{_pas_string_literal(ctx.record_text[literal])};"
+            if len(statement) > _STATEMENT_CAP:
+                return "abort"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (
+                instructions[stop - 1].end, [statement])
+            return ("commit", stop)
         if ctx.string_caps.get(var_off, 0xFF) != maxlen:
             # Only capacity-evidenced destinations convert
             # (see sweep_string_capacities): anything else is
@@ -3659,7 +3939,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or variable[1] not in ("word", "integer"):
             # Unnameable operands stay BASM (see long_arith_assign).
             return "skip"
-        statement = f"  {ctx.prefix}{variable[0]} := 0;"
+        statement = f"  {_var_text(ctx, offset, variable)} := 0;"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
@@ -3685,7 +3965,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             value = arg
             if entry[1] == "integer" and value >= 0x8000:
                 value -= 0x10000
-            rhs = f"{ctx.prefix}{sentry[0]} {op} {value}"
+            rhs = f"{_var_text(ctx, src, sentry)} {op} {value}"
         else:
             aentry = ctx.variables.get(arg)
             if aentry is None or aentry[1] not in ("word", "integer"):
@@ -3696,8 +3976,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 # TPC (probe ARTOP3), so only same-kind pairs
                 # reproduce these bytes; the rest stay BASM.
                 return "skip"
-            rhs = f"{ctx.prefix}{sentry[0]} {op} {ctx.prefix}{aentry[0]}"
-        statement = f"  {ctx.prefix}{entry[0]} := {rhs};"
+            rhs = (f"{_var_text(ctx, src, sentry)} {op} "
+                   f"{_var_text(ctx, arg, aentry)}")
+        statement = f"  {_var_text(ctx, dst, entry)} := {rhs};"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
@@ -3708,6 +3989,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if hit is None:
             return "next"
         offset, value = hit
+        record = _record_field_at(ctx, offset)
+        if record is not None:
+            target, kind, _ = record
+            if kind != "word":
+                return "skip"
+            found.flats[first.addr] = (
+                first.end, [f"  {target} := {value};"])
+            consumed.add(pos)
+            return ("commit", pos + 1)
         variable = ctx.variables.get(offset)
         if variable is not None and variable[1] == "longint":
             # A low half store through a longint variable: only
@@ -3718,7 +4008,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             # compile to C7 /0); halves hold raw values, so no
             # Integer sign adjustment applies.
             found.flats[first.addr] = (
-                first.end, [f"  Word({ctx.prefix}{variable[0]}) := "
+                first.end, [f"  Word({_var_text(ctx, offset, variable)}) := "
                             f"{value};"])
             consumed.add(pos)
             return ("commit", pos + 1)
@@ -3727,7 +4017,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if variable[1] == "integer" and value >= 0x8000:
             value -= 0x10000
         found.flats[first.addr] = (
-            first.end, [f"  {ctx.prefix}{variable[0]} := {value};"])
+            first.end, [f"  {_var_text(ctx, offset, variable)} := {value};"])
         consumed.add(pos)
         return ("commit", pos + 1)
 
@@ -3738,8 +4028,40 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         except Exception:
             bhit = None
         if bhit is None:
-            return "next"
+            try:
+                frame_hit = frame_byte_const(first)
+            except Exception:
+                frame_hit = None
+            if frame_hit is None:
+                return "next"
+            depth, value, _ = frame_hit
+            entry = ctx.frame_locals.get(depth)
+            if entry is None:
+                return "skip"
+            if entry[1] == "string" and value == 0:
+                statement = f"  {entry[0]} := '';"
+            elif entry[1] in ("byte", "boolean"):
+                text = ("True" if value else "False") \
+                    if entry[1] == "boolean" else str(value)
+                statement = f"  {entry[0]} := {text};"
+            else:
+                return "skip"
+            found.flats[first.addr] = (first.end, [statement])
+            consumed.add(pos)
+            return ("commit", pos + 1)
         offset, value = bhit
+        record = _record_field_at(ctx, offset)
+        if record is not None:
+            target, kind, _ = record
+            if kind == "string" and value == 0:
+                statement = f"  {target} := '';"
+            elif kind == "byte":
+                statement = f"  {target} := {value};"
+            else:
+                return "skip"
+            found.flats[first.addr] = (first.end, [statement])
+            consumed.add(pos)
+            return ("commit", pos + 1)
         variable = ctx.variables.get(offset)
         if value == 0 and variable is not None \
                 and variable[1] == "string":
@@ -3747,7 +4069,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             # byte (probe SEMP).
             found.flats[first.addr] = (
                 first.end,
-                [f"  {ctx.prefix}{variable[0]} := '';"])
+                [f"  {_var_text(ctx, offset, variable)} := '';"])
             consumed.add(pos)
             return ("commit", pos + 1)
         target = _byte_target(ctx, offset)
@@ -3863,18 +4185,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
-    def attempt_bool_call_if(pos):
-        # `if F(args) then body` with a recovered Boolean
-        # callee: argument setup, call, `or al, al`, and a
-        # short je/jne over the then body (probe FUNCRES
-        # compiles `if FB(100) then G := 1;` to this shape).
-        # Same- and cross-unit callees share call_with_args;
-        # the shared linear then-block validator keeps bodies
-        # with transfers out. Weak like the other if rows.
+    def resolve_bool_call(pos):
+        """(target, args, bytes, slots, name, crossed) or None.
+
+        Shared by the single-call and or-chain rows: same- and
+        cross-unit Boolean callees, signature-backed only.
+        """
         if not (ctx.params or ctx.cross_slots) \
                 or pos >= len(instructions):
-            return "next"
-        first = instructions[pos]
+            return None
         try:
             hit = call_with_args(instructions, pos, span_set,
                                  ret_of, ctx.paragraph,
@@ -3882,7 +4201,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         except Exception:
             hit = None
         if hit is None:
-            return "next"
+            return None
         target, args, byte_length = hit
         crossed = None
         if target >= 1 << 16:
@@ -3892,7 +4211,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             result = ctx.cross_results.get((seg, off))
             if slots is None or callee is None or result != "Boolean" \
                     or off not in ctx.entries.get(seg, {}):
-                return "next"
+                return None
             crossed = (seg, off)
         else:
             slots = ctx.params.get(target)
@@ -3902,11 +4221,47 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if slots is None or result != "Boolean" \
                     or (target not in observed
                         and target >= ctx.body_start - 3):
-                return "next"
+                return None
         declarable = [s for s in slots
                       if not s.is_link and not s.is_result]
         if len(declarable) != len(args):
+            return None
+        return target, args, byte_length, declarable, callee, crossed
+
+    def render_bool_call(callee, args, declarable):
+        """Call text, or None after rolling back noted literals."""
+        mark = len(found.order)
+        items: List[str] = []
+        for slot, (kind, pushes, start) in zip(declarable, args):
+            if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
+                    or (slot.size in (4, 6)
+                        and (kind, pushes) not in (("far", 2),
+                                                   ("table", 2))):
+                del found.order[mark:]
+                return None
+            text = _param_arg_text(
+                instructions, start, slot, ctx.variables,
+                ctx.record_text, ctx.prefix, found.order,
+                ctx.frame_locals, ctx.slots, ctx.table_layouts)
+            if text is None:
+                del found.order[mark:]
+                return None
+            items.append(text)
+        return f"{callee}({', '.join(items)})"
+
+    def attempt_bool_call_if(pos):
+        # `if F(args) then body` with a recovered Boolean
+        # callee: argument setup, call, `or al, al`, and a
+        # short je/jne over the then body (probe FUNCRES
+        # compiles `if FB(100) then G := 1;` to this shape).
+        # Same- and cross-unit callees share call_with_args;
+        # the shared linear then-block validator keeps bodies
+        # with transfers out. Weak like the other if rows.
+        first = instructions[pos]
+        got = resolve_bool_call(pos)
+        if got is None:
             return "next"
+        target, args, byte_length, declarable, callee, crossed = got
         call_stop = take(pos, byte_length)
         if call_stop is None or call_stop + 1 >= len(instructions):
             return "next"
@@ -3928,33 +4283,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                            ctx.body_end, by_addr, jumpers,
                            jumpers) is None:
             return "next"
-        mark = len(found.order)
-        items: List[str] = []
-        ok = True
-        for slot, (kind, pushes, start) in zip(declarable, args):
-            if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
-                    or (slot.size in (4, 6)
-                        and (kind, pushes) not in (("far", 2),
-                                                   ("table", 2))):
-                ok = False
-                break
-            text = _param_arg_text(
-                instructions, start, slot, ctx.variables,
-                ctx.record_text, ctx.prefix, found.order,
-                ctx.frame_locals, ctx.slots, ctx.table_layouts)
-            if text is None:
-                ok = False
-                break
-            items.append(text)
-        if not ok:
-            del found.order[mark:]
+        call_text = render_bool_call(callee, args, declarable)
+        if call_text is None:
             return "next"
-        call_text = f"{callee}({', '.join(items)})"
         if jump.mnemonic == "jne":
             call_text = f"not {call_text}"
         statement = f"  if {call_text} then"
         if len(statement) > _STATEMENT_CAP:
-            del found.order[mark:]
             return "next"
         spans = [(addr, stop2) for addr, (stop2, _)
                  in found.flats.items()]
@@ -3972,6 +4307,91 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         consumed.update(range(pos, stop))
         found.conds[first.addr] = (join, statement, header_stop)
         if crossed is not None:
+            found.crossed.add(crossed)
+        return ("commit", stop)
+
+    def attempt_bool_call_or(pos):
+        # `if F1(args) or F2(args) then body` with recovered
+        # Boolean callees (game 17C6:1AD0): each call tests its
+        # AL result with `or al, al`; every call but the last
+        # jumps to the body on true, and the last jumps past the
+        # body on false. Probe BCT2 in
+        # probes/py/boolcall_probe.py compiles the two-call chain
+        # to exactly this pair of transfers.
+        if pos >= len(instructions):
+            return "next"
+        first = instructions[pos]
+        mark = len(found.order)
+        calls: List[str] = []
+        crossed_all: List[Tuple[int, int]] = []
+        cur = pos
+        body = None
+        join = None
+        stop = None
+        while True:
+            got = resolve_bool_call(cur)
+            if got is None:
+                del found.order[mark:]
+                return "next"
+            target, args, byte_length, declarable, callee, crossed = got
+            call_stop = take(cur, byte_length)
+            if call_stop is None or call_stop + 1 >= len(instructions):
+                del found.order[mark:]
+                return "next"
+            test, jump = instructions[call_stop], instructions[call_stop + 1]
+            if test.raw != b"\x08\xc0" or test.reloc \
+                    or jump.reloc or len(jump.raw) != 2 \
+                    or jump.mnemonic not in ("je", "jne") \
+                    or jump.branch_target is None:
+                del found.order[mark:]
+                return "next"
+            text = render_bool_call(callee, args, declarable)
+            if text is None:
+                del found.order[mark:]
+                return "next"
+            calls.append(text)
+            if crossed is not None:
+                crossed_all.append(crossed)
+            stop = call_stop + 2
+            if jump.mnemonic == "jne":
+                if body is None:
+                    body = jump.branch_target
+                elif jump.branch_target != body:
+                    del found.order[mark:]
+                    return "next"
+                cur = stop
+                continue
+            join = jump.branch_target
+            break
+        if len(calls) < 2 or body is None or join is None:
+            del found.order[mark:]
+            return "next"
+        if stop >= len(instructions):
+            body_start = ctx.body_end
+        else:
+            body_start = instructions[stop].addr
+        if body != body_start:
+            del found.order[mark:]
+            return "next"
+        header_stop = instructions[stop - 1].end
+        if join <= header_stop:
+            del found.order[mark:]
+            return "next"
+        if join != ctx.body_end and join not in by_addr:
+            del found.order[mark:]
+            return "next"
+        if check_then_body(instructions, pos, stop - pos, join,
+                           ctx.body_end, by_addr, jumpers,
+                           jumpers) is None:
+            del found.order[mark:]
+            return "next"
+        header = _fold_call("  if ", calls, " then", " or")
+        if any(len(line) > _STATEMENT_CAP for line in header):
+            del found.order[mark:]
+            return "next"
+        consumed.update(range(pos, stop))
+        found.conds[first.addr] = (join, "\n".join(header), header_stop)
+        for crossed in crossed_all:
             found.crossed.add(crossed)
         return ("commit", stop)
 
@@ -4158,7 +4578,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("far_and", attempt_far_and),
         ("str_eq", attempt_str_eq),
         ("str_eq_local", attempt_str_eq_local),
+        ("str_eq_table", attempt_str_eq_table),
         ("bool_call_if", attempt_bool_call_if),
+        ("bool_call_or", attempt_bool_call_or),
         ("param_cond", attempt_param_cond),
         ("num_if", attempt_num_if),
         ("local_if", attempt_local_if),
@@ -4174,6 +4596,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_assign", attempt_str_assign),
         ("lea_assign", attempt_lea_assign),
         ("indexed_assign", attempt_indexed_assign),
+        ("record_str_assign", attempt_record_str_assign),
         ("str_num", attempt_str_num),
         ("expr_chain", attempt_expr_chain),
         ("ptr_assign", attempt_ptr_assign),
@@ -5302,11 +5725,102 @@ def _carve_table_cells(
 
     Item 6 statement catalog. Deterministic in (items,
     tables, records): every decoded unit carves the same
-    cells. A table or record table carves only from
-    covering filler or bytes runs with exact tiling;
-    anything else stays whatever it was, and its rows stay
-    dormant. Table and record extents must not overlap.
+    cells. A table carves only from covering filler or bytes
+    runs with exact tiling; anything else stays whatever it
+    was, and its rows stay dormant. A string-bearing record
+    also supersedes the evidenced scalar/string cells that
+    tile its exact extent (the same cluster evidence that
+    proves its fields), so a folded 1-based table whose
+    direct field accesses split the data model still
+    declares (game 0x46D0); word-only records keep their
+    scalar names. A Text cell or another table/record inside
+    the extent vetoes the overlay. Table and record extents
+    must not overlap.
     """
+    table_spans = [(base, base + count * stride)
+                   for base, (count, stride, _, _) in tables.items()]
+    record_spans = [(base, base + count * stride)
+                    for base, (count, stride, _) in records.items()]
+
+    def overlaps(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
+        return a[0] < b[1] and b[0] < a[1]
+
+    overlay_kinds = {"filler", "bytes", "shbytes", "byte", "shortint",
+                     "word", "integer", "longint", "string", "pointer"}
+    trim_kinds = {"filler", "bytes", "shbytes"}
+
+    def record_cover(base: int, end: int
+                     ) -> Optional[List[Tuple[str, int, int]]]:
+        """Items tiling one record extent, or None.
+
+        Every item must be a kind the record layout can
+        supersede; a partial item at either edge must be a
+        plain filler/bytes run the carve can split.
+        """
+        first = next((n for n, (_, o, s) in enumerate(items)
+                      if o + s > base), None)
+        if first is None:
+            return None
+        cover: List[Tuple[str, int, int]] = []
+        pos = base
+        n = first
+        while pos < end:
+            if n >= len(items):
+                return None
+            kind, off, size = items[n]
+            if off > pos or off + size <= pos:
+                return None
+            if kind not in overlay_kinds:
+                return None
+            if (off < base or off + size > end) \
+                    and kind not in trim_kinds:
+                return None
+            cover.append((kind, off, size))
+            pos = min(end, off + size)
+            n += 1
+        return cover
+
+    overlays = []
+    for base, (count, stride, fields) in sorted(records.items()):
+        # A string field cannot be spelled by its split scalar
+        # cells: the record must supersede them to be usable.
+        # Word-only records stay compatible with the existing
+        # scalar names (main's 0x58CA keeps G58D0/G58D2).
+        if not any(kind == "string" for _, kind, _ in fields):
+            continue
+        span = (base, base + count * stride)
+        if any(overlaps(span, other) for other in table_spans):
+            continue
+        if sum(1 for other in record_spans
+               if overlaps(span, other)) != 1:
+            continue
+        cover = record_cover(*span)
+        if cover is not None:
+            overlays.append((span, cover))
+
+    if overlays:
+        source = list(items)
+        merged: List[Tuple[str, int, int]] = []
+        pos = 0
+        for (base, end), cover in overlays:
+            while pos < len(source) \
+                    and source[pos][1] + source[pos][2] <= base:
+                merged.append(source[pos])
+                pos += 1
+            if pos < len(source) and source[pos][1] < base:
+                kind, off, size = source[pos]
+                merged.append((kind, off, base - off))
+                source[pos] = (kind, base, off + size - base)
+            while pos < len(source) and source[pos][1] < end:
+                kind, off, size = source[pos]
+                if off + size > end:
+                    source[pos] = (kind, end, off + size - end)
+                    break
+                pos += 1
+            merged.append(("filler", base, end - base))
+        merged.extend(source[pos:])
+        items = merged
+
     carved: List[Tuple[str, int, int]] = []
     for kind, off, size in items:
         if kind not in ("filler", "bytes"):
@@ -5636,6 +6150,76 @@ def _loop_bound_after(body: Sequence["Insn"], end: int,
     return None
 
 
+def sweep_absolute_tables(data: bytes, paragraph: int, limit: int,
+                          known: Set[int]
+                          ) -> Dict[int, Tuple[int, int]]:
+    """Absolute string-table views below the host var block.
+
+    A unit can index linked typed constants at low DS offsets
+    (game 17C6:1AD0 uses the TPD1CDD keyboard tables at
+    0000h/002Eh/005Bh). They allocate no source bytes and the
+    host block starts after them, so a unit-local `absolute`
+    alias reproduces the same addresses without shifting the
+    layout. Sweep every scaled source arm in the unit's spans;
+    a base below `limit` that is neither a carved table nor a
+    record becomes an alias with the code's own stride. Counts
+    cover through the host block boundary (bounds are not
+    checked in the emitted build); a base seen with two
+    different strides is left alone.
+    """
+    uses: Dict[int, Optional[int]] = {}
+    for _, _, instructions in _unit_span_bodies(data, paragraph):
+        for pos in range(len(instructions)):
+            table = str_table_arm(instructions, pos)
+            if table is None:
+                continue
+            part, _ = table
+            _, _, _, _, factor, base = part
+            if factor < 2 or base >= limit or base in known:
+                continue
+            if base in uses and uses[base] != factor:
+                uses[base] = None
+            else:
+                uses.setdefault(base, factor)
+    out: Dict[int, Tuple[int, int]] = {}
+    for base, factor in sorted(uses.items()):
+        if factor is None:
+            continue
+        count = max(1, (limit - base) // factor)
+        out[base] = (count, factor)
+    return out
+
+
+def sweep_absolute_vars(data: bytes, paragraph: int,
+                        variables: Dict[int, Tuple[str, str]]
+                        ) -> Dict[int, Tuple[str, str, str]]:
+    """Unit-local absolute aliases for unnamed table counters.
+
+    A scaled source's counter can live in a host gap that the
+    main-side layout does not name (game 17C6:1AD0's Word
+    counter at 5870h). The unit declares its own absolute view
+    instead: no bytes allocate, and the host gap declaration
+    stays untouched. Returns offset -> (name, kind, type).
+    """
+    out: Dict[int, Tuple[str, str, str]] = {}
+    for _, _, instructions in _unit_span_bodies(data, paragraph):
+        for pos in range(len(instructions)):
+            table = str_table_arm(instructions, pos)
+            if table is None:
+                continue
+            part, _ = table
+            _, space, ident, _, _, _ = part
+            if space != "global" or ident in variables or ident in out:
+                continue
+            first = instructions[pos]
+            byte = first.raw[:1] == b"\xa0" \
+                or first.raw[:2] in (b"\x8a\x86", b"\x8a\x46")
+            kind, typename = ("byte", "Byte") if byte else ("word", "Word")
+            out[ident] = (f"{'B' if byte else 'W'}{ident:04X}",
+                          kind, typename)
+    return out
+
+
 def sweep_record_tables(
         data: bytes, paragraphs: Sequence[int],
         main_insns: Sequence["Insn"],
@@ -5655,9 +6239,15 @@ def sweep_record_tables(
     exactly from offset zero (byte 1, word 2, pointer 4,
     string capacity + 1 with explicit capacity), a bound
     counter sizes it, and its extent overlaps neither the
-    unanimous tables nor a fellow cluster. Single-anchor
-    clusters stay with the unanimous path. Rows decline
-    without a layout instead of guessing shapes.
+    unanimous tables nor a fellow cluster. A 1-based source
+    array folds one stride out of every code address; when
+    the folded cluster does not tile but direct field
+    accesses confirm the next stride's base, the layout
+    shifts there, uses the maximum bound as the count, and
+    supersedes the folded string table it contains (game
+    13ED:0x31EA). Single-anchor clusters stay with the
+    unanimous path. Rows decline without a layout instead
+    of guessing shapes.
     Returns base -> (count, stride, ((off, kind, capacity),
     ...)) with fields in offset order.
     """
@@ -5736,6 +6326,45 @@ def sweep_record_tables(
                     bound = counts[counter]
                 if bound is not None:
                     cell["bounds"].append(bound)  # type: ignore[union-attrs]
+    direct_bytes: Set[int] = set()
+    direct_words: Set[int] = set()
+    direct_strings: Dict[int, int] = {}
+    for _, body in scoped:
+        for pos, ins in enumerate(body):
+            if ins.reloc:
+                continue
+            match = re.search(r"\[(0x[0-9a-f]+)\]", ins.text)
+            if match is not None:
+                addr = int(match.group(1), 16)
+                if "byte ptr" in ins.text:
+                    direct_bytes.add(addr)
+                elif "word ptr" in ins.text:
+                    direct_words.add(addr)
+            if pos + 5 < len(body):
+                window = body[pos:pos + 6]
+                mov, push_ds, push_di, size, push_size, call = window
+                if mov.raw[:1] == b"\xbf" and len(mov.raw) == 3 \
+                        and not mov.reloc and push_ds.raw == b"\x1e" \
+                        and push_di.raw == b"\x57" \
+                        and size.raw[:1] == b"\xb8" \
+                        and len(size.raw) == 3 and not size.reloc \
+                        and push_size.raw == b"\x50" \
+                        and call.mnemonic == "lcall" \
+                        and call.far_call is not None:
+                    shape = helpers.get(call.far_call[1])
+                    if shape is not None and shape.name == "str_insert":
+                        direct_strings[int.from_bytes(mov.raw[1:3],
+                                                      "little")] = \
+                            int.from_bytes(size.raw[1:3], "little")
+
+    def folded_table(actual: int, off: int, factor: int) -> Optional[int]:
+        base = actual + off - factor
+        layout = tables.get(base)
+        if layout is None or layout[1] != factor \
+                or layout[2] != "string":
+            return None
+        return base
+
     other = sorted(
         (base, base + count * stride)
         for base, (count, stride, _, _) in tables.items())
@@ -5756,49 +6385,108 @@ def sweep_record_tables(
             if len(cluster) < 2:
                 continue
             base = cluster[0]
-            offsets: List[Tuple[int, str, Optional[int]]] = []
-            ok = True
-            for anchor in cluster:
-                cell = fields[(factor, anchor)]
-                if not cell["bounds"] or len(cell["elems"]) != 1:  # type: ignore[union-attrs]
-                    ok = False
-                    break
-                kind, capacity = next(iter(cell["elems"]))  # type: ignore[union-attrs]
-                offsets.append((anchor - base, kind, capacity))  # type: ignore[arg-type]
-            if not ok:
+            cells = [(anchor, fields[(factor, anchor)])
+                     for anchor in cluster]
+            if any(not cell["bounds"] for _, cell in cells):
                 continue
-            offsets.sort()
-            if offsets[0][0] != 0:
+            bound_vals = [b for _, cell in cells for b in cell["bounds"]]
+
+            def tile(actual: int, shifted: bool
+                     ) -> Optional[List[Tuple[int, str, Optional[int]]]]:
+                offsets: List[Tuple[int, str, Optional[int]]] = []
+                direct_hits = 0
+                for anchor, cell in cells:
+                    off = anchor - base
+                    elems = set(cell["elems"])
+                    if shifted and "string" in {kind for kind, _ in elems}:
+                        elems = {(kind, cap) for kind, cap in elems
+                                 if kind == "string"}
+                    if len(elems) != 1:
+                        return None
+                    kind, capacity = next(iter(elems))
+                    addr = actual + off
+                    if kind == "byte":
+                        if shifted and addr in direct_bytes:
+                            direct_hits += 1
+                    elif kind == "word":
+                        if shifted and addr in direct_words:
+                            direct_hits += 1
+                    elif kind == "pointer":
+                        if shifted and addr in direct_words:
+                            direct_hits += 1
+                    elif kind == "string":
+                        if shifted:
+                            if addr in direct_strings:
+                                capacity = direct_strings[addr]
+                                direct_hits += 1
+                            elif capacity == factor - 1:
+                                return None
+                        if capacity is None:
+                            return None
+                    else:
+                        return None
+                    offsets.append((off, kind, capacity))
+                offsets.sort()
+                if not offsets or offsets[0][0] != 0:
+                    return None
+                cursor = 0
+                sized: List[Tuple[int, str, Optional[int]]] = []
+                for off, kind, capacity in offsets:
+                    if off != cursor:
+                        return None
+                    if kind == "byte":
+                        cursor += 1
+                    elif kind == "word":
+                        cursor += 2
+                    elif kind == "pointer":
+                        cursor += 4
+                    elif kind == "string" and capacity is not None:
+                        cursor += capacity + 1
+                    else:
+                        return None
+                    sized.append((off, kind, capacity))
+                if cursor != factor:
+                    return None
+                if shifted and direct_hits == 0:
+                    return None
+                return sized
+
+            sized = tile(base, False)
+            if sized is not None:
+                count = max(bound_vals) + 1
+                extent = count * factor
+                if not any(other < base + extent and base < other_end
+                           for other, other_end in spans):
+                    spans.append((base, base + extent))
+                    layouts[base] = (count, factor, tuple(sized))
+                    continue
+                # A folded 1-based source array can tile at
+                # the code address and still overlap the table
+                # it contains; try its actual base before
+                # yielding to the overlapping table.
+
+            actual = base + factor
+            count = max(bound_vals)
+            if count <= 0:
                 continue
-            cursor = 0
-            sized: List[Tuple[int, str, Optional[int]]] = []
-            for off, kind, capacity in offsets:
-                if off != cursor:
-                    ok = False
-                    break
-                if kind == "byte":
-                    cursor += 1
-                elif kind == "word":
-                    cursor += 2
-                elif kind == "pointer":
-                    cursor += 4
-                elif kind == "string" and capacity is not None:
-                    cursor += capacity + 1
-                else:
-                    ok = False
-                    break
-                sized.append((off, kind, capacity))
-            if not ok or cursor != factor:
+            sized = tile(actual, True)
+            if sized is None:
                 continue
-            bound_vals = [b for anchor in cluster
-                          for b in fields[(factor, anchor)]["bounds"]]  # type: ignore[union-attrs]
-            count = max(bound_vals) + 1  # type: ignore[operator]
+            folded = {folded_table(actual, off, factor)
+                      for off, kind, _ in sized if kind == "string"}
+            folded.discard(None)
             extent = count * factor
-            if any(other < base + extent and base < other_end
-                   for other, other_end in spans):
+            superseded = {(fb, fb + tables[fb][0] * factor)
+                          for fb in folded if fb is not None}
+            if any(base2 < actual + extent and actual < end2
+                   for base2, end2 in spans
+                   if (base2, end2) not in superseded):
                 continue
-            spans.append((base, base + extent))
-            layouts[base] = (count, factor, tuple(sized))
+            for fb in folded:
+                del tables[fb]
+            spans[:] = [span for span in spans if span not in superseded]
+            spans.append((actual, actual + extent))
+            layouts[actual] = (count, factor, tuple(sized))
     return layouts
 
 
@@ -6829,13 +7517,18 @@ def reconstruct_linked_unit(
     record_tables = record_layouts if record_layouts is not None \
         else sweep_record_tables(data, [paragraph], list(split.body),
                                  tables)
+    low_limit = min((off for kind, off, _ in global_items
+                     if kind not in ("filler", "bytes", "shbytes")),
+                    default=0x52)
+    absolute_tables = sweep_absolute_tables(
+        data, paragraph, low_limit, set(tables) | set(record_tables))
     file_offs = file_offsets if file_offsets is not None \
         else sweep_file_offsets(data, [paragraph], list(split.body))
-    carved_items = _carve_file_cells(_carve_table_cells(
-        _carve_string_cells(
+    carved_items = _carve_file_cells(_carve_string_cells(
+        _carve_table_cells(
             _carve_pointer_cells(global_items, layouts),
-            string_caps),
-        tables, record_tables), file_offs)
+            tables, record_tables),
+        string_caps), file_offs)
     type_lines: List[str] = []
     # With fields_range set only this unit's own block's cells
     # (pointer/record declares included) belong to these lines.
@@ -6937,6 +7630,19 @@ def reconstruct_linked_unit(
             # if_cond_text): element names without the prefix the
             # callers add, kind "byte" no other consumer honors.
             variables.setdefault(off, entry)
+
+    absolute_vars = sweep_absolute_vars(data, paragraph, variables)
+    unit_variables = variables
+    unit_tables = tables
+    if absolute_tables or absolute_vars:
+        unit_variables = dict(variables)
+        unit_tables = dict(tables)
+        for base, (count, factor) in absolute_tables.items():
+            unit_variables.setdefault(base, (f"K{base:04X}", "table"))
+            unit_tables.setdefault(
+                base, (count, factor, "string", factor - 1))
+        for off, (name, kind, _) in absolute_vars.items():
+            unit_variables.setdefault(off, (name, kind))
 
     # Cross-unit recovered callees (item 5): a caller `lcall`
     # into another unit's span renders only when that callee
@@ -7210,7 +7916,7 @@ def reconstruct_linked_unit(
         run = tuple(record.offset for record in records
                     if _previous_span_end(start, analysis.spans)
                     <= record.offset < start)
-        ctx = _SpanCtx(helper_map, variables,
+        ctx = _SpanCtx(helper_map, unit_variables,
                        "" if name_prefix is not None else prefix,
                        {off: record_text[off] for off in run}, run,
                        run_ranges, tuple(starts), unit_entries,
@@ -7222,7 +7928,9 @@ def reconstruct_linked_unit(
                        pointer_layouts=layouts,
                        string_caps=string_caps,
                        frame_caps=frame_caps, slots=slots,
-                       table_layouts=tables,
+                       local_tables=frozenset(absolute_tables),
+                       local_names=frozenset(absolute_vars),
+                       table_layouts=unit_tables,
                        record_layouts=record_tables,
                        cross_bytes=cross_bytes,
                        cross_slots=cross_slots,
@@ -7387,6 +8095,20 @@ def reconstruct_linked_unit(
     lines.append("implementation")
     if dependencies:
         lines.append("uses " + ", ".join(dependencies) + ";")
+    if absolute_tables or absolute_vars:
+        # Linked typed constants below the host block: an
+        # absolute view allocates no bytes and keeps the code
+        # address (game 17C6:1AD0's keyboard tables). Missing
+        # counters inside a host gap get the same treatment
+        # (17C6:1AD0's Word counter at 5870h).
+        lines.append("var")
+        for base, (count, factor) in sorted(absolute_tables.items()):
+            lines.append(
+                f"  K{base:04X}: array[0..{count - 1}] of "
+                f"string[{factor - 1}] absolute $0000:${base:04X};")
+        for off, (name, _, typename) in sorted(absolute_vars.items()):
+            lines.append(
+                f"  {name}: {typename} absolute $0000:${off:04X};")
     # Stack checking is on by default: emit transitions only, and
     # no dead restore (nothing follows the last procedure).
     state = True
@@ -7432,4 +8154,5 @@ def reconstruct_linked_unit(
                             for start, (procedure, header, funct,
                                         slots)
                             in sorted(sig_info.items())),
-                      tuple(sorted(unit_crossed)))
+                      tuple(sorted(unit_crossed)),
+                      bool(absolute_tables or absolute_vars))

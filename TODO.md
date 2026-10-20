@@ -9,6 +9,9 @@ Open work only. History is in `docs/analysis-log.md`; implemented behavior is in
 
 Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order: 0D57, 13ED, 17C6.
 
+- 13ED:16CF still fails parameter recovery at the unused 4-byte hole `+0xA`
+  (no direct call sites; `retf 0x66`). Do not guess the hole's kind; either
+  find caller shapes or leave the span parked.
 - 30E2 Insert (needed by 016E, with carving) and file-helper Crt rows.
 - Caller-locals: Boolean call-condition bodies whose transfers pass the join
   still need a dedicated row.
@@ -22,8 +25,13 @@ Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order: 0D57, 13ED, 17C6.
 - 10A3/108F/109F entry wrappers: implement when a converting span needs them.
 - str_eq-family hoisting in `_plain_spans` (needed by item 5).
 - 0D57/13ED split-uses decode (host-cycle rule).
-- Global word carving: remaining carve-plus rows 016E (byte pairs + Insert),
-  55D9/5DDE (index + chains), 072F/1ADF (record fields + mul).
+- Global word carving: remaining carve-plus rows 016E (byte pairs + Insert)
+  and 55D9/5DDE (index + chains).
+- Absolute data views: 17C6:1AD0 uses low DS tables and a host-gap Word
+  counter. Unit-local aliases keep the audit source readable, but TPC only
+  compiles them as ES-relative `segment:offset` accesses, so the full unit
+  stays OBJ-backed. Byte-identical source emission needs a DS-relative data
+  model for the low 0..51h block before 17C6 can leave the parked set.
 
 ### 2. Emission polish round 2
 

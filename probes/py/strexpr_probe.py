@@ -6,7 +6,10 @@ program/variable name clash, Append is file-only (the
 Battery: Copy-fn, `+` chains, Delete, ReadLn(S), and
 live-accumulator forms (Q4/Q6/Q7). The live forms all
 copy the left operand to a temp before the first append;
-none reproduces 5DCF's append-first shape.
+none reproduces 5DCF's append-first shape. EXPR9 pins the
+17C6:1AD0 multi-arm chain: scaled string tables open with
+copy, later arms append, and the scaled record string is
+the destination.
 """
 import sys
 sys.path.insert(0, "tests")
@@ -20,6 +23,7 @@ CANDS = {
     "Q5": "program Q5;\nvar S: string;\nprocedure F; far;\nbegin\n  ReadLn(S);\n  Delete(S, 1, 2);\nend;\nbegin\n  F;\nend.\n",
     "Q6": "program Q6;\nvar A, B: string;\nprocedure F(D: string; var E: string); far;\nbegin\n  E := D + 'xy';\nend;\nbegin\n  A := 'a';\n  F(A, B);\nend.\n",
     "Q7": "program Q7;\nvar A, B, C: string;\nprocedure F(D, S: string; var E: string); far;\nbegin\n  E := D + S + 'xy';\nend;\nbegin\n  A := 'a';\n  B := 'b';\n  F(A, B, C);\nend.\n",
+    "EXPR9": "program EXPR9;\ntype R = record A, B, C: Word; S: string[8]; end;\nvar KA: array[0..97] of string[1];\n    KB: array[0..74] of string[1];\n    KC: array[0..34] of string[2];\n    T: array[1..210] of R;\n    I, J, K: Word;\n    M: string;\nprocedure F; far;\nvar L: string;\nbegin\n  L := KA[I] + KB[J] + M + KC[K] + ';';\n  T[I].S := L;\nend;\nbegin\n  I := 1;\n  J := 1;\n  K := 1;\n  F;\nend.\n",
 }
 if __name__ == "__main__":
     out = dosbox.compile_all("7.01", CANDS)

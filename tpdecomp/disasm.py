@@ -359,6 +359,36 @@ def byte_const_assign(ins: Insn) -> Optional[Tuple[int, int]]:
     return (addr, ins.raw[4])
 
 
+def frame_byte_const(ins: Insn) -> Optional[Tuple[int, int, int]]:
+    """(frame depth, value, byte length) for `mov byte [bp-N], imm`.
+
+    A source-local byte/Boolean initializer (game 13ED:004A
+    writes its loop flags this way). The frame model names the
+    depth; unclaimed depths stay BASM at the row.
+    """
+    if ins.reloc or ins.mnemonic != "mov" or ins.raw[:1] != b"\xC6":
+        return None
+    modrm = ins.raw[1] if len(ins.raw) > 1 else 0
+    if modrm & 0xC7 not in (0x46, 0x86) \
+            or (modrm >> 3) & 7 != 0:
+        return None
+    if modrm & 0xC0 == 0x40:
+        if len(ins.raw) != 4:
+            return None
+        disp = int.from_bytes(ins.raw[2:3], "little", signed=True)
+        value = ins.raw[3]
+    elif modrm & 0xC0 == 0x80:
+        if len(ins.raw) != 5:
+            return None
+        disp = int.from_bytes(ins.raw[2:4], "little", signed=True)
+        value = ins.raw[4]
+    else:
+        return None
+    if disp >= 0:
+        return None
+    return (-disp, value, len(ins.raw))
+
+
 def byte_self_arith(insns: List[Insn], index: int
                     ) -> Optional[Tuple[int, str, int, int]]:
     """(data offset, op, arg, byte length) for `B[i] := ShortInt(B[i]) op N`.
@@ -1273,6 +1303,50 @@ def lea_str_assign(insns: List[Insn], index: int,
     return src_kind, src, dst_kind, dst, maxlen, length
 
 
+def str_table_eq_cmp(insns: List[Insn], index: int,
+                     helpers: Dict[int, HelperShape]
+                     ) -> Optional[Tuple[Tuple, int, int, int, str]]:
+    """(part, literal, target, byte length, condition) for a table compare.
+
+    One scaled string-table or record-field side compared with
+    a code literal through the equality helper, then a bare
+    je/jne (game 17C6:1AD0's `if T[I].S = '...'` dispatch):
+
+        <scaled table arm>        (see str_table_arm)
+        mov di, lit ; push cs ; push di
+        call far string equality
+        je/jne target
+
+    The table layout resolves at the row; `jne` spells `=`
+    and `je` spells `<>` (probe EQB, same meaning as
+    str_eq_cmp). Any relocated instruction stays bytes.
+    """
+    table = str_table_arm(insns, index)
+    if table is None:
+        return None
+    part, arm = table
+    pos = index + arm
+    lit = str_chain_arm(insns, pos)
+    if lit is None or lit[0] != "lit":
+        return None
+    _, literal, _ = lit
+    pos += 3
+    if pos + 2 > len(insns):
+        return None
+    call, jump = insns[pos], insns[pos + 1]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_eq":
+        return None
+    if jump.reloc or jump.mnemonic not in ("je", "jne") \
+            or len(jump.raw) != 2 or jump.branch_target is None:
+        return None
+    text = "=" if jump.mnemonic == "jne" else "<>"
+    length = sum(len(ins.raw) for ins in insns[index:pos + 2])
+    return part, literal, jump.branch_target, length, text
+
+
 def str_chain_arm(insns: List[Insn], index: int
                   ) -> Optional[Tuple[str, int, int]]:
     """(kind, value, byte length) for one string address arm.
@@ -1379,9 +1453,18 @@ def str_expr_def(insns: List[Insn], index: int,
     _, temp, armlen = got
     pos = index + 3
     src = str_chain_arm(insns, pos)
-    if src is None:
-        return None
-    pos += 3
+    table_src = False
+    if src is not None:
+        pos += 3
+    else:
+        # A scaled table element can open the chain too
+        # (game 17C6:1AD0 `K[G586A] + ...`).
+        table = str_table_arm(insns, pos)
+        if table is None:
+            return None
+        src, arm = table
+        pos += arm
+        table_src = True
     if pos >= len(insns):
         return None
     call = None
@@ -1395,6 +1478,8 @@ def str_expr_def(insns: List[Insn], index: int,
             pos += 1
         else:
             return None
+    elif table_src:
+        return None
     else:
         idx = word_push_arg(insns, pos)
         if idx is None:
@@ -1506,6 +1591,82 @@ def str_table_arm(insns: List[Insn], index: int
         elif load.raw[:1] == b"\xa0" and len(load.raw) == 3:
             space, ident, size = "global", int.from_bytes(load.raw[1:3],
                                                           "little"), 1
+        elif load.raw[:2] == b"\x8b\x3e" and len(load.raw) == 4:
+            # Word counter loaded into DI, then a shift-multiply
+            # (game 17C6:1AD0 `mov di,[G586A] ; shl di,1`).
+            space, ident = "global", int.from_bytes(load.raw[2:4],
+                                                    "little")
+        elif load.raw[:2] == b"\x8b\xbe" and len(load.raw) == 4:
+            disp = int.from_bytes(load.raw[2:4], "little", signed=True)
+            if disp < 0:
+                space, ident = "local", -disp
+        elif load.raw[:2] == b"\x8b\x7e" and len(load.raw) == 3:
+            disp = int.from_bytes(load.raw[2:3], "little", signed=True)
+            if disp < 0:
+                space, ident = "local", -disp
+    if space is not None and size == 2 and pos + 3 <= total:
+        # Word counter shifted in DI: `shl di,1` is factor 2;
+        # `mov si,di ; shl di,1 ; add di,si` is factor 3.
+        second = insns[pos + 1]
+        factor = 0
+        addpos = 0
+        if second.raw == b"\xd1\xe7" and not second.reloc:
+            factor, addpos = 2, pos + 2
+        elif second.raw == b"\x8b\xf7" and not second.reloc \
+                and pos + 4 <= total \
+                and insns[pos + 2].raw == b"\xd1\xe7" \
+                and not insns[pos + 2].reloc \
+                and insns[pos + 3].raw in (b"\x01\xf7", b"\x03\xf7") \
+                and not insns[pos + 3].reloc:
+            factor, addpos = 3, pos + 4
+        if factor:
+            if addpos + 3 > total:
+                return None
+            add = insns[addpos]
+            push_ds, push_di = insns[addpos + 1:addpos + 3]
+            if add.raw[:2] != b"\x81\xc7" or len(add.raw) != 4 \
+                    or add.reloc or push_ds.raw != b"\x1e" \
+                    or push_ds.reloc or push_di.raw != b"\x57" \
+                    or push_di.reloc:
+                return None
+            base = int.from_bytes(add.raw[2:4], "little")
+            return (("table", space, ident, 0, factor, base),
+                    addpos + 3 - index)
+    if space is None and load.raw[:1] == b"\xb8" \
+            and len(load.raw) == 3 and not load.reloc \
+            and pos + 6 <= total:
+        # Immediate-first word product: TPC spells a Word
+        # counter's stride multiply as `mov ax, K ; mul word
+        # [bp-N]` instead of loading the counter into AX
+        # first (game 13ED:328E/3466).
+        factor = int.from_bytes(load.raw[1:3], "little")
+        mul = insns[pos + 1]
+        mov_di = insns[pos + 2]
+        add = insns[pos + 3]
+        ident = 0
+        space = None
+        if mul.raw[:2] == b"\xf7\xa6" and len(mul.raw) == 4 \
+                and not mul.reloc:
+            disp = int.from_bytes(mul.raw[2:4], "little",
+                                  signed=True)
+            if disp < 0:
+                space, ident = "local", -disp
+        elif mul.raw[:2] == b"\xf7\x26" and len(mul.raw) == 4 \
+                and not mul.reloc:
+            space, ident = "global", int.from_bytes(mul.raw[2:4],
+                                                    "little")
+        if space is None or factor == 0 \
+                or mov_di.raw != b"\x8b\xf8" or mov_di.reloc \
+                or add.raw[:2] != b"\x81\xc7" or len(add.raw) != 4 \
+                or add.reloc:
+            return None
+        base = int.from_bytes(add.raw[2:4], "little")
+        push_ds, push_di = insns[pos + 4:pos + 6]
+        if push_ds.raw != b"\x1e" or push_ds.reloc \
+                or push_di.raw != b"\x57" or push_di.reloc:
+            return None
+        return (("table", space, ident, 0, factor, base),
+                pos + 6 - index)
     if space is None:
         return None
     pos += 1
@@ -1625,10 +1786,19 @@ def str_expr_tail(insns: List[Insn], index: int,
     bytes.
     """
     arm = str_chain_arm(insns, index)
-    if arm is None:
-        return None
-    kind, val, _ = arm
-    pos = index + 3
+    table = None
+    if arm is not None:
+        kind, val, _ = arm
+        pos = index + 3
+    else:
+        # A scaled record string field can close the chain
+        # (game 17C6:1AD0 `T[I].S := ...`).
+        table = str_table_arm(insns, index)
+        if table is None:
+            return None
+        part, armlen = table
+        kind, val = "table", part
+        pos = index + armlen
     if pos + 2 >= len(insns):
         return None
     mov_ax, push_ax, call = insns[pos:pos + 3]
@@ -1691,6 +1861,8 @@ def str_expr_chain(insns: List[Insn], index: int,
     if core == "copyfn":
         _, src, idx, cnt = inputs
         parts: list = [("copyfn", src, idx, cnt)]
+    elif inputs[0][0] == "table":
+        parts = [inputs[0]]
     else:
         parts = [("src",) + inputs[0]]
     while True:
@@ -6264,6 +6436,32 @@ def write_stmt(insns: List[Insn], index: int,
                             used.extend(insns[pos:call_pos + 1])
                             pos = call_pos + 1
                             continue
+        # Scaled record/table string field (see str_table_arm):
+        # the arm already carries the DS push of the far pointer,
+        # so the WriteStr tail follows directly.
+        if pos + 3 <= total:
+            try:
+                table = str_table_arm(insns, pos)
+            except Exception:
+                table = None
+            if table is not None:
+                part, arm_len = table
+                stop = pos + arm_len
+                tail = insns[stop:stop + 3]
+                if len(tail) == 3 \
+                        and tail[0].raw == b"\x31\xc0" \
+                        and not tail[0].reloc \
+                        and tail[1].raw == b"\x50" \
+                        and not tail[1].reloc \
+                        and tail[2].mnemonic == "lcall" \
+                        and tail[2].far_call is not None:
+                    found = helpers.get(tail[2].far_call[1])
+                    if found is not None \
+                            and found.name == "text_write_str":
+                        groups.append(part)
+                        used.extend(insns[pos:stop + 3])
+                        pos = stop + 3
+                        continue
         # String group: literal (cs), string variable (ds),
         # or frame string (ss: a compiler-copied temp or a
         # named local, see attempt_param_copy).
@@ -6325,6 +6523,113 @@ def write_stmt(insns: List[Insn], index: int,
                         used.append(call)
                         pos += 6
                         continue
+        # Scaled record-field byte/word written as a number:
+        # `index chain ; mov al, [di + FIELD] ; xor ah, ah ;
+        # xor dx, dx ; push dx ; push ax ; <width> ; WriteLong`
+        # (game 13ED:004A writes a weapon-table byte field).
+        if pos + 12 <= total and insns[pos].mnemonic == "mov" \
+                and not insns[pos].reloc:
+            load = insns[pos]
+            space = None
+            ident = 0
+            size = 1
+            if load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
+                disp = int.from_bytes(load.raw[2:3], "little",
+                                      signed=True)
+                if disp < 0:
+                    space, ident = "local", -disp
+            elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
+                disp = int.from_bytes(load.raw[2:4], "little",
+                                      signed=True)
+                if disp < 0:
+                    space, ident = "local", -disp
+            elif load.raw[:1] == b"\xa0" and len(load.raw) == 3:
+                space = "global"
+                ident = int.from_bytes(load.raw[1:3], "little")
+            if space is not None:
+                p2 = pos + 1
+                if size == 1:
+                    if p2 >= total or insns[p2].raw != b"\x30\xe4" \
+                            or insns[p2].reloc:
+                        space = None
+                    else:
+                        p2 += 1
+                adjust = 0
+                if space is not None and p2 < total \
+                        and insns[p2].raw[:1] == b"\x2d" \
+                        and len(insns[p2].raw) == 3 \
+                        and not insns[p2].reloc:
+                    adjust = -int.from_bytes(insns[p2].raw[1:3],
+                                             "little")
+                    p2 += 1
+                if space is not None and p2 + 4 < total:
+                    mov_dx, mul, mov_di = insns[p2:p2 + 3]
+                    if mov_dx.raw[:1] == b"\xba" \
+                            and len(mov_dx.raw) == 3 \
+                            and not mov_dx.reloc \
+                            and mul.raw == b"\xf7\xe2" and not mul.reloc \
+                            and mov_di.raw == b"\x8b\xf8" \
+                            and not mov_di.reloc:
+                        factor = int.from_bytes(mov_dx.raw[1:3],
+                                                "little")
+                        p3 = p2 + 3
+                        addbase = None
+                        if insns[p3].raw[:2] == b"\x81\xc7" \
+                                and len(insns[p3].raw) == 4 \
+                                and not insns[p3].reloc:
+                            addbase = int.from_bytes(
+                                insns[p3].raw[2:4], "little")
+                            p3 += 1
+                        field = insns[p3] if p3 < total else None
+                        width = 0
+                        fd = 0
+                        if field is not None and not field.reloc:
+                            if field.raw[:2] == b"\x8a\x85" \
+                                    and len(field.raw) == 4:
+                                width = 1
+                                fd = int.from_bytes(field.raw[2:4],
+                                                    "little")
+                            elif field.raw[:2] == b"\x8b\x85" \
+                                    and len(field.raw) == 4:
+                                width = 2
+                                fd = int.from_bytes(field.raw[2:4],
+                                                    "little")
+                        if width:
+                            p4 = p3 + 1
+                            if width == 1 and p4 < total \
+                                    and insns[p4].raw == b"\x30\xe4" \
+                                    and not insns[p4].reloc:
+                                p4 += 1
+                            if p4 + 4 <= total:
+                                ext = insns[p4:p4 + 4]
+                                if ext[0].raw == b"\x31\xd2" \
+                                        and not ext[0].reloc \
+                                        and ext[1].raw == b"\x52" \
+                                        and not ext[1].reloc \
+                                        and ext[2].raw == b"\x50" \
+                                        and not ext[2].reloc:
+                                    width_at = _width_at(insns, p4 + 3,
+                                                         total)
+                                    if width_at is not None:
+                                        explicit, call_pos = width_at
+                                        call = insns[call_pos]
+                                        found = helpers.get(
+                                            call.far_call[1]) \
+                                            if call.far_call is not None \
+                                            else None
+                                        if call.mnemonic == "lcall" \
+                                                and found is not None \
+                                                and found.name == \
+                                                "text_write_long":
+                                            groups.append((
+                                                "tablefield", space,
+                                                ident, adjust, factor,
+                                                addbase, fd, width,
+                                                explicit))
+                                            used.extend(insns[
+                                                pos:call_pos + 1])
+                                            pos = call_pos + 1
+                                            continue
         # Char group: always an immediate in observed inputs.
         if pos + 5 <= total:
             window = insns[pos:pos + 5]

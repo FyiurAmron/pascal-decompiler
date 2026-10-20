@@ -217,7 +217,7 @@ def _pas_string_literal(text: bytes) -> str:
             literal = ""
             parts.append(f"#{byte}")
     flush()
-    return "".join(parts)
+    return "".join(parts) or "''"
 
 
 # Data-segment offsets of the standard Input/Output files. Crt init
@@ -11301,6 +11301,10 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     Dict[Tuple[int, int], Tuple]] = None,
                 refined_items: Optional[Sequence[Tuple[str, int, int]]] = None,
                 var_carve: Optional[Tuple[int, int, Optional[str]]] = None,
+                record_layouts: Optional[
+                    Dict[int, Tuple[int, int,
+                                    Tuple[Tuple[int, str, Optional[int]],
+                                          ...]]]] = None,
                 drop_padding: Optional[bool] = None,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
@@ -11380,6 +11384,26 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     f"{global_unit}." if global_unit else "",
                     cut=cut).items():
                 var_names.setdefault(off, entry)
+        if record_layouts and var_names is not None:
+            # A carved string-bearing record owns its field
+            # addresses. The host declares the array, so main
+            # statements must name `G....[i].F....` instead of
+            # the scalar cells the record superseded (game
+            # 17C6: G4966 -> G46D0[44].F0002). Word-only
+            # records keep scalar names (see
+            # _carve_table_cells).
+            prefix = f"{global_unit}." if global_unit else ""
+            for base, (count, stride, fields) in record_layouts.items():
+                if not any(kind == "string" for _, kind, _ in fields):
+                    continue
+                if cut is not None and base < cut:
+                    continue
+                for index in range(count):
+                    for field_off, kind, _ in fields:
+                        addr = base + index * stride + field_off
+                        var_names[addr] = (
+                            f"{prefix}G{base:04X}[{index}]"
+                            f".F{field_off:04X}", kind)
         offsets = far_names.offsets if far_names else None
         pre_groups, body_groups, pre_headers = _asm_groups(
             data, code_units, offsets,

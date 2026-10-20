@@ -7562,3 +7562,92 @@ and (25, 0) throughout and are omitted.
   passed/103 deselected (80.90s), full 453 passed
   (235.52s); smokes BOMBKI 1.6s, OTCHLAN 3.7s;
   `git diff --check` clean.
+- Folded record tables 2026-10-20: 13ED:004A/328E/3466/3767
+  all index the same 40-element weapon/ability table.
+  The source array starts at ds:31EAh and is 1-based, so
+  TPC folds one 22h stride into every code address: the
+  string field is addressed as `I*22h + 31CAh`, the flag
+  as `+31E9h`, and the two byte fields as `+31C8h/+31C9h`.
+  The record sweep now recognizes this folded cluster from
+  direct field writes and the bounded copy at +2 with
+  maxlen 1Eh, shifts the layout to 31EAh with 40 elements,
+  and supersedes the folded 31CAh string table. Carving
+  runs table/record cuts before loose string cells, so the
+  host declares `G31EA: array[0..39] of T31EA` with
+  `A,B: Byte; S: string[30]; F: Byte`.
+  Direct record byte/string writes and `text_write_str`
+  table arms convert P0468 and the table string writes in
+  004A/328E/3466/3767. The Write grammar also accepts a
+  scaled record byte/word numeric group (the `004A` byte
+  field) and the immediate-first Word product
+  `mov ax,K ; mul word [bp-N]` (328E). Empty literal
+  strings render as `''` instead of an empty argument.
+  13ED rises 10/15 -> 14/15; only 16CF still declines, on
+  parameter recovery (`retf 66h`, an unused 4-byte hole
+  at +0Ah with no caller shapes). Linked bytes stay
+  unchanged. Probe `recordfold_probe.py` R1/R2 pins the
+  folded record field and Write lowering. Gates: fast 350
+  passed/103 deselected (71.97s), full 453 passed
+  (220.62s); smokes BOMBKI 1.6s, OTCHLAN 4.0s;
+  `git diff --check` clean.
+- Folded 17C6 record table 2026-10-20: 17C6:0721 is a
+  210-element array of stride-15 records (Words at +0/+2/+4,
+  string[8] at +6) whose 1-based source folds one stride out of
+  every address. The folded cluster at 0x46C1 tiles on its own
+  but overlaps the gate-proven 0x457B string table, so the sweep
+  now tries the actual base before yielding: 0x46D0, 210 records,
+  abutting 0x457B. Carving the array first required superseding
+  the word/string cells that tile its extent; those cells are the
+  field evidence itself, so string-bearing records now overlay
+  them, while word-only records keep their scalar names (main's
+  0x58CA still declares G58D0/G58D2). Main statements name the
+  carved fields too (`G4966` becomes `G46D0[44].F0002`), so host
+  declarations and every consumer agree. New rows convert direct
+  word constants and direct string assigns to record fields, plus
+  scaled record-string assignments (`G46D0[L1 - 1].F0006`).
+  Vision: `docs/visions/vision_recordfold.md`. Probe R3 in
+  `probes/py/recordfold_probe.py` compiles the narrow 1-based
+  source hypothesis; its raw output
+  (build/tmp/recordfold_out.txt) matches the game lowering:
+  `I*15 + base - 15`, the +6 insert destination, and the
+  immediate-first `mov ax,14h ; mul word [di+43h]` read.
+  17C6 rises 9/11 -> 10/11; only 1AD0 remains. 0D57 stays 47/49,
+  13ED 14/15; linked bytes stay unchanged through the OTCHLAN
+  compile/link gates. Gates: full 454 passed (232.62s); smokes
+  BOMBKI 2.0s, OTCHLAN 5.0s; `git diff --check` clean.
+- 17C6:1AD0 conversion 2026-10-20: the last 17C6 span now
+  converts, taking the unit's census to 11/11. The dispatch
+  builds a map string from three low short-string tables, the
+  two host counters, a local string, the 5870h counter, and a
+  trailing ';'. New rows cover a scaled table as the chain
+  definer (copy, then appends), Word counters shifted in DI
+  (factor 2 `shl di, 1`; factor 3 `mov si, di ; shl di, 1 ;
+  add di, si`), folded record-string equality through the
+  equality helper and inverted jcc, and a short Boolean call
+  or-chain (`or al, al ; jne body` then `or al, al ; je join`).
+  The 1AD0 source renders
+  `G46D0[L1281 - 1].F0006 := K0000[G586A] + K002E[G586C] +
+  L1024 + K005B[W5870] + ';'` and the le345/ld345 rewrite.
+  Probes EQB (tableidx) and BCT2 (boolcall) reproduce the
+  equality and or-chain lowering; EXPR9 (strexpr) reproduces
+  the four-arm chain byte for byte. Vision:
+  `docs/visions/vision_1ad0.md`.
+- Absolute data views 2026-10-20: the low tables at ds:0000h,
+  002Eh, 005Bh and the host-gap counter at 5870h are named by
+  unit-local aliases so the audit source reads naturally and
+  no bytes allocate. TPC rejects `absolute $0000;` and only
+  accepts `absolute $0000:$0000;`, which compiles to ES-relative
+  accesses instead of the artifact's direct DS form. Emitting
+  17C6 as source would therefore change linked bytes. The
+  bundle now marks such emissions `byte_unsafe`, keeps the
+  original TPD17C6.OBJ, and puts the complete source in the
+  wrapper's audit comment with a
+  `Full reconstruction parked: 11/11 spans convert` banner.
+  Census still reports 11/11; linked bytes stay original.
+  Full source emission waits on a DS-relative model for the low
+  0..51h block. 0D57 remains 47/49 (shapes), 13ED 14/15
+  (recover).
+- Gates for the 1AD0 work: full `PYTHONPATH=. pytest -q -m ""`
+  455 passed (241.83s); smokes BOMBKI 1.62s, OTCHLAN 4.05s;
+  `git diff --check` clean. OTCHLAN compile/link gates pass with
+  TPD17C6 still OBJ-backed.
