@@ -7756,3 +7756,22 @@ and (25, 0) throughout and are omitted.
   the chain-depth and plain-piece entries. `TODO.md` now states only
   open blockers and actions; the conversion details stay here and in
   `docs/implemented-features.md`.
+- TODO audit 2026-10-21: narrowed #2 to the optional `872Eh`
+  guard-polarity remnant and moved the near-jump and fused je-over
+  bullets under #1. Rewrote #3 as the named pre-entry short-string gaps,
+  dropping the unsupported frameless/overlap note. Corrected #4: removed
+  the completed patched-TPU item, replaced the old 65280 metric with the
+  last measured whole-image diff, and retargeted the helper offsets to
+  the System link subset (`02CDh` is a reduced-link layout, not a
+  different build). Removed the stale BOMBKI reverse-ModRM and process
+  bullets from #5, dated the 109-site count, and marked
+  LongInt/shift/mul/div and outer-loop work as blocked. Deleted #6; its
+  multi-argument row now sits under #1 and its entry-rebasing bullet is
+  owned by #4. The `13ED:0015h`/`TPDR13ED` reading is corrected below.
+- 13ED 0015h correction 2026-10-21: the 2026-10-20 split-uses entry's
+  "init at 13ED:0015" reading is wrong. The 13ED segment starts with
+  P0015's 20-byte `WriteLn` literal at 0000h..0014h; the P0015 prologue
+  starts at 0015h. The TPU entry 0 has no init block, so there is no
+  separate init section to recover. `TPDR13ED` is a unit-base external;
+  the open gate is a byte-neutral public alias (or equivalent), not
+  init recovery.

@@ -63,12 +63,13 @@ the unit OBJ-backed. The full source rides the wrapper audit comment.
   far `var` scalar stores.
 - Emittable: every span statement shape; 13ED reaches 15/15 and
   its full source is preserved in the audit comment.
-- Gap: unit init and the OBJ init external. The host uses cycle
-  blocks the fallback path, and a per-owner decode reaches the
-  compiler but not the linker. The original init entry at
-  13ED:0015 calls Crt Text setup; the 15 spans do not cover it,
-  the audit source has no `begin` section, and 0D57.OBJ keeps an
-  undefined external to `TPDR13ED`. Recovering the unit init (or
-  a byte-neutral init alias) is the next gate.
+- Gap: the OBJ unit-base external. The host uses cycle blocks the
+  fallback path, and a per-owner decode reaches the compiler but not
+  the linker. The bytes at 13ED:0015 are P0015's `WriteLn` body: the
+  20-byte literal occupies 13ED:0000..0014, and the prologue starts at
+  0015. There is no separate init section, and the TPU entry 0 has no
+  init block. 0D57.OBJ keeps an undefined external to `TPDR13ED`; a
+  byte-neutral public alias (or equivalent unit-base symbol) is the
+  next gate.
 - Parked reason banner: `host uses cycle` (not the absolute-data
   reason used by 0D57 and 17C6).
