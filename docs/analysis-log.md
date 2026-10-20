@@ -7416,3 +7416,37 @@ and (25, 0) throughout and are omitted.
   condensed the future goals. The multi-pass refinement-loop goal was dropped:
   the implementation already runs its refinement stages internally behind a
   single-pass external API, so a separate scored outer loop is not queued.
+- Unit table sweeps and callee results 2026-10-20: `sweep_table_uses` now
+  recognizes the word-counter shl chains (`mov di,MEM` then repeated
+  `shl di,1`) and the factor-three `mov si,di ; shl di,1 ; add di,si`
+  spelling, with explicit `add di,BASE` and folded-base uses; probes
+  W3/W4/W5 in `probes/py/tableidx_probe.py` pin the shapes on TPC 7.01.
+  `sweep_table_bounds` accepts word compares against global counters. Record
+  anchoring now takes each use's enclosing loop bound (`_loop_bound_after`)
+  instead of the per-counter global maximum: main's 0x58CA becomes a
+  nine-element, two-Word record table rather than a 41-element overlay running
+  into unrelated variables. The layout is not carved yet (its extent still
+  crosses existing integer cells), so bundle bytes do not move.
+  The unit backend also reads recovered Word results for same- and cross-unit
+  callees with one Word argument, rendering `W := P(N) + C` over the shared
+  `random_call` grammar (probe SIGCALL). OTCHLAN 0D57:5513 now renders
+  `TPD0CFB.G31DC := P66A7(7) + 80;` in the parked audit source; 55CA still
+  fails the run-order gate on its pointer-table/string chain, so the unit
+  census stays 41/49, 10/15, 8/11 and the linked bundle remains byte-identical
+  (`test_otchlan_bundle_links_split_units`). Gates: fast 348 passed/101
+  deselected (71.01s), full 449 passed (195.49s); BOMBKI `--only-main -v`
+  2.0s, OTCHLAN 4.9s; `git diff --check` clean.
+- Boolean-result functions 2026-10-20: the exit idiom
+  `mov byte [bp-N],1/0 ; ... ; mov al,[bp-N]` now declares
+  `Boolean`, matching probe FB added to
+  `probes/py/funcres_probe.py` (both immediate stores and the AL
+  reload; a one-sided 0/1 body stays a procedure). OTCHLAN
+  13ED:3645 (`P3645(A0: string; A1: string)`) declares Boolean in
+  the parked audit source; 13ED:3767 and 17C6:0386 match the same
+  exit structure. A then-if row for `call P; or al,al; je/jne`
+  was tried and withdrawn: every observed P3645 site's body
+  contains a transfer past the join (0D57:0C13/0FC7/3F97,
+  17C6:1570/1AD0/273F), so `check_then_body` rightly declines and
+  the sites stay BASM. Unit census and linked bytes are unchanged
+  (41/49, 10/15, 8/11). Fast suite after the withdrawal: 348
+  passed, 101 deselected; `git diff --check` clean.

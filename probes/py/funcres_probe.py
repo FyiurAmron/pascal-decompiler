@@ -8,7 +8,10 @@ do procedures share it? Battery (7.01): a far Word
 function assigning its result through a temp, an
 Integer function likewise, and two procedures - one
 ending with a bare computed AX, one with an explicit
-reload - compared at the exit sequence.
+reload - compared at the exit sequence. FB extends the
+same question to Boolean results: both 0 and 1 stores
+to a byte temp followed by `mov al,[bp-N]`, the idiom
+OTCHLAN 13ED:3645 uses.
 """
 import sys
 sys.path.insert(0, ".")
@@ -31,6 +34,10 @@ SRC = ("\r\n".join([
     "  T := X div 2;",
     "  FI := T + 1;",
     "end;",
+    "function FB(X: Word): Boolean; far;",
+    "begin",
+    "  if X = 0 then FB := True else FB := False;",
+    "end;",
     "procedure PB(X: Word); far;",
     "var T: Word;",
     "begin",
@@ -47,6 +54,7 @@ SRC = ("\r\n".join([
     "begin",
     "  G := FF(100);",
     "  H := FI(100);",
+    "  if FB(100) then G := 1;",
     "  PB(100);",
     "  PR(100);",
     "end.",

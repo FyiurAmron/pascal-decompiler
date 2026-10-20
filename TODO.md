@@ -7,27 +7,20 @@ Open work only. History is in `docs/analysis-log.md`; implemented behavior is in
 
 ### 1. Pseudo-unit pre-entry bridge (experimental)
 
-Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order: 0D57 41/49, 13ED 10/15, 17C6
-7/11.
+Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order: 0D57, 13ED, 17C6.
 
-- Row families: shl-indexed and `les [di+D]` forms, word-counter index chains,
-  indexed str_eq sides; `lea`-fed compare sides and computed-index sides;
-  record-element tables with folded-base stores (0x31CA extent overlaps main's
-  G31DC Integer; layout open), and computed table-pointer rows
-  329D/3475/3776/0058.
 - 30E2 Insert (needed by 016E, with carving) and file-helper Crt rows.
-- Caller-locals: callee result use (P3645 AL returns need Boolean recovery and
-  condition rows), 0D57:1F34 far args, 0FC7/3F97 3466 callsites.
-- Unaligned param-copy temps: seven unit sites with game +2 offsets; verify the
-  quotient-plus-offset premise with a reproducing toolchain.
+- Caller-locals: Boolean call-condition bodies whose transfers pass the join
+  still need a dedicated row.
+- Unaligned param-copy temps: seven unit sites with game +2 offsets; verify
+  the quotient-plus-offset premise with a reproducing toolchain.
 - Chain-depth dataflow: nested string results (596A), threaded dests without
   pushed src (5DDE, 1F43-part, 230C).
 - 4CBD write-abort triage: 44 TextColor sites wait on its 0x930-byte sized
   frame.
 - Main-decoder call-with-arguments rendering and the converted-lines report.
 - 10A3/108F/109F entry wrappers: implement when a converting span needs them.
-- str_eq-family hoisting in `_plain_spans` (needed by item 5; the units already
-  have it).
+- str_eq-family hoisting in `_plain_spans` (needed by item 5).
 - 0D57/13ED split-uses decode (host-cycle rule).
 - Global word carving: remaining carve-plus rows 016E (byte pairs + Insert),
   55D9/5DDE (index + chains), 072F/1ADF (record fields + mul).
@@ -42,7 +35,6 @@ Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order: 0D57 41/49, 13ED 10/15, 17C6
   goto-converted sites (Pascal statements cannot carry `near ptr`); shared
   targets need the plain name and refs (501Ah jccs); asm-only groups with
   cross-span users or defs need the group dissolved (OTCHLAN 053F/Exx 3 class).
-  Probe nearjmp*; `jne near ptr` is Error 155.
 - Fused je-over single heads (BOMBKI 73CAh class): keep one db note while
   finding a fold that preserves the string-cond body diff.
 
@@ -50,7 +42,7 @@ Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order: 0D57 41/49, 13ED 10/15, 17C6
 
 - Keep ambiguous bytes hexadecimal instead of guessing.
 - Split overlapping entry regions into non-overlapping layouts for frameless
-  units with shared code; OTCHLAN-class demand starts this work.
+  units with shared code; start with OTCHLAN-class demand.
 
 ### 4. OTCHLAN round trip as far as stock TPC 7.x allows
 
@@ -67,15 +59,14 @@ Enable with `TPDECOMP_PREENTRY_UNIT`. Demand order: 0D57 41/49, 13ED 10/15, 17C6
 - Convert one pattern family at a time; each needs a TPC probe proving
   byte-match and an anchored test; trial-link through the bundle gate.
 - Plain-piece numeric/LongInt ifs: 109 qualified BOMBKI sites (96 short, 13
-  long/far). Build the plain-piece record/hoist machinery first; the direct
-  wiring trial reordered the literal pool and regressed the ledger.
+  long/far). Build the plain-piece record/hoist machinery first so the
+  pieces' literal pools stay in place.
 - Remaining reverse-ModRM uses in compare and other expression contexts (872Eh
   dispatch arith, L8780h, others): convert each as a separate family.
 - LongInt/shift/mul/div standalone sites: group by shape and convert the first
   coherent family; demand decides the order.
 - Loops escaping their outers: labeled entry (needs unit-gotoif machinery), byte
-  chains (no byte kind), computed compares, one bool-helper alias fixed by
-  design.
+  chains (no byte kind), and computed compares.
 
 ### 6. Calls and units
 

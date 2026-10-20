@@ -2386,8 +2386,12 @@ def test_table_bounds_and_uses_shapes():
     probes/py/arraybase_probe.py proves 1-based folds the
     base instead); index chains scale (`mov al ; xor ;
     mov dx,K ; mul ; mov di,ax`, optional `add di,BASE`).
-    Anything else - relational jumps, relocated bytes,
-    frameless-main locals - stays out.
+    Word counters use `mov di,MEM`; shl chains repeat
+    `shl di,1` or use `mov si,di ; shl di,1 ; add di,si`
+    for a factor of three (probes W3/W4/W5 in
+    probes/py/tableidx_probe.py). Anything else - relational
+    jumps, relocated bytes, frameless-main locals - stays
+    out.
     """
     from tpdecomp.disasm import sweep_table_bounds, sweep_table_uses
     cmp_ = [Insn(0, bytes.fromhex("80befffe0a"), "cmp",
@@ -2398,6 +2402,12 @@ def test_table_bounds_and_uses_shapes():
         ((0x17C6, 0x2C6), "local", 0x101): 0xA}
     assert sweep_table_bounds(cmp_, "main") == {}
     assert sweep_table_bounds(cmp_[:1], (0, 0)) == {}
+    wcmp = [Insn(0, bytes.fromhex("833e640009"), "cmp",
+                 "word ptr [0x64], 9"),
+            Insn(5, bytes.fromhex("75f0"), "jne", "x",
+                 branch_target=0)]
+    assert sweep_table_bounds(wcmp, (0x17C6, 0x2C6)) == {
+        ((0x17C6, 0x2C6), "global", 0x64): 9}
     chain = [Insn(0, bytes.fromhex("8a86fffe"), "mov",
                   "al, [bp - 0x101]"),
              Insn(4, bytes.fromhex("30e4"), "xor", "ah, ah"),
@@ -2410,6 +2420,27 @@ def test_table_bounds_and_uses_shapes():
         (((0x17C6, 0x2C6), "local", 0x101), 0x1F, 0x457B, 6)]
     assert sweep_table_uses(chain[:5], (0, 0)) == [
         (((0, 0), "local", 0x101), 0x1F, None, 5)]
+    word = list(disassemble(
+        bytes.fromhex("8b3e6400 d1e7 89855000"), 0, set()))
+    assert sweep_table_uses(word, (0x17C6, 0x2C6)) == [
+        (((0x17C6, 0x2C6), "global", 0x64), 2, None, 2)]
+    byte = list(disassemble(
+        bytes.fromhex("a06400 30e4 8bf8 d1e7 89955000"), 0, set()))
+    assert sweep_table_uses(byte, (0x17C6, 0x2C6)) == [
+        (((0x17C6, 0x2C6), "global", 0x64), 2, None, 4)]
+    record = list(disassemble(
+        bytes.fromhex("8b3e7800 d1e7 d1e7 89855000"), 0, set()))
+    assert sweep_table_uses(record, (0x17C6, 0x2C6)) == [
+        (((0x17C6, 0x2C6), "global", 0x78), 4, None, 3)]
+    stride3 = list(disassemble(
+        bytes.fromhex("8b3e6e00 8bf7 d1e7 01f7 c685500001"),
+        0, set()))
+    assert sweep_table_uses(stride3, (0x17C6, 0x2C6)) == [
+        (((0x17C6, 0x2C6), "global", 0x6E), 3, None, 4)]
+    based = list(disassemble(
+        bytes.fromhex("8b3e6400 d1e7 81c75000"), 0, set()))
+    assert sweep_table_uses(based, (0x17C6, 0x2C6)) == [
+        (((0x17C6, 0x2C6), "global", 0x64), 2, 0x50, 3)]
 
 
 def test_data_tables_declare_exact_arrays():
@@ -2522,8 +2553,12 @@ def test_record_tables_yield_to_proven_tables():
     0x46C1 clusters mixed word/string evidence at stride
     15, but its first element lands inside the gate-proven
     0x457B string table - the unanimous layout wins, and
-    the sweep keeps every other table intact. Rows decline
-    without a layout instead of guessing shapes.
+    the sweep keeps every other table intact. Main's
+    0x58CA table is the shl-indexed two-word record array
+    (probe W4): the loop bound local to its uses is 8, so
+    nine elements, not the unrelated global counter
+    maximum. Rows decline without a layout instead of
+    guessing shapes.
     """
     from tpdecomp.reconstruct import analyse
     from tpdecomp.unit_reconstruct import (sweep_data_tables,
@@ -2535,7 +2570,8 @@ def test_record_tables_yield_to_proven_tables():
     records = sweep_record_tables(data, [0x17C6], list(split.body),
                                   tables)
     assert 0x46C1 not in records
-    assert records == {}
+    assert records == {
+        0x58CA: (9, 4, ((0, "word", None), (2, "word", None)))}
 
 
 def test_record_cells_carve_and_declare():
@@ -3577,17 +3613,20 @@ def test_calldef_chain_renders_call():
 
 
 def test_result_slot_declares_function():
-    """String-result slots declare functions; the exit idiom declares Word.
+    """String-result slots declare functions; scalar exits declare Word/Boolean.
 
     A hidden string-result slot renders its procedure as
     a `function` returning string; a scalar-result exit
     idiom (`mov [bp-N],ax ; mov ax,[bp-N]` at teardown,
-    probe FUNCRES) renders `Word`; anything else stays a
-    procedure. Game anchor: OTCHLAN 0D57:66A7.
+    probe FUNCRES) renders `Word`; a 0/1 byte-temp exit
+    (`mov byte [bp-N],0/1 ; mov al,[bp-N]`, probe FB in
+    probes/py/funcres_probe.py) renders `Boolean`; anything
+    else stays a procedure. Game anchors: OTCHLAN
+    0D57:66A7 (Word) and 13ED:3645 (Boolean).
     """
     from tpdecomp.reconstruct import ParamSlot
     from tpdecomp.unit_reconstruct import _result_decl_text, \
-        _word_result_idiom
+        _word_result_idiom, _bool_result_idiom
     from tpdecomp.disasm import disassemble
     slots = (ParamSlot(10, 4, False, "string", None, False, True),
              ParamSlot(6, 2, False, "Word", None, False, False))
@@ -3601,6 +3640,14 @@ def test_result_slot_declares_function():
     assert _result_decl_text(slots[1:], bare) is None
     split = list(disassemble(bytes.fromhex("8946fe8b46fc"), 0, set()))
     assert _word_result_idiom(split) is False
+    boolean = list(disassemble(
+        bytes.fromhex("c646ff01c646ff008a46ff"), 0, set()))
+    assert _bool_result_idiom(boolean) is True
+    assert _result_decl_text(slots[1:], boolean) == "Boolean"
+    one_sided = list(disassemble(
+        bytes.fromhex("c646ff018a46ff"), 0, set()))
+    assert _bool_result_idiom(one_sided) is False
+    assert _result_decl_text(slots[1:], one_sided) is None
 
 
 @pytest.mark.slow
@@ -3608,15 +3655,18 @@ def test_p66a7_declares_word_function():
     """OTCHLAN 0D57:66A7 declares `function P66A7(A0: Word): Word`.
 
     Structural signature: one Word param (retf 2), AX loaded
-    from a computed local at teardown, two callers using AX
-    as a Word value. The declaration unblocks its call sites
-    once cross-unit function-in-expression rendering lands.
-    Full bundle build (census mode skips param recovery).
+    from a computed local at teardown, callers using AX as a
+    Word value. The declaration and the unit-side callee
+    result row render `W := P66A7(N) + C` (probe SIGCALL in
+    probes/py/sigcall_probe.py). Full bundle build (census
+    mode skips param recovery).
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     assert "function P66A7(A0: Word): Word;" in \
+        bundle["TPD0D57.PAS"]
+    assert "TPD0CFB.G31DC := P66A7(7) + 80;" in \
         bundle["TPD0D57.PAS"]
 
 

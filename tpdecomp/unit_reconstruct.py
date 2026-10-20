@@ -447,6 +447,14 @@ class _SpanCtx:
         default_factory=dict)
     # (seg, off) -> unit-qualified Pascal callee name the
     # wrapper's uses resolves.
+    cross_results: Dict[Tuple[int, int], str] = field(
+        default_factory=dict)
+    # (seg, off) -> declared cross-unit function result;
+    # callee-result rows read it like the same-unit map.
+    results: Dict[int, str] = field(default_factory=dict)
+    # span start -> declared same-unit function result
+    # ("Word"/"string"); callee-result rows stay dormant
+    # without one.
 
 
 @dataclass
@@ -764,6 +772,43 @@ def _word_result_idiom(instructions: Sequence[Insn]) -> bool:
     return True
 
 
+def _bool_result_idiom(instructions: Sequence[Insn]) -> bool:
+    """Boolean-result exit idiom at a body end, else False.
+
+    The last body instruction reloads AL from a frame local
+    (`mov al, [bp-N]`), and the same local receives both 0
+    and 1 immediate stores earlier in the body (probe FB
+    in probes/py/funcres_probe.py: TPC materializes a Boolean
+    function result through a byte temp, exactly like Word
+    through a word temp, while procedures never reload a
+    0/1-only local into AL at teardown). Relocated
+    instructions never match; a function that only ever
+    returns one value stays a procedure.
+    """
+    if len(instructions) < 3:
+        return False
+    load = instructions[-1]
+    if load.reloc or load.mnemonic != "mov":
+        return False
+    if load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
+        disp = load.raw[2:3]
+    elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
+        disp = load.raw[2:4]
+    else:
+        return False
+    seen = set()
+    for ins in instructions[:-1]:
+        if ins.reloc or ins.mnemonic != "mov":
+            continue
+        if ins.raw[:2] == b"\xc6\x46" and len(ins.raw) == 4 \
+                and ins.raw[2:3] == disp:
+            seen.add(ins.raw[3])
+        elif ins.raw[:2] == b"\xc6\x86" and len(ins.raw) == 5 \
+                and ins.raw[2:4] == disp:
+            seen.add(ins.raw[4])
+    return 0 in seen and 1 in seen
+
+
 def _result_decl_text(slots: Tuple, instructions: Sequence[Insn]
                       ) -> Optional[str]:
     """Return-type suffix for function callees, else None.
@@ -778,13 +823,17 @@ def _result_decl_text(slots: Tuple, instructions: Sequence[Insn]
     Integer-idiom function would need caller-cwd evidence
     none shows (the trial-link gate guards each converted
     caller, so a future misdeclaration breaks loudly,
-    never silently). Anything else stays a procedure.
+    never silently). The 0/1 byte-reload idiom declares
+    `Boolean` (see _bool_result_idiom); anything else stays
+    a procedure.
     """
     for slot in slots:
         if getattr(slot, "is_result", False):
             return "string" if slot.typename == "string" else None
     if _word_result_idiom(instructions):
         return "Word"
+    if _bool_result_idiom(instructions):
+        return "Boolean"
     return None
 
 
@@ -2622,6 +2671,73 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_call_result(pos):
+        first = instructions[pos]
+        hit = random_call(instructions, pos, ctx.helpers)
+        if hit is None:
+            return "next"
+        var_off, limit, is_var, addend, callee, byte_length = hit
+        if callee[0] == "helper":
+            return "next"
+        slots = None
+        name = None
+        result = None
+        if callee[0] in ("manual", "near"):
+            target = callee[1]
+            if target is None:
+                return "next"
+            slots = ctx.params.get(target)
+            result = ctx.results.get(target)
+            observed = ctx.entries.get(ctx.paragraph, {})
+            if target not in observed and target >= ctx.body_start - 3:
+                return "next"
+            name = f"P{target:04X}"
+        elif callee[0] == "far":
+            seg, off = callee[1], callee[2]
+            if seg == ctx.paragraph:
+                slots = ctx.params.get(off)
+                result = ctx.results.get(off)
+                if off not in ctx.entries.get(ctx.paragraph, {}) \
+                        and off >= ctx.body_start - 3:
+                    return "next"
+                name = f"P{off:04X}"
+            else:
+                key = (seg, off)
+                slots = ctx.cross_slots.get(key)
+                result = ctx.cross_results.get(key)
+                name = ctx.cross_names.get(key)
+                if off not in ctx.entries.get(seg, {}):
+                    return "next"
+        if slots is None or name is None or result != "Word":
+            return "next"
+        declarable = [s for s in slots
+                      if not getattr(s, "is_link", False)
+                      and not getattr(s, "is_result", False)]
+        if len(declarable) != 1 or declarable[0].size != 2:
+            return "next"
+        entry = ctx.variables.get(var_off)
+        if entry is None or entry[1] not in ("word", "integer"):
+            return "next"
+        if is_var:
+            arg = ctx.variables.get(limit)
+            if arg is None or arg[1] not in ("word", "integer"):
+                return "next"
+            argument = f"{ctx.prefix}{arg[0]}"
+        else:
+            argument = str(limit)
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        suffix = f" + {addend}" if addend else ""
+        statement = f"  {ctx.prefix}{entry[0]} := " \
+            f"{name}({argument}){suffix};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_random(pos):
         first = instructions[pos]
         hit = random_call(instructions, pos, ctx.helpers)
@@ -3780,6 +3896,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("ptr_assign", attempt_ptr_assign),
         ("ptr_source", attempt_ptr_source),
         ("ptr_store", attempt_ptr_store),
+        ("call_result", attempt_call_result),
         ("random", attempt_random),
         ("random_add", attempt_random_add),
         ("random_sub", attempt_random_sub),
@@ -5171,6 +5288,71 @@ def sweep_data_tables(
     return layouts
 
 
+def _loop_bound_after(body: Sequence["Insn"], end: int,
+                      counter: Tuple[object, str, int],
+                      scope: object) -> Optional[int]:
+    """Bound of the loop that encloses a use at `end`, else None.
+
+    A `for` loop tests its counter after the body: a
+    `cmp counter, B` followed by a backward `je/jne` whose
+    target is at or before the use. This is the local bound
+    for one indexed access; the global per-counter maximum
+    in `sweep_table_bounds` over-counts when the same
+    counter drives unrelated loops with different bounds.
+    """
+    limit = min(len(body), end + 256)
+    use_addr = body[end].addr if end < len(body) else body[-1].end
+    for pos in range(end, limit):
+        first = body[pos]
+        if first.mnemonic != "cmp" or first.reloc:
+            continue
+        found = None
+        value = 0
+        if len(first.raw) == 4 and first.raw[:2] == b"\x80\x7e":
+            disp = int.from_bytes(first.raw[2:3], "little", signed=True)
+            if disp < 0 and scope != "main":
+                found = (scope, "local", -disp)
+            value = first.raw[3]
+        elif len(first.raw) == 5 and first.raw[:2] == b"\x80\x3e":
+            found = (scope, "global",
+                     int.from_bytes(first.raw[2:4], "little"))
+            value = first.raw[4]
+        elif len(first.raw) == 4 and first.raw[:2] == b"\x83\x7e":
+            disp = int.from_bytes(first.raw[2:3], "little", signed=True)
+            if disp < 0 and scope != "main":
+                found = (scope, "local", -disp)
+            value = first.raw[3]
+        elif len(first.raw) == 5 and first.raw[:2] == b"\x83\x3e":
+            found = (scope, "global",
+                     int.from_bytes(first.raw[2:4], "little"))
+            value = first.raw[4]
+        elif len(first.raw) == 5 and first.raw[:2] == b"\x80\xbe":
+            disp = int.from_bytes(first.raw[2:4], "little", signed=True)
+            if disp < 0 and scope != "main":
+                found = (scope, "local", -disp)
+            value = first.raw[4]
+        elif len(first.raw) == 6 and first.raw[:2] == b"\x81\xbe":
+            disp = int.from_bytes(first.raw[2:4], "little", signed=True)
+            if disp < 0 and scope != "main":
+                found = (scope, "local", -disp)
+            else:
+                continue
+            value = int.from_bytes(first.raw[4:6], "little")
+        elif len(first.raw) == 6 and first.raw[:2] == b"\x81\x3e":
+            found = (scope, "global",
+                     int.from_bytes(first.raw[2:4], "little"))
+            value = int.from_bytes(first.raw[4:6], "little")
+        if found != counter or pos + 1 >= len(body):
+            continue
+        jump = body[pos + 1]
+        if jump.mnemonic not in ("je", "jne") or jump.reloc \
+                or jump.branch_target is None:
+            continue
+        if jump.branch_target <= use_addr:
+            return value
+    return None
+
+
 def sweep_record_tables(
         data: bytes, paragraphs: Sequence[int],
         main_insns: Sequence["Insn"],
@@ -5266,8 +5448,11 @@ def sweep_record_tables(
                 cell = fields.setdefault(
                     key, {"elems": set(), "bounds": []})
                 cell["elems"].add((kind, capacity))  # type: ignore[union-attrs]
-                if counter in counts:
-                    cell["bounds"].append(counts[counter])  # type: ignore[union-attrs]
+                bound = _loop_bound_after(body, end, counter, scope)
+                if bound is None and counter in counts:
+                    bound = counts[counter]
+                if bound is not None:
+                    cell["bounds"].append(bound)  # type: ignore[union-attrs]
     other = sorted(
         (base, base + count * stride)
         for base, (count, stride, _, _) in tables.items())
@@ -6481,6 +6666,7 @@ def reconstruct_linked_unit(
     cross_bytes: Dict[int, int] = {}
     cross_slots: Dict[Tuple[int, int], Tuple] = {}
     cross_names: Dict[Tuple[int, int], str] = {}
+    cross_results: Dict[Tuple[int, int], str] = {}
     uses_names = set(dependencies) | set(interface_deps)
     # Dependencies flow per paragraph as well (guest and merged
     # drives pass [] as the names audit-only): the cross gate
@@ -6497,7 +6683,7 @@ def reconstruct_linked_unit(
                 continue
             if code_units[seg][0] not in uses_names:
                 continue
-            _, _, _, argwords, callee_slots = rec
+            _, _, cross_result, argwords, callee_slots = rec
             if any(getattr(s, "is_link", False)
                    or getattr(s, "is_result", False)
                    for s in callee_slots):
@@ -6506,6 +6692,8 @@ def reconstruct_linked_unit(
             cross_slots[key] = tuple(callee_slots)
             cross_bytes[(seg << 16) | off] = argwords * 2
             cross_names[key] = f"{code_units[seg][0]}.P{off:04X}"
+            if cross_result is not None:
+                cross_results[key] = cross_result
 
     procedures: List[str] = []
     unit_crossed: Set[Tuple[int, int]] = set()
@@ -6664,6 +6852,14 @@ def reconstruct_linked_unit(
                      if slots is not None}
     callee_rets = {start: sum(s.size for s in slots if not s.is_result)
                    for start, slots in callee_params.items()}
+    callee_results: Dict[int, str] = {}
+    for _, start, _, instructions, _, _, _, _, _, _ in middles:
+        slots = callee_params.get(start)
+        if slots is None:
+            continue
+        result = _result_decl_text(slots, instructions)
+        if result is not None:
+            callee_results[start] = result
     for procedure, start, end, instructions, needs, sub_sp, ret, \
             body_start, body_end, needs_rec in middles:
         if needs_rec:
@@ -6726,6 +6922,7 @@ def reconstruct_linked_unit(
                        unit_entries, code_units, system_seg, paragraph,
                        body_start, body_end, sigs or {},
                        arrays, params=callee_params,
+                       results=callee_results,
                        frame_locals=locals_map,
                        pointer_layouts=layouts,
                        string_caps=string_caps,
@@ -6734,7 +6931,8 @@ def reconstruct_linked_unit(
                        record_layouts=record_tables,
                        cross_bytes=cross_bytes,
                        cross_slots=cross_slots,
-                       cross_names=cross_names)
+                       cross_names=cross_names,
+                       cross_results=cross_results)
         shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             # BASM fallback: vetoes demoted to pooling. Every

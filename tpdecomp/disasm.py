@@ -1632,6 +1632,10 @@ def sweep_table_bounds(instructions: Sequence[Insn], scope: object = None
             if disp < 0 and scope != "main":
                 counter = (scope, "local", -disp)
             value = first.raw[3]
+        elif len(first.raw) == 5 and first.raw[:2] == b"\x83\x3e":
+            counter = (scope, "global", int.from_bytes(first.raw[2:4],
+                                                       "little"))
+            value = first.raw[4]
         elif len(first.raw) == 5 and first.raw[:2] == b"\x80\xbe":
             disp = int.from_bytes(first.raw[2:4], "little",
                                   signed=True)
@@ -1646,11 +1650,86 @@ def sweep_table_bounds(instructions: Sequence[Insn], scope: object = None
             else:
                 continue
             value = int.from_bytes(first.raw[4:6], "little")
+        elif len(first.raw) == 6 and first.raw[:2] == b"\x81\x3e":
+            counter = (scope, "global", int.from_bytes(first.raw[2:4],
+                                                       "little"))
+            value = int.from_bytes(first.raw[4:6], "little")
         if counter is None:
             continue
         if counter not in bounds or value > bounds[counter]:
             bounds[counter] = value
     return bounds
+
+
+def _byte_index_load(ins: Insn, scope: object
+                     ) -> Optional[Tuple[object, str, int]]:
+    """Counter named by a byte load, else None."""
+    if ins.reloc or ins.mnemonic != "mov":
+        return None
+    if ins.raw[:1] == b"\xa0" and len(ins.raw) == 3:
+        return (scope, "global", int.from_bytes(ins.raw[1:3], "little"))
+    if ins.raw[:2] == b"\x8a\x46" and len(ins.raw) == 3:
+        disp = int.from_bytes(ins.raw[2:3], "little", signed=True)
+        if disp < 0 and scope != "main":
+            return (scope, "local", -disp)
+    if ins.raw[:2] == b"\x8a\x86" and len(ins.raw) == 4:
+        disp = int.from_bytes(ins.raw[2:4], "little", signed=True)
+        if disp < 0 and scope != "main":
+            return (scope, "local", -disp)
+    return None
+
+
+def _word_index_load(ins: Insn, scope: object
+                     ) -> Optional[Tuple[object, str, int]]:
+    """Counter named by a direct word load, else None."""
+    if ins.reloc or ins.mnemonic != "mov":
+        return None
+    if ins.raw[:2] == b"\x8b\x7e" and len(ins.raw) == 3:
+        disp = int.from_bytes(ins.raw[2:3], "little", signed=True)
+        if disp < 0 and scope != "main":
+            return (scope, "local", -disp)
+    if ins.raw[:2] == b"\x8b\x3e" and len(ins.raw) == 4:
+        return (scope, "global",
+                int.from_bytes(ins.raw[2:4], "little"))
+    return None
+
+
+def _scaled_index(instructions: Sequence[Insn], pos: int,
+                  scope: object
+                  ) -> Optional[Tuple[Tuple[object, str, int], int, int]]:
+    """(counter, factor, endpos) for one shl/word index chain."""
+    n = len(instructions)
+    first = instructions[pos]
+    counter = _word_index_load(first, scope)
+    cursor = pos + 1
+    if counter is None:
+        counter = _byte_index_load(first, scope)
+        if counter is None or cursor + 2 > n:
+            return None
+        xor, mov_di = instructions[cursor:cursor + 2]
+        if xor.raw != b"\x30\xe4" or xor.reloc \
+                or mov_di.raw != b"\x8b\xf8" or mov_di.reloc:
+            return None
+        cursor += 2
+    # TPC scales a record index either with repeated `shl di, 1`
+    # or with `mov si, di ; shl di, 1 ; add di, si` for a factor
+    # of three (probe W5 in probes/py/tableidx_probe.py).
+    if cursor + 2 < n:
+        mov_si, shl, add = instructions[cursor:cursor + 3]
+        if not mov_si.reloc and mov_si.raw == b"\x8b\xf7" \
+                and not shl.reloc and shl.raw == b"\xd1\xe7" \
+                and not add.reloc and add.raw == b"\x01\xf7":
+            return counter, 3, cursor + 3
+    factor = 1
+    while cursor < n:
+        shl = instructions[cursor]
+        if shl.reloc or shl.raw != b"\xd1\xe7":
+            break
+        factor *= 2
+        cursor += 1
+    if factor == 1:
+        return None
+    return counter, factor, cursor
 
 
 def sweep_table_uses(instructions: Sequence[Insn], scope: object = None
@@ -1663,31 +1742,41 @@ def sweep_table_uses(instructions: Sequence[Insn], scope: object = None
     `mov al, MEM ; xor ah, ah ;
     mov dx, K ; mul dx ; mov di, ax`, optionally `add di,
     BASE`, with MEM a byte counter (frame-local depth or
-    data offset, scope-tagged like the bounds). A shl-scaled
-    chain (`shl di, 1` after a word load) is future work;
-    consumers attach tables by (factor, base).
+    data offset, scope-tagged like the bounds). Word counters
+    use the direct `mov di, MEM` load, and shl chains scale
+    with repeated `shl di, 1` or the factor-three
+    `mov si, di ; shl di, 1 ; add di, si` spelling (probes
+    W3/W4/W5 in probes/py/tableidx_probe.py). Consumers
+    attach tables by (factor, base); a folded `[di + D]`
+    consumer leaves base None for the record/table sweeps.
     """
     uses = []
     n = len(instructions)
     pos = 0
-    while pos + 5 <= n:
-        window = instructions[pos:pos + 6]
-        first = window[0]
-        counter = None
-        if first.mnemonic == "mov" and not first.reloc:
-            if first.raw[:1] == b"\xa0" and len(first.raw) == 3:
-                counter = (scope, "global", int.from_bytes(
-                    first.raw[1:3], "little"))
-            elif first.raw[:2] == b"\x8a\x46" and len(first.raw) == 3:
-                disp = int.from_bytes(first.raw[2:3], "little",
-                                      signed=True)
-                if disp < 0 and scope != "main":
-                    counter = (scope, "local", -disp)
-            elif first.raw[:2] == b"\x8a\x86" and len(first.raw) == 4:
-                disp = int.from_bytes(first.raw[2:4], "little",
-                                      signed=True)
-                if disp < 0 and scope != "main":
-                    counter = (scope, "local", -disp)
+    while pos < n:
+        first = instructions[pos]
+        scaled = _scaled_index(instructions, pos, scope)
+        if scaled is not None:
+            counter, factor, end = scaled
+            base = None
+            if end < n:
+                add = instructions[end]
+                if not add.reloc and add.mnemonic == "add" \
+                        and add.raw[:2] in (b"\x81\xc7", b"\x83\xc7") \
+                        and len(add.raw) in (4, 3):
+                    base = int.from_bytes(add.raw[2:], "little")
+                    end += 1
+            uses.append((counter, factor, base, end))
+            pos = end
+            continue
+        # The historical mul form starts with the byte load; its
+        # window is one instruction longer than the shl form.
+        if pos + 5 <= n:
+            window = instructions[pos:pos + 6]
+            counter = _byte_index_load(first, scope)
+        else:
+            window = []
+            counter = None
         if counter is None:
             pos += 1
             continue

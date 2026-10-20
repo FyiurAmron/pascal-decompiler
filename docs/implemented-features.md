@@ -1081,8 +1081,11 @@ Loop bounds count 0-based table elements (scope-tagged
 counters, equality compares only - relational jumps stay
 out; 1-based arrays fold the base instead, probe B1 in
 probes/py/arraybase_probe.py), scaled-index uses
-(`mov al ; xor ; mov dx,K ; mul ; mov di,ax` plus an
-optional explicit base) carry element evidence from
+(`mov al ; xor ; mov dx,K ; mul ; mov di,ax`, or the
+shl/word-counter forms `mov di,MEM ; shl di,1` and
+`mov si,di ; shl di,1 ; add di,si`, plus an optional
+explicit base; probes W3/W4/W5 in
+probes/py/tableidx_probe.py) carry element evidence from
 their consumers (Insert maxlen names string capacity,
 `[di+d]` its width, `les` a pointer), and exact tiling
 declares `array[0..N] of ...` (read-only string elements
@@ -1101,10 +1104,14 @@ a record at the lowest anchor on unanimous per-field
 evidence with exact [0, stride) tiling from offset zero.
 Single anchors stay with the unanimous path; overlaps
 against proven tables decline two-sided (game 0x46C1
-yields to the gate-proven 0x457B string table). Records
-declare packed `T.... = record` types with `F....`
-fields; field rows land when a non-overlapping instance
-appears.
+yields to the gate-proven 0x457B string table). The
+shl/word-counter chains identify 0x58CA as a
+two-Word record table with nine elements: its count
+comes from the bound of the loop enclosing each use
+(the unrelated global counter maximum would over-count
+it). Records declare packed `T.... = record` types with
+`F....` fields; field rows land when a non-overlapping
+instance appears.
 
 ## Caller frame locals as call arguments (TP 7.0)
 
@@ -1516,8 +1523,28 @@ functions; procedures never show the reload. Word and
 Integer lower identically, so the rule spells Word
 (all observed callers zero-extend; the gate guards
 every converted caller). Game OTCHLAN declares
-`function P66A7(A0: Word): Word`; its call sites await
-cross-unit function-in-expression rendering.
+`function P66A7(A0: Word): Word`. The main chunk path
+already renders its call sites; the unit backend now
+reads the same result map and renders
+`W := P(N) + C` over the shared random_call grammar
+(probe SIGCALL in probes/py/sigcall_probe.py), so the
+parked 0D57 audit source contains
+`TPD0CFB.G31DC := P66A7(7) + 80;`.
+
+## Boolean-result functions (TP 7.0)
+
+A body ending with `mov al,[bp-N]` whose same local
+receives both 0 and 1 immediate byte stores declares
+`function ...: Boolean` (probe FB in
+probes/py/funcres_probe.py; the Word rule is unchanged
+and procedures never show the reload). Game OTCHLAN
+declares `function P3645(A0: string; A1: string):
+Boolean`; 13ED:3767 and 17C6:0386 match the same idiom.
+The result is recovered in the unit callee map, but
+Boolean call-condition rows are not committed: every
+observed P3645 then-if site has a body jump past the
+join, so the shared then-block validator declines and
+the call sites stay BASM for now.
 
 ## Cross-unit function calls in expressions (TP 7.0)
 
