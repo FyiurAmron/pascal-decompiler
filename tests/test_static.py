@@ -9643,21 +9643,27 @@ def test_bundle_table_link_colors(capsys):
 def test_bundle_table_full_pas_goes_green(capsys):
     """A native 100.0% reads green unless OBJ-backed.
 
-    Fully decompiled units paint `%pas` at the clean hue;
-    thin PAS+OBJ wrappers at 100.0 keep number yellow (no
-    code actually converted), and filenames stay on the
-    zero-diffs rule either way.
+    Fully decompiled units paint `%pas` at the clean hue; thin
+    PAS+OBJ wrappers at 100.0 keep the number yellow (no code
+    actually converted) and paint their filename the same neutral
+    yellow instead of the zero-diffs green/white rule. Native
+    filenames keep the ordinary rule.
     """
     from tpdecomp.cli import (_CLEAN_HUE_INDEX, _NUMBER_HUE_INDEX,
-                              _bundle_table, _hue_esc)
+                              _bundle_table, _hue_esc, _WHITE)
+    from tpdecomp.ledger import LedgerRow
     files = {"TPD0F5D.PAS": "unit x;\nend.\n",
              "TPD1CDD.PAS": "unit y;\nend.\n", "TPD1CDD.OBJ": b"obj"}
-    _bundle_table(files, None, color=True)
+    rows = [LedgerRow("TPD1CDD.PAS", 10, 10, 0, 0, 0, 0)]
+    _bundle_table(files, rows, color=True)
     err = capsys.readouterr().err
     green = _hue_esc(_CLEAN_HUE_INDEX)
     yellow = _hue_esc(_NUMBER_HUE_INDEX)
     assert f"{green}100.0" in err
     assert f"{yellow}100.0" in err
+    assert f"{yellow}TPD1CDD.PAS" in err
+    assert f"{green}TPD1CDD.PAS" not in err
+    assert f"{_WHITE}TPD0F5D.PAS" in err
 
 
 def test_bundle_decodes_second_unit(bombki_bundle):

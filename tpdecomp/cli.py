@@ -154,8 +154,10 @@ def _bundle_table(files, rows, color: bool = False,
 
     Printed only once the link behind it is done, so ratios and
     ledger rows always describe the same bundle. Columns align
-    on dynamic widths (numbers right, filenames left); filenames
-    whiten and numbers yellow exactly like _report_ratio.
+    on dynamic widths (numbers right, filenames left); ordinary
+    filenames whiten and numbers yellow exactly like _report_ratio,
+    while an OBJ-backed wrapper's filename takes the neutral number
+    yellow (it has no source grading claim).
     The size column merges orig/linked sizes as `orig / linked`
     with a single space around the slash and each side
     space-padded from the left, so the slashes align
@@ -285,6 +287,13 @@ def _bundle_table(files, rows, color: bool = False,
                         # red (demoted rows took the white path).
                         painted.append(_hue_text(padded,
                                                  _BLOCKED_HUE_INDEX))
+                    elif marker.startswith("[PAS+OBJ"):
+                        # An OBJ-backed wrapper carries no source
+                        # grading claim: paint its filename the
+                        # neutral number yellow, not the green/white
+                        # diff rule.
+                        painted.append(_hue_text(padded,
+                                                 _NUMBER_HUE_INDEX))
                     elif row is not None and row.content_diffs == 0:
                         painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
                     else:

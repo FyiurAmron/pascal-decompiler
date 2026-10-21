@@ -1254,7 +1254,10 @@ discarded), and the ledger table carries the spans
 column: 100% covered spans read green, blocked ones
 red, like the size/diffs/relocs link columns (green on
 100%, red below; size merges orig/linked space-padded
-with ` / ` separators; `pas` header reads `pas`).
+with ` / ` separators; `pas` header reads `pas`). An
+OBJ-backed wrapper's filename paints the neutral number
+yellow: its PAS is a thin OMF wrapper, so the zero-diffs
+green/white rule would overstate source coverage.
 
 ## Ledger shim grading and the byte-perfect report (TP 7.0)
 
