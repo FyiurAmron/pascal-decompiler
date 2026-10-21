@@ -636,6 +636,42 @@ def test_parked_wrappers_carry_audit_reconstruction():
     assert census["TPD17C6.PAS"] == (11, 11, None)
 
 
+def test_unit_base_alias_renames_unreferenced_entry():
+    """A source TPU exports the segment base by renaming a free entry.
+
+    The rename changes no code offset: only the public name moves,
+    so an OBJ caller's segment-base external resolves without a stub.
+    """
+    from tpdecomp.project import _alias_unit_base_publics
+    from tpdecomp.unit_reconstruct import UnitSource
+    src = ("unit U1;\ninterface\nprocedure P0001;\n"
+           "procedure P0002;\nimplementation\n"
+           "procedure P0001;\nbegin\nend;\n"
+           "procedure P0002;\nbegin\nend;\nend.\n")
+    emission = UnitSource(src, (1, 2), ("P0001", "P0002"), 0)
+    main = "program M;\nuses U1;\nbegin\n{ P0001 is free }\nP0002;\nend.\n"
+    sources = {"U1.PAS": src}
+    aliases = _alias_unit_base_publics(
+        sources, main, {0x100: emission},
+        {0x100: {1: "P0001", 2: "P0002"}},
+        {0x100: ("U1", "TPDRU1")},
+        {0x200: {0: "TPDRU1"}})
+    assert aliases == [(0x100, "P0001", "TPDRU1")]
+    assert "procedure TPDRU1;" in sources["U1.PAS"]
+    assert "P0001" not in sources["U1.PAS"]
+    # A name used by another unit's code is never renamed.
+    sources = {"U1.PAS": src}
+    aliases = _alias_unit_base_publics(
+        sources,
+        "program M;\nuses U1;\nbegin\nP0001;\nP0002;\nend.\n",
+        {0x100: emission},
+        {0x100: {1: "P0001", 2: "P0002"}},
+        {0x100: ("U1", "TPDRU1")},
+        {0x200: {0: "TPDRU1"}})
+    assert aliases == []
+    assert sources["U1.PAS"] == src
+
+
 @pytest.mark.slow
 def test_cli(tmp_path, capsys):
     p = tmp_path / "x.exe"
@@ -6520,6 +6556,37 @@ def test_trivial_call_shapes(bombki_analysis):
     moved = list(disassemble(bytes.fromhex("b86400") + b"\x50"
                              + call(0x2A8), 0, {0}))
     assert trivial_call(moved, 0, shapes, sigs) is None
+
+
+def test_longint_argument_shapes():
+    """A sign-extended word pushed as a LongInt is one argument.
+
+    `mov ax, [w] ; cwd ; push dx ; push ax` names the LongInt
+    value; the combined compare pair `cmp dx, [bp+off+2]` /
+    `cmp ax, [bp+off]` recovers one four-byte slot. Game
+    13ED:P35DC uses this shape at both OTCHLAN main sites.
+    """
+    from tpdecomp.disasm import (call_with_args, disassemble,
+                                 trivial_arg_text, trivial_call)
+    from tpdecomp.reconstruct import _classify_long_pair
+    from tpdecomp.unit_reconstruct import ParamSlot, _param_arg_text
+    body = disassemble(
+        bytes.fromhex("a1ac589952509adc35ed13"), 0, {8})
+    target = (0x13ED, 0x35DC)
+    key = (target[0] << 16) | target[1]
+    assert call_with_args(body, 0, set(), {}, cross_bytes={key: 4}) \
+        == (key, [("long", 2, 0)], 11)
+    slot = ParamSlot(6, 4, False, "LongInt")
+    names = {0x58AC: ("G58AC", "integer")}
+    assert _param_arg_text(body, 0, slot, names, {}, "", []) == "G58AC"
+    entries = {0x13ED: {0x35DC: "P35DC"}}
+    got = trivial_call(body, 0, entries, {}, custom=True)
+    assert got == ("P35DC", (("longvar", 0x58AC),), 11)
+    assert trivial_arg_text(got[1], names) == "G58AC"
+    compare = disassemble(bytes.fromhex("3b56083b4606"), 0, set())
+    recovered = _classify_long_pair(compare, 6, {})
+    assert recovered is not None
+    assert (recovered.size, recovered.typename) == (4, "LongInt")
 
 
 def test_trivial_pre_sites_name_otchlan_textcolor(otchlan_analysis):

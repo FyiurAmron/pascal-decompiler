@@ -6,10 +6,6 @@ Actions only. History: docs/analysis-log.md. Behavior: docs/implemented-features
 
 ### 1. Unpark the demand units
 
-- Probe a byte-neutral `TPDR13ED` public alias for 13ED.
-- Link the 13ED source and verify unchanged segment bytes.
-- Measure the byte cost of a minimal public stub or init-section spelling if
-  the alias probe fails.
 - Prototype a DS-relative form for the low 0..51h data block.
 - Replace the ES-relative unit-local aliases for 0D57 and 17C6.
 - Compile and link both full sources; verify reloc-masked unit equality.

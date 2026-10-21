@@ -460,6 +460,40 @@ def test_otchlan_bundle_links_split_units():
     assert lm.resolve(dos_seg, 0x36) == ("Dos", "GetTime")
 
 
+def test_otchlan_per_owner_13ed_links(monkeypatch):
+    """The per-owner carve source-emits 13ED and links.
+
+    The source TPU exports `TPDR13ED` by renaming the unobserved
+    P3A1E entry; the alias changes no code offset. 0D57 and 17C6
+    stay OBJ-backed and byte-identical. 13ED's data block now
+    declares the foreign filler bytes, so G5A02 links at the
+    original ds:5A02h and the source reference stays 5A02h.
+    """
+    _require_toolchain("7.01")
+    import tpdecomp.project as project
+    from tpdecomp.ledger import link_ledger_with_image
+
+    monkeypatch.setattr(project, "_PER_OWNER_LINK", True)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    src = bundle["TPD13ED.PAS"]
+    assert "Full reconstruction parked" not in src
+    assert "procedure TPDR13ED(A0: Boolean; A1: string);" in src
+    assert "P3A1E" not in src
+    rows, version, note, files, exe = link_ledger_with_image(data, bundle)
+    assert version == "7.01"
+    assert exe is not None, note
+    by_name = {row.filename: row for row in rows}
+    assert by_name["TPD0D57.PAS"].content_diffs == 0
+    assert by_name["TPD17C6.PAS"].content_diffs == 0
+    # The helper returns the linked image without the map; the
+    # link order pins 13ED as the fifth segment range.
+    ranges = parse_mz(exe).relocation_segment_ranges()
+    start, end = ranges[4]
+    code = exe[start * 16:end * 16]
+    assert b"\xbf\x02\x5a" in code
+
+
 def test_otchlan_minted_tpu_links_standalone():
     """A TPC-minted Crt1.TPU links without its PAS+OBJ sources.
 

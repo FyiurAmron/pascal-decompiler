@@ -3066,6 +3066,7 @@ def trivial_call(insns: List[Insn], index: int,
     first = insns[index]
     arg = None
     pushed = 0
+    long_arg = False
     if first.mnemonic == "lcall":
         if first.far_call is None:
             return None
@@ -3076,7 +3077,23 @@ def trivial_call(insns: List[Insn], index: int,
         # (setup insns, arg) for the four argument forms; the
         # variable word form has no push of its own. Every form
         # pushes exactly one word.
-        if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+        if first.mnemonic == "mov" and first.raw[:1] == b"\xa1" \
+                and len(first.raw) == 3:
+            # A sign-extended Integer argument: `mov ax, [w] ;
+            # cwd ; push dx ; push ax` (the LongInt parameter
+            # supplies the extension on recompile).
+            if index + 4 >= len(insns):
+                return None
+            cwd, hi, lo, call = insns[index + 1:index + 5]
+            if cwd.raw != b"\x99" or hi.raw != b"\x52" \
+                    or lo.raw != b"\x50" or call.mnemonic != "lcall" \
+                    or call.far_call is None:
+                return None
+            setup = [first, cwd, hi, lo, call]
+            arg = ("longvar", int.from_bytes(first.raw[1:3], "little"))
+            pushed = 4
+            long_arg = True
+        elif first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
                 and len(first.raw) == 3:
             setup, arg = [first], ("imm", int.from_bytes(
                 first.raw[1:3], "little"))
@@ -3093,18 +3110,19 @@ def trivial_call(insns: List[Insn], index: int,
                 first.raw[1:3], "little"))
         else:
             return None
-        pushed = 2
-        rest = insns[index + 1:]
-        if setup[0].raw[:2] != b"\xff\x36":
-            if not rest or rest[0].mnemonic != "push" or rest[0].reloc \
-                    or rest[0].raw != b"\x50":
+        if not long_arg:
+            pushed = 2
+            rest = insns[index + 1:]
+            if setup[0].raw[:2] != b"\xff\x36":
+                if not rest or rest[0].mnemonic != "push" \
+                        or rest[0].reloc or rest[0].raw != b"\x50":
+                    return None
+                setup = setup + [rest[0]]
+                rest = rest[1:]
+            if not rest or rest[0].mnemonic != "lcall" \
+                    or rest[0].far_call is None:
                 return None
             setup = setup + [rest[0]]
-            rest = rest[1:]
-        if not rest or rest[0].mnemonic != "lcall" \
-                or rest[0].far_call is None:
-            return None
-        setup = setup + [rest[0]]
     call = setup[-1]
     assert call.far_call is not None
     name = (entries.get(call.far_call[0]) or {}).get(call.far_call[1])
@@ -3144,6 +3162,11 @@ def trivial_arg_text(args: Tuple[Tuple[str, int], ...],
         return ""
     if args[0][0] == "imm":
         return str(args[0][1])
+    if args[0][0] == "longvar":
+        entry = word_names.get(args[0][1])
+        if entry is None or entry[1] != "integer":
+            return None
+        return entry[0]
     entry = word_names.get(args[0][1])
     if entry is None or entry[1] not in ("word", "integer"):
         return None
@@ -5565,6 +5588,22 @@ def call_with_args(insns: List[Insn], index: int,
                 args.append(("far", 2, pos))
                 pushed += 4
                 pos += 8
+                continue
+        # LongInt arg: a word load promoted by `cwd`, then the
+        # high and low halves pushed. The source expression is
+        # the word value itself (the parameter's LongInt type
+        # supplies the sign extension).
+        if pos + 3 < total:
+            setup, ext, hi, lo = insns[pos:pos + 4]
+            if setup.mnemonic == "mov" \
+                    and (shapes_only or not setup.reloc) \
+                    and setup.text.startswith("mov ax, ") \
+                    and ext.raw == b"\x99" and not ext.reloc \
+                    and hi.raw == b"\x52" and not hi.reloc \
+                    and lo.raw == b"\x50" and not lo.reloc:
+                args.append(("long", 2, pos))
+                pushed += 4
+                pos += 4
                 continue
         # Far-pointer arg: setup + push seg + push off. An `add`
         # setup is shape-only: a folded table base is added to a

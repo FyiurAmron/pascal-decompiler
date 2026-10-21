@@ -847,7 +847,7 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                         and (arg_kind, pushes) != ("word", 1)) \
                         or (slot.size in (4, 6)
                             and (arg_kind, pushes) not in
-                            (("far", 2), ("table", 2))):
+                            (("far", 2), ("table", 2), ("long", 2))):
                     return None
                 text = _param_arg_text(
                     instructions, start, slot, ctx.variables,
@@ -974,6 +974,26 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
             return "True" if value else "False"
         return str(value)
     if slot.size == 4:
+        if slot.typename == "LongInt":
+            if pos + 3 >= len(instructions):
+                return None
+            setup, ext, hi, lo = instructions[pos:pos + 4]
+            if ext.raw != b"\x99" or hi.raw != b"\x52" \
+                    or lo.raw != b"\x50":
+                return None
+            match = re.match(
+                r"^mov ax, (?:word ptr )?"
+                r"(0x[0-9a-f]+|\d+|\[0x[0-9a-f]+\])$",
+                setup.text)
+            if match is None:
+                return None
+            src = match.group(1)
+            if src.startswith("["):
+                entry = variables.get(int(src[1:-1], 16))
+                if entry is None or entry[1] != "integer":
+                    return None
+                return f"{prefix}{entry[0]}"
+            return str(int(src, 16) if src[:2] == "0x" else int(src))
         if not getattr(slot, "is_var", False) \
                 and slot.typename == "string" and table_layouts is not None:
             table = str_table_arm(instructions, pos)
@@ -2486,7 +2506,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for slot, (kind, pushes, _) in zip(declarable, args[1:]):
             if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
                     or (slot.size in (4, 6)
-                        and (kind, pushes) != ("far", 2)):
+                        and (kind, pushes) not in (("far", 2),
+                                                   ("long", 2))):
                 return None
             text = _param_arg_text(instructions, cursor, slot,
                                    ctx.variables, ctx.record_text,
@@ -2647,7 +2668,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                             and (kind, pushes) != ("word", 1)) \
                             or (slot.size in (4, 6)
                                 and (kind, pushes) not in
-                                (("far", 2), ("table", 2))):
+                                (("far", 2), ("table", 2), ("long", 2))):
                         return "next"
                     text = _param_arg_text(
                         instructions, start, slot, ctx.variables,
@@ -2681,7 +2702,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
                     or (slot.size in (4, 6)
                         and (kind, pushes) not in
-                        (("far", 2), ("table", 2))):
+                        (("far", 2), ("table", 2), ("long", 2))):
                 return "next"
             text = _param_arg_text(
                 instructions, start, slot, ctx.variables,
@@ -2813,7 +2834,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                             and (kind, pushes) != ("word", 1)) \
                             or (slot.size in (4, 6)
                                 and (kind, pushes) not in
-                                (("far", 2), ("table", 2))):
+                                (("far", 2), ("table", 2), ("long", 2))):
                         return "next"
                     text = _param_arg_text(
                         instructions, start, slot, ctx.variables,
@@ -4777,7 +4798,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
                     or (slot.size in (4, 6)
                         and (kind, pushes) not in (("far", 2),
-                                                   ("table", 2))):
+                                                   ("table", 2),
+                                                   ("long", 2))):
                 del found.order[mark:]
                 return None
             text = _param_arg_text(
@@ -5065,7 +5087,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
                     or (slot.size in (4, 6)
                         and (kind, pushes) not in (("far", 2),
-                                                   ("table", 2))):
+                                                   ("table", 2),
+                                                   ("long", 2))):
                 ok = False
                 break
             text = _param_arg_text(

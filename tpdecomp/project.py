@@ -37,6 +37,11 @@ if TYPE_CHECKING:
     from .stockunits import StockCodeHit
     from .tpu import SystemSymbols
 
+#: Experimental per-owner source link (see TODO phase 1). The
+#: default bundle keeps parked OBJ-backed owners until the
+#: DS-relative model reproduces the original data offsets.
+_PER_OWNER_LINK = os.environ.get("TPDECOMP_PER_OWNER_LINK") == "1"
+
 
 def apply_minted_tpus(files: Dict[str, Union[str, bytes]],
                       tpus: Dict[str, bytes]) -> Dict[str, Union[str, bytes]]:
@@ -640,6 +645,95 @@ def _audit_comment(source: str, converted: int, total: int,
     if not body:
         return banner + "\n"
     return banner + "\n{ " + "\n".join(body) + "\n}\n"
+
+
+def _interface_data_declarations(source: str) -> str:
+    """Interface `type`/`var` text of a reconstructed unit, else "".
+
+    Parked block owners keep their OBJ code but still have to expose
+    the shared record cells that source-emitted neighbours name.
+    """
+    lines = source.splitlines()
+    try:
+        start = lines.index("interface") + 1
+    except ValueError:
+        return ""
+    out: List[str] = []
+    seen_data = False
+    for line in lines[start:]:
+        if line == "implementation":
+            break
+        if line.startswith(("procedure ", "function ")) and seen_data:
+            break
+        if line.startswith(("type", "var")):
+            seen_data = True
+        if seen_data:
+            out.append(line)
+    return "\n".join(out) + "\n" if out else ""
+
+
+def _code_only_text(source: str) -> str:
+    """Pascal source with comments and string literals blanked."""
+    source = re.sub(r"\{.*?\}", " ", source, flags=re.DOTALL)
+    source = re.sub(r"\(\*.*?\*\)", " ", source, flags=re.DOTALL)
+    source = re.sub(r"//[^\n]*", " ", source)
+    source = re.sub(r"'(?:''|[^'])*'", " ", source)
+    return source
+
+
+def _alias_unit_base_publics(
+        unit_sources: Dict[str, str], main_source: str,
+        decoded_units: Dict[int, UnitSource],
+        unit_entries: Dict[int, Dict[int, str]],
+        code_units: Dict[int, Tuple[str, str]],
+        segment_relocations: Dict[int, Dict[int, Optional[str]]],
+        ) -> List[Tuple[int, str, str]]:
+    """Give a source TPU the segment-base public linked OBJs expect.
+
+    Turbo Pascal emits no `TPDRxxxx` public for a compiled unit, but
+    an OBJ caller's segment-base fixup names it. Rename an observed
+    entry no other source names; the entry stays at the same code
+    offset, so the linked bytes are unchanged.
+    """
+    texts = {name: _code_only_text(text)
+             for name, text in unit_sources.items()}
+    texts["__main__"] = _code_only_text(main_source)
+    aliases: List[Tuple[int, str, str]] = []
+    for paragraph, emission in sorted(decoded_units.items()):
+        unit_name, symbol = code_units[paragraph]
+        filename = unit_name + ".PAS"
+        source = unit_sources.get(filename)
+        if source is None:
+            continue
+        referenced = any(
+            symbol == target
+            for holder, relocs in segment_relocations.items()
+            if holder != paragraph
+            for target in relocs.values())
+        if not referenced:
+            continue
+        if re.search(rf"\b(?:procedure|function)\s+{symbol}\b",
+                     source, re.IGNORECASE):
+            continue
+        candidates: List[str] = []
+        for name in dict.fromkeys(unit_entries.get(paragraph, {}).values()):
+            if name == symbol or name in candidates:
+                continue
+            if any(re.search(rf"\b{re.escape(name)}\b", text)
+                   for other, text in texts.items()
+                   if other != filename):
+                continue
+            candidates.append(name)
+        if not candidates:
+            continue
+        alias = candidates[-1]
+        renamed = re.sub(rf"\b{re.escape(alias)}\b", symbol, source)
+        if renamed == source:
+            continue
+        unit_sources[filename] = renamed
+        texts[filename] = _code_only_text(renamed)
+        aliases.append((paragraph, alias, symbol))
+    return aliases
 
 
 @dataclass(frozen=True)
@@ -1578,7 +1672,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 data, paragraph, code_units[paragraph][0], deps,
                 code_units, unit_entries, refined_items,
                 globals_host=host_name, sigs=seg_sigs,
-                skip_vars=skip_vars,
+                skip_vars=unit_skip_vars,
                 pointer_layouts=pointer_layouts,
                 string_caps=string_caps,
                 table_layouts=table_layouts,
@@ -1613,6 +1707,20 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 skip_vars = _undeclared_data(data, main_split, main_relocs,
                                              refined_items, app_paras,
                                              foreign_paras, helpers)
+        # A per-owner source declares its whole carved data block,
+        # so foreign-referenced filler bytes stay in that unit's
+        # `var` section. Skipping them (the shared-host model)
+        # shortens the block and moves every later owner's data:
+        # 0D57's filler at ds:031Ch..0C06h alone is 8EAh bytes,
+        # which put 13ED's G5A02 at 50BAh instead of 5A02h.
+        # Standard-file Text entries still drop; TPC links those.
+        unit_skip_vars = skip_vars
+        if _PER_OWNER_LINK and var_carve is not None \
+                and not var_carve.legacy:
+            filler = {o for kind, off, size in refined_items
+                      if kind == "filler"
+                      for o in range(off, off + size)}
+            unit_skip_vars = skip_vars - filler
         # Recovered interfaces of every candidate unit, harvested
         # up front so cross-unit call sites in earlier paragraphs
         # see callees paragraph order would not have reached
@@ -1627,7 +1735,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             _harvest_ifaces(paragraph, reconstruct_linked_unit(
                 data, paragraph, code_units[paragraph][0], [],
                 code_units, unit_entries, refined_items,
-                sigs=seg_sigs, skip_vars=skip_vars,
+                sigs=seg_sigs, skip_vars=unit_skip_vars,
                 pointer_layouts=pointer_layouts,
                 string_caps=string_caps,
                 table_layouts=table_layouts,
@@ -1658,7 +1766,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     _harvest_ifaces(paragraph, reconstruct_linked_unit(
                         data, paragraph, code_units[paragraph][0], [],
                         code_units, unit_entries, refined_items,
-                        sigs=seg_sigs, skip_vars=skip_vars,
+                        sigs=seg_sigs, skip_vars=unit_skip_vars,
                         pointer_layouts=pointer_layouts,
                         string_caps=string_caps,
                         table_layouts=table_layouts,
@@ -1684,7 +1792,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     _harvest_ifaces(paragraph, reconstruct_linked_unit(
                         data, paragraph, code_units[paragraph][0], [],
                         code_units, unit_entries, refined_items,
-                        sigs=seg_sigs, skip_vars=skip_vars,
+                        sigs=seg_sigs, skip_vars=unit_skip_vars,
                         pointer_layouts=pointer_layouts,
                         string_caps=string_caps,
                         table_layouts=table_layouts,
@@ -1704,7 +1812,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     _harvest_ifaces(paragraph, reconstruct_linked_unit(
                         data, paragraph, code_units[paragraph][0], [],
                         code_units, unit_entries, refined_items,
-                        sigs=seg_sigs, skip_vars=skip_vars,
+                        sigs=seg_sigs, skip_vars=unit_skip_vars,
                         pointer_layouts=pointer_layouts,
                         string_caps=string_caps,
                         table_layouts=table_layouts,
@@ -1721,7 +1829,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     _harvest_ifaces(paragraph, reconstruct_linked_unit(
                         data, paragraph, code_units[paragraph][0], [],
                         code_units, unit_entries, refined_items,
-                        sigs=seg_sigs, skip_vars=skip_vars,
+                        sigs=seg_sigs, skip_vars=unit_skip_vars,
                         pointer_layouts=pointer_layouts,
                         string_caps=string_caps,
                         table_layouts=table_layouts,
@@ -1771,7 +1879,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 code_units, unit_entries, refined_items,
                 globals_host=None if name_prefix is not None else host_name,
                 name_prefix=name_prefix, sigs=seg_sigs,
-                skip_vars=skip_vars, interface_deps=ideps,
+                skip_vars=unit_skip_vars, interface_deps=ideps,
                 pointer_layouts=pointer_layouts,
                 string_caps=string_caps, table_layouts=table_layouts,
                 record_layouts=record_layouts,
@@ -1815,8 +1923,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 extra_publics[paragraph].pop(entry_name, None)
         missing_hosts = ()
         if carve_probe and var_carve is not None:
-            missing_hosts = tuple(para for _, _, para in var_carve.segments
-                                  if para not in decoded_units)
+            missing_hosts = tuple(
+                para for _, _, para in var_carve.segments
+                if para not in decoded_units
+                and not (_PER_OWNER_LINK and not var_carve.legacy
+                         and partial_sources.get(para)
+                         and _interface_data_declarations(
+                             partial_sources[para][0])))
         if carve_probe and var_carve is not None and missing_hosts:
             # A block owner failed the conservative emitter: names
             # in the emitted units would reference a unit that never
@@ -2043,6 +2156,14 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             f"{unit} ({', '.join(sorted(unit_builds))})"
                             for unit, unit_builds in sorted(
                                 by_unit.values())) + " }\n")
+            data_decls = ""
+            if var_carve is not None and not var_carve.legacy:
+                for _, _, owner in var_carve.segments:
+                    if owner != start_para or owner in decoded_units:
+                        continue
+                    part = partial_sources.get(owner)
+                    if part is not None:
+                        data_decls = _interface_data_declarations(part[0])
             unit_sources[unit_name + ".PAS"] = (
                 f"unit {unit_name};\n"
                 + (f"{{ patch {renamed_patch[start_para][0]}."
@@ -2062,6 +2183,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                                 impl_partners.get(start_para, ()),
                                 interface=True, demoted=demoted)
                    if start_para in in_cycle else "")
+                + data_decls
                 + f"procedure {symbol};\n"
                 + declarations
                 + f"{{$L {object_name}}}\n"
@@ -2128,6 +2250,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               drop_padding=False)
     unit_sources = {stem: _fold_long_headers(source)
                     for stem, source in unit_sources.items()}
+    aliases = _alias_unit_base_publics(
+        unit_sources, main_source, decoded_units, unit_entries,
+        code_units, segment_relocations)
+    if progress is not None:
+        for paragraph, old_name, new_name in aliases:
+            progress(f"unit base: {code_units[paragraph][0]}.{old_name} "
+                     f"-> {new_name}")
     files: Dict[str, Union[str, bytes]] = {
         **unit_sources,
         _pascal_ident(name).upper() + ".PAS": main_source,

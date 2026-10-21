@@ -1411,6 +1411,18 @@ word/integer/byte locals. Bare register pushes still
 decline. No census change yet (0D57:3E3E's callee
 takes a hidden string result).
 
+## LongInt call arguments (TP 7.0)
+
+A LongInt parameter's call setup is
+`mov ax, [w] ; cwd ; push dx ; push ax`. The shared call
+row spells one argument; the parameter type supplies the
+sign extension on recompile. A callee comparing the low and
+high halves as `cmp ax, [bp+off]` plus `cmp dx, [bp+off+2]`
+recovers as a single `LongInt` slot rather than two Word
+parameters. 13ED:P35DC is `(A0: LongInt)`, so both OTCHLAN
+main sites render `P35DC(G58AC);`; the body and pre-entry
+paths use the same row.
+
 ## String-function calls open chains (TP 7.0)
 
 A string-function call defines a chain accumulator
@@ -1720,12 +1732,21 @@ reason; splitting interface from implementation uses is one
 part of the future link path. A parked unit also has to keep
 the unit-base public that linked OMF objects reference
 (`TPDRxxxx`); a source TPU does not export the wrapper's
-`procedure TPDRxxxx; external;` name, so an OBJ caller keeps
-that external undefined until an init/segment alias exists.
-Linked bytes stay original; the census still reports the
-converted spans. 17C6:1AD0 (11/11) and 0D57 (49/49) park on
-absolute views; 13ED (15/15) parks on the host uses cycle and
-the unit-base external.
+`procedure TPDRxxxx; external;` name. A source-emitted unit
+can supply the same segment base by renaming an unobserved
+public entry (`13ED:P3A1E` becomes `TPDR13ED`), which moves
+no code. The opt-in per-owner path
+(`TPDECOMP_PER_OWNER_LINK=1`) uses that alias plus a
+data-only wrapper for a parked block owner; it links 13ED
+under TPC 7.01. Per-owner sources declare the foreign
+filler bytes inside their own carved block, so 0D57 ends at
+ds:58B6h and 13ED starts there; G5A02 links at ds:5A02h.
+The default bundle stays parked until the low 0..51h
+DS-relative view and full code equality land. Linked bytes
+stay original; the census still reports the converted spans.
+17C6:1AD0 (11/11) and 0D57 (49/49) park on absolute views;
+13ED (15/15) parks on the host uses cycle and the unit-base
+external.
 
 ## Cross-unit function calls in expressions (TP 7.0)
 

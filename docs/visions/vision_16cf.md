@@ -63,13 +63,17 @@ the unit OBJ-backed. The full source rides the wrapper audit comment.
   far `var` scalar stores.
 - Emittable: every span statement shape; 13ED reaches 15/15 and
   its full source is preserved in the audit comment.
-- Gap: the OBJ unit-base external. The host uses cycle blocks the
-  fallback path, and a per-owner decode reaches the compiler but not
-  the linker. The bytes at 13ED:0015 are P0015's `WriteLn` body: the
-  20-byte literal occupies 13ED:0000..0014, and the prologue starts at
-  0015. There is no separate init section, and the TPU entry 0 has no
-  init block. 0D57.OBJ keeps an undefined external to `TPDR13ED`; a
-  byte-neutral public alias (or equivalent unit-base symbol) is the
-  next gate.
+- Gap: the default unpark, after the unit-base external and 13ED
+  data placement were solved. The bytes at 13ED:0015 are P0015's
+  `WriteLn` body: the 20-byte literal occupies 13ED:0000..0014, and
+  the prologue starts at 0015. There is no separate init section, and
+  the TPU entry 0 has no init block. 0D57.OBJ keeps an undefined
+  external to `TPDR13ED`; renaming the unobserved P3A1E entry supplies
+  the same segment base with no code movement, and the opt-in
+  per-owner link succeeds. Per-owner filler declarations put 0D57's
+  block end at ds:58B6h, so 13ED's `G5A02` lands at 0x5A02. The
+  linked code still differs (13458 masked diffs, 16032 bytes vs
+  15760 original), so whole-image equality and the default bundle
+  remain open; the low 0..51h DS view is the adjacent 0D57/17C6 gate.
 - Parked reason banner: `host uses cycle` (not the absolute-data
   reason used by 0D57 and 17C6).

@@ -1103,13 +1103,21 @@ def _trivial_pre_sites(data: bytes, relocs: Set[int],
                     if entry is None:
                         continue
                     _, _, _, argwords, slots = entry
-                    if argwords != (0 if not args else 1):
+                    want_words = sum(2 if arg[0] == "longvar" else 1
+                                     for arg in args)
+                    if argwords != want_words:
                         continue
                     if args:
                         declared = [s for s in slots
                                     if not s.is_link and not s.is_result]
-                        if len(declared) != 1 or declared[0].is_var \
-                                or declared[0].size > 2:
+                        if len(declared) != len(args) or any(
+                                s.is_var for s in declared):
+                            continue
+                        if args[0][0] == "longvar":
+                            if declared[0].size != 4 \
+                                    or declared[0].typename != "LongInt":
+                                continue
+                        elif declared[0].size > 2:
                             continue
             if n > 0 and group[n - 1].mnemonic == "push":
                 # A preceding push belongs to this call (argument
@@ -3503,6 +3511,22 @@ def _classify_long_pair(body: List[Insn], off: int,
                         variables: Dict[int, Tuple[str, str]]
                         ) -> Optional[ParamSlot]:
     """Two adjacent word halves: LongInt with long context."""
+    # A signed 32-bit compare names the halves together: the
+    # high word in DX against [off+2], the low word in AX
+    # against [off]. Two unrelated Word parameters do not pair
+    # their registers this way.
+    compared: Dict[int, str] = {}
+    for ins in body:
+        if ins.mnemonic != "cmp":
+            continue
+        match = re.search(
+            r"cmp\s+(ax|dx),\s*(?:word ptr\s*)?\[bp \+ (\d+)\]",
+            ins.text)
+        if match is not None:
+            compared[int(match.group(2))] = match.group(1)
+    if compared.get(off) == "ax" and compared.get(off + 2) == "dx":
+        return ParamSlot(off, 4, False, "LongInt", None,
+                         False, False)
     for pos, ins in enumerate(body):
         if ins.mnemonic in ("adc", "sbb"):
             ops = ins.op_str.replace(" ", "")
@@ -6873,7 +6897,9 @@ def _asm_groups_once(data: bytes,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
                              literals=record_text, hoisted=hoisted,
-                             sigs=sigs, goto_skip=goto_skip,
+                             sigs=sigs,
+                             unit_ifaces=bridge_ifaces or unit_ifaces,
+                             goto_skip=goto_skip,
                              writes=body_write_sites,
                              pre_insns=pre_insns,
                              cond_drops=body_cond_drops)
@@ -7007,7 +7033,9 @@ def _asm_groups_once(data: bytes,
                              far_names, entries, starts, var_names,
                              unit_entries, helpers=helpers,
                              literals=record_text, hoisted=hoisted,
-                             sigs=sigs, goto_skip=goto_skip,
+                             sigs=sigs,
+                             unit_ifaces=bridge_ifaces or unit_ifaces,
+                             goto_skip=goto_skip,
                              writes=body_write_sites)
     _convert_cross_chunk(pre_groups + [body_fresh], pre_bases, starts)
     if progress is not None:
@@ -8220,6 +8248,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 literals: Optional[Dict[int, bytes]] = None,
                 hoisted: Optional[Set[int]] = None,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
+                unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
                 goto_skip: Optional[Set[int]] = None,
                 writes: Optional[Dict[int, Tuple[
                     int, Tuple[Tuple[str, int], ...], bool, int,
@@ -8355,10 +8384,40 @@ def _body_items(split: Split, labels: Dict[int, str],
 
     def attempt_trivial(pos):
         first = split.body[pos].addr
-        got = trivial_call(split.body, pos, unit_entries, sigs or {})
+        got = trivial_call(split.body, pos, unit_entries, sigs or {},
+                           custom=unit_ifaces is not None)
         if got is None:
             return "next"
         name, args, length = got
+        if unit_ifaces is not None:
+            callee = None
+            for ins in split.body[pos:]:
+                if ins.far_call is not None:
+                    callee = ins.far_call
+                    break
+            sig = (sigs or {}).get(callee[0], {}).get(callee[1]) \
+                if callee is not None else None
+            if sig is None:
+                entry = unit_ifaces.get(callee) \
+                    if callee is not None else None
+                if entry is None:
+                    return "next"
+                _, _, _, argwords, slots = entry
+                want_words = sum(2 if arg[0] == "longvar" else 1
+                                 for arg in args)
+                if argwords != want_words:
+                    return "next"
+                declared = [s for s in slots
+                            if not s.is_link and not s.is_result]
+                if len(declared) != len(args) \
+                        or any(s.is_var for s in declared):
+                    return "next"
+                if args and args[0][0] == "longvar":
+                    if declared[0].size != 4 \
+                            or declared[0].typename != "LongInt":
+                        return "next"
+                elif declared and declared[0].size > 2:
+                    return "next"
         if not args and (
                 repeat_bool_end(split.body, pos) is not None
                 or repeat_bool_far_end(split.body, pos)

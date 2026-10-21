@@ -7775,3 +7775,43 @@ and (25, 0) throughout and are omitted.
   separate init section to recover. `TPDR13ED` is a unit-base external;
   the open gate is a byte-neutral public alias (or equivalent), not
   init recovery.
+- 13ED unit-base alias and per-owner link probe 2026-10-21: 0D57.OBJ
+  defines `TPDR13ED` as an external and carries only segment-base
+  fixups to it (six sites, target method EXTDEF). A compiled Pascal
+  TPU exports no unit-base symbol, but any public in the same code
+  segment supplies the base. 13ED's P3A1E entry is referenced by no
+  generated source, so renaming it to `TPDR13ED` produces the
+  segment-base public without moving code. The per-owner carve
+  (0D57 ds:00C4..58B6, 13ED ds:58B6..5B02) keeps 0D57 OBJ-backed
+  with a data-only interface block, source-emits 13ED, and links
+  under TPC 7.01. 0D57 and 17C6 rows stay byte-identical; 13ED's
+  row does not (13456 masked diffs, linked code +272 bytes) because
+  the linked data layout places unit blocks before the main block:
+  the 0D57 unit block lands at 0x52..0x4EFC, the main block at
+  0x4EFC..0x4F6E, and 13ED at 0x4F6E, so `G5A02` compiles at
+  0x50BA instead of 0x5A02. System helper offsets also differ.
+  Whole-image equality therefore stays open on the DS placement
+  model; the per-owner path is gated behind
+  `TPDECOMP_PER_OWNER_LINK=1` and the default bundle remains
+  parked. LongInt call sites gained a shared shape:
+  `mov ax, [w] ; cwd ; push dx ; push ax` is one LongInt argument
+  (13ED:P35DC is `(A0: LongInt)`), so both main sites render
+  `P35DC(G58AC);`, including the body path that previously emitted
+  a bare call against a parameterized source declaration. Gates:
+  fast subset 350 passed, 106 deselected (85.50s); default slow
+  OTCHLAN link/minted-TPU/census tests 3 passed (40.38s); the
+  opt-in per-owner link test passes (11.11s). Full suite follows.
+- 13ED per-owner data alignment 2026-10-21: the per-owner unit
+  source was dropping foreign-referenced filler entries, so the
+  0D57 block compiled to 4F1Ch instead of the original 57F2h.
+  The skipped 031Ch..0C06h gap alone is 8EAh bytes; the smaller
+  00C8h..00D8h gap added another 10h. Per-owner sources now keep
+  those filler declarations (standard-file Text entries still
+  drop), and the linked 0D57 block ends at ds:58B6h: 13ED starts
+  there, G5A02 links at ds:5A02h, and the source's first site
+  compiles to `bf 02 5a` instead of `bf ba 50`. 0D57 and 17C6
+  ledger rows stay content_diffs 0. 13ED still differs (13458
+  masked diffs, 16032 linked bytes vs 15760 original), so code
+  equality remains open. Gates: full suite 459 passed (268.08s);
+  the opt-in per-owner link test passes (13.09s).
+  Smokes: BOMBKI 1.58s, OTCHLAN 4.02s.
