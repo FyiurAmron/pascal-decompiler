@@ -7855,3 +7855,17 @@ and (25, 0) throughout and are omitted.
   byte-identical. Gates: full suite 460 passed (297.50s); the
   opt-in per-owner link test passes (15.33s). Smokes: BOMBKI 1.69s,
   OTCHLAN 4.31s.
+- Anchored pre-entry records blocked on indexed str_eq 2026-10-21:
+  wiring `_code_string_uses` span anchors into `_pascal_string_runs`
+  admits exactly the five gap records (`0AC '****'`, `132
+  'zrob.'`, `138 ';'`, `394 'spr.'`, `13D0..13DC`'s `;/u;/d;`
+  family, `899C ' '`), but regresses the experimental pre-entry unit
+  scan: six OTCHLAN spans that previously stopped on
+  `literal-run-not-tiled` now stop earlier on `unit-scan-declined`
+  (tally 29/1 vs 23/7). The gap compares are not the direct
+  `str_eq_cmp` shape; they index a table (`mov di, index; add di,
+  1229h` with stride 47h) and read the index from a frame local
+  (`[bp-101h]`), so `_cond_sites`/`_plain_spans` cannot hoist them
+  yet. The admission change is reverted; implement the indexed/local
+  str_eq row before re-enabling anchors. Fast suite after revert:
+  353 passed (75s subset).
