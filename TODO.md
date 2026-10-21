@@ -6,6 +6,8 @@ Actions only. History: docs/analysis-log.md. Behavior: docs/implemented-features
 
 ### 1. Unpark the demand units
 
+- Pull System blocks 33/34 (Real helpers) so block 36+ helper offsets
+  match; block 19 now comes from the Eof row.
 - Match the System link subset (item 3), then verify reloc-masked unit
   equality for the source-emitted 0D57, 13ED and 17C6.
 

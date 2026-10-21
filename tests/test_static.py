@@ -12220,3 +12220,130 @@ def test_no_raw_namers_of_dropped_records(bombki_bundle, bombki_analysis):
             if "push cs" in nxt:
                 dangling.append((i, main[j].strip()))
     assert dangling == []
+
+
+def test_alloc_rows_render_pointer_table():
+    """`New`/`Dispose` on a table element stay source-level.
+
+    The size word must agree with the pointee extent (a word
+    here), the index scales by the table's word factor, and
+    the far call names the getmem/freemem fingerprints.
+    Mismatched extents or a non-pointer table decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x28A: HelperShape("getmem", 2, True, ""),
+               0x29F: HelperShape("freemem", 6, True, "")}
+    new = [Insn(0x100, bytes.fromhex("b80400"), "mov", "ax, 4"),
+           Insn(0x103, b"\x50", "push", "ax"),
+           Insn(0x104, bytes.fromhex("9a8a02ae1b"), "lcall", "x",
+                reloc=True, far_call=(0x1BAE, 0x28A)),
+           Insn(0x109, bytes.fromhex("8b3e0030"), "mov",
+                "di, word ptr [0x3000]"),
+           Insn(0x10D, bytes.fromhex("d1e7"), "shl", "di, 1"),
+           Insn(0x10F, bytes.fromhex("89854830"), "mov",
+                "word ptr [di + 0x3048], ax"),
+           Insn(0x113, bytes.fromhex("89954a30"), "mov",
+                "word ptr [di + 0x304A], dx")]
+    old = [Insn(0x200, bytes.fromhex("8b3e0030"), "mov",
+                "di, word ptr [0x3000]"),
+           Insn(0x204, bytes.fromhex("d1e7"), "shl", "di, 1"),
+           Insn(0x206, bytes.fromhex("ffb54a30"), "push",
+                "word ptr [di + 0x304A]"),
+           Insn(0x20A, bytes.fromhex("ffb54830"), "push",
+                "word ptr [di + 0x3048]"),
+           Insn(0x20E, bytes.fromhex("b80400"), "mov", "ax, 4"),
+           Insn(0x211, b"\x50", "push", "ax"),
+           Insn(0x212, bytes.fromhex("9a9f02ae1b"), "lcall", "x",
+                reloc=True, far_call=(0x1BAE, 0x29F))]
+    ctx = _SpanCtx(
+        helpers, {0x3000: ("L2", "word"),
+                  0x3048: ("G3048", "table")},
+        "", {}, (), (), (0x100,), {}, {}, {}, 0x1BAE,
+        -1, 0x100, 0x220, {}, {},
+        table_layouts={0x3048: (4, 2, "pointer", None)},
+        pointer_layouts={0x3048: {0: ("word", None),
+                                  2: ("word", None)}})
+    shapes = _span_shapes(new, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x100][1] == ["  New(G3048[L2]);"]
+    shapes = _span_shapes(old, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x200][1] == ["  Dispose(G3048[L2]);"]
+    narrow = _SpanCtx(
+        helpers, ctx.variables, "", {}, (), (), (0x100,), {}, {}, {},
+        0x1BAE, -1, 0x100, 0x220, {}, {},
+        table_layouts={0x3048: (4, 2, "pointer", None)},
+        pointer_layouts={0x3048: {0: ("word", None)}})
+    narrow_shapes = _span_shapes(new, narrow)
+    assert narrow_shapes is not None and not narrow_shapes.flats
+
+
+def test_eof_goto_row_renders_frame_text():
+    """`if Eof(F) then goto L;` uses the frame Text local.
+
+    The call pair (eof, io_check), `or al, al`, a `je` over the
+    near goto, and a target inside the span commit; a non-Text
+    depth or a helper mismatch declines.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xA2F: HelperShape("eof", 4, True, ""),
+               0x4F4: HelperShape("io_check", 0, False, "")}
+    body = [Insn(0x4979, bytes.fromhex("8dbe00fd"), "lea",
+                 "di, [bp - 0x300]"),
+            Insn(0x497D, b"\x16", "push", "ss"),
+            Insn(0x497E, b"\x57", "push", "di"),
+            Insn(0x497F, bytes.fromhex("9a2f0aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA2F)),
+            Insn(0x4984, bytes.fromhex("9af404ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x4F4)),
+            Insn(0x4989, bytes.fromhex("08c0"), "or", "al, al"),
+            Insn(0x498B, bytes.fromhex("7403"), "je", "0x4990",
+                 branch_target=0x4990),
+            Insn(0x498D, bytes.fromhex("e9c500"), "jmp", "0x4a55",
+                 branch_target=0x4A55),
+            Insn(0x4990, bytes.fromhex("b80000"), "mov", "ax, 0"),
+            Insn(0x4A55, bytes.fromhex("b80000"), "mov", "ax, 0")]
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x4979,), {}, {}, {}, 0x1BAE,
+        -1, 0x4979, 0x4A58, {}, {},
+        frame_locals={0x300: ("L768", "text")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.gotos[0x4979] == (
+        0x4A55, "  if Eof(L768) then goto L4A55;", 0x4990)
+    wrong = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x4979,), {}, {}, {}, 0x1BAE,
+        -1, 0x4979, 0x4A58, {}, {},
+        frame_locals={0x300: ("L768", "string")})
+    wrong_shapes = _span_shapes(body, wrong)
+    assert wrong_shapes is not None and not wrong_shapes.gotos
+
+
+def test_assign_file_depth_accepts_dynamic_name():
+    """A frame Assign arm types its Text even with a non-literal name.
+
+    The file arm alone (lea, push ss, push reg) plus the
+    file_assign core is enough; a foreign helper or a
+    non-frame arm declines.
+    """
+    from tpdecomp.disasm import Insn, assign_file_depth
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x549: HelperShape("file_assign", 8, False, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbe00fd"), "lea",
+                 "di, [bp - 0x300]"),
+            Insn(0x304, b"\x16", "push", "ss"),
+            Insn(0x305, b"\x57", "push", "di"),
+            Insn(0x306, bytes.fromhex("8b4606"), "mov",
+                 "ax, word ptr [bp + 6]"),
+            Insn(0x309, b"\x50", "push", "ax"),
+            Insn(0x30A, b"\x50", "push", "ax"),
+            Insn(0x30B, bytes.fromhex("9a4905ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x549))]
+    assert assign_file_depth(body, 0, helpers) == 0x300
+    foreign = dict(helpers)
+    foreign[0x549] = HelperShape("io_check", 0, False, "")
+    assert assign_file_depth(body, 0, foreign) is None

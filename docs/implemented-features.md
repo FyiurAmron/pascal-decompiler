@@ -1318,6 +1318,26 @@ rules, overlaps degrading to pad. `Assign(L258,
 'book.dat')` renders through the declaration (game
 13ED:3905, 3A2D; 17C6:2F05 waits on its chain).
 
+## New/Dispose and Eof rows (TP 7.0)
+
+`New(T[I])` and `Dispose(T[I])` render through pointer-table
+elements (probes in probes/py/alloc_probe.py): the size word
+must equal the pointee field extent, the index scales by the
+table's word factor, and the far call names the getmem or
+freemem core. The source already declares the table over its
+typed pointee, so a different record layout declines instead
+of changing the allocator argument.
+
+`if Eof(F) then goto L;` renders through a frame Text local
+(probes/py/eof_probe.py): the lea/push file arm, Eof, IOResult
+check, `or al, al`, and the `je`-over-near-goto pair commit the
+goto; other control-flow spellings decline. Eof's fingerprint
+masks the block-relative callback word and call displacement,
+so the arm is found in any linked System subset. The row pulls
+System block 19; New/Dispose pull block 1. Assign file arms
+with a dynamic name now evidence their Text depth too, so the
+local is declared without a literal-name requirement.
+
 ## Global string-compare repeat rows (TP 7.0)
 
 A variable-side `str_eq` closed by a backward jump

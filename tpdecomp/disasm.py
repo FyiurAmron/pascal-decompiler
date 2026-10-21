@@ -2231,6 +2231,8 @@ def _scaled_index(instructions: Sequence[Insn], pos: int,
                   ) -> Optional[Tuple[Tuple[object, str, int], int, int]]:
     """(counter, factor, endpos) for one shl/word index chain."""
     n = len(instructions)
+    if pos >= n:
+        return None
     first = instructions[pos]
     counter = _word_index_load(first, scope)
     cursor = pos + 1
@@ -6303,6 +6305,41 @@ def assign_local_call(insns: List[Insn], index: int,
     name_off = int.from_bytes(window[0].raw[1:3], "little")
     return depth, name_off, sum(len(ins.raw) for ins in
                                 insns[index:index + 7])
+
+
+def assign_file_depth(insns: List[Insn], index: int,
+                      helpers: Dict[int, HelperShape]
+                      ) -> Optional[int]:
+    """Frame file depth of any `Assign(f, name)` shape.
+
+    The frame arm alone evidences a Text local; the name arm
+    may be a literal or another frame/global string, so this
+    deliberately does not require assign_local_call's
+    literal-name tail. Used by the frame-file sweep so a
+    dynamic `Assign(f, s)` can type its file local.
+    """
+    if index + 7 > len(insns):
+        return None
+    lea, push_ss, push_reg = insns[index:index + 3]
+    if lea.mnemonic != "lea" or lea.reloc \
+            or len(lea.raw) not in (3, 4) or lea.raw[:1] != b"\x8d":
+        return None
+    modrm = lea.raw[1]
+    if modrm & 0xC7 not in (0x46, 0x86):
+        return None
+    reg = (modrm >> 3) & 7
+    if reg not in (3, 6, 7) or push_ss.raw != b"\x16" \
+            or push_ss.reloc or push_reg.raw != bytes((0x50 + reg,)) \
+            or push_reg.reloc:
+        return None
+    call = insns[index + 6]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "file_assign":
+        return None
+    depth = -int.from_bytes(lea.raw[2:], "little", signed=True)
+    return depth if depth > 0 else None
 
 
 def reset_rewrite_call(insns: List[Insn], index: int,

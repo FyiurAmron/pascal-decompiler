@@ -7886,3 +7886,23 @@ and (25, 0) throughout and are omitted.
   (TODO 3), so whole-unit equality stays open. Gates: full suite
   461 passed (286.49s); the opt-in per-owner link test passes
   (12.28s). Smokes: BOMBKI 1.7s, OTCHLAN 4.3s.
+
+- New/Dispose, Eof, and dynamic Assign names 2026-10-21: pointer-
+  table New/Dispose rows now source-emit their allocator calls
+  (0D57 `New(G3048[L2])` and `Dispose(G3048[L2])`), and the Eof
+  goto row converts the frame-Text site in P48F0. The Eof
+  fingerprint masks the block-relative callback word and call
+  displacement, so it matches every linked System subset; probes
+  `probes/py/alloc_probe.py` and `probes/py/eof_probe.py` pin the
+  getmem/freemem cores at b1+0/b1+15 and the Eof entries at
+  b19+0/5/A/F in 7.0 and 7.01. Eof pulls block 19, so the rebuilt
+  System subset is now `0,1,2,10,11,12,14,16,19,30,32,36,37,39,46`
+  (0F80h linked); the original additionally has 33/34 (Real) and
+  44 (UpCase), so block 36+ offsets still shift by 315h+4Ch until
+  a Real row pulls 33/34. Assign file arms with a dynamic name now
+  evidence their Text depth too. Ledger after the rows: 0D57
+  22096 diffs, 13ED 13429, 17C6 12315, 0CFB 740, main 40521;
+  the linked data prefix still matches with 0 diffs. Gates: fast
+  suite 357 passed (76.56s), full suite 464 passed (275.46s); the
+  opt-in per-owner link test passes (11.93s). Smokes: BOMBKI
+  1.62s, OTCHLAN 4.11s.

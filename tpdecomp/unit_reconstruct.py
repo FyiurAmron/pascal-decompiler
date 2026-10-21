@@ -18,7 +18,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tup
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
 from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_chain, arith_cond_text,
-                      arith_test, assign_call, assign_local_call, basm, boolean_call,
+                      arith_test, assign_call, assign_file_depth, assign_local_call, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       frame_byte_const,
                       far_slot_ptr_load, far_slot_random, far_slot_store,
@@ -43,6 +43,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       repeat_exit_text,
                       shortenable_jump,
                       str_chain_arm, str_const_assign, indexed_str_assign,
+                      _scaled_index,
                       str_table_arm, str_table_eq_cmp,
                       str_eq_cmp, str_expr_append, str_expr_calldef,
                       str_expr_chain,
@@ -548,6 +549,7 @@ class _SpanShapes:
     ors: Dict[int, Tuple[int, int, List[str]]] = field(default_factory=dict)
     repeats: Dict[int, Tuple[int, int, str]] = field(default_factory=dict)
     gotos: Dict[int, Tuple[int, str, int]] = field(default_factory=dict)
+    eof_targets: Set[int] = field(default_factory=set)
     order: List[int] = field(default_factory=list)
     crossed: Set[Tuple[int, int]] = field(default_factory=set)
     # (seg, off) callees the cross-unit param-call row committed:
@@ -5173,6 +5175,231 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, lines)
         return ("commit", stop)
 
+    def _alloc_element(counter, factor: int, base: int,
+                       size: int) -> Optional[str]:
+        """Pascal pointer-table element for a New/Dispose pair.
+
+        The source already declares the table over its typed
+        pointee; the size word must agree with that pointee's
+        field extents, so a different record layout never
+        changes the emitted allocator call.
+        """
+        layout = ctx.table_layouts.get(base)
+        var = ctx.variables.get(base)
+        if layout is None or var is None or var[1] != "table" \
+                or layout[2] != "pointer" or layout[1] != factor:
+            return None
+        _, kind, value = counter
+        if kind == "local":
+            entry = ctx.frame_locals.get(value)
+            if entry is None or entry[1] not in ("word", "integer"):
+                return None
+            index = entry[0]
+        elif kind == "global":
+            entry = ctx.variables.get(value)
+            if entry is None or entry[1] not in ("word", "integer"):
+                return None
+            index = f"{ctx.prefix}{entry[0]}"
+        else:
+            return None
+        fields = None
+        for probe in range(base, base + layout[0] * layout[1],
+                           layout[1]):
+            got = ctx.pointer_layouts.get(probe)
+            if got is not None:
+                fields = got
+                break
+        if not fields:
+            return None
+        extent = 0
+        for off, (field_kind, cap) in fields.items():
+            if field_kind == "string":
+                if cap is None:
+                    return None
+                length = cap + 1
+            elif field_kind == "byte":
+                length = 1
+            elif field_kind == "word":
+                length = 2
+            else:
+                return None
+            extent = max(extent, off + length)
+        if extent != size:
+            return None
+        name = var[0] if base in ctx.local_tables \
+            else f"{ctx.prefix}{var[0]}"
+        return f"{name}[{index}]"
+
+    def _alloc_shape(pos: int, dispose: bool):
+        """(element, stop) for a New/Dispose pointer-table call."""
+        n = len(instructions)
+        if dispose:
+            scaled = _scaled_index(instructions, pos, "unit")
+            if scaled is None:
+                return None
+            counter, factor, end = scaled
+            if end + 5 > n:
+                return None
+            push_hi, push_lo, size_ins, push_size, call = \
+                instructions[end:end + 5]
+            if push_hi.reloc or push_hi.raw[:2] != b"\xff\xb5" \
+                    or len(push_hi.raw) != 4:
+                return None
+            if push_lo.reloc or push_lo.raw[:2] != b"\xff\xb5" \
+                    or len(push_lo.raw) != 4:
+                return None
+            base = int.from_bytes(push_lo.raw[2:4], "little")
+            if int.from_bytes(push_hi.raw[2:4], "little") \
+                    != (base + 2) & 0xFFFF:
+                return None
+            end += 5
+        else:
+            if pos + 3 > n:
+                return None
+            size_ins, push_size, call = instructions[pos:pos + 3]
+            if size_ins.reloc or size_ins.raw[:1] != b"\xb8" \
+                    or len(size_ins.raw) != 3:
+                return None
+            if push_size.reloc or push_size.raw != b"\x50":
+                return None
+            scaled = _scaled_index(instructions, pos + 3, "unit")
+            if scaled is None:
+                return None
+            counter, factor, end = scaled
+            if end + 2 > n:
+                return None
+            store_lo, store_hi = instructions[end:end + 2]
+            if store_lo.reloc or store_lo.raw[:2] != b"\x89\x85" \
+                    or len(store_lo.raw) != 4:
+                return None
+            if store_hi.reloc or store_hi.raw[:2] != b"\x89\x95" \
+                    or len(store_hi.raw) != 4:
+                return None
+            base = int.from_bytes(store_lo.raw[2:4], "little")
+            if int.from_bytes(store_hi.raw[2:4], "little") \
+                    != (base + 2) & 0xFFFF:
+                return None
+            end += 2
+        if size_ins.reloc or len(size_ins.raw) != 3:
+            return None
+        if push_size.reloc or push_size.raw != b"\x50":
+            return None
+        if call.mnemonic != "lcall" or call.far_call is None:
+            return None
+        seg, off = call.far_call
+        shape = ctx.helpers.get(off) if seg == ctx.system_seg else None
+        want = "freemem" if dispose else "getmem"
+        if shape is None or shape.name != want:
+            return None
+        size = int.from_bytes(size_ins.raw[1:3], "little")
+        element = _alloc_element(counter, factor, base, size)
+        if element is None:
+            return None
+        return element, end
+
+    def attempt_new(pos):
+        first = instructions[pos]
+        got = _alloc_shape(pos, False)
+        if got is None:
+            return "next"
+        element, stop = got
+        statement = f"  New({element});"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_dispose(pos):
+        first = instructions[pos]
+        got = _alloc_shape(pos, True)
+        if got is None:
+            return "next"
+        element, stop = got
+        statement = f"  Dispose({element});"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def _frame_file_arm(pos: int):
+        """(depth, next index) for `lea REG,[bp-N]; push ss; push REG`."""
+        if pos + 3 > len(instructions):
+            return None
+        lea, push_ss, push_reg = instructions[pos:pos + 3]
+        if lea.mnemonic != "lea" or lea.reloc \
+                or len(lea.raw) not in (3, 4) \
+                or lea.raw[:1] != b"\x8d":
+            return None
+        modrm = lea.raw[1]
+        if modrm & 0xC7 not in (0x46, 0x86):
+            return None
+        reg = (modrm >> 3) & 7
+        if reg not in (3, 6, 7) or push_ss.raw != b"\x16" \
+                or push_ss.reloc \
+                or push_reg.raw != bytes((0x50 + reg,)) \
+                or push_reg.reloc:
+            return None
+        depth = -int.from_bytes(lea.raw[2:], "little", signed=True)
+        return (depth, pos + 3) if depth > 0 else None
+
+    def _helper_named(ins: Insn, name: str) -> bool:
+        return ins.mnemonic == "lcall" and ins.far_call is not None \
+            and ins.far_call[0] == ctx.system_seg \
+            and getattr(ctx.helpers.get(ins.far_call[1]), "name", None) == name
+
+    def attempt_eof_goto(pos):
+        # `if Eof(F) then goto L;` with F a frame Text local:
+        # lea/push file arm, Eof, IOResult check, `or al,al`,
+        # and the branch-around pair (`je` over the near goto).
+        # Eof returns nonzero at end-of-file, so `je` skips the
+        # goto on false exactly like TPC's spelling.
+        first = instructions[pos]
+        arm = _frame_file_arm(pos)
+        if arm is None:
+            return "next"
+        depth, cursor = arm
+        if cursor + 5 > len(instructions):
+            return "next"
+        eof_call, check, test, skip, jump = instructions[cursor:cursor + 5]
+        if not _helper_named(eof_call, "eof") \
+                or not _helper_named(check, "io_check"):
+            return "next"
+        if test.reloc or test.raw != b"\x08\xc0":
+            return "next"
+        if skip.reloc or len(skip.raw) != 2 or skip.mnemonic != "je" \
+                or skip.branch_target is None:
+            return "next"
+        if jump.reloc or jump.mnemonic != "jmp" \
+                or jump.branch_target is None:
+            return "next"
+        if skip.branch_target != jump.end:
+            return "next"
+        target = jump.branch_target
+        if target != ctx.body_end and target not in by_addr:
+            return "next"
+        entry = ctx.frame_locals.get(depth)
+        if entry is None or entry[1] != "text":
+            return "next"
+        disp = target - jump.end
+        if len(jump.raw) == 3 and abs(disp) <= 127:
+            return "next"
+        if len(jump.raw) == 2 and abs(disp) > 127:
+            return "next"
+        tail = "Exit;" if target == ctx.body_end \
+            else f"goto L{target:04X};"
+        statement = f"  if Eof({entry[0]}) then {tail}"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = cursor + 5
+        consumed.update(range(pos, stop))
+        found.gotos[first.addr] = (target, statement, jump.end)
+        found.eof_targets.add(target)
+        return ("commit", stop)
+
     # Shape attempts in scan order. Rows that commit return the
     # stop position; "next" falls through to the next row,
     # "skip" advances one instruction, "abort" fails the span.
@@ -5181,6 +5408,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     # lone ifs) fall through to later rows instead of failing.
     table = [
         ("write", attempt_write),
+        ("new", attempt_new),
+        ("dispose", attempt_dispose),
+        ("eof_goto", attempt_eof_goto),
         ("or", attempt_or),
         ("num_or", attempt_num_or),
         ("far_and", attempt_far_and),
@@ -5324,7 +5554,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # above carries the skips landing on it).
         target = found.gotos[addr][0]
         if target != ctx.body_end and target not in starts \
-                and target not in found.gotos:
+                and target not in found.gotos \
+                and target not in found.eof_targets:
             end = found.gotos[addr][2]
             pos0 = by_addr.get(addr, len(instructions))
             # Return only the transfer to the pool: the header
@@ -7544,6 +7775,13 @@ def sweep_frame_files(instructions: Sequence[Insn],
             hit = None
         if hit is not None:
             found.add(hit[0])
+            continue
+        try:
+            depth = assign_file_depth(instructions, pos, helpers)
+        except Exception:
+            depth = None
+        if depth is not None:
+            found.add(depth)
     return found
 
 

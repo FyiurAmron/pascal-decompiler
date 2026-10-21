@@ -40,6 +40,14 @@ class HelperShape:
 
 
 _SHAPES: List[tuple] = [
+    ("558bec8b4606e8c0005d7203ca0200b8", "getmem", 2, True,
+     "GetMem allocator core: one word size argument, far pointer"
+     " returned in dx:ax, retf 2 (probe probes/py/alloc_probe.py:"
+     " same bytes in both TPL builds and a linked RTL variant)."),
+    ("558bec8b4606c44e088cc3e871015d72", "freemem", 6, True,
+     "FreeMem core: size word plus far pointer, retf 6 (probe"
+     " probes/py/alloc_probe.py: same bytes in both TPL builds and"
+     " a linked RTL variant)."),
     # (fingerprint, name, pops, framed, note)
     ("fc8bdc8cda36c5770836c47f04ac268a", "str_eq", 8, False,
      "string equality: two far pointers, flags result, bare jne follows"),
@@ -186,6 +194,16 @@ _SHAPES_MASKED = [
      "ffffffffffffffffffffffffffffff00", "text_write_close", 4, True,
      "Write(f, ...) closer, linked-RTL spelling: pops the"
      " file pointer"),
+    # The Eof arm's callback word (block19+26h) and the low
+    # call-displacement byte move with the block's link offset,
+    # so only the fixed skeleton is pinned (probe
+    # probes/py/eof_probe.py: same arm at block19+0Fh in 7.0
+    # and 7.01 links and in the full stock layout).
+    ("b90100558becc45e06b8460a33d2e8bc",
+     "ffffffffffffffffffff0000ffffff00", "eof", 4, True,
+     "Eof(f) scan: file pointer in, 1Ah/terminator probe, retf 4"
+     " (probe probes/py/eof_probe.py: the Eof arm at block19+0Fh;"
+     " Eoln/SeekEoln stay separate dispatch entries)."),
 ]
 
 
