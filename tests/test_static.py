@@ -651,7 +651,7 @@ def test_unit_base_alias_renames_unreferenced_entry():
     emission = UnitSource(src, (1, 2), ("P0001", "P0002"), 0)
     main = "program M;\nuses U1;\nbegin\n{ P0001 is free }\nP0002;\nend.\n"
     sources = {"U1.PAS": src}
-    aliases = _alias_unit_base_publics(
+    aliases, main_out = _alias_unit_base_publics(
         sources, main, {0x100: emission},
         {0x100: {1: "P0001", 2: "P0002"}},
         {0x100: ("U1", "TPDRU1")},
@@ -659,9 +659,10 @@ def test_unit_base_alias_renames_unreferenced_entry():
     assert aliases == [(0x100, "P0001", "TPDRU1")]
     assert "procedure TPDRU1;" in sources["U1.PAS"]
     assert "P0001" not in sources["U1.PAS"]
-    # A name used by another unit's code is never renamed.
+    assert main_out == main
+    # A name used by another unit's code is never renamed by default.
     sources = {"U1.PAS": src}
-    aliases = _alias_unit_base_publics(
+    aliases, _ = _alias_unit_base_publics(
         sources,
         "program M;\nuses U1;\nbegin\nP0001;\nP0002;\nend.\n",
         {0x100: emission},
@@ -670,6 +671,21 @@ def test_unit_base_alias_renames_unreferenced_entry():
         {0x200: {0: "TPDRU1"}})
     assert aliases == []
     assert sources["U1.PAS"] == src
+    # With rewrite allowed, the least-referenced entry moves and its
+    # qualified callers follow it.
+    sources = {"U1.PAS": src,
+               "U2.PAS": "unit U2;\ninterface\nuses U1;\n"
+                         "implementation\nprocedure Q;\n"
+                         "begin\nU1.P0002;\nend;\nend.\n"}
+    aliases, _ = _alias_unit_base_publics(
+        sources,
+        "program M;\nuses U1;\nbegin\nP0001;\nend.\n",
+        {0x100: emission},
+        {0x100: {1: "P0001", 2: "P0002"}},
+        {0x100: ("U1", "TPDRU1")},
+        {0x200: {0: "TPDRU1"}}, allow_rewrite=True)
+    assert aliases == [(0x100, "P0002", "TPDRU1")]
+    assert "U1.TPDRU1;" in sources["U2.PAS"]
 
 
 @pytest.mark.slow
@@ -2514,7 +2530,12 @@ def test_data_tables_declare_exact_arrays():
     packed, names, _ = _global_record(
         carved, table_layouts=tables)
     assert names[0x457B] == ("G457B", "table")
-    assert "  G457B: array[0..10] of string[30]; { ds:457Bh }" in packed
+    # 0x457B is odd, so the table overlays a one-byte anchor plus
+    # a byte run; TPC word-aligns a direct declaration.
+    assert "  F457B: ShortInt;" in packed
+    assert "  F457C: array[0..339] of Byte;" in packed
+    assert ("  G457B: array[0..10] of string[30] "
+            "absolute F457B;") in packed
     assert _global_record(
         [("table", 0x300, 341)], base=0x300,
         table_layouts={}) is None
@@ -4038,11 +4059,12 @@ def test_unit_1ad0_expression_chain_game_site():
     The span builds a keyboard map string from three linked
     byte tables, the two counters and the 5870h cursor, then
     compares and rewrites scaled 0x46D0 record strings. The
-    low tables and the host-gap cursor become unit-local
-    absolute aliases, so the chain renders `K0000[...]` and
-    `K005B[W5870]` without allocating bytes. Probe EXPR9 in
-    probes/py/strexpr_probe.py pins the three-arm chain
-    lowering.
+    low tables stay unit-local absolute aliases; the host-gap
+    5870h cursor is now a real owner-side Word in the host
+    record, so the chain renders `K0000[...]` and
+    `K005B[TPD0CFB.G5870]` without a separate alias. Probe
+    EXPR9 in probes/py/strexpr_probe.py pins the three-arm
+    chain lowering.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
@@ -4054,11 +4076,11 @@ def test_unit_1ad0_expression_chain_game_site():
     assert "K0000: array[0..97] of string[1] absolute $0000:$0000;" in text
     assert "K002E: array[0..74] of string[1] absolute $0000:$002E;" in text
     assert "K005B: array[0..34] of string[2] absolute $0000:$005B;" in text
-    assert "W5870: Word absolute $0000:$5870;" in text
-    assert "W5870 := W5870 + 1;" in text
+    assert "W5870" not in text
+    assert "TPD0CFB.G5870 := TPD0CFB.G5870 + 1;" in text
     assert ("TPD0CFB.G46D0[L1281 - 1].F0006 := "
             "K0000[TPD0CFB.G586A] + K002E[TPD0CFB.G586C] + "
-            "L1024 + K005B[W5870] + ';';") in text
+            "L1024 + K005B[TPD0CFB.G5870] + ';';") in text
     assert ("if TPD0CFB.G46D0[L1281 - 1].F0006 = 'le345;' then begin"
             in text)
     assert ("TPD0CFB.G46D0[L1281 - 1].F0006 := 'ld345;';" in text)
@@ -4524,7 +4546,8 @@ def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
 
     unaligned = _emit_var_section([("filler", 0x52, 1),
                                    ("filler", 0x53, 2)])
-    assert "F0053: array[0..1] of Byte;" in unaligned
+    assert "F0053: ShortInt;" in unaligned
+    assert "F0054: array[0..0] of Byte;" in unaligned
 
     packed, names, size = _global_record([
         ("filler", 0x52, 1), ("filler", 0x53, 2),
@@ -4532,12 +4555,15 @@ def test_unreferenced_gap_fillers_use_common_scalar_types(bombki_text):
     ], base=0x52)
     assert packed == ["  F0052: ShortInt;"
                       " { unreferenced gap at ds:0052h }",
-                      "  F0053: Integer;"
+                      "  F0053: ShortInt;"
                       " { unreferenced gap at ds:0053h }",
-                      "  F0055: LongInt;"
+                      "  F0054: array[0..0] of Byte;",
+                      "  F0055: ShortInt;"
                       " { unreferenced gap at ds:0055h }",
-                      "  F0059: array[0..2] of Byte;"
-                      " { unreferenced gap at ds:0059h }"]
+                      "  F0056: array[0..2] of Byte;",
+                      "  F0059: ShortInt;"
+                      " { unreferenced gap at ds:0059h }",
+                      "  F005A: array[0..1] of Byte;"]
     assert names == {}
     assert size == 10
 

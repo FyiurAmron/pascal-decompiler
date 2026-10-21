@@ -7836,3 +7836,22 @@ and (25, 0) throughout and are omitted.
   prints its DS placement and base folds; the opt-in per-owner
   link test passes (12.30s).
   Smokes: BOMBKI 1.73s, OTCHLAN 5.25s.
+- Demand-unit source emission 2026-10-21: the per-owner carve now
+  source-emits 0D57, 13ED and 17C6 under TPC 7.01. TPDLOW supplies
+  the shared low typed constant; P6877 is exported as an extra near
+  entry; 13ED's P3A1E is renamed to TPDR13ED and its qualified 0D57
+  caller follows the rename; 17C6's scaled-table cursor at ds:5870
+  is a real owner-side Word in 0D57, so the ES-relative
+  `absolute $0000:$5870` alias is gone. Odd-start fillers now split
+  into one scalar byte plus a byte array, and odd-start real cells
+  overlay their exact byte run with an absolute alias; every 0D57
+  TPU symbol offset then matches its `{ ds:... }` comment. The
+  per-owner link gate pins the source milestones, not whole-unit
+  equality: 0D57 starts at ds:0052h instead of 00C4h because the
+  low constant is linked after it, 13ED's G5A02 compiles at
+  ds:5A52h instead of 5A02h, and System helpers still land at
+  0x2CD instead of 0x530. 17C6's first unmasked code difference is
+  only that helper call. The default bundle stays parked and
+  byte-identical. Gates: full suite 460 passed (297.50s); the
+  opt-in per-owner link test passes (15.33s). Smokes: BOMBKI 1.69s,
+  OTCHLAN 4.31s.

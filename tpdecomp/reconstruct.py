@@ -8463,6 +8463,17 @@ def _body_items(split: Split, labels: Dict[int, str],
             # Same guard as trivial_sites above: a bare call
             # opening a boolean loop exit belongs to the loop.
             return "next"
+        if unit_ifaces is not None:
+            entry = unit_ifaces.get((seg, off))
+            if entry is not None:
+                declared = [s for s in entry[4]
+                            if not s.is_link and not s.is_result]
+                if declared:
+                    # The argument setup was not consumed by a
+                    # converter, so a bare `name;` would not
+                    # compile against the real header. Keep the
+                    # whole shape in BASM.
+                    return "next"
         call_sites[first] = (name, len(ins.raw))
         consumed.add(first)
         return ("commit", pos + 1)
@@ -10832,15 +10843,24 @@ def _emit_var_section(
 
     for kind, off, size in items:
         if kind == "filler":
-            type_name = common_types.get(size) or gap_filler_type(size)
-            # TPC word-aligns ordinary global variables. An odd-start
-            # multi-byte filler must stay byte-addressed to keep later
-            # declarations at their measured offsets.
+            # TPC word-aligns every multi-byte global. An odd-start
+            # gap must therefore open with one scalar byte and keep
+            # the rest in a byte array at the following even offset;
+            # the two declarations tile the gap exactly, so every
+            # later declaration keeps its measured offset.
+            suffix = "; possibly padding" if off in possibly_padding else ""
             if size > 1 and off % 2:
-                type_name = None
+                lines.append(
+                    f"  F{off:04X}: {gap_filler_type(1, items)};"
+                    + note(f"{{ unreferenced gap at ds:{off:04X}h"
+                           f"{suffix} }}"))
+                rest = size - 1
+                lines.append(f"  F{off + 1:04X}: "
+                             f"array[0..{rest - 1}] of Byte;")
+                continue
+            type_name = common_types.get(size) or gap_filler_type(size)
             if type_name is None:
                 type_name = f"array[0..{size - 1}] of Byte"
-            suffix = "; possibly padding" if off in possibly_padding else ""
             lines.append(f"  F{off:04X}: {type_name};"
                          + note(f"{{ unreferenced gap at ds:{off:04X}h"
                                 f"{suffix} }}"))

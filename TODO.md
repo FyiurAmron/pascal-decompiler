@@ -6,10 +6,10 @@ Actions only. History: docs/analysis-log.md. Behavior: docs/implemented-features
 
 ### 1. Unpark the demand units
 
-- Integrate the typed-constant low-data unit into the per-owner link.
-- Export extra near entries (0D57:P6877) from source-emitted units.
-- Replace the ES-relative unit-local aliases for 0D57 and 17C6.
-- Compile and link both full sources; verify reloc-masked unit equality.
+- Place the shared low typed constant before 0D57 so 0D57 starts at
+  ds:00C4h and 13ED at ds:58B6h in the per-owner link.
+- Match the System link subset (item 3), then verify reloc-masked unit
+  equality for the source-emitted 0D57, 13ED and 17C6.
 
 ### 2. Stabilize source coverage
 

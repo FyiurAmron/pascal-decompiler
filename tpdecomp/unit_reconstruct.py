@@ -181,11 +181,23 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
             return None
         if offset > cursor:
             gap = offset - cursor
-            type_name = common_types.get(gap) or gap_filler_type(gap)
-            if type_name is None:
-                type_name = f"array[0..{gap - 1}] of Byte"
-            fields.append(f"  F{cursor:04X}: {type_name};"
-                          + note(f"{{ unreferenced gap at ds:{cursor:04X}h }}"))
+            if gap > 1 and cursor % 2:
+                # TPC word-aligns every multi-byte declaration. An
+                # odd-start gap opens with one scalar byte and keeps
+                # the rest in a byte array at the next even offset;
+                # both tile the gap exactly.
+                fields.append(
+                    f"  F{cursor:04X}: {gap_filler_type(1, items)};"
+                    + note(f"{{ unreferenced gap at ds:{cursor:04X}h }}"))
+                fields.append(f"  F{cursor + 1:04X}: "
+                              f"array[0..{gap - 2}] of Byte;")
+            else:
+                type_name = common_types.get(gap) or gap_filler_type(gap)
+                if type_name is None:
+                    type_name = f"array[0..{gap - 1}] of Byte"
+                fields.append(f"  F{cursor:04X}: {type_name};"
+                              + note(f"{{ unreferenced gap at"
+                                     f" ds:{cursor:04X}h }}"))
         if kind in ("word", "integer", "longint", "string", "text"):
             name = f"G{offset:04X}"
             # Compare- and capacity-evidenced short strings
@@ -292,12 +304,35 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
             or (kind == "filler" and all(
                 o in skip for o in range(offset, offset + size)))
         if not dropped:
-            if kind == "filler":
+            if kind != "filler" and size > 1 and offset % 2:
+                # A real multi-byte cell at an odd offset cannot be
+                # declared directly: TPC word-aligns it. Reserve the
+                # exact byte range with storage-only declarations,
+                # then overlay the recovered type by name. Absolute
+                # aliases allocate no bytes, so every later offset
+                # stays at its measured value.
+                fields.append(
+                    f"  F{offset:04X}: {gap_filler_type(1, items)};")
+                fields.append(f"  F{offset + 1:04X}: "
+                              f"array[0..{size - 2}] of Byte;")
+                fields.append(f"  {name}: {type_name} "
+                              f"absolute F{offset:04X};")
+            elif kind == "filler":
                 suffix = ("; possibly padding"
                           if offset in possibly_padding else "")
-                fields.append(f"  {name}: {type_name};"
-                              + note(f"{{ unreferenced gap at"
-                                     f" ds:{offset:04X}h{suffix} }}"))
+                if size > 1 and offset % 2:
+                    # Same odd-start rule as the gap branch above:
+                    # scalar first, then the even-aligned byte run.
+                    fields.append(
+                        f"  {name}: {gap_filler_type(1, items)};"
+                        + note(f"{{ unreferenced gap at"
+                               f" ds:{offset:04X}h{suffix} }}"))
+                    fields.append(f"  F{offset + 1:04X}: "
+                                  f"array[0..{size - 2}] of Byte;")
+                else:
+                    fields.append(f"  {name}: {type_name};"
+                                  + note(f"{{ unreferenced gap at"
+                                         f" ds:{offset:04X}h{suffix} }}"))
             else:
                 fields.append(f"  {name}: {type_name};"
                               + note(f"{{ ds:{offset:04X}h }}"))
@@ -8081,6 +8116,8 @@ def reconstruct_linked_unit(
                                           int, tuple]]] = None,
         dep_paras: FrozenSet[int] = frozenset(),
         fields_range: Optional[Tuple[int, int]] = None,
+        low_unit: Optional[str] = None,
+        extra_entries: Optional[Dict[int, str]] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -8127,7 +8164,16 @@ def reconstruct_linked_unit(
     if starts != sorted(starts):
         note_span(None, "unsorted")
         return None
-    entries = unit_entries.get(paragraph, {})
+    entries = dict(unit_entries.get(paragraph, {}))
+    if extra_entries:
+        # Extra publics are observed near entries that the far-call
+        # census misses (e.g. 0D57:P6877, called far from main and
+        # reported by the OMF wrapper). Admit only real span starts.
+        names = set(entries.values())
+        for off, name in sorted(extra_entries.items()):
+            if off in starts and name not in names:
+                entries[off] = name
+                names.add(name)
     if not entries or any(off not in starts for off in entries):
         note_span(None, "entries")
         return None
@@ -8341,7 +8387,9 @@ def reconstruct_linked_unit(
         unit_variables = dict(variables)
         unit_tables = dict(tables)
         for base, (count, factor) in absolute_tables.items():
-            unit_variables.setdefault(base, (f"K{base:04X}", "table"))
+            low_name = f"K{base:04X}" if low_unit is None \
+                else f"{low_unit}.Low.K{base:04X}"
+            unit_variables.setdefault(base, (low_name, "table"))
             unit_tables.setdefault(
                 base, (count, factor, "string", factor - 1))
         for off, (name, kind, _) in absolute_vars.items():
@@ -8798,16 +8846,18 @@ def reconstruct_linked_unit(
     lines.append("implementation")
     if dependencies:
         lines.append("uses " + ", ".join(dependencies) + ";")
-    if absolute_tables or absolute_vars:
+    if (absolute_tables and low_unit is None) or absolute_vars:
         # Linked typed constants below the host block: an
         # absolute view allocates no bytes and keeps the code
         # address. Missing counters inside a host gap get the
-        # same treatment.
+        # same treatment. A shared low unit supplies the tables
+        # when `low_unit` is set (see low_data_unit_source).
         lines.append("var")
-        for base, (count, factor) in sorted(absolute_tables.items()):
-            lines.append(
-                f"  K{base:04X}: array[0..{count - 1}] of "
-                f"string[{factor - 1}] absolute $0000:${base:04X};")
+        if low_unit is None:
+            for base, (count, factor) in sorted(absolute_tables.items()):
+                lines.append(
+                    f"  K{base:04X}: array[0..{count - 1}] of "
+                    f"string[{factor - 1}] absolute $0000:${base:04X};")
         for off, (name, _, typename) in sorted(absolute_vars.items()):
             lines.append(
                 f"  {name}: {typename} absolute $0000:${off:04X};")
@@ -8857,4 +8907,5 @@ def reconstruct_linked_unit(
                                         slots)
                             in sorted(sig_info.items())),
                       tuple(sorted(unit_crossed)),
-                      bool(absolute_tables or absolute_vars))
+                      bool(absolute_vars
+                           or (absolute_tables and low_unit is None)))

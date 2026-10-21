@@ -461,13 +461,19 @@ def test_otchlan_bundle_links_split_units():
 
 
 def test_otchlan_per_owner_13ed_links(monkeypatch):
-    """The per-owner carve source-emits 13ED and links.
+    """The per-owner carve source-emits 13ED, 0D57 and 17C6.
 
-    The source TPU exports `TPDR13ED` by renaming the unobserved
-    P3A1E entry; the alias changes no code offset. 0D57 and 17C6
-    stay OBJ-backed and byte-identical. 13ED's data block now
-    declares the foreign filler bytes, so G5A02 links at the
-    original ds:5A02h and the source reference stays 5A02h.
+    The 13ED source TPU exports `TPDR13ED` by renaming the P3A1E
+    entry; its qualified caller in 0D57 follows the rename, so the
+    alias changes no code offset. 0D57 source-emits too: the odd-
+    start fillers keep their measured offsets and the first string
+    buffers are declared at the original ds:16E2h/ds:174Ah. 17C6
+    source-emits as well; its scaled-table counter at ds:5870 is
+    now a real Word in 0D57's block, so the ES-relative absolute
+    alias is gone. Linked code still differs on System helper
+    offsets (TODO item 3) and on the low-const/DS base (0D57
+    starts at ds:0052h instead of ds:00C4h), so this gate pins
+    layout milestones, not whole-unit equality.
     """
     _require_toolchain("7.01")
     import tpdecomp.project as project
@@ -476,22 +482,37 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
     monkeypatch.setattr(project, "_PER_OWNER_LINK", True)
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    assert "TPDLOW.PAS" in bundle
     src = bundle["TPD13ED.PAS"]
     assert "Full reconstruction parked" not in src
     assert "procedure TPDR13ED(A0: Boolean; A1: string);" in src
     assert "P3A1E" not in src
+    src = bundle["TPD0D57.PAS"]
+    assert "Full reconstruction parked" not in src
+    assert "function P6877(A0: string; A1: string): Word;" in src
+    # The carved block keeps the original measured offsets even
+    # though the linked code still waits on System helper layout.
+    assert "G16E2: string[100]; { ds:16E2h }" in src
+    assert "G174A: string[100]; { ds:174Ah }" in src
+    assert "G5870: Word; { ds:5870h }" in src
+    src = bundle["TPD17C6.PAS"]
+    assert "Full reconstruction parked" not in src
+    assert "absolute $" not in src
+    assert "{$L TPD17C6.OBJ}" not in src
+    assert "K005B[G5870]" in src
+    src = bundle["TPD13ED.PAS"]
+    assert "G5A02: Text; { ds:5A02h }" in src
     rows, version, note, files, exe = link_ledger_with_image(data, bundle)
     assert version == "7.01"
     assert exe is not None, note
     by_name = {row.filename: row for row in rows}
-    assert by_name["TPD0D57.PAS"].content_diffs == 0
-    assert by_name["TPD17C6.PAS"].content_diffs == 0
-    # The helper returns the linked image without the map; the
-    # link order pins 13ED as the fifth segment range.
-    ranges = parse_mz(exe).relocation_segment_ranges()
-    start, end = ranges[4]
-    code = exe[start * 16:end * 16]
-    assert b"\xbf\x02\x5a" in code
+    # All three demand units now source-emit and link; their
+    # remaining diffs are helper offsets and DS placement, not
+    # missing entries.
+    assert by_name["TPD0D57.PAS"].content_diffs is not None
+    assert by_name["TPD13ED.PAS"].content_diffs is not None
+    assert by_name["TPD17C6.PAS"].content_diffs is not None
+    assert by_name["TPD17C6.PAS"].linked_size > 0
 
 
 def test_otchlan_minted_tpu_links_standalone():

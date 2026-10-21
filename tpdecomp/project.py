@@ -24,9 +24,12 @@ from .stockunits import (PatchedUnit, identify_stock_unit,
                          match_stock_code, patched_unit_code,
                          scan_stock_windows, stock_entry_names,
                          whole_code_hits, window_entry_names)
-from .unit_reconstruct import (UnitSource, reconstruct_linked_unit,
+from .unit_reconstruct import (UnitSource, low_data_unit_source,
+                               reconstruct_linked_unit,
                                refine_global_items, scrub_var_evidence,
-                               sweep_data_tables, sweep_file_offsets,
+                               sweep_absolute_tables, sweep_absolute_vars,
+                               sweep_data_tables,
+                               sweep_file_offsets,
                                sweep_pointer_fields, sweep_record_tables,
                                sweep_string_capacities, unit_data_refs,
                                unit_var_evidence)
@@ -673,12 +676,22 @@ def _interface_data_declarations(source: str) -> str:
 
 
 def _code_only_text(source: str) -> str:
-    """Pascal source with comments and string literals blanked."""
+    """Pascal source with comments and string literals blanked.
+
+    String literals never cross a line break. An apostrophe that is
+    not part of a literal (for example in BASM text) must not pair
+    with a quote on a later line and blank the code between them.
+    """
     source = re.sub(r"\{.*?\}", " ", source, flags=re.DOTALL)
     source = re.sub(r"\(\*.*?\*\)", " ", source, flags=re.DOTALL)
     source = re.sub(r"//[^\n]*", " ", source)
-    source = re.sub(r"'(?:''|[^'])*'", " ", source)
+    source = re.sub(r"'(?:''|[^'\n])*'", " ", source)
     return source
+
+
+def _rename_identifier(text: str, old: str, new: str) -> str:
+    """Rename one Pascal identifier occurrence-wise."""
+    return re.sub(rf"\b{re.escape(old)}\b", new, text)
 
 
 def _alias_unit_base_publics(
@@ -687,17 +700,26 @@ def _alias_unit_base_publics(
         unit_entries: Dict[int, Dict[int, str]],
         code_units: Dict[int, Tuple[str, str]],
         segment_relocations: Dict[int, Dict[int, Optional[str]]],
-        ) -> List[Tuple[int, str, str]]:
+        allow_rewrite: bool = False,
+        ) -> Tuple[List[Tuple[int, str, str]], str]:
     """Give a source TPU the segment-base public linked OBJs expect.
 
     Turbo Pascal emits no `TPDRxxxx` public for a compiled unit, but
-    an OBJ caller's segment-base fixup names it. Rename an observed
-    entry no other source names; the entry stays at the same code
-    offset, so the linked bytes are unchanged.
+    an OBJ caller's segment-base fixup names it. Rename one observed
+    entry; the entry stays at the same code offset, so the linked
+    bytes are unchanged.
+
+    A free entry (one no other source names) is preferred. When
+    every entry is already named and `allow_rewrite` is set, the
+    least-referenced entry is renamed and its qualified callers are
+    updated as well. OBJ callers only name the segment base, so the
+    per-procedure name is a compile-time detail of the sources.
     """
     texts = {name: _code_only_text(text)
              for name, text in unit_sources.items()}
     texts["__main__"] = _code_only_text(main_source)
+    raw = dict(unit_sources)
+    raw["__main__"] = main_source
     aliases: List[Tuple[int, str, str]] = []
     for paragraph, emission in sorted(decoded_units.items()):
         unit_name, symbol = code_units[paragraph]
@@ -715,25 +737,81 @@ def _alias_unit_base_publics(
         if re.search(rf"\b(?:procedure|function)\s+{symbol}\b",
                      source, re.IGNORECASE):
             continue
-        candidates: List[str] = []
+        candidates: List[Tuple[int, str]] = []
         for name in dict.fromkeys(unit_entries.get(paragraph, {}).values()):
-            if name == symbol or name in candidates:
+            if name == symbol or name in (c[1] for c in candidates):
                 continue
-            if any(re.search(rf"\b{re.escape(name)}\b", text)
-                   for other, text in texts.items()
-                   if other != filename):
+            if not re.search(
+                    rf"\b(?:procedure|function)\s+{re.escape(name)}\b",
+                    source, re.IGNORECASE):
                 continue
-            candidates.append(name)
-        if not candidates:
+            refs = 0
+            literal = 0
+            for other, text in texts.items():
+                if other == filename:
+                    continue
+                total = len(re.findall(rf"\b{re.escape(name)}\b", text,
+                                       re.IGNORECASE))
+                literal += len(re.findall(
+                    rf"\b{re.escape(name)}\b", raw[other],
+                    re.IGNORECASE)) - total
+                if not total:
+                    continue
+                q = len(re.findall(
+                    rf"\b{re.escape(unit_name)}\s*\.\s*"
+                    rf"{re.escape(name)}\b", text, re.IGNORECASE))
+                if q != total:
+                    # An unqualified use may be another unit's entry
+                    # with the same generated name.
+                    refs = -1
+                    break
+                refs += q
+            if refs < 0:
+                continue
+            own_raw = len(re.findall(rf"\b{re.escape(name)}\b", source,
+                                     re.IGNORECASE))
+            own_code = len(re.findall(rf"\b{re.escape(name)}\b",
+                                      texts[filename], re.IGNORECASE))
+            if own_raw != own_code:
+                continue
+            candidates.append((refs, literal, name))
+        free = [name for refs, _, name in candidates if refs == 0]
+        if free:
+            alias = free[-1]
+            rewrite_callers = False
+        elif allow_rewrite and candidates:
+            usable = [(refs, name) for refs, literal, name in candidates
+                      if literal == 0]
+            if not usable:
+                continue
+            best = min(refs for refs, _ in usable)
+            alias = [name for refs, name in usable if refs == best][-1]
+            rewrite_callers = True
+        else:
             continue
-        alias = candidates[-1]
-        renamed = re.sub(rf"\b{re.escape(alias)}\b", symbol, source)
+        renamed = _rename_identifier(source, alias, symbol)
         if renamed == source:
             continue
         unit_sources[filename] = renamed
         texts[filename] = _code_only_text(renamed)
+        # Free entries have no callers. The fallback rename updates
+        # the qualified references (checked above) so the callers
+        # compile against the renamed interface entry.
+        if rewrite_callers:
+            for other in list(unit_sources):
+                if other == filename:
+                    continue
+                updated = _rename_identifier(unit_sources[other], alias,
+                                             symbol)
+                if updated != unit_sources[other]:
+                    unit_sources[other] = updated
+                    texts[other] = _code_only_text(updated)
+            updated_main = _rename_identifier(main_source, alias, symbol)
+            if updated_main != main_source:
+                main_source = updated_main
+                texts["__main__"] = _code_only_text(main_source)
         aliases.append((paragraph, alias, symbol))
-    return aliases
+    return aliases, main_source
 
 
 @dataclass(frozen=True)
@@ -1536,6 +1614,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             recovered_ifaces[(paragraph, off)] = (
                 name, header, funct, argwords, tuple(callee_slots))
     record_layouts = None
+    low_unit_name = "TPDLOW"
+    low_tables_by_para: Dict[int, Dict[int, Tuple[int, int]]] = {}
+    low_unit_source: Optional[str] = None
     if global_items:
         carve_probe = not _no_carve
         candidates = []
@@ -1616,6 +1697,35 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # refinement, vetoing every honest cell - scrub it
         # first (see scrub_var_evidence).
         merged = scrub_var_evidence(global_items, merged)
+        # A scaled-table counter used by one unit can live in a
+        # foreign owner's filler (17C6 reads a DS word at 0x5870
+        # inside 0D57's block). Declare such a counter as a real
+        # owner-side cell so guests can name it qualified instead of
+        # an ES-relative absolute alias; the carve splits the filler
+        # without moving any bytes.
+        absolute_word_cells: Set[int] = set()
+        for paragraph in ordered:
+            if paragraph in cycled or kinds.get(paragraph) != "unit" \
+                    or paragraph in demoted or paragraph in renamed:
+                continue
+            for offset, (_name, kind, _type) in sweep_absolute_vars(
+                    data, paragraph, {}).items():
+                width = 1 if kind == "byte" else 2
+                if offset in merged:
+                    # Existing evidence keeps its generic Integer
+                    # spelling; only a counter no evidence covers
+                    # becomes a new owner-side cell.
+                    continue
+                if kind == "word" and offset % 2:
+                    continue
+                for item_kind, item_off, item_size in global_items:
+                    if item_kind == "filler" \
+                            and item_off <= offset \
+                            and offset + width <= item_off + item_size:
+                        merged[offset] = kind
+                        if kind == "word":
+                            absolute_word_cells.add(offset)
+                        break
         # Word is emitted only where unsigned code forces it; every
         # other 2-byte cell (stores, copies, equality) defaults to
         # Integer. The unit-evidenced carves below read the same
@@ -1624,7 +1734,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         signed_words = _integer_refs(main_code) | _integer_refs(unit_code)
         unsigned_words = _unsigned_word_refs(main_code) \
             | _unsigned_word_refs(unit_code)
-        word_cells = unsigned_words - signed_words
+        word_cells = (unsigned_words - signed_words) \
+            | absolute_word_cells
         refined_items = refine_global_items(global_items, merged,
                                             word_cells) \
             or list(global_items)
@@ -1646,6 +1757,49 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         file_offsets = sweep_file_offsets(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body))
+
+        # Linked low tables (below the first named global) become
+        # one shared typed constant instead of per-unit absolute
+        # views. TPC puts typed constants at ds:0002h; the record
+        # fields are one-based so the compiler folds the base back
+        # into the displacement (see low_data_unit_source).
+        if _PER_OWNER_LINK and var_carve is not None \
+                and not var_carve.legacy:
+            low_limit = min(
+                (off for kind, off, size in refined_items
+                 if kind not in ("filler", "bytes", "shbytes")),
+                default=0x52)
+            known_low = set(table_layouts) | set(record_layouts)
+            low_all: Dict[int, Tuple[int, int]] = {}
+            low_ok = True
+            for paragraph in ordered:
+                tables = sweep_absolute_tables(
+                    data, paragraph, low_limit, known_low)
+                if not tables:
+                    continue
+                low_tables_by_para[paragraph] = tables
+                for base, layout in tables.items():
+                    if low_all.setdefault(base, layout) != layout:
+                        low_ok = False
+            if low_ok and low_all:
+                end = max(base + count * factor
+                          for base, (count, factor)
+                          in low_all.items())
+                ds_base = max(mz.reloc_targets()) * 16
+                raw = mz.image[ds_base + 2:ds_base + end]
+                if len(raw) == end - 2:
+                    low_unit_source = low_data_unit_source(
+                        raw, low_all, low_unit_name)
+            if low_unit_source is None:
+                low_tables_by_para.clear()
+
+        def source_extras(paragraph: int) -> Dict[int, str]:
+            # Span-named extra publics (P6877) that the far-call
+            # census missed: source emission must export them or
+            # the main's far call cannot resolve.
+            return {off: name
+                    for name, off in extra_publics.get(paragraph, {}).items()
+                    if name == proc_name(off)}
 
         def collect_partial(paragraph: int, deps: List[str]) -> None:
             # Audit reconstruction for a parked unit with
@@ -1680,7 +1834,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 file_offsets=file_offsets,
                 partial=True, cross_ifaces=recovered_ifaces,
                 fields_range=_fields_range(paragraph),
-                dep_paras=frozenset(dependencies.get(paragraph, ())))
+                dep_paras=frozenset(dependencies.get(paragraph, ())),
+                low_unit=low_unit_name
+                if low_tables_by_para.get(paragraph) else None,
+                extra_entries=source_extras(paragraph) or None)
             if partial is not None:
                 partial_sources[paragraph] = (
                     partial.source, entry[0], entry[1],
@@ -1857,6 +2014,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if host_name is not None and host_para != paragraph \
                     and host_name not in deps:
                 deps = deps + [host_name]
+            if low_unit_source is not None \
+                    and low_tables_by_para.get(paragraph):
+                deps = list(dict.fromkeys(deps + [low_unit_name]))
             name_prefix: Optional[Callable[[int], str]] = None
             if var_carve is not None and not var_carve.legacy:
                 visible = set(deps) | set(ideps)
@@ -1886,7 +2046,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 file_offsets=file_offsets,
                 span_census=hits, cross_ifaces=recovered_ifaces,
                 fields_range=_fields_range(paragraph),
-                dep_paras=frozenset(dependencies.get(paragraph, ())))
+                dep_paras=frozenset(dependencies.get(paragraph, ())),
+                low_unit=low_unit_name
+                if low_tables_by_para.get(paragraph) else None,
+                extra_entries=source_extras(paragraph) or None)
             if census is not None:
                 _record_census(census, code_units[paragraph][0],
                                data, paragraph, hits or [])
@@ -1920,6 +2083,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 collect_partial(paragraph, deps)
         for paragraph, emission in decoded_units.items():
             for entry_name in unit_entries[paragraph].values():
+                extra_publics[paragraph].pop(entry_name, None)
+            for entry_name in source_extras(paragraph).values():
                 extra_publics[paragraph].pop(entry_name, None)
         missing_hosts = ()
         if carve_probe and var_carve is not None:
@@ -2248,11 +2413,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               if var_carve is not None else None,
                               record_layouts=record_layouts,
                               drop_padding=False)
+    if low_unit_source is not None:
+        unit_sources[low_unit_name + ".PAS"] = low_unit_source
     unit_sources = {stem: _fold_long_headers(source)
                     for stem, source in unit_sources.items()}
-    aliases = _alias_unit_base_publics(
+    aliases, main_source = _alias_unit_base_publics(
         unit_sources, main_source, decoded_units, unit_entries,
-        code_units, segment_relocations)
+        code_units, segment_relocations, allow_rewrite=_PER_OWNER_LINK)
     if progress is not None:
         for paragraph, old_name, new_name in aliases:
             progress(f"unit base: {code_units[paragraph][0]}.{old_name} "
