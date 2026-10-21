@@ -3941,10 +3941,38 @@ def test_55ca_pointer_table_and_far_params():
             "L1058);") in text
     assert "A1 := P66A7(30) + 50;" in text
     assert "A2 := P66A7(20) + 20;" in text
+    assert "A1 := '';" in text
+    assert "A3 := '';" in text
     assert "WriteLn(TPD0CFB.G5A02, 'Zdobywasz ', A1, " \
         "' punkty doswiadczenia');" in text
     tables = sweep_data_tables(data, [0xD57], [])
     assert tables[0x3048] == (101, 4, "pointer", None)
+
+
+def test_low_data_unit_source_variant_views():
+    """Low linked tables share one packed typed-constant record.
+
+    TPC places typed constants at ds:0002h; a one-based field
+    folds the lower bound back into the displacement, so the
+    code sees the original base (0, 2Eh, 5Bh). Overlapping
+    string widths read the same `Bytes` variant.
+    """
+    from tpdecomp.unit_reconstruct import low_data_unit_source
+    raw = bytes(range(194))
+    src = low_data_unit_source(
+        raw, {0: (98, 2), 0x2E: (75, 2), 0x5B: (35, 3)}, "TPDLOW")
+    assert src is not None
+    assert "unit TPDLOW;" in src
+    assert "0: (Bytes: array[0..193] of Byte);" in src
+    assert "1: (K0000: array[1..97] of string[1]);" in src
+    assert ("2: (Pad002E: array[0..45] of Byte; "
+            "K002E: array[1..74] of string[1]);") in src
+    assert ("3: (Pad005C: array[0..91] of Byte; "
+            "K005B: array[1..34] of string[2]);") in src
+    assert "const Low: TLow = (Bytes: (" in src
+    assert "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15" in src
+    assert low_data_unit_source(b"\0" * 10, {0: (100, 2)}, "X") is None
+    assert low_data_unit_source(b"\0" * 10, {0: (1, 2)}, "X") is None
 
 
 @pytest.mark.slow

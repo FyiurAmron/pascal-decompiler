@@ -7815,3 +7815,24 @@ and (25, 0) throughout and are omitted.
   equality remains open. Gates: full suite 459 passed (268.08s);
   the opt-in per-owner link test passes (13.09s).
   Smokes: BOMBKI 1.58s, OTCHLAN 4.02s.
+- Low-table DS-relative prototype 2026-10-21: TPC places typed
+  constants at ds:0002h. A packed variant record can hold the
+  exact ds:0002h..00C4h image while one-based views fold the
+  lower bound back into the displacement, so the code keeps the
+  original bases 0000h/002Eh/005Bh with direct DS operands. The
+  probe `probes/py/lowunit_probe.py` rebuilds OTCHLAN's low
+  bytes at ds:0002h..00C4h and checks all three folds; the
+  helper is `low_data_unit_source`. Wiring the low unit into
+  the per-owner emission reached 0D57's full source: the first
+  gate was var-string empty clears rendered as `A1 := 0` /
+  `A3 := 0`; far-slot byte-zero stores through a var string now
+  render `''`, matching the original length-byte clear. The next
+  gate is the main's `call P6877`: source-emitted 0D57 no longer
+  carries that extra near public (it is not in `unit_entries`),
+  so the main source cannot resolve the name. The low unit stays
+  a standalone prototype; default and opt-in per-owner linked
+  bytes are unchanged.
+  Gates: full suite 460 passed (289.26s); the low-unit probe
+  prints its DS placement and base folds; the opt-in per-owner
+  link test passes (12.30s).
+  Smokes: BOMBKI 1.73s, OTCHLAN 5.25s.

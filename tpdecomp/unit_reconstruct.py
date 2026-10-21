@@ -3669,7 +3669,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         stop = take(pos, byte_length)
         if name is None or stop is None:
             return "next"
-        statement = f"  {name} := {value};"
+        slot = next((s for s in ctx.slots
+                     if s.offset == depth and s.is_var), None)
+        if slot is not None and slot.typename == "string" \
+                and kind == "byte" and value == 0:
+            # `mov byte es:[di], 0` through a var string pointer
+            # clears the length byte; keep the source a string
+            # assignment instead of an Integer type mismatch.
+            statement = f"  {name} := '';"
+        else:
+            statement = f"  {name} := {value};"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
@@ -6825,6 +6834,54 @@ def sweep_absolute_vars(data: bytes, paragraph: int,
             out[ident] = (f"{'B' if byte else 'W'}{ident:04X}",
                           kind, typename)
     return out
+
+
+def low_data_unit_source(
+        raw: bytes, tables: Dict[int, Tuple[int, int]],
+        unit_name: str) -> Optional[str]:
+    """Source of a data-only unit for the linked low tables.
+
+    TPC places typed constants from ds:0002h, after its two-byte
+    prefix; each code-observed base is one-based, so the field
+    starts one stride past the base and the compiler folds the
+    lower bound back into the displacement. A packed variant
+    record gives the overlapping string widths one byte image:
+    the `Bytes` variant initializes every byte, and each table
+    variant reads the same bytes at its own offset. `raw` is the
+    original ds:0002h..block-end image.
+    """
+    if not tables or not raw:
+        return None
+    variants: List[Tuple[int, int, int, str]] = []
+    used: Set[int] = set()
+    for base, (count, factor) in sorted(tables.items()):
+        if factor < 2 or count < 2:
+            return None
+        offset = base + factor - 2
+        size = (count - 1) * factor
+        if offset < 0 or offset in used or offset + size > len(raw):
+            return None
+        used.add(offset)
+        variants.append((offset, factor, count - 1, f"K{base:04X}"))
+    if not variants:
+        return None
+    lines = [f"unit {unit_name};", "interface", "type",
+             "  TLow = packed record", "    case Integer of",
+             "      0: (Bytes: array[0..%d] of Byte);" % (len(raw) - 1)]
+    for number, (offset, factor, count, name) in enumerate(variants, 1):
+        pad = ""
+        if offset:
+            pad = f"Pad{offset:04X}: array[0..{offset - 1}] of Byte; "
+        lines.append(
+            f"      {number}: ({pad}{name}: array[1..{count}] of "
+            f"string[{factor - 1}]);")
+    lines.extend(["  end;", "const Low: TLow = (Bytes: ("])
+    values = [str(byte) for byte in raw]
+    for pos in range(0, len(values), 16):
+        suffix = "," if pos + 16 < len(values) else ""
+        lines.append("      " + ",".join(values[pos:pos + 16]) + suffix)
+    lines.extend(["));", "implementation", "end.", ""])
+    return "\n".join(lines)
 
 
 def sweep_record_tables(

@@ -97,6 +97,8 @@ claimed.
   0D57 span now reaches 49/49.
 - Gap: the unit's low absolute data view. TPC accepts only
   `segment:offset` absolute declarations, which emit ES-relative
-  accesses rather than the artifact's direct DS form. 0D57
-  therefore stays OBJ-backed even at 49/49 spans.
+  accesses rather than the artifact's direct DS form. The typed-constant
+  low unit now reproduces the direct DS form; 0D57 still stays
+  OBJ-backed until the unit is wired in and its extra near public
+  (P6877) is exported.
 - Parked separately: 5DCF append-first live accumulators.

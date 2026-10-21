@@ -6,7 +6,8 @@ Actions only. History: docs/analysis-log.md. Behavior: docs/implemented-features
 
 ### 1. Unpark the demand units
 
-- Prototype a DS-relative form for the low 0..51h data block.
+- Integrate the typed-constant low-data unit into the per-owner link.
+- Export extra near entries (0D57:P6877) from source-emitted units.
 - Replace the ES-relative unit-local aliases for 0D57 and 17C6.
 - Compile and link both full sources; verify reloc-masked unit equality.
 

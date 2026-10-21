@@ -76,6 +76,9 @@ claimed.
 - Emittable: every statement shape above (probes EXPR9, EQB, BCT2).
 - Gap: the low absolute data view. TPC accepts only `segment:offset`
   absolute declarations, which emit ES-relative accesses rather than
-  the artifact's direct DS form. 17C6 therefore stays OBJ-backed even
-  at 11/11 converted spans; see `docs/implemented-features.md`.
+  the artifact's direct DS form. A typed-constant prototype now
+  reproduces the direct DS form (see `low_data_unit_source` and
+  `probes/py/lowunit_probe.py`); 17C6 still stays OBJ-backed until that
+  unit is wired into the per-owner link. See
+  `docs/implemented-features.md`.
 - Not claimed: the append-first live-accumulator shape at 5DCF.

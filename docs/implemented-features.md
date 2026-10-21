@@ -1741,12 +1741,24 @@ data-only wrapper for a parked block owner; it links 13ED
 under TPC 7.01. Per-owner sources declare the foreign
 filler bytes inside their own carved block, so 0D57 ends at
 ds:58B6h and 13ED starts there; G5A02 links at ds:5A02h.
-The default bundle stays parked until the low 0..51h
-DS-relative view and full code equality land. Linked bytes
-stay original; the census still reports the converted spans.
-17C6:1AD0 (11/11) and 0D57 (49/49) park on absolute views;
-13ED (15/15) parks on the host uses cycle and the unit-base
-external.
+The default bundle stays parked until the low-data unit and
+full code equality land. Linked bytes stay original; the
+census still reports the converted spans. 17C6:1AD0 (11/11)
+and 0D57 (49/49) park on absolute views; 13ED (15/15) parks
+on the host uses cycle and the unit-base external.
+
+A DS-relative prototype for those low tables now exists:
+`low_data_unit_source` builds one data-only unit whose packed
+variant record overlays a `Bytes` image and one-based string
+views. TPC places the typed constant at ds:0002h, and the
+lower-bound fold makes the linked code address the original
+base (0000h/002Eh/005Bh) with direct DS operands; the probe
+`probes/py/lowunit_probe.py` checks the data and all three
+folds. It is not yet wired into the bundle. Source-emitting
+0D57 with it exposed two source gates: var-string empty
+clears now render `''` instead of an Integer assignment, and
+the main's `call P6877` still needs the unit's extra near
+public exported.
 
 ## Cross-unit function calls in expressions (TP 7.0)
 
