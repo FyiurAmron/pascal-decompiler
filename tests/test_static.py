@@ -3996,6 +3996,32 @@ def test_low_data_unit_source_variant_views():
     assert low_data_unit_source(b"\0" * 10, {0: (1, 2)}, "X") is None
 
 
+def test_system_data_range_split_and_randseed_alias():
+    """The TP 7 System block fingerprints at ds:0088h..00D6h.
+
+    Its cells belong to System, not the first source unit: the
+    trim drops them, keeps the post-System tail, and the aligned
+    boundary pad is the compiler's (no declared filler). A
+    referenced RandSeed pair becomes an absolute Integer array.
+    """
+    from tpdecomp.project import (_system_aliases, _system_data_range,
+                                  _SYSTEM_DATA_PATTERN, _trim_system_items)
+    image = bytearray(0x200)
+    image[0xC8:0xC8 + len(_SYSTEM_DATA_PATTERN)] = _SYSTEM_DATA_PATTERN
+    assert _system_data_range(bytes(image), 0, 0x200) == (0x88, 0xD6)
+    items = [("filler", 0x52, 0x36), ("integer", 0xC4, 2),
+             ("integer", 0xC6, 2), ("filler", 0xC8, 0x10),
+             ("byte", 0xD8, 1)]
+    kept, system = _trim_system_items(items, 0x88, 0xD6)
+    assert system == [("integer", 0xC4, 2), ("integer", 0xC6, 2)]
+    assert kept == [("filler", 0x52, 0x36), ("byte", 0xD8, 1)]
+    names, lines = _system_aliases(system, (0x88, 0xD6), {0xC4, 0xC6})
+    assert names == {0xC4: ("G00C4[0]", "integer"),
+                     0xC6: ("G00C4[1]", "integer")}
+    assert lines == [
+        "  G00C4: array[0..1] of Integer absolute System.RandSeed;"]
+
+
 @pytest.mark.slow
 def test_boolean_call_condition_game_sites():
     """OTCHLAN 17C6:273F conditions call the Boolean function P3645.

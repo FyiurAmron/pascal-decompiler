@@ -6,8 +6,6 @@ Actions only. History: docs/analysis-log.md. Behavior: docs/implemented-features
 
 ### 1. Unpark the demand units
 
-- Place the shared low typed constant before 0D57 so 0D57 starts at
-  ds:00C4h and 13ED at ds:58B6h in the per-owner link.
 - Match the System link subset (item 3), then verify reloc-masked unit
   equality for the source-emitted 0D57, 13ED and 17C6.
 

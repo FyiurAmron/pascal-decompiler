@@ -45,6 +45,137 @@ if TYPE_CHECKING:
 #: DS-relative model reproduces the original data offsets.
 _PER_OWNER_LINK = os.environ.get("TPDECOMP_PER_OWNER_LINK") == "1"
 
+#: Initialized TP 7.x System data fingerprint: SelectorInc through
+#: FileMode. TPC places typed constants at ds:0002h and the System
+#: block immediately after them, so the fingerprint locates the
+#: System base even when a table sweep pads into System's zero run.
+_SYSTEM_DATA_PATTERN = bytes.fromhex(
+    "00 10 40 00 00 a0 00 b0 00 b8 00 00 02 00")
+_SYSTEM_DATA_SELECTOR = 0x40
+
+
+def _system_data_range(image: bytes, ds_base: int,
+                       data_size: int) -> Optional[Tuple[int, int]]:
+    """(start, end) DS offsets of the TP 7.x System data block.
+
+    The fingerprint is the probe-verified SelectorInc..FileMode
+    initialized run. Returns None when it is absent or lands
+    outside the data segment, leaving the caller on the old
+    first-named-global boundary.
+    """
+    limit = min(len(image), ds_base + max(2, data_size))
+    pos = image.find(_SYSTEM_DATA_PATTERN, ds_base + 2, limit)
+    if pos < 0:
+        return None
+    base = pos - ds_base - _SYSTEM_DATA_SELECTOR
+    if not 2 <= base < limit - ds_base:
+        return None
+    return base, pos - ds_base + len(_SYSTEM_DATA_PATTERN)
+
+
+def _clip_var_carve(carve: "VarCarve", unit_start: int
+                    ) -> Optional["VarCarve"]:
+    """Drop the low-constant/System prefix from a var carve.
+
+    The dynamic partition ran with the original record so its
+    ownership and boundaries stay as chosen; this only removes the
+    cells TPDLOW and System now supply and opens the first unit
+    block at `unit_start`.
+    """
+    segments = [(max(lo, unit_start), hi, owner)
+                for lo, hi, owner in carve.segments if hi > unit_start]
+    if not segments or segments[0][0] != unit_start:
+        return None
+    for before, after in zip(segments, segments[1:]):
+        if before[1] != after[0]:
+            return None
+    return VarCarve(min(lo for lo, _, _ in segments), carve.model_end,
+                    tuple(segments), legacy=carve.legacy, edges=carve.edges)
+
+
+def _system_aliases(system_items: Sequence[Tuple[str, int, int]],
+                    system_range: Optional[Tuple[int, int]],
+                    refs: Set[int],
+                    ) -> Tuple[Dict[int, Tuple[str, str]], List[str]]:
+    """Absolute views for referenced cells in System's data block.
+
+    TP 7 lays RandSeed at System base+003Ch. A two-Integer array
+    overlaid on `System.RandSeed` names its halves without
+    allocating bytes; a unit whose code names them keeps Pascal
+    assignments at the original ds:00C4h/00C6h operands.
+    """
+    if not system_items or system_range is None:
+        return {}, []
+    base, _ = system_range
+    cells = {off: (kind, size) for kind, off, size in system_items}
+    lo, hi = base + 0x3C, base + 0x3E
+    if lo not in cells or hi not in cells:
+        return {}, []
+    if cells[lo][0] not in ("word", "integer") \
+            or cells[hi][0] not in ("word", "integer"):
+        return {}, []
+    if lo not in refs and hi not in refs:
+        return {}, []
+    name = f"G{lo:04X}"
+    names = {lo: (f"{name}[0]", "integer"),
+             hi: (f"{name}[1]", "integer")}
+    return names, [
+        f"  {name}: array[0..1] of Integer absolute System.RandSeed;"]
+
+
+def _trim_system_items(items: Sequence[Tuple[str, int, int]],
+                       start: int, end: int,
+                       ) -> Tuple[List[Tuple[str, int, int]],
+                                  List[Tuple[str, int, int]]]:
+    """Split the synthetic record around the System data block.
+
+    Returns (kept, system): `system` holds non-filler cells wholly
+    inside the block (they need absolute aliases instead of
+    storage), while `kept` keeps everything outside and any
+    filler tail starting at `end` so the first unit block still
+    tiles from the System boundary.
+    """
+    kept: List[Tuple[str, int, int]] = []
+    system: List[Tuple[str, int, int]] = []
+    for kind, off, size in items:
+        stop = off + size
+        if off < end and stop > start:
+            if kind not in ("filler", "bytes", "shbytes") \
+                    and start <= off and stop <= end:
+                system.append((kind, off, size))
+            if off < start:
+                kept.append((kind, off, start - off))
+            if stop > end:
+                # A filler crossing the boundary keeps only its
+                # post-System tail; a real cell cannot straddle
+                # the block.
+                kept.append(("filler", end, stop - end)
+                            if kind in ("filler", "bytes", "shbytes")
+                            else (kind, end, stop - end))
+        else:
+            kept.append((kind, off, size))
+    kept.sort(key=lambda item: item[1])
+    next_off = min((off for _, off, _ in kept if off >= end),
+                   default=end)
+    if next_off > end and not any(
+            off <= end and off + size >= next_off
+            for _, off, size in kept):
+        kept.append(("filler", end, next_off - end))
+        kept.sort(key=lambda item: item[1])
+    # TPC opens the next data block at a four-byte boundary. When
+    # the measured first cell sits exactly there, the boundary pad
+    # is the compiler's, not a declared variable: drop the filler
+    # so it is not emitted (and shifted) by the first unit.
+    first = min((off for kind, off, _ in kept
+                 if off >= end and kind not in
+                 ("filler", "bytes", "shbytes")), default=end)
+    aligned = (end + 3) & ~3
+    if first == aligned and first > end:
+        kept = [item for item in kept
+                if not (item[0] in ("filler", "bytes", "shbytes")
+                        and end <= item[1] < first)]
+    return kept, system
+
 
 def apply_minted_tpus(files: Dict[str, Union[str, bytes]],
                       tpus: Dict[str, bytes]) -> Dict[str, Union[str, bytes]]:
@@ -1581,6 +1712,21 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                                          {o for o in rel if s <= o < e}))
     global_items = _var_items(data, main_split, main_relocs,
                               kind_code=unit_code)
+    # Per-owner links carve the low typed constants into TPDLOW.
+    # System's data block sits between them and the first unit
+    # block, so its cells must not be owned by a source unit:
+    # drop them from the synthetic record and alias the few the
+    # code names (RandSeed) by their System names.
+    system_items: List[Tuple[str, int, int]] = []
+    system_range: Optional[Tuple[int, int]] = None
+    if _PER_OWNER_LINK:
+        _targets = mz_model.reloc_targets()
+        if _targets:
+            _ds_base = max(_targets) * 16
+            _data_size = (mz_model.ss - max(_targets)) * 16
+            system_range = _system_data_range(
+                mz_model.image, _ds_base,
+                _data_size or len(mz_model.image) - _ds_base)
     var_carve: Optional[VarCarve] = None
     carve_ranges: Dict[int, Tuple[int, int]] = {}
     refined_items: Optional[List[Tuple[str, int, int]]] = None
@@ -1661,6 +1807,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             data, global_items, main_split, main_relocs, ordered,
             kinds, demoted, renamed, dependencies,
             excluded=merged_members)
+        if var_carve is not None and system_range is not None:
+            global_items, system_items = _trim_system_items(
+                global_items, *system_range)
+            first_unit = min(
+                (off for _, off, _ in global_items
+                 if off >= system_range[1]), default=system_range[1])
+            var_carve = _clip_var_carve(var_carve, first_unit)
         if var_carve is not None:
             carve_ranges = {paragraph: (lo, hi)
                             for lo, hi, paragraph in var_carve.segments}
@@ -1786,6 +1939,20 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                           for base, (count, factor)
                           in low_all.items())
                 ds_base = max(mz.reloc_targets()) * 16
+                # The sweep pads a table's last view to the first
+                # named global, which can run into System's zero
+                # cells. Cut at the System fingerprint and clamp
+                # every view to the remaining typed-constant bytes.
+                data_size = (mz.ss - max(mz.reloc_targets())) * 16
+                system_range = _system_data_range(
+                    mz.image, ds_base, data_size or len(mz.image) - ds_base)
+                system_base = system_range[0] if system_range else None
+                if system_base is not None and 2 < system_base < end:
+                    end = system_base
+                    low_all = {
+                        base: ((end - base) // factor, factor)
+                        for base, (_, factor) in low_all.items()
+                        if base + factor <= end}
                 raw = mz.image[ds_base + 2:ds_base + end]
                 if len(raw) == end - 2:
                     low_unit_source = low_data_unit_source(
@@ -2034,6 +2201,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         return "" if owner in _visible else f"{owner}."
                     return ""
             hits: Optional[list] = [] if census is not None else None
+            sys_cells, sys_lines = _system_aliases(
+                system_items, system_range,
+                unit_data_refs(data, paragraph))
             emission = reconstruct_linked_unit(
                 data, paragraph, code_units[paragraph][0], deps,
                 code_units, unit_entries, refined_items,
@@ -2049,7 +2219,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 dep_paras=frozenset(dependencies.get(paragraph, ())),
                 low_unit=low_unit_name
                 if low_tables_by_para.get(paragraph) else None,
-                extra_entries=source_extras(paragraph) or None)
+                extra_entries=source_extras(paragraph) or None,
+                absolute_cells=sys_cells or None,
+                absolute_lines=sys_lines)
             if census is not None:
                 _record_census(census, code_units[paragraph][0],
                                data, paragraph, hits or [])

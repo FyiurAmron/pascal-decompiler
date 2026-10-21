@@ -470,10 +470,13 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
     buffers are declared at the original ds:16E2h/ds:174Ah. 17C6
     source-emits as well; its scaled-table counter at ds:5870 is
     now a real Word in 0D57's block, so the ES-relative absolute
-    alias is gone. Linked code still differs on System helper
-    offsets (TODO item 3) and on the low-const/DS base (0D57
-    starts at ds:0052h instead of ds:00C4h), so this gate pins
-    layout milestones, not whole-unit equality.
+    alias is gone. The data segment now tiles exactly: TPDLOW's
+    typed constant starts at ds:0002h, System's block at
+    ds:0088h, and 0D57's first own cell at ds:00D8h (ds:00C4h is
+    System.RandSeed, named through an absolute array). Linked
+    code still differs on System helper offsets (TODO item 3),
+    so this gate pins layout and data equality, not whole-unit
+    code equality.
     """
     _require_toolchain("7.01")
     import tpdecomp.project as project
@@ -495,6 +498,8 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
     assert "G16E2: string[100]; { ds:16E2h }" in src
     assert "G174A: string[100]; { ds:174Ah }" in src
     assert "G5870: Word; { ds:5870h }" in src
+    assert ("G00C4: array[0..1] of Integer absolute "
+            "System.RandSeed;") in src
     src = bundle["TPD17C6.PAS"]
     assert "Full reconstruction parked" not in src
     assert "absolute $" not in src
@@ -513,6 +518,18 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
     assert by_name["TPD13ED.PAS"].content_diffs is not None
     assert by_name["TPD17C6.PAS"].content_diffs is not None
     assert by_name["TPD17C6.PAS"].linked_size > 0
+    # The linked data segment is byte-identical to the original:
+    # low constant, System block and every unit cell land at the
+    # measured offsets even though the code segments still differ.
+    def data_segment(image: bytes) -> bytes:
+        mz = parse_mz(image)
+        target = max(mz.reloc_targets())
+        size = (mz.ss - target) * 16
+        base = target * 16
+        return mz.image[base:base + size].ljust(size, b"\0")
+
+    original_data = data_segment(data)
+    assert data_segment(exe)[:len(original_data)] == original_data
 
 
 def test_otchlan_minted_tpu_links_standalone():

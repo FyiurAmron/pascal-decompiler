@@ -7869,3 +7869,20 @@ and (25, 0) throughout and are omitted.
   yet. The admission change is reverted; implement the indexed/local
   str_eq row before re-enabling anchors. Fast suite after revert:
   353 passed (75s subset).
+- Per-owner System boundary and data equality 2026-10-21: the low
+  typed constant was over-capturing 3Ch bytes of System's block
+  because the table sweep padded its last view to the first named
+  global. The TP 7.x System data fingerprint (SelectorInc..FileMode,
+  here ds:0088h..00D6h) now locates the block; TPDLOW ends at
+  ds:0088h and its raw view is clamped there. System cells leave
+  the synthetic record before emission, the first unit block opens
+  at the measured cell (0D57 ds:00D8h) with TPC's four-byte
+  boundary pad supplying ds:00D6h..00D8h, and ds:00C4h/00C6h are
+  System.RandSeed, named through an absolute `array[0..1] of
+  Integer` so the existing stores keep their operands. The linked
+  data segment now matches the original over its 5B50h-byte
+  extent (0 diffs); 13ED starts at ds:58B6h and G5A02 at
+  ds:5A02h. Code segments still differ on System helper offsets
+  (TODO 3), so whole-unit equality stays open. Gates: full suite
+  461 passed (286.49s); the opt-in per-owner link test passes
+  (12.28s). Smokes: BOMBKI 1.7s, OTCHLAN 4.3s.

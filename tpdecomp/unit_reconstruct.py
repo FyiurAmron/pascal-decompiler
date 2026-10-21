@@ -8118,6 +8118,8 @@ def reconstruct_linked_unit(
         fields_range: Optional[Tuple[int, int]] = None,
         low_unit: Optional[str] = None,
         extra_entries: Optional[Dict[int, str]] = None,
+        absolute_cells: Optional[Dict[int, Tuple[str, str]]] = None,
+        absolute_lines: Sequence[str] = (),
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -8380,7 +8382,14 @@ def reconstruct_linked_unit(
             # callers add, kind "byte" no other consumer honors.
             variables.setdefault(off, entry)
 
+    if absolute_cells:
+        # Fixed DS cells outside every source block (System's
+        # RandSeed): absolute views allocate no bytes, so the
+        # measured offsets stay put while the code keeps names.
+        variables = dict(variables)
+        variables.update(absolute_cells)
     absolute_vars = sweep_absolute_vars(data, paragraph, variables)
+    absolute_local = set(absolute_vars) | set(absolute_cells or ())
     unit_variables = variables
     unit_tables = tables
     if absolute_tables or absolute_vars:
@@ -8680,7 +8689,7 @@ def reconstruct_linked_unit(
                        string_caps=string_caps,
                        frame_caps=frame_caps, slots=slots,
                        local_tables=frozenset(absolute_tables),
-                       local_names=frozenset(absolute_vars),
+                       local_names=frozenset(absolute_local),
                        table_layouts=unit_tables,
                        record_layouts=record_tables,
                        cross_bytes=cross_bytes,
@@ -8846,7 +8855,8 @@ def reconstruct_linked_unit(
     lines.append("implementation")
     if dependencies:
         lines.append("uses " + ", ".join(dependencies) + ";")
-    if (absolute_tables and low_unit is None) or absolute_vars:
+    if (absolute_tables and low_unit is None) or absolute_vars \
+            or absolute_lines:
         # Linked typed constants below the host block: an
         # absolute view allocates no bytes and keeps the code
         # address. Missing counters inside a host gap get the
@@ -8861,6 +8871,7 @@ def reconstruct_linked_unit(
         for off, (name, _, typename) in sorted(absolute_vars.items()):
             lines.append(
                 f"  {name}: {typename} absolute $0000:${off:04X};")
+        lines.extend(absolute_lines)
     # Stack checking is on by default: emit transitions only, and
     # no dead restore (nothing follows the last procedure).
     state = True
