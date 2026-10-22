@@ -8,29 +8,26 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. Unpark the demand units
 
-- Alias the shared host's first cells (G00C4/G00C6) to
-  System.RandSeed in the default model, like the per-owner model
-  does, instead of declaring them as storage at the record base.
-  Pair the trim with `_system_aliases` and `_clip_var_carve` in
-  one change; the trim alone changed BOMBKI's emitted unit set.
 - Fix the host record's remaining string-capacity misalignments
-  (63 of the host's 72 ds references now match; the rest are off
-  by -4h..-2h, each shifting every cell behind it).
+  (the measured cells and their deltas are in the analysis log;
+  each one shifts every cell behind it).
 - Match the data tail to the measured layout and drop 13ED's
   duplicated block: the original runs [program 38h at 58B6h][Crt
   14h at 58EEh][System interface 24Ch + Var2 2h at 5902h], while
   the rebuild fills the first slot with 13ED's 24Ch block, puts
   the Crt block at 5B06h (+218h) and leaves 4h/256h in the slots
   the original fills with 38h/24Eh. The Crt's own block is
-  already the stock 14h; the program block's F0052 declares 72h
-  against the measured 38h.
+  already the stock 14h; the program block declares F0052 (36h)
+  plus the F0088 bridge (50h), 86h together, against the
+  measured 38h.
 - Shrink the unit frames to the original sizes.
 - Keep the hoisted literal a record in the string-chain lowering.
 - Drop the phantom TPD1CDD unit (its OBJ links the data head as
   code) once the code paragraphs can be re-based; TPDLOW already
   supplies those bytes as typed constants.
-- Match the System link subset (item 3), then verify reloc-masked unit
-  equality for the source-emitted 0D57, 13ED and 17C6.
+- Match the System link subset (item 3, OTCHLAN link identity),
+  then verify reloc-masked unit equality for the source-emitted
+  0D57, 13ED and 17C6.
 - Pull the System block 44 (UpCase) for the whole-image subset.
 
 ### 2. Stabilize source coverage

@@ -2216,6 +2216,20 @@ because its 068Eh gap drops on the demoted Crt's own
 references. test_otchlan_host_declares_the_unowned_gap pins
 the gap.
 
+The default link treats the System's data block the same way as
+the per-owner link: `_trim_system_items` removes its cells from
+the synthetic record, `_system_aliases` turns referenced
+RandSeed cells into `array[0..1] of Integer absolute
+System.RandSeed` (zero storage, original ds operands), and
+`_clip_var_carve` opens the carve at the System boundary. The
+clip is best-effort in the default model - an unclean clip
+leaves the unclipped carve in place - while the per-owner link
+still drops to a single host. The trim's boundary filler is
+only emitted at or above the record's base (its first declared
+item, where TPC places it): a filler below it would shift every
+cell up, which is measurable on BOMBKI (System span
+0002h..0050h, base 0052h).
+
 ## Byte cells as scalar variables (TP 7.0)
 
 Byte runs no longer masquerade as arrays. The synthetic

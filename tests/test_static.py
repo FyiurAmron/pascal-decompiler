@@ -9513,27 +9513,25 @@ def test_byte_arrays_switch(bombki_bundle):
 def test_otchlan_var_section_flavors(otchlan_bundle, otchlan_text):
     """The single-file and bundle mains declare different var flavors.
 
-    The bundle main follows the unit-side carve model
-    (`var_carve`; OTCHLAN's evidence falls back to a single host),
-    so it declares the cells only the main references (G5888,
-    G58A8, ...) in its own var section; a `--only-main` render has
-    no host and derives the pre-entry's own section (F0052 gap
-    filler, G00C4 first). Intended divergence, pinned here: the
-    single-file render is a self-contained preview, not a linkable
-    part (see the comment at the emission site in reconstruct()).
+    A `--only-main` render has no host and derives the pre-entry's
+    own section (F0052 gap filler, G00C4 first). The bundle main
+    follows the carve: it declares the data prefix below the
+    measured System block (F0052) and a bridge over the System
+    span the record no longer owns (F0088); the cells the code
+    uses (G5888, ...) are published by the unit that owns them
+    and the main's implementation uses clause makes them visible.
+    Intended divergence, pinned here: the single-file render is a
+    self-contained preview, not a linkable part (see the comment
+    at the emission site in reconstruct()).
     """
     assert "\nvar\n" in otchlan_text
     assert "  F0052: array[0..113] of Byte;" in otchlan_text
     assert "  G00C4: Integer;" in otchlan_text
-    # The bundle main declares the data prefix gap and names the
-    # cells it uses plainly: the unit owning a cell publishes
-    # it, and the main's implementation uses clause makes it
-    # visible.
-    assert "\nvar\n" in otchlan_bundle["OTCHLAN.PAS"]
-    assert "  F0052: array[0..113] of Byte;" \
-        in otchlan_bundle["OTCHLAN.PAS"]
-    assert "  G5888 := P66A7(2) + 16;" \
-        in otchlan_bundle["OTCHLAN.PAS"]
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "\nvar\n" in main
+    assert "  F0052: array[0..53] of Byte;" in main
+    assert "  F0088: array[0..79] of Byte;" in main
+    assert "  G5888 := P66A7(2) + 16;" in main
 
 
 def test_otchlan_host_declares_the_unowned_gap(otchlan_bundle):
@@ -9555,6 +9553,35 @@ def test_otchlan_host_declares_the_unowned_gap(otchlan_bundle):
     host = otchlan_bundle["TPD0D57.PAS"]
     assert "  F031C: array[0..2281] of Byte;" in host
     assert "  B0C06: ShortInt;" in host
+
+
+def test_otchlan_host_aliases_the_system_randseed_cells(otchlan_bundle):
+    """The System's first cells become absolute views, not storage.
+
+    ds:00C4h/00C6h lie inside the measured System block
+    (0088h..00D6h). The record drops them and the code names
+    them through `System.RandSeed`, a two-Integer array overlaid
+    at zero storage, so the host record opens at ds:00D8h.
+    """
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert ("  G00C4: array[0..1] of Integer absolute System.RandSeed;"
+            in host)
+    assert "  G00C4: Integer;" not in host
+    assert "  B00D8: Byte; { ds:00D8h }" in host
+
+
+def test_bombki_record_keeps_its_base_above_the_system_span(bombki_bundle):
+    """No filler is synthesized below the record's own base.
+
+    BOMBKI's System span is 0002h..0050h while the record's base
+    (its first declared item, where TPC places it) is 0052h. A
+    boundary filler at 0050h would be emitted as the first
+    declaration and push every cell up two bytes; the trim only
+    emits such a tail at or above the base.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "  G0052: Integer; { ds:0052h }" in main
+    assert "  F0050:" not in main
 
 
 def test_ledger_uses_tpu_row():

@@ -125,6 +125,7 @@ def _system_aliases(system_items: Sequence[Tuple[str, int, int]],
 
 def _trim_system_items(items: Sequence[Tuple[str, int, int]],
                        start: int, end: int,
+                       base: int = 0,
                        ) -> Tuple[List[Tuple[str, int, int]],
                                   List[Tuple[str, int, int]]]:
     """Split the synthetic record around the System data block.
@@ -133,7 +134,12 @@ def _trim_system_items(items: Sequence[Tuple[str, int, int]],
     inside the block (they need absolute aliases instead of
     storage), while `kept` keeps everything outside and any
     filler tail starting at `end` so the first unit block still
-    tiles from the System boundary.
+    tiles from the System boundary. A tail below the record's
+    own base (`base`, the first declared item's offset) is not
+    emitted: TPC places the first declaration at the base, so
+    such a filler would shift every cell up (measured on
+    BOMBKI: System span 0002h..0050h, record base 0052h, the
+    tail moved the first cell to 0054h).
     """
     kept: List[Tuple[str, int, int]] = []
     system: List[Tuple[str, int, int]] = []
@@ -157,7 +163,7 @@ def _trim_system_items(items: Sequence[Tuple[str, int, int]],
     kept.sort(key=lambda item: item[1])
     next_off = min((off for _, off, _ in kept if off >= end),
                    default=end)
-    if next_off > end and not any(
+    if next_off > end and end >= base and not any(
             off <= end and off + size >= next_off
             for _, off, size in kept):
         kept.append(("filler", end, next_off - end))
@@ -1887,14 +1893,29 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             data, global_items, main_split, main_relocs, ordered,
             kinds, demoted, renamed, dependencies,
             excluded=merged_members)
-        if _PER_OWNER_LINK and var_carve is not None \
-                and system_range is not None:
+        if system_range is not None:
+            # The System block sits inside the synthetic record: its
+            # cells must leave the record (the linked System supplies
+            # them) and the few the code names become absolute views
+            # (see _system_aliases). The clip opens the carve at the
+            # System boundary: best-effort in the default model, and
+            # mandatory for the per-owner tiling.
             global_items, system_items = _trim_system_items(
-                global_items, *system_range)
-            first_unit = min(
-                (off for _, off, _ in global_items
-                 if off >= system_range[1]), default=system_range[1])
-            var_carve = _clip_var_carve(var_carve, first_unit)
+                global_items, *system_range,
+                base=min((off for _, off, _ in global_items), default=0))
+            if var_carve is not None:
+                first_unit = min(
+                    (off for _, off, _ in global_items
+                     if off >= system_range[1]),
+                    default=system_range[1])
+                clipped = _clip_var_carve(var_carve, first_unit)
+                if clipped is not None:
+                    var_carve = clipped
+                elif _PER_OWNER_LINK:
+                    # The per-owner tiling opens at the System
+                    # boundary; an unclean clip cannot tile, so
+                    # fall back to the single host.
+                    var_carve = None
         if var_carve is not None:
             carve_ranges = {paragraph: (lo, hi)
                             for lo, hi, paragraph in var_carve.segments}

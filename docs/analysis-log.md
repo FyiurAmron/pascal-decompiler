@@ -8560,3 +8560,47 @@ and (25, 0) throughout and are omitted.
   (72h declared against 38h measured); the numbers now fixed are
   the Crt's position, the 38h program block at 58B6h, and the
   split of the tail's 24Eh.
+
+- System cells leave the default record 2026-10-22 (measured). The
+  trim (`_trim_system_items`), the RandSeed aliases
+  (`_system_aliases`) and the low-prefix clip (`_clip_var_carve`)
+  now run in the default link as well, not only under
+  `TPDECOMP_PER_OWNER_LINK`. OTCHLAN's host record (TPD0D57)
+  starts at ds:00D8h instead of 00C4h, the two integer cells at
+  00C4h/00C6h become one absolute view
+  (`G00C4: array[0..1] of Integer absolute System.RandSeed;`,
+  zero storage), and the ledger improves without moving any file
+  size: main 40520 -> 40517, 0CFB 23 -> 8, 0D57 16403 -> 16280,
+  13ED 13284 -> 13279, 17C6 11230 -> 11223, Crt 148 and the
+  zero rows unchanged, data segment 5D70h on both sides of the
+  change. Two guards were needed, both measured:
+
+  - The trim synthesizes a filler tail from the System boundary
+    to the next kept cell so per-owner blocks tile. In BOMBKI the
+    System span is 0002h..0050h while the record's own base (its
+    first declared item, where TPC places it) is 0052h, so the
+    2-byte tail sat *below* the base and pushed every cell up:
+    file site 2BEAh read `bf 80` against the original `bf 7e`.
+    The tail is now emitted only when it starts at or above the
+    base (`base` argument, the pre-trim first item offset).
+  - The clip only applies when it succeeds. BOMBKI's carve is a
+    two-block split with its cut at 017Eh, far above the System
+    boundary 0050h; clamping would leave a gap and the clip
+    returns None. Dropping the carve then moved the record to a
+    different host (TPD1BC4, `TPD1BC4.G0564` at every site). In
+    the default model the unclipped carve now stays when the clip
+    declines; only the per-owner link keeps the historical
+    drop-to-single-host fallback.
+
+  BOMBKI's byte-exact rebuild (141264 bytes, all rows zero,
+  `compile_all` order unchanged) and its source-shape pins still
+  pass; no test build mode changed. The bundle main's record
+  changes shape (its F0052 filler 0052h..00C4h becomes 0052h..
+  0088h, plus F0088 bridging 0088h..00D8h), and the host record
+  now opens at 00D8h; the linked data segment keeps its size and
+  its first 5B50h bytes are byte-identical to the original's, so
+  the +220h excess stays entirely behind the original's end.
+  test_otchlan_host_aliases_the_system_randseed_cells pins the
+  alias and the record's 00D8h start;
+  test_bombki_record_keeps_its_base_above_the_system_span pins
+  the base rule.
