@@ -8349,3 +8349,41 @@ and (25, 0) throughout and are omitted.
   demotion and entry naming keeps only records a game can be
   shown to have used. The game's own Crt keeps its recorded
   patch, and nothing else can claim a game.
+
+- The data-segment gap, measured 2026-10-22: the default link's
+  data segment is byte-identical to the original's over its whole
+  extent and 0x6D0 bytes short (0x5480h against 0x5B50h). The
+  missing bytes are entirely uninitialized: the original's data
+  segment holds 135 non-zero bytes, all inside the first 0D8h.
+  Every one of the linked Crt unit's 148 masked diffs is a
+  data-segment offset word, and the unit's data sits 0x6D2h below
+  the original's (ds:58F4h against ds:5222h).
+
+  The cause sits in the shared host's var section: the record's
+  cells after ds:031Ch land 0x8E8 bytes low, so 0D57's G5A02
+  addresses 50BAh instead of 5A02h. The region ds:031Ch..0C06h
+  (8EAh bytes) is a gap no unit references (measured: the main,
+  0CFB, 0D57, 13ED and 17C6 together name nothing in it), and
+  the host does not declare it - the per-owner carve does
+  (F031C, 2282 bytes), which is why the per-owner link's cells
+  land right.
+
+  Dropping the foreign-referenced filler bytes from the host's
+  var section fixes that hole - measured: the host's cells land at
+  their named offsets and every ledger row's diff count drops
+  (0CFB 38 -> 23, 0D57 16527 -> 16404, 13ED 13287 -> 13284,
+  17C6 11240 -> 11230, main 40540 -> 40523) - but it overshoots:
+  BOMBKI's linked cell bytes shift 0x14h (its byte-exact link
+  test fails) and the data segment ends 0x20h (BOMBKI) resp.
+  0x230h (OTCHLAN) too long, because the skipped region's cursor
+  handling differs per case. The change is therefore not shipped;
+  the hole is real, the fix is not yet exact.
+
+  What else the gap consists of, measured: the host's record
+  still has 9 misaligned cells (the string-capacity ones), the
+  guests duplicate cells the host's record already covers (13ED
+  declares 0x24Ch bytes inside the host's extent), the game's Crt
+  unit's var block is 0x24Eh bytes where the stock 7.01 Crt's is
+  0x14h (the game's patched Crt carries 0x23Ah more var data than
+  the recorded TPU), and the const region differs by 0x14h (the
+  record's cells land 0x14h off).
