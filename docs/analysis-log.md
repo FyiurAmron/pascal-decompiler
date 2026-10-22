@@ -7986,3 +7986,43 @@ and (25, 0) throughout and are omitted.
   linked one 416h. Call sites that pass a value string
   parameter into a `var` string parameter are the next place
   to look.
+
+- Value-string copy prologue dropped 2026-10-22: TPC's own
+  prologue for open-string value parameters (the DS/ES setup,
+  one `lds`/`rep movsb` copy per parameter, the DS restore)
+  used to stay in the source as raw bytes while the parameter
+  declaration made TPC generate a second copy on top, so the
+  linked units carried twice the original's 55 copies. The
+  prologue now drops from the source and TPC regenerates it
+  from the declaration; the prologue must open the body and
+  name every open-string value parameter (TPC copies even an
+  unused one, probe V2), and a copy outside the body (a
+  pre-entry span) keeps its bytes. Linked sizes and masked
+  diffs: 0D57 26608 bytes/16291 diffs (was 27680/22095),
+  13ED 15776/13278 (was 16032/13429), 17C6 14336/11223 (was
+  14608/12315), 0CFB 1472/8 (was 1520/740, now the original
+  size), main 40516 diffs. The remaining unit mismatches are
+  the frame sizes (the original's P0573 reserves 316h bytes,
+  the linked one 416h - the `A0 := A0 + ';'` form reserves a
+  256-byte concatenation temp the original does not have) and
+  the Crt1 call offsets. Gates: fast suite 364 passed
+  (94.91s), full suite 471 passed (285.73s); the opt-in
+  per-owner link test passes (13.10s). Smokes: BOMBKI 1.76s,
+  OTCHLAN 4.49s. The default link keeps the parked units at
+  their original sizes and 0 diffs; the source-emitted 0CFB
+  now links at the original size too (1472 bytes, 102 diffs,
+  was 1520/742), which moves the Crt1 paragraph from 1B52h
+  to 1B4Fh.
+
+  The frame gap has a cause: the original's P0573 body copies
+  the parameter into a local, appends a literal to that local
+  and copies the local back -
+  `_StrMove` (System block 30 + 0h) with the local at
+  [bp-0x314h] and the parameter temp at [bp-0x100h], then
+  `_StrCat` (block 30 + 7Fh) with the literal at 0571h, then
+  `_StrCopy` (block 30 + 1Ah) back into the parameter temp
+  with a 0FFh limit. The reconstruction renders the whole
+  region as `A0 := A0 + ';'`, which is a different computation
+  and reserves a 256-byte concatenation temp the original does
+  not have. A row for that three-step string chain (local copy,
+  literal append, copy back) is the next lead.

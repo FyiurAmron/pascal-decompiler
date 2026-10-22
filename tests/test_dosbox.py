@@ -590,7 +590,10 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     assert "Crt1.TPU" in names and "Crt1.PAS" not in names
     assert "_Crt1.PAS" not in names
     row = next(row for row in rows or [] if row.filename == "Crt1.TPU")
-    assert row.linked_para == 0x1B52
+    # The paragraph follows the source-emitted 0CFB unit, which
+    # now links at the original's size (the value-string copy
+    # prologue drops, so TPC regenerates it).
+    assert row.linked_para == 0x1B4F
     assert row.orig_size == 1568 and row.linked_size == 1584
     sources = {fn[:-4]: c for fn, c in bundle.items()
                if fn.endswith(".PAS")}

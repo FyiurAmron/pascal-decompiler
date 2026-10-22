@@ -30,7 +30,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       local_cmp_cond, long_arith_assign, long_cond,
                       near_call_pair, num_cond, num_or_chain, or_chain,
                       or_rung_text,
-                      param_copy_sequence, ptr_byte_store, ptr_str_assign,
+                      param_copy_prologue, param_copy_sequence,
+                      ptr_byte_store, ptr_str_assign,
                       ptr_str_source, ptr_table_arm, ptr_table_byte_store,
                       ptr_table_empty_cmp, ptr_table_field_arm,
                       ptr_table_push_arm,
@@ -550,6 +551,11 @@ class _SpanShapes:
     repeats: Dict[int, Tuple[int, int, str]] = field(default_factory=dict)
     gotos: Dict[int, Tuple[int, str, int]] = field(default_factory=dict)
     eof_targets: Set[int] = field(default_factory=set)
+    # instruction positions a row dropped without emitting a
+    # statement (the compiler's own value-string copy
+    # prologue, see attempt_param_copy): the emitter skips
+    # them so TPC regenerates them from the declaration.
+    dropped: Set[int] = field(default_factory=set)
     order: List[int] = field(default_factory=list)
     crossed: Set[Tuple[int, int]] = field(default_factory=set)
     # (seg, off) callees the cross-unit param-call row committed:
@@ -2359,16 +2365,65 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_param_copy(pos):
         # A compiler-copied value-string parameter (probes
-        # V1/V2 in probes/py/valstr_probe.py): the sequence
+        # V1/V2 in probes/py/valstr_probe.py): the prologue
         # drops - TPC regenerates it from the parameter
         # declaration - and its temp depth records the
-        # parameter for temp references below. The param
-        # offset must be a recovered value-string slot and
-        # the temp depth a whole temp unit within the
-        # slot count; collisions decline instead of
-        # remapping. Weak like the other prologue shapes;
+        # parameter for temp references below. Every copy must
+        # name a recovered value-string slot and the temp depth
+        # a whole temp unit within the slot count; collisions
+        # decline instead of remapping. The prologue must open
+        # the body, so dropping it leaves no hole in an asm
+        # run; elsewhere the single copy is only claimed, so
+        # the bytes stay. Weak like the other prologue shapes;
         # failures fall through.
         first = instructions[pos]
+        strings = sum(1 for slot in ctx.slots
+                      if not slot.is_var and slot.typename == "string"
+                      and slot.capacity is None
+                      and not slot.is_link and not slot.is_result)
+
+        def slot_of(param: int) -> Optional[str]:
+            slot_no = next(
+                (n for n, slot in enumerate(ctx.slots)
+                 if slot.offset == param and not slot.is_var
+                 and slot.typename == "string" and slot.capacity is None
+                 and not slot.is_link and not slot.is_result),
+                None)
+            return None if slot_no is None else param_slot_name(slot_no)
+
+        if first.addr == ctx.body_start:
+            try:
+                prologue = param_copy_prologue(instructions, pos)
+            except Exception:
+                prologue = None
+            if prologue is not None:
+                copies, byte_length = prologue
+                # TPC copies every open-string value parameter
+                # (probe V2: even an unused one), so the
+                # prologue must name exactly those slots; a
+                # sized-string parameter copies into a short
+                # buffer and declines here.
+                if len(copies) == strings:
+                    stop = take(pos, byte_length)
+                    names = []
+                    for param, depth in copies:
+                        name = slot_of(param)
+                        if name is None \
+                                or depth // 0x100 < 1 \
+                                or depth // 0x100 > strings:
+                            names = []
+                            break
+                        if depth in ctx.param_temps \
+                                and ctx.param_temps[depth] != name:
+                            names = []
+                            break
+                        names.append((depth, name))
+                    if names and stop is not None:
+                        consumed.update(range(pos, stop))
+                        for depth, name in names:
+                            ctx.param_temps[depth] = name
+                        found.dropped.update(range(pos, stop))
+                        return ("commit", stop)
         try:
             got = param_copy_sequence(instructions, pos)
         except Exception:
@@ -2379,21 +2434,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         stop = take(pos, byte_length)
         if stop is None:
             return "next"
-        slot_no = next(
-            (n for n, slot in enumerate(ctx.slots)
-             if slot.offset == param and not slot.is_var
-             and slot.typename == "string" and slot.capacity is None
-             and not slot.is_link and not slot.is_result),
-            None)
-        if slot_no is None:
+        name = slot_of(param)
+        if name is None:
             return "next"
-        strings = sum(1 for slot in ctx.slots
-                      if not slot.is_var and slot.typename == "string"
-                      and slot.capacity is None
-                      and not slot.is_link and not slot.is_result)
         if depth // 0x100 < 1 or depth // 0x100 > strings:
             return "next"
-        name = param_slot_name(slot_no)
         if depth in ctx.param_temps \
                 and ctx.param_temps[depth] != name:
             return "next"
@@ -5926,6 +5971,13 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                     statement, stmt=True, nbytes=stop - ins.addr,
                     span=(ins.addr, stop)))
                 pos = by_addr.get(stop, len(instructions))
+                continue
+            if pos in shapes.dropped:
+                # A dropped row (the compiler's own value-string
+                # copy prologue): TPC regenerates it from the
+                # parameter declaration, so no asm line stands
+                # for it.
+                pos += 1
                 continue
             asm_run.append(ins)
             pos += 1

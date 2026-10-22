@@ -1813,6 +1813,19 @@ into interface synthesis (stock first) and chunk
 qualifiers. Game OTCHLAN converts nine P66A7 sites;
 the rest wait on frame/index models.
 
+## Value-string parameter prologues (TP 7.0)
+
+TPC's own copy of an open-string value parameter into its
+frame temp (probes V1/V2 in probes/py/valstr_probe.py: the
+DS/ES setup, one `lds`/`rep movsb` copy per parameter, and the
+DS restore) drops from the source, so the recompiled unit
+carries one copy where the original bytes used to sit beside
+a second generated one. The prologue must open the body and
+name every open-string value parameter (TPC copies even an
+unused one), and its temp depth still records the parameter
+for the temp references below. A copy outside the body - a
+pre-entry span - keeps its bytes.
+
 ## Parked callee interfaces and scalar var arguments (TP 7.0)
 
 A partial unit publishes the recovered interfaces of

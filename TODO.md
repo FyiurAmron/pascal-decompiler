@@ -10,6 +10,9 @@ Actions only. History: docs/analysis-log.md. Behavior: docs/implemented-features
   block 44 (UpCase) remains for the whole-image System subset.
 - Match the System link subset (item 3), then verify reloc-masked unit
   equality for the source-emitted 0D57, 13ED and 17C6.
+- Shrink the linked unit frames to the original sizes (the string
+  operations still reserve extra 256-byte temps) and land the Crt1
+  call offsets on the original's 0263h/02A8h.
 
 ### 2. Stabilize source coverage
 

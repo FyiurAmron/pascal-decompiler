@@ -12489,3 +12489,70 @@ def test_indexed_ptr_store_handles_zero_displacement():
     shapes = _span_shapes(body, _indexed_ptr_ctx())
     assert shapes is not None
     assert shapes.flats[0x2FC][1] == ["  G3048[L2]^.F0000 := '';"]
+
+
+def _param_copy_body():
+    """TPC's value-string copy prologue (probe V1 shape)."""
+    from tpdecomp.disasm import Insn
+    return [Insn(0x100, bytes.fromhex("8cd3"), "mov", "bx, ss"),
+            Insn(0x102, bytes.fromhex("8ec3"), "mov", "es, bx"),
+            Insn(0x104, bytes.fromhex("8cdb"), "mov", "bx, ds"),
+            Insn(0x106, bytes.fromhex("fc"), "cld", ""),
+            Insn(0x107, bytes.fromhex("8dbe00ff"), "lea",
+                 "di, [bp - 0x100]"),
+            Insn(0x10B, bytes.fromhex("c5760e"), "lds",
+                 "si, ptr [bp + 0xe]"),
+            Insn(0x10E, bytes.fromhex("ac"), "lodsb", ""),
+            Insn(0x10F, bytes.fromhex("aa"), "stosb", ""),
+            Insn(0x110, bytes.fromhex("91"), "xchg", "cx, ax"),
+            Insn(0x111, bytes.fromhex("30ed"), "xor", "ch, ch"),
+            Insn(0x113, bytes.fromhex("f3a4"), "rep movsb", ""),
+            Insn(0x115, bytes.fromhex("8dbe00fe"), "lea",
+                 "di, [bp - 0x200]"),
+            Insn(0x119, bytes.fromhex("c5760a"), "lds",
+                 "si, ptr [bp + 0xa]"),
+            Insn(0x11C, bytes.fromhex("ac"), "lodsb", ""),
+            Insn(0x11D, bytes.fromhex("aa"), "stosb", ""),
+            Insn(0x11E, bytes.fromhex("91"), "xchg", "cx, ax"),
+            Insn(0x11F, bytes.fromhex("30ed"), "xor", "ch, ch"),
+            Insn(0x121, bytes.fromhex("f3a4"), "rep movsb", ""),
+            Insn(0x123, bytes.fromhex("8edb"), "mov", "ds, bx"),
+            Insn(0x125, bytes.fromhex("c3"), "ret", "")]
+
+
+def _param_copy_ctx(body_start):
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _SpanCtx
+    slots = (ParamSlot(offset=0x0E, size=2, is_var=False,
+                        typename="string", capacity=None, is_link=False,
+                        is_result=False),
+             ParamSlot(offset=0x0A, size=2, is_var=False,
+                       typename="string", capacity=None, is_link=False,
+                       is_result=False))
+    return _SpanCtx(
+        {}, {}, "", {}, (), (), (body_start,), {}, {}, {}, 0x1BAE, -1,
+        body_start, 0x120, slots=slots)
+
+
+def test_param_copy_prologue_drops_for_tpc():
+    """The compiler's copy prologue drops so TPC regenerates it.
+
+    The DS/ES setup, the copy and the DS restore vanish from
+    the source; the temp depth still names the parameter.
+    """
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = _param_copy_body()
+    shapes = _span_shapes(body, _param_copy_ctx(0x100))
+    assert shapes is not None
+    # The prologue spans the setup, both copies and the restore.
+    assert shapes.dropped == set(range(0, 19))
+    assert not shapes.flats
+
+
+def test_param_copy_outside_body_stays_bytes():
+    """A copy that does not open the body keeps its bytes."""
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = _param_copy_body()
+    shapes = _span_shapes(body, _param_copy_ctx(0x107))
+    assert shapes is not None
+    assert not shapes.dropped

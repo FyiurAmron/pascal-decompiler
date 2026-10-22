@@ -1201,6 +1201,48 @@ def param_copy_sequence(insns: List[Insn], index: int
     return param, -depth, length
 
 
+def param_copy_prologue(insns: List[Insn], index: int
+                         ) -> Optional[Tuple[Tuple[Tuple[int, int], ...], int]]:
+    """(copies, byte length) for a value-string copy prologue.
+
+    Item 6 statement catalog. TPC's own prologue for open-string
+    value parameters (probes V1/V2 in probes/py/valstr_probe.py):
+    the DS/ES setup, one copy per value parameter, then the DS
+    restore -
+
+        mov bx, ss ; mov es, bx ; mov bx, ds ; cld
+        <copy> ...
+        mov ds, bx
+
+    The copies run from the highest parameter offset down, so
+    the temp depths grow with the declaration order (V1: +0Eh
+    copies to 100h, +0Ah to 200h). Dropping the whole prologue
+    lets TPC regenerate it from the parameter declaration; the
+    byte length covers every instruction of it.
+    """
+    if index + 5 > len(insns):
+        return None
+    setup = [b"\x8c\xd3", b"\x8e\xc3", b"\x8c\xdb", b"\xfc"]
+    if [ins.raw for ins in insns[index:index + 4]] != setup:
+        return None
+    cursor = index + 4
+    copies = []
+    while cursor < len(insns):
+        got = param_copy_sequence(insns, cursor)
+        if got is None:
+            break
+        param, depth, _ = got
+        copies.append((param, depth))
+        cursor += 7
+    if not copies or cursor >= len(insns):
+        return None
+    if insns[cursor].raw != b"\x8e\xdb":
+        return None
+    length = sum(len(ins.raw)
+                 for ins in insns[index:cursor + 1])
+    return tuple(copies), length
+
+
 def lea_str_arm(insns: List[Insn], index: int
                   ) -> Optional[Tuple[int, int]]:
     """(frame depth, byte length) for a local string address arm.
