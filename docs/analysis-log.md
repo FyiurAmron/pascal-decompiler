@@ -8697,3 +8697,27 @@ and (25, 0) throughout and are omitted.
   string-chain sites and the pointer-table sites); the per-owner
   link's data-segment byte equality still holds after the drop,
   so the linked System supplies those bytes there too.
+
+- Host reference deltas measured 2026-10-23. Comparing the verified
+  code spans of TPD0D57 (original paragraph 0D57h against the
+  ledger row's linked paragraph) by the bracketed ds operands in
+  order: 194 original references against 195 rebuilt, and every
+  one of the 194 pairs exactly. A first extraction that also read
+  `mov di, <offset>` (the file-operand idiom) counted string
+  literal code offsets as data and produced spurious -173h
+  shifts; code literals move with the code layout and say nothing
+  about the record. The one extra rebuilt reference was
+  `les di, ptr [0x3048]` at the 31FFh block: the source rendered
+  its store as `G3048[0]^.F0009 := ''` (index zero), leaving the
+  loop counter's index prelude in the preceding BASM block while
+  the original encodes `les di, [di+3048h]`.
+
+  The suspected filler turned out to be fine:
+  `F531E: array[0..1349] of Byte` is 1350 decimal elements, 546h
+  bytes reaching 5864h - exactly the gap to `B5864` and inside
+  the data segment. The standard Output references stay +14h
+  (5A02h -> 5A16h) because the linked System places its 14h var
+  block before the interface while the original's interface
+  starts at 5902h with Output at +100h (the tail decomposition of
+  2026-10-22); that is the System link subset item, not a record
+  misalignment.
