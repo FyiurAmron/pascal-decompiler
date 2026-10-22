@@ -12437,3 +12437,55 @@ def test_real_wrapper_fingerprints_pin_otchlan_offsets():
                                "real_trunc")}
     assert found == {"real_mul": 0x108F, "real_div": 0x1095,
                      "int_to_real": 0x10A3, "real_trunc": 0x10A7}
+
+
+def _indexed_ptr_ctx():
+    """Context for a carved pointer table over G3048."""
+    from tpdecomp.unit_reconstruct import _SpanCtx
+    return _SpanCtx(
+        {}, {0x3048: ("G3048", "table")}, "", {}, (), (), (0x2FC,),
+        {}, {}, {}, 0x1BAE, -1, 0x2FC, 0x320,
+        frame_locals={2: ("L2", "word")},
+        table_layouts={0x3048: (101, 4, "pointer", None)},
+        pointer_layouts={0x3048: {0: ("string", 255),
+                                  9: ("string", 255)}})
+
+
+def _indexed_ptr_body(store):
+    from tpdecomp.disasm import Insn
+    return [Insn(0x2FC, bytes.fromhex("8b7efe"), "mov",
+                 "di, word ptr [bp - 2]"),
+            Insn(0x2FF, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x301, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x303, bytes.fromhex("c4bd4830"), "les",
+                 "di, ptr [di + 0x3048]"),
+            store]
+
+
+def test_indexed_ptr_store_uses_table_counter():
+    """A scaled pointer-table field store names the counter.
+
+    The index chain, LES and byte store commit only with a
+    carved pointer layout; the chain no longer stays BASM and
+    the element does not collapse to index zero.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = _indexed_ptr_body(
+        Insn(0x307, bytes.fromhex("26c6450900"), "mov",
+             "byte ptr es:[di + 9], 0"))
+    shapes = _span_shapes(body, _indexed_ptr_ctx())
+    assert shapes is not None
+    assert shapes.flats[0x2FC][1] == ["  G3048[L2]^.F0009 := '';"]
+
+
+def test_indexed_ptr_store_handles_zero_displacement():
+    """`mov es:[di], imm8` (no disp byte) is the same row."""
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = _indexed_ptr_body(
+        Insn(0x307, bytes.fromhex("26c60500"), "mov",
+             "byte ptr es:[di], 0"))
+    shapes = _span_shapes(body, _indexed_ptr_ctx())
+    assert shapes is not None
+    assert shapes.flats[0x2FC][1] == ["  G3048[L2]^.F0000 := '';"]

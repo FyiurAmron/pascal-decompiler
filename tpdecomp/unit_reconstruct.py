@@ -3594,6 +3594,79 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_indexed_ptr_store(pos):
+        # A through-pointer field store through a scaled pointer
+        # table (`G3048[L2]^.F0009 := ''`):
+        # index chain, `les di,[di+base]`, optional field add,
+        # then `mov byte es:[di+d], imm8`. The plain ptr_store
+        # row only sees the LES, so without this row the element
+        # renders as index zero and the chain stays BASM.
+        first = instructions[pos]
+        try:
+            scaled = _scaled_index(instructions, pos, "unit")
+        except Exception:
+            scaled = None
+        if scaled is None:
+            return "next"
+        counter, factor, loadpos = scaled
+        if loadpos >= len(instructions):
+            return "next"
+        les = instructions[loadpos]
+        if les.reloc or les.mnemonic != "les" or len(les.raw) != 4 \
+                or les.raw[:2] != b"\xc4\xbd":
+            return "next"
+        base = int.from_bytes(les.raw[2:4], "little")
+        cursor = loadpos + 1
+        field = 0
+        if cursor < len(instructions):
+            add = instructions[cursor]
+            if not add.reloc and add.mnemonic == "add" \
+                    and add.raw[:2] == b"\x81\xc7" and len(add.raw) == 4:
+                field = int.from_bytes(add.raw[2:4], "little")
+                cursor += 1
+        if cursor >= len(instructions):
+            return "next"
+        store = instructions[cursor]
+        raw = store.raw
+        if store.reloc or store.mnemonic != "mov" or raw[:2] != b"\x26\xc6":
+            return "next"
+        if raw[2] == 0x45 and len(raw) == 5:
+            disp, value = raw[3], raw[4]
+        elif raw[2] == 0x05 and len(raw) == 4:
+            disp, value = 0, raw[3]
+        elif raw[2] == 0x85 and len(raw) == 6:
+            disp = int.from_bytes(raw[3:5], "little")
+            value = raw[5]
+        else:
+            return "next"
+        part = ("ptable", counter[1], counter[2], 0, factor, base, 0)
+        got = _ptr_table_field(ctx, part)
+        if got is None:
+            return "next"
+        pointer = got[0].split("^", 1)[0]
+        cell = _pointer_cell(base)
+        if cell is None:
+            return "next"
+        _, layout = cell
+        dest = _pointer_dest(pointer, layout, field + disp)
+        entry = layout.get(field + disp)
+        if dest is None or entry is None:
+            return "next"
+        if entry[0] == "string":
+            if value != 0:
+                return "next"
+            statement = f"  {dest} := '';"
+        elif entry[0] == "byte":
+            statement = f"  {dest} := {value};"
+        else:
+            return "next"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = cursor + 1
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (store.end, [statement])
+        return ("commit", stop)
+
     def attempt_ptr_store(pos):
         first = instructions[pos]
         # A through-pointer byte store (probe N2 in
@@ -5513,6 +5586,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("expr_chain", attempt_expr_chain),
         ("ptr_assign", attempt_ptr_assign),
         ("ptr_source", attempt_ptr_source),
+        ("indexed_ptr_store", attempt_indexed_ptr_store),
         ("ptr_store", attempt_ptr_store),
         ("far_store", attempt_far_param_store),
         ("far_call_result", attempt_far_call_result),

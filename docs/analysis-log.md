@@ -7931,3 +7931,58 @@ and (25, 0) throughout and are omitted.
   per-owner link test passes (12.81s). Smokes: BOMBKI 2.56s,
   OTCHLAN 9.01s. Probes: alloc_probe, eof_probe, real_probe all
   pass.
+
+- Indexed pointer-table byte stores 2026-10-22: the 0D57
+  initialization loop now source-emits both field clears,
+  `G3048[L2]^.F0009 := '';` and `G3048[L2]^.F0000 := '';`,
+  with the scaled index chain consumed by the row instead of
+  left as BASM. The row accepts `mov di,[counter]` or
+  `mov di,word ptr [bp-depth]`, the shl chain, `les di,
+  [di+base]`, an optional `add di,field`, and the byte store
+  in the disp8 (`26 C6 45 dd vv`), no-disp (`26 C6 05 vv`)
+  and disp16 forms; the element comes from the carved pointer
+  layout, so the counter is named rather than collapsing to
+  index zero. This fixes the first aligned diff in 0D57 at
+  0304h (the LES opcode byte), taking the ledger row from
+  22096 to 22095; the remaining aligned mismatches are a
+  separate shift/size issue beginning at 0543h. Probe
+  probes/py/idxptr_probe.py pins both counter forms and both
+  store widths on 7.0 and 7.01. Static tests cover the row.
+  Gates: fast suite 362 passed (183.80s), full suite 469
+  passed (405.20s); the opt-in per-owner link test passes
+  (12.94s). Smokes: BOMBKI 2.03s, OTCHLAN 5.17s.
+
+- Crt1 offset drift measured 2026-10-22: the first aligned
+  mismatch in the linked 0D57 after 0304h is at 0542h, where the
+  original calls the game's Crt at 1B4Ch:0263h and the link calls
+  the minted Crt1 at 1BA2h:0273h (TextColor). The game's Crt1
+  segment (1B4Ch, 1568 bytes) is not byte-equal to the linked
+  Crt1 (1584 bytes, 1529 masked diffs): the linked unit starts
+  with a different procedure and its code is recompiled from the
+  reconstructed source, so every Crt entry sits 0x10 later than
+  the original. The recorded patch crt.tpu.1 (1567 code bytes)
+  differs from the game's segment already at byte 7 (the far
+  call offset 0116h), and its own patch record flags the
+  provenance as unknown, so the recorded patched TPU cannot
+  reproduce the game's Crt1 verbatim either. Closing the unit
+  diffs therefore needs the game's Crt1 code linked verbatim
+  (an OBJ-backed unit like TPD1BAE) with the patched TPU's
+  entry names, not a recompiled source.
+
+- String parameter copies measured 2026-10-22: the linked 0D57
+  emits 108 `lds`-plus-`rep movsb` string copies against the
+  original's 55, while the source declares exactly 55 value
+  string parameters and 7 `var` string parameters - so the
+  parameter kinds already match the original (the value/var
+  split follows the original's own copy evidence). The extra
+  53 copies are therefore copy-in/copy-out sites the call
+  rendering introduces: a value string parameter passed to a
+  `var` string parameter forces TPC to copy it. Probes with
+  TPC 7.0/7.01 confirm the rule: a value `string` parameter
+  always copies in at entry (17 bytes plus a 256-byte frame
+  buffer), a `var string` parameter never copies, and a
+  modified value parameter copies back out at exit. Frame
+  sizes follow: the original's P0573 reserves 316h bytes, the
+  linked one 416h. Call sites that pass a value string
+  parameter into a `var` string parameter are the next place
+  to look.

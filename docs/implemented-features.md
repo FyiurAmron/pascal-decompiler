@@ -1169,7 +1169,12 @@ A pointer table's indexed field spells `G3048[I]^.F0000`
 string tests/clears through the length byte (`cmp byte ptr
 es:[di],0` / `mov byte ptr es:[di],0`). The same rows name
 direct pointer cells that survive outside a carved table
-and table elements that replaced them.
+and table elements that replaced them. The scaled index
+chain is part of the byte-store row: `mov di,[I]` plus the
+shift chain, `les di,[di+base]`, and `mov byte es:[di+d],
+imm8` render the element and field, including the
+no-displacement `26 C6 05` spelling (`probes/py/
+idxptr_probe.py`, global and frame counters at disp 0/1).
 
 A far procedure passes every `var` parameter as a four-byte
 far pointer (probe PT2 in probes/py/ptrfield_probe.py).
