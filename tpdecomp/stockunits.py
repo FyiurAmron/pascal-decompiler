@@ -35,7 +35,7 @@ _TPU_MAGIC = re.compile(b"TPUQ|TPU9|TPU6")
 class StockInit:
     """One stock unit's init body, with provenance."""
     unit: str                 # TPU-declared name, e.g. "Crt"
-    build: str                # "7.0", "7.01", "5.5", "BPL 1.6", ...
+    build: str                # "7.0", "7.01", "5.5", "BPL70N16", ...
     source: str               # repo-relative provider file
     sha256: str               # provider file bytes at extraction
     code: bytes               # init block code as stored in the TPU
@@ -72,8 +72,13 @@ def _toolchain_roots() -> List[Tuple[Path, str]]:
             roots.append((Path(override), build))
         else:
             roots.append((repo_root() / "tools" / name, build))
-    bpl = repo_root() / "tools" / "bpo701.all" / "Addons" / "BPL 1.6"
-    roots.append((bpl, "BPL 1.6"))
+    # An alternate runtime library (README.DOC: "Borland-Pascal
+    # 7.0 Runtime Library Update - Release 1.6", BPL70N16.ZIP), a
+    # third-party replacement for the stock 7.0 runtime. It is not
+    # a toolchain and no game used it; its units are here only as
+    # extra candidates when matching a game's unit.
+    alt = repo_root() / "tools" / "bpo701.all" / "Addons" / "BPL70N16"
+    roots.append((alt, "BPL70N16"))
     return roots
 
 
@@ -85,6 +90,40 @@ def _iter_tpus(data: bytes):
         except Exception:
             continue
         yield match.start(), unit
+
+
+def splice_unit_tpu(tpl: bytes, unit_name: str, tpu_data: bytes
+                    ) -> Optional[bytes]:
+    """A library with `unit_name`'s image replaced by `tpu_data`.
+
+    TPC resolves a standard unit from the library it was given,
+    not from a project-local TPU of the same name: measured, a
+    workdir CRT.TPU does not shadow the TPL's Crt, and only a
+    library carrying the patched image links the patched code.
+    The replacement goes in place, so the images must have the
+    same length; None when the unit is not in the library, the
+    lengths differ, or the result would not parse.
+    """
+    try:
+        unit = tpu.parse_tpu(tpu_data)
+    except ValueError:
+        return None
+    if unit.name.lower() != unit_name.lower():
+        return None
+    images = list(_iter_tpus(tpl))
+    for index, (offset, image) in enumerate(images):
+        if image.name.lower() != unit_name.lower():
+            continue
+        end = images[index + 1][0] if index + 1 < len(images) else len(tpl)
+        if end - offset != len(tpu_data):
+            return None
+        patched = tpl[:offset] + tpu_data + tpl[end:]
+        try:
+            tpu.parse_tpu(patched[offset:offset + len(tpu_data)])
+        except ValueError:
+            return None
+        return patched
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -190,7 +229,7 @@ def identify_stock_unit(data: bytes, paragraph: int,
 class StockCode:
     """One stock unit's code block, with provenance and entry map."""
     unit: str                 # TPU-declared name, e.g. "Dos"
-    build: str                # "7.0", "7.01", "5.5", "BPL 1.6", ...
+    build: str                # "7.0", "7.01", "5.5", "BPL70N16", ...
     source: str               # repo-relative provider file
     sha256: str               # provider file bytes at extraction
     block: int                # code block index inside the TPU
@@ -212,7 +251,12 @@ class StockCodeHit:
 
 @lru_cache(maxsize=1)
 def stock_unit_code() -> Tuple[StockCode, ...]:
-    """Every code block of all stock TPUs in the installed toolchains."""
+    """Every code block of all stock TPUs in the installed toolchains.
+
+    The alternate replacement runtime's units are in here too:
+    candidates for matching a game's unit, never a claim that a
+    game used them.
+    """
     found: List[StockCode] = []
     seen: Set[Tuple[str, str, int, bytes]] = set()
     for root, build in _toolchain_roots():
@@ -819,6 +863,15 @@ def default_patches_dirs() -> List[Path]:
                   if p.is_dir() and p.name.endswith(".patches"))
 
 
+def _toolchain_build(builds: Sequence[str]) -> bool:
+    """True when a patch record names a shipped toolchain build.
+
+    The stock runtime builds are the ones a game could have been
+    compiled with; an alternate replacement library is not.
+    """
+    return any(build in ("7.0", "7.01", "5.5") for build in builds)
+
+
 def _patch_record_index(path: Path) -> Optional[int]:
     """Sequence number from <unit>.tpu.patch.N, else None."""
     match = re.fullmatch(r"(.+)\.tpu\.patch\.(\d+)", path.name)
@@ -835,6 +888,11 @@ def patched_unit_code(directories=None) -> Tuple[PatchedUnit, ...]:
     f"{base}{index}" (e.g. Crt1); orphans, malformed records
     and unparseable TPUs are skipped. `directories` defaults
     to the repo tools/tpXYZ.patches set; tests inject tmp dirs.
+
+    A record for a build nobody shipped (the alternate
+    replacement runtime's own R200FIX CRT) is not a game's
+    patch: such records stay out of this registry, and their
+    baked TPUs serve only as matching candidates.
     """
     from . import tpu as _tpu
     if directories is None:
@@ -852,6 +910,10 @@ def patched_unit_code(directories=None) -> Tuple[PatchedUnit, ...]:
             try:
                 patch = parse_patch_file(path.read_text())
             except (OSError, ValueError):
+                continue
+            if not _toolchain_build(patch.builds):
+                # Not a shipped toolchain build: an alternate
+                # library's record, not a game's patch.
                 continue
             tpu_path = path.with_name(
                 f"{path.name[: -len(f'.patch.{index}')]}.{index}")

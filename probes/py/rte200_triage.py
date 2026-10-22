@@ -10,7 +10,7 @@ stocks = {}
 for e in stock_unit_code():
     if e.unit.lower() == "crt" and e.block == 2 and len(e.code) >= 200:
         stocks.setdefault(e.build, e)
-for build in ("7.01", "7.0", "5.5", "BPL 1.6"):
+for build in ("7.01", "7.0", "5.5", "BPL70N16"):
     e = stocks.get(build)
     if e is None:
         print(f"stock Crt blk2 {build}: MISSING")

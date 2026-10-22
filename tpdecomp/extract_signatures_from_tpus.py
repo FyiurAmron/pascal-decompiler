@@ -332,7 +332,7 @@ def extract_signatures(*, force: bool = False,
     """Signatures of every unit in the supplied libraries.
 
     Supplied libraries are the bundled toolchains (TP 7.0, 7.01,
-    5.5, BPL 1.6); more drop in by extending the roots below.
+    5.5, BPL70N16); more drop in by extending the roots below.
     One record per (source, unit, name, build), sorted. Results
     reuse the build/ cache while provider hashes match;
     `force` re-extracts unconditionally (de.py

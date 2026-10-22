@@ -49,15 +49,15 @@ META7 = dict(unit="Crt", builds=("7.01", "7.0"), source=src7,
              source_sha256=sha7, tpu_offset=off7, block=2,
              block_tpu_offset=0x7DB, base=0x3B)
 
-stockB, srcB, shaB, offB = stock_tpu_image("Crt", "BPL 1.6")
-assert srcB.endswith("BPL 1.6/TURBO.TPL"), srcB
-blkB = stock_block("BPL 1.6")
+stockB, srcB, shaB, offB = stock_tpu_image("Crt", "BPL70N16")
+assert srcB.endswith("BPL70N16/TURBO.TPL"), srcB
+blkB = stock_block("BPL70N16")
 assert placement(stockB, blkB) is not None
 baseB = block_base(REPO / srcB, stockB)
 print("BPL TURBO base rule:", hex(baseB))
 
 # TPP-based BPL slice (stock_tpu_image prefers TURBO.TPL; slice TPP by hand)
-tpp_path = REPO / "tools/bpo701.all/Addons/BPL 1.6/TPP.TPL"
+tpp_path = REPO / "tools/bpo701.all/Addons/BPL70N16/TPP.TPL"
 tpp_data = tpp_path.read_bytes()
 stockP, offP = None, None
 all_offs = sorted(off for off, _ in _iter_tpus(tpp_data))
@@ -72,12 +72,12 @@ for off, unit in _iter_tpus(tpp_data):
         break
 assert stockP is not None
 blkP = next(e.code for e in stock_unit_code()
-            if e.unit.lower() == "crt" and e.build == "BPL 1.6"
+            if e.unit.lower() == "crt" and e.build == "BPL70N16"
             and e.block == 2 and len(e.code) > 200
             and e.source.endswith("TPP.TPL"))
 print("BPL TPP Crt blk2 len:", len(blkP))
 shaP = hashlib.sha256(tpp_data).hexdigest()
-srcP = "tools/bpo701.all/Addons/BPL 1.6/TPP.TPL"
+srcP = "tools/bpo701.all/Addons/BPL70N16/TPP.TPL"
 baseP = block_base(tpp_path, stockP)
 print("BPL TPP base rule:", hex(baseP))
 

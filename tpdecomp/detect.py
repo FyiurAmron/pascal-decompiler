@@ -35,10 +35,10 @@ class Artifact:
 # (name, StackCheck helper offset in the linked System segment).
 # Stock Borland 7.0 and 7.01 share this System layout (same
 # offset; patch level needs shift-helper form analysis), so one
-# entry covers both; BPL 1.6 ships another System build.
+# entry covers both; BPL70N16 ships another System build.
 KNOWN_SYSTEM_BUILDS = (
     ("7.0/7.01", 0x02CD),
-    ("BPL 1.6", 0x03C0),
+    ("BPL70N16", 0x03C0),
 )
 
 

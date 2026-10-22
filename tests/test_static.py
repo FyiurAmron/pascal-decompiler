@@ -8259,14 +8259,6 @@ def test_find_matching_record_ignores_comments(tmp_path):
     ("tools/tp701.patches", 8, ("7.01", "7.0"), [
         (0x54, "3700", "2702"),
     ]),
-    ("tools/tp16.patches", 1, ("BPL 1.6",), [
-        (0x2A4, "2d010083da007205263a1d74f3c387db",
-         "e6ed2d010083da007205263a1d74f1c3"),
-    ]),
-    ("tools/tp16.patches", 2, ("BPL 1.6",), [
-        (0x2BC, "2d010083da007205263a1d74f3c387db",
-         "e6ed2d010083da007205263a1d74f1c3"),
-    ]),
 ])
 def test_recorded_rte200_patch_definitions(directory, index, builds,
                                            pins):
@@ -8277,7 +8269,6 @@ def test_recorded_rte200_patch_definitions(directory, index, builds,
     declared stock source, and reproduces its sibling .tpu.N
     (which re-parses). Needs the toolchains (skipped without).
     """
-    import hashlib
     base = Path(directory)
     if not (base / f"crt.tpu.patch.{index}").exists():
         pytest.skip("patch record absent")
@@ -8293,46 +8284,11 @@ def test_recorded_rte200_patch_definitions(directory, index, builds,
         if original is not None:
             assert span[1] == bytes.fromhex(original)
         assert bytes.fromhex(new) in span[2]
-    if patch.source == "tools/tp701/TURBO.TPL":
-        if not Path(patch.source).exists():
-            pytest.skip("no 7.01 toolchain installed")
-        stock, source, sha256, tpu_offset = stock_tpu_image(
-            "Crt", "7.01")
-        assert (patch.source, patch.source_sha256,
-                patch.tpu_offset) == (source, sha256, tpu_offset)
-    else:
-        if not Path(patch.source).exists():
-            pytest.skip("no BPL toolchain installed")
-        assert hashlib.sha256(
-            Path(patch.source).read_bytes()).hexdigest() == \
-            patch.source_sha256
-        stock = None
-        for root, name in (("tools/bpo701.all/Addons/BPL 1.6",
-                            "TURBO.TPL"),
-                           ("tools/bpo701.all/Addons/BPL 1.6",
-                            "TPP.TPL")):
-            if patch.source == f"{root}/{name}":
-                from tpdecomp.stockunits import _iter_tpus
-                from tpdecomp import tpu as _tpu
-                data = Path(patch.source).read_bytes()
-                offs = sorted(off for off, u in _iter_tpus(data)
-                              if u.name.lower() == "crt")
-                all_offs = sorted(off for off, _ in _iter_tpus(data))
-                for off in offs:
-                    idx = all_offs.index(off)
-                    end = all_offs[idx + 1] \
-                        if idx + 1 < len(all_offs) else len(data)
-                    try:
-                        unit = _tpu.parse_tpu(data[off:end])
-                    except Exception:
-                        continue
-                    if unit.name.lower() == "crt":
-                        stock = bytes(data[off:end])
-                        assert off == patch.tpu_offset
-                        break
-            if stock is not None:
-                break
-        assert stock is not None
+    if not Path(patch.source).exists():
+        pytest.skip("no 7.01 toolchain installed")
+    stock, source, sha256, tpu_offset = stock_tpu_image("Crt", "7.01")
+    assert (patch.source, patch.source_sha256,
+            patch.tpu_offset) == (source, sha256, tpu_offset)
     assert recreate_patched_tpu(stock, patch) == \
         (base / f"crt.tpu.{index}").read_bytes()
 
