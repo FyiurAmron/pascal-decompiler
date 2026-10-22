@@ -397,7 +397,7 @@ def link_ledger_with_image(
 
     from .dosbox import compile_make, compiler_dir, dosbox_cmd
     from .mapfile import parse_map
-    from .project import apply_minted_tpus, link_objects
+    from .project import apply_minted_tpus, workdir_files
     version = next((v for v in _TOOLCHAINS if compiler_dir(v) is not None),
                    None)
     if version is None or dosbox_cmd() is None:
@@ -409,9 +409,10 @@ def link_ledger_with_image(
              and is_program(bundle[fn])]
     if not stems:
         return (None, version, "link produced no EXE", bundle, None)
+    objects = workdir_files(bundle, version)
     try:
         out = compile_make(version, sources, stems[0],
-                           objects=link_objects(bundle), timeout=600)
+                           objects=objects, timeout=600)
     except FileNotFoundError:
         return (None, None, "no Turbo Pascal toolchain or DOSBox-X",
                 bundle, None)

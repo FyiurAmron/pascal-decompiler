@@ -538,7 +538,7 @@ this way: BOMBKI reads "7.0/7.01" only because its
 reduced link happens to put StackCheck at 02CD, and
 OTCHLAN's None is that table's artifact, not evidence
 of a foreign toolchain - the table needs a byte-compare
-redesign. BPL 1.6 (03C0) was read with the same offset
+redesign. BPL70N16 (03C0) was read with the same offset
 method and needs the same re-verification. No
 StackCheck evidence ($S- programs) still reads
 unknown. What does separate the builds is
@@ -1086,7 +1086,46 @@ skip in every mode). A
 project-dir rebuild links the identical EXE). Minted TPUs
 carry one build-stamped byte while the EXE stays
 deterministic. Provenance stays unknown (recorded in
-the file header); BPL 1.6 was not compared.
+the file header).
+
+## The provided unit is the unit that links
+
+TPC resolves a standard unit from the library it was given,
+not from a project-local TPU of the same name. Measured on the
+7.01 toolchain: the stock library links the stock Crt; the
+stock library plus a workdir `CRT.TPU` still links the stock
+Crt; the library carrying the patched image links the patched
+Crt. The library is therefore the carrier: `workdir_files`
+replaces the unit's image inside the toolchain's `TURBO.TPL`
+copy with the bundle's provided TPU, byte for byte, and leaves
+every other unit of the library untouched. The image must have
+the stock length (the replacement goes in place) and must
+parse; otherwise no splice happens and the bundle's TPU is
+placed in the workdir as before.
+
+The patched unit keeps its own name (`Crt`, the name the TPU
+declares), so the link resolves the unit the TPU describes.
+With the splice, the linked Crt carries the game's patched
+code: the linked code block equals the baked TPU's block at
+every byte but the unit's own relocation words (the linker
+rebases those), and every recorded patch span reads the
+patched bytes the original holds. The linked segment is the
+original's size (1568 bytes) and its masked diff count drops
+from 183 to 148; the rest is the Crt unit's data-segment
+offsets (its Text variables sit at ds:5902h in the original and
+at ds:5230h in the rebuild - the known data-layout gap).
+
+## The alternate replacement runtime
+
+`tools/bpo701.all/Addons/BPL70N16` holds a third-party
+replacement runtime for Turbo Pascal 7.0, published by Norbert
+Juffa on 29-AUG-1994 (its own README.DOC names the project
+`BPL70N16`, and the folder carries the author's name). It is not
+a toolchain and no game used it. Its units
+are candidates when matching a game's unit - they grow the
+catalogue, nothing more. A patch record that names such a
+library is not a game's patch, so it stays out of the registry
+that drives demotion and entry naming.
 
 ## Exact data tables (TP 7.0)
 

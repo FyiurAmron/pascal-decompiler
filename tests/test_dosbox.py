@@ -14,7 +14,7 @@ from tpdecomp import detect, reconstruct
 from tpdecomp.detect import detect_build
 from tpdecomp.mapfile import parse_map
 from tpdecomp.mz import parse_mz
-from tpdecomp.project import link_objects, reconstruct_bundle
+from tpdecomp.project import link_objects, reconstruct_bundle, workdir_files
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.ledger import doc_only_name
 from tpdecomp.segments import analyse_unit, qualify_segments
@@ -429,7 +429,7 @@ def test_otchlan_bundle_links_split_units():
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
     rebuilt = dosbox.compile_make("7.01", sources, "OTCHLAN",
-                                  objects=link_objects(bundle))
+                                  objects=workdir_files(bundle, "7.01"))
     assert "OTCHLAN.EXE" in rebuilt, rebuilt.get("OTCHLAN.LOG", b"").decode("latin1")
     assert "TPD0D57.TPU" in rebuilt
     assert "TPD13ED.TPU" in rebuilt
@@ -538,6 +538,101 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
     assert data_segment(exe)[:len(original_data)] == original_data
 
 
+def test_library_carries_the_provided_crt_unit():
+    """The provided Crt.TPU is the unit the link consumes.
+
+    TPC resolves a standard unit from the library, not from a
+    workdir TPU of the same name: measured, a workdir CRT.TPU does
+    not shadow the TPL's Crt and the linked unit carries the stock
+    code. The library is the only carrier the linker reads, so the
+    provided unit image replaces the stock one inside it, and the
+    library's other units stay untouched.
+    """
+    _require_toolchain("7.01")
+    from tpdecomp.stockunits import _iter_tpus
+    original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
+    work = workdir_files(bundle, "7.01")
+    assert "TURBO.TPL" in work
+    patched = work["TURBO.TPL"]
+    stock = (Path(__file__).parents[1] / "tools" / "tp701" / "TURBO.TPL").read_bytes()
+    images = list(_iter_tpus(patched))
+    stock_images = list(_iter_tpus(stock))
+    assert [unit.name for _, unit in images] == \
+        [unit.name for _, unit in stock_images]
+    for index, (offset, unit) in enumerate(images):
+        end = images[index + 1][0] if index + 1 < len(images) else len(patched)
+        stock_end = (stock_images[index + 1][0]
+                     if index + 1 < len(stock_images) else len(stock))
+        if unit.name == "Crt":
+            # the provided image, byte for byte
+            assert patched[offset:end] == bundle["Crt.TPU"]
+            assert stock[offset:stock_end] != bundle["Crt.TPU"]
+        else:
+            assert patched[offset:end] == stock[offset:stock_end]
+
+
+def test_linked_crt_carries_the_patched_code():
+    """The linked Crt unit is the patched one, patch bytes included.
+
+    The game's own Crt differs from the stock 7.01 unit in the
+    recorded patch region (35 bytes over six spans); the link must
+    carry the patched image, so the linked Crt code block equals
+    the baked TPU's, and every recorded span reads the patched
+    bytes - the same bytes the original holds.
+    """
+    _require_toolchain("7.01")
+    from tpdecomp import tpu as _tpu
+    from tpdecomp.ledger import origin_paragraph
+    from tpdecomp.stockunits import parse_patch_file
+    original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
+    work = workdir_files(bundle, "7.01")
+    sources = {filename[:-4]: contents for filename, contents in bundle.items()
+               if filename.endswith(".PAS")}
+    rebuilt = dosbox.compile_make("7.01", sources, "OTCHLAN", objects=work)
+    assert "OTCHLAN.EXE" in rebuilt, rebuilt.get("OTCHLAN.LOG", b"").decode("latin1")
+    baked = _tpu.parse_tpu(bundle["Crt.TPU"])
+    baked_block = baked.blocks[2]
+    baked_code = bytes(baked_block.code)
+
+    def code_of(exe: bytes, para: int) -> bytes:
+        mz = parse_mz(exe)
+        seg = bytes(mz.image[para * 16:para * 16 + 4096])
+        start = seg.find(baked_code[:32])
+        assert start >= 0, "Crt code block not found in the segment"
+        return seg[start:start + len(baked_code)]
+
+    link_map = parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1"))
+    linked_para = next(para for para, name in link_map.segments.items()
+                       if name == "Crt")
+    linked_code = code_of(rebuilt["OTCHLAN.EXE"], linked_para)
+    # The linker rebases the unit's own data references, so the
+    # linked code matches the image everywhere but the relocation
+    # words.
+    rebased = set()
+    for reloc in baked_block.relocs:
+        rebased.update((reloc.offset, reloc.offset + 1))
+    assert [pos for pos in range(len(baked_code))
+            if pos not in rebased and baked_code[pos] != linked_code[pos]] == []
+
+    original_para = origin_paragraph(bundle.get("_Crt.PAS")
+                                      or bundle["Crt.PAS"])
+    assert original_para is not None
+    game_code = code_of(original_data, original_para)
+    record = parse_patch_file(
+        (Path(__file__).parents[1] / "tools" / "tp701.patches"
+         / "crt.tpu.patch.1").read_text())
+    for offset, original, patched_bytes in record.spans:
+        # no recorded span byte is a relocation word, so the
+        # patched bytes reach the link verbatim
+        assert not any(pos in rebased
+                       for pos in range(offset, offset + len(original)))
+        assert linked_code[offset:offset + len(patched_bytes)] == patched_bytes
+        assert game_code[offset:offset + len(patched_bytes)] == patched_bytes
+        assert original != patched_bytes
+
+
 def test_otchlan_minted_tpu_links_standalone():
     """The provided Crt.TPU links without its PAS+OBJ sources.
 
@@ -555,14 +650,14 @@ def test_otchlan_minted_tpu_links_standalone():
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
     ref = dosbox.compile_make("7.01", sources, "OTCHLAN",
-                              objects=link_objects(bundle))
+                              objects=workdir_files(bundle, "7.01"))
     assert "OTCHLAN.EXE" in ref, ref.get("OTCHLAN.LOG", b"").decode("latin1")
     assert "Crt.TPU" in ref
     tpu = ref["Crt.TPU"]
     from tpdecomp import tpu as _tpu
     assert _tpu.parse_tpu(tpu).name == "Crt"
     src2 = {stem: text for stem, text in sources.items() if stem != "Crt"}
-    obj2 = {fn: blob for fn, blob in link_objects(bundle).items()
+    obj2 = {fn: blob for fn, blob in workdir_files(bundle, "7.01").items()
             if fn != "Crt.OBJ"}
     obj2["Crt.TPU"] = tpu
     again = dosbox.compile_make("7.01", src2, "OTCHLAN", objects=obj2)
@@ -605,12 +700,12 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     sources = {fn[:-4]: c for fn, c in bundle.items()
                if fn.endswith(".PAS")}
     ref = dosbox.compile_make("7.01", sources, "OTCHLAN",
-                              objects=link_objects(bundle))
+                              objects=workdir_files(bundle, "7.01"))
     from tpdecomp.ledger import _link_sources
     sources2 = _link_sources(files)
     assert "Crt1" not in sources2 and "_Crt1" not in sources2
     again = dosbox.compile_make("7.01", sources2, "OTCHLAN",
-                                objects=link_objects(files))
+                                objects=workdir_files(files, "7.01"))
     assert again["OTCHLAN.EXE"] == ref["OTCHLAN.EXE"]
 
 

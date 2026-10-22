@@ -8,9 +8,6 @@ Behavior should be documented in: docs/implemented-features.md.
 
 ### 1. Unpark the demand units
 
-- Record the game's Crt1 patch: its patched region is 40 bytes where the
-  recorded TPU's is 33, so the equal-length substitution format cannot
-  express it - extend the patch record or carry the patched TPU as is.
 - Shrink the unit frames to the original sizes.
 - Keep the hoisted literal a record in the string-chain lowering.
 - Declare the data-only unit TPD1CDD with typed constants.

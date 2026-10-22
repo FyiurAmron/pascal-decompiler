@@ -248,6 +248,46 @@ def link_objects(files: Dict[str, Union[str, bytes]]) -> Dict[str, bytes]:
     return out
 
 
+def workdir_files(files: Dict[str, Union[str, bytes]],
+                  version: str) -> Dict[str, bytes]:
+    """The workdir files a link needs: objects, unit TPUs, library.
+
+    `link_objects` gives the files that carry code; this adds the
+    library itself when a provided unit TPU has to be the one that
+    links. TPC resolves a standard unit from the library, not from
+    a project-local TPU of the same name: measured, a workdir
+    CRT.TPU does not shadow the TPL's Crt and the linked unit
+    carries the stock code. The library is the only carrier the
+    linker reads, so a provided unit image replaces the stock one
+    inside the toolchain's TURBO.TPL copy. A unit the library does
+    not hold (a game's own unit) needs no splice.
+    """
+    from .dosbox import compiler_dir
+    from .stockunits import splice_unit_tpu
+    from .tpu import parse_tpu
+    out = link_objects(files)
+    toolchain = compiler_dir(version)
+    if toolchain is None:
+        return out
+    try:
+        tpl = (toolchain / "TURBO.TPL").read_bytes()
+    except OSError:
+        return out
+    for filename, contents in sorted(files.items()):
+        if not filename.endswith(".TPU") or not isinstance(contents, bytes):
+            continue
+        try:
+            unit = parse_tpu(contents)
+        except ValueError:
+            continue
+        patched = splice_unit_tpu(tpl, unit.name, contents)
+        if patched is None:
+            continue
+        tpl = patched
+        out["TURBO.TPL"] = patched
+    return out
+
+
 def _propagate_eq_integers(data: bytes, paragraphs: List[int],
                            body: List[Insn],
                            items: List[Tuple[str, int, int]],

@@ -8287,3 +8287,65 @@ and (25, 0) throughout and are omitted.
   rest the Crt unit's data-segment offsets (its Text variables
   sit at ds:5902h in the original and at ds:5230h in the
   rebuild - the known data-layout gap, not a Crt problem).
+
+- The patched unit is the unit that links 2026-10-22: measured on
+  the 7.01 toolchain, TPC resolves the Crt unit from the library
+  it was given, not from a workdir TPU of the same name. Four
+  links, same program (uses Crt), same workdir, only the library
+  and the workdir's CRT.TPU differing: stock library -> the
+  linked Crt carries the stock code; stock library plus a
+  workdir CRT.TPU -> still the stock code; library with the
+  patched image spliced in -> the linked Crt carries the patched
+  code. So the library is the only carrier the linker reads, and
+  the workdir copy of CRT.TPU never shadows it.
+
+  The pipeline now does that splice: workdir_files replaces the
+  unit's image inside the toolchain's TURBO.TPL copy with the
+  bundle's provided TPU, byte for byte, leaving the library's
+  other units (System, Overlay, Dos, Printer) untouched. The
+  replacement is in place, so the image must have the stock
+  length and must parse; otherwise no splice happens.
+
+  Measured effect on the ledger: the linked Crt row's masked
+  diffs drop from 183 to 148, the segment stays the original's
+  size (1568 bytes), and the linked code block now equals the
+  baked TPU's block at every byte but the unit's own relocation
+  words (the linker rebases those). The remaining 148 are the
+  data-segment offset words (the Crt unit's Text variables sit at
+  ds:5902h in the original, ds:5230h in the rebuild) - the known
+  data-layout gap, not a Crt problem.
+
+- Correction: the game's Crt patch is the recorded patch
+  2026-10-22: the earlier note in this log ("the game's region
+  is 40 bytes where the recorded TPU's is 33, so the game's
+  patch inserts bytes and cannot be expressed as the
+  equal-length substitutions the record format allows") is
+  wrong. Measured, comparing the game's Crt code block (the
+  1B4Ch segment, code block at segment offset 3Bh, 1508 bytes)
+  with the two images: game vs baked differs in 157 bytes, all
+  of them the unit's own relocation words (0 bytes outside
+  them); game vs stock differs in 192 bytes, of which exactly 35
+  are not relocation words, and those 35 positions are exactly
+  the record's six spans (29h, 2Ch, 2Fh, 32h-33h, 36h-37h,
+  3Ah-55h). The game's patch is the recorded patch; the earlier
+  count mixed the rebased data references into the patch
+  region.
+
+- The alternate runtime is not a toolchain 2026-10-22: the
+  vendored tools/bpo701.all/Addons/BPL70N16 is not in any of the
+  Borland disk ZIPs (checked all of them), so the project added
+  it and named the folder - the name "BPL 1.6" was the
+  project's invention, and the folder now carries the author's
+  name. The library's own README.DOC names the
+  project BPL70N16 ("Borland-Pascal 7.0 Runtime Libary Update -
+  Release 1.6, 29-AUG-1994", "Welcome to BPL70N16.ZIP", author
+  Norbert Juffa), so the build label is now the author's name.
+  Nobody used the library in the wild, so it is not a build: its
+  units stay candidates for matching a game's unit. The records
+  the project had written for it (tools/tp16.patches, R200FIX
+  replacement CRT images, citing a CRT_TPU.FC that is not
+  vendored) are gone: they described a CRT no game used, so they
+  could not be a game's patch, and the registry that drives
+  demotion and entry naming keeps only records a game can be
+  shown to have used. The game's own Crt keeps its recorded
+  patch, and nothing else can claim a game.
