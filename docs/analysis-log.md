@@ -8522,3 +8522,25 @@ and (25, 0) throughout and are omitted.
   System's block. Decisive next probe: the linked address of the
   main's `Output` operand (a direct data address the source shows)
   compared against the two candidate orders.
+
+- Data-block order resolved 2026-10-22: the main's `mov di,
+  5902h` (the Input operand) sits at the same code offset
+  079Eh with the same bytes in the original and the rebuild, so
+  the layout through the two Texts matches on both sides and
+  the whole 220h excess sits after 5B02h. Decomposing the tails
+  then closes exactly: the original runs [host record ends at
+  58B6h][System 262h: interface 58B6h..5B02h with Input at
+  4Ch, implementation 5B02h..5B18h][program 38h:
+  5B18h..5B50h]; the rebuild runs [13ED 24Ch:
+  58B6h..5B02h][System 262h][one 0Ch block]. The rebuild's
+  13ED block therefore *occupies* the System's interface
+  block position with the same bytes (its 20h head,
+  F58D6, Input, Output), and the overshoot is 24Ch - 2Ch =
+  220h, the 2Ch being the program block's shortfall (38h
+  against the 0Ch the rebuild carries there). Two actions
+  follow, with sizes now measured: drop 13ED's 24Ch block (the
+  linked System supplies those cells) and size the program
+  block to 38h.
+  Not yet identified: which owner the rebuild's last 0Ch block
+  is (the Crt's interface block is also 0Ch). Next probe: the
+  Crt's `CheckBreak` operand address in the rebuilt image.
