@@ -232,12 +232,20 @@ def link_objects(files: Dict[str, Union[str, bytes]]) -> Dict[str, bytes]:
     # A stem with a TPU in the bundle links from the TPU: its
     # object would be a second copy of the same unit.
     backed = {fn[:-4].lower() for fn in files if fn.endswith(".TPU")}
-    return {filename: contents for filename, contents in files.items()
-            if (filename.endswith(".TPU")
-                or (filename.endswith(".OBJ")
-                    and filename[:-4].lower() not in backed))
-            and not filename.startswith("_")
-            and isinstance(contents, bytes)}
+    out = {}
+    for filename, contents in files.items():
+        if filename.startswith("_") or not isinstance(contents, bytes):
+            continue
+        if filename.endswith(".TPU"):
+            # TPC looks the unit up by its upper-case file name
+            # (CRT.TPU), and the toolchain's own copy has exactly
+            # that name: the provided TPU has to overwrite it,
+            # or the link keeps the stock unit.
+            out[filename.upper()] = contents
+        elif filename.endswith(".OBJ") \
+                and filename[:-4].lower() not in backed:
+            out[filename] = contents
+    return out
 
 
 def _propagate_eq_integers(data: bytes, paragraphs: List[int],

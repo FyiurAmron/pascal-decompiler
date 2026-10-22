@@ -8931,8 +8931,11 @@ def test_bundle_tpu_wins_by_exclusion():
     assert tpu_side_text(applied, "Crt1") == side
     assert patch_tag_name(side) == "Crt.1"
     assert patch_tag_name("unit X;\n") is None
+    # The TPU travels under the upper-case name TPC looks it
+    # up by (CRT.TPU): the toolchain's own copy has that name,
+    # so the provided TPU has to overwrite it.
     assert link_objects(applied) == {
-        "Crt1.TPU": b"tpu", "TPD0CFB.OBJ": b"obj"}
+        "CRT1.TPU": b"tpu", "TPD0CFB.OBJ": b"obj"}
     sources = _link_sources(applied)
     assert set(sources) == {"OTCHLAN", "TPD0CFB", "_TPD1B44"}
     assert "Crt1" not in sources and "_Crt1" not in sources
