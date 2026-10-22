@@ -20,10 +20,12 @@ Behavior should be documented in: docs/implemented-features.md.
   13ED's copy of it: 13ED currently declares the tail at
   5902h/5A02h (24Ch, its whole var block), while the stock 7.01
   Crt carries only 14h; the original's 5902h block is 24Eh.
-- Separate the 220h data overshoot by block: measure each block's
-  linked base (host, 13ED, Crt, main, System) instead of summing
-  declared sizes; the stock System's block (TPL 7.01 var 262h)
-  against the original's 24Eh tail is one candidate.
+- Read the linked base of the System's 262h block and of the
+  program's block from the whole image (the main's `Output`
+  operand is a direct data address the source names), then place
+  13ED's and the main's blocks accordingly: the original's tail
+  decomposes as System 262h + program 38h at 58B6h, and the
+  rebuild's 220h overshoot equals 13ED's 24Ch minus the 2Ch gap.
 - Size the main's `ds:0052h` filler from a measurement of the
   original program block, not from the synthetic 52h base: it
   declares 72h today, while the original's tail between the

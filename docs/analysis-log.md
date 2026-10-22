@@ -8497,3 +8497,28 @@ and (25, 0) throughout and are omitted.
   (the System block's stock 262h against the original's 24Eh gap
   to the Texts, the main's 72h filler, 13ED's 24Ch block against
   the game Crt's 24Eh tail) stay listed in TODO.
+
+- Data-block boundaries split 2026-10-22 (TODO item 1): the
+  library's own var blocks are now known from the TPL 7.01
+  images, not guessed. System: interface block `SaveInt39`
+  (24Ch = 4Ch of System variables + Input at +4Ch + Output at
+  +14Ch), implementation blocks Var1..Var4 (0, 2, 14h, 0), total
+  262h. Crt: `CheckBreak` 0Ch (interface) + 8h (implementation),
+  total 14h. The original's tail then decomposes exactly:
+  58B6h..5B50h is 29Ah = the System's 262h + a 38h program block,
+  and with Input at 5902h the System's interface block starts at
+  58B6h - where the host's last named cell (G58B4) ends. The
+  rebuild's overshoot is also exact: 5D70h - 5B50h = 220h, and
+  13ED's declared block is 24Ch while the original's tail also
+  carries 2Ch between 58B6h and 5902h, so 24Ch - 2Ch = 220h.
+  That identifies 13ED's block as a duplicate: its 5902h/5A02h
+  Texts are the System's Input/Output (interface block offsets
+  4Ch/14Ch), not 13ED's own variables.
+
+  Not yet resolved by measurement: where the rebuild places the
+  System's 262h block (the host's cells still land at their named
+  offsets, so it cannot precede the record), and whether the
+  original's 2Ch gap at 58D6h is a unit block or part of the
+  System's block. Decisive next probe: the linked address of the
+  main's `Output` operand (a direct data address the source shows)
+  compared against the two candidate orders.
