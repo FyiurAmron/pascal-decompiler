@@ -2191,6 +2191,31 @@ bytes the main stays varless (OTCHLAN's bundle main has no var
 section). test_otchlan_var_section_flavors pins both flavors;
 the emission site carries the comment.
 
+## Library data ownership in the shared record (TP 7.0)
+
+The shared host record must tile the original data-segment
+layout. Two ownership rules drop bytes from it
+(`_undeclared_data`): standard files (Text offsets pushed as
+file operands but never Assigned or opened - the runtime
+pre-opens Input/Output) and foreign-unit data (offsets a
+library segment references when no application unit does).
+The second rule applies only where the library actually
+carries data. The System unit's stock code embeds its message
+strings, and a linear decode of the bytes `00 2e 0d 0a`
+inside one of them reads as `add byte ptr [0xa0d], ch`; that
+single hit used to withdraw the whole 8EAh gap at
+ds:031Ch..0C06h, moving every cell behind it 8E6h low.
+`_undeclared_data` now takes the System paragraph and the
+block `_system_data_range` measures and keeps only references
+inside it, so out-of-block decodes never withdraw a filler; a
+library without a measured block (a demoted Crt) keeps the
+plain rule. OTCHLAN's default link declares `F031C` (2282
+bytes), the data segment reaches the per-owner size, and every
+ledger row improves; BOMBKI's byte-exact link is unchanged
+because its 068Eh gap drops on the demoted Crt's own
+references. test_otchlan_host_declares_the_unowned_gap pins
+the gap.
+
 ## Byte cells as scalar variables (TP 7.0)
 
 Byte runs no longer masquerade as arrays. The synthetic
