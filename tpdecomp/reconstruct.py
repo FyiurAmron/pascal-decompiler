@@ -3596,7 +3596,12 @@ def _classify_real_slot(body: List[Insn], off: int,
     for ins in body:
         if ins.mnemonic == "lcall" and ins.far_call is not None:
             found = helpers.get(ins.far_call[1])
-            if found is not None and "real" in found.name:
+            # Only a helper that moves a Real *slot* proves the
+            # six bytes; operator helpers (real_mul, int_to_real,
+            # real_trunc) work on registers and say nothing about
+            # an arbitrary stack triple they happen to sit near.
+            if found is not None and found.name in ("real_load",
+                                                    "real_store"):
                 return ParamSlot(off, 6, False, "Real", None,
                                  False, False)
     # Three halves loaded to regs and stored to three

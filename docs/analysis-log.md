@@ -7906,3 +7906,28 @@ and (25, 0) throughout and are omitted.
   suite 357 passed (76.56s), full suite 464 passed (275.46s); the
   opt-in per-owner link test passes (11.93s). Smokes: BOMBKI
   1.62s, OTCHLAN 4.11s.
+
+- Real truncation row and System block 33/34 2026-10-22: 13ED
+  P16CF now source-emits `A18 := Trunc(Integer(A6) / 2.0);`.
+  The signed load, int-to-real call, 2.0 argument triple,
+  divide, truncate and LES store compile byte-identically to the
+  original sequence apart from the segment word (linked at
+  13ED:1D5B). The row pulls System blocks 33/34; the rebuilt
+  System subset is now
+  `0,1,2,10,11,12,14,16,19,30,32,33,34,36,37,39,46` at 12E0h,
+  so block 36+ helper offsets match the original and source-level
+  Str calls in 0D57/13ED land at 124Eh instead of EEDh. Block 44
+  (UpCase) is still absent; unit code keeps raw TPDR1BAE calls at
+  10C9h/12CAh, which stay segment-relocated. Adding the Real
+  wrapper fingerprints exposed a slot-typing bug: any helper name
+  containing "real" typed a six-byte stack triple, so the register
+  operators marked A5/A6 Real and broke the P16CF signature. Only
+  slot-moving helpers (real_load/real_store) may type a triple
+  now; the three-word load/store path is unchanged. Ledger counts
+  stay at 0D57 22096, 13ED 13429, 17C6 12315, 0CFB 740 and main
+  40521 because other aligned-byte mismatches dominate; the
+  manual masked counts are 21392 and 13157. Gates: fast suite 360
+  passed (84.23s), full suite 467 passed (339.48s); the opt-in
+  per-owner link test passes (12.81s). Smokes: BOMBKI 2.56s,
+  OTCHLAN 9.01s. Probes: alloc_probe, eof_probe, real_probe all
+  pass.

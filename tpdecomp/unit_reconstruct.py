@@ -808,6 +808,16 @@ def _far_param_name(ctx: _SpanCtx, depth: int) -> Optional[str]:
     return None
 
 
+def _value_param(ctx: _SpanCtx, depth: int) -> Optional[Tuple[str, object]]:
+    """(source name, slot) for a value parameter at `[bp+depth]`."""
+    from .reconstruct import param_slot_name
+    for index, slot in enumerate(ctx.slots):
+        if slot.offset == depth and not slot.is_var and not slot.is_link \
+                and not slot.is_result:
+            return f"{ctx.prefix}{param_slot_name(index)}", slot
+    return None
+
+
 def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                   is_writeln: bool, instructions: Sequence[Insn],
                   order: List[int]) -> Optional[List[str]]:
@@ -5400,6 +5410,66 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.eof_targets.add(target)
         return ("commit", stop)
 
+    def attempt_real_trunc(pos):
+        # `A := Trunc(Integer(B) / 2.0);` for a far var Word/Integer
+        # destination: signed load, int-to-real, 2.0 in the Real
+        # argument registers, divide, truncate, then the LES store
+        # (probe probes/py/real_probe.py). The compiler calls the
+        # block-34 wrappers directly, so this row is also what pulls
+        # blocks 33/34 into the stock System subset.
+        first = instructions[pos]
+        if pos + 10 > len(instructions):
+            return "next"
+        load, extend, to_real, mantissa, zero_si, zero_di, divide, \
+            trunc, les, store = instructions[pos:pos + 10]
+        if load.reloc or load.mnemonic != "mov" or len(load.raw) not in (3, 4) \
+                or load.raw[:1] != b"\x8b":
+            return "next"
+        modrm = load.raw[1]
+        if modrm & 0xC7 != 0x46:
+            return "next"
+        src_depth = int.from_bytes(load.raw[2:], "little", signed=True)
+        if src_depth <= 0:
+            return "next"
+        if extend.reloc or extend.raw != b"\x99":
+            return "next"
+        if not _helper_named(to_real, "int_to_real"):
+            return "next"
+        if mantissa.reloc or mantissa.raw != b"\xb9\x82\x00":
+            return "next"
+        if zero_si.reloc or zero_si.raw != b"\x31\xf6" \
+                or zero_di.reloc or zero_di.raw != b"\x31\xff":
+            return "next"
+        if not _helper_named(divide, "real_div") \
+                or not _helper_named(trunc, "real_trunc"):
+            return "next"
+        if les.reloc or les.mnemonic != "les" or len(les.raw) not in (3, 4) \
+                or les.raw[:1] != b"\xc4" \
+                or les.raw[1] & 0xC7 != 0x46:
+            return "next"
+        dst_depth = int.from_bytes(les.raw[2:], "little", signed=True)
+        if dst_depth <= 0:
+            return "next"
+        if store.reloc or store.raw != b"\x26\x89\x05":
+            return "next"
+        source = _value_param(ctx, src_depth)
+        destination = _far_param_name(ctx, dst_depth)
+        dst_slot = next((slot for slot in ctx.slots
+                         if slot.offset == dst_depth and slot.is_var), None)
+        if source is None or destination is None or dst_slot is None \
+                or source[1].size != 2 \
+                or source[1].typename not in ("Integer", "Word") \
+                or dst_slot.typename not in ("Integer", "Word"):
+            return "next"
+        argument = source[0] if source[1].typename == "Integer" \
+            else f"Integer({source[0]})"
+        statement = f"  {destination} := Trunc({argument} / 2.0);"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, pos + 10))
+        found.flats[first.addr] = (store.end, [statement])
+        return ("commit", pos + 10)
+
     # Shape attempts in scan order. Rows that commit return the
     # stop position; "next" falls through to the next row,
     # "skip" advances one instruction, "abort" fails the span.
@@ -5411,6 +5481,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("new", attempt_new),
         ("dispose", attempt_dispose),
         ("eof_goto", attempt_eof_goto),
+        ("real_trunc", attempt_real_trunc),
         ("or", attempt_or),
         ("num_or", attempt_num_or),
         ("far_and", attempt_far_and),

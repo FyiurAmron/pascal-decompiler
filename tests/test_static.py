@@ -12347,3 +12347,93 @@ def test_assign_file_depth_accepts_dynamic_name():
     foreign = dict(helpers)
     foreign[0x549] = HelperShape("io_check", 0, False, "")
     assert assign_file_depth(body, 0, foreign) is None
+
+
+def test_real_trunc_row_renders_var_param_store():
+    """`A := Trunc(Integer(B) / 2.0)` renders through far params.
+
+    The signed load, int-to-real, 2.0 argument triple, divide,
+    truncate and LES store commit only with Word/Integer slots.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x10A3: HelperShape("int_to_real", 0, False, ""),
+               0x1095: HelperShape("real_div", 0, False, ""),
+               0x10A7: HelperShape("real_trunc", 0, False, "")}
+    body = [Insn(0x1CFF, bytes.fromhex("8b465e"), "mov",
+                 "ax, word ptr [bp + 0x5e]"),
+            Insn(0x1D02, b"\x99", "cdq", ""),
+            Insn(0x1D03, bytes.fromhex("9aa310ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x10A3)),
+            Insn(0x1D08, bytes.fromhex("b98200"), "mov", "cx, 0x82"),
+            Insn(0x1D0B, bytes.fromhex("31f6"), "xor", "si, si"),
+            Insn(0x1D0D, bytes.fromhex("31ff"), "xor", "di, di"),
+            Insn(0x1D0F, bytes.fromhex("9a9510ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x1095)),
+            Insn(0x1D14, bytes.fromhex("9aa710ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x10A7)),
+            Insn(0x1D19, bytes.fromhex("c47e36"), "les",
+                 "di, ptr [bp + 0x36]"),
+            Insn(0x1D1C, bytes.fromhex("268905"), "mov",
+                 "word ptr es:[di], ax")]
+    slots = (ParamSlot(offset=0x36, size=4, is_var=True,
+                       typename="Word", capacity=None, is_link=False,
+                       is_result=False),
+             ParamSlot(offset=0x5E, size=2, is_var=False,
+                       typename="Word", capacity=None, is_link=False,
+                       is_result=False))
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x1CFF,), {}, {}, {}, 0x1BAE,
+        -1, 0x1CFF, 0x1D30, {}, {}, slots=slots)
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x1CFF][1] == [
+        "  A0 := Trunc(Integer(A1) / 2.0);"]
+    real = (ParamSlot(offset=0x36, size=4, is_var=True,
+                      typename="Word", capacity=None, is_link=False,
+                      is_result=False),
+            ParamSlot(offset=0x5E, size=6, is_var=False,
+                      typename="Real", capacity=None, is_link=False,
+                      is_result=False))
+    real_ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x1CFF,), {}, {}, {}, 0x1BAE,
+        -1, 0x1CFF, 0x1D30, {}, {}, slots=real)
+    real_shapes = _span_shapes(body, real_ctx)
+    assert real_shapes is not None and not real_shapes.flats
+
+
+def test_real_operator_helpers_do_not_type_slots():
+    """Register operators never prove a six-byte Real parameter.
+
+    `real_div`/`int_to_real` act on register operands; only a
+    slot-moving helper (real_load/real_store) or the three-word
+    load/store pattern may type a stack triple Real.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.reconstruct import _classify_real_slot
+    body = [Insn(0x100, bytes.fromhex("9aa310ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x10A3)),
+            Insn(0x105, bytes.fromhex("9a9510ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x1095))]
+    helpers = {0x10A3: HelperShape("int_to_real", 0, False, ""),
+               0x1095: HelperShape("real_div", 0, False, "")}
+    assert _classify_real_slot(body, 0x56, {}, helpers) is None
+
+
+def test_real_wrapper_fingerprints_pin_otchlan_offsets():
+    """The four block-34 wrappers land at their measured offsets."""
+    from pathlib import Path as _Path
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    data = (_Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    shapes = shape_offsets(mz.image[0x1BAE * 16:bounds[0x1BAE] * 16])
+    found = {shape.name: off for off, shape in shapes.items()
+             if shape.name in ("real_mul", "real_div", "int_to_real",
+                               "real_trunc")}
+    assert found == {"real_mul": 0x108F, "real_div": 0x1095,
+                     "int_to_real": 0x10A3, "real_trunc": 0x10A7}

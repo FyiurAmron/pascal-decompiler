@@ -1338,6 +1338,19 @@ System block 19; New/Dispose pull block 1. Assign file arms
 with a dynamic name now evidence their Text depth too, so the
 local is declared without a literal-name requirement.
 
+## Real truncation rows and slot typing (TP 7.0)
+
+`A := Trunc(Integer(B) / 2.0)` renders through a far `var`
+destination and a Word/Integer source at a positive `[bp+N]`
+depth (probes/py/real_probe.py): the signed load, int-to-real,
+the 2.0 argument triple, divide, truncate and LES store commit
+the statement. The row pulls System blocks 33/34, so later
+block-36+ helper offsets match the full link. The block-34
+wrapper fingerprints mask the near-call displacement; only a
+helper that moves a Real slot (`real_load`/`real_store`) may
+type a six-byte stack triple, because register operators such
+as `real_div` say nothing about the slot they sit near.
+
 ## Global string-compare repeat rows (TP 7.0)
 
 A variable-side `str_eq` closed by a backward jump

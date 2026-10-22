@@ -204,6 +204,21 @@ _SHAPES_MASKED = [
      "Eof(f) scan: file pointer in, 1Ah/terminator probe, retf 4"
      " (probe probes/py/eof_probe.py: the Eof arm at block19+0Fh;"
      " Eoln/SeekEoln stay separate dispatch entries)."),
+    # Block 34's Real wrappers call block 33 with a relocated
+    # near displacement; the fixed skeleton around each call is
+    # enough to name the entry (probe probes/py/real_probe.py).
+    ("e800007229cb", "ff0000ffffff", "real_mul", 0, False,
+     "Real multiply core call: operands in cx:si:di and dx:bx:ax,"
+     " result in dx:bx:ax (the compiler calls this offset directly)"),
+    ("0ac9742ae80000721fcb",
+     "ffffffffff0000ffffff", "real_div", 0, False,
+     "Real divide wrapper: checks the divisor, operands in"
+     " cx:si:di and dx:bx:ax"),
+    ("e80000cbb500", "ff0000ffffff", "int_to_real", 0, False,
+     "Integer-to-Real wrapper: signed 32-bit value in dx:ax,"
+     " result in dx:bx:ax"),
+    ("b500e800007209cb", "ffffff0000ffffff", "real_trunc", 0, False,
+     "Real-to-Integer Trunc wrapper: result low word in ax"),
 ]
 
 
