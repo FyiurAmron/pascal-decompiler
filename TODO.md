@@ -24,8 +24,9 @@ Behavior should be documented in: docs/implemented-features.md.
   interface block: Input/Output at 5902h/5A02h) and size the
   program block to 38h - the two measured pieces of the 220h
   overshoot.
-- Identify the rebuild's last 0Ch block (the Crt's `CheckBreak`
-  operand is also 0Ch) before resizing the program block.
+- Attribute the Crt block's measured +218h shift (the rebuild puts
+  it at 5B06h against 58EEh) between the 13ED block (24Ch) and
+  the program block (72h declared against 38h measured).
 - Size the main's `ds:0052h` filler from a measurement of the
   original program block, not from the synthetic 52h base: it
   declares 72h today, while the original's tail between the

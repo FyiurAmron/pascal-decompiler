@@ -8544,3 +8544,19 @@ and (25, 0) throughout and are omitted.
   Not yet identified: which owner the rebuild's last 0Ch block
   is (the Crt's interface block is also 0Ch). Next probe: the
   Crt's `CheckBreak` operand address in the rebuilt image.
+
+- Crt block located on both sides 2026-10-22 (measured): the Crt's
+  five `cmp byte [x], 0` operands (its CheckBreak block, offset 0,
+  plus the 58FFh/5900h cells at +11h/+12h) read 58EEh..5900h in
+  the game's segment (1B4Ch) and 5B06h..5B18h in the rebuild - a
+  uniform +218h shift. The game's Crt block therefore occupies
+  58EEh..5902h (14h, ending exactly where the 5902h block starts),
+  and the original's tail decomposes as [58B6h..58EEh: 38h][Crt
+  14h][5902h..5B50h: 24Eh = the System's interface block 24Ch +
+  Var2 2h, ending exactly at the segment end]. The rebuild's Crt
+  block sits at 5B06h, so the excess ahead of it is 218h and only
+  8h of the 220h total remains behind it. The 218h still has to be
+  attributed between the 13ED block (24Ch) and the program block
+  (72h declared against 38h measured); the numbers now fixed are
+  the Crt's position, the 38h program block at 58B6h, and the
+  split of the tail's 24Eh.
