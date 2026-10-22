@@ -1,8 +1,8 @@
 # Pascal Decompiler - TODO
 
 Only actions may be placed or remain here.
-History should be moved to: docs/analysis-log.md.
-Behavior should be documented in: docs/implemented-features.md.
+History should be moved to: `docs/analysis-log.md`.
+Behavior should be documented in: `docs/implemented-features.md`.
 
 ## Remaining work
 
@@ -16,22 +16,14 @@ Behavior should be documented in: docs/implemented-features.md.
 - Fix the host record's remaining string-capacity misalignments
   (63 of the host's 72 ds references now match; the rest are off
   by -4h..-2h, each shifting every cell behind it).
-- Give the Crt unit the original's last data block and drop
-  13ED's copy of it: 13ED currently declares the tail at
-  5902h/5A02h (24Ch, its whole var block), while the stock 7.01
-  Crt carries only 14h; the original's 5902h block is 24Eh.
-- Drop 13ED's 24Ch block (its cells are the linked System's
-  interface block: Input/Output at 5902h/5A02h) and size the
-  program block to 38h - the two measured pieces of the 220h
-  overshoot.
-- Attribute the Crt block's measured +218h shift (the rebuild puts
-  it at 5B06h against 58EEh) between the 13ED block (24Ch) and
-  the program block (72h declared against 38h measured).
-- Size the main's `ds:0052h` filler from a measurement of the
-  original program block, not from the synthetic 52h base: it
-  declares 72h today, while the original's tail between the
-  host's cells and the 5902h block is 4Ch and also holds the
-  Crt's 14h.
+- Match the data tail to the measured layout and drop 13ED's
+  duplicated block: the original runs [program 38h at 58B6h][Crt
+  14h at 58EEh][System interface 24Ch + Var2 2h at 5902h], while
+  the rebuild fills the first slot with 13ED's 24Ch block, puts
+  the Crt block at 5B06h (+218h) and leaves 4h/256h in the slots
+  the original fills with 38h/24Eh. The Crt's own block is
+  already the stock 14h; the program block's F0052 declares 72h
+  against the measured 38h.
 - Shrink the unit frames to the original sizes.
 - Keep the hoisted literal a record in the string-chain lowering.
 - Drop the phantom TPD1CDD unit (its OBJ links the data head as
