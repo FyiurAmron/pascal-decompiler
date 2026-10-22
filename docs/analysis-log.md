@@ -8467,3 +8467,17 @@ and (25, 0) throughout and are omitted.
   exactly, with the rest off by the string-capacity
   misalignments (-4h, -5h, -7h, -3h, -2h deltas: each misaligned
   string shifts every cell behind it).
+
+- Phantom unit TPD1CDD identified 2026-10-22, measured: the
+  bundle's TPD1CDD.OBJ carries the original's data-segment head
+  as a CODE segment (the 224 bytes at ds:0000, found verbatim at
+  OBJ offset 52). The paragraph 1CDDh is the data segment's own
+  base (ds_base = 1CDD0h, `_system_data_range` finds the System
+  fingerprint at 088h inside it), so there is no unit there; the
+  head bytes are TPDLOW's typed constants and the rebuild's data
+  head already matches the original byte for byte. The linked
+  "unit" is dead code the ledger then pairs with the data head,
+  which is why its row reads 224/224 diffs 0. Dropping the
+  phantom would shift the later code paragraphs, so the
+  reconstruction keeps it until the paragraph plan is re-based;
+  the TODO item asks for a real data-only declaration instead.

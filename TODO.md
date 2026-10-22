@@ -27,7 +27,9 @@ Behavior should be documented in: docs/implemented-features.md.
   Crt's 14h.
 - Shrink the unit frames to the original sizes.
 - Keep the hoisted literal a record in the string-chain lowering.
-- Declare the data-only unit TPD1CDD with typed constants.
+- Drop the phantom TPD1CDD unit (its OBJ links the data head as
+  code) once the code paragraphs can be re-based; TPDLOW already
+  supplies those bytes as typed constants.
 - Match the System link subset (item 3), then verify reloc-masked unit
   equality for the source-emitted 0D57, 13ED and 17C6.
 - Pull the System block 44 (UpCase) for the whole-image subset.
