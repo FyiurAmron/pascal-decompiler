@@ -9536,6 +9536,27 @@ def test_otchlan_var_section_flavors(otchlan_bundle, otchlan_text):
         in otchlan_bundle["OTCHLAN.PAS"]
 
 
+def test_otchlan_host_declares_the_unowned_gap(otchlan_bundle):
+    """The host declares the gap no unit owns.
+
+    The host record must tile the original layout, so the filler
+    at ds:031Ch..0C06h (8EAh bytes) stays declared: no
+    application unit references it and no measured library block
+    covers it (`_system_data_range` measures the System block).
+    The stock System's code embeds message strings, and a linear
+    decode of the bytes `00 2e 0d 0a` inside one of them reads as
+    `add byte ptr [0xa0d], ch` - a reference into that gap. The
+    foreign-reference rule used to withdraw the whole filler on
+    that one hit, moving every cell behind it 8E6h low;
+    `_undeclared_data` now keeps only the System segment's
+    references inside the measured System block. The cells behind
+    the gap keep their named offsets.
+    """
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "  F031C: array[0..2281] of Byte;" in host
+    assert "  B0C06: ShortInt;" in host
+
+
 def test_ledger_uses_tpu_row():
     """Minted unit TPUs carry the ledger row; wrappers stay silent.
 

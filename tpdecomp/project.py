@@ -1800,14 +1800,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # code names (RandSeed) by their System names.
     system_items: List[Tuple[str, int, int]] = []
     system_range: Optional[Tuple[int, int]] = None
-    if _PER_OWNER_LINK:
-        _targets = mz_model.reloc_targets()
-        if _targets:
-            _ds_base = max(_targets) * 16
-            _data_size = (mz_model.ss - max(_targets)) * 16
-            system_range = _system_data_range(
-                mz_model.image, _ds_base,
-                _data_size or len(mz_model.image) - _ds_base)
+    _targets = mz_model.reloc_targets()
+    if _targets:
+        _ds_base = max(_targets) * 16
+        _data_size = (mz_model.ss - max(_targets)) * 16
+        system_range = _system_data_range(
+            mz_model.image, _ds_base,
+            _data_size or len(mz_model.image) - _ds_base)
     var_carve: Optional[VarCarve] = None
     carve_ranges: Dict[int, Tuple[int, int]] = {}
     refined_items: Optional[List[Tuple[str, int, int]]] = None
@@ -1888,7 +1887,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             data, global_items, main_split, main_relocs, ordered,
             kinds, demoted, renamed, dependencies,
             excluded=merged_members)
-        if var_carve is not None and system_range is not None:
+        if _PER_OWNER_LINK and var_carve is not None \
+                and system_range is not None:
             global_items, system_items = _trim_system_items(
                 global_items, *system_range)
             first_unit = min(
@@ -2132,9 +2132,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 foreign_paras = [para for para in code_units
                                  if kinds.get(para) != "unit"
                                  or para in demoted]
-                skip_vars = _undeclared_data(data, main_split, main_relocs,
-                                             refined_items, app_paras,
-                                             foreign_paras, helpers)
+                skip_vars = _undeclared_data(
+                    data, main_split, main_relocs,
+                    refined_items, app_paras,
+                    foreign_paras, helpers,
+                    (system_seg, system_range))
         # A per-owner source declares its whole carved data block,
         # so foreign-referenced filler bytes stay in that unit's
         # `var` section. Skipping them (the shared-host model)

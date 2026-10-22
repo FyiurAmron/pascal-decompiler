@@ -8,21 +8,26 @@ Behavior should be documented in: docs/implemented-features.md.
 
 ### 1. Unpark the demand units
 
-- Declare the shared host's gap bytes (`ds:031Ch..0C06h`, 8EAh) by
-  owner, not by a blanket rule: the host declares what no other
-  unit declares, and leaves what a guest declares to that guest.
-- Drop the guests' duplicated cells (13ED declares 0x24Ch bytes the
-  host's record already covers).
-- Recover the game's Crt var block (0x24Eh bytes against the stock
-  7.01 Crt's 0x14h).
+- Alias the shared host's first cells (G00C4/G00C6) to
+  System.RandSeed in the default model, like the per-owner model
+  does, instead of declaring them as storage at the record base.
+  Pair the trim with `_system_aliases` and `_clip_var_carve` in
+  one change; the trim alone changed BOMBKI's emitted unit set.
 - Fix the host record's remaining string-capacity misalignments
-  (each one shifts every cell behind it).
-- Size the main's `ds:0052h` filler to the layout (3Ch), not to
-  the original's offset space (72h).
+  (63 of the host's 72 ds references now match; the rest are off
+  by -4h..-2h, each shifting every cell behind it).
+- Give the Crt unit the original's last data block and drop
+  13ED's copy of it: 13ED currently declares the tail at
+  5902h/5A02h (24Ch, its whole var block), while the stock 7.01
+  Crt carries only 14h; the original's 5902h block is 24Eh.
+- Size the main's `ds:0052h` filler from a measurement of the
+  original program block, not from the synthetic 52h base: it
+  declares 72h today, while the original's tail between the
+  host's cells and the 5902h block is 4Ch and also holds the
+  Crt's 14h.
 - Shrink the unit frames to the original sizes.
 - Keep the hoisted literal a record in the string-chain lowering.
 - Declare the data-only unit TPD1CDD with typed constants.
-- Declare the data-segment tail the rebuild omits.
 - Match the System link subset (item 3), then verify reloc-masked unit
   equality for the source-emitted 0D57, 13ED and 17C6.
 - Pull the System block 44 (UpCase) for the whole-image subset.

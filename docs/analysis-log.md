@@ -8420,3 +8420,50 @@ and (25, 0) throughout and are omitted.
   leaves between the constants and the record), and the nine
   string-capacity misalignments (each one shifts every cell
   behind it).
+
+- Data-hole root cause and fix 2026-10-22: the 8EAh hole at
+  ds:031Ch..0C06h was one misdecoded byte. `_undeclared_data`
+  collects a library segment's references by disassembling the
+  whole segment linearly; the System unit's code is the stock
+  image in every program and embeds its message strings, and the
+  bytes `00 2e 0d 0a` inside one of them read as
+  `add byte ptr [0xa0d], ch` (at 1BAEh+025Fh). 0A0Dh falls in the
+  gap, no application unit names anything in it, so the foreign
+  rule withdrew the entire filler and every cell behind it landed
+  8E6h low. BOMBKI was unaffected by that hit: its 20-byte
+  068Eh gap drops on the demoted Crt's own references, which is
+  the rule's intended case (a library that links its own var
+  block).
+
+  The fix restricts a measured library's references to its
+  measured data block: `_undeclared_data` now takes
+  (system_seg, system_range) and keeps only the System segment's
+  references inside the range `_system_data_range` measures
+  (088h..0D6h in both the original and the rebuild). References
+  outside a measured block cannot be that library's data, so they
+  never withdraw a filler; libraries without a measured block (a
+  demoted Crt) keep the plain rule. `system_range` is now
+  measured unconditionally; the per-owner trim
+  (`_trim_system_items`, `_clip_var_carve`) stays behind
+  `TPDECOMP_PER_OWNER_LINK`, because trimming the shared record
+  changes which units emit source in the default model (measured:
+  BOMBKI's bundle stops compiling in source order).
+
+  Measured effect on the default OTCHLAN link: the host declares
+  `F031C` (2282 bytes), the data segment grows 5480h -> 5D70h
+  (the per-owner link's size), and every ledger row improves -
+  main 40540 -> 40520, 0CFB 38 -> 23, 0D57 16527 -> 16403,
+  13ED 13287 -> 13284, 17C6 11240 -> 11230, Crt unchanged at 148.
+  BOMBKI's byte-exact link still passes. The rebuild is now 220h
+  longer than the original (5B50h), the same overshoot the
+  per-owner link carries.
+
+  Where the remaining 220h and the residual code diffs sit,
+  measured on the fixed build: the original's host references
+  put G00C4/G00C6 at System.RandSeed (0C4h/0C6h) while the
+  shared record declares them as storage at its own base
+  (0D8h) - the per-owner model aliases them, the default model
+  does not - and 63 of the host's 72 ds references now match
+  exactly, with the rest off by the string-capacity
+  misalignments (-4h, -5h, -7h, -3h, -2h deltas: each misaligned
+  string shifts every cell behind it).

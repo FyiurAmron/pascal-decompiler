@@ -11163,7 +11163,9 @@ def _array_element(arrays: Dict[int, Tuple[str, int]], offset: int
 
 def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                      items, app_paras, foreign_paras,
-                     helpers: Dict[int, HelperShape]) -> Set[int]:
+                     helpers: Dict[int, HelperShape],
+                     system: Optional[Tuple[int, Optional[
+                         Tuple[int, int]]]] = None) -> Set[int]:
     """Model offsets occupying no application DS bytes: skip from
     declarations.
 
@@ -11186,6 +11188,18 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
     neither side owns. Names stay intact (see _var_name_map);
     callers skip text entries by offset and filler entries by
     full-interval containment.
+
+    A library segment's reference counts only where that library
+    actually carries data. The System unit's DGROUP block is
+    measured (`_system_data_range`): its code is the stock image
+    in every program, so a linear disassembly of it reaches the
+    message strings it embeds, and one such decode spelled
+    `add byte ptr [0xa0d], ch` out of the bytes `00 2e 0d 0a`
+    inside a string - enough to suppress 8EAh bytes of one
+    analyzed binary's layout. `system` carries the paragraph and
+    range: references outside the block cannot be System data, so
+    they never withdraw a filler. Libraries without a measured
+    block (a demoted Crt) keep the plain rule.
     """
     mz = parse_mz(data)
     main_refs: Set[int] = set()
@@ -11225,6 +11239,8 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                     assigned.add(unchecked[0])
     foreign: Set[int] = set()
     bounds = dict(mz.relocation_segment_ranges())
+    measured = system[0] if system is not None else None
+    measured_range = system[1] if system is not None else None
     for para in foreign_paras:
         if para not in bounds:
             continue
@@ -11233,7 +11249,11 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                             para * 16,
                             {o for s, o in mz.relocs if s == para})
         word_refs, byte_refs, sites = _collect_ds_refs(insns)
-        foreign |= word_refs | byte_refs | {off for off, _ in sites}
+        refs = word_refs | byte_refs | {off for off, _ in sites}
+        if para == measured and measured_range is not None:
+            lo, hi = measured_range
+            refs = {r for r in refs if lo <= r < hi}
+        foreign |= refs
     standard = {off for off in pushed if off not in assigned}
     skip: Set[int] = set()
     for kind, off, size in items:
