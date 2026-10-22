@@ -8672,3 +8672,28 @@ and (25, 0) throughout and are omitted.
   data-driven first - take the measured pair per top-level run -
   before the rule and its pinning test
   (test_unchecked_opens_unskip_app_texts) flip.
+
+- Standard pair data-driven 2026-10-23 (measured). The implicit-
+  file spellings no longer key on hardcoded offsets: each
+  top-level run measures the pair (`_standard_pair`: two
+  Text-kind items one stride apart, pushed only as file operands,
+  never directly Assigned, never addressed as data), records it in
+  `STANDARD_FILES`, and the statement converters read that.
+  `_undeclared_data` adds the pair to the skipped text entries
+  even when a library opens it, so OTCHLAN's G5902/G5A02 leave
+  13ED's block and every Read/Write renders implicitly
+  (`WriteLn('...')`). Effects: data segment 5D70h -> 5B70h, so the
+  excess over the original's 5B50h falls from 220h to 20h; Crt
+  148 -> 141; main 40517 -> 40516, 0CFB 8 -> 18, 0D57 16280 ->
+  16314, 13ED 13279 -> 13281, 17C6 11223 unchanged; the zero rows
+  stay zero and BOMBKI remains byte-identical (141264 bytes, all
+  rows zero, data 8F0h both sides). The fast subset passes 366
+  and the full suite 475 (271.87s);
+  the pinning test flips to
+  test_standard_pair_drops_even_when_the_crt_opens_it, and
+  test_file_argument_implicit_standard_pair now sets its own pair
+  because the offsets are per-run state. Three source-shape pins
+  followed the implicit spelling (the per-owner 13ED test, the
+  string-chain sites and the pointer-table sites); the per-owner
+  link's data-segment byte equality still holds after the drop,
+  so the linked System supplies those bytes there too.

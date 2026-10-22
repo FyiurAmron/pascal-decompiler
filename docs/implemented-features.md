@@ -2230,6 +2230,19 @@ item, where TPC places it): a filler below it would shift every
 cell up, which is measurable on BOMBKI (System span
 0002h..0050h, base 0052h).
 
+The runtime's standard Input/Output pair is measured per run
+rather than hardcoded. `_standard_pair` takes the pair shape: two
+Text-kind model items exactly one Text stride (256 bytes) apart
+that application code only ever pushes as file operands, never
+Assigns directly and never addresses as data - the stock System
+declares Input at var-block offset 0000h and Output at 0100h, so
+such a pair is its own. `_undeclared_data` adds it to the skipped
+text entries even when a library segment opens it (OTCHLAN's Crt
+init does), and the measured offsets land in `STANDARD_FILES`,
+which the statement converters consult to render the files
+implicitly (`WriteLn('x')`, `ReadLn(s)`); every top-level run sets
+it, so no render inherits another program's offsets.
+
 ## Byte cells as scalar variables (TP 7.0)
 
 Byte runs no longer masquerade as arrays. The synthetic

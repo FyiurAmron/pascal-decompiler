@@ -512,7 +512,11 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
     assert "{$L TPD17C6.OBJ}" not in src
     assert "K005B[G5870]" in src
     src = bundle["TPD13ED.PAS"]
-    assert "G5A02: Text; { ds:5A02h }" in src
+    # The runtime's standard pair is measured per run and drops
+    # from the record, so the unit carries no Text declaration and
+    # writes render implicitly.
+    assert "G5A02: Text;" not in src.splitlines()
+    assert "WriteLn('" in src
     rows, version, note, files, exe = link_ledger_with_image(data, bundle)
     assert version == "7.01"
     assert exe is not None, note

@@ -2411,20 +2411,27 @@ def test_reset_rewrite_unchecked_shape():
         insns, at[0x2F], real_helpers) == (0x5A02, True, 10)
 
 
-def test_unchecked_opens_unskip_app_texts():
-    """Crt-opened app Texts declare (OTCHLAN 0x5902/0x5A02).
+def test_standard_pair_drops_even_when_the_crt_opens_it():
+    """The runtime's Input/Output pair leaves the record.
 
-    1B4C's init opens both through unchecked cores, so the
-    skip rule keeps them declared: the unit owning the cell
-    (13ED, whose carve block holds the game's tail data)
-    carries `G5A02: Text;` and its WriteLn names resolve.
+    OTCHLAN's Crt init opens both cells through unchecked cores,
+    and the application's Read/Write statements push them as file
+    operands. They are the System's own Input/Output (the stock
+    var symbols put the pair one Text stride apart), so the
+    measured pair drops from the declarations and the calls render
+    implicitly: 13ED carries no Text declaration and its WriteLn
+    names no file.
     """
     from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.reconstruct import STANDARD_FILES
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
+    assert STANDARD_FILES == {0x5902, 0x5A02}
     src = bundle["TPD13ED.PAS"]
-    assert "  G5A02: Text; { ds:5A02h }" in src.splitlines()
-    assert "  G5902: Text; { ds:5902h }" in src.splitlines()
+    assert "  G5902: Text;" not in src.splitlines()
+    assert "  G5A02: Text;" not in src.splitlines()
+    assert "WriteLn(G5A02" not in src
+    assert "WriteLn('Nie starcza ci many.');" in src
 
 
 def test_trivial_call_rejects_extra_args():
@@ -3938,7 +3945,8 @@ def test_unit_string_chain_game_sites():
     assert ("procedure P3466(A0: string; var A1: Byte; "
             "var A2: Byte);") in bundle["TPD13ED.PAS"]
     assert "function P6779(A0: Word; A1: Byte): Word;" in text
-    assert ("WriteLn(G5A02, '[', "
+    # The measured standard pair renders implicitly.
+    assert ("WriteLn('[', "
             "P6779(L260, 1)") in text
     # 13ED's 40-element 1-based record table is carved at its
     # actual base; folded field arms subtract the folded element.
@@ -3985,7 +3993,7 @@ def test_55ca_pointer_table_and_far_params():
     assert "A2 := P66A7(20) + 20;" in text
     assert "A1 := '';" in text
     assert "A3 := '';" in text
-    assert "WriteLn(G5A02, 'Zdobywasz ', A1, " \
+    assert "WriteLn('Zdobywasz ', A1, " \
         "' punkty doswiadczenia');" in text
     tables = sweep_data_tables(data, [0xD57], [])
     assert tables[0x3048] == (101, 4, "pointer", None)
@@ -4525,7 +4533,10 @@ def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
     assert max(len(line) for line in text.splitlines()
                if line.startswith("  WriteLn(")) <= 120
     assert "P0050" not in otchlan_text     # pad gone: the OTCHLAN-RTL
-    assert "WriteLn(G5A02" in otchlan_text  # WriteLn/io_check fingerprints
+    # WriteLn/io_check fingerprints; the measured standard pair
+    # (5902h/5A02h) renders implicitly, so no file operand is named.
+    assert "WriteLn('" in otchlan_text
+    assert "WriteLn(G5A02" not in otchlan_text
     assert "  G00C4: Integer;" in otchlan_text  # layout unchanged either way
     assert not _visible_file_io([], [[_Line("  G01D6 := 11;", stmt=True)]])
     assert _visible_file_io([], [[_Line("  Writeln(T, S);", stmt=True)]])
@@ -7627,8 +7638,14 @@ def test_startup_inits_are_in_uses_closure(bombki_bundle, bombki_analysis):
 
 
 def test_file_argument_implicit_standard_pair():
-    """06A2h/07A2h emit without a file argument; other files stay explicit."""
-    from tpdecomp.reconstruct import _file_argument
+    """The measured pairing emits no file argument; others stay explicit.
+
+    The offsets are per-run state (see set_standard_files), so the
+    test sets the pair it exercises instead of relying on the
+    default another build may have replaced.
+    """
+    from tpdecomp.reconstruct import _file_argument, set_standard_files
+    set_standard_files((0x06A2, 0x07A2))
     assert _file_argument("G06A2", 0x06A2) == ""
     assert _file_argument("G07A2", 0x07A2) == ""
     assert _file_argument("Unit.Globals.G07A2", 0x07A2) == ""

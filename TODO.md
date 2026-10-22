@@ -11,9 +11,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Fix the host record's remaining string-capacity misalignments.
 - Match the data tail to the measured layout and drop 13ED's
   duplicated block (decomposition in the analysis log).
-- Make the implicit-file rendering data-driven, then drop the
-  game's standard Text pair (5902h/5A02h) from the record and
-  flip `test_unchecked_opens_unskip_app_texts`.
 - Shrink the unit frames to the original sizes.
 - Lower the string chain through its `_StrMove`/`_StrCat`/
   `_StrCopy` steps so the literal is hoisted as a record, not

@@ -220,14 +220,41 @@ def _pas_string_literal(text: bytes) -> str:
     return "".join(parts) or "''"
 
 
-# Data-segment offsets of the standard Input/Output files. Crt init
-# opens the pair at these offsets exactly as stock; application code
-# reads only from the first (45 sites) and writes only to the second
-# (159 sites), while the
-# one disk file (007Eh) is opened explicitly in code. Nothing else
-# in any segment names a file variable.
-STANDARD_INPUT = 0x06A2
-STANDARD_OUTPUT = 0x07A2
+# Data-segment offsets of the standard Input/Output files.
+# Statements naming them render implicitly (`WriteLn('x')`,
+# `ReadLn(s)`): TPC binds those to its own always-open files. Each
+# top-level run records the pair it measures (see _standard_pair
+# and _undeclared_data); the default is the analyzed binary the
+# explicit-form pairing was first measured on, and a render that
+# cannot measure (a bare TPU) keeps it.
+STANDARD_FILES: Set[int] = {0x06A2, 0x07A2}
+_DEFAULT_STANDARD_FILES = (0x06A2, 0x07A2)
+
+
+def set_standard_files(offsets: Sequence[int]) -> None:
+    """Record the standard Input/Output offsets of one run."""
+    STANDARD_FILES.clear()
+    STANDARD_FILES.update(offsets)
+
+
+def _standard_pair(pushed: Set[int], direct: Set[int],
+                   data_refs: Set[int], texts: Set[int]) -> Set[int]:
+    """Standard Input/Output offsets from the measured pair shape.
+
+    The stock System's var symbols put Input at var-block offset
+    0000h and Output at 0100h - one Text stride apart. Two Texts
+    exactly one stride apart that application code only ever
+    pushes as file operands, never Assigns directly and never
+    addresses as data, are that pair: the linked System owns them
+    and the application declares nothing there.
+    """
+    candidate = {off for off in pushed
+                 if off in texts and off not in data_refs
+                 and off not in direct}
+    pair = {off for off in candidate
+            if off + 256 in candidate}
+    return pair | {off + 256 for off in pair}
+
 
 _COMMENTS = True
 
@@ -362,7 +389,7 @@ def _file_argument(name: str, offset: int) -> str:
     the file word (probes/py/read_probe.py RD4). Any other known
     Text file keeps its explicit argument.
     """
-    if offset in (STANDARD_INPUT, STANDARD_OUTPUT):
+    if offset in STANDARD_FILES:
         return ""
     return name + ", "
 
@@ -8524,7 +8551,7 @@ def _body_items(split: Split, labels: Dict[int, str],
         # Close always names its file; the standard pair stays
         # implicit-only and is never closed in application code.
         if file_off not in text_names \
-                or file_off in (STANDARD_INPUT, STANDARD_OUTPUT):
+                or file_off in STANDARD_FILES:
             return "next"
         taken = [first]
         cost = len(split.body[pos].raw)
@@ -11165,7 +11192,8 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                      items, app_paras, foreign_paras,
                      helpers: Dict[int, HelperShape],
                      system: Optional[Tuple[int, Optional[
-                         Tuple[int, int]]]] = None) -> Set[int]:
+                         Tuple[int, int]]]] = None
+                     ) -> Tuple[Set[int], Set[int]]:
     """Model offsets occupying no application DS bytes: skip from
     declarations.
 
@@ -11189,6 +11217,10 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
     callers skip text entries by offset and filler entries by
     full-interval containment.
 
+    Returns `(skip, standard)`: the offsets to skip and the
+    measured standard Input/Output pair, which the caller records
+    for the implicit-file rendering (see set_standard_files).
+
     A library segment's reference counts only where that library
     actually carries data. The System unit's DGROUP block is
     measured (`_system_data_range`): its code is the stock image
@@ -11209,20 +11241,25 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
     main_refs |= word_refs | byte_refs | {off for off, _ in sites}
     pushed |= {off for off, _ in sites}
     assigned: Set[int] = set()
+    assigned_direct: Set[int] = set()
+    data_refs: Set[int] = set(word_refs) | set(byte_refs)
     if split.pre_entry:
         file_sites, _ = _file_sites(split.pre_entry, pre_relocs, helpers)
-        assigned |= {off for _, (kind, off, _, _)
-                     in file_sites.items()
-                     if kind in ("assign", "open")}
+        assigned_direct |= {off for _, (kind, off, _, _)
+                            in file_sites.items()
+                            if kind in ("assign", "open")}
+    assigned |= assigned_direct
     app_refs = set(main_refs)
     for para in app_paras:
         for insns in _span_insns(data, mz, para):
             word_refs, byte_refs, sites = _collect_ds_refs(insns)
             pushed |= {off for off, _ in sites}
+            data_refs |= word_refs | byte_refs
             app_refs |= word_refs | byte_refs | {off for off, _ in sites}
             for pos in range(len(insns)):
                 hit = assign_call(insns, pos, helpers)
                 if hit is not None:
+                    assigned_direct.add(hit[0])
                     assigned.add(hit[0])
                     continue
                 # A Reset/Rewrite target is live application
@@ -11255,6 +11292,12 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
             refs = {r for r in refs if lo <= r < hi}
         foreign |= refs
     standard = {off for off in pushed if off not in assigned}
+    # The library-open guard above would keep the runtime's own
+    # pair declared, so the measured pair shape drops it anyway
+    # (see _standard_pair): the linked System owns those Texts.
+    texts = {off for kind, off, _ in items if kind == "text"}
+    pair = _standard_pair(pushed, assigned_direct, data_refs, texts)
+    standard |= pair
     skip: Set[int] = set()
     for kind, off, size in items:
         if kind == "text" and off in standard:
@@ -11263,7 +11306,7 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                 and any(off <= r < off + size for r in foreign) \
                 and not any(off <= r < off + size for r in app_refs):
             skip.update(range(off, off + size))
-    return skip
+    return skip, pair
 
 
 def _span_insns(data: bytes, mz, paragraph: int) -> List[List[Insn]]:
@@ -11481,6 +11524,29 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 var_emit_items = var_items
                 var_section = _emit_var_section(var_items)
             var_names = _var_name_map(var_items, global_unit, cut=cut)
+        # The standard Input/Output pair is measured per run so the
+        # implicit-file spellings follow this program's offsets; a
+        # render with no System in view keeps the default (see
+        # STANDARD_FILES, _standard_pair).
+        set_standard_files(_DEFAULT_STANDARD_FILES)
+        if system_seg is not None and var_items:
+            from .helpers import shape_offsets
+            _mz = parse_mz(data)
+            _bounds = dict(_mz.relocation_segment_ranges())
+            if system_seg in _bounds:
+                _sys_helpers = shape_offsets(
+                    _mz.image[system_seg * 16:_bounds[system_seg] * 16])
+                _insns = _verified_code(split, pre_relocs)
+                _word, _byte, _sites = _collect_ds_refs(_insns)
+                _direct = {hit[0] for pos in range(len(_insns))
+                           for hit in (assign_call(_insns, pos,
+                                                   _sys_helpers),)
+                           if hit is not None}
+                set_standard_files(_standard_pair(
+                    {off for off, _ in _sites}, _direct,
+                    set(_word) | set(_byte),
+                    {off for kind, off, _ in var_items
+                     if kind == "text"}))
         arrays = _byte_arrays(
             var_items,
             f"{global_unit}." if global_unit else "",

@@ -17,7 +17,8 @@ from .omf import make_binary_object
 from .reconstruct import (_collect_ds_refs, _integer_refs, _pascal_ident,
                           _undeclared_data, _unsigned_word_refs, _var_items,
                           _verified_code, analyse, drop_padding_from_sources,
-                          reconstruct, set_source_context)
+                          reconstruct, set_source_context,
+                          set_standard_files)
 from .segments import (analyse_unit, proc_name, qualify_segments,
                        unit_init_entries)
 from .stockunits import (PatchedUnit, identify_stock_unit,
@@ -2153,11 +2154,12 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 foreign_paras = [para for para in code_units
                                  if kinds.get(para) != "unit"
                                  or para in demoted]
-                skip_vars = _undeclared_data(
+                skip_vars, standard_files = _undeclared_data(
                     data, main_split, main_relocs,
                     refined_items, app_paras,
                     foreign_paras, helpers,
                     (system_seg, system_range))
+                set_standard_files(standard_files)
         # A per-owner source declares its whole carved data block,
         # so foreign-referenced filler bytes stay in that unit's
         # `var` section. Skipping them (the shared-host model)

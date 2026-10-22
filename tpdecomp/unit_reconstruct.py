@@ -55,7 +55,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_INPUT, STANDARD_OUTPUT, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context, ParamSlot
+from .reconstruct import STANDARD_FILES, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context, ParamSlot
 from .reindent import plan as reindent_plan
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
@@ -935,7 +935,7 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
     # The file rides as a leading item exactly when _file_argument
     # would name it.
     items = list(args)
-    if file_off not in (STANDARD_INPUT, STANDARD_OUTPUT):
+    if file_off not in STANDARD_FILES:
         items.insert(0, ctx.prefix + variable[0])
     folded = _fold_call(f"  {name}(", items)
     if any(len(line) > _STATEMENT_CAP for line in folded):
@@ -4175,7 +4175,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         variable = ctx.variables.get(file_off)
         if stop is None or variable is None \
                 or variable[1] != "text" \
-                or file_off in (STANDARD_INPUT, STANDARD_OUTPUT):
+                or file_off in STANDARD_FILES:
             return "abort"
         # Close always names its file; the standard pair stays
         # implicit-only and is never closed in application code.
