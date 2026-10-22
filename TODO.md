@@ -1,24 +1,24 @@
 # Pascal Decompiler - TODO
 
-Actions only. History: docs/analysis-log.md. Behavior: docs/implemented-features.md.
+Only actions may be placed or remain here.
+History should be moved to: docs/analysis-log.md.
+Behavior should be documented in: docs/implemented-features.md.
 
 ## Remaining work
 
 ### 1. Unpark the demand units
 
-- Blocks 19/33/34 now link through the Eof and Real truncation rows;
-  block 44 (UpCase) remains for the whole-image System subset.
-- Unpark the demand units: 13ED compiles now (its host edge rides the
-  implementation section, probe hostcycle_probe.py); give 0D57/17C6 the
-  same treatment - their remaining park reason is "absolute data view",
-  the unnamed part of the shared data record.
-- Declare the data-only unit TPD1CDD (224 bytes of tables, currently an
-  empty stub) with typed constants so its segment comes from the source.
+- Decide how Crt1 lands: link the game's 1B4Ch segment verbatim (as the
+  game's System does) or reconstruct the patched Crt unit so it compiles
+  to the game's 1568 bytes (the recorded patch differs at byte 7 and its
+  provenance is unknown).
+- Shrink the unit frames to the original sizes.
+- Keep the hoisted literal a record in the string-chain lowering.
+- Declare the data-only unit TPD1CDD with typed constants.
+- Declare the data-segment tail the rebuild omits.
 - Match the System link subset (item 3), then verify reloc-masked unit
   equality for the source-emitted 0D57, 13ED and 17C6.
-- Shrink the linked unit frames to the original sizes (the string
-  operations still reserve extra 256-byte temps) and land the Crt1
-  call offsets on the original's 0263h/02A8h.
+- Pull the System block 44 (UpCase) for the whole-image subset.
 
 ### 2. Stabilize source coverage
 

@@ -1839,6 +1839,12 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     unit_var_evidence(data, paragraph) or {}).items():
                 if kind == "integer" or offset not in merged:
                     merged[offset] = kind
+                elif merged[offset] == "byte" \
+                        and kind in ("word", "integer"):
+                    # A wider kind wins over a byte note: the byte
+                    # access addresses the low half of the wider
+                    # cell, so the cell keeps its width.
+                    merged[offset] = kind
         # Plain same-kind compares propagate Integer across units
         # (see _propagate_eq_integers): guests see the host's
         # interface types, so every emission must share them.
@@ -1889,12 +1895,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             | _unsigned_word_refs(unit_code)
         word_cells = (unsigned_words - signed_words) \
             | absolute_word_cells
-        refined_items = refine_global_items(global_items, merged,
-                                            word_cells) \
-            or list(global_items)
-        # Through-pointer field layouts sweep once, globally:
-        # every decoded unit shares them, so host declarations
-        # and guest references agree (see sweep_pointer_fields).
+        # The string, table and record models own their extents, so
+        # a byte cell may not carve into one: the byte evidence
+        # names a cell the record has not claimed, and the record's
+        # own extents win (the carve would otherwise split a string
+        # and lose it).
         pointer_layouts = sweep_pointer_fields(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body))
@@ -1910,14 +1915,32 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         file_offsets = sweep_file_offsets(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body))
+        reserved: Set[int] = set()
+        for off, cap in string_caps.items():
+            reserved.update(range(off, off + cap + 1))
+        for base, layout in table_layouts.items():
+            count, factor = layout[0], layout[1]
+            reserved.update(range(base, base + count * factor))
+        for base, layout in record_layouts.items():
+            count, stride = layout[0], layout[1]
+            reserved.update(range(base, base + count * stride))
+        for off in pointer_layouts:
+            reserved.update(range(off, off + 4))
+        merged = scrub_var_evidence(global_items, merged, reserved)
+        refined_items = refine_global_items(global_items, merged,
+                                            word_cells) \
+            or list(global_items)
 
         # Linked low tables (below the first named global) become
         # one shared typed constant instead of per-unit absolute
         # views. TPC puts typed constants at ds:0002h; the record
         # fields are one-based so the compiler folds the base back
-        # into the displacement (see low_data_unit_source).
-        if _PER_OWNER_LINK and var_carve is not None \
-                and not var_carve.legacy:
+        # into the displacement (see low_data_unit_source). The
+        # legacy host-lump model needs it as much as the per-owner
+        # carve: without it a guest's low-table access can only be
+        # spelled as a local absolute view, which addresses the
+        # guest's own data segment instead of the shared one.
+        if var_carve is None or not var_carve.legacy:
             low_limit = min(
                 (off for kind, off, size in refined_items
                  if kind not in ("filler", "bytes", "shbytes")),
@@ -2555,7 +2578,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     for stem, source in unit_sources.items()}
     aliases, main_source = _alias_unit_base_publics(
         unit_sources, main_source, decoded_units, unit_entries,
-        code_units, segment_relocations, allow_rewrite=_PER_OWNER_LINK)
+        code_units, segment_relocations, allow_rewrite=True)
     if progress is not None:
         for paragraph, old_name, new_name in aliases:
             progress(f"unit base: {code_units[paragraph][0]}.{old_name} "

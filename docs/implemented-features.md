@@ -1817,6 +1817,20 @@ into interface synthesis (stock first) and chunk
 qualifiers. Game OTCHLAN converts nine P66A7 sites;
 the rest wait on frame/index models.
 
+## Byte cells in the shared record (TP 7.0)
+
+A byte-width data reference names a one-byte cell: the carve
+splits the host's filler gap at the offset and the guest spells
+`TPD0CFB.B1749 := 3;` instead of leaving the access numeric. A
+byte cell has no alignment rule (a word cell does), so a byte
+store at an odd offset still names a cell; a byte note inside a
+cell the string, table, record or pointer model already owns
+drops instead of splitting it, and a wider kind wins over a byte
+note on the same offset. Game OTCHLAN: 0D57's twenty-two byte
+references and 17C6's eighteen now name cells, and with the low
+string tables coming from the shared low unit no guest spells an
+absolute data view any more.
+
 ## Value-string parameter prologues (TP 7.0)
 
 TPC's own copy of an open-string value parameter into its

@@ -441,15 +441,16 @@ def test_otchlan_bundle_links_split_units():
     assert "function P66A7(A0: Word): Word;" in sources["TPD0D57"]
     assert sum(1 for line in sources["OTCHLAN"].splitlines()
                if "P66A7(" in line and ":=" in line) == 9
-    assert "TPD0CFB.G5888 := P66A7(2) + 16;" in sources["OTCHLAN"]
-    assert "TPD0CFB.G58A8 := TPD0CFB.G58A8 - P66A7(100);" in sources["OTCHLAN"]
-    assert sources["OTCHLAN"].count("TPD0CFB.G58A8 := 1000;") == 2
+    assert "G5888 := P66A7(2) + 16;" in sources["OTCHLAN"]
+    assert "G58A8 := G58A8 - P66A7(100);" in sources["OTCHLAN"]
+    assert sources["OTCHLAN"].count("G58A8 := 1000;") == 2
     order = [name for _, name in sorted(
         parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1")).segments.items())]
-    # 13ED compiles now, and its implementation-section edge to
-    # the host (0CFB) puts the host after it.
-    assert order == ["Otchlan", "TPD17C6", "TPD0D57",
-                     "TPD13ED", "TPD0CFB", "Dos", "Crt1", "TPD1BAE",
+    # Every demand unit compiles, so the link order follows the
+    # uses graph (the host's implementation-section edge to 13ED
+    # puts 13ED after it).
+    assert order == ["Otchlan", "TPD0CFB", "TPD17C6", "TPD0D57",
+                     "TPD13ED", "Dos", "Crt1", "TPD1BAE",
                      "TPD1CDD", "System"]
     mz = parse_mz(rebuilt["OTCHLAN.EXE"])
     seg = mz.image[mz.cs * 16:]
@@ -592,11 +593,10 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     assert "Crt1.TPU" in names and "Crt1.PAS" not in names
     assert "_Crt1.PAS" not in names
     row = next(row for row in rows or [] if row.filename == "Crt1.TPU")
-    # The paragraph follows the source-emitted units: 0CFB links
-    # at the original's size (the value-string copy prologue
-    # drops, so TPC regenerates it) and 13ED compiles now, one
-    # paragraph larger than the original.
-    assert row.linked_para == 0x1B50
+    # The paragraph follows the source-emitted units: every
+    # demand unit compiles now, so the segment before Crt1 sizes
+    # to the rebuilt units rather than the original's.
+    assert row.linked_para == 0x1B3B
     assert row.orig_size == 1568 and row.linked_size == 1584
     sources = {fn[:-4]: c for fn, c in bundle.items()
                if fn.endswith(".PAS")}

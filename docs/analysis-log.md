@@ -7997,22 +7997,25 @@ and (25, 0) throughout and are omitted.
   from the declaration; the prologue must open the body and
   name every open-string value parameter (TPC copies even an
   unused one, probe V2), and a copy outside the body (a
-  pre-entry span) keeps its bytes. Linked sizes and masked
-  diffs: 0D57 26608 bytes/16291 diffs (was 27680/22095),
-  13ED 15776/13278 (was 16032/13429), 17C6 14336/11223 (was
+  pre-entry span) keeps its bytes. Per-owner link
+  (TPDECOMP_PER_OWNER_LINK=1), masked diffs and linked sizes:
+  0D57 26608 bytes/16291 diffs (was 27680/22095), 13ED
+  15776/13278 (was 16032/13429), 17C6 14336/11223 (was
   14608/12315), 0CFB 1472/8 (was 1520/740, now the original
-  size), main 40516 diffs. The remaining unit mismatches are
-  the frame sizes (the original's P0573 reserves 316h bytes,
-  the linked one 416h - the `A0 := A0 + ';'` form reserves a
-  256-byte concatenation temp the original does not have) and
-  the Crt1 call offsets. Gates: fast suite 364 passed
-  (94.91s), full suite 471 passed (285.73s); the opt-in
-  per-owner link test passes (13.10s). Smokes: BOMBKI 1.76s,
-  OTCHLAN 4.49s. The default link keeps the parked units at
-  their original sizes and 0 diffs; the source-emitted 0CFB
-  now links at the original size too (1472 bytes, 102 diffs,
-  was 1520/742), which moves the Crt1 paragraph from 1B52h
-  to 1B4Fh.
+  size), main 40516 diffs (was 40521). The default link keeps
+  the parked units at their original sizes and 0 diffs; its
+  source-emitted 0CFB now links at the original size too
+  (1472 bytes, 102 diffs, was 1520/742), and its main keeps
+  40519 diffs (was 40521) - the default and per-owner links
+  differ, so the two sets of numbers never mix. The default
+  link's Crt1 paragraph moves from 1B52h to 1B4Fh with it.
+  The remaining unit mismatches are the frame sizes (the
+  original's P0573 reserves 316h bytes, the linked one 416h -
+  the `A0 := A0 + ';'` form reserves a 256-byte concatenation
+  temp the original does not have) and the Crt1 call offsets.
+  Gates: fast suite 364 passed (94.91s), full suite 471 passed
+  (285.73s); the opt-in per-owner link test passes (13.10s).
+  Smokes: BOMBKI 1.76s, OTCHLAN 4.49s.
 
   The frame gap has a cause: the original's P0573 body copies
   the parameter into a local, appends a literal to that local
@@ -8084,3 +8087,178 @@ and (25, 0) throughout and are omitted.
   existing `low_data_unit_source` prototype for a data-only
   unit is the natural home, but it is not wired into the
   bundle yet.
+
+- The "absolute data view" park is not a language limit
+  2026-10-22: the reason string is the default argument of
+  `_audit_comment` (project.py), and the park condition is
+  `emission.byte_unsafe`, which `reconstruct_linked_unit` sets
+  to `bool(absolute_vars or (absolute_tables and low_unit is
+  None))` - "the unit spells an absolute data view", with no
+  test of whether the view could link byte-identically. The
+  real cause is a missing name, not a missing spelling: a
+  guest's access into the host's shared record lands inside a
+  filler gap of the host's declaration (0D57 writes ds:1749h,
+  which the host declares as `F1748: array[0..1] of Byte`, an
+  unreferenced gap), so the guest cannot spell
+  `TPD0CFB.<name>` and falls back to a local absolute alias -
+  which addresses the guest's own data segment, not the
+  host's. The fix is to extend the host's record with the
+  guests' access evidence: `unit_var_evidence` already
+  collects {offset: kind} per unit (word/integer/pointer), but
+  the refinement only fixes kinds, it does not split the host's
+  filler gaps into named members, so the guests' references
+  stay unnamed. The same "declared, so parked" pattern repeats
+  across the project's other park reasons; each one needs the
+  underlying evidence checked, not a new reason string.
+
+- Host-record naming, measured 2026-10-22: the guests' data
+  accesses split three ways against the host's record. 0D57's 22
+  byte-width references: three land inside a named host string
+  (ds:14DAh, ds:15DAh, ds:2E3Ah - the string's length byte),
+  the rest sit inside the host's filler gaps (ds:1749h,
+  ds:17B1h, ds:2D32h..ds:2D35h, ds:31E1h, ds:31E8h, ds:31E9h, ...)
+  and 17C6's 18 land in filler gaps as well (ds:3B97h..,
+  ds:4591h.., ds:5864h, ds:58BDh). A filler gap is carvable: the
+  host already declares a foreign owner's cell that way for
+  scaled-table counters (the `absolute_word_cells` block), and
+  the same carve names a guest's plain byte access. The other
+  absolute view is the low table region (ds:0000h..ds:00C3h,
+  the game's string literals): the host's record starts at
+  ds:00C4h, so a guest can only spell that region with a local
+  absolute alias, which addresses the guest's own data segment
+  instead of the host's. The per-owner path answers it with a
+  separate data-only unit (TPDLOW, `low_data_unit_source`); the
+  default host model has no equivalent yet, so the guest's
+  absolute table view stays and the park fires.
+
+- The default link's data segment is short 2026-10-22: measured
+  against the original, the default bundle's data segment is
+  53F0h bytes where the original has 5B50h - 760h (1888) bytes
+  missing - and the first 94 differing bytes are the game's
+  typed constants (the original holds the (length, character)
+  records `01 61 01 62 ...` at ds:0002h, the rebuild holds
+  zeros). The host's record starts at ds:00C4h, so the literal
+  region below it belongs to no unit in the default model: the
+  guests answer it with a local absolute view (their own data
+  segment, not the host's) and the host declares nothing. The
+  per-owner link has the region right (its data-only unit
+  TPDLOW carries it, and its data matches the original over
+  the whole 5B50h extent), which is the prototype to reuse:
+  `low_data_unit_source` already packs the overlapping string
+  widths into one byte image. The default model needs the same
+  packed const block in the *host's* data section (TPC places
+  typed constants at ds:0002h, the record then starts at
+  ds:00C4h as the original has it) and the guests' table arms
+  resolved to the host's qualified names instead of their local
+  absolute views. The ledger never saw this gap: the data
+  segment is not a unit row.
+
+- Host const block: the arithmetic that lands it 2026-10-22: the
+  original's data segment holds 94 bytes of typed constants at
+  ds:0002h..005Fh, zeros at 0060h..00C3h, and the record's
+  first variable at 00C4h. TPC lays a unit's typed constants
+  from ds:0002h and its variables after them, so the host needs
+  exactly two additions to reproduce that: a const block with
+  the 94 literal bytes (`low_data_unit_source`'s packed
+  `TLow` variant record, the same packing the per-owner path
+  links as TPDLOW) and a 100-byte filler item covering
+  0060h..00C3h between the constants and the record. The
+  record then starts at 00C4h as the original has it, and the
+  guests' string-table arms must resolve to the host's
+  qualified names (`TPD0CFB.Low.K0000[3]`) instead of their
+  local absolute views - that resolution is what clears the
+  park on 0D57 and 17C6. Touchpoints: the default branch of
+  the low-table block in project.py (currently gated on
+  `_PER_OWNER_LINK`), the host's interface/var assembly in
+  `reconstruct_linked_unit`, and the table-arm resolution that
+  falls back to the K-views.
+
+- Host-record naming lands 2026-10-22: the guests' byte-width
+  data references now name one-byte cells in the host's record.
+  `unit_var_evidence` collects the byte-width ds references of a
+  unit (the statement walk keeps its word/integer notes, the byte
+  notes come last, so a wider kind wins), `scrub_var_evidence`
+  keeps a byte note that lands in a filler gap - a byte cell has
+  no alignment rule - and drops one inside a cell the string,
+  table, record or pointer model already owns, and
+  `refine_global_items` carves the one-byte cell (an overlap with
+  an earlier carve drops the note instead of failing the whole
+  refinement).
+
+  The effect: 0D57's twenty-two byte references and 17C6's
+  eighteen now name cells (ds:1749h, ds:17B1h, ds:2D32h..,
+  ds:31E1h, ds:3B97h.., ds:4591h.., ds:5864h, ds:58BDh), the
+  statements convert (`TPD0CFB.B1749 := 3;`), and the guests no
+  longer need a local absolute alias for them. With the low
+  tables now coming from the shared low unit (TPDLOW, built in
+  the default model too), no unit spells an absolute data view
+  any more - and all four game units compile: 0CFB 1472 bytes
+  with 38 masked diffs, 0D57 26608/16538, 13ED 15776/13286,
+  17C6 14336/11240, main 40539. The default link's data segment
+  matches the original byte for byte over its whole 5470h extent
+  (0 differing bytes) and is 700h bytes short of the original's
+  5B50h - the tail the rebuild still does not declare.
+  The unit-base public alias now applies in the default model
+  too (a compiled unit has to export the segment base an OBJ
+  caller names), and the carve's ownership follows the named
+  references: 0D57 hosts the shared record, 13ED owns the tail
+  cells, and the main owns the cells only it references.
+
+  Gates: fast suite 365 passed, full suite 472 passed
+  (229.11s); smokes BOMBKI 1.62s, OTCHLAN 4.10s. The per-owner
+  link is unchanged (main 40516, 0CFB 8, 0D57 16291, 13ED
+  13278, 17C6 11223 diffs), so the default path now matches it
+  closely: main 40539, 0CFB 38, 0D57 16538, 13ED 13286, 17C6
+  11240.
+
+- Literal references compared 2026-10-22: the rebuilt units
+  reference the same string literals in the same order - 13ED
+  (193 references) and 17C6 (234) match the original exactly, so
+  their rebuilt code points at the same texts and only the
+  record offsets differ. 0D57 has 237 references against the
+  original's 239 and diverges at reference 187: the original
+  references a one-character record ";" there and the rebuild
+  references ".ob1" instead. The original's code there is the
+  three-step string chain - `_StrMove` (block 30 + 0h) into a
+  local, `_StrCat` (block 30 + 7Fh) with the hoisted ";" record,
+  then `_StrCopy` (block 30 + 1Ah) back into the parameter with a
+  0FFh limit - which is the Pascal `L524 := A0; L524 := L524 +
+  ';'; A0 := L524;`. The reconstruction renders it as the single
+  `A0 := A0 + ';';`, so the ";" never becomes a hoisted record,
+  the concat takes a 256-byte frame temp the original does not
+  have (the frame reads 416h against the original's 316h), and
+  the reference sequence shifts. A row for the chain is the next
+  piece.
+
+- Roadmap measurement 2026-10-22: with every demand unit
+  compiling, the remaining diffs are dominated by the inline
+  string records and the references into them - the main has
+  40491 diffs, 22540 of them in record data, plus 5351 pushes
+  and 2187 far calls; 0D57 has 16170, 9590 in record data, 1921
+  pushes, 328 far calls; 13ED 13270 (7461/1385/537) and 17C6
+  11208 (6368/1594/420). The rebuilt units reference the same
+  literals in the same order (13ED 193 references, 17C6 234, both
+  exact), so the record class is a position effect, not a content
+  one: TPC hoists a record after the code that uses it, so every
+  code-size difference moves the records and their references
+  with them. Three causes, in the order the diffs shrink: the
+  Crt1 call offsets (the rebuilt Crt1 is 1584 bytes against the
+  game's 1568, so every Crt call is 0x10 off), the unit frame
+  sizes (P0573 reserves 416h against the original's 316h), and
+  the string-chain lowering (the rebuild's `A0 := A0 + ';'` drops
+  the record the original hoists, so 0D57's reference sequence is
+  two short). The main's own 40491 diffs are mostly the same
+  classes, with its own unconverted statements on top.
+
+- Crt1 options, not yet decided 2026-10-22: the rebuilt Crt1
+  comes from the recorded patched TPU (crt.tpu.1, 1584 bytes) while
+  the game's own Crt1 is the 1B4Ch segment (1568 bytes), so every
+  Crt call site sits 0x10 off (TextColor 0263h in the original,
+  0273h in the rebuild). Two ways out: link the game's segment
+  verbatim, the way the game's System (TPD1BAE) and TPD1CDD already
+  link, which lands the calls on the original offsets but stops the
+  reconstruction from producing that segment; or reconstruct the
+  patched Crt unit so it compiles to the game's 1568 bytes, which
+  needs the true patch - the recorded one differs from the game's
+  segment at byte 7 and its own record calls its provenance
+  unknown. Not decided; the roadmap line is a decision, not a task.

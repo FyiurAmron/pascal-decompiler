@@ -614,20 +614,28 @@ def test_audit_comment_wraps_partial_text():
 
 
 def test_parked_wrappers_carry_audit_reconstruction():
-    """OTCHLAN parked units embed their audit reconstruction.
+    """The demand units compile; none stays OBJ-backed.
 
     13ED (15/15) compiles: its host edge rides the
     implementation section, so the pair builds (probe
-    probes/py/hostcycle_probe.py). 17C6 (11/11) still parks on
-    the absolute-data banner, and fully decoded 0CFB carries no
-    comment.
+    probes/py/hostcycle_probe.py). 0D57 (49/49) and 17C6
+    (11/11) compile too: the guests' byte accesses name
+    cells in the host's record, and the low string tables
+    come from the shared low unit (TPDLOW) instead of a
+    local absolute view.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     census: dict = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
+    for name, converted, total in (("TPD0D57.PAS", 49, 49),
+                                   ("TPD13ED.PAS", 15, 15),
+                                   ("TPD17C6.PAS", 11, 11)):
+        src = bundle[name]
+        assert "Full reconstruction parked" not in src
+        assert "Partial reconstruction" not in src
+        assert census[name] == (converted, total, None)
     src = bundle["TPD13ED.PAS"]
-    assert "Full reconstruction parked" not in src
     assert "procedure P16CF(A0: Byte;" in src
     assert "A22: Pointer" in src
     assert "A29: Pointer" in src
@@ -636,15 +644,16 @@ def test_parked_wrappers_carry_audit_reconstruction():
     # acyclic for the compiler.
     uses_lines = [line for line in src.splitlines()
                   if line.strip().lower().startswith("uses")]
-    assert any("TPD0CFB" in line for line in uses_lines)
+    assert any("TPD0D57" in line for line in uses_lines)
     interface_end = src.index("\nimplementation")
-    assert not any("TPD0CFB" in line for line
+    assert not any("TPD0D57" in line for line
                    in src[:interface_end].splitlines()
                    if line.strip().lower().startswith("uses"))
     assert "Partial reconstruction" not in bundle["TPD0CFB.PAS"]
-    assert ("Full reconstruction parked: 11/11 spans convert"
-            in bundle["TPD17C6.PAS"])
-    assert census["TPD17C6.PAS"] == (11, 11, None)
+    # The low tables live in the shared low unit, so no guest
+    # spells them as a local absolute view any more.
+    for name in ("TPD0D57.PAS", "TPD17C6.PAS"):
+        assert "absolute $0000:" not in bundle[name]
 
 
 def test_unit_base_alias_renames_unreferenced_entry():
@@ -2406,13 +2415,14 @@ def test_unchecked_opens_unskip_app_texts():
     """Crt-opened app Texts declare (OTCHLAN 0x5902/0x5A02).
 
     1B4C's init opens both through unchecked cores, so the
-    skip rule keeps them declared: the decoded 0CFB unit
+    skip rule keeps them declared: the unit owning the cell
+    (13ED, whose carve block holds the game's tail data)
     carries `G5A02: Text;` and its WriteLn names resolve.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
-    src = bundle["TPD0CFB.PAS"]
+    src = bundle["TPD13ED.PAS"]
     assert "  G5A02: Text; { ds:5A02h }" in src.splitlines()
     assert "  G5902: Text; { ds:5902h }" in src.splitlines()
 
@@ -3917,26 +3927,26 @@ def test_unit_string_chain_game_sites():
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     text = bundle["TPD0D57.PAS"]
     assert "function P6912(A1: Word): string;" in text
-    assert ("TPD0CFB.G15DA := TPD0CFB.G15DA + "
+    assert ("G15DA := G15DA + "
             "P6912(L1026) + ';';") in text
-    assert "TPD0CFB.G457B[L1038 - 200]" in text
+    assert "G457B[L1038 - 200]" in text
     assert "L824 := P6912(" in text
-    assert ("TPD0CFB.G14DA := TPD0CFB.G14DA + "
+    assert ("G14DA := G14DA + "
             "P6912(") in text
     assert ("TPD13ED.P3466('targowanie', "
             "L1572, L1573);") in text
     assert ("procedure P3466(A0: string; var A1: Byte; "
             "var A2: Byte);") in bundle["TPD13ED.PAS"]
     assert "function P6779(A0: Word; A1: Byte): Word;" in text
-    assert ("WriteLn(TPD0CFB.G5A02, '[', "
+    assert ("WriteLn(G5A02, '[', "
             "P6779(L260, 1)") in text
     # 13ED's 40-element 1-based record table is carved at its
     # actual base; folded field arms subtract the folded element.
-    assert "TPD0CFB.G31EA[L257 - 1].F0002" in bundle["TPD13ED.PAS"]
-    assert "TPD0CFB.G31EA[L259 - 1].F0002" in bundle["TPD13ED.PAS"]
-    assert ("TPD0CFB.G31EA[0].F0002 := 'miecze';"
+    assert "G31EA[L257 - 1].F0002" in bundle["TPD13ED.PAS"]
+    assert "G31EA[L259 - 1].F0002" in bundle["TPD13ED.PAS"]
+    assert ("G31EA[0].F0002 := 'miecze';"
             in bundle["TPD13ED.PAS"])
-    assert "TPD0CFB.G31EA[L1 - 1].F0001" in bundle["TPD13ED.PAS"]
+    assert "G31EA[L1 - 1].F0001" in bundle["TPD13ED.PAS"]
 
 
 @pytest.mark.slow
@@ -3958,24 +3968,24 @@ def test_55ca_pointer_table_and_far_params():
     data = Path(__file__).parent.joinpath("OTCHLAN.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     text = bundle["TPD0D57.PAS"]
-    host = bundle["TPD0CFB.PAS"]
+    host = bundle["TPD0D57.PAS"]
     assert "G3048: array[0..100] of ^T304C;" in host
     assert "T304C = record" in host
     assert "procedure P55CA(A0: string; var A1: Byte; " \
         "var A2: Word);" in text
-    assert ("TPD0CFB.G3048[TPD0CFB.G31E4]^.F0000 := "
+    assert ("G3048[G31E4]^.F0000 := "
             "L802;") in text
-    assert ("TPD0CFB.G3048[TPD0CFB.G31E4]^.F0009 := "
-            "TPD0CFB.G3048[TPD0CFB.G31E4]^.F0009 + "
-            "P6912(TPD0CFB.G31DC) + ';';") in text
+    assert ("G3048[G31E4]^.F0009 := "
+            "G3048[G31E4]^.F0009 + "
+            "P6912(G31DC) + ';';") in text
     assert "P1A17('wstep' + L286);" in text
-    assert ("P1F34(P6912(TPD0CFB.G31DC), 1, 1, "
+    assert ("P1F34(P6912(G31DC), 1, 1, "
             "L1058);") in text
     assert "A1 := P66A7(30) + 50;" in text
     assert "A2 := P66A7(20) + 20;" in text
     assert "A1 := '';" in text
     assert "A3 := '';" in text
-    assert "WriteLn(TPD0CFB.G5A02, 'Zdobywasz ', A1, " \
+    assert "WriteLn(G5A02, 'Zdobywasz ', A1, " \
         "' punkty doswiadczenia');" in text
     tables = sweep_data_tables(data, [0xD57], [])
     assert tables[0x3048] == (101, 4, "pointer", None)
@@ -4052,7 +4062,7 @@ def test_boolean_call_condition_game_sites():
     text = bundle["TPD17C6.PAS"]
     assert "Partial reconstruction" not in text
     assert ("if TPD13ED.P3645('a', "
-            "TPD0CFB.G457B[L514 - 200]) then begin" in text)
+            "G457B[L514 - 200]) then begin" in text)
     assert ("if not TPD13ED.P3645('w', L768) then begin"
             in text)
 
@@ -4076,30 +4086,30 @@ def test_folded_record_table_game_site():
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     text = bundle["TPD17C6.PAS"]
     assert "Partial reconstruction" not in text
-    assert "TPD0CFB.G46D0[L1 - 1].F0006 := 'ks332;';" in text
-    assert "TPD0CFB.G46D0[0].F0002 := 4;" in text
-    assert "TPD0CFB.G46D0[0].F0006 := 'ky348;';" in text
-    assert "TPD0CFB.G46D0[67].F0004 := 70;" in text
-    host = bundle["TPD0CFB.PAS"]
+    assert "G46D0[L1 - 1].F0006 := 'ks332;';" in text
+    assert "G46D0[0].F0002 := 4;" in text
+    assert "G46D0[0].F0006 := 'ky348;';" in text
+    assert "G46D0[67].F0004 := 70;" in text
+    host = bundle["TPD0D57.PAS"]
     assert "G46D0: array[0..209] of T46D0;" in host
     assert "F0006: string[8];" in host
     assert "G4966: Integer;" not in host
     main = bundle["OTCHLAN.PAS"]
-    assert ("TPD0CFB.G46D0[44].F0002 := "
-            "TPD0CFB.G58AC + 1;") in main
+    assert ("G46D0[44].F0002 := "
+            "G58AC + 1;") in main
 
 
 @pytest.mark.slow
 def test_unit_1ad0_expression_chain_game_site():
-    """OTCHLAN 17C6:1AD0 converts whole (parked full).
+    """OTCHLAN 17C6:1AD0 converts whole and compiles.
 
     The span builds a keyboard map string from three linked
     byte tables, the two counters and the 5870h cursor, then
     compares and rewrites scaled 0x46D0 record strings. The
-    low tables stay unit-local absolute aliases; the host-gap
-    5870h cursor is now a real owner-side Word in the host
-    record, so the chain renders `K0000[...]` and
-    `K005B[TPD0CFB.G5870]` without a separate alias. Probe
+    low tables now come from the shared low unit, so the chain
+    renders `TPDLOW.Low.K0000[...]` and `TPDLOW.Low.K005B[G5870]`
+    instead of a unit-local absolute alias; the host-gap 5870h
+    cursor is a real owner-side Word in the host record. Probe
     EXPR9 in probes/py/strexpr_probe.py pins the three-arm
     chain lowering.
     """
@@ -4109,18 +4119,17 @@ def test_unit_1ad0_expression_chain_game_site():
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
     assert census["TPD17C6.PAS"] == (11, 11, None)
     text = bundle["TPD17C6.PAS"]
-    assert "Full reconstruction parked: 11/11 spans convert" in text
-    assert "K0000: array[0..97] of string[1] absolute $0000:$0000;" in text
-    assert "K002E: array[0..74] of string[1] absolute $0000:$002E;" in text
-    assert "K005B: array[0..34] of string[2] absolute $0000:$005B;" in text
+    assert "Full reconstruction parked" not in text
+    assert "absolute $0000:" not in text
+    assert "TPDLOW" in text
     assert "W5870" not in text
-    assert "TPD0CFB.G5870 := TPD0CFB.G5870 + 1;" in text
-    assert ("TPD0CFB.G46D0[L1281 - 1].F0006 := "
-            "K0000[TPD0CFB.G586A] + K002E[TPD0CFB.G586C] + "
-            "L1024 + K005B[TPD0CFB.G5870] + ';';") in text
-    assert ("if TPD0CFB.G46D0[L1281 - 1].F0006 = 'le345;' then begin"
+    assert "G5870 := G5870 + 1;" in text
+    assert ("G46D0[L1281 - 1].F0006 := "
+            "TPDLOW.Low.K0000[G586A] + TPDLOW.Low.K002E[G586C] + "
+            "L1024 + TPDLOW.Low.K005B[G5870] + ';';") in text
+    assert ("if G46D0[L1281 - 1].F0006 = 'le345;' then begin"
             in text)
-    assert ("TPD0CFB.G46D0[L1281 - 1].F0006 := 'ld345;';" in text)
+    assert ("G46D0[L1281 - 1].F0006 := 'ld345;';" in text)
 
 
 def test_scrub_var_evidence_keeps_honest():
@@ -4179,13 +4188,14 @@ def test_word_refinement_declares_shared():
     forces Word, so the host declares Integers (guests
     qualify); the decl, not any single row, is the slice's
     contract - parked bodies keep pooling where their other
-    gates fail.
+    gates fail. The host is 0D57: the guests' byte accesses
+    name cells it owns, so it hosts the shared record.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     census = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
-    src = bundle["TPD0CFB.PAS"]
+    src = bundle["TPD0D57.PAS"]
     assert "  G31E4: Integer;" in src
     assert "  G586A: Integer;" in src
     assert "  G586C: Integer;" in src
@@ -5254,6 +5264,18 @@ def test_unit_var_evidence_129d(bombki_analysis):
         for off, kind in (unit_var_evidence(data, para) or {}).items():
             if kind == "integer" or off not in merged:
                 merged[off] = kind
+            elif merged[off] == "byte" \
+                    and kind in ("word", "integer"):
+                merged[off] = kind
+    # A byte cell may not carve into a cell the record already
+    # owns: the string, table and record models keep their
+    # extents (the project's scrub drops such notes).
+    from tpdecomp.unit_reconstruct import scrub_var_evidence
+    reserved = set()
+    for kind, off, size in items:
+        if kind in ("string", "bytes", "shbytes", "text"):
+            reserved.update(range(off, off + size))
+    merged = scrub_var_evidence(items, merged, reserved)
     assert merged[0x01B4] == "integer" and model[0x01B4] == "filler"
     assert merged[0x01BA] == "word" and model[0x01BA] == "filler"
     assert merged[0x01BC] == "word" and 0x01BC not in model
@@ -5263,7 +5285,8 @@ def test_unit_var_evidence_129d(bombki_analysis):
                 0x670, 0x672, 0x674, 0x676, 0x678):
         assert model[off] == "integer" and merged[off] == "integer"
     for off, kind in merged.items():
-        if off in model and model[off] not in ("filler", "word", "integer"):
+        if off in model and model[off] not in ("filler", "word", "integer",
+                                             "byte", "shortint"):
             raise AssertionError((hex(off), kind, model[off]))
         if model.get(off) == "word":
             assert kind in ("word", "integer"), hex(off)
@@ -8084,22 +8107,22 @@ def test_otchlan_bundle_splits_cyclic_units(otchlan_bundle):
     assert "TPD0D57.PAS" in bundle
     assert "TPD13ED.PAS" in bundle
     assert "TPD17C6.PAS" in bundle
-    assert "TPD0D57.OBJ" in bundle
-    # 13ED compiles now (its host edge rides the implementation
-    # section), so it carries no OBJ.
-    assert "TPD13ED.OBJ" not in bundle
+    # Every demand unit compiles, so none carries an OBJ.
+    for name in ("TPD0D57.OBJ", "TPD13ED.OBJ", "TPD17C6.OBJ"):
+        assert name not in bundle
     impl_user = bundle["TPD0D57.PAS"]
-    assert "uses TPD13ED;" in impl_user.split("implementation")[1]
-    assert "uses TPD13ED;" not in impl_user.split("implementation")[0]
+    # The mutual 0D57/13ED edge rides the implementation section
+    # (an interface cycle is Error 68), next to the low unit.
+    assert "uses TPD13ED, TPDLOW;" in impl_user.split("implementation")[1]
+    assert "uses TPD13ED" not in impl_user.split("implementation")[0]
     iface_user = bundle["TPD13ED.PAS"]
     # 13ED's public interface needs no other unit, so every
     # edge (the mutual 0D57 call, the host's data) rides its
     # implementation section: no interface cycle survives.
     assert "uses" not in iface_user.split("implementation")[0]
     assert "uses TPD0D57" in iface_user.split("implementation")[1]
-    assert "TPD0CFB" in iface_user.split("implementation")[1]
     follower = bundle["TPD17C6.PAS"]
-    assert "uses TPD0D57, TPD13ED, Crt1, TPD1BAE;" in follower
+    assert "uses TPD0D57, TPD13ED, Crt1, TPD1BAE" in follower
     # Every uses clause names each unit once: no circular
     # interface-uses survives for TPC to reject.
     for filename, contents in bundle.items():
@@ -9084,11 +9107,11 @@ def test_chunk_funcall_shapes(otchlan_bundle):
               if ins.addr == 0x3181)
     assert long_sub_call_assign(group, at, helpers)[0] == 0x58A8
     main = otchlan_bundle["OTCHLAN.PAS"]
-    for line in ("TPD0CFB.G5888 := P66A7(2) + 16;",
-                 "TPD0CFB.G1048 := P66A7(100);",
-                 "TPD0CFB.G0302 := P66A7(2);",
-                 "TPD0CFB.G0C12 := P66A7(35) + 70;",
-                 "TPD0CFB.G58A8 := TPD0CFB.G58A8 - P66A7(100);"):
+    for line in ("G5888 := P66A7(2) + 16;",
+                 "G1048 := P66A7(100);",
+                 "G0302 := P66A7(2);",
+                 "G0C12 := P66A7(35) + 70;",
+                 "G58A8 := G58A8 - P66A7(100);"):
         assert line in main
     assert sum(1 for line in main.splitlines()
                if "P66A7(" in line and ":=" in line) == 9
@@ -9174,10 +9197,10 @@ def test_long_const_carve_join(otchlan_bundle):
     assert sorted(off for off, kind in bitems.items()
                   if kind == "longint") == [0x21A, 0x21E]
     main = otchlan_bundle["OTCHLAN.PAS"]
-    assert main.count("TPD0CFB.G58A8 := 1000;") == 2
-    assert "TPD0CFB.G58A8 := TPD0CFB.G58A8 - P66A7(100);" in main
-    assert "TPD0CFB.G1256 := 90;" in main
-    assert "TPD0CFB.G1262 := 1450;" in main
+    assert main.count("G58A8 := 1000;") == 2
+    assert "G58A8 := G58A8 - P66A7(100);" in main
+    assert "G1256 := 90;" in main
+    assert "G1262 := 1450;" in main
     assert "G58AA :=" not in main and "G1258 :=" not in main
     assert "1310740" not in main
 
@@ -9530,17 +9553,25 @@ def test_otchlan_var_section_flavors(otchlan_bundle, otchlan_text):
 
     The bundle main follows the unit-side carve model
     (`var_carve`; OTCHLAN's evidence falls back to a single host),
-    so its main stays varless where the units own the data bytes; a
-    `--only-main` render has no host and derives the pre-entry's own
-    section (F0052 gap filler, G00C4 first). Intended divergence,
-    pinned here: the single-file render is a self-contained preview,
-    not a linkable part (see the comment at the emission site in
-    reconstruct()).
+    so it declares the cells only the main references (G5888,
+    G58A8, ...) in its own var section; a `--only-main` render has
+    no host and derives the pre-entry's own section (F0052 gap
+    filler, G00C4 first). Intended divergence, pinned here: the
+    single-file render is a self-contained preview, not a linkable
+    part (see the comment at the emission site in reconstruct()).
     """
     assert "\nvar\n" in otchlan_text
     assert "  F0052: array[0..113] of Byte;" in otchlan_text
     assert "  G00C4: Integer;" in otchlan_text
-    assert "\nvar\n" not in otchlan_bundle["OTCHLAN.PAS"]
+    # The bundle main declares the data prefix gap and names the
+    # cells it uses plainly: the unit owning a cell publishes
+    # it, and the main's implementation uses clause makes it
+    # visible.
+    assert "\nvar\n" in otchlan_bundle["OTCHLAN.PAS"]
+    assert "  F0052: array[0..113] of Byte;" \
+        in otchlan_bundle["OTCHLAN.PAS"]
+    assert "  G5888 := P66A7(2) + 16;" \
+        in otchlan_bundle["OTCHLAN.PAS"]
 
 
 def test_ledger_uses_tpu_row():
@@ -12549,6 +12580,33 @@ def _param_copy_ctx(body_start):
     return _SpanCtx(
         {}, {}, "", {}, (), (), (body_start,), {}, {}, {}, 0x1BAE, -1,
         body_start, 0x120, slots=slots)
+
+
+def test_byte_evidence_carves_one_byte_cells():
+    """A byte-width reference names a one-byte cell in a filler gap.
+
+    The carve has no alignment rule for a byte cell, so a byte
+    store at an odd offset still names a cell; a byte note
+    inside a cell the record already owns (a string extent) is
+    dropped instead of splitting it.
+    """
+    from tpdecomp.unit_reconstruct import refine_global_items, \
+        scrub_var_evidence
+    items = [("filler", 0x100, 4), ("word", 0x110, 2)]
+    assert refine_global_items(items, {0x101: "byte"}) == [
+        ("filler", 0x100, 1), ("byte", 0x101, 1), ("filler", 0x102, 2),
+        ("word", 0x110, 2)]
+    # A byte note inside a string extent drops (the record owns
+    # it), and a byte note on a word cell drops too.
+    assert scrub_var_evidence(items, {0x101: "byte"},
+                              {0x101}) == {}
+    assert scrub_var_evidence(items, {0x110: "byte"}) == {}
+    # A wider kind wins over a byte note on the same offset, and
+    # a byte note inside the wider cell drops (the cell keeps its
+    # width).
+    assert refine_global_items(
+        [("filler", 0x100, 4)], {0x100: "word", 0x101: "byte"}) == [
+            ("word", 0x100, 2), ("filler", 0x102, 2)]
 
 
 def test_param_copy_prologue_drops_for_tpc():

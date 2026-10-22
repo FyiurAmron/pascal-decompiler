@@ -6374,6 +6374,17 @@ def unit_var_evidence(data: bytes, paragraph: int
                     note(int.from_bytes(cmp.raw[2:4], "little"),
                          "integer")
             pos += 1
+        # Byte-width data references evidence a one-byte cell: a
+        # guest that stores a byte into the shared record names
+        # the cell, so the host declares it (the carve splits the
+        # filler gap) instead of the access staying numeric. The
+        # note comes last: a word or integer kind at the same
+        # offset wins, so a byte access to the low half of a word
+        # cell never contests the wider cell.
+        from .reconstruct import _collect_ds_refs
+        _words, byte_refs, _sites = _collect_ds_refs(body)
+        for offset in sorted(byte_refs):
+            note(offset, "byte")
     return evidence
 
 
@@ -7622,7 +7633,8 @@ def sweep_record_tables(
 
 
 def scrub_var_evidence(global_items: Sequence[Tuple[str, int, int]],
-                       evidence: Dict[int, str]
+                       evidence: Dict[int, str],
+                       reserved: Optional[Set[int]] = None
                        ) -> Dict[int, str]:
     """Drop var evidence no carve can honor, deterministically.
 
@@ -7636,14 +7648,28 @@ def scrub_var_evidence(global_items: Sequence[Tuple[str, int, int]],
     the whole refinement, vetoing every honest cell with
     it. Scrubbed evidence stays bytes, exactly like
     unparsable shapes.
+
+    A byte cell is the exception: it has no alignment
+    rule, so a byte-width reference inside a filler gap
+    carves a one-byte cell at any offset (the gap's
+    bytes are unclaimed either way). `reserved` names the
+    offsets the string, table and record models own: a byte
+    cell may not carve into one, or the record loses it.
     """
     kept: Dict[int, str] = {}
     for offset, kind in evidence.items():
-        if offset % 2:
-            continue
         pos = next((n for n, (_, off, size) in enumerate(global_items)
                     if off <= offset < off + size), None)
         if pos is None:
+            continue
+        if kind == "byte":
+            if global_items[pos][0] != "filler":
+                continue
+            if reserved and offset in reserved:
+                continue
+            kept[offset] = kind
+            continue
+        if offset % 2:
             continue
         if global_items[pos][0] not in ("filler", "word", "integer"):
             continue
@@ -7676,7 +7702,7 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
     filler's bytes exactly.
     """
     for kind in evidence.values():
-        if kind not in ("word", "integer", "pointer"):
+        if kind not in ("word", "integer", "pointer", "byte"):
             return None
     items = list(global_items)
     filler_hits: Dict[int, List[Tuple[int, str]]] = {}
@@ -7686,6 +7712,11 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
         if pos is None:
             return None
         item_kind, _, _ = items[pos]
+        if kind == "byte" and item_kind != "filler":
+            # A byte cell inside a named cell cannot be carved
+            # separately: the wider cell wins and the note drops
+            # (the guest keeps addressing the wider cell).
+            continue
         if item_kind == "filler":
             filler_hits.setdefault(pos, []).append((offset, kind))
         elif item_kind == "integer":
@@ -7729,8 +7760,16 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
             continue
         cursor = off
         for target, name in sorted(filler_hits[pos]):
-            width = 4 if name == "pointer" else 2
-            if target < cursor or target + width > off + size \
+            width = 4 if name == "pointer" else (
+                1 if name == "byte" else 2)
+            if name == "byte":
+                # A byte cell carves out of a filler gap without
+                # an alignment rule; an overlap with an earlier
+                # carve drops the note instead of failing the
+                # whole refinement.
+                if target < cursor or target + width > off + size:
+                    continue
+            elif target < cursor or target + width > off + size \
                     or target % 2:
                 return None
             if name == "word" and word_cells is not None \
