@@ -8481,3 +8481,19 @@ and (25, 0) throughout and are omitted.
   phantom would shift the later code paragraphs, so the
   reconstruction keeps it until the paragraph plan is re-based;
   the TODO item asks for a real data-only declaration instead.
+
+- Stock data-block sizes measured 2026-10-22 (the TPL 7.01 units
+  the linker resolves): System const 5Ch, var 262h; Crt const 0,
+  var 14h; Dos var 6; Printer var 100h. The fixed OTCHLAN build's
+  data segment is 5D70h against the original's 5B50h (the
+  per-owner link's size), and `_system_data_range` measures the
+  System fingerprint at 088h..0D6h in both the original and the
+  rebuild, while the original's last data block (the Texts at
+  5902h) ends at 5B50h: 24Eh. The rebuild's System segment keeps
+  31 ds references on both sides (min 010h, max 5B4Eh original /
+  547Ch rebuild), so its code is the stock image and only the
+  block position moves. Which block sizes account for the 220h
+  overshoot is not yet separated by measurement; the candidates
+  (the System block's stock 262h against the original's 24Eh gap
+  to the Texts, the main's 72h filler, 13ED's 24Ch block against
+  the game Crt's 24Eh tail) stay listed in TODO.
