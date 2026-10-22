@@ -8026,3 +8026,61 @@ and (25, 0) throughout and are omitted.
   and reserves a 256-byte concatenation temp the original does
   not have. A row for that three-step string chain (local copy,
   literal append, copy back) is the next lead.
+
+- Parked units and the uses cycle 2026-10-22: the demand
+  units convert every span (0D57 49/49, 13ED 15/15, 17C6
+  11/11) yet the default build did not compile them - the
+  emitted source needs the shared global record's owner in
+  scope, and the guest's edge to that host landed in the
+  *interface* section, where the host's own edge back closes a
+  circular unit reference. The units therefore stayed
+  OMF-backed: the original code was linked verbatim (0D57/13ED/
+  17C6 at their original sizes with 0 diffs) and the
+  reconstruction survived as an audit copy in a comment.
+
+  Probes pin what the compiler allows: `tpc /M` builds two
+  units whose *implementation* sections use each other (both
+  TPUs and the EXE, on 7.0 and 7.01), while an *interface*
+  cycle fails with "Error 68: Circular unit reference"
+  (probes/py/cycle_probe.py). The host/guest shape the game
+  needs - the host's edge in its interface, the guest's edge in
+  its implementation - builds on both versions
+  (probes/py/hostcycle_probe.py). So the guest's host edge now
+  rides the implementation section and the host-cycle park is
+  gone: 13ED compiles in the default build (linked 15776 bytes,
+  13292 masked diffs, was 0 as a verbatim OMF unit), while
+  0D57 and 17C6 still park on "absolute data view" (their
+  unnamed part of the shared record). The per-owner link is
+  unchanged (0D57 16291, 13ED 13278, 17C6 11223, 0CFB 8, main
+  40516 diffs).
+
+  Two latent bugs surfaced with the host model in play: the
+  host prefix leaked onto parameter names (`TPD0CFB.A1` for
+  the unit's own parameter), now fixed in the value-parameter
+  and parameter-condition rows - a parameter is local to its
+  unit, the host prefix names the shared data only.
+
+  Gates: fast suite 364 passed (86.78s), full suite 471 passed
+  (275.15s); the opt-in per-owner link test passes (11.70s).
+  Smokes: BOMBKI 1.61s, OTCHLAN 4.09s.
+
+  The link order follows the uses graph and moves with it:
+  13ED's implementation-section edge to the host puts 0CFB
+  after 13ED (was Otchlan, 0CFB, 17C6, 0D57, 13ED; now
+  Otchlan, 17C6, 0D57, 13ED, 0CFB), and 13ED's compiled
+  segment is 16 bytes larger than the original, so Crt1 lands
+  at 1B50h (was 1B4Fh).
+
+- TPD1CDD is a data-only unit 2026-10-22: its segment (1CDDh,
+  224 bytes) holds no code at all - two identical 24-entry
+  (length, character) tables, a 0..24h character-code table, a
+  run of zeros, an FFFFh marker and a short word table at the
+  end. The reconstruction emits an empty stub
+  (`procedure TPDR1CDD; external;` with no var or const
+  section), so the tables never appear in the source and the
+  segment is linked verbatim (224/224 bytes, 0 diffs). The
+  data-only unit needs a typed-constant block (TP keeps typed
+  constants in the data segment) plus the init stub; the
+  existing `low_data_unit_source` prototype for a data-only
+  unit is the natural home, but it is not wired into the
+  bundle yet.

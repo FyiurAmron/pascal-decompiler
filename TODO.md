@@ -8,6 +8,12 @@ Actions only. History: docs/analysis-log.md. Behavior: docs/implemented-features
 
 - Blocks 19/33/34 now link through the Eof and Real truncation rows;
   block 44 (UpCase) remains for the whole-image System subset.
+- Unpark the demand units: 13ED compiles now (its host edge rides the
+  implementation section, probe hostcycle_probe.py); give 0D57/17C6 the
+  same treatment - their remaining park reason is "absolute data view",
+  the unnamed part of the shared data record.
+- Declare the data-only unit TPD1CDD (224 bytes of tables, currently an
+  empty stub) with typed constants so its segment comes from the source.
 - Match the System link subset (item 3), then verify reloc-masked unit
   equality for the source-emitted 0D57, 13ED and 17C6.
 - Shrink the linked unit frames to the original sizes (the string

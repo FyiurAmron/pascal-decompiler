@@ -820,7 +820,9 @@ def _value_param(ctx: _SpanCtx, depth: int) -> Optional[Tuple[str, object]]:
     for index, slot in enumerate(ctx.slots):
         if slot.offset == depth and not slot.is_var and not slot.is_link \
                 and not slot.is_result:
-            return f"{ctx.prefix}{param_slot_name(index)}", slot
+            # A parameter is local to the unit: the host prefix
+            # names the shared data only, never a parameter.
+            return param_slot_name(index), slot
     return None
 
 
@@ -5170,7 +5172,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if index is None:
             return "next"
         slot = ctx.slots[index]
-        name = f"{ctx.prefix}{param_slot_name(index)}"
+        # A parameter is local to the unit: the host prefix names
+        # the shared data only, never a parameter.
+        name = param_slot_name(index)
         if width_s == "byte" and slot.size != 2:
             return "next"
         if width_s == "word" and slot.size != 2:

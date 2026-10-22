@@ -446,8 +446,10 @@ def test_otchlan_bundle_links_split_units():
     assert sources["OTCHLAN"].count("TPD0CFB.G58A8 := 1000;") == 2
     order = [name for _, name in sorted(
         parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1")).segments.items())]
-    assert order == ["Otchlan", "TPD0CFB", "TPD17C6", "TPD0D57",
-                     "TPD13ED", "Dos", "Crt1", "TPD1BAE",
+    # 13ED compiles now, and its implementation-section edge to
+    # the host (0CFB) puts the host after it.
+    assert order == ["Otchlan", "TPD17C6", "TPD0D57",
+                     "TPD13ED", "TPD0CFB", "Dos", "Crt1", "TPD1BAE",
                      "TPD1CDD", "System"]
     mz = parse_mz(rebuilt["OTCHLAN.EXE"])
     seg = mz.image[mz.cs * 16:]
@@ -590,10 +592,11 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     assert "Crt1.TPU" in names and "Crt1.PAS" not in names
     assert "_Crt1.PAS" not in names
     row = next(row for row in rows or [] if row.filename == "Crt1.TPU")
-    # The paragraph follows the source-emitted 0CFB unit, which
-    # now links at the original's size (the value-string copy
-    # prologue drops, so TPC regenerates it).
-    assert row.linked_para == 0x1B4F
+    # The paragraph follows the source-emitted units: 0CFB links
+    # at the original's size (the value-string copy prologue
+    # drops, so TPC regenerates it) and 13ED compiles now, one
+    # paragraph larger than the original.
+    assert row.linked_para == 0x1B50
     assert row.orig_size == 1568 and row.linked_size == 1584
     sources = {fn[:-4]: c for fn, c in bundle.items()
                if fn.endswith(".PAS")}

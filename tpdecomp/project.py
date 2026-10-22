@@ -2076,56 +2076,6 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             for source, target in var_carve.edges:
                 dependencies.setdefault(source, set()).add(target)
         for paragraph in ordered:
-            # A guest naming the host's vars closes a uses cycle
-            # when the host already calls it (1BC4h calls Crt): such
-            # a unit stays OMF-backed.
-            if host_para is not None \
-                    and paragraph in dependencies.get(host_para, ()):
-                if census is not None:
-                    # Census drives read nothing but the
-                    # shapes: the emission is discarded, so the
-                    # OMF path is unchanged and parked units
-                    # still report their share.
-                    guest_hits: list = []
-                    _harvest_ifaces(paragraph, reconstruct_linked_unit(
-                        data, paragraph, code_units[paragraph][0], [],
-                        code_units, unit_entries, refined_items,
-                        sigs=seg_sigs, skip_vars=unit_skip_vars,
-                        pointer_layouts=pointer_layouts,
-                        string_caps=string_caps,
-                        table_layouts=table_layouts,
-                        record_layouts=record_layouts,
-                        file_offsets=file_offsets,
-                        span_census=guest_hits,
-                        cross_ifaces=recovered_ifaces,
-                        fields_range=_fields_range(paragraph),
-                        dep_paras=frozenset(dependencies.get(paragraph, ()))))
-                    _record_census(census, code_units[paragraph][0],
-                                   data, paragraph, guest_hits)
-                    entry = census.get(code_units[paragraph][0] + ".PAS")
-                    if entry is not None and entry[0] == entry[1]:
-                        parked_full.add(paragraph)
-                        parked_reason.setdefault(paragraph,
-                                                 "host uses cycle")
-                    collect_partial(paragraph, [])
-                else:
-                    # Gate builds need recovered interfaces too
-                    # (interface declarations must name function
-                    # results); harvest from a partial build and
-                    # discard the text like census does.
-                    _harvest_ifaces(paragraph, reconstruct_linked_unit(
-                        data, paragraph, code_units[paragraph][0], [],
-                        code_units, unit_entries, refined_items,
-                        sigs=seg_sigs, skip_vars=unit_skip_vars,
-                        pointer_layouts=pointer_layouts,
-                        string_caps=string_caps,
-                        table_layouts=table_layouts,
-                        record_layouts=record_layouts,
-                        file_offsets=file_offsets,
-                        partial=True, cross_ifaces=recovered_ifaces,
-                        fields_range=_fields_range(paragraph),
-                        dep_paras=frozenset(dependencies.get(paragraph, ()))))
-                continue
             # Members of a merged group stay OMF-backed too:
             # decoding half a unit would orphan the other
             # half's bytes (its OBJ is never emitted for
@@ -2247,8 +2197,22 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     elif host_para is not None and paragraph != host_para:
                         # A guest gains the host uses edge; the host
                         # already resolves its own record in scope
-                        # (a self-edge is Error 4 Duplicate).
+                        # (a self-edge is Error 4 Duplicate). The
+                        # edge rides the implementation section
+                        # (the guest's interface stays free of the
+                        # host): the host calls the guest, so an
+                        # interface edge both ways is a circular
+                        # unit reference (Error 68), while the
+                        # implementation edge the compiler
+                        # resolves lazily (probe
+                        # probes/py/hostcycle_probe.py: the
+                        # host-interface shape builds on 7.0 and
+                        # 7.01). The compile order reads the same
+                        # split, so the interface graph stays
+                        # acyclic.
                         dependencies[paragraph].add(host_para)
+                        impl_partners.setdefault(
+                            paragraph, set()).add(host_para)
             else:
                 # Failed real emission: the census entry above
                 # already gates partial progress.

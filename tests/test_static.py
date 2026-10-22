@@ -616,20 +616,31 @@ def test_audit_comment_wraps_partial_text():
 def test_parked_wrappers_carry_audit_reconstruction():
     """OTCHLAN parked units embed their audit reconstruction.
 
-    13ED (15/15) parks its full source on the host uses cycle;
-    17C6 (11/11) uses the absolute-data banner, and fully
-    decoded 0CFB carries no comment.
+    13ED (15/15) compiles: its host edge rides the
+    implementation section, so the pair builds (probe
+    probes/py/hostcycle_probe.py). 17C6 (11/11) still parks on
+    the absolute-data banner, and fully decoded 0CFB carries no
+    comment.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     census: dict = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
     src = bundle["TPD13ED.PAS"]
-    assert ("{ Full reconstruction parked: 15/15 spans convert; "
-            "host uses cycle," in src)
+    assert "Full reconstruction parked" not in src
     assert "procedure P16CF(A0: Byte;" in src
     assert "A22: Pointer" in src
     assert "A29: Pointer" in src
+    # The host edge rides the implementation section: the
+    # interface stays free of it, which keeps the uses graph
+    # acyclic for the compiler.
+    uses_lines = [line for line in src.splitlines()
+                  if line.strip().lower().startswith("uses")]
+    assert any("TPD0CFB" in line for line in uses_lines)
+    interface_end = src.index("\nimplementation")
+    assert not any("TPD0CFB" in line for line
+                   in src[:interface_end].splitlines()
+                   if line.strip().lower().startswith("uses"))
     assert "Partial reconstruction" not in bundle["TPD0CFB.PAS"]
     assert ("Full reconstruction parked: 11/11 spans convert"
             in bundle["TPD17C6.PAS"])
@@ -8074,13 +8085,19 @@ def test_otchlan_bundle_splits_cyclic_units(otchlan_bundle):
     assert "TPD13ED.PAS" in bundle
     assert "TPD17C6.PAS" in bundle
     assert "TPD0D57.OBJ" in bundle
-    assert "TPD13ED.OBJ" in bundle
-    assert "TPD17C6.OBJ" in bundle
+    # 13ED compiles now (its host edge rides the implementation
+    # section), so it carries no OBJ.
+    assert "TPD13ED.OBJ" not in bundle
     impl_user = bundle["TPD0D57.PAS"]
     assert "uses TPD13ED;" in impl_user.split("implementation")[1]
     assert "uses TPD13ED;" not in impl_user.split("implementation")[0]
     iface_user = bundle["TPD13ED.PAS"]
-    assert "uses TPD0D57" in iface_user.split("implementation")[0]
+    # 13ED's public interface needs no other unit, so every
+    # edge (the mutual 0D57 call, the host's data) rides its
+    # implementation section: no interface cycle survives.
+    assert "uses" not in iface_user.split("implementation")[0]
+    assert "uses TPD0D57" in iface_user.split("implementation")[1]
+    assert "TPD0CFB" in iface_user.split("implementation")[1]
     follower = bundle["TPD17C6.PAS"]
     assert "uses TPD0D57, TPD13ED, Crt1, TPD1BAE;" in follower
     # Every uses clause names each unit once: no circular

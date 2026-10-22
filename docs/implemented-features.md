@@ -1767,10 +1767,13 @@ the artifact's direct DS form. A complete conversion that
 needs such a view therefore keeps its original OBJ and the
 full source rides the wrapper's audit comment
 (`Full reconstruction parked: N/N spans convert; absolute
-data view`). A uses cycle between the host and a guest has
-the same parking treatment with `host uses cycle` as the
-reason; splitting interface from implementation uses is one
-part of the future link path. A parked unit also has to keep
+data view`). A uses cycle between the host and a guest no
+longer parks: the guest's edge to the host rides the
+implementation section (the host calls the guest, so an
+interface edge both ways is a circular unit reference, Error
+68), and the compiler resolves that pair (probe
+`probes/py/hostcycle_probe.py`). 13ED (15/15) therefore
+compiles in the default bundle. A parked unit also has to keep
 the unit-base public that linked OMF objects reference
 (`TPDRxxxx`); a source TPU does not export the wrapper's
 `procedure TPDRxxxx; external;` name. A source-emitted unit
@@ -1785,8 +1788,9 @@ ds:58B6h and 13ED starts there; G5A02 links at ds:5A02h.
 The default bundle stays parked until the low-data unit and
 full code equality land. Linked bytes stay original; the
 census still reports the converted spans. 17C6:1AD0 (11/11)
-and 0D57 (49/49) park on absolute views; 13ED (15/15) parks
-on the host uses cycle and the unit-base external.
+and 0D57 (49/49) park on absolute views; 13ED (15/15) now
+compiles (linked 15776 bytes, 13292 masked diffs) and keeps the
+unit-base external through the alias.
 
 A DS-relative prototype for those low tables now exists:
 `low_data_unit_source` builds one data-only unit whose packed
