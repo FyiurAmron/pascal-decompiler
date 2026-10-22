@@ -8122,7 +8122,7 @@ def test_otchlan_bundle_splits_cyclic_units(otchlan_bundle):
     assert "uses" not in iface_user.split("implementation")[0]
     assert "uses TPD0D57" in iface_user.split("implementation")[1]
     follower = bundle["TPD17C6.PAS"]
-    assert "uses TPD0D57, TPD13ED, Crt1, TPD1BAE" in follower
+    assert "uses TPD0D57, TPD13ED, Crt, TPD1BAE" in follower
     # Every uses clause names each unit once: no circular
     # interface-uses survives for TPC to reject.
     for filename, contents in bundle.items():
@@ -8160,7 +8160,10 @@ def test_otchlan_demotes_stock_dos_unit(otchlan_bundle):
     assert "_TPD1B44.OBJ" in bundle
     assert "_TPD1B44.OBJ" not in link_objects(bundle)
     assert "TPD1B4C.PAS" not in bundle
-    assert "Crt1.PAS" in bundle and "Crt1.OBJ" in bundle
+    # The patched unit keeps its own name and links against the
+    # provided TPU; its wrapper and object are the audit side.
+    assert "Crt.TPU" in bundle
+    assert "Crt.PAS" in bundle and "Crt.OBJ" in bundle
     main = bundle["OTCHLAN.PAS"]
     assert "Dos" in [part.strip() for line in main.splitlines()
                      if line.startswith("uses ")
@@ -8454,12 +8457,12 @@ def test_otchlan_wrapper_init_section_regenerates_startup_call(otchlan_bundle):
 
     The original startup calls 1B4C:000D directly after System's
     init; TPC regenerates that call only from an init section,
-    so the renamed Crt1 unit runs its declared entry there
+    so the patched Crt unit runs its declared entry there
     (verbatim patched bytes, init included). System-kind and
     stock-demoted units stay init-less (TPC's own System, the
     linked stock unit).
     """
-    init_unit = otchlan_bundle["Crt1.PAS"]
+    init_unit = otchlan_bundle["Crt.PAS"]
     assert "procedure P000D; far;" in init_unit
     assert "begin\n  P000D;\nend." in init_unit
     assert "{ patch Crt.1 }" in init_unit
@@ -8471,16 +8474,16 @@ def test_otchlan_wrapper_init_section_regenerates_startup_call(otchlan_bundle):
 def test_otchlan_patched_crt_declares_signature_params(otchlan_bundle):
     """A renamed patched unit keeps its stock interface headers.
 
-    Crt1's bytes differ from stock (the whole-block hit
-    demoted it), but its stock-named entries keep stock
+    The patched unit's bytes differ from stock (the whole-block
+    hit demoted it), but its stock-named entries keep stock
     declarations: signatures resolve under the TPU-declared
-    base name (Crt), never the bundle name (Crt1, which has
-    no library record). Without this the headers stay
+    name, which the bundle now uses too ("Crt", the name the
+    TPU carries). Without this the headers stay
     parameterless and main-code `Delay(500);` / `TextColor(6);`
     statements would not recompile; entries without a
     library signature (P000D, TPDR1B4C) stay bare.
     """
-    unit = otchlan_bundle["Crt1.PAS"]
+    unit = otchlan_bundle["Crt.PAS"]
     assert "procedure TextColor(A: Byte); far;" in unit
     assert "procedure TextColor(A: Byte); external;" in unit
     assert "procedure Delay(A: Word); far;" in unit

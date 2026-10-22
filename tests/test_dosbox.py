@@ -433,7 +433,7 @@ def test_otchlan_bundle_links_split_units():
     assert "OTCHLAN.EXE" in rebuilt, rebuilt.get("OTCHLAN.LOG", b"").decode("latin1")
     assert "TPD0D57.TPU" in rebuilt
     assert "TPD13ED.TPU" in rebuilt
-    assert "Crt1.TPU" in rebuilt
+    assert "Crt.TPU" in rebuilt
     # Recovered Word-function interface plus its call sites:
     # nine P66A7 expression statements in the main block
     # (eight plain assigns plus the long-sub, whose pair
@@ -450,13 +450,16 @@ def test_otchlan_bundle_links_split_units():
     # uses graph (the host's implementation-section edge to 13ED
     # puts 13ED after it).
     assert order == ["Otchlan", "TPD0CFB", "TPD17C6", "TPD0D57",
-                     "TPD13ED", "Dos", "Crt1", "TPD1BAE",
+                     "TPD13ED", "Dos", "Crt", "TPD1BAE",
                      "TPD1CDD", "System"]
     mz = parse_mz(rebuilt["OTCHLAN.EXE"])
     seg = mz.image[mz.cs * 16:]
     head = disassemble(bytes(seg[mz.ip:mz.ip + 32]), mz.ip, set())
     assert head[0].mnemonic == "lcall" and head[0].far_call[1] == 0
-    assert head[1].mnemonic == "lcall" and head[1].far_call[1] == 0
+    # The startup's second call is the Crt unit's init, at the
+    # offset the provided TPU carries (the original's own call
+    # target, 0Dh).
+    assert head[1].mnemonic == "lcall" and head[1].far_call[1] == 0x0D
     lm = parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1"))
     dos_seg = next(seg for seg, name in lm.segments.items()
                    if name == "Dos")
@@ -536,11 +539,11 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
 
 
 def test_otchlan_minted_tpu_links_standalone():
-    """A TPC-minted Crt1.TPU links without its PAS+OBJ sources.
+    """The provided Crt.TPU links without its PAS+OBJ sources.
 
     The full build absorbs the verbatim OBJ into the unit TPU;
-    relinking with only the TPU preplaced (no Crt1.PAS, no
-    Crt1.OBJ) yields a byte-identical EXE. That is the artifact
+    relinking with only the TPU preplaced (no Crt.PAS, no
+    Crt.OBJ) yields a byte-identical EXE. That is the artifact
     the project dir provides: the unit kind the original build
     consumed, produced here by compilation, not binary surgery.
     Minted TPUs carry one build-stamped byte (src-name area),
@@ -554,14 +557,14 @@ def test_otchlan_minted_tpu_links_standalone():
     ref = dosbox.compile_make("7.01", sources, "OTCHLAN",
                               objects=link_objects(bundle))
     assert "OTCHLAN.EXE" in ref, ref.get("OTCHLAN.LOG", b"").decode("latin1")
-    assert "Crt1.TPU" in ref
-    tpu = ref["Crt1.TPU"]
+    assert "Crt.TPU" in ref
+    tpu = ref["Crt.TPU"]
     from tpdecomp import tpu as _tpu
-    assert _tpu.parse_tpu(tpu).name == "Crt1"
-    src2 = {stem: text for stem, text in sources.items() if stem != "Crt1"}
+    assert _tpu.parse_tpu(tpu).name == "Crt"
+    src2 = {stem: text for stem, text in sources.items() if stem != "Crt"}
     obj2 = {fn: blob for fn, blob in link_objects(bundle).items()
-            if fn != "Crt1.OBJ"}
-    obj2["Crt1.TPU"] = tpu
+            if fn != "Crt.OBJ"}
+    obj2["Crt.TPU"] = tpu
     again = dosbox.compile_make("7.01", src2, "OTCHLAN", objects=obj2)
     assert "OTCHLAN.EXE" in again, again.get("OTCHLAN.LOG", b"").decode("latin1")
     assert again["OTCHLAN.EXE"] == ref["OTCHLAN.EXE"]
@@ -571,8 +574,8 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     """link_ledger harvests the TPU, underscores the wrapper, rows the TPU.
 
     End to end on the real bundle: the returned files carry
-    Crt1.TPU with _Crt1.PAS/_Crt1.OBJ audit beside it (no
-    Crt1.PAS/Crt1.OBJ), exactly one row names the Crt1
+    Crt.TPU with _Crt.PAS/_Crt.OBJ audit beside it (no
+    Crt.PAS/Crt.OBJ), exactly one row names the Crt
     segment (keyed on the TPU, paired at the linked paragraph
     the main segment's size selects), and the linked EXE
     matches the direct PAS+OBJ build byte for byte.
@@ -584,20 +587,21 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     rows, version, note, files = link_ledger(original_data, bundle)
     assert note is None, note
     assert version == "7.01"
-    assert "Crt1.TPU" in files
-    assert "Crt1.PAS" not in files and "Crt1.OBJ" not in files
-    assert files["_Crt1.PAS"].startswith("unit _Crt1;\n")
-    assert "{$L _Crt1.OBJ}" in files["_Crt1.PAS"]
-    assert "{ patch Crt.1 }" in files["_Crt1.PAS"]
+    assert "Crt.TPU" in files
+    assert "Crt.PAS" not in files and "Crt.OBJ" not in files
+    assert files["_Crt.PAS"].startswith("unit _Crt;\n")
+    assert "{$L _Crt.OBJ}" in files["_Crt.PAS"]
+    assert "{ patch Crt.1 }" in files["_Crt.PAS"]
     names = sorted(row.filename for row in rows or [])
-    assert "Crt1.TPU" in names and "Crt1.PAS" not in names
-    assert "_Crt1.PAS" not in names
-    row = next(row for row in rows or [] if row.filename == "Crt1.TPU")
+    assert "Crt.TPU" in names and "Crt.PAS" not in names
+    assert "_Crt.PAS" not in names
+    row = next(row for row in rows or [] if row.filename == "Crt.TPU")
     # The paragraph follows the source-emitted units: every
-    # demand unit compiles now, so the segment before Crt1 sizes
+    # demand unit compiles now, so the segment before Crt sizes
     # to the rebuilt units rather than the original's.
     assert row.linked_para == 0x1B3B
-    assert row.orig_size == 1568 and row.linked_size == 1584
+    # The provided TPU links: the segment is the original's size.
+    assert row.orig_size == 1568 and row.linked_size == 1568
     sources = {fn[:-4]: c for fn, c in bundle.items()
                if fn.endswith(".PAS")}
     ref = dosbox.compile_make("7.01", sources, "OTCHLAN",

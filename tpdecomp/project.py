@@ -193,7 +193,13 @@ def apply_minted_tpus(files: Dict[str, Union[str, bytes]],
     pairing and grading.
     """
     out = dict(files)
-    for tpu_name, tpu_bytes in tpus.items():
+    # A TPU the bundle already carries (the provided patched
+    # unit's own TPU) is what links; its wrapper and object drop
+    # to the audit side as well, so neither compiles nor links.
+    provided = {fn for fn in out if fn.endswith(".TPU")}
+    for tpu_name, tpu_bytes in list(tpus.items()) + [
+            (fn, out[fn]) for fn in sorted(provided)
+            if fn not in tpus]:
         if not tpu_name.endswith(".TPU"):
             continue
         stem = tpu_name[:-4]
@@ -223,8 +229,13 @@ def link_objects(files: Dict[str, Union[str, bytes]]) -> Dict[str, bytes]:
     travel alongside their PAS sources and are preplaced in the
     workdir so TPC consumes them instead of recompiling.
     """
+    # A stem with a TPU in the bundle links from the TPU: its
+    # object would be a second copy of the same unit.
+    backed = {fn[:-4].lower() for fn in files if fn.endswith(".TPU")}
     return {filename: contents for filename, contents in files.items()
-            if filename.endswith((".OBJ", ".TPU"))
+            if (filename.endswith(".TPU")
+                or (filename.endswith(".OBJ")
+                    and filename[:-4].lower() not in backed))
             and not filename.startswith("_")
             and isinstance(contents, bytes)}
 
@@ -1471,6 +1482,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # no decode (recompiling would translate the patch away).
     renamed: Dict[int, str] = {}
     renamed_patch: Dict[int, Tuple[str, int]] = {}
+    # paragraph -> the provided patched TPU's bytes (the unit
+    # links against this file, not against a minted one).
+    provided_tpus: Dict[int, bytes] = {}
     for paragraph in code_units:
         if kinds.get(paragraph) != "unit":
             continue
@@ -1490,10 +1504,29 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         pu = patched_by_unit.get(next(iter(units)).lower())
         if pu is None:
             continue
-        renamed[paragraph] = pu.unit
+        # The patched unit keeps its own name: the TPU declares
+        # "Crt", and that TPU is what the link must use, so the
+        # bundle's name has to match the TPU's unit name (a
+        # renamed "Crt1" would make TPC mint its own TPU and the
+        # patch would translate away).
+        renamed[paragraph] = pu.base
         renamed_patch[paragraph] = (pu.base, pu.index)
         _, symbol = code_units[paragraph]
-        code_units[paragraph] = (pu.unit, symbol)
+        code_units[paragraph] = (pu.base, symbol)
+        # The provided patched TPU: the record whose code the
+        # segment matched (the same discipline as the whole-code
+        # hit), read from its provider file.
+        for hit in hits:
+            for code in patched_codes:
+                if code.unit != hit.unit or code.build != hit.build \
+                        or code.block != hit.block:
+                    continue
+                from .toolchain import repo_root
+                path = repo_root() / code.source
+                try:
+                    provided_tpus[paragraph] = path.read_bytes()
+                except OSError:
+                    pass
 
     # OMF publics share one link namespace: rename colliding
     # P-numbered entries link-unique (see _entry_renames) before
@@ -2588,6 +2621,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         _pascal_ident(name).upper() + ".PAS": main_source,
         **objects,
     }
+    for paragraph, blob in provided_tpus.items():
+        files[code_units[paragraph][0] + ".TPU"] = blob
     # System-kind units referenced from linked OBJs' OMF externals
     # can never demote (verbatim bytes no conversion spells away):
     # pin their names for the demand pass below. Demoted OBJs

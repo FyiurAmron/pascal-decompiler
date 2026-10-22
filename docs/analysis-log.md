@@ -8262,3 +8262,28 @@ and (25, 0) throughout and are omitted.
   needs the true patch - the recorded one differs from the game's
   segment at byte 7 and its own record calls its provenance
   unknown. Not decided; the roadmap line is a decision, not a task.
+
+- Crt1 links against the provided TPU 2026-10-22: the patched
+  unit keeps its own name ("Crt", the name the TPU declares), the
+  bundle carries the patched TPU as Crt.TPU, the wrapper and the
+  extracted object drop to the audit side (_Crt.PAS/_Crt.OBJ),
+  and the link uses the provided TPU instead of a TPC-minted
+  one - the minting was the reason the unit's bytes never
+  matched. The linked segment is now the original's size (1568
+  bytes) with 183 masked diffs, down from 1584/1529.
+
+  What the records actually are, measured rather than assumed:
+  the repo's tools/tp701.patches/crt.tpu.N files are the
+  *patched* TPUs (each equals its patch record applied to the
+  stock Crt TPU from the toolchain's TPL, and the records'
+  original columns match that stock), and all six of the game's
+  Crt1 call targets (0Dh, 1CCh, 263h, 2A8h, 308h, 31Ah) are
+  entries of all eight of them - so the layout is the game's.
+  The remaining 183 diffs split into 45 bytes of the patched
+  region (the game's Crt1 is not the repo's patch: the game's
+  region is 40 bytes where the recorded TPU's is 33, so the
+  game's patch inserts bytes and cannot be expressed as the
+  equal-length substitutions the record format allows) and the
+  rest the Crt unit's data-segment offsets (its Text variables
+  sit at ds:5902h in the original and at ds:5230h in the
+  rebuild - the known data-layout gap, not a Crt problem).
