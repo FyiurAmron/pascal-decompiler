@@ -8,20 +8,16 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. Unpark the demand units
 
-- Fix the host record's remaining string-capacity misalignments
-  (the measured cells and their deltas are in the analysis log;
-  each one shifts every cell behind it).
+- Fix the host record's remaining string-capacity misalignments.
 - Match the data tail to the measured layout and drop 13ED's
-  duplicated block: the original runs [program 38h at 58B6h][Crt
-  14h at 58EEh][System interface 24Ch + Var2 2h at 5902h], while
-  the rebuild fills the first slot with 13ED's 24Ch block, puts
-  the Crt block at 5B06h (+218h) and leaves 4h/256h in the slots
-  the original fills with 38h/24Eh. The Crt's own block is
-  already the stock 14h; the program block declares F0052 (36h)
-  plus the F0088 bridge (50h), 86h together, against the
-  measured 38h.
+  duplicated block (decomposition in the analysis log).
+- Make the implicit-file rendering data-driven, then drop the
+  game's standard Text pair (5902h/5A02h) from the record and
+  flip `test_unchecked_opens_unskip_app_texts`.
 - Shrink the unit frames to the original sizes.
-- Keep the hoisted literal a record in the string-chain lowering.
+- Lower the string chain through its `_StrMove`/`_StrCat`/
+  `_StrCopy` steps so the literal is hoisted as a record, not
+  folded into `A := A + '...';`.
 - Drop the phantom TPD1CDD unit (its OBJ links the data head as
   code) once the code paragraphs can be re-based; TPDLOW already
   supplies those bytes as typed constants.

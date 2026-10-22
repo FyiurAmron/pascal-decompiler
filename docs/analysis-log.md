@@ -8604,3 +8604,71 @@ and (25, 0) throughout and are omitted.
   alias and the record's 00D8h start;
   test_bombki_record_keeps_its_base_above_the_system_span pins
   the base rule.
+
+- Tail ownership from the segments' own references 2026-10-22
+  (measured on the original). Disassembling each segment of
+  OTCHLAN.EXE and collecting its ds references closes the tail
+  without overlap: the main (paragraph 0) references
+  ds:587Ch..58D4h (its own cells, plus 5902h/5A02h/5A08h as file
+  operands and one Output field), the game's Crt (paragraph
+  1B4Ch) references ds:58EEh..5900h (its own 14h block, odd
+  offsets included) plus 5902h/5A02h as Reset/Rewrite-style
+  opens, and the System (1BAEh) touches only 5B4Eh in the tail
+  besides its low cells (0010h/0014h/008Ah..00D6h, the
+  fingerprint block) and its embedded strings. The tail
+  therefore decomposes as [main 72h: 587Ch..58EEh][Crt 14h:
+  58EEh..5902h][System interface 24Ch: 5902h..5B4Eh, Input at
+  +0 and Output at +100h][System Var2 2h: 5B4Eh..5B50h], which
+  reaches the measured segment end 5B50h exactly.
+
+  Two earlier readings are refuted by this: the interface cannot
+  start at 58B6h (the Crt's own cells sit inside that span), and
+  the program block's measured size is 72h (587Ch..58EEh), not
+  38h. One open question stays: the stock TPL's interface
+  symbols put Input at +4Ch/Output at +14Ch of the 24Ch block,
+  which the original contradicts (Input lands at the block's
+  +0); the symbol reading has to be redone before the standard-
+  file rule moves.
+
+  The rebuild's main record now declares F0052 (0052h..0088h)
+  plus the F0088 bridge (0088h..00D8h), 86h together, against
+  the measured 72h.
+
+  Consequence for the standard-file pair (0x5902h/0x5A02h): it
+  sits inside the System's interface block, so the linked System
+  owns those Texts and the app's record must stop declaring
+  them - the pending action of item 1's tail item. The rule that
+  keeps them (`reset_rewrite_unchecked`, commit 681dbcc, pinned
+  by test_unchecked_opens_unskip_app_texts) counts the Crt
+  init's opens; flipping it needs the +4Ch question answered
+  first.
+
+- System interface offsets corrected 2026-10-22 (measured from
+  the TPL's own symbols). Parsing TURBO.TPL's System TPU var
+  symbols (type 51 records, `tpdecomp.tpu._hash_objects`) puts
+  `Input` at var-block offset 0000h and `Output` at 0100h - one
+  Text stride apart - while RandSeed reads 003Ch (the offset
+  `_system_aliases` already uses: OTCHLAN's 00C4h = the block
+  base 0088h + 3Ch). The log's earlier "Input at +4Ch, Output at
+  +14Ch" reading is refuted; the original's tail decomposition
+  [System interface 24Ch at 5902h with Input at +0 and Output
+  at +100h][Var2 2h] stands, and the 5902h/5A02h pair the app
+  pushes for Read/Write is the linked System's Input/Output. The
+  open question of the previous entry is closed.
+
+- Standard-pair drop attempted, reverted 2026-10-22 (measured).
+  Giving `_undeclared_data` a pair rule - two Texts one stride
+  apart that application code only ever pushes as file operands,
+  never Assigned and never addressed as data, drop even when a
+  library segment opens them - removes both the G5902h and
+  G5A02h declarations from 13ED's block as intended (13ED's
+  Text declarations go empty). But every Write/Read statement
+  still spells `G5A02`: the implicit-file conversion keys on
+  hardcoded STANDARD_INPUT=06A2h/STANDARD_OUTPUT=07A2h (the
+  BOMBKI pair) in reconstruct.py and unit_reconstruct.py, so a
+  dropped pair renders an undeclared name. That hardcoding is
+  why the pair had to stay declared before. The change was
+  reverted (tree green, tests pass); the rendering must become
+  data-driven first - take the measured pair per top-level run -
+  before the rule and its pinning test
+  (test_unchecked_opens_unskip_app_texts) flip.
