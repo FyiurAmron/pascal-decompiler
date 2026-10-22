@@ -8387,3 +8387,36 @@ and (25, 0) throughout and are omitted.
   0x14h (the game's patched Crt carries 0x23Ah more var data than
   the recorded TPU), and the const region differs by 0x14h (the
   record's cells land 0x14h off).
+
+  The hole's mechanism, measured: `_undeclared_data` drops a
+  filler item when a *foreign* (library) segment references any
+  offset in it and no *application* segment references any
+  offset in it ("the owner provides" it). The filler at
+  ds:031Ch..0C06h meets that rule, so the host declares nothing
+  there and every cell behind it lands 0x8E6 low (the host's own
+  cells below the hole land right - measured: 49 of the host's
+  ds references are identical on both sides, the rest shift by
+  exactly the hole's size). No application unit references the
+  region (measured: the main, 0CFB, 0D57, 13ED and 17C6 name
+  nothing in it), so the region belongs to nobody in the
+  shared-host model.
+
+  The fix therefore has to be ownership-aware, not a blanket
+  subtraction: BOMBKI shows why. Its host declares the 20-byte
+  gap at ds:068Eh only when the foreign-referenced rule is
+  lifted, and lifting it there grows BOMBKI's data segment by
+  0x14h, moving the System unit's own vars (the System is the
+  last block in the data segment) and breaking its byte-exact
+  link. In BOMBKI the gap bytes are declared by another unit, so
+  the host must not declare them too; in OTCHLAN no unit
+  declares them, so the host must.
+
+  The pieces the data segment is short by, with their sizes:
+  the hole 8EAh (nobody declares it), the guests' duplicated
+  cells (13ED declares 24Ch inside the host's extent), the
+  game's Crt var block (23Ah more than the stock Crt's 14h),
+  the record's missing cell at ds:58D4h (2h), the main's
+  ds:0052h filler (72h measured against the 3Ch the layout
+  leaves between the constants and the record), and the nine
+  string-capacity misalignments (each one shifts every cell
+  behind it).

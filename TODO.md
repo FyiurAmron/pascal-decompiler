@@ -8,14 +8,17 @@ Behavior should be documented in: docs/implemented-features.md.
 
 ### 1. Unpark the demand units
 
-- Declare the shared host's foreign-referenced gap bytes
-  (`ds:031Ch..0C06h`, 8EAh) so the record's cells land at their
-  original offsets, without shifting the cells behind the gap.
+- Declare the shared host's gap bytes (`ds:031Ch..0C06h`, 8EAh) by
+  owner, not by a blanket rule: the host declares what no other
+  unit declares, and leaves what a guest declares to that guest.
 - Drop the guests' duplicated cells (13ED declares 0x24Ch bytes the
   host's record already covers).
 - Recover the game's Crt var block (0x24Eh bytes against the stock
   7.01 Crt's 0x14h).
-- Fix the host record's remaining string-capacity misalignments.
+- Fix the host record's remaining string-capacity misalignments
+  (each one shifts every cell behind it).
+- Size the main's `ds:0052h` filler to the layout (3Ch), not to
+  the original's offset space (72h).
 - Shrink the unit frames to the original sizes.
 - Keep the hoisted literal a record in the string-chain lowering.
 - Declare the data-only unit TPD1CDD with typed constants.
