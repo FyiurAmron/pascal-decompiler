@@ -12,6 +12,12 @@ near relocation) rather than `9A`, which is why a BASM copy
 of that site keeps the bytes exact but leaves the callee
 unreferenced - TPC's linker then drops the procedure (game
 0D57's P4D1E, reached from 0D57:2800).
+
+The third measurement pins that drop: an interface procedure
+the program never calls is absent from the linked EXE, and
+present once the program calls it. No compiler directive
+(`{$Y-}`, `{$Y+}`, `{$L-}`) in the unit keeps it, so only a
+code reference does.
 """
 import sys
 from pathlib import Path
@@ -57,4 +63,49 @@ for proc in unit.procs:
     if block is None:
         continue
     print(f"  {proc.name:8s} {block.code.hex(' ')}")
+
+UNIT3 = ("unit DROPU;\ninterface\nprocedure Called;\n"
+         "procedure Uncalled;\nimplementation\n"
+         "procedure Called;\nvar L: Word;\nbegin L := 1; end;\n"
+         "procedure Uncalled;\nvar A: array[0..9] of Byte;\n"
+         "begin A[0] := 2; end;\nend.\n")
+KEY_CALLED = b"\x55\x89\xe5\xb8\x02\x00"    # frame 102h
+KEY_UNCALLED = b"\x55\x89\xe5\xb8\x0a\x00"  # frame 10Ah
+for index, body in enumerate(
+        ("program DROP1;\nuses DROPU;\nbegin\nCalled;\nend.\n",
+         "program DROP2;\nuses DROPU;\nbegin\n"
+         "Called; Uncalled;\nend.\n"), start=1):
+    stem = f"DROP{index}"
+    out3 = dosbox.compile_all("7.01",
+                              {"DROPU": UNIT3, stem: body},
+                              timeout=600)
+    exe = out3.get(f"{stem}.EXE")
+    if exe is None:
+        print("REJECTED", out3.get(f"{stem}.LOG", b"")
+              .decode("latin1", "replace")[-400:])
+        raise SystemExit(1)
+    print(f"  {stem}: called={KEY_CALLED in exe} "
+          f"uncalled={KEY_UNCALLED in exe}")
+
+# Fourth measurement: no compiler directive keeps the
+# unreferenced interface procedure alive. Each variant prefixes
+# the unit (and, for index 0, the program) with the directive
+# and re-checks the frame key of the still-uncalled procedure.
+UNIT4 = ("unit DROPU;\ninterface\nprocedure Called;\n"
+         "procedure Uncalled;\nimplementation\n"
+         "procedure Called;\nvar L: Word;\nbegin L := 1; end;\n"
+         "procedure Uncalled;\nvar A: array[0..9] of Byte;\n"
+         "begin A[0] := 2; end;\nend.\n")
+for index, directive in enumerate(("", "{$Y-}", "{$Y+}", "{$L-}")):
+    stem = f"DROPD{index}"
+    unit_body = UNIT4.replace("unit DROPU;",
+                              "unit DROPU;\n" + directive, 1)
+    prog_body = (f"program {stem};\nuses DROPU;\n"
+                 f"begin\nCalled;\nend.\n")
+    out4 = dosbox.compile_all("7.01",
+                              {"DROPU": unit_body, stem: prog_body},
+                              timeout=600)
+    exe = out4.get(f"{stem}.EXE")
+    kept = exe is not None and KEY_UNCALLED in exe
+    print(f"  {stem:8s} {directive:8s} kept={kept}")
 print("FARCALL-PROBE-OK")

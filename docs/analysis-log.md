@@ -8819,3 +8819,24 @@ and (25, 0) throughout and are omitted.
   `push arg; push cs; call rel16`, so a Pascal call is the
   byte-exact row and keeps the callee; the TODO carries the
   action.
+
+- The linker keeps a unit procedure only on a code reference
+  2026-10-23. Probe DROP in `probes/py/farcall_probe.py` compiles
+  one unit twice: with the program calling only `Called`, the
+  interface procedure `Uncalled` (frame 10Ah) is absent from the
+  linked EXE while `Called` (frame 102h) is present; with both
+  called, both are present. `{$Y-}`, `{$Y+}`, `{$L-}` and the same
+  directives in the program change nothing, so the reference has
+  to come from code. The OTCHLAN site that should carry P4D1E's
+  reference pushes its arguments across a nested call: A0
+  (`push ds; push di`, 0D57:27DB) lands on the stack first, then
+  P6779's own two arguments (0D57:27DD..27E4), which its
+  `retf 4` pops back off, then A1..A5 (0D57:27E8..27FE) and the
+  `push cs; call` - 20 bytes in all, matching P4D1E's `retf 14h`.
+  A row that walks backwards from the call stops at the nested
+  call and parses three arguments against the six-parameter
+  callee, which is why the site stays BASM and the callee drops.
+  The cause is the unclaimed argument pushes in front of
+  `near_call_pair`'s pair, not the same-segment `lcall` rule the
+  earlier entry named: `attempt_near_call` matches this idiom and
+  declines only because those pushes are still free.
