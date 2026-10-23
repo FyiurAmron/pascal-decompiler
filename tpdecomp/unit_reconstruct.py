@@ -63,6 +63,43 @@ if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
 
 
+def _deep_scaled_index(instructions: Sequence[Insn], pos: int,
+                       scope: object
+                       ) -> Optional[Tuple[Tuple[object, str, int],
+                                           int, int]]:
+    """`_scaled_index` plus the disp16 word index load.
+
+    TPC spells `mov di, word ptr [bp - N]` with the disp8 form
+    while N fits; deeper frames use `8Bh 0BEh disp16` (the byte
+    loader already reads both). The shared loader stays disp8
+    only: widening the sweep evidence paired one disp16 chain
+    with a table LES by coincidence and turned the 101-element
+    pointer table at OTCHLAN ds:3048h into a 301-element one, so
+    only the statement row that consumes the whole chain reads
+    the wide form.
+    """
+    got = _scaled_index(instructions, pos, scope)
+    if got is not None:
+        return got
+    if pos >= len(instructions):
+        return None
+    first = instructions[pos]
+    if first.reloc or first.mnemonic != "mov" or len(first.raw) != 4 \
+            or first.raw[:2] != b"\x8b\xbe":
+        return None
+    disp = int.from_bytes(first.raw[2:4], "little", signed=True)
+    if disp >= 0 or scope == "main":
+        return None
+    cursor = pos + 1
+    factor = 1
+    while cursor < len(instructions) \
+            and not instructions[cursor].reloc \
+            and instructions[cursor].raw == b"\xd1\xe7":
+        factor *= 2
+        cursor += 1
+    if factor == 1:
+        return None
+    return (scope, "local", -disp), factor, cursor
 
 
 
@@ -3650,7 +3687,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # renders as index zero and the chain stays BASM.
         first = instructions[pos]
         try:
-            scaled = _scaled_index(instructions, pos, "unit")
+            scaled = _deep_scaled_index(instructions, pos, "unit")
         except Exception:
             scaled = None
         if scaled is None:

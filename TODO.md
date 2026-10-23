@@ -8,7 +8,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. Unpark the demand units
 
-- Fix the host record's remaining string-capacity misalignments.
 - Match the data tail to the measured layout and drop 13ED's
   duplicated block (decomposition in the analysis log).
 - Shrink the unit frames to the original sizes.

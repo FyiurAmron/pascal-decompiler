@@ -12514,13 +12514,15 @@ def test_real_wrapper_fingerprints_pin_otchlan_offsets():
                      "int_to_real": 0x10A3, "real_trunc": 0x10A7}
 
 
-def _indexed_ptr_ctx():
+def _indexed_ptr_ctx(frame_locals=None):
     """Context for a carved pointer table over G3048."""
     from tpdecomp.unit_reconstruct import _SpanCtx
+    if frame_locals is None:
+        frame_locals = {2: ("L2", "word")}
     return _SpanCtx(
         {}, {0x3048: ("G3048", "table")}, "", {}, (), (), (0x2FC,),
         {}, {}, {}, 0x1BAE, -1, 0x2FC, 0x320,
-        frame_locals={2: ("L2", "word")},
+        frame_locals=frame_locals,
         table_layouts={0x3048: (101, 4, "pointer", None)},
         pointer_layouts={0x3048: {0: ("string", 255),
                                   9: ("string", 255)}})
@@ -12564,6 +12566,31 @@ def test_indexed_ptr_store_handles_zero_displacement():
     shapes = _span_shapes(body, _indexed_ptr_ctx())
     assert shapes is not None
     assert shapes.flats[0x2FC][1] == ["  G3048[L2]^.F0000 := '';"]
+
+
+def test_indexed_ptr_store_reads_disp16_frame_counter():
+    """Frames deeper than 7Fh load the counter with `8Bh 0BEh`.
+
+    The byte-store row consumes the wide chain, while the table
+    sweep stays disp8-only: a wide chain paired with a table
+    LES by coincidence and widened OTCHLAN's 101-element pointer
+    table at ds:3048h into a 301-element one.
+    """
+    from tpdecomp.disasm import Insn, sweep_table_uses
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = [Insn(0x2FC, bytes.fromhex("8bbeaefc"), "mov",
+                 "di, word ptr [bp - 0x352]"),
+            Insn(0x300, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x302, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x304, bytes.fromhex("c4bd4830"), "les",
+                 "di, ptr [di + 0x3048]"),
+            Insn(0x308, bytes.fromhex("26c6450900"), "mov",
+                 "byte ptr es:[di + 9], 0")]
+    assert sweep_table_uses(body, "unit") == []
+    shapes = _span_shapes(body, _indexed_ptr_ctx(
+        frame_locals={0x352: ("L850", "word")}))
+    assert shapes is not None
+    assert shapes.flats[0x2FC][1] == ["  G3048[L850]^.F0009 := '';"]
 
 
 def _param_copy_body():

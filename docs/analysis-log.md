@@ -8721,3 +8721,29 @@ and (25, 0) throughout and are omitted.
   starts at 5902h with Output at +100h (the tail decomposition of
   2026-10-22); that is the System link subset item, not a record
   misalignment.
+
+- Host record references closed 2026-10-23. The single extra
+  rebuilt ds reference of TPD0D57 was a disp16 index chain:
+  `mov di, word ptr [bp - 352h]` (8Bh 0BEh, the form TPC uses
+  past the disp8 range), two `shl di, 1`, `les di,
+  [di + 3048h]`, `mov byte ptr es:[di + 9], 0`. The shared
+  `_scaled_index`/`_word_index_load` only read the disp8 form,
+  so the indexed-pointer row started at the LES, rendered index
+  zero (`G3048[0]^.F0009 := ''`) and left the prelude in the
+  preceding BASM block. Widening the shared loader is not the
+  fix: that feeds `sweep_table_uses`, and the wide chain paired
+  with the table's LES by coincidence, turning the pointer table
+  at ds:3048h from 101 into 301 elements; the changed record
+  then failed the host's spans and parked TPD0D57, 13ED and
+  17C6 to OMF. The row reads the wide form through
+  `_deep_scaled_index` alone, the sweep stays disp8-only, and
+  the new pin asserts both halves
+  (`test_indexed_ptr_store_reads_disp16_frame_counter`). The two
+  stores now render `G3048[L850]^.F0009 := ''` and
+  `...F0000 := ''`, and the host's 194 bracketed ds references
+  pair one-to-one with the rebuild (none differ). The host
+  record therefore carries no remaining string-capacity
+  misalignment and that TODO bullet leaves. Fast subset 367
+  passed; full suite 476 passed in 261.27s; BOMBKI smoke 1.68s
+  and OTCHLAN 4.17s (baselines 13.0s / 5.1s); BOMBKI stays
+  byte-identical.
