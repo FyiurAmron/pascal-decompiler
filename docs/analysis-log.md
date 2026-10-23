@@ -8895,3 +8895,33 @@ and (25, 0) throughout and are omitted.
   `call Pxxxx` spelling used first assembled far, grew the
   segment to 27136 and raised the diffs to 20557; the probe
   explains why.
+
+- The string chain is lowered; only the loop temp shifts it
+  2026-10-23. Measured on the linked OTCHLAN bundle: P0573's body
+  (0D57:0573..06C5) matches the original instruction for
+  instruction except one unmasked byte, the low byte of the
+  chain accumulator's `lea` displacement at 0x5A9 (0xEC to 0xEA,
+  depth 0x314 to 0x316). Every helper segment word differs
+  (0x1CF1 stock System or 0x1BB4 TPD1BAE against the original's
+  0x1BAE) but those words are relocation sites and the ledger
+  masks them. The ";" record at 0x571 is byte-identical
+  (`01 3B`) and the linked code loads it with the same
+  `mov di, 0571h`. The emitted statement is `A0 := A0 + ';';`;
+  TPC lowers it to exactly the original's three steps -
+  `str_copy` the accumulator from A0, `str_append` the literal,
+  `str_insert` back into A0 with maxlen 0FFh. The earlier
+  reading that the source was `L524 := A0; L524 := L524 + ';';
+  A0 := L524;` is superseded: a named local would make the third
+  step a plain copy, while the original's tail is the bounded
+  insert of the chain accumulator. The depth-0x100 partition
+  candidacy tried earlier is not needed either: the destination
+  resolves through the A0 value-parameter temp (ctx.param_temps),
+  not a named local.
+  The two-byte shift is a frame-partition effect: the partition
+  declares the BASM loop's bound word at depth 0x216 (L534) as a
+  user local, so TPC places the string workspace below it at
+  0x316. The original lets TPC own that word as a loop temp, so
+  its workspace sits at 0x314 and overlaps the temp's top byte.
+  Matching it needs the loop lowered to Pascal, not another
+  chain rule; the TODO bullet is removed as its action is
+  complete.

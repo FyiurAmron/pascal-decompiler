@@ -8,9 +8,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. Unpark the demand units
 
-- Lower the string chain through its `_StrMove`/`_StrCat`/
-  `_StrCopy` steps so the literal is hoisted as a record, not
-  folded into `A := A + '...';`.
 - Drop the phantom TPD1CDD unit (its OBJ links the data head as
   code) once the code paragraphs can be re-based; TPDLOW already
   supplies those bytes as typed constants.
