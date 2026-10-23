@@ -2544,6 +2544,37 @@ zero `Byte(...)` casts, and stays byte-identical (0 of 141264
 bytes differ); the single-file section is 95 Integer / 22 ShortInt
 with no Word or Byte declarations.
 
+## Unit frame sizing (TP 7.0)
+
+A source-emitted unit procedure declares only the locals its code
+evidences: the trailing pad stops at the deepest placed item
+instead of running to `sub sp` minus the value-string temps,
+because TPC allocates two frame areas of its own below the
+declared locals that `frame_temp_bytes` does not count.
+
+A string expression gets 0x100 bytes per live temporary (probes
+CHAIN/COPY in `probes/py/frm_probe.py`): every string-function
+result owns a buffer, and the accumulator needs one more unless
+the chain begins with a function result, whose buffer is reused.
+`_string_chain_levels` reads the committed rows' parts (a `call`/
+`callsrc`/`copyfn` part is a result buffer, a following append
+needs the accumulator) and the span's highest level shrinks the
+declared area by whole 0x100 blocks. When the trimmed books drop
+a local no emitted statement names, the declaration goes with it:
+BASM operands keep the original literal depth, which the
+workspace covers.
+
+A function's result slot sits closest to bp, above the
+value-string temps (probe RES): one word for a `Word` or
+`Boolean` result, four bytes for LongInt/Pointer results.
+`frame_temp_bytes` leaves it out, so the procedure loop adds the
+two result bytes before sizing the declared area; hidden string
+results already decline.
+
+The 0D57, 13ED, 17C6 and 0CFB procedures now declare exactly the
+originating frame sizes, asserted by
+`test_otchlan_bundle_links_split_units`.
+
 ## Probe archive
 
 - The archived compiler probes under `probes/py/` pass a full

@@ -8772,3 +8772,35 @@ and (25, 0) throughout and are omitted.
   raw-equality test passes in the full suite). Fast subset 367
   passed (75.65s), full suite 476 passed (258.89s); BOMBKI smoke
   1.96s and OTCHLAN 4.31s (baselines 13.0s / 5.1s).
+
+- Unit frames match the original sizes 2026-10-23. The trailing
+  frame pad used to run to `sub sp` minus the value-string temps,
+  so every workspace TPC allocates below the declared area
+  double-counted. Measured on the previous build: 0D57's
+  mismatching spans read 100h or 200h over (0573 316h -> 416h,
+  0FC7 82Ch -> A2Ch) and three function spans read 2 over
+  (3645 406h -> 408h, 3767 106h -> 108h, 0386 104h -> 106h).
+  Probe CHAIN/COPY in
+  `probes/py/frm_probe.py` pins TPC's rule on the real compiler:
+  one 100h temp per live string temporary, one buffer per
+  string-function result, and the accumulator reuses the first
+  buffer when the chain starts with a function result - `S + F`
+  200h, `F + S` 100h, `F + G` 200h, `F` 100h, `S + F + 'x'`
+  200h, `F + 'x'` 100h, `Copy` 100h, a plain copy none. Probe RES
+  pins the function result slot: it sits closest to bp above the
+  value-string temps, two bytes for Word/Boolean and four for
+  LongInt/Pointer (0x104/0x106 against a 0x102 procedure twin),
+  which `frame_temp_bytes` leaves out. `_string_chain_levels`
+  reads the committed rows' parts and the span's highest level
+  re-partitions the declarations with those 100h blocks
+  subtracted; a local the trimmed books drop is declared again
+  only while some emitted statement names it, since BASM operands
+  keep the original literal depth that the workspace then covers.
+  The procedure loop adds the two result bytes for Word/Boolean
+  results before sizing. All 74 named procedures of 0D57, 13ED,
+  17C6 and 0CFB now declare the originating frame, compared by
+  proc name against the original spans (assertion in
+  `test_otchlan_bundle_links_split_units`). Fast subset 368
+  passed (70.88s), full suite 477 passed (268.42s); BOMBKI smoke
+  2.43s, OTCHLAN `--only-main` smoke 4.98s (baselines 13.0s /
+  5.1s), and the BOMBKI raw-equality test passes.

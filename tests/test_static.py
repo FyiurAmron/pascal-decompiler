@@ -2289,6 +2289,30 @@ def test_sweep_frame_caps_and_sized_partition():
     assert ("L16", "string[12]", 13) in decls
 
 
+def test_string_chain_levels_pin_frame_workspaces():
+    """TPC's string-expression workspaces per emitted shape.
+
+    Probe CHAIN/COPY in probes/py/frm_probe.py measures the
+    0x100-byte frame temp its compiler adds per live string
+    temporary: a function result keeps its own buffer and the
+    accumulator reuses the first buffer when the chain starts
+    with a function result, so `S + F` takes two levels,
+    `F + S`, `F`, `F + 'x'` and Copy take one, `F + G` and
+    `S + F + 'x'` take two, and a plain copy takes none.
+    """
+    from tpdecomp.unit_reconstruct import _string_chain_levels
+    src = ("src", "global", 0x1234)
+    call = ("callsrc", 0x6912, ())
+    copy = ("copyfn", ("frame", 0x100), ("lit", 1), ("lit", 1))
+    assert _string_chain_levels([src]) == 0
+    assert _string_chain_levels([src, src]) == 1
+    assert _string_chain_levels([src, call]) == 2
+    assert _string_chain_levels([call, src]) == 1
+    assert _string_chain_levels([call, call]) == 2
+    assert _string_chain_levels([call]) == 1
+    assert _string_chain_levels([copy]) == 1
+
+
 def test_sweep_string_op_depths_names_operands():
     """String-operand depths evidence kind exactly.
 

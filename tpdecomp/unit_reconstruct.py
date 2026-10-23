@@ -569,6 +569,11 @@ class _SpanCtx:
     # span start -> declared same-unit function result
     # ("Word"/"string"); callee-result rows stay dormant
     # without one.
+    frame_ws: List[int] = field(default_factory=lambda: [0])
+    # string-expression workspace levels the committed rows
+    # need (see _string_chain_levels): TPC allocates one
+    # 0x100-byte temp per level below the declared frame, so
+    # the declared area shrinks by that many levels.
 
 
 @dataclass
@@ -2860,6 +2865,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 and not _temp_dead_slot(temp, pos, stop):
             return "next"
         consumed.update(range(pos, stop))
+        ctx.frame_ws[0] = max(ctx.frame_ws[0],
+                              _string_chain_levels(parts))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
         return ("commit", stop)
@@ -3004,6 +3011,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 and not _temp_dead_slot(temp, pos, stop):
             return "next"
         consumed.update(range(pos, stop))
+        ctx.frame_ws[0] = max(ctx.frame_ws[0],
+                              _string_chain_levels(parts))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
         return ("commit", stop)
@@ -8192,6 +8201,27 @@ def sweep_file_offsets(data: bytes, paragraphs: Sequence[int],
     return found
 
 
+def _string_chain_levels(parts: Sequence[Tuple]) -> int:
+    """Frame workspace levels one rendered string expression needs.
+
+    TPC allocates a 0x100-byte frame temp per live string
+    temporary below the declared area (probes CHAIN/COPY in
+    probes/py/frm_probe.py): every string-function result keeps
+    its own buffer, and the accumulator needs one more unless
+    the chain starts with a function result - that buffer is
+    reused, so `F + S` and `F + 'x'` take one level while
+    `S + F` and `S + F + 'x'` take two. A plain copy (one
+    non-call part) needs none.
+    """
+    calls = sum(1 for part in parts
+                if part and part[0] in ("call", "callsrc", "copyfn"))
+    if not calls and len(parts) <= 1:
+        return 0
+    extra = 0 if parts and parts[0][0] in ("call", "callsrc",
+                                           "copyfn") else 1
+    return calls + extra
+
+
 def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             caps: Optional[Dict[int, int]] = None,
                             op_depths: Optional[Set[int]] = None,
@@ -9149,6 +9179,7 @@ def reconstruct_linked_unit(
             slots = got
         else:
             slots = ()
+        funct = _result_decl_text(slots, instructions)
         temps = frame_temp_bytes(slots)
         if temps is None:
             note_span(start, "temps")
@@ -9157,6 +9188,13 @@ def reconstruct_linked_unit(
             if partial:
                 partial_fallback(procedure, instructions, needs, slots)
             continue
+        # A function's result slot sits closest to bp, above
+        # the value-string temps (probe RES in
+        # probes/py/frm_probe.py): one word for a Word or
+        # Boolean result, which frame_temp_bytes leaves out.
+        # String results already declined there.
+        if funct in ("Word", "Boolean"):
+            temps += 2
         array = sub_sp - temps
         if array < 0 or array % 2:
             note_span(start, "array")
@@ -9271,9 +9309,38 @@ def reconstruct_linked_unit(
         # _unit_spans), which meters them into the main
         # program's statement parts.
         source_lines = [line.text for line in source_ids]
+        ws = ctx.frame_ws[0]
+        if ws and array >= 256 * ws:
+            # TPC allocates one 0x100-byte temp per live
+            # string expression below the declared area (see
+            # _string_chain_levels), so the pad only covers
+            # the levels TPC does not add itself. A local the
+            # trimmed books drop stays safe only when no
+            # emitted statement names it - BASE asm operands
+            # keep the original literal depth, which the
+            # workspace then covers.
+            target = array - 256 * ws
+            if part is not None and locals_map:
+                trimmed = _partition_frame_locals(
+                    instructions, sub_sp - 256 * ws, temps,
+                    caps=frame_caps, op_depths=op_depths,
+                    file_depths=file_depths, arg_depths=arg_depths)
+                if trimmed is not None:
+                    lost = [name for depth, (name, _) in
+                            locals_map.items()
+                            if depth not in trimmed[1]]
+                    body_text = "\n".join(source_lines)
+                    if not any(re.search(r"\b%s\b" % re.escape(name),
+                                         body_text)
+                               for name in lost):
+                        var_decls = trimmed[0]
+            elif var_decls and var_decls[0][0] == "Frame":
+                var_decls = [] if not target else [
+                    ("Frame", f"array[0..{target - 1}] of Byte",
+                     target)]
         procedures.append(procedure)
         headers.append(param_decl_text(slots))
-        functs.append(_result_decl_text(slots, instructions))
+        functs.append(funct)
         sig_info[start] = (procedure, headers[-1], functs[-1], slots)
         var_sections.append(var_decls)
         bodies.append((source_lines, pascal_labels))

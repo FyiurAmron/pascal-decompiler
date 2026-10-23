@@ -35,13 +35,14 @@ from tpdecomp.reconstruct import (
     _var_items,
     _var_name_map, _write_stmt_sites, _writemix_sites, _writeln_sites, analyse, body_bytes,
     code_ratio, normalized_body, render_data_inline, set_drop_padding,
+    frame_of,
 )
 from tpdecomp.disasm import (close_call, disassemble, long_random_assign,
                            random_add_call,
                            random_call, random_sub_call, read_int_call,
                            readln_call, str_const_assign,
                            str_eq_cmp, write_stmt)
-from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts
+from tpdecomp.tpu import init_body_texts, parse_tpu, unit_body_texts, _block_insns
 
 pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
 
@@ -452,6 +453,37 @@ def test_otchlan_bundle_links_split_units():
     assert order == ["Otchlan", "TPD0CFB", "TPD17C6", "TPD0D57",
                      "TPD13ED", "Dos", "Crt", "TPD1BAE",
                      "TPD1CDD", "System"]
+    # Every source-emitted unit procedure declares the frame
+    # the original carries. The declared pad stops at the
+    # deepest evidenced local: TPC's own string-expression
+    # workspaces and a function's result slot account for the
+    # rest (probes RES/CHAIN in probes/py/frm_probe.py).
+    original_mz = parse_mz(original_data)
+    checked = 0
+    for stem, paragraph in (("TPD0D57", 0x0D57),
+                            ("TPD13ED", 0x13ED),
+                            ("TPD17C6", 0x17C6),
+                            ("TPD0CFB", 0x0CFB)):
+        analysis = analyse_unit(original_data, paragraph)
+        base = paragraph * 16
+        seg = bytes(original_mz.image[base:base + analysis.size])
+        wanted = {}
+        for start, end in analysis.spans:
+            insns = disassemble(seg[start:end], start, set())
+            wanted["P%04X" % start] = frame_of(insns).size
+        unit = parse_tpu(rebuilt[stem + ".TPU"])
+        for proc in unit.procs:
+            if proc.name not in wanted:
+                continue
+            block = unit.block_of(proc)
+            # TPU code blocks may carry a two-byte prefix
+            # before the frame prologue.
+            cut = block.code.find(b"\x55\x89\xe5")
+            insns = disassemble(block.code[cut:], 0, set())
+            assert frame_of(insns).size == wanted[proc.name], \
+                (stem, proc.name)
+            checked += 1
+    assert checked == 74
     mz = parse_mz(rebuilt["OTCHLAN.EXE"])
     seg = mz.image[mz.cs * 16:]
     head = disassemble(bytes(seg[mz.ip:mz.ip + 32]), mz.ip, set())
