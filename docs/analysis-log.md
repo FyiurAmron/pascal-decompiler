@@ -8804,3 +8804,18 @@ and (25, 0) throughout and are omitted.
   passed (70.88s), full suite 477 passed (268.42s); BOMBKI smoke
   2.43s, OTCHLAN `--only-main` smoke 4.98s (baselines 13.0s /
   5.1s), and the BOMBKI raw-equality test passes.
+
+- TPC's linker drops an unreferenced unit procedure 2026-10-23.
+  The minted 0D57 TPU carries 49 procedures, but the linked unit
+  holds 48 spans: the prologue scan finds two 212h procedures
+  where the original has three, and P4D1E is the missing one.
+  The original reaches P4D1E through the manual far-call idiom
+  `push cs; call rel16` (0D57:2800 -> 4D1E, 4 bytes, near reloc),
+  which the emitter's same-segment rule vetoes as a Pascal call
+  and renders as BASM bytes, so no symbolic reference survives
+  the link. Nothing else in the reconstructed source names
+  P4D1E. Probe SS in `probes/py/farcall_probe.py` shows the
+  compiler itself spells a unit-internal call to a far procedure
+  `push arg; push cs; call rel16`, so a Pascal call is the
+  byte-exact row and keeps the callee; the TODO carries the
+  action.
