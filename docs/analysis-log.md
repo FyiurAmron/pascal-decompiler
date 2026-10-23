@@ -8840,3 +8840,27 @@ and (25, 0) throughout and are omitted.
   `near_call_pair`'s pair, not the same-segment `lcall` rule the
   earlier entry named: `attempt_near_call` matches this idiom and
   declines only because those pushes are still free.
+
+- The string chain's literal cannot be hoisted without a second
+  partition pass 2026-10-23. The P0573 chain at 0D57:05A7 opens
+  `str_expr_chain` with temp depth 0x314 (L788, the accumulator),
+  a `lea [bp-0x100]` source, and the literal at record offset
+  0x571 (the ";" the log entry above names). The row would spell
+  the original's three steps - `_StrMove` the accumulator,
+  `_StrCat` the hoisted record, `_StrCopy` back - if the
+  accumulator resolves to a named string local via
+  `_temp_named_local`, so I added a chain-walk to
+  `sweep_string_op_depths` so the partition sees depth 0x100's
+  string use and names it. The walk made the partition name
+  depth 0x100 as an open string on the *first* pass, which
+  collided with the frame-capacity check in the row and dropped
+  0D57 from 49/49 to 47/49 at the shapes gate (spans 0x0573,
+  0x0C13, 0x0FC7, 0x22FD, 0x3F97, 0x1570, 0x1AD0, 0x273F all
+  failed; the census reports the first). The partition runs
+  before `_emit_span` populates `ctx.frame_ws`, so `temps=512`
+  (two 0x100 workspace levels) excludes depth 0x100 from naming
+  on that pass; the trimmed second pass (sub_sp - 256*ws) is
+  the only pass that could name it, and by then the span has
+  already failed. The TODO's action therefore needs the
+  workspace accounting and the partition to agree in one pass,
+  not a sweep change. Reverted; baseline is 368 passed.
