@@ -12572,9 +12572,8 @@ def test_indexed_ptr_store_reads_disp16_frame_counter():
     """Frames deeper than 7Fh load the counter with `8Bh 0BEh`.
 
     The byte-store row consumes the wide chain, while the table
-    sweep stays disp8-only: a wide chain paired with a table
-    LES by coincidence and widened OTCHLAN's 101-element pointer
-    table at ds:3048h into a 301-element one.
+    sweep stays disp8-only so a chain that merely precedes a
+    table LES cannot inflate the inferred element count.
     """
     from tpdecomp.disasm import Insn, sweep_table_uses
     from tpdecomp.unit_reconstruct import _span_shapes

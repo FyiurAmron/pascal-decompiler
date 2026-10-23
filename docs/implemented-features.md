@@ -130,6 +130,23 @@
   main var section). The direct two-unit probe shows the sibling order; the transitive case in
   `probes/py/linkorder_probe.py` confirms that unit-internal uses do not change it.
 
+- Linked library data stays out of the application record (2026-10-23).
+  A renamed unit keeps its verbatim bytes and links from the provided
+  patched TPU, so its data block is supplied by that link exactly like a
+  built-in library's: its references count as library references, never
+  application ones. The application record can also end *inside* a single
+  filler when a library's own block follows: the trailing filler splits at
+  the first library reference, the application-owned prefix stays declared
+  (TPC places the record's fields contiguously from the base, so the
+  prefix must keep its size) and the foreign-owned suffix keeps the cursor
+  in the model but emits no declaration. Dropping the filler whole would
+  end the record short and pull every linked block behind it down; keeping
+  it whole pushes them up by the library's block size. OTCHLAN: the game's
+  Crt (paragraph 1B4Ch) owns 58EEh..5902h inside 0D57's trailing 2Ch
+  filler, so the record ends at 58EEh, the linked Crt's 14h block lands
+  58EEh..5902h, the System interface starts at 5902h (Input at +0, Output
+  at +100h) and the data segment measures 5B50h, the original's size.
+
 - The var carve lands those per-owner homes (2026-10-17; per-owner rule
   2026-10-19). `_var_carve_partition` in `tpdecomp/project.py` decides every
   cell's home before any emission: cells only the main references own the data

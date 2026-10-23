@@ -103,7 +103,7 @@ def _system_aliases(system_items: Sequence[Tuple[str, int, int]],
     TP 7 lays RandSeed at System base+003Ch. A two-Integer array
     overlaid on `System.RandSeed` names its halves without
     allocating bytes; a unit whose code names them keeps Pascal
-    assignments at the original ds:00C4h/00C6h operands.
+    assignments at the original operand addresses.
     """
     if not system_items or system_range is None:
         return {}, []
@@ -138,9 +138,8 @@ def _trim_system_items(items: Sequence[Tuple[str, int, int]],
     tiles from the System boundary. A tail below the record's
     own base (`base`, the first declared item's offset) is not
     emitted: TPC places the first declaration at the base, so
-    such a filler would shift every cell up (measured on
-    BOMBKI: System span 0002h..0050h, record base 0052h, the
-    tail moved the first cell to 0054h).
+    such a filler would shift every declared cell up by its
+    size.
     """
     kept: List[Tuple[str, int, int]] = []
     system: List[Tuple[str, int, int]] = []
@@ -1960,8 +1959,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # first (see scrub_var_evidence).
         merged = scrub_var_evidence(global_items, merged)
         # A scaled-table counter used by one unit can live in a
-        # foreign owner's filler (17C6 reads a DS word at 0x5870
-        # inside 0D57's block). Declare such a counter as a real
+        # foreign owner's filler. Declare such a counter as a real
         # owner-side cell so guests can name it qualified instead of
         # an ES-relative absolute alias; the carve splits the filler
         # without moving any bytes.
@@ -2148,24 +2146,31 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             if system_seg in bounds:
                 helpers = shape_offsets(
                     mz.image[system_seg * 16:bounds[system_seg] * 16])
+                # A renamed unit keeps its verbatim bytes and links
+                # from the provided patched TPU, so its data block
+                # comes from that link exactly like a library's.
+                # Counting its references as application ones keeps
+                # a trailing filler declared and pushes that linked
+                # block, plus every block behind it, past its
+                # measured address.
                 app_paras = [para for para in code_units
                               if kinds.get(para) == "unit"
-                              and para not in demoted]
+                              and para not in demoted
+                              and para not in renamed]
                 foreign_paras = [para for para in code_units
                                  if kinds.get(para) != "unit"
-                                 or para in demoted]
-                skip_vars, standard_files = _undeclared_data(
-                    data, main_split, main_relocs,
-                    refined_items, app_paras,
-                    foreign_paras, helpers,
-                    (system_seg, system_range))
+                                 or para in demoted or para in renamed]
+                skip_vars, standard_files, refined_items = \
+                    _undeclared_data(
+                        data, main_split, main_relocs,
+                        refined_items, app_paras,
+                        foreign_paras, helpers,
+                        (system_seg, system_range))
                 set_standard_files(standard_files)
         # A per-owner source declares its whole carved data block,
         # so foreign-referenced filler bytes stay in that unit's
         # `var` section. Skipping them (the shared-host model)
-        # shortens the block and moves every later owner's data:
-        # 0D57's filler at ds:031Ch..0C06h alone is 8EAh bytes,
-        # which put 13ED's G5A02 at 50BAh instead of 5A02h.
+        # shortens the block and moves every later owner's data.
         # Standard-file Text entries still drop; TPC links those.
         unit_skip_vars = skip_vars
         if _PER_OWNER_LINK and var_carve is not None \

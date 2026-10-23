@@ -72,11 +72,10 @@ def _deep_scaled_index(instructions: Sequence[Insn], pos: int,
     TPC spells `mov di, word ptr [bp - N]` with the disp8 form
     while N fits; deeper frames use `8Bh 0BEh disp16` (the byte
     loader already reads both). The shared loader stays disp8
-    only: widening the sweep evidence paired one disp16 chain
-    with a table LES by coincidence and turned the 101-element
-    pointer table at OTCHLAN ds:3048h into a 301-element one, so
-    only the statement row that consumes the whole chain reads
-    the wide form.
+    only: its output feeds the table sweeps, where a disp16
+    chain can pair with a table LES by coincidence and inflate
+    the inferred element count. Only the statement row that
+    consumes the whole chain reads the wide form.
     """
     got = _scaled_index(instructions, pos, scope)
     if got is not None:
@@ -8684,7 +8683,7 @@ def reconstruct_linked_unit(
     entries = dict(unit_entries.get(paragraph, {}))
     if extra_entries:
         # Extra publics are observed near entries that the far-call
-        # census misses (e.g. 0D57:P6877, called far from main and
+        # census misses (a unit entry called far from main and
         # reported by the OMF wrapper). Admit only real span starts.
         names = set(entries.values())
         for off, name in sorted(extra_entries.items()):

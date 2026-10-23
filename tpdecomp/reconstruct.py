@@ -11217,21 +11217,22 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
     callers skip text entries by offset and filler entries by
     full-interval containment.
 
-    Returns `(skip, standard)`: the offsets to skip and the
-    measured standard Input/Output pair, which the caller records
-    for the implicit-file rendering (see set_standard_files).
+    Returns `(skip, standard, items)`: the offsets to skip, the
+    measured standard Input/Output pair (which the caller records
+    for the implicit-file rendering, see set_standard_files) and
+    the item list, whose trailing filler may split so a linked
+    library's own data suffix leaves the application record.
 
     A library segment's reference counts only where that library
     actually carries data. The System unit's DGROUP block is
     measured (`_system_data_range`): its code is the stock image
     in every program, so a linear disassembly of it reaches the
-    message strings it embeds, and one such decode spelled
-    `add byte ptr [0xa0d], ch` out of the bytes `00 2e 0d 0a`
-    inside a string - enough to suppress 8EAh bytes of one
-    analyzed binary's layout. `system` carries the paragraph and
-    range: references outside the block cannot be System data, so
-    they never withdraw a filler. Libraries without a measured
-    block (a demoted Crt) keep the plain rule.
+    message strings it embeds, and a decode inside such a string
+    can spell an out-of-block data reference - enough to suppress
+    a large unowned region of the layout. `system` carries the
+    paragraph and range: references outside the block cannot be
+    System data, so they never withdraw a filler. Libraries
+    without a measured block (a demoted Crt) keep the plain rule.
     """
     mz = parse_mz(data)
     main_refs: Set[int] = set()
@@ -11298,15 +11299,40 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
     texts = {off for kind, off, _ in items if kind == "text"}
     pair = _standard_pair(pushed, assigned_direct, data_refs, texts)
     standard |= pair
+    # A trailing filler can end inside a linked library's data
+    # block: library code references its own bytes inside the
+    # filler that closes the application record. Dropping that
+    # filler whole ends the record short and pulls every linked
+    # block behind it down; keeping it pushes them up by the
+    # library's block size. The foreign-owned suffix alone
+    # leaves: the filler splits at the first library reference,
+    # the application-owned prefix stays declared and the dropped
+    # suffix keeps the cursor (so no gap filler re-creates it).
+    clipped = list(items)
+    for pos in range(len(items) - 1, -1, -1):
+        kind, off, size = items[pos]
+        if kind == "text" and off in standard:
+            continue
+        if kind != "filler":
+            break
+        if not any(off <= r < off + size for r in foreign) \
+                or any(off <= r < off + size for r in app_refs):
+            break
+        first = min(r for r in foreign if off <= r < off + size)
+        if first <= off:
+            break
+        clipped[pos:pos + 1] = [(kind, off, first - off),
+                                (kind, first, off + size - first)]
+        break
     skip: Set[int] = set()
-    for kind, off, size in items:
+    for kind, off, size in clipped:
         if kind == "text" and off in standard:
             skip.add(off)
         elif kind == "filler" \
                 and any(off <= r < off + size for r in foreign) \
                 and not any(off <= r < off + size for r in app_refs):
             skip.update(range(off, off + size))
-    return skip, pair
+    return skip, pair, clipped
 
 
 def _span_insns(data: bytes, mz, paragraph: int) -> List[List[Insn]]:

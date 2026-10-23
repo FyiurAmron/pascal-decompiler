@@ -8,8 +8,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. Unpark the demand units
 
-- Match the data tail to the measured layout and drop 13ED's
-  duplicated block (decomposition in the analysis log).
 - Shrink the unit frames to the original sizes.
 - Lower the string chain through its `_StrMove`/`_StrCat`/
   `_StrCopy` steps so the literal is hoisted as a record, not

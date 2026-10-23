@@ -8747,3 +8747,28 @@ and (25, 0) throughout and are omitted.
   passed; full suite 476 passed in 261.27s; BOMBKI smoke 1.68s
   and OTCHLAN 4.17s (baselines 13.0s / 5.1s); BOMBKI stays
   byte-identical.
+
+- Data tail matches the measured layout 2026-10-23. Two ownership
+  rules closed the excess. A renamed unit links from the provided
+  patched TPU, so `app_paras` now excludes it and `foreign_paras`
+  takes it in: the game's Crt (paragraph 1B4Ch) no longer counts
+  as an application consumer of the shared record. And the
+  trailing filler splits at the first library reference instead
+  of dropping whole: `_undeclared_data` returns its (possibly
+  split) item list, and the foreign-owned suffix keeps the cursor
+  without a declaration. With the Crt's 14h block at
+  58EEh..5902h inside 0D57's trailing 2Ch filler, the record now
+  ends at 58EEh, the linked Crt lands on its measured block, the
+  System interface starts at 5902h, and Input/Output read
+  5902h/5A02h - the original's addresses. The link MAP's DATA
+  length reads 5B50h, the original's (SS - data base) size, where
+  it read 5B64h before (the segment boundary had rounded that to
+  5B70h). Public offsets in the rebuild: CheckBreak 58EEh, Input
+  5902h, Output 5A02h, SaveInt75 5B4Ah, Var2 5B4Eh..5B50h, so
+  the System block 5902h..5B50h is the interface 24Ch plus Var2
+  2h that the tail decomposition measured. Ledger: main 40516 ->
+  40517, 0D57 16314 -> 16280, 13ED 13281 -> 13279, 17C6 11223
+  unchanged, Crt.TPU 9. BOMBKI stays byte-identical (its
+  raw-equality test passes in the full suite). Fast subset 367
+  passed (75.65s), full suite 476 passed (258.89s); BOMBKI smoke
+  1.96s and OTCHLAN 4.31s (baselines 13.0s / 5.1s).
