@@ -449,10 +449,11 @@ def test_otchlan_bundle_links_split_units():
         parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1")).segments.items())]
     # Every demand unit compiles, so the link order follows the
     # uses graph (the host's implementation-section edge to 13ED
-    # puts 13ED after it).
+    # puts 13ED after it). The data-segment head is not a unit:
+    # TPDLOW supplies its bytes as typed constants, so no phantom
+    # TPD1CDD code segment sits before the stock System.
     assert order == ["Otchlan", "TPD0CFB", "TPD17C6", "TPD0D57",
-                     "TPD13ED", "Dos", "Crt", "TPD1BAE",
-                     "TPD1CDD", "System"]
+                     "TPD13ED", "Dos", "Crt", "TPD1BAE", "System"]
     # Every source-emitted unit procedure declares the frame
     # the original carries. The declared pad stops at the
     # deepest evidenced local: TPC's own string-expression
@@ -510,6 +511,18 @@ def test_otchlan_bundle_links_split_units():
     original = analyse_unit(original_data, 0x0D57)
     assert len(linked.spans) == len(original.spans) == 49
     assert linked.size == original.size == 26976
+    # The data head the phantom unit used to duplicate comes from
+    # TPDLOW's typed constants: the linked data segment carries
+    # the original's bytes exactly.
+    def data_segment(image: bytes) -> bytes:
+        mz = parse_mz(image)
+        target = max(mz.reloc_targets())
+        size = (mz.ss - target) * 16
+        base = target * 16
+        return mz.image[base:base + size].ljust(size, b"\0")
+    original_segment = data_segment(original_data)
+    assert data_segment(rebuilt["OTCHLAN.EXE"])[:len(original_segment)] \
+        == original_segment
 
 
 def test_otchlan_per_owner_13ed_links(monkeypatch):

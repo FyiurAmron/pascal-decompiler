@@ -2599,6 +2599,20 @@ original 26976 bytes, and the reloc-masked content differences
 drop from 16270 to 16144 (asserted by
 `test_otchlan_bundle_links_split_units`).
 
+## The data-segment head is not a code unit (TP 7.0)
+
+The data segment base is the highest relocation target. A
+relocation-delimited range starting there is the data head, not
+a code segment: data pointers into it make it look referenced.
+The bundle skips such a range when segment qualification calls
+it a unit; a zero filler there keeps its existing merge into
+the preceding host. The head bytes reach the link through
+TPDLOW's typed constants in the real data segment, so dropping
+the range does not lose data - the linked data segment stays
+byte-identical to the original. The OTCHLAN bundle previously
+carried the head as a phantom TPD1CDD code segment; the link
+test pins its absence and the data equality.
+
 ## Probe archive
 
 - The archived compiler probes under `probes/py/` pass a full

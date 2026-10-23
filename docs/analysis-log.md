@@ -8925,3 +8925,22 @@ and (25, 0) throughout and are omitted.
   Matching it needs the loop lowered to Pascal, not another
   chain rule; the TODO bullet is removed as its action is
   complete.
+
+- The data-segment head is not linked as a unit 2026-10-23.
+  OTCHLAN's last relocation-delimited range (1CDDh, 224 bytes) is
+  the data head, not code: the data base is max(reloc_targets)*16
+  and the range starts exactly there, but data pointers into it
+  put it in the referenced set, so reconstruct_bundle linked it
+  as a phantom TPD1CDD code segment duplicating the head. The
+  bundle now skips a non-filler range at or above the data base;
+  a zero filler there keeps its existing merge into the host
+  (BOMBKI's 1D49h tail). Measured on the OTCHLAN bundle:
+  TPD1CDD.PAS/OBJ vanish, the wrappers' uses clauses drop it,
+  the link succeeds, and the segment order becomes Otchlan,
+  TPD0CFB, TPD17C6, TPD0D57, TPD13ED, Dos, Crt, TPD1BAE, System
+  (the stock System moves 1CF1h to 1CE3h, -14 paragraphs). The
+  linked data segment is 23376 bytes, the original's size, and
+  byte-identical to it, so TPDLOW's typed constants supply the
+  head. Every other ledger row is unchanged (0CFB 8, 0D57
+  16144, 13ED 13278, 17C6 11219, TPD1BAE 0, Crt 9), and BOMBKI
+  stays raw-byte-identical.

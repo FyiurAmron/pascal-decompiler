@@ -1329,8 +1329,23 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 
     code_units = {}
     segment_bounds = {}
+    kinds = {segment.paragraph: segment.kind
+             for segment in qualify_segments(data)}
+    # The data segment's base is the highest relocation target (the
+    # same rule `_low_data_unit` uses for its carve). A
+    # relocation-delimited range there is the data head, not code:
+    # data pointers into it make it look referenced, but linking it
+    # as a unit duplicates the head as a code segment (the phantom
+    # TPD1CDD row). TPDLOW carries those bytes as typed constants in
+    # the real data segment; skip the range so it is not emitted. A
+    # zero filler there is not a unit either - it keeps the existing
+    # merge into its host.
+    data_para = max(mz.reloc_targets(), default=0)
     for start_para, end_para in ranges:
         if start_para == mz.cs or start_para not in referenced_segments:
+            continue
+        if start_para >= data_para \
+                and kinds.get(start_para) != "filler":
             continue
         start = start_para * 16
         end = min(end_para * 16, len(mz.image))
@@ -1342,8 +1357,6 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     if not code_units:
         raise ValueError("no relocation-delimited linked code segments found")
 
-    kinds = {segment.paragraph: segment.kind
-             for segment in qualify_segments(data)}
     demoted: Dict[int, str] = {}
     extra_publics: Dict[int, Dict[str, int]] = {para: {} for para in code_units}
     host_of: Dict[int, int] = {}

@@ -8,9 +8,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. Unpark the demand units
 
-- Drop the phantom TPD1CDD unit (its OBJ links the data head as
-  code) once the code paragraphs can be re-based; TPDLOW already
-  supplies those bytes as typed constants.
 - Match the System link subset (item 3, OTCHLAN link identity),
   then verify reloc-masked unit equality for the source-emitted
   0D57, 13ED and 17C6.
