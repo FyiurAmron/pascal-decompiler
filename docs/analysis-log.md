@@ -8864,3 +8864,34 @@ and (25, 0) throughout and are omitted.
   already failed. The TODO's action therefore needs the
   workspace accounting and the partition to agree in one pass,
   not a sweep change. Reverted; baseline is 368 passed.
+
+- A BASM near call needs `near ptr` to keep the 3-byte form
+  2026-10-23. Probe DROP in `probes/py/farcall_probe.py` first
+  established that the linker drops a unit procedure that no
+  code references (frame 10Ah absent) and that `{$Y-}`, `{$Y+}`
+  and `{$L-}` do not change it, while a `call` from inline asm
+  keeps it. Probe CALSP then measured the spelling: the target
+  procedure is declared `far` in the interface, so an
+  unqualified `call Callee` assembles as a 5-byte `9A far`
+  transfer, while `call near ptr Callee` assembles as a 3-byte
+  `E8 rel16` whose displacement targets the callee entry
+  (offset 0 of the unit segment in the probe) - the same size
+  and form as the manual-far idiom's `push cs; call rel16`.
+  Both spellings keep the callee.
+  The `db $E8, lo, hi` form the emitter used for every near
+  call whose target is not a label inside the BASM run wrote
+  the right bytes but left the callee unreferenced, so the
+  linker dropped it. `_asm_block` now renders a near call to a
+  located span start as `call near ptr Pxxxx` and leaves local
+  labels and foreign targets as before. Measured on the
+  OTCHLAN bundle: the linked 0D57 unit carries 49 procedure
+  spans (the original's 49) and its segment is 26976 bytes
+  (the original's 26976), with reloc-masked content diffs
+  16144 against 16270 before the change; the manual-far call
+  at 0D57:27F9 emits `E8 19 25` to the rebuilt P4D1E entry
+  (the displacement differs from the original's `E8 1B 25`
+  because the rebuilt statement run above it is two bytes
+  shorter, not because the target is wrong). The plain
+  `call Pxxxx` spelling used first assembled far, grew the
+  segment to 27136 and raised the diffs to 20557; the probe
+  explains why.

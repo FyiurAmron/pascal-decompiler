@@ -2575,6 +2575,30 @@ The 0D57, 13ED, 17C6 and 0CFB procedures now declare exactly the
 originating frame sizes, asserted by
 `test_otchlan_bundle_links_split_units`.
 
+## Symbolic near calls in BASM (TP 7.0)
+
+A near call inside a BASM run to a located span start of the same
+unit renders as `call near ptr Pxxxx`, the procedure's Pascal
+name, instead of `db $E8, lo, hi`. `near ptr` is required: the
+unit procedures are far-declared, so an unqualified BASM `call
+Pxxxx` assembles as a 5-byte `9A` far transfer, while the
+qualified form emits a 3-byte `E8 rel16` whose displacement
+targets the callee entry (probe CALSP in
+`probes/py/farcall_probe.py`). Both spellings reference the
+callee and keep it through the link; TPC's linker drops a unit
+procedure that no code references (probe DROP). The rule leaves
+a call to a local label inside the run rendering as the label,
+and a call to any other target as data.
+
+The manual-far idiom's `call` half is the main user: when its
+argument pushes cross a nested call, no Pascal-call row matches
+the site, so it stays BASM, and naming the callee is what keeps
+it linked. The OTCHLAN bundle's linked 0D57 unit carries all 49
+original procedure spans this way, its segment sizes to the
+original 26976 bytes, and the reloc-masked content differences
+drop from 16270 to 16144 (asserted by
+`test_otchlan_bundle_links_split_units`).
+
 ## Probe archive
 
 - The archived compiler probes under `probes/py/` pass a full

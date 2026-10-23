@@ -496,6 +496,20 @@ def test_otchlan_bundle_links_split_units():
     dos_seg = next(seg for seg, name in lm.segments.items()
                    if name == "Dos")
     assert lm.resolve(dos_seg, 0x36) == ("Dos", "GetTime")
+    # The linker keeps every unit procedure: a BASM near call to
+    # a same-unit procedure entry names it (`call near ptr
+    # Pxxxx`), so 0D57's P4D1E - reached only from the
+    # manual-far idiom at 0D57:2800, whose arguments cross a
+    # nested call - survives the link like every other procedure
+    # (probe DROP in probes/py/farcall_probe.py measures the
+    # drop). The near qualifier keeps the 3-byte `E8` form, so
+    # the segment sizes to the original's (probe CALSP).
+    unit_d57 = next(seg for seg, name in lm.segments.items()
+                    if name == "TPD0D57")
+    linked = analyse_unit(rebuilt["OTCHLAN.EXE"], unit_d57)
+    original = analyse_unit(original_data, 0x0D57)
+    assert len(linked.spans) == len(original.spans) == 49
+    assert linked.size == original.size == 26976
 
 
 def test_otchlan_per_owner_13ed_links(monkeypatch):
@@ -729,8 +743,11 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     row = next(row for row in rows or [] if row.filename == "Crt.TPU")
     # The paragraph follows the source-emitted units: every
     # demand unit compiles now, so the segment before Crt sizes
-    # to the rebuilt units rather than the original's.
-    assert row.linked_para == 0x1B3B
+    # to the rebuilt units rather than the original's. 0D57
+    # keeps all 49 procedures (the BASM near call to P4D1E
+    # references it) and its segment sizes to the original
+    # 26976 bytes, so Crt follows at this paragraph.
+    assert row.linked_para == 0x1B52
     # The provided TPU links: the segment is the original's size.
     assert row.orig_size == 1568 and row.linked_size == 1568
     sources = {fn[:-4]: c for fn, c in bundle.items()

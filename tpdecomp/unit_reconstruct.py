@@ -407,7 +407,8 @@ def _raw_db(ins: Insn) -> str:
 
 def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
                unit_entries: Dict[int, Dict[int, str]], system_seg: Optional[int],
-               pascal_labels: Optional[Dict[int, str]] = None
+               pascal_labels: Optional[Dict[int, str]] = None,
+               proc_starts: Optional[FrozenSet[int]] = None
                ) -> List[_Line]:
     """One BASM statement as identity-bearing lines.
 
@@ -421,10 +422,21 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
     counts, spans, and branch targets so the Error 124 statement
     metric meters them at the instruction/`db` rates (probes
     COSTASM/COSTDB) instead of the bare-statement floor.
+
+    `proc_starts` lists this unit's located span starts: a near
+    call to one of them renders as `call near ptr Pxxxx` instead
+    of `db` bytes. The qualifier keeps the instruction a 3-byte
+    `E8 rel16` (an unqualified call to a far-declared procedure
+    assembles as a 5-byte `9A`; probe CALSP in
+    `probes/py/farcall_probe.py`), and the reference keeps the
+    callee through the link (probe DROP: an unreferenced unit
+    procedure is dropped). A call inside this run, or to a named
+    Pascal label, keeps the existing label rendering.
     """
     if not insns:
         return []
     pascal_labels = pascal_labels or {}
+    proc_starts = proc_starts or frozenset()
     starts = {ins.addr for ins in insns}
     end = insns[-1].end
     branch_targets = {ins.branch_target for ins in insns
@@ -436,6 +448,25 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
     rendered = dict(labels)
     rendered.update(pascal_labels)
     lines: List[_Line] = [_Line("  asm", stmt=True)]
+
+    def proc_call(ins: Insn) -> Optional[str]:
+        """BASM spelling for a near call to a same-unit procedure.
+
+        `near ptr` is required: an unqualified `call Pxxxx` to a
+        procedure declared far assembles as a 5-byte `9A` far
+        call, while the manual-far idiom carries a 3-byte `E8`
+        (`push cs; call rel16`). Probe CALSP in
+        probes/py/farcall_probe.py measures both spellings; the
+        near form keeps the byte count and still references the
+        callee.
+        """
+        if ins.mnemonic != "call" or len(ins.raw) != 3 or ins.reloc:
+            return None
+        target = ins.branch_target
+        if target is None or target not in proc_starts \
+                or target in rendered:
+            return None
+        return f"call near ptr P{target:04X}"
 
     def rendered_line(ins: Insn) -> _Line:
         return _Line("    " + basm(ins, rendered, system_seg,
@@ -449,6 +480,12 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
     for ins in insns:
         if ins.addr in labels:
             lines.append(_Line(f"    {labels[ins.addr]}:", stmt=True))
+        proc = proc_call(ins)
+        if proc is not None:
+            lines.append(_Line(f"    {proc}", stmt=True,
+                               nbytes=len(ins.raw), insn=ins,
+                               span=(ins.addr, ins.end)))
+            continue
         if ins.mnemonic == "db" or (ins.branch_target is not None
                                      and ins.branch_target not in rendered):
             lines.append(_Line(f"    {_raw_db(ins)}", stmt=True,
@@ -5892,7 +5929,8 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                     used.add(ins.branch_target)
             source_ids.extend(_asm_block(asm_run, ctx.code_units,
                                             ctx.own_entries, ctx.system_seg,
-                                            pascal_labels))
+                                            pascal_labels,
+                                            frozenset(ctx.spans)))
             asm_run.clear()
 
     def emit_range(lo: int, hi: int) -> bool:
@@ -9122,7 +9160,8 @@ def reconstruct_linked_unit(
         # offsets numerically), so cross-unit calls can render
         # against a matching declaration.
         lines = [line.text for line in _asm_block(
-            list(insns), code_units, unit_entries, system_seg)]
+            list(insns), code_units, unit_entries, system_seg,
+            proc_starts=frozenset(starts))]
         procedures.append(procedure)
         headers.append(param_decl_text(slots) if slots is not None else "")
         functs.append(_result_decl_text(slots, insns)

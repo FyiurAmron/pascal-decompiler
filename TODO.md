@@ -8,9 +8,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. Unpark the demand units
 
-- Emit same-segment far calls as Pascal calls, argument pushes
-  crossing a nested call, so TPC regenerates `push cs; call
-  rel16` and the linker keeps the callee.
 - Lower the string chain through its `_StrMove`/`_StrCat`/
   `_StrCopy` steps so the literal is hoisted as a record, not
   folded into `A := A + '...';`.

@@ -3695,6 +3695,42 @@ def test_calldef_opens_chain():
                             {}, 0xD57) is None
 
 
+def test_unit_asm_block_names_same_unit_near_calls():
+    """A near call to a unit procedure renders by name, not as data.
+
+    The manual-far idiom's `call rel16` targets a procedure entry
+    of the same unit. The name is qualified `near ptr` so it stays
+    a 3-byte `E8` like the original (an unqualified call to a
+    far-declared procedure assembles as a 5-byte `9A`; probe CALSP
+    in probes/py/farcall_probe.py), and the reference keeps the
+    callee through the link (probe DROP: an unreferenced unit
+    procedure is absent from the linked EXE). A target outside the
+    located spans, or a local label inside the run, keeps the
+    existing `db`/label rendering.
+    """
+    from tpdecomp.unit_reconstruct import _asm_block
+    pair = [Insn(0x10, b"\x0e", "push", "cs"),
+            Insn(0x11, b"\xe8\x20\x12", "call", "0x1234",
+                 branch_target=0x1234)]
+    texts = [line.text for line in
+             _asm_block(pair, {}, {}, None, None, frozenset({0x1234}))]
+    assert "    call near ptr P1234" in texts
+    assert not any("db $E8" in text for text in texts)
+    assert texts[0] == "  asm" and texts[-1] == "  end;"
+    # Without the procedure set the call stays bytes (the target
+    # is neither a local label nor a named procedure).
+    texts = [line.text for line in
+             _asm_block(pair, {}, {}, None, None, frozenset())]
+    assert any("db $E8" in text for text in texts)
+    # A local target keeps the label rendering.
+    local = [Insn(0x20, b"\xe8\x00\x00", "call", "0x23",
+                  branch_target=0x23),
+             Insn(0x23, b"\xc3", "ret", "")]
+    texts = [line.text for line in
+             _asm_block(local, {}, {}, None, None, frozenset({0x23}))]
+    assert not any("call P0023" in text for text in texts)
+
+
 def test_calldef_chain_renders_call():
     """A call-defined chain renders the call (game 0D57:3E3E).
 
