@@ -8,6 +8,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. OTCHLAN link identity
 
+- Converge the main-procedure and unit renderers into one path
+  (`TPDECOMP_MAIN_PROCS_AS_UNITS`; baseline and plan in
+  `docs/analysis-log.md` 2026-10-25): factor the per-span conversion
+  out of `reconstruct_linked_unit`, give main procedures the frame
+  model and the soft-abort retry, then retire the main-only rows one
+  by one against the per-segment metrics.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so the
   ~2070 raw `call TPDR1BAE + off` sites must all become the Pascal

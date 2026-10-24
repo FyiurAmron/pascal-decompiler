@@ -1514,7 +1514,7 @@ def test_pre_entry_unit_scan_pins(name, hinted, converted,
 
     The unit scanner/renderer, run over a near-procedure
     view of the pre-entry region (the experimental bridge
-    behind TPDECOMP_PREENTRY_UNIT): entry hints are direct
+    behind TPDECOMP_MAIN_PROCS_AS_UNITS): entry hints are direct
     near calls into framed spans; ten of BOMBKI's fourteen
     converted spans are already plain-converted by the main
     path through the same shared recognizers. OTCHLAN's 21
@@ -1576,7 +1576,7 @@ def _splice_applied(data, analysis):
                       if offset not in var_names})
     helpers = shape_offsets(
         mz.image[system_seg * 16:bounds[system_seg] * 16])
-    os.environ.pop("TPDECOMP_PREENTRY_UNIT", None)
+    os.environ.pop("TPDECOMP_MAIN_PROCS_AS_UNITS", None)
     pre_groups, _, _ = _asm_groups(
         data, code_units, None, var_names, None, None, None,
         _byte_arrays(var_items, ""))
@@ -1598,7 +1598,7 @@ def test_bundle_resolves_p_calls():
 
     396E's `P30E2` sites resolve into piece calls (see
     test_splice_resolves_p_calls_into_tpd_piece_calls): no
-    `P30E2(` reference survives. (The TPDECOMP_PREENTRY_UNIT
+    `P30E2(` reference survives. (The TPDECOMP_MAIN_PROCS_AS_UNITS
     flag selects the archived pseudo-unit route, which also
     carries the `(A0: Integer)` splice headers; the shipped
     driver ignores it.) Slow: full reconstruct_bundle without

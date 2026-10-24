@@ -7454,8 +7454,12 @@ def _asm_groups_once(data: bytes,
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     pre_headers: Dict[int, str] = {}
     pre_bases: Dict[int, int] = {}
+    # TPDECOMP_MAIN_PROCS_AS_UNITS: render the main program's
+    # procedures through the unit renderer (scan_pre_entry_spans,
+    # _splice_pre_entry_unit_spans) - the route meant to replace the
+    # main-only rows, off until it matches the default route.
     gated = bool(split.pre_entry
-                 and os.environ.get("TPDECOMP_PREENTRY_UNIT"))
+                 and os.environ.get("TPDECOMP_MAIN_PROCS_AS_UNITS"))
     located: List[Tuple[int, int]] = []
     if split.pre_entry:
         for start, end in _procedure_spans(split.pre_entry):

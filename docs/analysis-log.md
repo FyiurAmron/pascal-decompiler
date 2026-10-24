@@ -9510,3 +9510,39 @@ and (25, 0) throughout and are omitted.
   Result: OTCHLAN main raw TPDR1BAE sites 1542 -> 1414, units unchanged
   (531); every OTCHLAN segment still matches after reloc masking, BOMBKI
   byte-perfect.
+
+- One renderer for main procedures and units: baseline 2026-10-25. The
+  experimental flag TPDECOMP_PREENTRY_UNIT is renamed
+  TPDECOMP_MAIN_PROCS_AS_UNITS (it renders the main program's procedures
+  through the unit renderer: scan_pre_entry_spans presents each framed
+  main procedure to _span_shapes/_emit_span, and
+  _splice_pre_entry_unit_spans pastes the statements back into the main
+  wrapper). Goal: this becomes the only path for main procedures, and
+  the main-only rows (_pre_entry_items' 28 arms over 24
+  _qualify_chunk_* qualifiers, 9 _body_items scan rows) go as their unit
+  equivalents take over; units have 70 attempt_* rows.
+  Baseline on OTCHLAN with the flag (39 entry-hinted procedures): 6
+  convert; rejected: unit-scan-declined 29, no-native-shape 3
+  (130D, 389D, 7F44), literal-run-owned-elsewhere 1 (13E0). The 29
+  declines split into row aborts 19 (write 8, str_eq_local 5, readln 3,
+  assign 1, word_const 1, str_num 1) and the run-order gate 10 (0005,
+  00B1, 0A41, 14DE, 30E2, 40B0, 486F, 8BBA, 8DE0, 9029). Two structural
+  differences from the physical-unit path account for most of it:
+  1. scan_pre_entry_spans never retries with soft_abort; the unit path
+     does (a vetoed row falls back to BASM instead of failing the span).
+     All 19 row aborts are that class.
+  2. The pre-entry context carries no frame model: no frame_locals,
+     frame_caps, op/file/arg depths, no _partition_frame_locals, no
+     `for` books, no result-function handling. Physical units build all
+     of that per span in reconstruct_linked_unit; the bridge builds a
+     bare _SpanCtx. The str_eq_local/readln aborts are frame-local
+     operands with no name.
+  The run-order gate fails the same way on six physical-unit spans
+  (0D57 0C22/0FD6/3FA6, 17C6 157F/1ADF/274E), so it is a shared
+  renderer limit, not a bridge one.
+  Plan: factor the per-span conversion of reconstruct_linked_unit
+  (recovery, result kind, frame books, partition, shapes with the soft
+  retry, link-safety gates, emission, declarations) into one function
+  both callers use, then let the main route take over procedure by
+  procedure, gated on the per-segment metrics (masked diffs, shift
+  events, raw TPDR1BAE sites) never getting worse.

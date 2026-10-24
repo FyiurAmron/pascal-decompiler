@@ -993,7 +993,7 @@ The per-stage record lives in docs/analysis-log.md.
 
 The unit statement backend can decode main-segment
 pre-entry procedure bodies, behind the
-TPDECOMP_PREENTRY_UNIT flag (off by default; verdict
+TPDECOMP_MAIN_PROCS_AS_UNITS flag (off by default; verdict
 PARTIAL, see analysis-log 2026-10-12).
 scan_pre_entry_spans builds a near-procedure view of
 the pre-entry region - framed spans from
