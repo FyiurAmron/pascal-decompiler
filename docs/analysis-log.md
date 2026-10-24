@@ -9254,3 +9254,21 @@ and (25, 0) throughout and are omitted.
   only its TextColor conversions remain. The two-byte helper-call offset
   item is folded into the TPD0D57 far-call offset item (same 2-3 byte
   low call targets), and the System-subset and UpCase items are merged.
+
+- String `or` chains render as one `if` in chunks 2026-10-24 (OTCHLAN
+  main, the 095B entry above). _or_cond_sites finds disasm.or_chain
+  heads (earliest start per then-part/join pair) and
+  _qualify_chunk_or_sites renders `if (S = 'a') or ... then` when every
+  rung names a string variable and a known record, no outside jump lands
+  inside, and the chain and body sit in one span; a chain only takes
+  over when all its rungs already qualified as single chunk compares, so
+  the literal hoisting stays exact. The arm runs ahead of the
+  single-compare arms (a chain nested in a committed body, like 09C8
+  inside 098B, would otherwise open as one compare). Four chains convert
+  on OTCHLAN (098B, 09C8, 2EA7, 83CD); BOMBKI byte-perfect and unchanged.
+  OTCHLAN main: masked diffs 87 -> 83; left are the 82 TPD0D57 far-call
+  offset bytes and one jcc at 3014. 3014 is the exit of
+  `repeat ReadLn(S) until (S = 'm') or (S = 'k')` (2FD7..3016: `je
+  EXIT ; jne TOP`), which the render reads as an empty
+  `if (S <> 'm') and (S = 'k') then begin end;` - a string repeat-until
+  `or` shape, not handled yet.

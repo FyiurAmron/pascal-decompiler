@@ -1380,6 +1380,84 @@ def _owned_cond_literals(chunk_conds: Dict[int, Tuple[str, int, int]],
     return owned
 
 
+def _or_cond_sites(data: bytes, relocs: Set[int],
+                   helpers: Dict[int, HelperShape]
+                   ) -> Dict[int, Tuple[List[Tuple[int, int]], int, int, int]]:
+    """String-equality `or` chains of a pre-entry (see disasm.or_chain).
+
+    A later rung of a chain also starts a valid shorter chain, so
+    only the earliest start per (then-part, join) pair is kept: that
+    is the head whose rungs the compiler actually threaded.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    best: Dict[Tuple[int, int], Tuple[int, tuple]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = or_chain(group, n, helpers)
+            if got is None:
+                continue
+            key = (got[1], got[2])
+            addr = group[n].addr
+            if key not in best or addr < best[key][0]:
+                best[key] = (addr, got)
+    return {addr: got for addr, got in best.values()}
+
+
+def _qualify_chunk_or_sites(
+        sites: Dict[int, Tuple[List[Tuple[int, int]], int, int, int]],
+        string_names: Dict[int, str], literals: Dict[int, bytes],
+        targets: Set[int], spans: list
+        ) -> Dict[int, Tuple[List[str], int, int, int]]:
+    """String `or` chains safe to render as one `if` in chunks.
+
+    `if (S = 'a') or (S = 'b') or (S = 'c') then BODY` lowers to
+    `je BODY` for every disjunct but the last and `jne END` for the
+    last (probe SOC3 in probes/py/strorchain_probe.py). Rendered one
+    compare at a time instead, the nested blocks close past BODY and
+    TPC retargets the early jumps. A chain converts when every
+    disjunct names a string variable and a known record, no jump but
+    the chain's own lands inside it, the chain and its body sit in
+    one procedure span, and the folded header fits TPC's 127-column
+    limit. Returns {addr: (folded header lines, byte length,
+    then-part, join)}.
+    """
+    from .unit_reconstruct import _fold_call
+    qualified: Dict[int, Tuple[List[str], int, int, int]] = {}
+    for addr, (disjuncts, head, join, length) in sites.items():
+        if any(addr < t < addr + length for t in targets):
+            continue
+        if not any(s0 <= addr and join < s1 for s0, s1 in spans):
+            continue
+        parts = []
+        for var_off, literal in disjuncts:
+            if var_off not in string_names or literal not in literals:
+                break
+            parts.append(f"({string_names[var_off]} = "
+                         f"{_pas_string_literal(literals[literal])})")
+        else:
+            folded = _fold_call("  if ", parts, " then", " or")
+            if not any(len(line) > 127 for line in folded):
+                qualified[addr] = (folded, length, head, join)
+    return qualified
+
+
+def _or_rungs(pre_insns, addr: int, length: int) -> Set[int]:
+    """Start addresses of an `or` chain's string compares (8 insns each)."""
+    for insns in pre_insns.values():
+        for n, insn in enumerate(insns):
+            if insn.addr != addr:
+                continue
+            starts, total, k = set(), 0, n
+            while k < len(insns) and total < length:
+                if insns[k].raw[:1] == b"\xbf" and k + 3 < len(insns) \
+                        and insns[k + 1].raw == b"\x1e":
+                    starts.add(insns[k].addr)
+                total += len(insns[k].raw)
+                k += 1
+            return starts
+    return set()
+
+
 def _qualify_chunk_cond_sites(
         cond_sites: Dict[int, Tuple[int, int, int, int, str]],
         string_names: Dict[int, str], literals: Dict[int, bytes],
@@ -4711,6 +4789,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_ariths: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_shapes: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      or_ands: Optional[Dict[int, Tuple[Tuple[str, ...], int, int, int]]] = None,
+                     chunk_ors: Optional[Dict[int, Tuple[List[str], int, int, int]]] = None,
                      exit_pairs: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      exits: Optional[Dict[int, Tuple[int, int]]] = None
                      ) -> List[_Line]:
@@ -5015,6 +5094,41 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     sub = emit_one(sub, True)
                 lines.append(_Line("  end;", stmt=True))
                 return sub
+            wor = chunk_ors.get(i.addr) if chunk_ors else None
+            if wor is not None:
+                # String `or` chains in chunks: one `if (..) or (..)
+                # then` header over the whole chain, so every early
+                # rung keeps its jump to the then-part (see
+                # _qualify_chunk_or_sites). The body must run from
+                # the then-part to the join without a procedure end.
+                # Ahead of the single-compare arms: a chain nested in
+                # a committed body would otherwise open as one.
+                folded, length, head, join = wor
+                sub, total = idx, 0
+                while sub < len(insns) and total < length:
+                    total += len(insns[sub].raw)
+                    sub += 1
+                end = sub
+                procedural = total == length and end < len(insns) \
+                    and insns[end].addr == head
+                while procedural and end < len(insns) \
+                        and insns[end].addr < join:
+                    if insns[end].mnemonic in ("ret", "retf", "lret",
+                                               "iret"):
+                        procedural = False
+                    end += 1
+                if procedural and end < len(insns) \
+                        and insns[end].addr == join:
+                    lines.append(_Line(folded[0], nbytes=length,
+                                       stmt=True,
+                                       span=(i.addr, i.addr + length)))
+                    lines.extend(_Line(line, cont=True)
+                                 for line in folded[1:])
+                    lines.append(_Line("  begin", stmt=True))
+                    while sub < end:
+                        sub = emit_one(sub, True)
+                    lines.append(_Line("  end;", stmt=True))
+                    return sub
             csite = conds.get(i.addr) if usable else None
             if csite is not None and csite[0] in string_names \
                     and csite[1] in literals:
@@ -6929,6 +7043,15 @@ def _asm_groups_once(data: bytes,
             cond_hoisted = _owned_cond_literals(
                 chunk_conds, cond_sites, pre_insns,
                 hoisted | write_hoisted)
+            # String `or` chains take over their rungs' single
+            # compares only when every rung already qualified as one
+            # (so the literal hoisting above stays exact).
+            chunk_ors = {
+                addr: site for addr, site in _qualify_chunk_or_sites(
+                    _or_cond_sites(split.pre_entry, pre_entry_relocs,
+                                   helpers),
+                    string_names, literals, targets, spans).items()
+                if _or_rungs(pre_insns, addr, site[1]) <= set(chunk_conds)}
             # Numeric Reads qualify the same way (modeled Word
             # destination, Text file), and the LongInt div-assign
             # needs a modeled LongInt destination and Integer
@@ -7010,7 +7133,8 @@ def _asm_groups_once(data: bytes,
             randoms=random_pre_sites, arrays=arrays,
             trivial=trivial_pre_sites,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
-            chunk_conds=chunk_conds, chunk_nums=chunk_num_conds,
+            chunk_conds=chunk_conds, chunk_ors=chunk_ors,
+            chunk_nums=chunk_num_conds,
             chunk_reads=chunk_reads, chunk_assigns=chunk_assigns,
             plain_lsubrands=plain_lsubrands,
             chunk_funcalls=chunk_funcalls,
@@ -7050,7 +7174,7 @@ def _asm_groups_once(data: bytes,
         randoms=random_pre_sites, chunk_writes=chunk_writes,
         trivial=trivial_pre_sites,
         chunk_stmts=chunk_write_stmts,
-        chunk_conds=chunk_conds,
+        chunk_conds=chunk_conds, chunk_ors=chunk_ors,
         chunk_nums=chunk_num_conds,
         chunk_reads=chunk_reads,
         chunk_assigns=chunk_assigns,

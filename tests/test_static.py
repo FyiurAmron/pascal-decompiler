@@ -8062,8 +8062,10 @@ def test_no_bare_gotos_in_reconstruction(
     # 140 before the counted-loop fusion; each of its 7 loops drops
     # its `goto T` and its `if ... then goto L` (see _fuse_for_loops);
     # the two unfused numeric twins (ADD4/BA4C) went back to asm (see
-    # _dissolve_twins).
-    assert count(otchlan_text) == 124
+    # _dissolve_twins); the 095B string `or` chain no longer spells
+    # its early rungs as `if S = 'x' then goto L09BE;` (see
+    # _qualify_chunk_or_sites).
+    assert count(otchlan_text) == 123
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -12976,3 +12978,18 @@ def test_every_recovered_ret_n_span_owns_its_header(otchlan_bundle):
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert len(re.findall(r"^procedure TPD_CODE_PREFIX_[0-9A-F]{2}\(",
                           text, re.M)) == 21
+
+
+def test_string_or_chains_render_as_one_if(otchlan_bundle):
+    """A string `or` chain in a chunk renders as one `if ... or ... then`.
+
+    `if (S = 'a') or (S = 'b') or (S = 'c') then BODY` lowers to `je
+    BODY` per early rung and `jne END` for the last (probe SOC3 in
+    probes/py/strorchain_probe.py); nested single compares close
+    past BODY and TPC retargets the early jumps.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("if (G0216 = 'kopalnia.are') or (G0216 = 'podzamk.are') "
+            "or (G0216 = 'podzskul.are') then begin") in text
+    assert "if (G0216 = 'ogrj.are') or (G0216 = 'miasto.are') then begin" \
+        in text
