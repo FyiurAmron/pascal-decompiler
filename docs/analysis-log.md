@@ -9234,3 +9234,23 @@ and (25, 0) throughout and are omitted.
   63F7); the other 5 are jcc displacements at 099A/09AB/09D7 (the 095B
   string chain: the rebuild jumps to 09F6 instead of 09BE/09EA), 3014
   and 83DC.
+
+- The 095B string chain is an `or` 2026-10-24 (open). The chunk renderer
+  nests `if S <> 'kopalnia.are' then begin if S <> 'podzamk.are' then
+  begin if S = 'podzskul.are' then begin` and the blocks close past the
+  body at 09BE, so TPC retargets the first two `je` from 09BE to 09F6
+  (3 of the 5 non-call diff bytes; 09D7 is the inner chain of the same
+  shape). probes/py/strorchain_probe.py SOC3: `if (S = 'a') or (S = 'b')
+  or (S = 'c') then BODY` lowers to exactly `je BODY ; je BODY ; jne
+  END`, so the fix is string guards in the or-chain recognizer
+  (or_ands_chain only takes num/arith guards today). Not done yet.
+
+- TODO pruned to action items 2026-10-24. Dropped as done: the anchored
+  short-string records in the named pre-entry gaps (00B1/013A/0399/13E0/
+  899E pool through dead statements since the ret-N cut) and the main
+  segment shift-class list of the earlier measurement (sized frames,
+  jne/je flips, 130D/148E/1ABF/23BA blocks; the main now has no shifts).
+  4CBD sized-frame support is in (the span owns its `(A0: Byte)` header);
+  only its TextColor conversions remain. The two-byte helper-call offset
+  item is folded into the TPD0D57 far-call offset item (same 2-3 byte
+  low call targets), and the System-subset and UpCase items are merged.

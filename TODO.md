@@ -6,68 +6,59 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ## Remaining work
 
-### 1. Unpark the demand units
+### 1. OTCHLAN link identity
 
-- Match the System link subset (item 3, OTCHLAN link identity),
-  then verify reloc-masked unit equality for the source-emitted
-  0D57, 13ED and 17C6.
-- Pull the System block 44 (UpCase) for the whole-image subset.
+- Render the 095Bh string `or` chain as one `if (S = 'a') or ... then`
+  (string guards in `or_ands_chain`; `probes/py/strorchain_probe.py`).
+- Find the cause of the jcc displacement diffs at 3014h and 83DCh.
+- Fix the TPD0D57 far-call offsets that land 2-3 bytes low (82 bytes
+  of the main segment's masked diff).
+- Match the game's System link subset so StrEqual/StackCheck land at
+  0B5Bh/0530h, and pull System block 44 (UpCase).
+- Rebase `Crt1` and the init-section far-call entries to the original
+  paragraphs.
+- Verify reloc-masked unit equality for 0D57, 13ED and 17C6, then
+  unpark them.
+- Add a `slow` ratchet test: per-segment size delta and masked diffs
+  may only go down.
+- Close the whole-image diff and gate on raw equality.
 
-### 2. Stabilize source coverage
-
-#### 2a. Hoisting and short strings
+### 2. Source coverage
 
 - Implement `str_eq`-family hoisting in `_plain_spans`.
-- Admit anchored short-string records in the named pre-entry gaps
-  (`00B1`/`013A`/`0399`/`13E0`/`899E`).
-
-#### 2b. Carve and Insert
-
 - Implement the 30E2 Insert row.
 - Implement 016E carving and byte pairs.
-- Implement global word-carve rows for `016E`, `55D9`, and `5DDE`.
-
-#### 2c. Calls and dataflow
-
-- Add a caller-locals row for Boolean call-condition bodies whose transfers
-  pass the join.
-- Add a caller-side near-call row for unit-side params, 2+-push sites, and
-  ret-N callers.
-- Find a reproducing source form for threaded dests without pushed src (5DDE).
-
-#### 2d. Main-span coverage
-
-- Implement 4CBD sized-frame support and convert its 44 TextColor sites.
+- Implement global word-carve rows for 016E, 55D9 and 5DDE.
+- Add a caller-locals row for Boolean call-condition bodies whose
+  transfers pass the join.
+- Add a caller-side near-call row for unit-side params, 2+-push sites
+  and ret-N callers.
+- Find a reproducing source form for threaded dests without a pushed
+  src (5DDE).
+- Convert the remaining 4CBD TextColor sites.
 - Implement main-decoder call-with-arguments rendering.
 - Implement the converted-lines report.
-
-#### 2e. Statement patterns
-
 - Implement the plain-piece record/hoist machinery.
 - Convert the plain-piece numeric/LongInt if sites.
 - Implement unit-gotoif machinery, a byte kind for byte chains, and
   computed-compare support to convert loops escaping their outers.
 
-### 3. OTCHLAN link identity
+### 3. Polish
 
-- Rebase `Crt1` and the init-section far-call entries to the original
-  paragraphs.
-- Match the game's System link subset so StrEqual/StackCheck land at
-  0B5Bh/0530h.
-- Remove the remaining two-byte helper-call offsets.
-- Close the whole-image diff and gate on raw equality.
-
-### 4. Polish and future work
-
-- Convert the remaining near-jump sites to `jmp near ptr` (`745Ch`, 14+3
-  OTCHLAN, 10 BOMBKI body sites, `501Ah` shared targets, OTCHLAN `053F/Exx`
-  groups). Blocker: the BOMBKI main has ~3 lines of Error 124 headroom
-  and each converted site costs ~1; recalibrate the body cap from
+- Convert the remaining near-jump sites to `jmp near ptr`. Blocker:
+  the BOMBKI main has ~3 lines of Error 124 headroom and each site
+  costs ~1; recalibrate the body cap from
   `probes/py/costplabel_probe.py` or free room first.
-- Find a fold for the fused je-over single heads (BOMBKI 73CAh class) that
-  preserves the string-cond body diff.
-- Find a guard-polarity-preserving spelling for the `872Eh` compound-if
+- Find a fold for the fused je-over single heads (BOMBKI 73CAh class)
+  that preserves the string-cond body diff.
+- Find a guard-polarity-preserving spelling for the 872Eh compound-if
   guards.
+- Replace the dead-statement literal pooling (`if False then
+  Write(...)`) with a spelling closer to the original source, if one
+  exists.
+
+## Future work (parked)
+
 - Implement full TP 5.5 support: synthetic var section, OMF bundle with
   linkable far calls, and statement conversion.
 - Add TPC 5.5 probes for every codegen shape used.
