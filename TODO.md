@@ -8,7 +8,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. OTCHLAN link identity
 
-- Fix the TPD0D57 frame-temp depths at 05A7h, 2749h and 6726h.
+- Fix the TPD0D57 frame-temp depths at 05A7h and 2749h.
 - Match the game's System link subset so StrEqual/StackCheck land at
   0B5Bh/0530h, and pull System block 44 (UpCase).
 - Rebase `Crt1` and the init-section far-call entries to the original

@@ -1289,14 +1289,17 @@ def _bool_result_idiom(instructions: Sequence[Insn]) -> bool:
     """Boolean-result exit idiom at a body end, else False.
 
     The last body instruction reloads AL from a frame local
-    (`mov al, [bp-N]`), and the same local receives both 0
-    and 1 immediate stores earlier in the body (probe FB
-    in probes/py/funcres_probe.py: TPC materializes a Boolean
+    (`mov al, [bp-N]`), and the same local receives only 0/1
+    immediate stores earlier in the body (probe FB in
+    probes/py/funcres_probe.py: TPC materializes a Boolean
     function result through a byte temp, exactly like Word
     through a word temp, while procedures never reload a
-    0/1-only local into AL at teardown). Relocated
-    instructions never match; a function that only ever
-    returns one value stays a procedure.
+    0/1-only local into AL at teardown). A one-sided body
+    (`if C then F := True;`, only the 1 store) is a function
+    too: TPC lays its result word above the value-string
+    copies exactly as for the two-sided one (probe FRBT in
+    probes/py/funcreload_probe.py, OTCHLAN 0D57:6710).
+    Relocated instructions never match.
     """
     if len(instructions) < 3:
         return False
@@ -1319,7 +1322,7 @@ def _bool_result_idiom(instructions: Sequence[Insn]) -> bool:
         elif ins.raw[:2] == b"\xc6\x86" and len(ins.raw) == 5 \
                 and ins.raw[2:4] == disp:
             seen.add(ins.raw[4])
-    return 0 in seen and 1 in seen
+    return bool(seen) and seen <= {0, 1}
 
 
 def _result_decl_text(slots: Tuple, instructions: Sequence[Insn]

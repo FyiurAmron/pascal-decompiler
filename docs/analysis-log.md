@@ -9327,3 +9327,12 @@ and (25, 0) throughout and are omitted.
   when a call operand's result temp sits deeper than the chain temp.
   TPD0D57 masked diffs 14 -> 4 (05A7, 2749, 6726: other temp-depth
   cases, plus one).
+
+- One-sided Boolean results 2026-10-24 (OTCHLAN 0D57:6710). The exit
+  idiom rule wanted both 0 and 1 stores into the reloaded byte, so a
+  `if C then F := True;` body stayed a procedure and its value-string
+  copy landed at [bp-100h] instead of [bp-102h]. probes/py/
+  funcreload_probe.py FRBT: a one-sided Boolean function lays the result
+  word above the copy exactly like the two-sided one. _bool_result_idiom
+  now accepts any non-empty 0/1 store set. TPD0D57 masked diffs 4 -> 2
+  (05A7, 2749 left); BOMBKI byte-perfect and unchanged.

@@ -13052,3 +13052,15 @@ def test_deeper_call_temps_spell_concat(otchlan_bundle):
     text = otchlan_bundle["TPD0D57.PAS"]
     assert "G15DA := Concat(G15DA, P6912(L1558), ';');" in text
     assert "G14DA := G14DA + P6912(" not in text
+
+
+def test_one_sided_boolean_result_declares_function(otchlan_bundle):
+    """A body that only stores 1 into its reloaded byte is a Boolean function.
+
+    TPC lays the result word above the value-string copy either way
+    (probe FRBT in probes/py/funcreload_probe.py), so OTCHLAN
+    0D57:6710 (`if L <> 0 then F := True`) copies its string to
+    [bp-102h], not [bp-100h].
+    """
+    text = otchlan_bundle["TPD0D57.PAS"]
+    assert "function P6710(A0: string): Boolean;" in text
