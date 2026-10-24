@@ -9616,3 +9616,11 @@ and (25, 0) throughout and are omitted.
   unchanged on both artifacts. With the flag BOMBKI splices 5 (2396,
   43A5, 5C36, 7D80, 872E), byte-perfect: no BOMBKI span is held back
   by the ratchet any more. OTCHLAN still splices 12, 0 masked diffs.
+  Step 6 (same day): the splice takes plain pieces (`$S-` procedures
+  whose frame and epilogue _mark_plain already dropped): their lines
+  end two bytes before the span, the replacement drops the head lines
+  and keeps the plain flag. With the flag BOMBKI splices 14 of 19
+  (adds 39BE, 3E8E, 4ADD, 4F53, 51C3, 548A, 571E, 5923, 68BC), main
+  61.4% -> 74.4% Pascal (asm lines 1354 -> 759), byte-perfect; OTCHLAN
+  13 (adds 396E), 14.0% -> 14.2%, 0 masked diffs. Default output
+  unchanged.

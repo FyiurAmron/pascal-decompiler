@@ -10,7 +10,7 @@ import os
 import re
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import (TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Optional,
                     Sequence, Set, Tuple, Union)
@@ -11294,6 +11294,15 @@ def _splice_pre_entry_unit_spans(
         if candidate.params:
             allowed_ends = (candidate.end - 3, candidate.end - 1,
                             candidate.end)
+        plain = bool(group[0].plain)
+        if plain:
+            # A plain piece already lost its `55 8B E5` frame and
+            # `5D C3` epilogue (_mark_plain: TPC regenerates both
+            # for a plain procedure), so its lines end two bytes
+            # before the span end.
+            if candidate.has_params or candidate.sized_frame:
+                continue
+            allowed_ends = (candidate.end - 2,)
         if lo < candidate.run_start or hi not in allowed_ends:
             continue
         if any(start != candidate.start
@@ -11337,6 +11346,8 @@ def _splice_pre_entry_unit_spans(
             continue
         head = []
         for line in group:
+            if plain and line.span is not None:
+                break
             if line.span is not None:
                 if line.span[0] < candidate.start:
                     # A const-run record: the unit statements
@@ -11374,11 +11385,11 @@ def _splice_pre_entry_unit_spans(
         # tail: declared parameters regenerate the callee-cleaned
         # epilogue (every PARAM corpus routine ends
         # `mov sp,bp / pop bp / ret N` from its header alone).
-        whole = candidate.sized_frame or bool(candidate.params)
+        whole = candidate.sized_frame or bool(candidate.params) or plain
         tail = [] if whole else [
             line for line in group if line.span is not None
             and candidate.end - 2 <= line.span[0] < candidate.end - 1]
-        if not head or (not tail and not whole):
+        if (not head and not plain) or (not tail and not whole):
             continue
         label_at = dict(candidate.labels)
         replacement = list(head)
@@ -11421,6 +11432,11 @@ def _splice_pre_entry_unit_spans(
             # main-only rows; the spans it loses name the rows it
             # still lacks.
             continue
+        if plain:
+            # The piece stays plain: its first line carries the
+            # flag the emitter reads (see _mark_plain).
+            replacement = [replace(replacement[0], plain=True)] \
+                + replacement[1:]
         backup.setdefault(index, list(groups[index]))
         groups[index][:] = replacement
         applied.add(candidate.start)
