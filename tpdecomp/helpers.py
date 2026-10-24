@@ -204,6 +204,12 @@ _SHAPES_MASKED = [
      "Eof(f) scan: file pointer in, 1Ah/terminator probe, retf 4"
      " (probe probes/py/eof_probe.py: the Eof arm at block19+0Fh;"
      " Eoln/SeekEoln stay separate dispatch entries)."),
+    # Block 44 (UpCase): the whole body fits the window and holds
+    # no relocated word (probe probes/py/upcase_probe.py: the same
+    # bytes in a 7.01 link and the game's System).
+    ("8bdc368a47043c6172063c7a77022c20",
+     "ffffffffffffffffffffffffffffffff", "upcase", 2, False,
+     "UpCase(c): the char pushed as a word, result in al, retf 2"),
     # Block 34's Real wrappers call block 33 with a relocated
     # near displacement; the fixed skeleton around each call is
     # enough to name the entry (probe probes/py/real_probe.py).

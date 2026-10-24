@@ -13126,3 +13126,19 @@ def test_link_order_fix_reorders_only_the_misplaced_window():
     assert "implementation\nuses TPD17C6, TPD0D57, Crt;" \
         in sources["TPD13ED.PAS"]
     assert sources["TPD17C6.PAS"] == units["TPD17C6.PAS"]
+
+
+def test_upcase_helper_and_global_sites(otchlan_bundle):
+    """System block 44 is UpCase, and global `X := UpCase(X)` sites convert.
+
+    The fingerprint holds the whole 16-byte body (no relocated word;
+    probe probes/py/upcase_probe.py, the same bytes in a 7.01 link and
+    the game's System). TPC gives a Char, a string index and a cast
+    byte the same `mov al, X ; push ax ; call UpCase ; mov X, al`
+    (UC1..UC5), so the OTCHLAN ShortInt cells render through casts.
+    """
+    from tpdecomp.helpers import helper_shape
+    body = bytes.fromhex("8bdc368a47043c6172063c7a77022c20")
+    assert helper_shape(body, 0).name == "upcase"
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "B0D39 := ShortInt(UpCase(Char(B0D39)));" in text

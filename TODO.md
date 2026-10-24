@@ -8,11 +8,14 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. OTCHLAN link identity
 
-- Link the program against the extracted System (TPD1BAE) instead of
-  TPC's own: the stock System lands at 1CDDh (4832 bytes) and 4440
-  relocated words name it instead of 1BAEh. Match the game's System
-  link subset so StrEqual/StackCheck land at 0B5Bh/0530h, and pull
-  System block 44 (UpCase).
+- Stop linking the extracted System (TPD1BAE), then demote it. Source
+  cannot name a System helper (`probes/py/sysname_probe.py`), so the
+  ~2070 raw `call TPDR1BAE + off` sites must all become the Pascal
+  statements TPC lowers to them; the stock System already comes out
+  byte-identical to the game's. Census by helper in
+  `docs/analysis-log.md` (2026-10-24): io_check, str_eq, str_insert
+  and the Write/ReadLn helpers dominate. The Crt OBJ's TPDR1BAE
+  external goes with the Crt item below.
 - Close the 9 Crt content bytes at 1B525h.
 - Rebase `Crt1` and the init-section far-call entries to the original
   paragraphs.

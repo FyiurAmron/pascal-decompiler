@@ -18,6 +18,7 @@ from .detect import Artifact, detect
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
 from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
+                     upcase_assign,
                      long_cond,
                      byte_add_word, byte_const_assign, byte_self_arith,
                      byte_expr_word, or_ands_chain,
@@ -961,6 +962,55 @@ def _word_const_sites(data: bytes, relocs: Set[int]
             if got is not None:
                 sites[ins.addr] = (got[0], got[1], len(ins.raw))
     return sites
+
+
+def _upcase_sites(data: bytes, relocs: Set[int],
+                  helpers: Dict[int, HelperShape]
+                  ) -> Dict[int, Tuple[int, int]]:
+    """Global `X := UpCase(X)` sites of a pre-entry: (offset, length).
+
+    The disasm.upcase_assign shape over a data byte (frame bytes
+    need a frame model the main pieces do not have).
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple[int, int]] = {}
+    for _, group in sorted(insns.items()):
+        for n in range(len(group)):
+            got = upcase_assign(group, n, helpers)
+            if got is not None and got[0] == "mem":
+                sites[group[n].addr] = (got[1], got[2])
+    return sites
+
+
+def _qualify_chunk_upcase_sites(
+        sites: Dict[int, Tuple[int, int]],
+        var_names: Dict[int, Tuple[str, str]],
+        targets: Set[int], spans: list,
+        plain: Set[int]
+        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
+    """`X := UpCase(X)` stores safe to convert in chunks.
+
+    UpCase takes and returns a Char, and TPC gives a Char, a
+    string index and a cast Byte/ShortInt the same bytes (probe
+    UC1..UC5 in probes/py/upcase_probe.py), so a byte or ShortInt
+    cell renders through casts.
+    """
+    plain_ranges = [s for s in spans if s[0] in plain]
+    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
+    for addr, (offset, length) in _qualify_shape_sites(
+            sites, targets, spans).items():
+        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
+            continue
+        entry = var_names.get(offset)
+        if entry is None or entry[1] not in ("byte", "shortint"):
+            continue
+        cast = "Byte" if entry[1] == "byte" else "ShortInt"
+        statement = (f"  {entry[0]} := {cast}(UpCase(Char("
+                     f"{entry[0]})));")
+        if len(statement) > 120:
+            continue
+        qualified[addr] = ((statement,), length, ())
+    return qualified
 
 
 def _byte_const_sites(data: bytes, relocs: Set[int]
@@ -7045,6 +7095,10 @@ def _asm_groups_once(data: bytes,
                     _qualify_chunk_byte_const_sites(
                         _byte_const_sites(split.pre_entry,
                                           pre_entry_relocs),
+                        var_names or {}, targets, spans, plain_spans),
+                    _qualify_chunk_upcase_sites(
+                        _upcase_sites(split.pre_entry,
+                                      pre_entry_relocs, helpers),
                         var_names or {}, targets, spans, plain_spans),
                     _qualify_chunk_word_zero_sites(
                         _word_zero_sites(split.pre_entry,

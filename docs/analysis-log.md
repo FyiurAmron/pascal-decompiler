@@ -9392,3 +9392,34 @@ and (25, 0) throughout and are omitted.
   bytes, so 4440 relocated words name 1CDDh instead of 1BAEh, 6 name the
   data segment (1E0Bh vs 1CDDh), and 9 Crt bytes at 1B525h differ (the
   known Crt content diffs). That is the System link subset item.
+
+- System helpers cannot be named from source 2026-10-24 (the TPD1BAE
+  demotion blocker). The extracted System stays linked because ~2070 raw
+  `call TPDR1BAE + off` asm sites (OTCHLAN main 1545, 0D57 260, 13ED
+  148, 17C6 119, 0CFB 4; 35 offsets) and the Crt OBJ's TPDR1BAE external
+  resolve only against its OBJ. probes/py/sysname_probe.py (7.0): BASM
+  cannot call a System routine by name (`call UpCase`, `call
+  System.UpCase`: Error 160), `@UpCase` is no address (Error 88), and
+  helper names do not exist (`StrEqual`: Error 3; `System.@StrEqual`:
+  Error 82). So every such site has to become the Pascal statement TPC
+  lowers to that helper; there is no spelling that keeps it asm against
+  the implicit System. Census by helper (fingerprinted names; `?` is not
+  catalogued yet): io_check 292, str_eq 263, str_insert 191,
+  text_write_str 140, int_to_real 128, text_writeln 119, text_readln
+  117, text_read_str 82, str_append 64, text_write_long 57, str_copy_fn
+  56, real_trunc 54, real_mul 52, ?1299 45, str_copy 43, real_div 38,
+  ?0530 (StackCheck) 37, ?109F 35, text_read_int 34, str_of_long 29,
+  random_limit 27, file_assign 23, ?0C12 22, file_close 22,
+  file_open_reset 21, text_write_char 20, ?115E 18, file_open_rewrite
+  13, upcase 13, str_of_char 7, others 11.
+- UpCase (System block 44) 2026-10-24. probes/py/upcase_probe.py
+  (UC1..UC5): `S[1] := UpCase(S[1])`, `C := UpCase(C)` and the
+  Byte/ShortInt casts all compile to `mov al, X ; push ax ; call UpCase
+  ; mov X, al`, and the 16-byte body matches the game's System block at
+  12CAh exactly. New `upcase` helper fingerprint, disasm.upcase_assign,
+  and a chunk row for global byte cells: OTCHLAN 3941..3943 now read
+  `B0D39 := ShortInt(UpCase(Char(B0D39)));` (three sites; the 13
+  frame-local ones are still asm). With the block pulled, the stock
+  System TPC links is byte-identical to the game's (4848 bytes, the
+  same 7 relocations, 0 unmasked diffs), so demoting TPD1BAE needs no
+  System subset work any more, only the raw call sites above.

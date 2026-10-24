@@ -6258,6 +6258,48 @@ def randomize_call(insns: List[Insn], index: int,
     return len(ins.raw)
 
 
+def upcase_assign(insns: List[Insn], index: int,
+                  helpers: Dict[int, HelperShape]
+                  ) -> Optional[Tuple[str, int, int]]:
+    """(operand kind, operand, byte length) for `X := UpCase(X)`.
+
+    Item 4 statement catalog. Compiler intrinsic. The shape TPC
+    gives a char, a string index or a cast byte alike (probe
+    probes/py/upcase_probe.py UC1..UC5):
+
+        mov al, X ; push ax ; call far UpCase ; mov X, al
+
+    X is a global byte (`[imm16]`, kind "mem", operand the data
+    offset) or a frame byte (`[bp-N]`, kind "frame", operand N).
+    Load and store must name the same byte; the helper matches by
+    fingerprint. Any relocated instruction but the call declines.
+    """
+    if index + 4 > len(insns):
+        return None
+    load, push, call, store = insns[index:index + 4]
+    if push.raw != b"\x50" or push.reloc or load.reloc or store.reloc:
+        return None
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "upcase":
+        return None
+    if load.raw[:1] == b"\xa0" and len(load.raw) == 3 \
+            and store.raw[:1] == b"\xa2" and store.raw[1:] == load.raw[1:]:
+        kind, operand = "mem", int.from_bytes(load.raw[1:3], "little")
+    elif load.raw[:1] == b"\x8a" and store.raw[:1] == b"\x88" \
+            and len(load.raw) in (3, 4) and load.raw[1:] == store.raw[1:] \
+            and load.raw[1] in (0x46, 0x86) \
+            and len(load.raw) == (3 if load.raw[1] == 0x46 else 4):
+        disp = int.from_bytes(load.raw[2:], "little", signed=True)
+        if disp >= 0:
+            return None
+        kind, operand = "frame", -disp
+    else:
+        return None
+    return kind, operand, sum(len(i.raw) for i in (load, push, call, store))
+
+
 def assign_call(insns: List[Insn], index: int,
                 helpers: Dict[int, HelperShape]
                 ) -> Optional[Tuple[int, int, int]]:
