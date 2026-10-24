@@ -16,6 +16,8 @@ Cases (S: a value string parameter, G: string global):
   FLC  for I := 1 to Length(S) do G := G + S; then G := S + ';';
   FLI  FLA with `I: Integer` (which jcc the head and tail use)
   FLG  for I := 1 to Length(G) do S := S + G;  (a global bound)
+  FLD  for I := Length(S) downto 1 do G := G + S;  (downto, Word)
+  FLF  FLA with a body past short range (the far head and tail forms)
 For each build prints P's frame size and `lea di, [bp-N]` depths.
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/forlocal_probe.py
 """
@@ -31,6 +33,9 @@ CASES = {
     "FLC": "  for I := 1 to Length(S) do G := G + S;\n  G := S + ';';",
     "FLI": "  G := S + ';';\n  for I := 1 to Length(S) do G := G + S;",
     "FLG": "  for I := 1 to Length(G) do S := S + G;",
+    "FLD": "  for I := Length(S) downto 1 do G := G + S;",
+    "FLF": "  G := S + ';';\n  for I := 1 to Length(S) do begin\n"
+           + "    G := G + S;\n" * 12 + "  end;",
 }
 
 TEMPLATE = """program %s;

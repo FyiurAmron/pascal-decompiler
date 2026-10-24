@@ -607,6 +607,9 @@ class _SpanCtx:
     # span start -> declared same-unit function result
     # ("Word"/"string"); callee-result rows stay dormant
     # without one.
+    allow_for: bool = True
+    # the local-counter `for` row (see attempt_for_local); the
+    # caller turns it off when its frame books do not balance.
     frame_ws: List[int] = field(default_factory=lambda: [0])
     # string-expression workspace levels the committed rows
     # need (see _string_chain_levels): TPC allocates one
@@ -629,6 +632,11 @@ class _SpanShapes:
     ors: Dict[int, Tuple[int, int, List[str]]] = field(default_factory=dict)
     repeats: Dict[int, Tuple[int, int, str]] = field(default_factory=dict)
     gotos: Dict[int, Tuple[int, str, int]] = field(default_factory=dict)
+    # local-counter `for` loops with a temp limit (see
+    # attempt_for_local): head start -> (body start, tail start,
+    # end, header text, counter depth, signed, limit depth)
+    fors: Dict[int, Tuple[int, int, int, str, int, bool, int]] = field(
+        default_factory=dict)
     eof_targets: Set[int] = field(default_factory=set)
     # instruction positions a row dropped without emitting a
     # statement (the compiler's own value-string copy
@@ -4833,6 +4841,180 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def frame_disp(ins: Insn, opcode: int, reg: int) -> Optional[int]:
+        # Depth N of a plain `OP r, [bp-N]` / `OP [bp-N], r` form
+        # (disp8 or disp16), else None.
+        if ins.reloc or len(ins.raw) not in (3, 4) \
+                or ins.raw[0] != opcode:
+            return None
+        modrm = ins.raw[1]
+        if (modrm >> 3) & 7 != reg or modrm & 0xC7 not in (0x46, 0x86):
+            return None
+        size = 3 if modrm & 0xC0 == 0x40 else 4
+        if len(ins.raw) != size:
+            return None
+        disp = int.from_bytes(ins.raw[2:size], "little", signed=True)
+        return -disp if disp < 0 else None
+
+    def attempt_for_local(pos):
+        # `for I := A to/downto B do BODY` over a frame-local
+        # counter with a non-constant limit (probes FLA/FLI/FLG/
+        # FLD/FLF in probes/py/forlocal_probe.py): TPC evaluates
+        # B into a compiler temp at the frame bottom, then
+        #   mov [bp-L], ax ; mov ax, A ; cmp ax, [bp-L] ;
+        #   j<past> END (or j<not past> +3 ; jmp END) ;
+        #   mov [bp-I], ax ; jmp T ; L: inc/dec word [bp-I] ; T:
+        #   BODY ; mov ax, [bp-I] ; cmp ax, [bp-L] ;
+        #   jne L (or je +3 ; jmp L) ; END:
+        # `ja`/`jbe` past-tests mean a Word counter, `jg`/`jle`
+        # an Integer one. The limit loads here are Length(S)
+        # (`mov al, S ; xor ah, ah`) and a word variable.
+        if not ctx.allow_for:
+            return "next"
+        n = len(instructions)
+        cur = pos
+        load = instructions[cur]
+        limit = None
+        if load.raw[:1] == b"\xa0" and len(load.raw) == 3 \
+                and not load.reloc and cur + 1 < n \
+                and instructions[cur + 1].raw == b"\x30\xe4":
+            var = ctx.variables.get(int.from_bytes(load.raw[1:3], "little"))
+            if var is None or var[1] != "string":
+                return "next"
+            limit = f"Length({ctx.prefix}{var[0]})"
+            cur += 2
+        elif frame_disp(load, 0x8A, 0) is not None and cur + 1 < n \
+                and instructions[cur + 1].raw == b"\x30\xe4":
+            resolved = _frame_string(frame_disp(load, 0x8A, 0))
+            if resolved is None:
+                return "next"
+            limit = f"Length({resolved[1]})"
+            cur += 2
+        elif load.raw[:1] == b"\xa1" and len(load.raw) == 3 \
+                and not load.reloc:
+            var = ctx.variables.get(int.from_bytes(load.raw[1:3], "little"))
+            if var is None or var[1] not in ("word", "integer"):
+                return "next"
+            limit = f"{ctx.prefix}{var[0]}"
+            cur += 1
+        else:
+            return "next"
+        if cur + 6 > n:
+            return "next"
+        store = instructions[cur]
+        ldepth = frame_disp(store, 0x89, 0)
+        start_ins = instructions[cur + 1]
+        cmp = instructions[cur + 2]
+        if ldepth is None or start_ins.reloc \
+                or start_ins.raw[:1] != b"\xb8" or len(start_ins.raw) != 3 \
+                or frame_disp(cmp, 0x3B, 0) != ldepth:
+            return "next"
+        start_val = int.from_bytes(start_ins.raw[1:3], "little")
+        jcc = instructions[cur + 3]
+        cur += 4
+        past = {"ja": ("to", False), "jg": ("to", True),
+                "jb": ("downto", False), "jl": ("downto", True)}
+        notpast = {"jbe": "ja", "jle": "jg", "jae": "jb", "jge": "jl"}
+        if jcc.reloc or len(jcc.raw) != 2 or jcc.branch_target is None:
+            return "next"
+        if jcc.mnemonic in past:
+            direction, signed = past[jcc.mnemonic]
+            end = jcc.branch_target
+        elif jcc.mnemonic in notpast and cur < n:
+            far = instructions[cur]
+            if far.reloc or far.mnemonic != "jmp" \
+                    or far.raw[:1] != b"\xe9" \
+                    or jcc.branch_target != far.end \
+                    or far.branch_target is None:
+                return "next"
+            direction, signed = past[notpast[jcc.mnemonic]]
+            end = far.branch_target
+            cur += 1
+        else:
+            return "next"
+        if cur + 3 > n:
+            return "next"
+        init, skip, step = instructions[cur:cur + 3]
+        idepth = frame_disp(init, 0x89, 0)
+        op = 0 if direction == "to" else 1
+        if idepth is None or idepth == ldepth \
+                or frame_disp(step, 0xFF, op) != idepth \
+                or skip.reloc or skip.raw[:1] != b"\xeb" \
+                or len(skip.raw) != 2 or skip.branch_target != step.end:
+            return "next"
+        loop_top = step.addr
+        body_start = step.end
+        head_stop = cur + 3
+        end_pos = by_addr.get(end)
+        if end_pos is None or end_pos < head_stop + 3:
+            return "next"
+        # The tail sits right before END: the near `jne L` or the
+        # far `je +3 ; jmp L` form.
+        last = instructions[end_pos - 1]
+        if last.mnemonic == "jmp" and last.raw[:1] == b"\xe9" \
+                and not last.reloc and last.branch_target == loop_top \
+                and end_pos >= head_stop + 4:
+            back = instructions[end_pos - 2]
+            if back.mnemonic != "je" or len(back.raw) != 2 \
+                    or back.branch_target != last.end:
+                return "next"
+            tail_pos = end_pos - 4
+        elif last.mnemonic == "jne" and len(last.raw) == 2 \
+                and last.branch_target == loop_top:
+            tail_pos = end_pos - 3
+        else:
+            return "next"
+        if tail_pos < head_stop:
+            return "next"
+        reload, tcmp = instructions[tail_pos:tail_pos + 2]
+        if frame_disp(reload, 0x8B, 0) != idepth \
+                or frame_disp(tcmp, 0x3B, 0) != ldepth:
+            return "next"
+        tail_start = reload.addr
+        if any(k in consumed for k in range(pos, head_stop)) \
+                or any(k in consumed for k in range(tail_pos, end_pos)):
+            return "next"
+        # Only the loop's own edges reach the head and tail; the
+        # body jumps nowhere but inside itself, to its own end
+        # (the tail, a natural statement end), past the loop
+        # (`Break`), or to the procedure exit; nothing outside
+        # jumps into the body.
+        head_addrs = {instructions[k].addr for k in range(pos, head_stop)}
+        tail_addrs = {instructions[k].addr
+                      for k in range(tail_pos, end_pos)}
+        own = head_addrs | tail_addrs
+        for target, origins in jumpers.items():
+            for origin in origins:
+                if target in own and target != pos and origin not in own:
+                    if not (target == tail_start
+                            and body_start <= origin < tail_start):
+                        return "next"
+                if body_start < target < tail_start \
+                        and not body_start <= origin < tail_start:
+                    return "next"
+        for k in range(head_stop, tail_pos):
+            ins = instructions[k]
+            target = ins.branch_target
+            if target is None or ins.mnemonic in ("call", "lcall"):
+                continue
+            if not (body_start <= target <= tail_start
+                    or target == end or target == ctx.body_end):
+                return "next"
+        counter = ctx.frame_locals.get(idepth)
+        if counter is None or counter[1] not in ("word", "integer"):
+            return "next"
+        value = start_val - 0x10000 if signed and start_val >= 0x8000 \
+            else start_val
+        header = (f"  for {counter[0]} := {value} {direction} "
+                  f"{limit} do")
+        if len(header) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, head_stop))
+        consumed.update(range(tail_pos, end_pos))
+        found.fors[load.addr] = (body_start, tail_start, end, header,
+                                 idepth, signed, ldepth)
+        return ("commit", head_stop)
+
     def attempt_word_const(pos):
         first = instructions[pos]
         hit = word_const_assign(first)
@@ -5732,6 +5914,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     # before the goto row sees them, and weak shapes (or-chains,
     # lone ifs) fall through to later rows instead of failing.
     table = [
+        ("for_local", attempt_for_local),
         ("write", attempt_write),
         ("new", attempt_new),
         ("dispose", attempt_dispose),
@@ -5918,7 +6101,25 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     # inside one converted range stay invisible too (a far-`and`
     # chain's rungs land on the next head by construction -
     # like consumed origins in loop_ok, they need no label).
+    for addr, (body_start, tail_start, end, _, _, _, _) \
+            in found.fors.items():
+        # A statement inside the loop must close inside the body
+        # (the emitter closes the body at the tail); otherwise the
+        # span runs again without the `for` row.
+        inner = [(a, stop) for a, (stop, _) in found.flats.items()]
+        inner += [(a, t) for a, (t, _, _) in found.conds.items()]
+        inner += [(a, t) for a, (_, t, _) in found.ors.items()]
+        inner += [(a, e) for a, (_, _, e) in found.gotos.items()]
+        inner += [(a, st) for a, (_, st, _) in found.repeats.items()]
+        inner += [(top, st) for _, (top, st, _) in found.repeats.items()]
+        inner += [(a, e) for a, (_, _, e, _, _, _, _)
+                  in found.fors.items()]
+        for a, stop in inner:
+            if body_start <= a < tail_start and stop > tail_start:
+                ctx.allow_for = False
+                return _span_shapes(instructions, ctx, soft_abort)
     converted = [(addr, stop) for addr, (stop, _) in found.flats.items()]
+
     converted += [(addr, stop) for addr, (_, _, stop) in found.conds.items()]
     converted += [(addr, head) for addr, (head, _, _) in found.ors.items()]
     for ins in instructions:
@@ -5928,6 +6129,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for start, stop in converted:
             if start < target < stop \
                     and not start <= ins.addr < stop:
+                return None
+        for head, (body_start, tail_start, end, _, _, _, _) \
+                in found.fors.items():
+            # The loop's head and tail are compiler code: only the
+            # loop's own edges (head and tail jumps, the back-jump
+            # to the step) may land inside them.
+            own = head <= ins.addr < body_start \
+                or tail_start <= ins.addr < end
+            if not own and (head < target < body_start
+                            or tail_start < target < end):
                 return None
     return found
 
@@ -5949,7 +6160,8 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     `1.5 + _STMT_EXTRA` floor a bare `_Line` would meter.
     """
     converted_starts = set(shapes.flats) | set(shapes.conds) | set(shapes.ors) \
-        | set(shapes.gotos)
+        | set(shapes.gotos) | set(shapes.fors) \
+        | {tail for _, tail, _, _, _, _, _ in shapes.fors.values()}
     pascal_labels: Dict[int, str] = {}
     for ins in instructions:
         target = ins.branch_target
@@ -6010,6 +6222,33 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                     return False
                 flush()
                 source_ids.append(_Line("  repeat", stmt=True))
+            if ins.addr in shapes.fors:
+                body_start, tail_start, end, header, _, _, _ = \
+                    shapes.fors[ins.addr]
+                if end > hi:
+                    return False
+                flush()
+                if ins.addr in pascal_labels:
+                    source_ids.append(_Line(
+                        f"  {pascal_labels[ins.addr]}:", plabel=True,
+                        defs=(ins.addr,)))
+                source_ids.append(_Line(
+                    header, stmt=True, nbytes=body_start - ins.addr,
+                    span=(ins.addr, body_start)))
+                source_ids.append(_Line("  begin", stmt=True))
+                if not emit_range(body_start, tail_start):
+                    return False
+                if tail_start in pascal_labels:
+                    # A body jump to its own end (the tail) lands on
+                    # the statement end: the label sits before `end`.
+                    source_ids.append(_Line(
+                        f"  {pascal_labels[tail_start]}:", plabel=True,
+                        defs=(tail_start,)))
+                source_ids.append(_Line(
+                    "  end;", stmt=True, nbytes=end - tail_start,
+                    span=(tail_start, end)))
+                pos = by_addr.get(end, len(instructions))
+                continue
             if ins.addr in shapes.flats:
                 stop, lines = shapes.flats[ins.addr]
                 if stop > hi:
@@ -9373,6 +9612,21 @@ def reconstruct_linked_unit(
                        cross_names=cross_names,
                        cross_results=cross_results)
         shapes = _span_shapes(instructions, ctx)
+        if shapes is not None and shapes.fors:
+            # A `for` limit is a compiler temp at the frame bottom,
+            # and the statement temps sit 100h per level below the
+            # declared area or below the limit (probes FLA/FLC in
+            # probes/py/forlocal_probe.py). Asm inside the loop
+            # body can reach temps no converted statement makes TPC
+            # allocate, so the frame must come out at one of those
+            # two depths; otherwise the loops stay asm.
+            deepest = max(l for *_, l in shapes.fors.values())
+            ws = ctx.frame_ws[0]
+            if sub_sp not in (deepest - 2 + 256 * ws,
+                              deepest + 256 * ws):
+                ctx.allow_for = False
+                ctx.frame_ws[0] = 0
+                shapes = _span_shapes(instructions, ctx)
         if shapes is None:
             # BASM fallback: vetoes demoted to pooling. Every
             # veto guards Pascal naming, never bytes, while the
@@ -9434,7 +9688,45 @@ def reconstruct_linked_unit(
         # program's statement parts.
         source_lines = [line.text for line in source_ids]
         ws = ctx.frame_ws[0]
-        if ws and array >= 256 * ws:
+        if shapes.fors:
+            # A `for` limit is a compiler temp at the frame bottom
+            # (probes FLA/FLC in probes/py/forlocal_probe.py): the
+            # declared area ends right above the deepest limit, and
+            # the statement temps sit below it. Every named local
+            # must survive the trimmed books, the limit must name
+            # none, and the counter must stay declared.
+            deepest = max(l for *_, l in shapes.fors.values())
+            trimmed = _partition_frame_locals(
+                instructions, deepest - 2, temps,
+                caps=frame_caps, op_depths=op_depths,
+                file_depths=file_depths, arg_depths=arg_depths) \
+                if deepest - 2 >= temps else None
+            if trimmed is None \
+                    or any(depth not in trimmed[1]
+                           for depth in locals_map
+                           if depth <= deepest - 2) \
+                    or any(depth > deepest - 2 for depth in locals_map
+                           if re.search(r"\b%s\b" % re.escape(
+                               locals_map[depth][0]),
+                               "\n".join(source_lines))) \
+                    or any(i not in trimmed[1]
+                           for _, _, _, _, i, _, _ in shapes.fors.values()):
+                note_span(start, "for-books")
+                if span_census is None and not partial:
+                    return None
+                if partial:
+                    partial_fallback(procedure, instructions, needs,
+                                     slots)
+                continue
+            var_decls = trimmed[0]
+            for _, _, _, _, i, signed, _ in shapes.fors.values():
+                if signed:
+                    # The past-test signedness decides the counter
+                    # type (`jg`/`jle`: Integer).
+                    name = trimmed[1][i][0]
+                    var_decls = [(n, "Integer" if n == name else t, w)
+                                 for n, t, w in var_decls]
+        elif ws and array >= 256 * ws:
             # TPC allocates one 0x100-byte temp per live
             # string expression below the declared area (see
             # _string_chain_levels), so the pad only covers

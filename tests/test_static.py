@@ -13064,3 +13064,18 @@ def test_one_sided_boolean_result_declares_function(otchlan_bundle):
     """
     text = otchlan_bundle["TPD0D57.PAS"]
     assert "function P6710(A0: string): Boolean;" in text
+
+
+def test_unit_local_for_loops_keep_their_limit_temp(otchlan_bundle):
+    """Local-counter unit loops over Length(S) render as `for`.
+
+    TPC keeps the limit in an undeclared temp at the frame bottom,
+    below the declared locals and above the statement temps (probes
+    FLA/FLC/FLI in probes/py/forlocal_probe.py), so the declared area
+    ends right above it. OTCHLAN 0D57:0573 counts with `jle`
+    (Integer).
+    """
+    text = otchlan_bundle["TPD0D57.PAS"]
+    assert "  for L532 := 1 to Length(A1) do" in text
+    assert "  L532: Integer;" in text
+    assert "    for L772 := 1 to Length(G14DA) do" in text

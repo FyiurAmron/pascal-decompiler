@@ -8,9 +8,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. OTCHLAN link identity
 
-- Render local-counter `for I := 1 to Length(S) do` loops in units (the
-  limit is an undeclared compiler temp; `probes/py/forlocal_probe.py`):
-  fixes the TPD0D57 temp depths at 05A7h and 2749h.
 - Match the original segment order (the link places TPD17C6 before
   TPD0D57/TPD13ED) and the System segment (1CDDh, 4832 bytes extra).
 - Match the game's System link subset so StrEqual/StackCheck land at

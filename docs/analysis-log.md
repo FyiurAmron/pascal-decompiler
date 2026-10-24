@@ -9350,3 +9350,20 @@ and (25, 0) throughout and are omitted.
   string temps of the statements before it (05A7: [bp-314h] vs the
   rebuild's [bp-316h], 2749) come out 2 bytes off. Needs a unit `for`
   row with the limit as an undeclared temp.
+
+- Unit local-counter `for` loops 2026-10-24 (OTCHLAN 0D57). New
+  attempt_for_local row: `for I := A to/downto B do BODY` over a frame
+  counter with a non-constant limit. probes/py/forlocal_probe.py: the
+  limit word is an undeclared compiler temp at the frame bottom
+  (FLA/FLC), `ja`/`jbe` past-tests mean Word and `jg`/`jle` Integer
+  (FLA/FLI), `downto` steps with `dec` and tests `jb` (FLD), and a body
+  past short range takes `j<not past> +3 ; jmp END` in the head and
+  `je +3 ; jmp L` in the tail (FLF). The declared area is re-partitioned
+  to end right above the deepest limit; the row stays off for a span
+  whose frame is neither limit+256*ws nor limit-2+256*ws (asm in the
+  body can reach temps no converted statement allocates), and for a
+  statement that would cross the body end. Three loops convert (0573,
+  22FD's 26DC, plus one more); the span-census gate list is unchanged.
+  Result on the OTCHLAN link (reloc-masked): every segment of the
+  original matches - main 0, TPD0CFB 0, TPD0D57 0 (was 2), TPD13ED 0,
+  TPD17C6 0, TPD1BAE 0, _TPD1B44 0. BOMBKI byte-perfect and unchanged.
