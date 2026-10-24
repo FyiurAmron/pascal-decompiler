@@ -11595,7 +11595,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             # records keep scalar names (see
             # _carve_table_cells).
             prefix = f"{global_unit}." if global_unit else ""
-            for base, (count, stride, fields) in record_layouts.items():
+            for base, layout in record_layouts.items():
+                count, stride, fields = layout
+                lo = getattr(layout, "lo", 0)
                 if not any(kind == "string" for _, kind, _ in fields):
                     continue
                 if cut is not None and base < cut:
@@ -11604,7 +11606,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     for field_off, kind, _ in fields:
                         addr = base + index * stride + field_off
                         var_names[addr] = (
-                            f"{prefix}G{base:04X}[{index}]"
+                            f"{prefix}G{base:04X}[{index + lo}]"
                             f".F{field_off:04X}", kind)
         offsets = far_names.offsets if far_names else None
         pre_groups, body_groups, pre_headers = _asm_groups(

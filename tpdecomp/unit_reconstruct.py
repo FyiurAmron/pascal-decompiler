@@ -306,7 +306,8 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
             type_name, _ = got
             name = f"G{offset:04X}"
             names[offset] = (name, kind)
-            type_name = f"array[0..{count - 1}] of {type_name}"
+            lo = _layout_lo(layout)
+            type_name = f"array[{lo}..{count - 1 + lo}] of {type_name}"
         elif kind == "pointer":
             # A carved far-pointer cell renders through its
             # layout's type (see pointer_type_decl): rows
@@ -704,7 +705,8 @@ def _record_field_at(ctx: _SpanCtx, addr: int
     or its address-derived element. Folded scaled accesses go
     through _table_source_text instead.
     """
-    for rec_base, (count, stride, fields) in ctx.record_layouts.items():
+    for rec_base, layout in ctx.record_layouts.items():
+        count, stride, fields = layout
         var = ctx.variables.get(rec_base)
         if var is None or var[1] != "record" or not stride:
             continue
@@ -712,6 +714,7 @@ def _record_field_at(ctx: _SpanCtx, addr: int
         if not 0 <= rel < count * stride:
             continue
         index, off = divmod(rel, stride)
+        index += _layout_lo(layout)
         for field_off, kind, capacity in fields:
             if field_off != off:
                 continue
@@ -747,7 +750,8 @@ def _table_source_text(ctx: _SpanCtx, part: Tuple,
     if adjust:
         index_text = (f"{index_text} - {-adjust}" if adjust < 0
                       else f"{index_text} + {adjust}")
-    for rec_base, (_, stride, fields) in ctx.record_layouts.items():
+    for rec_base, layout in ctx.record_layouts.items():
+        _, stride, fields = layout
         if stride != factor:
             continue
         var = ctx.variables.get(rec_base)
@@ -760,12 +764,15 @@ def _table_source_text(ctx: _SpanCtx, part: Tuple,
                 continue
             if base == rec_base + off - stride:
                 # A 1-based source array folds one stride out of
-                # the code address; the host declares [0..count-1].
+                # the code address: the host declares [1..count],
+                # so the folded access reads `G[I]` as written.
+                if _layout_lo(layout) == 1:
+                    return f"{ctx.prefix}{var[0]}[{index_text}].F{off:04X}"
                 folded = f"({index_text}) - 1" \
                     if any(c in index_text for c in " +-") \
                     else f"{index_text} - 1"
                 return f"{ctx.prefix}{var[0]}[{folded}].F{off:04X}"
-            if base == rec_base + off:
+            if base == rec_base + off and _layout_lo(layout) == 0:
                 return f"{ctx.prefix}{var[0]}[{index_text}].F{off:04X}"
     layout = ctx.table_layouts.get(base)
     var = ctx.variables.get(base)
@@ -861,21 +868,26 @@ def _table_field_text(ctx: _SpanCtx, group: Tuple) -> Optional[str]:
         counter = (f"{counter} - {-adjust}" if adjust < 0
                    else f"{counter} + {adjust}")
     field_addr = fd + (addbase or 0)
-    for rec_base, (_, stride, fields) in ctx.record_layouts.items():
+    for rec_base, layout in ctx.record_layouts.items():
+        _, stride, fields = layout
         if stride != factor:
             continue
         var = ctx.variables.get(rec_base)
         if var is None or var[1] != "record":
             continue
+        lo = _layout_lo(layout)
         for off, kind, _ in fields:
             if (width == 1 and kind != "byte") \
                     or (width == 2 and kind != "word"):
                 continue
             if field_addr == rec_base + off - stride:
-                index = f"({counter}) - 1" \
-                    if any(c in counter for c in " +-") \
-                    else f"{counter} - 1"
-            elif field_addr == rec_base + off:
+                if lo == 1:
+                    index = counter
+                else:
+                    index = f"({counter}) - 1" \
+                        if any(c in counter for c in " +-") \
+                        else f"{counter} - 1"
+            elif field_addr == rec_base + off and lo == 0:
                 index = counter
             else:
                 continue
@@ -3152,20 +3164,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # A scaled record string field: the swept base may fold
         # one stride out of the code address (see
         # _table_source_text), so subtract the folded element.
-        for rec_base, (_, stride, fields) in ctx.record_layouts.items():
+        for rec_base, layout in ctx.record_layouts.items():
+            _, stride, fields = layout
             if stride != factor:
                 continue
             variable = ctx.variables.get(rec_base)
             if variable is None or variable[1] != "record":
                 continue
+            lo = _layout_lo(layout)
             for off, kind, capacity in fields:
                 if kind != "string" or capacity != maxlen:
                     continue
                 folded = base == rec_base + off - stride
-                if not (folded or base == rec_base + off):
+                if not (folded or (base == rec_base + off and lo == 0)):
                     continue
                 target = index_text
-                if folded:
+                if folded and lo == 0:
                     target = f"({target}) - 1" \
                         if any(c in target for c in " +-") \
                         else f"{target} - 1"
@@ -7445,6 +7459,29 @@ def low_data_unit_source(
     return "\n".join(lines)
 
 
+class RecordLayout(tuple):
+    """(count, stride, fields) of a carved record table plus its lower bound.
+
+    `lo` is the source array's first index. A 1-based source array
+    (`array[1..N]`) folds one stride out of every code address, and
+    only that declaration reproduces the original's bytes: declaring
+    it `[0..N-1]` and indexing `[I - 1]` adds a `dec ax`
+    (probes/py/arrlo1_probe.py).
+    """
+
+    lo: int
+
+    def __new__(cls, count: int, stride: int, fields: tuple,
+                lo: int = 0) -> "RecordLayout":
+        self = super().__new__(cls, (count, stride, fields))
+        self.lo = lo
+        return self
+
+
+def _layout_lo(layout: object) -> int:
+    return getattr(layout, "lo", 0)
+
+
 def sweep_record_tables(
         data: bytes, paragraphs: Sequence[int],
         main_insns: Sequence["Insn"],
@@ -7711,7 +7748,7 @@ def sweep_record_tables(
                 del tables[fb]
             spans[:] = [span for span in spans if span not in superseded]
             spans.append((actual, actual + extent))
-            layouts[actual] = (count, factor, tuple(sized))
+            layouts[actual] = RecordLayout(count, factor, tuple(sized), 1)
     return layouts
 
 

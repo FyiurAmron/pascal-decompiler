@@ -12763,3 +12763,17 @@ def test_param_copy_outside_body_stays_bytes():
     shapes = _span_shapes(body, _param_copy_ctx(0x107))
     assert shapes is not None
     assert not shapes.dropped
+
+
+def test_folded_record_table_declares_one_based_array(otchlan_bundle):
+    """A table whose code addresses fold one stride out is `array[1..N]`.
+
+    Declaring it `[0..N-1]` and indexing `[I - 1]` adds a `dec ax` the
+    original lacks (probes/py/arrlo1_probe.py).
+    """
+    import re
+    host = otchlan_bundle["TPD0D57.PAS"]
+    user = otchlan_bundle["TPD13ED.PAS"]
+    assert re.search(r"G31EA: array\[1\.\.\d+\] of T31EA", host)
+    assert not re.search(r"G31EA\[[^\]]* - 1\]", user)
+    assert "G31EA[1].F0000 :=" in user

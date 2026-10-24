@@ -8993,3 +8993,18 @@ and (25, 0) throughout and are omitted.
   byte-perfect, 0D57 masked diffs 16144 -> 7239 and its shift events
   12 -> 5, 0CFB 8 -> 5, the main grows by the data bytes it no longer
   shortens (delta +48 -> +80 before the other classes are fixed).
+
+- Folded record tables declare `array[1..N]` 2026-10-24 (byte-perfect
+  campaign, step 1). A record table whose code addresses fold one
+  stride out of the displacement (sweep_record_tables' shifted path)
+  was declared `[0..N-1]` and accessed `G[I - 1].F`, which TPC compiles
+  with an extra `dec ax` (probes/py/arrlo1_probe.py: `array[0..9]` with
+  `G[I - 1]` emits `dec ax`, `array[1..10]` with `G[I]` does not). The
+  layout now carries its lower bound (RecordLayout.lo, 1 for the folded
+  path), the declaration is `array[1..N]`, and the access renderers drop
+  the `- 1` for it. Measured on the OTCHLAN link: TPD13ED 15776 -> 15760
+  bytes (original 15760), masked diffs 13278 -> 1250, shift events 9 -> 2;
+  TPD17C6 14336 -> 14304 (original 14304), shift events 7 -> 1; TPD0CFB
+  masked diffs 0. BOMBKI stays byte-perfect. Remaining main-segment
+  classes: extra `pop bp` (x11), `jne N` as `je N ; jmp N` (x8), and
+  frame head/tail differences (push bp ; mov bp, sp x2, x2 deleted).
