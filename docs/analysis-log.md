@@ -9423,3 +9423,25 @@ and (25, 0) throughout and are omitted.
   System TPC links is byte-identical to the game's (4848 bytes, the
   same 7 relocations, 0 unmasked diffs), so demoting TPD1BAE needs no
   System subset work any more, only the raw call sites above.
+
+- Crt closed 2026-10-24 (OTCHLAN 1B4Ch). The 9 Crt content bytes were
+  the linker's: the recorded delay-calibration patch moves code (three
+  data stores now sit at block offsets 2Ah/2Eh/32h, where stock holds no
+  relocated word), while the patched TPU kept the stock relocation
+  entries, so the linker wrote data words into the moved instructions
+  (2Dh/30h/34h/38h). probes/py/crtreloc_probe.py: with the stock entries
+  the linked window differs from the game's in 7 non-relocated bytes,
+  with entries that follow the moved code in 0. Patch records gain an
+  optional [relocs] section (window, entries, window code: the span
+  matcher masks relocation slots, so the moved bytes there only travel
+  here); build_patch_record derives it (each direct memory operand in
+  the window takes the stock entry that resolves to the same game value
+  outside it; anything else fails loud), recreate_patched_tpu rewrites
+  the block's relocation entries and the relocation area (the image
+  shrinks 4272 -> 4256), and splice_unit_tpu now accepts a resized
+  image. tools/tp701.patches/crt.tpu.patch.1/.1 are re-recorded (same
+  spans). OTCHLAN link: Crt masked diffs 9 -> 0, and the Crt init call
+  and every far call into Crt sit at the original paragraph/offsets
+  (the only differing words below 1BAEh are the 4446 relocated System
+  words, 1BAEh -> 1CDDh, and two data-segment words, the TPD1BAE
+  demotion item). BOMBKI byte-perfect and unchanged.

@@ -14,11 +14,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
   statements TPC lowers to them; the stock System already comes out
   byte-identical to the game's. Census by helper in
   `docs/analysis-log.md` (2026-10-24): io_check, str_eq, str_insert
-  and the Write/ReadLn helpers dominate. The Crt OBJ's TPDR1BAE
-  external goes with the Crt item below.
-- Close the 9 Crt content bytes at 1B525h.
-- Rebase `Crt1` and the init-section far-call entries to the original
-  paragraphs.
+  and the Write/ReadLn helpers dominate.
 - Add a `slow` ratchet test: per-segment size delta and masked diffs
   may only go down.
 - Close the whole-image diff and gate on raw equality.

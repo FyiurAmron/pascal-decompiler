@@ -623,16 +623,20 @@ def test_library_carries_the_provided_crt_unit():
     stock_images = list(_iter_tpus(stock))
     assert [unit.name for _, unit in images] == \
         [unit.name for _, unit in stock_images]
-    for index, (offset, unit) in enumerate(images):
+    for index, ((offset, unit), (stock_offset, _)) in enumerate(
+            zip(images, stock_images)):
+        # The provided image may differ in length (a patch that
+        # moved relocated code rewrites its relocation entries), so
+        # each image is compared at its own offset.
         end = images[index + 1][0] if index + 1 < len(images) else len(patched)
         stock_end = (stock_images[index + 1][0]
                      if index + 1 < len(stock_images) else len(stock))
         if unit.name == "Crt":
             # the provided image, byte for byte
             assert patched[offset:end] == bundle["Crt.TPU"]
-            assert stock[offset:stock_end] != bundle["Crt.TPU"]
+            assert stock[stock_offset:stock_end] != bundle["Crt.TPU"]
         else:
-            assert patched[offset:end] == stock[offset:stock_end]
+            assert patched[offset:end] == stock[stock_offset:stock_end]
 
 
 def test_linked_crt_carries_the_patched_code():
@@ -687,13 +691,26 @@ def test_linked_crt_carries_the_patched_code():
         (Path(__file__).parents[1] / "tools" / "tp701.patches"
          / "crt.tpu.patch.1").read_text())
     for offset, original, patched_bytes in record.spans:
-        # no recorded span byte is a relocation word, so the
-        # patched bytes reach the link verbatim
-        assert not any(pos in rebased
-                       for pos in range(offset, offset + len(original)))
-        assert linked_code[offset:offset + len(patched_bytes)] == patched_bytes
-        assert game_code[offset:offset + len(patched_bytes)] == patched_bytes
+        # A span byte may now be a relocation word (the patch moves
+        # the delay calibration's stores, and the record carries
+        # their relocation entries, see crtreloc_probe.py); only
+        # the non-relocated span bytes reach the link verbatim.
+        for pos in range(offset, offset + len(patched_bytes)):
+            if pos in rebased:
+                continue
+            assert linked_code[pos] == patched_bytes[pos - offset]
+            assert game_code[pos] == patched_bytes[pos - offset]
         assert original != patched_bytes
+    # The linked unit's relocated words sit where the game's do.
+    game_relocs = {off for seg, off in parse_mz(original_data).relocs
+                   if seg == original_para}
+    game_seg = bytes(parse_mz(original_data).image[
+        original_para * 16:original_para * 16 + 1568])
+    linked_seg = bytes(parse_mz(rebuilt["OTCHLAN.EXE"]).image[
+        linked_para * 16:linked_para * 16 + 1568])
+    assert [pos for pos in range(1568)
+            if game_seg[pos] != linked_seg[pos]
+            and not any(0 <= pos - r < 2 for r in game_relocs)] == []
 
 
 def test_otchlan_minted_tpu_links_standalone():

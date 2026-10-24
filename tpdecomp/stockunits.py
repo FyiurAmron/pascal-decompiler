@@ -100,9 +100,12 @@ def splice_unit_tpu(tpl: bytes, unit_name: str, tpu_data: bytes
     not from a project-local TPU of the same name: measured, a
     workdir CRT.TPU does not shadow the TPL's Crt, and only a
     library carrying the patched image links the patched code.
-    The replacement goes in place, so the images must have the
-    same length; None when the unit is not in the library, the
-    lengths differ, or the result would not parse.
+    A library is a concatenation of unit images, so a resized
+    image (a patch that rewrote relocation entries, see
+    _rewrite_block_relocs) splices in as well (probe
+    probes/py/crtreloc_probe.py links through such a library).
+    None when the unit is not in the library or the result would
+    not parse.
     """
     try:
         unit = tpu.parse_tpu(tpu_data)
@@ -115,8 +118,6 @@ def splice_unit_tpu(tpl: bytes, unit_name: str, tpu_data: bytes
         if image.name.lower() != unit_name.lower():
             continue
         end = images[index + 1][0] if index + 1 < len(images) else len(tpl)
-        if end - offset != len(tpu_data):
-            return None
         patched = tpl[:offset] + tpu_data + tpl[end:]
         try:
             tpu.parse_tpu(patched[offset:offset + len(tpu_data)])
@@ -446,6 +447,11 @@ class WindowScan:
     base: int
     names: Tuple[Tuple[int, str, str], ...]  # (seg_off, name, build)
     spans: Tuple[Tuple[int, int, bytes, bytes], ...]  # (blk_off, len, orig, new)
+    # the game's bytes of the placed block and the block-relative
+    # offsets of its loader relocation words (see build_patch_record:
+    # a patch that moves code needs its own relocation entries)
+    window: bytes = b""
+    window_relocs: FrozenSet[int] = frozenset()
 
 
 def whole_code_hits(data: bytes, paragraphs=None, registry=None
@@ -571,6 +577,7 @@ def scan_stock_windows(data: bytes, code_hits=None,
                     for off, lst in names.items()
                     for name, build in lst]
             _, _, pref_spans, pref_base = per_build[0]
+            block_len = len(per_build[0][0].code)
             out.append(WindowScan(
                 paragraph=para, unit=per_build[0][0].unit,
                 builds=tuple(entry.build for entry, _, _, _ in per_build),
@@ -578,7 +585,11 @@ def scan_stock_windows(data: bytes, code_hits=None,
                 names=tuple(flat),
                 spans=tuple(
                     (off - pref_base, length, orig, new)
-                    for off, length, orig, new in pref_spans)))
+                    for off, length, orig, new in pref_spans),
+                window=bytes(seg[pref_base:pref_base + block_len]),
+                window_relocs=frozenset(
+                    off - pref_base for off in relocs
+                    if pref_base <= off < pref_base + block_len)))
     return out
 
 
@@ -669,6 +680,18 @@ class StockPatch:
     block_tpu_offset: int
     base: int
     spans: Tuple[Tuple[int, bytes, bytes], ...]  # (blk_off, orig, new)
+    # A patch that moves code also moves the block's relocation
+    # entries: inside `reloc_window` (block offsets [lo, hi)) the
+    # stock entries are replaced by `relocs`, each (block offset,
+    # unit, type, block, offset, placeholder word). Empty when the
+    # patch moves no relocated word.
+    reloc_window: Optional[Tuple[int, int]] = None
+    relocs: Tuple[Tuple[int, int, int, int, int, int], ...] = ()
+    # the window's code bytes as the patched TPU holds them (the game
+    # bytes, each new relocation field set to its placeholder word):
+    # stock relocation slots are masked out of the spans, so the
+    # bytes a moving patch puts there only travel here
+    reloc_code: bytes = b""
 
 
 def render_patch_file(patch: StockPatch) -> str:
@@ -690,6 +713,14 @@ def render_patch_file(patch: StockPatch) -> str:
         lines.append(f"offset = 0x{offset:X}")
         lines.append(f"original = {original.hex()}")
         lines.append(f"patched = {new.hex()}")
+    if patch.reloc_window is not None:
+        lo, hi = patch.reloc_window
+        lines.append("[relocs]")
+        lines.append(f"window = 0x{lo:X}..0x{hi:X}")
+        lines.append("entries = " + ", ".join(
+            f"0x{off:X}:{unit}:0x{rtype:X}:{rblock}:0x{roff:X}:0x{word:04X}"
+            for off, unit, rtype, rblock, roff, word in patch.relocs))
+        lines.append(f"code = {patch.reloc_code.hex()}")
     return "\n".join(lines) + "\n"
 
 
@@ -712,6 +743,24 @@ def parse_patch_file(text: str) -> StockPatch:
             pos += 1
         if not spans:
             raise ValueError("patch record holds no spans")
+        reloc_window = None
+        relocs: List[Tuple[int, int, int, int, int, int]] = []
+        if "relocs" in parser:
+            section = parser["relocs"]
+            lo_text, hi_text = section["window"].split("..")
+            reloc_window = (int(lo_text, 16), int(hi_text, 16))
+            for item in section.get("entries", "").split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                off, unit, rtype, rblock, roff, word = item.split(":")
+                relocs.append((int(off, 16), int(unit), int(rtype, 16),
+                               int(rblock), int(roff, 16), int(word, 16)))
+            reloc_code = bytes.fromhex(section["code"])
+            if len(reloc_code) != reloc_window[1] - reloc_window[0]:
+                raise ValueError("relocs code does not fill its window")
+        else:
+            reloc_code = b""
         return StockPatch(
             unit=patch["unit"], builds=tuple(
                 part.strip() for part in patch["builds"].split(",")),
@@ -721,8 +770,9 @@ def parse_patch_file(text: str) -> StockPatch:
             block=int(patch["block"]),
             block_tpu_offset=int(patch["block_tpu_offset"], 16),
             base=int(patch["base"], 16),
-            spans=tuple(spans))
-    except (KeyError, configparser.Error) as err:
+            spans=tuple(spans), reloc_window=reloc_window,
+            relocs=tuple(relocs), reloc_code=reloc_code)
+    except (KeyError, configparser.Error, ValueError) as err:
         raise ValueError(f"malformed patch record: {err}")
 
 
@@ -741,7 +791,65 @@ def recreate_patched_tpu(stock_tpu: bytes, patch: StockPatch) -> bytes:
             raise ValueError(
                 f"stock TPU drifted at block offset 0x{offset:X}")
         out[at:at + len(original)] = new
+    if patch.reloc_window is not None:
+        out = bytearray(_rewrite_block_relocs(bytes(out), patch))
     _tpu.parse_tpu(bytes(out))
+    return bytes(out)
+
+
+def _rewrite_block_relocs(image: bytes, patch: StockPatch) -> bytes:
+    """`image` with the patched block's relocation entries replaced in-window.
+
+    The linker writes each relocated word at the entry's recorded
+    block offset, so code a patch moves must take its entries along
+    (probe probes/py/crtreloc_probe.py: the recorded OTCHLAN Crt
+    patch moves the delay calibration's stores, and the stock
+    entries scramble 9 bytes there). Entries outside the window
+    stay; the window's are replaced by the record's, each slot
+    getting its placeholder word. The relocation area is rebuilt
+    (16-byte aligned like TPC's), so the image may shrink or grow.
+    """
+    import struct
+    from . import tpu as _tpu
+    unit = _tpu.parse_tpu(image)
+    hdr = unit.hdr
+    lo, hi = patch.reloc_window
+    code_start = _tpu._up16(hdr["sym_size"])
+    reloc_start = code_start + _tpu._up16(hdr["code_size"]) \
+        + _tpu._up16(hdr["const_size"])
+    old_area = _tpu._up16(hdr["reloc_size"])
+    out = bytearray(image)
+    blocks = []
+    for block in unit.blocks:
+        relocs = [(r.unit_num, r.rtype, r.rblock, r.roffset, r.offset)
+                  for r in block.relocs]
+        if block.index == patch.block:
+            relocs = [r for r in relocs if not lo <= r[4] < hi]
+            block_at = code_start + sum(
+                b.size for b in unit.blocks[:block.index])
+            out[block_at + lo:block_at + hi] = patch.reloc_code
+            for off, unit_num, rtype, rblock, roff, word in patch.relocs:
+                if not lo <= off < hi:
+                    raise ValueError(
+                        f"relocation 0x{off:X} outside its window")
+                relocs.append((unit_num, rtype, rblock, roff, off))
+                if out[block_at + off:block_at + off + 2] \
+                        != word.to_bytes(2, "little"):
+                    raise ValueError(
+                        f"relocation 0x{off:X} placeholder disagrees")
+            relocs.sort(key=lambda r: r[4])
+        blocks.append(relocs)
+    area = b"".join(struct.pack("<BBHHH", *r)
+                    for relocs in blocks for r in relocs)
+    size = len(area)
+    area += bytes(_tpu._up16(size) - size)
+    rest = bytes(out[reloc_start + old_area:])
+    out = out[:reloc_start] + bytearray(area) + bytearray(rest)
+    struct.pack_into("<H", out, 4 + 2 * _tpu.FIELDS["7.0"].index(
+        "reloc_size"), size)
+    table = hdr["code_blocks"]
+    for index, relocs in enumerate(blocks):
+        struct.pack_into("<H", out, table + 8 * index + 4, 8 * len(relocs))
     return bytes(out)
 
 
@@ -772,6 +880,8 @@ def build_patch_record(scan: WindowScan, stock_tpu: bytes,
         raise ValueError(
             f"stock block placed {len(hits)}x, want exactly once")
     block_tpu_offset = hits[0]
+    reloc_window, new_relocs, reloc_code = _patch_relocs(
+        scan, stock_tpu, block_tpu_offset)
     patch = StockPatch(
         unit=scan.unit, builds=tuple(sorted(
             {b for _, _, b in scan.names},
@@ -781,9 +891,96 @@ def build_patch_record(scan: WindowScan, stock_tpu: bytes,
         tpu_offset=tpu_offset, block=scan.block,
         block_tpu_offset=block_tpu_offset, base=scan.base,
         spans=tuple((off, orig, new)
-                    for off, _, orig, new in scan.spans))
+                    for off, _, orig, new in scan.spans),
+        reloc_window=reloc_window, relocs=new_relocs,
+        reloc_code=reloc_code)
     text = render_patch_file(patch)
     return patch, text, recreate_patched_tpu(stock_tpu, patch)
+
+
+def _patch_relocs(scan: WindowScan, stock_tpu: bytes, block_tpu_offset: int
+                  ) -> Tuple[Optional[Tuple[int, int]],
+                             Tuple[Tuple[int, int, int, int, int, int], ...],
+                             bytes]:
+    """(window, entries, window code) for code a patch moves, else empty.
+
+    The window is the patched byte range widened over every stock
+    relocation slot it touches. Inside it, each direct memory
+    operand of the game's instructions (moffs or a mod 00 / rm 110
+    displacement) that holds a value some stock entry outside the
+    window resolves to takes that entry's target; anything else
+    in the window that still looks relocated fails loud. A patch
+    whose bytes touch no relocation slot needs no section.
+    """
+    from . import tpu as _tpu
+    from .disasm import disassemble
+    if not scan.window or not scan.spans:
+        return None, (), b""
+    unit = _tpu.parse_tpu(stock_tpu)
+    block = next((b for b in unit.blocks
+                  if stock_tpu[block_tpu_offset:block_tpu_offset + b.size]
+                  == b.code or b.index == scan.block), None)
+    if block is None:
+        return None, (), b""
+    stock_code = block.code
+    changed = set()
+    for off, length, _, _ in scan.spans:
+        changed.update(range(off, off + length))
+
+    def width(reloc) -> int:
+        return 2 if reloc.ref in ("relative", "offset") else 4
+    # The spans skip relocation words (the matcher masks them), so
+    # a moving patch shows as a relocation slot inside the span
+    # range rather than inside a span.
+    lo, hi = min(changed), max(changed) + 1
+    if not any(r.offset < hi and r.offset + width(r) > lo
+               for r in block.relocs):
+        return None, (), b""
+    grown = True
+    while grown:
+        grown = False
+        for r in block.relocs:
+            if r.offset < hi and r.offset + width(r) > lo \
+                    and (r.offset < lo or r.offset + width(r) > hi):
+                lo, hi = min(lo, r.offset), max(hi, r.offset + width(r))
+                grown = True
+    if any(lo <= off < hi or lo < off + 2 <= hi for off in scan.window_relocs):
+        raise ValueError("a loader relocation sits in the patch window")
+    targets: Dict[int, object] = {}
+    for r in block.relocs:
+        if lo <= r.offset < hi or r.ref != "offset":
+            continue
+        value = int.from_bytes(scan.window[r.offset:r.offset + 2], "little")
+        targets.setdefault(value, r)
+    entries = []
+    for ins in disassemble(scan.window, 0, set()):
+        if ins.end <= lo or ins.addr >= hi:
+            continue
+        raw = ins.raw
+        prefix = 1 if raw[:1] in (b"\x26", b"\x2e", b"\x36", b"\x3e") else 0
+        op = raw[prefix:prefix + 1]
+        if op and 0xA0 <= op[0] <= 0xA3:
+            field = ins.addr + prefix + 1
+        elif len(raw) >= prefix + 4 and (raw[prefix + 1] & 0xC7) == 0x06 \
+                and op[0] not in (0xE8, 0xE9, 0xEB):
+            field = ins.addr + prefix + 2
+        else:
+            continue
+        if not lo <= field < hi:
+            continue
+        value = int.from_bytes(scan.window[field:field + 2], "little")
+        source = targets.get(value)
+        if source is None:
+            raise ValueError(
+                f"unresolved memory operand 0x{value:04X} at 0x{field:X}")
+        word = int.from_bytes(stock_code[source.offset:source.offset + 2],
+                              "little")
+        entries.append((field, source.unit_num, source.rtype,
+                        source.rblock, source.roffset, word))
+    code = bytearray(scan.window[lo:hi])
+    for field, _, _, _, _, word in entries:
+        code[field - lo:field - lo + 2] = word.to_bytes(2, "little")
+    return (lo, hi), tuple(entries), bytes(code)
 
 
 def find_matching_record(directory, stem: str, text: str

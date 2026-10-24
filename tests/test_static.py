@@ -13142,3 +13142,39 @@ def test_upcase_helper_and_global_sites(otchlan_bundle):
     assert helper_shape(body, 0).name == "upcase"
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert "B0D39 := ShortInt(UpCase(Char(B0D39)));" in text
+
+
+def test_crt_patch_record_relocates_the_moved_code():
+    """The OTCHLAN Crt record carries the moved code's relocation entries.
+
+    The delay-calibration patch moves three data stores (58FFh,
+    58EEh, 00CAh) onto block offsets where stock holds no relocated
+    word, and leaves stock entries inside other instructions; the
+    record's [relocs] section replaces the window's entries, so the
+    recreated TPU holds the game's bytes exactly, relocated words
+    aside (probe probes/py/crtreloc_probe.py: 7 linked diffs without
+    the section, 0 with it).
+    """
+    if not Path("tools/tp701/TURBO.TPL").exists():
+        pytest.skip("no 7.01 toolchain installed")
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.stockunits import (parse_patch_file,
+                                     recreate_patched_tpu,
+                                     stock_tpu_image)
+    from tpdecomp.tpu import parse_tpu
+    base = Path("tools/tp701.patches")
+    patch = parse_patch_file((base / "crt.tpu.patch.1").read_text())
+    assert patch.reloc_window == (0x29, 0x56)
+    assert [entry[0] for entry in patch.relocs] == [0x2A, 0x2E, 0x32]
+    stock, *_ = stock_tpu_image("Crt", "7.01")
+    image = recreate_patched_tpu(stock, patch)
+    assert image == (base / "crt.tpu.1").read_bytes()
+    block = parse_tpu(image).blocks[patch.block]
+    game = parse_mz((Path(__file__).parent / "OTCHLAN.EXE").read_bytes())
+    start = 0x1B4C * 16 + patch.base
+    code = bytes(game.image[start:start + block.size])
+    fields = set()
+    for reloc in block.relocs:
+        fields.update((reloc.offset, reloc.offset + 1))
+    assert [pos for pos in range(block.size)
+            if pos not in fields and block.code[pos] != code[pos]] == []
