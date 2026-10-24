@@ -7137,10 +7137,23 @@ def _asm_groups_once(data: bytes,
         headered[index] = (start, end)
     if uncut:
         raise _UncutParam(uncut)
-    if split.pre_entry and _pool_leading_records(
-            split.pre_entry, pre_entry_relocs, pre_groups, entries,
-            string_var, cut_starts):
-        entries, starts = _piece_entries(pre_groups)
+    pooled = _pool_leading_records(
+        split.pre_entry, pre_entry_relocs, pre_groups, entries,
+        string_var, cut_starts) if split.pre_entry else set()
+    if pooled:
+        # Only the pooled pieces re-map: the rest keep the entries
+        # taken before _mark_plain dropped their plain frames (a
+        # fresh map would put a plain piece's start past its frame,
+        # and calls to it would fall back to data).
+        fresh_entries, fresh_starts = _piece_entries(pre_groups)
+        entries = {addr: index for addr, index in entries.items()
+                   if index not in pooled}
+        entries.update((addr, index) for addr, index
+                       in fresh_entries.items() if index in pooled)
+        starts = {index: (fresh_starts[index] if index in pooled
+                          else start)
+                  for index, start in starts.items()
+                  if index not in pooled or index in fresh_starts}
     for index, (start, end) in headered.items():
         lows = [line.span[0] for line in pre_groups[index]
                 if line.span is not None]
@@ -7164,12 +7177,25 @@ def _asm_groups_once(data: bytes,
                              writes=body_write_sites,
                              headered=frozenset(headered))
     _convert_cross_chunk(pre_groups + [body_fresh], pre_bases, starts)
+    trailing = None
+    if split.pre_entry and not gated \
+            and len(pre_groups) - 1 not in headered:
+        trailing = _pool_trailing_records(
+            split.pre_entry, pre_groups, string_var)
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
                  f"{len(body_fresh)} body lines")
-    body_groups = [g for g in _split_statements(body_fresh, progress,
-                                                 _BLOCK_EXTRA,
-                                                 _BODY_TARGET) if g]
+    body_groups = [g for g in _split_statements(
+        (trailing or []) + body_fresh, progress, _BLOCK_EXTRA,
+        _BODY_TARGET) if g]
+    if trailing is not None:
+        if len(body_groups) == 1:
+            del pre_groups[-1]
+        else:
+            # A split main block pools each part's literals ahead of
+            # that part's own frame: keep the record piece instead.
+            body_groups = [g for g in _split_statements(
+                body_fresh, progress, _BLOCK_EXTRA, _BODY_TARGET) if g]
     pre_final = []
     for gindex, group in enumerate(pre_groups):
         parts = [g for g in _split_statements(group, progress) if g]
@@ -7381,14 +7407,15 @@ def _tile_records(data: bytes, lo: int, hi: int
 def _pool_statement(text: bytes, string_var: Optional[str]) -> Optional[str]:
     """The dead statement that makes TPC pool one record, else None.
 
-    A literal of two or more characters pools through `Write`; a
-    one-character literal is a Char there and pools nothing, and the
-    empty one is no Write argument at all, so those go through a
-    string variable instead (probes/py/onechar_probe.py). Over-long
-    lines are refused (TPC's 127 column limit).
+    A literal of two or more characters, or the empty one, pools
+    through `Write`; a one-character literal is a Char there and
+    pools nothing, so it goes through a string variable instead
+    (probes/py/onechar_probe.py). The empty one cannot: `S := ''`
+    only zeroes the length byte (probes/py/deadempty_probe.py).
+    Over-long lines are refused (TPC's 127 column limit).
     """
     literal = _pas_string_literal(text)
-    if len(text) <= 1:
+    if len(text) == 1:
         if string_var is None:
             return None
         line = f"  if False then {string_var} := {literal};"
@@ -7460,7 +7487,8 @@ def _pool_leading_records(data: bytes, relocs: Set[int],
                           groups: List[List[_Line]],
                           entries: Dict[int, int],
                           string_var: Optional[str] = None,
-                          cut_starts: FrozenSet[int] = frozenset()) -> bool:
+                          cut_starts: FrozenSet[int] = frozenset()
+                          ) -> Set[int]:
     """Pool a piece's leading record run through dead statements.
 
     TPC pools only the string literals a procedure's statements name,
@@ -7475,10 +7503,11 @@ def _pool_leading_records(data: bytes, relocs: Set[int],
     distinct records gets a dead statement per record, in run order,
     and its `db` lines go (a record a live statement names has no
     `db` line left; its dead statement just pools it first). Anything
-    the lines do not account for exactly is left alone. Returns whether any piece
-    changed (the caller refreshes the piece entries).
+    the lines do not account for exactly is left alone. Returns the
+    indexes of the pieces that changed (the caller refreshes their
+    entries).
     """
-    changed = False
+    changed: Set[int] = set()
     previous = 0
     located: List[Tuple[int, int]] = []
     for start, end in _procedure_spans(data):
@@ -7563,8 +7592,64 @@ def _pool_leading_records(data: bytes, relocs: Set[int],
                 f"pool the string records ahead of this procedure and "
                 f"generate no code }}", is_comment=True))
         group[:] = keep + pool + group[head:]
-        changed = True
+        changed.add(index)
     return changed
+
+
+def _pool_trailing_records(data: bytes, groups: List[List[_Line]],
+                           string_var: Optional[str]
+                           ) -> Optional[List[_Line]]:
+    """Dead statements for a trailing record-only piece, which then goes.
+
+    The records between the last procedure and the main entry are the
+    main block's own literal pool. Kept as a `db`-only piece, they land
+    ahead of the literals the main block's live statements name, which
+    TPC pools after them. Dead statements at the head of the main
+    block pool in source order right before the entry, and a live use
+    reuses the pooled copy (probes/py/mainpool_probe.py), so the run
+    keeps its order. Returns the lines to put at the head of the main
+    block (the caller drops the piece), or None when the last
+    piece is not exactly the `db` lines of records that tile the bytes
+    from the last procedure's end up to the entry.
+    """
+    if not groups:
+        return None
+    spans = _procedure_spans(data)
+    lo = max((end for _, end in spans), default=0)
+    if lo >= len(data):
+        return None
+    records = _record_gap(data, lo, len(data), string_var)
+    group = groups[-1]
+    if records is None or any(
+            line.span is None and not line.is_comment for line in group):
+        return None
+    covered: Set[int] = set()
+    for line in group:
+        if line.span is None:
+            continue
+        if line.insn is not None or line.stmt or line.refs or line.defs \
+                or line.call_to is not None or line.plabel \
+                or not lo <= line.span[0] < line.span[1] <= len(data):
+            return None
+        covered.update(range(line.span[0], line.span[1]))
+    # Records a live main-block statement names have no `db` line
+    # left (see _pool_leading_records); the rest must be whole.
+    if not covered or any(
+            0 < sum(1 for b in range(off, off + len(text) + 1)
+                    if b in covered) < len(text) + 1
+            for off, text in records) \
+            or sum(len(text) + 1 for off, text in records
+                   if off in covered) != len(covered):
+        return None
+    pool = [_Line(_pool_statement(text, string_var) or "", stmt=True,
+                  extra_cost=float(len(text) + 2))
+            for _, text in records]
+    if _COMMENTS:
+        pool.insert(0, _Line(
+            f"  {{ {len(records)} dead statements: they only make TPC "
+            f"pool the main block's string records ahead of its entry "
+            f"and generate no code }}", is_comment=True))
+    return pool
 
 
 def _drop_param_frame(part: List[_Line], start: int, end: int) -> bool:

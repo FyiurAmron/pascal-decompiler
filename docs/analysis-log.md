@@ -9199,3 +9199,24 @@ and (25, 0) throughout and are omitted.
   one byte deleted at 2658, a replace at 3977, the `jne`/`je` flips at
   ADD4 and BA4C (+2 each), and the C703..C942 region after the last
   span (+315 inserted, then deletions that net it back out).
+
+- Main-block records pool ahead of the entry 2026-10-24 (OTCHLAN main,
+  after the ret-N cut). Two causes:
+  1. Trailing record piece. The 54 records between the last procedure
+     (C6DC) and the main entry (C92E) are the main block's own pool.
+     Kept as a `db`-only piece, they landed ahead of the literals the
+     main block's live statements name (+315 at C703, deletions after
+     it). probes/py/mainpool_probe.py: dead `if False then Write(..)`
+     statements at the head of the main block pool in source order right
+     before the entry, and a later live use reuses the copy (MPDED: aa,
+     bb with the live order bb, aa). _pool_trailing_records emits them
+     and drops the piece when the main block stays one statement part.
+     The `begin` calls to 396E/3EED then also went (the pooled pieces
+     kept their pre-_mark_plain entries; only re-pooled pieces re-map).
+  2. Empty record. probes/py/deadempty_probe.py: `if False then
+     Write('')` (and `Q('')`, `S := S + ''`) pools `db 0`;
+     `S := ''` and `S = ''` do not. The dead statement for `''` was the
+     string assignment, so 2656 lost a byte.
+  Result on the OTCHLAN link: main 53168 / 53168, shift events 2 (the
+  `jne`/`je` flips at ADD4 and BA4C), masked diffs 7039; BOMBKI
+  byte-perfect and unchanged.

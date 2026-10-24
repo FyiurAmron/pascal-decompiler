@@ -12932,6 +12932,25 @@ def test_recovered_ret_n_spans_cut_their_own_headered_pieces(otchlan_bundle):
         "procedure TPD_CODE_PREFIX_")
 
 
+def test_main_block_pools_its_trailing_records(otchlan_bundle):
+    """The records ahead of the main entry pool from the main block.
+
+    Dead statements at the head of the main block pool in source
+    order right before the entry (probes/py/mainpool_probe.py), so
+    the trailing `db`-only piece goes and its records keep their
+    order ahead of the live literals; the empty record pools through
+    `Write('')` (probes/py/deadempty_probe.py: `S := ''` pools
+    nothing).
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    main = text[text.rindex("\nbegin\n"):]
+    assert "pool the main block's string records" in main
+    assert main.index("if False then Write('****');") \
+        < main.index("if False then Write('lekcja22');")
+    assert "if False then Write('');" in text
+    assert "if False then G01B0 := '';" not in text
+
+
 def test_every_recovered_ret_n_span_owns_its_header(otchlan_bundle):
     """All 21 recovered `ret N` spans of the OTCHLAN main cut.
 
