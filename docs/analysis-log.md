@@ -9336,3 +9336,17 @@ and (25, 0) throughout and are omitted.
   word above the copy exactly like the two-sided one. _bool_result_idiom
   now accepts any non-empty 0/1 store set. TPD0D57 masked diffs 4 -> 2
   (05A7, 2749 left); BOMBKI byte-perfect and unchanged.
+
+- The last two TPD0D57 diffs are local-counter `for` loops 2026-10-24
+  (open). 0D57:0573 and 22FD (26E1) open with `mov al, [S] ; xor ah, ah
+  ; mov [bp-N], ax ; mov ax, 1 ; cmp ax, [bp-N] ; jle +3 ; jmp END ;
+  mov [bp-I], ax ; jmp T ; L: inc word [bp-I] ; T:` and close with
+  `mov ax, [bp-I] ; cmp ax, [bp-N] ; je +3 ; jmp L`.
+  probes/py/forlocal_probe.py: that is `for I := 1 to Length(S) do`
+  (FLA/FLI/FLG: the limit word is a compiler temp allocated when the
+  `for` compiles, so temps of statements inside the loop sit 2 bytes
+  lower, while statements before it keep the higher depth; FLC). The
+  unit renderer keeps the loop as asm over a declared local, so the
+  string temps of the statements before it (05A7: [bp-314h] vs the
+  rebuild's [bp-316h], 2749) come out 2 bytes off. Needs a unit `for`
+  row with the limit as an undeclared temp.
