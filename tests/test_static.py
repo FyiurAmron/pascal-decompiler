@@ -1498,14 +1498,21 @@ def _pre_entry_unit_scan(data, analysis):
 
 
 @pytest.mark.parametrize("name,hinted,converted,rejected", [
+    # Since the bridge runs the unit path's own per-span conversion
+    # (convert_span: frame books, soft-abort retry) and spans pool
+    # their literal runs through dead statements (_run_pool_lines).
     ("BOMBKI.EXE", 19,
-     [0x16EF, 0x1C2A, 0x36F4, 0x39BE, 0x3E8E, 0x43A5, 0x4ADD,
-      0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36, 0x68BC],
-     {("unit-scan-declined", 4), ("literal-run-owned-elsewhere", 1)}),
-    ("OTCHLAN.EXE", 39, [0x095B, 0x2440, 0x3255, 0x396E, 0x3EED,
-     0x4919],
-     {("unit-scan-declined", 29), ("literal-run-owned-elsewhere", 1),
-      ("no-native-shape", 3)}),
+     [0x16EF, 0x1C2A, 0x2396, 0x2BA1, 0x36F4, 0x39BE, 0x3E8E, 0x43A5,
+      0x4ADD, 0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36, 0x68BC,
+      0x7D80, 0x872E],
+     {("literal-run-owned-elsewhere", 1)}),
+    ("OTCHLAN.EXE", 39,
+     [0x013A, 0x04E2, 0x095B, 0x14DE, 0x1AD5, 0x2440, 0x30E2, 0x3255,
+      0x35D2, 0x396E, 0x3D40, 0x3EED, 0x40B0, 0x4919, 0x4CBD, 0x6B23,
+      0x76D7, 0x7A33, 0x7D85, 0x7E85, 0x8172, 0x8BBA, 0x8DE0, 0x9029,
+      0x92BA, 0x9537, 0x9B08],
+     {("no-native-shape", 9), ("literal-run-owned-elsewhere", 1),
+      ("unit-emit", 2)}),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
                                   rejected, bombki_analysis,
@@ -1631,7 +1638,7 @@ def test_pre_entry_splice_applies_boundary_relaxed_spans(
     this pins the applied set, the gate pins the bytes."""
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     assert _splice_applied(data, bombki_analysis) == {
-        0x16EF, 0x1C2A, 0x43A5, 0x5C36}
+        0x16EF, 0x1C2A, 0x2396, 0x2BA1, 0x43A5, 0x5C36, 0x7D80, 0x872E}
 
 
 def test_writeln_call_shape_recognised(bombki_analysis):
@@ -11442,10 +11449,12 @@ def test_expr_chain_renders_concat_assign():
                     ((0, 99),), (0,), {}, {}, {}, None, 0, 0, 41,
                     {}, {})
     broken = _span_shapes(chain[:15], bare)
-    # Unclosed chains stay bytes: no statement hoists the
-    # literal, so the order gate keeps OMF rather than
-    # pooling a stranded run.
-    assert broken is None
+    # An unclosed chain stays bytes, and its literal, which no
+    # statement names, pools through a dead statement ahead of
+    # the span (see _run_pool_lines), so the raw reference still
+    # finds its record.
+    assert broken is not None and not broken.flats
+    assert broken.pool == ["  if False then Write('xy');"]
 
 
 def test_temp_rows_render_params():

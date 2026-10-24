@@ -644,6 +644,10 @@ class _SpanShapes:
     # them so TPC regenerates them from the declaration.
     dropped: Set[int] = field(default_factory=set)
     order: List[int] = field(default_factory=list)
+    # dead statements pooling the span's whole literal run ahead of
+    # its statements, in run order (see _run_pool_lines); empty when
+    # the live statements already name the run in order
+    pool: List[str] = field(default_factory=list)
     crossed: Set[Tuple[int, int]] = field(default_factory=set)
     # (seg, off) callees the cross-unit param-call row committed:
     # the bundle layer spells their externals with the recovered
@@ -1375,6 +1379,32 @@ def _soften_abort(attempt):
         got = attempt(pos)
         return "next" if got == "abort" else got
     return attempt_soft
+
+
+def _run_pool_lines(ctx: _SpanCtx) -> Optional[List[str]]:
+    """Dead statements pooling a span's whole literal run, else None.
+
+    One `if False then Write('...');` per record in run order; a
+    one-character record goes through a string variable (it is a
+    Char in Write and pools nothing; probes/py/onechar_probe.py),
+    the empty one through Write('') (probes/py/deadempty_probe.py).
+    Shared with the main procedures' route (_pool_statement). None
+    when a record has no spelling or repeats.
+    """
+    from .reconstruct import _pool_statement
+    string_var = next((f"{ctx.prefix}{name}" for off, (name, kind)
+                       in sorted(ctx.variables.items())
+                       if kind == "string" and "[" not in name), None)
+    texts = [ctx.record_text.get(off) for off in ctx.run_order]
+    if any(text is None for text in texts) or len(set(texts)) != len(texts):
+        return None
+    lines = []
+    for text in texts:
+        line = _pool_statement(text, string_var)
+        if line is None:
+            return None
+        lines.append(line)
+    return lines
 
 
 def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
@@ -6080,20 +6110,38 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     and instructions[jpos - 1].mnemonic == "jmp":
                 consumed.discard(jpos - 1)
             del found.gotos[addr]
-    if found.order != list(ctx.run_order):
-        return None
-    # Every code-segment literal reference in the body must sit
-    # inside a converted statement: TPC hoists only named literals,
-    # so a stray numeric reference would point at nothing.
+    # TPC pools only the literals statements name, in first-use
+    # order. A run the live statements do not name in exactly its
+    # order (some records reached only by raw asm, or named out of
+    # order) pools through dead statements instead: a literal inside
+    # a branch TPC folds away still pools, in source order, and
+    # generates no code, and a later live use reuses the pooled copy
+    # (probes POLIV in probes/py/poolorder_probe.py and DLFLS in
+    # probes/py/deadlit_probe.py; the main procedures' route,
+    # _pool_leading_records, rests on the same probes).
+    own_run = set(ctx.run_order)
     for n, ins in enumerate(instructions):
         if ins.mnemonic == "mov" and ins.raw[:1] == b"\xbf" \
                 and len(ins.raw) == 3 and n + 2 < len(instructions) \
                 and instructions[n + 1].raw == b"\x0e" \
                 and instructions[n + 2].raw == b"\x57":
             literal = int.from_bytes(ins.raw[1:3], "little")
-            if any(lo <= literal < hi for lo, hi in ctx.run_ranges) \
-                    and n not in consumed:
+            if n in consumed or literal in own_run:
+                # The span's own run is pooled either way (by the
+                # statements naming it in order, or by the dead
+                # pool), so a raw reference finds its record.
+                continue
+            # Every other code-segment literal reference must sit
+            # inside a converted statement: a stray numeric
+            # reference into another procedure's run would point at
+            # whatever that procedure pools.
+            if any(lo <= literal < hi for lo, hi in ctx.run_ranges):
                 return None
+    if found.order != list(ctx.run_order):
+        pool = _run_pool_lines(ctx)
+        if pool is None:
+            return None
+        found.pool = pool
     # No branch may land inside a converted statement: its middle
     # has no source position to label. Repeat ranges stay out:
     # their bodies are full code regions whose jumps and labels
@@ -6363,6 +6411,10 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
         flush()
         return True
 
+    if shapes.pool:
+        # The run's dead pool statements open the body (see
+        # _span_shapes): first use in run order.
+        source_ids.extend(_Line(line, stmt=True) for line in shapes.pool)
     if not emit_range(ctx.body_start, ctx.body_end):
         return None
     flush()
@@ -6480,6 +6532,8 @@ def scan_pre_entry_spans(
         recovered = recover_pre_entry_params(
             pre_entry, relocs, helpers, variables, main_body)
     param_map = {s: slots for s, (slots, _) in recovered.items()}
+    callee_rets = {s: sum(slot.size for slot in slots if not slot.is_result)
+                   for s, slots in param_map.items()}
 
     segments, _, _ = _pre_entry_segments(pre_entry, relocs)
     records = [(start, bytes(text)) for kind, start, _, text in segments
@@ -6596,25 +6650,39 @@ def scan_pre_entry_spans(
             rejected.append((start, "far-target-unnamed"))
             previous = end
             continue
-        ctx = _SpanCtx(
-            helpers, variables, "", {offset: record_text[offset]
-                                      for offset in run}, tuple(run),
-            tuple(run_ranges), all_starts, entry_maps, entry_maps,
-            code_units or {}, system_seg, pseudo_para, body_start, body_end,
-            sigs or {}, arrays, param_map, slots)
-        shapes = _span_shapes(instructions, ctx)
-        if shapes is None:
+        # The one per-span path physical units use (convert_span).
+        # The wrapper keeps the raw frame as BASM for now, so the
+        # frame books see no locals: the declared area is exactly the
+        # parameter temps.
+        temps = frame_temp_bytes(slots)
+        if temps is None:
             rejected.append((start, "unit-scan-declined"))
             continue
+        run_records = {offset: record_text[offset] for offset in run}
+
+        def make_ctx(locals_map, frame_caps, b_start, b_end, b_slots,
+                     _run=tuple(run), _records=run_records):
+            return _SpanCtx(
+                helpers, variables, "", _records, _run,
+                tuple(run_ranges), all_starts, entry_maps, entry_maps,
+                code_units or {}, system_seg, pseudo_para, b_start, b_end,
+                sigs or {}, arrays, param_map, b_slots,
+                frame_locals=locals_map, frame_caps=frame_caps)
+
+        conv = convert_span(
+            instructions, slots, temps, body_start, body_end, helpers,
+            all_starts, callee_rets, code_units or {},
+            pseudo_para, make_ctx)
+        if isinstance(conv, str):
+            rejected.append((start, "unit-scan-declined"
+                             if conv == "shapes" else "unit-" + conv))
+            continue
+        shapes = conv.shapes
         if not (shapes.flats or shapes.conds or shapes.ors
-                or shapes.repeats or shapes.gotos):
+                or shapes.repeats or shapes.gotos or shapes.fors):
             rejected.append((start, "no-native-shape"))
             continue
-        emitted = _emit_span(instructions, shapes, ctx)
-        if emitted is None:
-            rejected.append((start, "unit-render-declined"))
-            continue
-        lines, labels = emitted
+        lines, labels = conv.source_ids, conv.pascal_labels
         out.append(PreEntrySpan(start, end, run_start,
                                  tuple(run), tuple(lines),
                                  tuple(sorted(labels.items())),

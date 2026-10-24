@@ -6488,7 +6488,8 @@ def _convert_crossed(items: List[_Line], cut: int, def_index: Dict[int, int]) ->
 
 
 def _data_fallback(ins: Insn, max_line: int = 120,
-                   span: Optional[Tuple[int, int]] = None) -> List[_Line]:
+                   span: Optional[Tuple[int, int]] = None,
+                   stmt: bool = False) -> List[_Line]:
     """Comment plus db lines preserving one instruction's exact bytes.
 
     Used when an instruction cannot stay assembled: its label
@@ -6498,9 +6499,13 @@ def _data_fallback(ins: Insn, max_line: int = 120,
     """
     note = "label in another asm statement, emitted as data"
     out = ([_Line(_comment_line("    ", ins.text, note, max_line),
-                  is_comment=True)] if _COMMENTS else [])
+                  is_comment=True, stmt=stmt)] if _COMMENTS else [])
     for line in _db_lines([_data_byte(b) for b in ins.raw]):
         line.span = span
+        # A line inside a statement-flagged run (the unit renderer's
+        # own asm blocks) must stay in it: a non-stmt db line there
+        # would open a second, nested `asm`.
+        line.stmt = stmt
         out.append(line)
     return out
 
@@ -6669,7 +6674,7 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
             if target is None:
                 if leaves:
                     lines[at:at + 1] = _data_fallback(
-                        insn, span=line.span)
+                        insn, span=line.span, stmt=line.stmt)
                 at += 1
                 continue
             base = bases.get(target) if bases is not None else None
@@ -6686,7 +6691,8 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
                     nbytes=len(insn.raw), insn=insn, span=line.span,
                     stmt=line.stmt)
             else:
-                lines[at:at + 1] = _data_fallback(insn, span=line.span)
+                lines[at:at + 1] = _data_fallback(insn, span=line.span,
+                                                  stmt=line.stmt)
             at += 1
 
 
