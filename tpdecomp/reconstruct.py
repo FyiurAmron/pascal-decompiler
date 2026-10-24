@@ -6289,9 +6289,13 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
             offset = addr - base if base is not None else -1
             if target < idx and offset >= 0 and is_call \
                     and insn.branch_target == addr:
+                # A line the unit renderer placed inside its own
+                # `asm` block keeps its `stmt` flag: dropping it
+                # makes _asm_block open a second, nested `asm`.
                 lines[at] = _Line(
                     _tpd_piece_call(target, offset),
-                    nbytes=len(insn.raw), insn=insn, span=line.span)
+                    nbytes=len(insn.raw), insn=insn, span=line.span,
+                    stmt=line.stmt)
             else:
                 lines[at:at + 1] = _data_fallback(insn, span=line.span)
             at += 1
@@ -7145,7 +7149,11 @@ def _goto_trivial_jumps(group: List[_Line]) -> None:
                 or ins.branch_target not in defs \
                 or shortenable_jump(ins):
             continue
-        if not line.text.strip().startswith("jmp"):
+        if not line.text.strip().startswith("jmp") or line.stmt:
+            # A `stmt`-flagged jump is a unit-renderer line that
+            # sits inside the renderer's own `asm` block (see
+            # _splice_pre_entry_unit_spans); a `goto` there is
+            # Error 5.
             continue
         if any((user < idx < defin) or (defin < idx < user)
                for user, defin in pairs):

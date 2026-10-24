@@ -9030,3 +9030,20 @@ and (25, 0) throughout and are omitted.
   other rows and BOMBKI unchanged. The reloc-site mask still hides the
   value, so this is checked by the new static test and the DS-load scan
   in build/tmp, not by the ledger.
+
+- The gated pre-entry unit route (`TPDECOMP_PREENTRY_UNIT=1`) now
+  compiles and links on OTCHLAN 2026-10-24. It failed with Error 5 at two
+  sites, both lines the unit renderer places inside its own `asm` block
+  (`stmt` flag set): _goto_trivial_jumps turned a `jmp` there into a
+  `goto` (a statement inside `asm`), and _convert_cross_chunk dropped the
+  flag from a `call TPD_CODE_PREFIX_NN + Kh` line so _asm_block opened a
+  nested `asm`. Both keep the line as asm now. Measured with the route on:
+  4 of 6 sized-frame spans splice (095B, 2440, 3255, 4919); the link
+  succeeds, TPD0CFB/13ED/17C6/1BAE unchanged, main 53168 -> 53312 bytes
+  against 53248 with the route off, so the route stays gated. The extra
+  bytes come from recovered `ret N` spans the splice declines: they are
+  cut as their own piece (param_ends) and trimmed to a bare RET, which
+  loses the `ret N` bytes (x5 `ret 4`, x2 `ret 8`, x1 `ret 0x18` in the
+  diff). Letting the splice decide first needs the cut set to follow the
+  applied set; a naive iteration (re-cut with the applied ends) applied
+  1 of 39 spans instead of 4 and was reverted.
