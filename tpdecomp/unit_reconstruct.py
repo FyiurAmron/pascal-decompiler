@@ -37,7 +37,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       ptr_table_push_arm,
                       random_add_call,
                       random_call, random_sub_call, read_int_call,
-                      readln_call, readln_local_call,
+                      readln_call, readln_local_call, reset_rewrite_call,
                       repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
                       repeat_cond_or_end,
@@ -4274,9 +4274,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             entry = ctx.variables.get(dest[1])
             if entry is None or entry[1] != "longint":
                 return "abort"
+        elif dest[0] == "byte":
+            # A byte store names a Byte/ShortInt cell, as in the
+            # main rows (_qualify_chunk_readint_sites).
+            entry = ctx.variables.get(dest[1])
+            if entry is None or entry[1] not in ("byte", "shortint"):
+                return "abort"
         else:
-            # Byte stores have no modeled kind; like the main
-            # program, units leave them as BASM.
             return "abort"
         name = "ReadLn" if terminator else "Read"
         statement = (f"  {name}("
@@ -4331,6 +4335,26 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
+        return ("commit", stop)
+
+    def attempt_open(pos):
+        # Reset/Rewrite(Text) (probe FILEIO in
+        # probes/py/fileio_probe.py), shared with the main rows.
+        first = instructions[pos]
+        hit = reset_rewrite_call(instructions, pos, ctx.helpers)
+        if hit is None:
+            return "next"
+        file_off, is_rewrite, byte_length = hit
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(file_off)
+        if stop is None or variable is None \
+                or variable[1] != "text" \
+                or file_off in STANDARD_FILES:
+            return "abort"
+        name = "Rewrite" if is_rewrite else "Reset"
+        statement = f"  {name}({ctx.prefix}{variable[0]});"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
     def attempt_close(pos):
@@ -6010,6 +6034,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
         ("close", attempt_close),
+        ("open", attempt_open),
         ("assign", attempt_assign),
         ("repeat_bool_far", attempt_repeat_bool_far),
         ("repeat_cond", attempt_repeat_cond),

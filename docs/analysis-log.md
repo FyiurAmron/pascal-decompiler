@@ -9591,3 +9591,11 @@ and (25, 0) throughout and are omitted.
   renderer lacks the goto-header `if X <= 10 then goto` row). Held
   back still: BOMBKI 2BA1/7D80 (Rewrite/Reset/Read rows), 872E (the
   multi-line or-of-ands with computed terms), OTCHLAN 9029, 92BA.
+  Step 3 (same day): the unit renderer gains the main rows' checked
+  Reset/Rewrite (reset_rewrite_call, probe FILEIO) and byte Read
+  destinations. TPD0D57 converts 6 `Reset(G2D3A)` sites (raw TPDR1BAE
+  260 -> 242), all OTCHLAN segments still 0 masked diffs, BOMBKI
+  byte-perfect. With the flag OTCHLAN splices 12 (adds 9029, 92BA)
+  with 0 masked main diffs. Remaining held back on BOMBKI: 2396 (goto
+  header row), 7D80 (LongInt compare and ReadLn into a string), 872E
+  (multi-line or-of-ands with computed terms).
