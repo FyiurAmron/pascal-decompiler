@@ -61,7 +61,9 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 - Convert the remaining near-jump sites to `jmp near ptr` (`745Ch`, 14+3
   OTCHLAN, 10 BOMBKI body sites, `501Ah` shared targets, OTCHLAN `053F/Exx`
-  groups).
+  groups). Blocker: the BOMBKI main has ~3 lines of Error 124 headroom
+  and each converted site costs ~1; recalibrate the body cap from
+  `probes/py/costplabel_probe.py` or free room first.
 - Find a fold for the fused je-over single heads (BOMBKI 73CAh class) that
   preserves the string-cond body diff.
 - Find a guard-polarity-preserving spelling for the `872Eh` compound-if

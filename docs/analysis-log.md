@@ -8944,3 +8944,29 @@ and (25, 0) throughout and are omitted.
   head. Every other ledger row is unchanged (0CFB 8, 0D57
   16144, 13ED 13278, 17C6 11219, TPD1BAE 0, Crt 9), and BOMBKI
   stays raw-byte-identical.
+
+- The `near ptr` conversion is blocked by Error 124 headroom, not by
+  label interplay 2026-10-24. Prototype: render a shortenable E9 jmp
+  with a known label as `jmp near ptr`, let _try_pascal_label take it,
+  and anchor spanless `if` heads on their asm-local definition line.
+  BOMBKI then converts all ten db-note sites in the pre-entry/body
+  renders, but the bundle fails to link: "Error 124: Statement part
+  too large" (BOMBKI.PAS line 3586, the main body). Falsification of
+  the earlier "label interplay" premise: the converted body meters
+  36280 against the 36286 of the unconverted one, yet bisecting which
+  sites convert gives 3 sites byte-perfect (BOMBKI 62928/62928, 0
+  diffs) and 4 or more failing, whichever sites are picked. Padding
+  the linking main with `asm nop end;` lines finds 3 spare lines for
+  the baseline render, 2 with one site converted, 1 with two and 0
+  with three, so the real headroom is a few lines and each converted
+  site costs about one. Probe probes/py/costplabel_probe.py: a
+  defined Pascal label costs ~10.6 per line (3098 label+nop lines
+  fit), a label plus a `jmp near ptr` use ~21.2 (1549 fit), forward
+  or backward alike, so the model's 1.9 _DEF_EXTRA undercharges the
+  Pascal-label case; the body-target envelope (36600) has no margin
+  for it. Also measured: lowering shortenable_jump's 16-byte margin
+  to 0 (E9 jumps measured at |disp| 125..143 in BOMBKI/OTCHLAN
+  mains) keeps BOMBKI byte-perfect but changes six pinned renders.
+  Source changes were reverted; the next step is either a body
+  target recalibrated from the label probe or hoisting enough body
+  bytes elsewhere to free Error 124 room.
