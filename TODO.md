@@ -14,7 +14,11 @@ Behavior should be documented in: `docs/implemented-features.md`.
   statements TPC lowers to them; the stock System already comes out
   byte-identical to the game's. Census by helper in
   `docs/analysis-log.md` (2026-10-24): io_check, str_eq, str_insert
-  and the Write/ReadLn helpers dominate.
+  and the Write/ReadLn helpers dominate. Two structural blockers own
+  most sites: main pieces declare no frame locals (~740 sites), and
+  the var model declares strings with byte references inside them as
+  byte cells (`probes/py/strelem_probe.py`: element spellings are
+  byte-neutral).
 - Add a `slow` ratchet test: per-segment size delta and masked diffs
   may only go down.
 - Close the whole-image diff and gate on raw equality.

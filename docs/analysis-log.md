@@ -9445,3 +9445,31 @@ and (25, 0) throughout and are omitted.
   (the only differing words below 1BAEh are the 4446 relocated System
   words, 1BAEh -> 1CDDh, and two data-segment words, the TPD1BAE
   demotion item). BOMBKI byte-perfect and unchanged.
+
+- TPD1BAE demotion census by context 2026-10-24. The 2073 raw
+  `call TPDR1BAE + off` sites split by the operands of the statement
+  around them (build/tmp census, OTCHLAN bundle as emitted today):
+  main 1542 (global operands 799, frame-local 738, indexed 5), units
+  531 (frame-local 369, global 162). Two structural causes dominate,
+  not missing helper rows:
+  1. Frame locals in main pieces (~740 sites). The pre-entry pieces
+     keep their frames as raw asm and declare no Pascal locals, so
+     every statement over a `[bp-N]` string, Text or number (local
+     Text files at [bp-100h], `lea di, [bp-N]` string temps,
+     `text_read_int` into locals) has nothing to name. The gated
+     TPDECOMP_PREENTRY_UNIT route has the unit renderer's frame model
+     but converts 4 of 39 spans and links a worse main.
+  2. Strings modeled as bytes (global str_eq 113 and most global
+     Write/assign sites). The var model withdraws 256-byte string
+     claims when byte references fall inside them, so ds:00DCh,
+     0142h, 0D38h, 0C38h come out as ShortInt/Byte cells (B00DC ...),
+     and every StrEqual/Insert/Write naming them stays asm.
+     probes/py/strelem_probe.py (7.0): `S := ''` and `Byte(S[0]) := 0`
+     compile to `mov byte ptr [S], 0`; `S[1] = 'k'` and `Byte(S[1]) =
+     107` to `cmp byte ptr [S+1], 6Bh`; `Length(S) > 0` to `cmp byte
+     ptr [S], 0 ; jbe`; `S[1] := UpCase(S[1])` and `B := Byte(S[1])`
+     to the plain byte moves. So declaring those cells as strings and
+     spelling the byte accesses as elements is byte-neutral.
+  Helper offsets with no fingerprint yet: 1299h (45 sites), 0530h
+  (StackCheck: 37, the sized frames of `begin` pieces), 109Fh (35),
+  0C12h (22), 115Eh (18), 0116h (4), 04EDh, 10E6h, 0898h.
