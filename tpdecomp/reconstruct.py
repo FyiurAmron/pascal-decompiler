@@ -11875,6 +11875,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         checked: Dict[int, bool] = {}
         check_offs = set()
         framed: Dict[int, List[int]] = {}
+        sized: List[int] = []
         for index, group in enumerate(pre_groups):
             if not group or not (group[0].plain
                                  or any(line.stmt for line in group)):
@@ -11903,6 +11904,15 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     checked[index] = [code[0], code[1]]
                 else:
                     checked[index] = [code[2], code[3]]
+            elif not group[0].plain and index in framed \
+                    and first.insn is not None \
+                    and first.insn.raw[:1] == b"\xB8" \
+                    and len(first.insn.raw) == 3 and not first.insn.reloc \
+                    and second.insn is not None \
+                    and len(second.insn.raw) == 5 \
+                    and second.insn.far_call is not None \
+                    and second.insn.far_call[0] == system_seg:
+                sized.append(index)
         check = next(iter(check_offs)) if len(check_offs) == 1 else None
         for index, positions in checked.items():
             if check is not None:
@@ -11935,6 +11945,35 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 if end < len(split.pre_entry) \
                         and split.pre_entry[end] == 0xC3:
                     del group[tail[-1]]
+        # A sized-frame statement piece (`mov ax, N ; call check ;
+        # sub sp, N` after the frame) keeps that middle explicit
+        # under `{$S-}` but still gets TPC's own `55 89 E5` head and
+        # `5D C3` tail (probes/py/beginframe_probe.py: a `begin`
+        # body that keeps the original frame doubles both ends; the
+        # same drop as the gated splice's explicit frame, probes
+        # P1/P2/P3 in probes/py/epilogue_probe.py). Both raw ends go
+        # together, and only when the piece opens on its frame: a
+        # record run ahead of the head would end up behind TPC's
+        # frame, so such a piece keeps its bytes as they are.
+        for index in sized:
+            group = pre_groups[index]
+            head, mov = framed[index]
+            if any(line.span is not None for line in group[:head]):
+                continue
+            spanned = [pos for pos, line in enumerate(group)
+                       if line.span is not None]
+            if len(spanned) < 2:
+                continue
+            last = group[spanned[-1]]
+            if last.insn is None or last.insn.raw != b"\x5d" \
+                    or last.span[1] >= len(split.pre_entry) \
+                    or split.pre_entry[last.span[1]] != 0xC3:
+                continue
+            ends = {last.span[0]}
+            if any(ends & set(line.refs or ()) for line in group):
+                continue
+            for pos in (spanned[-1], mov, head):
+                del group[pos]
         # Stack checking is on by default: emit transitions only.
         state = True
         located_spans: List[Tuple[int, int]] = []

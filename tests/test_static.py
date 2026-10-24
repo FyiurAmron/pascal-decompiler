@@ -12852,3 +12852,24 @@ def test_otchlan_counted_loops_render_as_for(otchlan_text):
     assert "  for G104E := 1 to 210 do begin" in otchlan_text
     assert len(re.findall(r"^\s*for G[0-9A-F]{4} := \d+ (?:to|downto) \d+ "
                           r"do begin$", otchlan_text, re.M)) == 7
+
+
+def test_sized_begin_piece_drops_its_raw_frame(otchlan_bundle):
+    """A `begin` piece with a sized frame gets TPC's own `55 89 E5` and `5D C3`.
+
+    Keeping the original frame doubles both ends (probe
+    probes/py/beginframe_probe.py), so the raw head and the final
+    `pop bp` go; the explicit `mov ax, N ; call check ; sub sp, N`
+    middle stays.
+    """
+    import re
+    # The bundle render knows the System segment, so the check call
+    # stays a call; the single-file render emits it as data and keeps
+    # the raw frame (nothing regenerates the check there).
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    block = re.search(r"procedure TPD_CODE_PREFIX_01;.*?\nend;\n",
+                      text, re.S).group(0)
+    assert "push bp" not in block
+    assert "mov bp, sp" not in block
+    assert "pop bp" not in block
+    assert "mov ax, 2" in block and "sub sp, 2" in block

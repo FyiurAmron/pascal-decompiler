@@ -9065,3 +9065,28 @@ and (25, 0) throughout and are omitted.
   OTCHLAN link: main delta +80 -> +64 bytes, the 8 `jne` blocks gone from
   the instruction diff; BOMBKI byte-perfect, TPD0CFB/13ED/17C6 unchanged.
   The bare-goto count in the OTCHLAN render drops 140 -> 126.
+
+- Sized `begin` pieces drop their raw frame 2026-10-24 (byte-perfect
+  campaign, main segment, extra `pop bp` class). Probe
+  probes/py/beginframe_probe.py (TPC 7.01, `{$S-}`): a `begin ... end;`
+  procedure always gets its own `55 89 E5` head and `5D C3` tail, so a
+  body that also carries the original frame doubles both ends, with or
+  without locals (BFRAW, BFSTM, BFLOC, BFNHD all show two `push bp ; mov
+  bp, sp` and two `pop bp`). A statement piece with a sized frame (`mov
+  ax, N ; call check ; sub sp, N` after the head) kept its raw head and
+  tail; the checked-pair drop already removed the `xor ax, ax` pair for
+  the bare-frame pieces. The sized form now drops its head and final
+  `pop bp` the same way (pieces whose head is not their first spanned
+  line keep both, see below). Measured on the OTCHLAN link: main delta +64
+  -> +48 bytes, extra `pop bp` 11 -> 8; BOMBKI byte-perfect.
+  The remaining 8 sites (30B2, 7A23, 7D60, 7E59, 7F5D, 89B9, 92AA, 94D2)
+  are `begin` pieces that open on a record run ahead of their frame: TPC
+  pools only the literals statements name, before the procedure, so a
+  raw `db` run inside the body lands behind TPC's frame and the piece
+  cannot drop its head. _plain_spans explains why these do not hoist (a
+  record no converted statement names, or an order that differs from the
+  first-use order). Probe probes/py/deadlit_probe.py: a literal in a
+  branch TPC folds away (`if False then WriteLn('dead')`, `if 1 = 2`,
+  `while False`) still enters the pool before the procedure and
+  generates no code, which is the lever for pooling a record no live
+  statement names.
