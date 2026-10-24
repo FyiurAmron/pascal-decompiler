@@ -51,7 +51,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_expr_def, str_expr_append_calldef, str_expr_tail,
                       str_num_call,
                       sweep_table_bounds, sweep_table_uses,
-                      word_arith_assign, word_const_assign,
+                      word_arith_assign, word_const_assign, long_const_assign,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
 from .mz import parse_mz
@@ -4823,6 +4823,27 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if hit is None:
             return "next"
         offset, value = hit
+        pair = long_const_assign(instructions, pos)
+        low = ctx.variables.get(offset)
+        high = ctx.variables.get(offset + 2)
+        if pair is not None and low is not None and high is not None \
+                and low[0].endswith("[0]") and high[0].endswith("[1]") \
+                and low[0][:-3] == high[0][:-3] \
+                and low[1] in ("word", "integer") \
+                and high[1] == low[1]:
+            # Both halves of a two-word array view stored as
+            # immediates: the LongInt constant assignment (an
+            # `X[1] := 0` alone lowers to `xor ax, ax ; mov`, one
+            # byte short). The typecast over the view stores both
+            # halves as immediates, lo first (probes RSLNG/RSCST
+            # in probes/py/randseed_probe.py).
+            base = _var_text(ctx, offset, low)[:-3]
+            stop = pos + 2
+            found.flats[first.addr] = (
+                instructions[pos + 1].end,
+                [f"  LongInt({base}) := {pair[1]};"])
+            consumed.update(range(pos, stop))
+            return ("commit", stop)
         record = _record_field_at(ctx, offset)
         if record is not None:
             target, kind, _ = record
@@ -9256,6 +9277,17 @@ def reconstruct_linked_unit(
         else:
             slots = ()
         funct = _result_decl_text(slots, instructions)
+        if funct in ("Word", "Boolean"):
+            # TPC appends the result reload (`mov ax, [bp-2]` /
+            # `mov al, [bp-1]`) after a scalar function's statement
+            # part itself (probes FRW/FRB/FRWR in
+            # probes/py/funcreload_probe.py), so the idiom's final
+            # instruction is the compiler's, not the body's: a jump
+            # to it is a jump to the body end.
+            body_end = instructions[-1].addr
+            instructions = instructions[:-1]
+            if not instructions:
+                body_start = body_end
         temps = frame_temp_bytes(slots)
         if temps is None:
             note_span(start, "temps")

@@ -12995,3 +12995,31 @@ def test_string_or_chains_render_as_one_if(otchlan_bundle):
             "or (G0216 = 'podzskul.are') then begin") in text
     assert "if (G0216 = 'ogrj.are') or (G0216 = 'miasto.are') then begin" \
         in text
+
+
+def test_scalar_unit_functions_leave_their_result_reload_to_tpc(
+        otchlan_bundle):
+    """A Word/Boolean unit function drops its final result reload.
+
+    TPC appends `mov ax, [bp-2]` / `mov al, [bp-1]` after a scalar
+    function's statement part itself (probes FRW/FRB/FRWR in
+    probes/py/funcreload_probe.py); keeping the original's reload
+    doubles it. OTCHLAN 0D57:66A7 ends `G := ...; mov [bp-2], ax`.
+    """
+    text = otchlan_bundle["TPD0D57.PAS"]
+    head = "function P66A7(A0: Word): Word;"
+    at = text.index(head, text.index("implementation"))
+    body = text[at:text.index("\nend;\n", at)]
+    assert body.endswith("mov word ptr [bp - 2], ax\n  end;")
+
+
+def test_randseed_constant_pair_is_one_longint_store(otchlan_bundle):
+    """Both RandSeed halves stored as immediates are one LongInt store.
+
+    `X[1] := 0` alone lowers to `xor ax, ax ; mov`, one byte short;
+    the LongInt typecast over the array view keeps both immediates
+    (probes RSLNG/RSCST in probes/py/randseed_probe.py).
+    """
+    text = otchlan_bundle["TPD0D57.PAS"]
+    assert text.count("LongInt(G00C4) := 52539;") == 2
+    assert "G00C4[1] := 0;" not in text

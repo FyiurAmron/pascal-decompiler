@@ -9283,3 +9283,25 @@ and (25, 0) throughout and are omitted.
   renderer opens `repeat` at the top and closes with the `until` line.
   OTCHLAN main: masked diffs 83 -> 82, all of them the TPD0D57 far-call
   offset bytes; BOMBKI byte-perfect and unchanged.
+
+- Unit functions and RandSeed stores 2026-10-24 (OTCHLAN units). Two
+  causes moved every later unit address, and so every main-segment call
+  into the units:
+  1. Result reload. probes/py/funcreload_probe.py (FRW/FRB/FRWR): TPC
+     appends `mov ax, [bp-2]` (Word) / `mov al, [bp-1]` (Boolean) after
+     a scalar function's statement part itself, so the exit-idiom
+     instruction that makes _result_decl_text declare the function must
+     not be rendered too (+3 per function: 0D57 66A7/6779/6877, 13ED
+     3645/3767, 17C6 0386). The span body now ends before it.
+  2. RandSeed halves. probes/py/randseed_probe.py: `X[1] := 0` over the
+     Integer array view lowers to `xor ax, ax ; mov` (one byte short of
+     the original `mov word ptr [0C6h], 0`), while `RandSeed := 52539`
+     and `LongInt(X) := 52539` store both halves as immediates
+     (RSLNG/RSCST). The unit word-store row emits the typecast when both
+     halves of one two-word array view are immediate stores (0D57 481B,
+     4951).
+  Result on the OTCHLAN link (reloc-masked): main 87 -> 2 bytes (one
+  far call 66A7 -> A4D6), TPD13ED and TPD17C6 0 (were 4 and 4 after
+  cause 1 alone, 1250 and 11289 before), TPD0D57 7233 -> 14 (13 `lea di,
+  [bp-N]` displacements that swap 100h-apart frame temps, plus one);
+  BOMBKI byte-perfect and unchanged.
