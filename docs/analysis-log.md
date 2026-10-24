@@ -9220,3 +9220,17 @@ and (25, 0) throughout and are omitted.
   Result on the OTCHLAN link: main 53168 / 53168, shift events 2 (the
   `jne`/`je` flips at ADD4 and BA4C), masked diffs 7039; BOMBKI
   byte-perfect and unchanged.
+
+- Unfused numeric goto twins go back to asm 2026-10-24 (OTCHLAN main
+  aligned, no shifts left). probes/py/twingoto_probe.py (TGFWD/TGBCK):
+  TPC lowers `if C then goto L` to `j<not C> +2 ; jmp L` at any
+  distance. A twin line for a header ending in a direct `jcc L` only
+  holds its bytes once a fusion folds it; two unfused twins (ADD4,
+  BA4C) gained the jmp. _dissolve_twins puts those back as asm
+  `cmp ; jcc L`. Result on the OTCHLAN link: main 53168 / 53168, shift
+  events 0, masked diffs 87 (BOMBKI byte-perfect and unchanged). Of the
+  87 bytes, 82 are far-call offsets into TPD0D57 that are 2 or 3 lower
+  (the known two-byte helper-call offset class, for example 63F9 ->
+  63F7); the other 5 are jcc displacements at 099A/09AB/09D7 (the 095B
+  string chain: the rebuild jumps to 09F6 instead of 09BE/09EA), 3014
+  and 83DC.

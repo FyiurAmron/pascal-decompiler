@@ -8060,8 +8060,10 @@ def test_no_bare_gotos_in_reconstruction(
     assert count(bombki_bundle["BOMBKI.PAS"]) == 9
     assert count(bombki_text) == 9
     # 140 before the counted-loop fusion; each of its 7 loops drops
-    # its `goto T` and its `if ... then goto L` (see _fuse_for_loops).
-    assert count(otchlan_text) == 126
+    # its `goto T` and its `if ... then goto L` (see _fuse_for_loops);
+    # the two unfused numeric twins (ADD4/BA4C) went back to asm (see
+    # _dissolve_twins).
+    assert count(otchlan_text) == 124
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -12949,6 +12951,19 @@ def test_main_block_pools_its_trailing_records(otchlan_bundle):
         < main.index("if False then Write('lekcja22');")
     assert "if False then Write('');" in text
     assert "if False then G01B0 := '';" not in text
+
+
+def test_unfused_numeric_twins_stay_asm(otchlan_bundle):
+    """A numeric goto twin no fusion consumed renders back as asm.
+
+    TPC lowers `if C then goto L` to `j<not C> +2 ; jmp L` whatever the
+    distance (probe TGFWD in probes/py/twingoto_probe.py), two bytes
+    more than the site's direct `jcc L`.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "if B37AE <> 0 then goto LAE4F;" not in text
+    assert "jne LAE4F" in text
+    assert "je LBABA" in text
 
 
 def test_every_recovered_ret_n_span_owns_its_header(otchlan_bundle):

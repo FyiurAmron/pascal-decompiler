@@ -4337,6 +4337,12 @@ class _Line:
                                             # to asm in spans with no
                                             # other statement (see
                                             # _unshape_asm_only_span_stmts)
+    twin_insns: Optional[Tuple[Insn, ...]] = None
+                                            # the header a numeric
+                                            # goto twin stands for; a
+                                            # twin no fusion consumed
+                                            # renders back as these
+                                            # (see _dissolve_twins)
     jump_target: Optional[int] = None       # a db-fallback transfer's
                                             # target (see
                                             # _goto_jmp_merge_at): the
@@ -5360,14 +5366,15 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                         lines.append(_Line("  end;", stmt=True))
                         return sub
                     if goto_stmt is not None:
-                        lines.append(_Line(
-                            goto_stmt, nbytes=length, stmt=True,
-                            span=(i.addr, i.addr + length),
-                            refs=(twin_target,)))
                         advance, total = idx, 0
                         while advance < len(insns) and total < length:
                             total += len(insns[advance].raw)
                             advance += 1
+                        lines.append(_Line(
+                            goto_stmt, nbytes=length, stmt=True,
+                            span=(i.addr, i.addr + length),
+                            refs=(twin_target,),
+                            twin_insns=tuple(insns[idx:advance])))
                         if total == length:
                             return advance
             wsite = chunk_writes.get(i.addr) if chunk_writes else None
@@ -7211,6 +7218,7 @@ def _asm_groups_once(data: bytes,
             _fuse_and_ifs(part, set())
             _fuse_then_begin(part)
             _rewrite_exits(part, exits)
+            _dissolve_twins(part)
             _drop_dead_plabels(part)
             if gindex in headered and not _drop_param_frame(
                     part, *headered[gindex]):
@@ -7650,6 +7658,48 @@ def _pool_trailing_records(data: bytes, groups: List[List[_Line]],
             f"pool the main block's string records ahead of its entry "
             f"and generate no code }}", is_comment=True))
     return pool
+
+
+def _dissolve_twins(part: List[_Line]) -> None:
+    """Render numeric goto twins no fusion consumed back as asm, in place.
+
+    TPC lowers a standalone `if C then goto L` to `j<not C> +N ; jmp
+    L` whatever the distance (probe TGFWD in
+    probes/py/twingoto_probe.py), while the twin stands for a header
+    ending in one direct `jcc L`. The twin only holds those bytes once
+    a fusion folds it (the goto/jmp merge, the and-goto chains), and
+    every fusion builds a fresh line; a twin line still standing
+    would gain the jmp, so its compare and its jcc go back to asm,
+    the jcc naming the Pascal label the twin already declared.
+    """
+    pos = 0
+    while pos < len(part):
+        line = part[pos]
+        if line.twin_insns is None or len(line.refs) != 1:
+            pos += 1
+            continue
+        target = line.refs[0]
+        if not any(insn.branch_target == target
+                   for insn in line.twin_insns) \
+                or sum(len(insn.raw) for insn in line.twin_insns) \
+                != line.nbytes:
+            # A fusion rewrote this line in place (a merged goto
+            # names another target or covers more bytes): it holds
+            # its bytes already.
+            pos += 1
+            continue
+        out: List[_Line] = []
+        for insn in line.twin_insns:
+            if insn.branch_target == target:
+                text = f"    {insn.mnemonic} {_pascal_label_name(target)}"
+                refs: Tuple[int, ...] = (target,)
+            else:
+                text = "    " + basm(insn, {}, None)
+                refs = ()
+            out.append(_Line(text, nbytes=len(insn.raw), refs=refs,
+                             insn=insn, span=(insn.addr, insn.end)))
+        part[pos:pos + 1] = out
+        pos += len(out)
 
 
 def _drop_param_frame(part: List[_Line], start: int, end: int) -> bool:
