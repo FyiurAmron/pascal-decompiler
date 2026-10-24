@@ -9606,3 +9606,13 @@ and (25, 0) throughout and are omitted.
   reconstruct.expr_stmt), and the unit renderer commits them as the
   `expr_store` row. Default output unchanged on both artifacts; with
   the flag BOMBKI 2396 now splices (BASM 8 -> 7), byte-perfect.
+  Step 5 (same day): the unit renderer gains Read(Text, string)
+  (read_str_call, probe RDBARE), LongInt `L := L div M`
+  (long_div_assign, probe RDPLAIN) and the or-of-ands header
+  (or_ands_chain with the shared or_ands_text; probes OR1-OR4, MX1/MX2,
+  SOA1/SOA2), with the num_or edge rules factored into or_chain_ok.
+  Plain one-guard-per-disjunct chains stay on attempt_or/num_or (they
+  would otherwise wrap differently in TPD129D). Default output
+  unchanged on both artifacts. With the flag BOMBKI splices 5 (2396,
+  43A5, 5C36, 7D80, 872E), byte-perfect: no BOMBKI span is held back
+  by the ratchet any more. OTCHLAN still splices 12, 0 masked diffs.

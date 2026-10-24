@@ -38,6 +38,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_add_call,
                       random_call, random_sub_call, read_int_call,
                       readln_call, readln_local_call, reset_rewrite_call,
+                      read_str_call, long_div_assign, or_ands_chain,
                       repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
                       repeat_cond_or_end,
@@ -1856,6 +1857,23 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if any(len(line) > _STATEMENT_CAP for line in header):
                 ok = False
         if ok:
+            ok = or_chain_ok(pos, stop, body, join, header_stop)
+        if ok:
+            consumed.update(range(pos, stop))
+            found.ors[first.addr] = (body, join, header)
+            return ("commit", stop)
+        return "next"
+
+    def or_chain_ok(pos, stop, body, join, header_stop):
+        """Edge rules for a committed or-style header [pos, stop).
+
+        Chain-internal edges stay invisible, so do consumed
+        origins; nothing else may land past the first
+        instruction, the body may only branch within itself
+        (or to the join), and no committed range may cross it.
+        """
+        ok = True
+        if ok:
             # Chain-internal edges (a far rung's skip into the
             # next head) stay invisible; consumed origins (whose
             # statements vanished) stay invisible like in
@@ -1888,7 +1906,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     break
                 if ins.addr in jumpers:
                     for origin in jumpers[ins.addr]:
-                        if origin < first.addr or origin >= join:
+                        if origin < instructions[pos].addr or origin >= join:
                             ok = False
                             break
                     if not ok:
@@ -1905,15 +1923,52 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             spans += [(t2, s2) for _, (t2, s2, _)
                       in found.repeats.items()]
             for lo, hi in spans:
-                if first.addr < lo < join < hi \
-                        or lo < first.addr < hi < join:
+                if instructions[pos].addr < lo < join < hi \
+                        or lo < instructions[pos].addr < hi < join:
                     ok = False
                     break
-        if ok:
-            consumed.update(range(pos, stop))
-            found.ors[first.addr] = (body, join, header)
-            return ("commit", stop)
-        return "next"
+        return ok
+
+    def attempt_or_ands(pos):
+        # Or-of-ands (probes OR1-OR4, MX1/MX2, SOA1/SOA2), shared
+        # with the main rows through or_ands_chain/or_ands_text.
+        from .reconstruct import or_ands_text
+        first = instructions[pos]
+        try:
+            site = or_ands_chain(insn_list, pos, ctx.helpers)
+        except Exception:
+            site = None
+        if site is None:
+            return "next"
+        disjuncts, body, join, byte_length = site
+        if all(len(run) == 1 for run in disjuncts):
+            # A plain `or` (attempt_or, attempt_num_or) or a lone
+            # guard: their own rows.
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        for run in disjuncts:
+            for kind, got, _, _ in run:
+                if kind == "str" and not note_literal(got[1]):
+                    return "next"
+        lines = or_ands_text(site, ctx.variables, ctx.record_text,
+                             ctx.prefix)
+        if lines is None:
+            return "next"
+        header = ["  " + line for line in lines]
+        if any(len(line) > _STATEMENT_CAP for line in header):
+            return "next"
+        header_stop = instructions[stop - 1].end
+        if body < header_stop or join <= header_stop \
+                or body not in by_addr \
+                or (join != ctx.body_end and join not in by_addr):
+            return "next"
+        if not or_chain_ok(pos, stop, body, join, header_stop):
+            return "next"
+        consumed.update(range(pos, stop))
+        found.ors[first.addr] = (body, join, header)
+        return ("commit", stop)
 
     def attempt_far_and(pos):
         first = instructions[pos]
@@ -4255,6 +4310,49 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def attempt_read_str(pos):
+        # Read(Text, string): the closer-form twin of the ReadLn
+        # row (probe RDBARE), shared with the main rows
+        # (_qualify_chunk_strread_sites).
+        first = instructions[pos]
+        hit = read_str_call(instructions, pos, ctx.helpers)
+        if hit is None:
+            return "next"
+        file_off, str_off, maxlen, byte_length = hit
+        stop = take(pos, byte_length)
+        variable = ctx.variables.get(file_off)
+        target = ctx.variables.get(str_off)
+        if stop is None or maxlen != 0xFF or variable is None \
+                or variable[1] != "text" or target is None \
+                or target[1] != "string":
+            return "abort"
+        statement = (f"  Read({_file_argument(ctx.prefix + variable[0], file_off)}"
+                     f"{_var_text(ctx, str_off, target)});")
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_long_div(pos):
+        # LongInt `L := L div M` (probe RDPLAIN), shared with the
+        # main rows (_qualify_longdiv_sites).
+        first = instructions[pos]
+        hit = long_div_assign(instructions, pos, ctx.helpers)
+        if hit is None:
+            return "next"
+        dst, src, byte_length = hit
+        stop = take(pos, byte_length)
+        dentry = ctx.variables.get(dst)
+        sentry = ctx.variables.get(src)
+        if stop is None or dentry is None or dentry[1] != "longint" \
+                or sentry is None or sentry[1] != "integer":
+            return "skip"
+        statement = (f"  {_var_text(ctx, dst, dentry)} := "
+                     f"{_var_text(ctx, dst, dentry)} div "
+                     f"{_var_text(ctx, src, sentry)};")
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
     def attempt_read_int(pos):
         first = instructions[pos]
         hit = read_int_call(instructions, pos, ctx.helpers)
@@ -6017,6 +6115,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("eof_goto", attempt_eof_goto),
         ("real_trunc", attempt_real_trunc),
         ("or", attempt_or),
+        ("or_ands", attempt_or_ands),
         ("num_or", attempt_num_or),
         ("far_and", attempt_far_and),
         ("str_eq", attempt_str_eq),
@@ -6057,6 +6156,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("random_sub", attempt_random_sub),
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
+        ("read_str", attempt_read_str),
+        ("long_div", attempt_long_div),
         ("close", attempt_close),
         ("open", attempt_open),
         ("assign", attempt_assign),

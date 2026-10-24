@@ -1991,6 +1991,70 @@ def _or_ands_sites(data: bytes, relocs: Set[int],
     return {addr: got for addr, got in best.values()}
 
 
+def or_ands_text(site: Tuple, var_names: Dict[int, Tuple[str, str]],
+                 literals: Optional[Dict[int, bytes]] = None,
+                 prefix: str = "") -> Optional[List[str]]:
+    """Condition lines (`if ...`, `  or ...`, `... then`) for one
+    or_ands_chain hit, else None when a guard has no name or a
+    line runs past the listing width. Shared by the main rows
+    (_qualify_or_ands_sites) and the unit renderer.
+    """
+    disjuncts = site[0]
+    parts: List[str] = []
+    ok = True
+    for run in disjuncts:
+        terms: List[str] = []
+        for kind, got, role, _length in run:
+            if kind == "num":
+                form, a, b, is_imm, width, jcc, target, glen = got
+                if role == "true":
+                    skip = _TAKEN_TO_SKIP.get(jcc)
+                    if skip is None:
+                        ok = False
+                        break
+                    text = if_cond_text(
+                        (form, a, b, is_imm, width, skip,
+                         target, glen), var_names, prefix)
+                else:
+                    text = if_cond_text(got, var_names, prefix)
+            elif kind == "str":
+                # The recorded jump is `je` (taken on equality,
+                # "<>" in str_eq_cmp's skip reading) or `jne`;
+                # the true edge is equality exactly when the
+                # role and the jump agree.
+                var_off, literal, _t, _l, skip_cond = got
+                entry = var_names.get(var_off)
+                text_lit = (literals or {}).get(literal)
+                if entry is None or entry[1] != "string" \
+                        or not text_lit:
+                    ok = False
+                    break
+                equal_taken = skip_cond == "<>"
+                rel = "=" if (role == "true") == equal_taken else "<>"
+                text = (f"{prefix}{entry[0]} {rel} "
+                        f"{_pas_string_literal(text_lit)}")
+            else:
+                text = _arith_guard_text(got, role, var_names, prefix)
+            if text is None:
+                ok = False
+                break
+            terms.append(f"({text})")
+        if not ok:
+            break
+        parts.append(" and ".join(terms))
+    if not ok or not parts:
+        return None
+    cond_lines: List[str] = []
+    for n, part in enumerate(parts):
+        head = "if " if n == 0 else "  or "
+        last = n == len(parts) - 1
+        line = head + part + (" then" if last else "")
+        if len(line) > 118:
+            return None
+        cond_lines.append(line)
+    return cond_lines
+
+
 def _qualify_or_ands_sites(
         sites: Dict[int, Tuple],
         var_names: Dict[int, Tuple[str, str]],
@@ -2038,60 +2102,8 @@ def _qualify_or_ands_sites(
         interior = {t for t in targets if addr < t < body}
         if not interior <= internal:
             continue
-        parts: List[str] = []
-        ok = True
-        for run in disjuncts:
-            terms: List[str] = []
-            for kind, got, role, _length in run:
-                if kind == "num":
-                    form, a, b, is_imm, width, jcc, target, glen = got
-                    if role == "true":
-                        skip = _TAKEN_TO_SKIP.get(jcc)
-                        if skip is None:
-                            ok = False
-                            break
-                        text = if_cond_text(
-                            (form, a, b, is_imm, width, skip,
-                             target, glen), var_names, "")
-                    else:
-                        text = if_cond_text(got, var_names, "")
-                elif kind == "str":
-                    # The recorded jump is `je` (taken on equality,
-                    # "<>" in str_eq_cmp's skip reading) or `jne`;
-                    # the true edge is equality exactly when the
-                    # role and the jump agree.
-                    var_off, literal, _t, _l, skip_cond = got
-                    entry = var_names.get(var_off)
-                    text_lit = (literals or {}).get(literal)
-                    if entry is None or entry[1] != "string" \
-                            or not text_lit:
-                        ok = False
-                        break
-                    equal_taken = skip_cond == "<>"
-                    rel = "=" if (role == "true") == equal_taken else "<>"
-                    text = (f"{entry[0]} {rel} "
-                            f"{_pas_string_literal(text_lit)}")
-                else:
-                    text = _arith_guard_text(got, role, var_names, "")
-                if text is None:
-                    ok = False
-                    break
-                terms.append(f"({text})")
-            if not ok:
-                break
-            parts.append(" and ".join(terms))
-        if not ok or not parts:
-            continue
-        cond_lines: List[str] = []
-        for n, part in enumerate(parts):
-            head = "if " if n == 0 else "  or "
-            last = n == len(parts) - 1
-            line = head + part + (" then" if last else "")
-            if len(line) > 118:
-                ok = False
-                break
-            cond_lines.append(line)
-        if not ok:
+        cond_lines = or_ands_text(site, var_names, literals)
+        if cond_lines is None:
             continue
         qualified[addr] = (tuple(cond_lines), body, end, length)
     return qualified
