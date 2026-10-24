@@ -3811,8 +3811,11 @@ def test_calldef_append_chain_renders_call_result():
     The operands are a copy definer, a string-function call
     whose hidden result remains on the stack, a literal
     append, and the assignback; the call result renders as
-    `P0400(7)` inside `LD := S + P0400(7) + ';';` and the
-    literal is claimed once.
+    `P0400(7)` inside `LD := Concat(S, P0400(7), ';');` and the
+    literal is claimed once. The call's result temp ([bp-500h]) sits
+    deeper than the chain temp ([bp-300h]), which TPC only lays out
+    for `Concat` (probes STA/STF in probes/py/strtemp_probe.py; `+`
+    puts the call result nearer bp).
     """
     from tpdecomp.disasm import Insn
     from tpdecomp.helpers import HelperShape
@@ -3867,7 +3870,7 @@ def test_calldef_append_chain_renders_call_result():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert shapes.flats[0x300][1] == \
-        ["  LD := S + P0400(7) + ';';"]
+        ["  LD := Concat(S, P0400(7), ';');"]
     assert shapes.order == [0x42]
 
 
@@ -13035,3 +13038,17 @@ def test_unshaped_far_calls_name_their_unit_entry(otchlan_bundle):
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert "call TPDR0D57 + " not in text
+
+
+def test_deeper_call_temps_spell_concat(otchlan_bundle):
+    """A string-call operand with a deeper temp renders through Concat.
+
+    `G := G + F(x) + ';'` puts F's result temp nearer bp than the
+    accumulator; `Concat(G, F(x), ';')` puts it deeper and is
+    otherwise byte-identical (probes STA/STF in
+    probes/py/strtemp_probe.py). OTCHLAN 0D57:12F0 holds the deeper
+    form.
+    """
+    text = otchlan_bundle["TPD0D57.PAS"]
+    assert "G15DA := Concat(G15DA, P6912(L1558), ';');" in text
+    assert "G14DA := G14DA + P6912(" not in text

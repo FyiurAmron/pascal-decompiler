@@ -3053,6 +3053,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         expr = rendered[0]
         for part in rendered[1:]:
             expr += f" + {part}"
+        # TPC places a string function's result temp nearer bp than
+        # the accumulator under `+`, and deeper under `Concat`
+        # (probes STA/STF in probes/py/strtemp_probe.py; both
+        # spellings are otherwise byte-identical), so a call result
+        # deeper than the chain temp spells the chain as Concat.
+        deeper = False
+        for part in parts:
+            if part[0] == "callsrc" and part[2]:
+                arm = lea_str_arm(instructions, part[2][0][2])
+                if arm is not None and arm[0] > temp:
+                    deeper = True
+        if deeper and len(rendered) > 1:
+            expr = f"Concat({', '.join(rendered)})"
         statement = f"  {dest} := {expr};"
         if len(statement) > _STATEMENT_CAP:
             return "next"

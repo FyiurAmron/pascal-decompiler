@@ -9315,3 +9315,15 @@ and (25, 0) throughout and are omitted.
   3E2F + 66A7 = A4D6. The fallback arm already passed the entries; the
   unshape pass now does too. OTCHLAN main: masked diffs 2 -> 0 (the main
   segment matches the original after reloc masking); TPD0D57 still 14.
+
+- String call operands with a deeper temp spell Concat 2026-10-24
+  (OTCHLAN 0D57: 12F0, 2AC9, 5670/568D, 56EB/5708, 5A1A).
+  probes/py/strtemp_probe.py (7.0 and 7.01 alike): `G := G + F(1) +
+  ';'` lays the accumulator at [bp-200h] and F's result at [bp-100h]
+  (STA), while `G := Concat(G, F(1), ';')` swaps them (STF) and is
+  otherwise byte-identical; parenthesizing, other statements and local
+  layout keep the `+` order (STB..STI). The original holds the Concat
+  order at these sites, so attempt_expr_chain spells a chain as Concat
+  when a call operand's result temp sits deeper than the chain temp.
+  TPD0D57 masked diffs 14 -> 4 (05A7, 2749, 6726: other temp-depth
+  cases, plus one).
