@@ -9581,3 +9581,13 @@ and (25, 0) throughout and are omitted.
   (34 vs 1), 872E (6 vs 1); OTCHLAN 3D40 (18 vs 6), 6B23 (44 vs 34),
   7A33 (35 vs 23), 9029 (27 vs 25), 92BA (22 vs 20). They list the
   main-only rows still to move into the shared renderer.
+  Step 2 (same day): _render_write takes the main rows' Write groups,
+  so their duplicates stop being main-only: `long` with field width
+  and LongInt (probes WWIDE, W1), `cbw` (CBWCAST), and the computed
+  groups through the shared _computed_text. Physical-unit output is
+  unchanged on both artifacts. With the flag: OTCHLAN 10 spliced (adds
+  3D40, 6B23, 7A33), 0 masked main diffs; BOMBKI 2396 now ties on
+  System calls (1 vs 1) but holds back on BASM count (the unit
+  renderer lacks the goto-header `if X <= 10 then goto` row). Held
+  back still: BOMBKI 2BA1/7D80 (Rewrite/Reset/Read rows), 872E (the
+  multi-line or-of-ands with computed terms), OTCHLAN 9029, 92BA.

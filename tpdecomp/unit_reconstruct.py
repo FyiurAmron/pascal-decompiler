@@ -963,16 +963,26 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                 return None
             args.append(ctx.prefix + var[0])
         elif kind == "long":
-            if len(group) > 2 and group[2]:
-                # Explicit field widths render only in the main
-                # block (see _body_write_sites); units carry none.
-                return None
             var = ctx.variables.get(group[1])
             # `cdq` promotes signed: only an Integer regenerates it
-            # (a Word takes `xor dx, dx`).
-            if var is None or var[1] != "integer":
+            # (a Word takes `xor dx, dx`); a LongInt pushes its
+            # pair (probe W1). Widths: probe WWIDE.
+            if var is None or var[1] not in ("integer", "longint"):
                 return None
-            args.append(ctx.prefix + var[0])
+            width = group[2] if len(group) > 2 else 0
+            args.append(ctx.prefix + var[0]
+                        + (f":{width}" if width else ""))
+        elif kind == "cbw":
+            # Signed byte widened (probe CBWCAST in
+            # probes/py/cbwcast_probe.py), as in the main rows.
+            var = ctx.variables.get(group[1])
+            if var is None or var[1] not in ("byte", "shortint"):
+                return None
+            width = group[2] if len(group) > 2 else 0
+            name = ctx.prefix + var[0]
+            source = name if var[1] == "shortint" \
+                else f"ShortInt({name})"
+            args.append(source + (f":{width}" if width else ""))
         elif kind == "llocal":
             if len(group) > 2 and group[2]:
                 return None
@@ -980,11 +990,19 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             if entry is None or entry[1] != "integer":
                 return None
             args.append(entry[0])
-        elif kind in ("long*", "sub", "mul", "shl", "add", "add4", "shl4", "inc2"):
-            # Computed longs live only in body/pre-entry code; units
-            # carry none, and expression rendering lives in
-            # _body_write_sites, not here.
-            return None
+        elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2",
+                      "div", "div1", "lmul", "dxsub", "dxshl",
+                      "randsub"):
+            # Computed longs: the main rows' renderer
+            # (_computed_text, probes WWIDE/WWIDE2), over this
+            # span's names.
+            from .reconstruct import _computed_text
+            rendered = _computed_text(group, {
+                off: (ctx.prefix + name, kind_)
+                for off, (name, kind_) in ctx.variables.items()})
+            if rendered is None:
+                return None
+            args.append(rendered[0])
         elif kind == "wordcall":
             target, raw_args, width = group[1], group[2], group[3]
             if width or target >= 1 << 16 \
