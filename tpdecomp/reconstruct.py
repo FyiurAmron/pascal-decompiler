@@ -7062,6 +7062,9 @@ def _asm_groups_once(data: bytes,
             progress(f"  pre-entry unit: {len(applied)} of "
                      f"{len(scan.entries)} hinted spans "
                      f"({len(scan.spans)} converted)")
+    if split.pre_entry and _pool_leading_records(
+            split.pre_entry, pre_entry_relocs, pre_groups, entries):
+        entries, starts = _piece_entries(pre_groups)
     # The body is built after the pieces so its calls to a piece's
     # entry can become real calls with the piece's const-run offset
     # (see _piece_entries).
@@ -7238,6 +7241,96 @@ def _fuse_for_loops(group: List[_Line]) -> None:
         group[i:end + 1] = [header] + group[body_start:end] + [footer]
         n = len(group)
         i += 1
+
+
+def _pool_leading_records(data: bytes, relocs: Set[int],
+                          groups: List[List[_Line]],
+                          entries: Dict[int, int]) -> bool:
+    """Pool a `begin` piece's leading record run through dead statements.
+
+    TPC pools only the string literals a procedure's statements name,
+    ahead of its own frame, so a record run that sits in the body as
+    `db` lands behind that frame (and a record only a live statement
+    names pools in that statement's first-use order, not the run's).
+    A literal inside a branch TPC folds away still pools, in source
+    order, and generates no code; later live uses reuse the pooled
+    copy, and the procedure symbol sits on the frame after the pool
+    (probes/py/poolorder_probe.py, probes/py/deadlit_probe.py). So a
+    piece that already renders in `begin` mode and opens on its
+    records, which tile the bytes up to a frame head, gets one `if
+    False then Write('lit');` per record in run order, and its `db`
+    lines go. Records of length below two are no pooled strings
+    (a one-char literal is a Char), so such a run is left alone, as is
+    anything the lines do not account for exactly. Returns whether
+    any piece changed (the caller refreshes the piece entries).
+    """
+    segments, _, _ = _pre_entry_segments(data, relocs)
+    records = {s: (e, bytes(t)) for kind, s, e, t in segments
+               if kind == "string"}
+    changed = False
+    previous = 0
+    for start, end in _procedure_spans(data):
+        run = sorted(s for s in records if previous <= s < start)
+        previous = max(previous, end)
+        if not run or data[start:start + 3] != b"\x55\x89\xE5":
+            continue
+        index = entries.get(start)
+        if index is None or not 0 <= index < len(groups):
+            continue
+        group = groups[index]
+        if not group or group[0].plain \
+                or not any(line.stmt for line in group):
+            continue
+        spans = [line.span for line in group if line.span is not None]
+        if not spans or min(lo for lo, _ in spans) != run[0]:
+            continue
+        cursor = run[0]
+        ok = True
+        for rec in run:
+            rec_end, text = records[rec]
+            if rec != cursor or rec_end - rec != len(text) + 1 \
+                    or not 2 <= len(text) <= 255:
+                ok = False
+                break
+            cursor = rec_end
+        if not ok or cursor != start:
+            continue
+        head = next((i for i, line in enumerate(group)
+                     if line.insn is not None
+                     and line.insn.addr == start), None)
+        if head is None:
+            continue
+        lead = group[:head]
+
+        def entry_label(line: _Line) -> bool:
+            # The piece's own `@Lxxxx:` entry label (no bytes).
+            return line.insn is None and not line.stmt \
+                and line.call_to is None and not line.plabel \
+                and line.span is None and not line.is_comment \
+                and line.defs == (start,)
+
+        if any(line.insn is not None or line.stmt or line.refs
+               or line.call_to is not None or line.plabel
+               or (line.defs and not entry_label(line))
+               for line in lead):
+            continue
+        keep = [line for line in lead
+                if entry_label(line) or (
+                    line.is_comment
+                    and "code-referenced Pascal short string"
+                    not in line.text)]
+        pool = [_Line("  if False then Write("
+                      f"{_pas_string_literal(records[rec][1])});",
+                      stmt=True, extra_cost=float(len(records[rec][1]) + 2))
+                for rec in run]
+        if _COMMENTS:
+            pool.insert(0, _Line(
+                f"  {{ {len(run)} dead statements: they only make TPC pool "
+                f"the string records ahead of this procedure and "
+                f"generate no code }}", is_comment=True))
+        group[:head] = keep + pool
+        changed = True
+    return changed
 
 
 def _goto_trivial_jumps(group: List[_Line]) -> None:

@@ -9090,3 +9090,33 @@ and (25, 0) throughout and are omitted.
   `while False`) still enters the pool before the procedure and
   generates no code, which is the lever for pooling a record no live
   statement names.
+
+- Leading record runs pool through dead statements 2026-10-24
+  (byte-perfect campaign, main segment). A `begin` piece that opens on
+  its record run (records TPC would pool ahead of its frame) kept them
+  as `db` lines in the body, so they landed behind TPC's own frame and
+  the piece could not drop its raw head. Probes
+  probes/py/deadlit_probe.py and probes/py/poolorder_probe.py (TPC 7.01):
+  a literal in a branch TPC folds away (`if False then ...`, `if 1 = 2`,
+  `while False`) still enters the pool ahead of the procedure and
+  generates no code; the pool keeps source order, a later live use of
+  the same literal reuses the pooled copy, the pool is deduped, and a
+  dead `Write` leaves the data base unmoved. So a `begin` piece whose
+  records tile the bytes up to its frame head gets one `if False then
+  Write('lit');` per record in run order (_pool_leading_records), its
+  `db` lines go, and the sized-frame drop then applies (the head is now
+  its first spanned line). OTCHLAN: 45 such statements across 7 pieces
+  (spans 1AD5, 30E2, 40B0, 7A33, 7D85, 7E85, 92BA); main delta +48 ->
+  +32 bytes, masked diffs 37119 -> 33619; BOMBKI untouched and
+  byte-perfect. The other 23 spans with a record run stay as they were,
+  for these reasons (build/tmp census of the guards): no entry mapped for
+  the span (14: 14DE, 2440, 288C, 3255, 35D2, 486F, 4919, 4CBD, 6B23,
+  8BBA, 8DE0, 9029, 9B08, A803), a one-character record
+  inside the run that is no pooled string (8 spans, several also in the
+  no-entry list: 14DE, 288C, 4CBD, 6B23, 8172, 9537, 9B08, A803), a piece that starts before or after its run (095B,
+  3D40, 76D7, and the two plain pieces 396E and 3EED), and spans with no
+  converted statement (0005, 0A41). The three double `pop bp` sites left
+  in the linked main (7A1F, 89A9, 929A) are 10, 14 and 18 bytes past the
+  original sites 7A15, 899B and 9288, which close spans 76D7, 8172 and
+  9029: the first needs its run to meet the head, the second a
+  one-character record handled, the third its entry mapped.

@@ -12873,3 +12873,25 @@ def test_sized_begin_piece_drops_its_raw_frame(otchlan_bundle):
     assert "mov bp, sp" not in block
     assert "pop bp" not in block
     assert "mov ax, 2" in block and "sub sp, 2" in block
+
+
+def test_begin_piece_pools_its_leading_records_through_dead_statements(
+        otchlan_bundle):
+    """A `begin` piece's record run pools through `if False then Write(..)`.
+
+    TPC pools only the literals statements name, ahead of the frame, so
+    a run left as `db` inside the body would land behind TPC's own
+    frame. A literal in a folded-away branch still pools, in source
+    order, and generates no code; later live uses reuse the pooled copy
+    (probes/py/poolorder_probe.py, probes/py/deadlit_probe.py).
+    """
+    import re
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    block = re.search(r"procedure TPD_CODE_PREFIX_0B;.*?\nend;\n",
+                      text, re.S).group(0)
+    head = block.split("asm", 1)[0]
+    assert "6 dead statements" in head
+    assert head.count("if False then Write(") == 6
+    assert "if False then Write('txrest');" in head
+    assert "db " not in head
+    assert "push bp" not in block and "pop bp" not in block
