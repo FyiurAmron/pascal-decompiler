@@ -6598,6 +6598,7 @@ def _tpd_piece_call(target: int, offset: int) -> str:
 def _convert_cross_chunk(pieces: List[List[_Line]],
                          bases: Optional[Dict[int, int]] = None,
                          starts: Optional[Dict[int, int]] = None,
+                         spliced: Optional[Dict[int, int]] = None,
                          ) -> None:
     """Rewrite instructions whose label reference leaves their
     piece as data, in place (see _convert_crossed: a TPC asm
@@ -6638,7 +6639,9 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
     # any of them (the span's own entry, which carries no label)
     # spells through the piece name plus the offset from the
     # procedure's entry.
-    span_home: Dict[int, int] = {}
+    # A spliced piece (see _splice_pre_entry_unit_spans) lost its
+    # frame lines, so `spliced` names its span start directly.
+    span_home: Dict[int, int] = dict(spliced or {})
     for idx, lines in enumerate(pieces):
         if starts is not None and idx in starts:
             span_home.setdefault(starts[idx], idx)
@@ -6671,8 +6674,14 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
                               and home[t] != idx for t in line.refs))
             if target is None and leaves and len(line.refs) == 1:
                 target, addr = home.get(line.refs[0]), line.refs[0]
+            # The unit renderer spells a near call to a same-unit span
+            # `call near ptr Pxxxx`; main-program pieces carry no such
+            # name, so the call either folds to the piece name below
+            # or keeps its bytes.
+            pseudo = is_call and line.text.lstrip().startswith(
+                "call near ptr P")
             if target is None:
-                if leaves:
+                if leaves or pseudo:
                     lines[at:at + 1] = _data_fallback(
                         insn, span=line.span, stmt=line.stmt)
                 at += 1
@@ -7484,16 +7493,12 @@ def _asm_groups_once(data: bytes,
         pre_recovered = recover_pre_entry_params(
             split.pre_entry, pre_entry_relocs, helpers,
             var_names or {}, split.body)
-        if gated:
-            pre_param_ends = frozenset(
-                end for start, end in located if start in pre_recovered)
-        else:
-            refs_all = {t for line in pre_fresh for t in line.refs}
-            pre_param_ends = _param_cut_ends(
-                split.pre_entry, located, pre_recovered, refs_all,
-                string_var, no_cut)
-            cut_starts = frozenset(start for start, end in located
-                                   if end in pre_param_ends)
+        refs_all = {t for line in pre_fresh for t in line.refs}
+        pre_param_ends = _param_cut_ends(
+            split.pre_entry, located, pre_recovered, refs_all,
+            string_var, no_cut)
+        cut_starts = frozenset(start for start, end in located
+                               if end in pre_param_ends)
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh,
         param_ends=pre_param_ends)
@@ -7503,6 +7508,7 @@ def _asm_groups_once(data: bytes,
     # miss, gain `begin` calls, and move every later segment.
     entries, starts = _piece_entries(pre_groups)
     _mark_plain(split.pre_entry, pre_groups, plain_spans)
+    pre_spliced: Dict[int, int] = {}
     if gated:
         # Experimental pseudo-unit route (the pre-entry scan API pins
         # the scan; gated by env var until the trial-link verdict).
@@ -7513,8 +7519,18 @@ def _asm_groups_once(data: bytes,
             split.body, code_units=code_units,
             unit_entries=unit_entries, sigs=sigs,
             protected_literals=referenced, recovered=pre_recovered)
+        # The default route already cuts and declares the ret-N
+        # spans _param_cut_ends accepts; the splice leaves those.
         applied, pre_headers, pre_bases = _splice_pre_entry_unit_spans(
-            split.pre_entry, pre_groups, entries, scan.spans)
+            split.pre_entry, pre_groups, entries,
+            [span for span in scan.spans if span.start not in cut_starts])
+        pre_spliced = {start: entries[start] for start in applied
+                       if start in entries}
+        # A spliced piece's literal run pools ahead of its code (the
+        # unit statements name it), so the procedure enters on the
+        # span itself: calls fold their offset from there.
+        for start, index in pre_spliced.items():
+            starts[index] = start
         if applied:
             _mark_plain(split.pre_entry, pre_groups, plain_spans)
         if progress is not None:
@@ -7579,10 +7595,10 @@ def _asm_groups_once(data: bytes,
                              goto_skip=goto_skip,
                              writes=body_write_sites,
                              headered=frozenset(headered))
-    _convert_cross_chunk(pre_groups + [body_fresh], pre_bases, starts)
+    _convert_cross_chunk(pre_groups + [body_fresh], pre_bases, starts,
+                         pre_spliced)
     trailing = None
-    if split.pre_entry and not gated \
-            and len(pre_groups) - 1 not in headered:
+    if split.pre_entry and len(pre_groups) - 1 not in headered:
         trailing = _pool_trailing_records(
             split.pre_entry, pre_groups, string_var)
     if progress is not None:
@@ -11145,6 +11161,16 @@ def _resolve_p_line(data: bytes, line: _Line, target: int,
     return out
 
 
+def _splice_cost(lines: List[_Line]) -> Tuple[int, int]:
+    """(raw System calls, BASM instructions) left in a piece's lines."""
+    asm = [line for line in lines if line.insn is not None]
+    return (sum(1 for line in asm if "TPDR" in line.text), len(asm))
+
+
+def _splice_cost_le(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
+    return a[0] <= b[0] and a[1] <= b[1]
+
+
 def _splice_pre_entry_unit_spans(
         data: bytes, groups: List[List[_Line]], entries: Dict[int, int],
         spans,
@@ -11165,10 +11191,13 @@ def _splice_pre_entry_unit_spans(
     for spliced parameterized spans (see param_decl_text),
     whose wrapper procedure carries the recovered parameters
     so TPC regenerates the callee-cleaned epilogue, and
-    `bases` piece index -> original entry byte for spliced
-    pieces (their const run drops from the lines, so the
-    surviving spans no longer start there; see
-    _convert_cross_chunk). A parameterized span without a
+    `bases` piece index -> span start for spliced pieces
+    (their const run drops from the lines and pools ahead of
+    the code, so the procedure enters on the span itself; see
+    _convert_cross_chunk). A ret-N span the default route
+    already cut and declared is never offered. A replacement
+    that leaves more raw System calls or BASM instructions
+    than the default route's lines declines (_splice_cost). A parameterized span without a
     declarable slot stays unspliced: a header-less wrapper
     could not feed its `ret N`.
     """
@@ -11325,12 +11354,20 @@ def _splice_pre_entry_unit_spans(
             # procedure would carry no header), so the same
             # whole-or-nothing applies.
             continue
+        if not _splice_cost_le(_splice_cost(replacement),
+                               _splice_cost(group)):
+            # Convergence ratchet: the unit renderer takes a main
+            # procedure only where it leaves no more raw System
+            # calls and no more BASM instructions than the
+            # main-only rows; the spans it loses name the rows it
+            # still lacks.
+            continue
         backup.setdefault(index, list(groups[index]))
         groups[index][:] = replacement
         applied.add(candidate.start)
         if decl:
             headers[candidate.start] = decl
-        bases[index] = candidate.run_start
+        bases[index] = candidate.start
     by_start = {c.start: c for c in spans}
     for start in list(applied):
         # A `Pxxxx(...);`/`Pxxxx;` line naming a located

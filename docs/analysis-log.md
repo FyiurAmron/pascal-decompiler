@@ -9546,3 +9546,38 @@ and (25, 0) throughout and are omitted.
   both callers use, then let the main route take over procedure by
   procedure, gated on the per-segment metrics (masked diffs, shift
   events, raw TPDR1BAE sites) never getting worse.
+
+- Main procedures through the unit renderer, step 1 (2026-10-25,
+  TPDECOMP_MAIN_PROCS_AS_UNITS). reconstruct_linked_unit's per-span
+  conversion is now convert_span (result reload, frame books, partition,
+  shapes with the soft-abort retry, link-safety gates, emission), and
+  scan_pre_entry_spans calls it instead of a bare _SpanCtx: default
+  output identical on OTCHLAN and BOMBKI. Fixes on the flag route:
+  1. All 29 OTCHLAN declines were the run-order gate. A span whose
+     literal run its live statements do not name in order now pools
+     the run through dead statements (`if False then Write('...');`,
+     _run_pool_lines over _pool_statement; probes POLIV, DLFLS, the
+     same ones _pool_leading_records rests on), and raw references
+     into the span's own run are then safe. Converted: OTCHLAN 6 -> 27
+     of 39, BOMBKI 14 -> 18 of 19.
+  2. Data fallbacks inside the unit renderer's asm blocks keep `stmt`
+     (a nested `asm` broke the compile); a unit-style `call near ptr
+     Pxxxx` to a spliced main span folds to the piece call or keeps
+     its bytes (Error 3 otherwise).
+  3. The flag no longer changes ret-N cutting: the default route cuts
+     and declares _param_cut_ends spans and the splice leaves them
+     (the flag route had cut every recovered span: 40731 masked main
+     diffs with nothing spliced).
+  4. A spliced piece enters on its span (its run pools ahead of the
+     code), so bases/starts use the span start: callers' rel16 were
+     off by the run length (OTCHLAN 3D4F, CBDF and others).
+  5. Ratchet: a replacement applies only if it leaves no more raw
+     System calls and no more BASM instructions than the default
+     lines (_splice_cost).
+  Result with the flag: OTCHLAN 7 spliced (04E2 095B 14DE 76D7 7D85
+  7E85 8172), main 0 masked diffs; BOMBKI 2 spliced (43A5 5C36),
+  byte-perfect. Spans the ratchet holds back (unit renderer leaves
+  more raw System calls): BOMBKI 2396 (15 vs 1), 2BA1 (46 vs 1), 7D80
+  (34 vs 1), 872E (6 vs 1); OTCHLAN 3D40 (18 vs 6), 6B23 (44 vs 34),
+  7A33 (35 vs 23), 9029 (27 vs 25), 92BA (22 vs 20). They list the
+  main-only rows still to move into the shared renderer.

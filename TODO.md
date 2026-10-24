@@ -13,7 +13,9 @@ Behavior should be documented in: `docs/implemented-features.md`.
   `docs/analysis-log.md` 2026-10-25): factor the per-span conversion
   out of `reconstruct_linked_unit`, give main procedures the frame
   model and the soft-abort retry, then retire the main-only rows one
-  by one against the per-segment metrics.
+  by one against the per-segment metrics. Done: convert_span shared,
+  run pooling, ratchet; next: the rows behind the held-back spans
+  (log 2026-10-25), then make the route the default.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so the
   ~2070 raw `call TPDR1BAE + off` sites must all become the Pascal

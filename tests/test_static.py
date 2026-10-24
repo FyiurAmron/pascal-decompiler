@@ -1637,8 +1637,12 @@ def test_pre_entry_splice_applies_boundary_relaxed_spans(
     gate (diffs 34342 -> 34066, match 0.7297 -> 0.7311);
     this pins the applied set, the gate pins the bytes."""
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    # 2396, 2BA1, 7D80 and 872E also convert, but leave more raw
+    # System calls than the default route (WriteLn of a signed byte
+    # and other rows the unit renderer lacks), so the convergence
+    # ratchet (_splice_cost) keeps them on the default route.
     assert _splice_applied(data, bombki_analysis) == {
-        0x16EF, 0x1C2A, 0x2396, 0x2BA1, 0x43A5, 0x5C36, 0x7D80, 0x872E}
+        0x16EF, 0x1C2A, 0x43A5, 0x5C36}
 
 
 def test_writeln_call_shape_recognised(bombki_analysis):
@@ -12095,7 +12099,9 @@ def test_splice_resolves_p_calls_into_tpd_piece_calls():
     applied, headers, bases = _splice_pre_entry_unit_spans(
         data, groups, {0x10: 0, 0x23: 1}, [candidate])
     assert applied == {0x10}
-    assert headers == {} and bases == {0: 0}
+    # The procedure enters on its span: the spliced piece's literal
+    # run pools ahead of the code (see _splice_pre_entry_unit_spans).
+    assert headers == {} and bases == {0: 0x10}
     texts = [line.text for line in groups[0]]
     assert "  P0023(1);" not in texts
     assert "    push ax" in texts
