@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
+from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING, Union
 
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
@@ -8985,6 +8985,213 @@ def _unit_caller_shapes(paragraph: int,
             for t in set(totals) | set(matched)}
 
 
+@dataclass
+class SpanConversion:
+    """One span body converted by the unit renderer (see convert_span)."""
+    funct: Optional[str]
+    var_decls: List[Tuple[str, str, int]]
+    source_ids: List[_Line]
+    source_lines: List[str]
+    pascal_labels: Dict[int, str]
+    shapes: "_SpanShapes"
+    ctx: "_SpanCtx"
+    instructions: Sequence[Insn]
+
+
+def conv_insns(instructions: Sequence[Insn], slots) -> Sequence[Insn]:
+    """The body a failed convert_span leaves for the BASM fallback.
+
+    A scalar function's final reload is TPC's (see convert_span),
+    so it never belongs to the body - not even to the fallback's.
+    """
+    if slots is not None and _result_decl_text(slots, instructions) \
+            in ("Word", "Boolean"):
+        return instructions[:-1]
+    return instructions
+
+
+def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
+                 body_start: int, body_end: int, helper_map,
+                 starts, callee_rets, code_units, paragraph,
+                 make_ctx: Callable[..., "_SpanCtx"],
+                 crossed: Optional[Set[Tuple[int, int]]] = None
+                 ) -> Union[str, SpanConversion]:
+    """Convert one procedure body through the unit renderer.
+
+    The one per-span path for physical units and (behind
+    TPDECOMP_MAIN_PROCS_AS_UNITS) main-program procedures: result
+    kind, frame books (temps, locals partition, string workspace,
+    `for` limits), shapes with the soft-abort retry, the link-safety
+    gates, and emission. `make_ctx(locals_map, frame_caps,
+    body_start, body_end, slots)` builds the caller's _SpanCtx.
+    Returns the conversion, or the census gate name that declined.
+    """
+    funct = _result_decl_text(slots, instructions)
+    if funct in ("Word", "Boolean"):
+        # TPC appends the result reload (`mov ax, [bp-2]` /
+        # `mov al, [bp-1]`) after a scalar function's statement
+        # part itself (probes FRW/FRB/FRWR in
+        # probes/py/funcreload_probe.py), so the idiom's final
+        # instruction is the compiler's, not the body's: a jump
+        # to it is a jump to the body end.
+        body_end = instructions[-1].addr
+        instructions = instructions[:-1]
+        if not instructions:
+            body_start = body_end
+    temps = frame_temp_bytes(slots)
+    if temps is None:
+        return "temps"
+    # A function's result slot sits closest to bp, above
+    # the value-string temps (probe RES in
+    # probes/py/frm_probe.py): one word for a Word or
+    # Boolean result, which frame_temp_bytes leaves out.
+    # String results already declined there.
+    if funct in ("Word", "Boolean"):
+        temps += 2
+    array = sub_sp - temps
+    if array < 0 or array % 2:
+        return "array"
+    frame_caps = sweep_frame_caps(instructions, helper_map)
+    op_depths = sweep_string_op_depths(instructions, helper_map)
+    file_depths = sweep_frame_files(instructions, helper_map)
+    arg_depths = sweep_callarg_strings(instructions, starts,
+                                       callee_rets, paragraph)
+    part = _partition_frame_locals(instructions, sub_sp, temps,
+                                   caps=frame_caps,
+                                   op_depths=op_depths,
+                                   file_depths=file_depths,
+                                   arg_depths=arg_depths)
+    if part is None:
+        var_decls: List[Tuple[str, str, int]] = [] if not array else [
+            ("Frame", f"array[0..{array - 1}] of Byte", array)]
+        locals_map: Dict[int, Tuple[str, str]] = {}
+    else:
+        var_decls, locals_map = part
+        if not locals_map:
+            # No named locals: the lone pad is the
+            # historical `Frame` array, byte for byte.
+            var_decls = [] if not array else [
+                ("Frame", f"array[0..{array - 1}] of Byte",
+                 array)]
+    ctx = make_ctx(locals_map, frame_caps, body_start, body_end, slots)
+    shapes = _span_shapes(instructions, ctx)
+    if shapes is not None and shapes.fors:
+        # A `for` limit is a compiler temp at the frame bottom,
+        # and the statement temps sit 100h per level below the
+        # declared area or below the limit (probes FLA/FLC in
+        # probes/py/forlocal_probe.py). Asm inside the loop
+        # body can reach temps no converted statement makes TPC
+        # allocate, so the frame must come out at one of those
+        # two depths; otherwise the loops stay asm.
+        deepest = max(l for *_, l in shapes.fors.values())
+        ws = ctx.frame_ws[0]
+        if sub_sp not in (deepest - 2 + 256 * ws,
+                          deepest + 256 * ws):
+            ctx.allow_for = False
+            ctx.frame_ws[0] = 0
+            shapes = _span_shapes(instructions, ctx)
+    if shapes is None:
+        # BASM fallback: vetoes demoted to pooling. Every
+        # veto guards Pascal naming, never bytes, while the
+        # order, stray-literal, and branch gates inside
+        # still decide - so a vetoed shape renders verbatim
+        # where a named one would have guessed, and an
+        # unhoisted run still keeps OMF.
+        shapes = _span_shapes(instructions, ctx, soft_abort=True)
+        if shapes is None:
+            return "shapes"
+    if crossed is not None:
+        crossed.update(shapes.crossed)
+    # A far relocation must remain an assembler instruction to
+    # preserve its segment fixup. Reject any target the current
+    # bundle cannot name safely. A far call into this same
+    # segment keeps OMF too: no probed spelling reproduces a
+    # same-segment `lcall` (`call Name` assembles near by
+    # site - byte-exact for the manual-far shape, wrong for
+    # a true far transfer, whose fixup a `db` would drop).
+    for ins in instructions:
+        if ins.reloc and ins.far_call is None:
+            return "reloc"
+        if ins.far_call is not None:
+            target_segment, target_offset = ins.far_call
+            if target_segment not in code_units \
+                    or target_segment == paragraph:
+                return "far-call"
+    emitted = _emit_span(instructions, shapes, ctx)
+    if emitted is None:
+        return "emit"
+    source_ids, pascal_labels = emitted
+    # A physical unit never splits on Error 124, so it
+    # needs only the text; the identity rides the lines
+    # for the pre-entry splice (see _splice_pre_entry_
+    # _unit_spans), which meters them into the main
+    # program's statement parts.
+    source_lines = [line.text for line in source_ids]
+    ws = ctx.frame_ws[0]
+    if shapes.fors:
+        # A `for` limit is a compiler temp at the frame bottom
+        # (probes FLA/FLC in probes/py/forlocal_probe.py): the
+        # declared area ends right above the deepest limit, and
+        # the statement temps sit below it. Every named local
+        # must survive the trimmed books, the limit must name
+        # none, and the counter must stay declared.
+        deepest = max(l for *_, l in shapes.fors.values())
+        trimmed = _partition_frame_locals(
+            instructions, deepest - 2, temps,
+            caps=frame_caps, op_depths=op_depths,
+            file_depths=file_depths, arg_depths=arg_depths) \
+            if deepest - 2 >= temps else None
+        if trimmed is None \
+                or any(depth not in trimmed[1]
+                       for depth in locals_map
+                       if depth <= deepest - 2) \
+                or any(depth > deepest - 2 for depth in locals_map
+                       if re.search(r"\b%s\b" % re.escape(
+                           locals_map[depth][0]),
+                           "\n".join(source_lines))) \
+                or any(i not in trimmed[1]
+                       for _, _, _, _, i, _, _ in shapes.fors.values()):
+            return "for-books"
+        var_decls = trimmed[0]
+        for _, _, _, _, i, signed, _ in shapes.fors.values():
+            if signed:
+                # The past-test signedness decides the counter
+                # type (`jg`/`jle`: Integer).
+                name = trimmed[1][i][0]
+                var_decls = [(n, "Integer" if n == name else t, w)
+                             for n, t, w in var_decls]
+    elif ws and array >= 256 * ws:
+        # TPC allocates one 0x100-byte temp per live
+        # string expression below the declared area (see
+        # _string_chain_levels), so the pad only covers
+        # the levels TPC does not add itself. A local the
+        # trimmed books drop stays safe only when no
+        # emitted statement names it - BASE asm operands
+        # keep the original literal depth, which the
+        # workspace then covers.
+        target = array - 256 * ws
+        if part is not None and locals_map:
+            trimmed = _partition_frame_locals(
+                instructions, sub_sp - 256 * ws, temps,
+                caps=frame_caps, op_depths=op_depths,
+                file_depths=file_depths, arg_depths=arg_depths)
+            if trimmed is not None:
+                lost = [name for depth, (name, _) in
+                        locals_map.items()
+                        if depth not in trimmed[1]]
+                body_text = "\n".join(source_lines)
+                if not any(re.search(r"\b%s\b" % re.escape(name),
+                                     body_text)
+                           for name in lost):
+                    var_decls = trimmed[0]
+        elif var_decls and var_decls[0][0] == "Frame":
+            var_decls = [] if not target else [
+                ("Frame", f"array[0..{target - 1}] of Byte",
+                 target)]
+    return SpanConversion(funct, var_decls, source_ids, source_lines,
+                          pascal_labels, shapes, ctx, instructions)
+
+
 def reconstruct_linked_unit(
         data: bytes, paragraph: int, unit_name: str,
         dependencies: Sequence[str],
@@ -9532,229 +9739,45 @@ def reconstruct_linked_unit(
             slots = got
         else:
             slots = ()
-        funct = _result_decl_text(slots, instructions)
-        if funct in ("Word", "Boolean"):
-            # TPC appends the result reload (`mov ax, [bp-2]` /
-            # `mov al, [bp-1]`) after a scalar function's statement
-            # part itself (probes FRW/FRB/FRWR in
-            # probes/py/funcreload_probe.py), so the idiom's final
-            # instruction is the compiler's, not the body's: a jump
-            # to it is a jump to the body end.
-            body_end = instructions[-1].addr
-            instructions = instructions[:-1]
-            if not instructions:
-                body_start = body_end
-        temps = frame_temp_bytes(slots)
-        if temps is None:
-            note_span(start, "temps")
-            if span_census is None and not partial:
-                return None
-            if partial:
-                partial_fallback(procedure, instructions, needs, slots)
-            continue
-        # A function's result slot sits closest to bp, above
-        # the value-string temps (probe RES in
-        # probes/py/frm_probe.py): one word for a Word or
-        # Boolean result, which frame_temp_bytes leaves out.
-        # String results already declined there.
-        if funct in ("Word", "Boolean"):
-            temps += 2
-        array = sub_sp - temps
-        if array < 0 or array % 2:
-            note_span(start, "array")
-            if span_census is None and not partial:
-                return None
-            if partial:
-                partial_fallback(procedure, instructions, needs, slots)
-            continue
-        frame_caps = sweep_frame_caps(instructions, helper_map)
-        op_depths = sweep_string_op_depths(instructions, helper_map)
-        file_depths = sweep_frame_files(instructions, helper_map)
-        arg_depths = sweep_callarg_strings(instructions, starts,
-                                           callee_rets, paragraph)
-        part = _partition_frame_locals(instructions, sub_sp, temps,
-                                       caps=frame_caps,
-                                       op_depths=op_depths,
-                                       file_depths=file_depths,
-                                       arg_depths=arg_depths)
-        if part is None:
-            var_decls: List[Tuple[str, str, int]] = [] if not array else [
-                ("Frame", f"array[0..{array - 1}] of Byte", array)]
-            locals_map: Dict[int, Tuple[str, str]] = {}
-        else:
-            var_decls, locals_map = part
-            if not locals_map:
-                # No named locals: the lone pad is the
-                # historical `Frame` array, byte for byte.
-                var_decls = [] if not array else [
-                    ("Frame", f"array[0..{array - 1}] of Byte",
-                     array)]
         run = tuple(record.offset for record in records
                     if _previous_span_end(start, analysis.spans)
                     <= record.offset < start)
-        ctx = _SpanCtx(helper_map, unit_variables,
-                       "" if name_prefix is not None else prefix,
-                       {off: record_text[off] for off in run}, run,
-                       run_ranges, tuple(starts), unit_entries,
-                       unit_entries, code_units, system_seg, paragraph,
-                       body_start, body_end, sigs or {},
-                       arrays, params=callee_params,
-                       results=callee_results,
-                       frame_locals=locals_map,
-                       pointer_layouts=layouts,
-                       string_caps=string_caps,
-                       frame_caps=frame_caps, slots=slots,
-                       local_tables=frozenset(absolute_tables),
-                       local_names=frozenset(absolute_local),
-                       table_layouts=unit_tables,
-                       record_layouts=record_tables,
-                       cross_bytes=cross_bytes,
-                       cross_slots=cross_slots,
-                       cross_names=cross_names,
-                       cross_results=cross_results)
-        shapes = _span_shapes(instructions, ctx)
-        if shapes is not None and shapes.fors:
-            # A `for` limit is a compiler temp at the frame bottom,
-            # and the statement temps sit 100h per level below the
-            # declared area or below the limit (probes FLA/FLC in
-            # probes/py/forlocal_probe.py). Asm inside the loop
-            # body can reach temps no converted statement makes TPC
-            # allocate, so the frame must come out at one of those
-            # two depths; otherwise the loops stay asm.
-            deepest = max(l for *_, l in shapes.fors.values())
-            ws = ctx.frame_ws[0]
-            if sub_sp not in (deepest - 2 + 256 * ws,
-                              deepest + 256 * ws):
-                ctx.allow_for = False
-                ctx.frame_ws[0] = 0
-                shapes = _span_shapes(instructions, ctx)
-        if shapes is None:
-            # BASM fallback: vetoes demoted to pooling. Every
-            # veto guards Pascal naming, never bytes, while the
-            # order, stray-literal, and branch gates inside
-            # still decide - so a vetoed shape renders verbatim
-            # where a named one would have guessed, and an
-            # unhoisted run still keeps OMF.
-            shapes = _span_shapes(instructions, ctx, soft_abort=True)
-            if shapes is None:
-                note_span(start, "shapes")
-                if span_census is None and not partial:
-                    return None
-                if partial:
-                    partial_fallback(procedure, instructions, needs, slots)
-                continue
-        unit_crossed.update(shapes.crossed)
-        # A far relocation must remain an assembler instruction to
-        # preserve its segment fixup. Reject any target the current
-        # bundle cannot name safely. A far call into this same
-        # segment keeps OMF too: no probed spelling reproduces a
-        # same-segment `lcall` (`call Name` assembles near by
-        # site - byte-exact for the manual-far shape, wrong for
-        # a true far transfer, whose fixup a `db` would drop).
-        span_ok = True
-        for ins in instructions:
-            if ins.reloc and ins.far_call is None:
-                note_span(start, "reloc")
-                span_ok = False
-                break
-            if ins.far_call is not None:
-                target_segment, target_offset = ins.far_call
-                if target_segment not in code_units:
-                    note_span(start, "far-call")
-                    span_ok = False
-                    break
-                if target_segment == paragraph:
-                    note_span(start, "far-call")
-                    span_ok = False
-                    break
-        if not span_ok:
+        conv = convert_span(
+            instructions, slots, sub_sp, body_start, body_end,
+            helper_map, starts, callee_rets, code_units, paragraph,
+            lambda locals_map, frame_caps, body_start, body_end, slots:
+            _SpanCtx(helper_map, unit_variables,
+                     "" if name_prefix is not None else prefix,
+                     {off: record_text[off] for off in run}, run,
+                     run_ranges, tuple(starts), unit_entries,
+                     unit_entries, code_units, system_seg, paragraph,
+                     body_start, body_end, sigs or {},
+                     arrays, params=callee_params,
+                     results=callee_results,
+                     frame_locals=locals_map,
+                     pointer_layouts=layouts,
+                     string_caps=string_caps,
+                     frame_caps=frame_caps, slots=slots,
+                     local_tables=frozenset(absolute_tables),
+                     local_names=frozenset(absolute_local),
+                     table_layouts=unit_tables,
+                     record_layouts=record_tables,
+                     cross_bytes=cross_bytes,
+                     cross_slots=cross_slots,
+                     cross_names=cross_names,
+                     cross_results=cross_results),
+            crossed=unit_crossed)
+        if isinstance(conv, str):
+            note_span(start, conv)
             if span_census is None and not partial:
                 return None
             if partial:
-                partial_fallback(procedure, instructions, needs, slots)
+                partial_fallback(procedure, conv_insns(instructions, slots),
+                                 needs, slots)
             continue
-        emitted = _emit_span(instructions, shapes, ctx)
-        if emitted is None:
-            note_span(start, "emit")
-            if span_census is None and not partial:
-                return None
-            if partial:
-                partial_fallback(procedure, instructions, needs, slots)
-            continue
-        source_ids, pascal_labels = emitted
-        # A physical unit never splits on Error 124, so it
-        # needs only the text; the identity rides the lines
-        # for the pre-entry splice (see _splice_pre_entry_
-        # _unit_spans), which meters them into the main
-        # program's statement parts.
-        source_lines = [line.text for line in source_ids]
-        ws = ctx.frame_ws[0]
-        if shapes.fors:
-            # A `for` limit is a compiler temp at the frame bottom
-            # (probes FLA/FLC in probes/py/forlocal_probe.py): the
-            # declared area ends right above the deepest limit, and
-            # the statement temps sit below it. Every named local
-            # must survive the trimmed books, the limit must name
-            # none, and the counter must stay declared.
-            deepest = max(l for *_, l in shapes.fors.values())
-            trimmed = _partition_frame_locals(
-                instructions, deepest - 2, temps,
-                caps=frame_caps, op_depths=op_depths,
-                file_depths=file_depths, arg_depths=arg_depths) \
-                if deepest - 2 >= temps else None
-            if trimmed is None \
-                    or any(depth not in trimmed[1]
-                           for depth in locals_map
-                           if depth <= deepest - 2) \
-                    or any(depth > deepest - 2 for depth in locals_map
-                           if re.search(r"\b%s\b" % re.escape(
-                               locals_map[depth][0]),
-                               "\n".join(source_lines))) \
-                    or any(i not in trimmed[1]
-                           for _, _, _, _, i, _, _ in shapes.fors.values()):
-                note_span(start, "for-books")
-                if span_census is None and not partial:
-                    return None
-                if partial:
-                    partial_fallback(procedure, instructions, needs,
-                                     slots)
-                continue
-            var_decls = trimmed[0]
-            for _, _, _, _, i, signed, _ in shapes.fors.values():
-                if signed:
-                    # The past-test signedness decides the counter
-                    # type (`jg`/`jle`: Integer).
-                    name = trimmed[1][i][0]
-                    var_decls = [(n, "Integer" if n == name else t, w)
-                                 for n, t, w in var_decls]
-        elif ws and array >= 256 * ws:
-            # TPC allocates one 0x100-byte temp per live
-            # string expression below the declared area (see
-            # _string_chain_levels), so the pad only covers
-            # the levels TPC does not add itself. A local the
-            # trimmed books drop stays safe only when no
-            # emitted statement names it - BASE asm operands
-            # keep the original literal depth, which the
-            # workspace then covers.
-            target = array - 256 * ws
-            if part is not None and locals_map:
-                trimmed = _partition_frame_locals(
-                    instructions, sub_sp - 256 * ws, temps,
-                    caps=frame_caps, op_depths=op_depths,
-                    file_depths=file_depths, arg_depths=arg_depths)
-                if trimmed is not None:
-                    lost = [name for depth, (name, _) in
-                            locals_map.items()
-                            if depth not in trimmed[1]]
-                    body_text = "\n".join(source_lines)
-                    if not any(re.search(r"\b%s\b" % re.escape(name),
-                                         body_text)
-                               for name in lost):
-                        var_decls = trimmed[0]
-            elif var_decls and var_decls[0][0] == "Frame":
-                var_decls = [] if not target else [
-                    ("Frame", f"array[0..{target - 1}] of Byte",
-                     target)]
+        funct, var_decls, source_lines, pascal_labels = (
+            conv.funct, conv.var_decls, conv.source_lines,
+            conv.pascal_labels)
         procedures.append(procedure)
         headers.append(param_decl_text(slots))
         functs.append(funct)
