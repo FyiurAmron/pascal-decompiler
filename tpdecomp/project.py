@@ -890,6 +890,176 @@ def _rename_identifier(text: str, old: str, new: str) -> str:
     return re.sub(rf"\b{re.escape(old)}\b", new, text)
 
 
+_USES_LINE = re.compile(r"^uses\s+([^;]*);", re.M | re.I)
+_IMPL_LINE = re.compile(r"^implementation[ \t]*\n", re.M | re.I)
+_DECL_NAME = re.compile(
+    r"^\s*(?:procedure|function)\s+(\w+)|^\s+(\w+)\s*:", re.M | re.I)
+
+
+def _unit_uses(text: str) -> Tuple[List[str], List[str], str]:
+    """(interface uses, implementation uses, interface text) of a unit source."""
+    found = _IMPL_LINE.search(text)
+    head = text[:found.start()] if found else text
+    tail = text[found.start():] if found else ""
+
+    def names(part: str) -> List[str]:
+        hit = _USES_LINE.search(part)
+        return [n.strip() for n in hit.group(1).split(",")] if hit else []
+    return names(head), names(tail), head
+
+
+def _predicted_link_order(main_uses: Sequence[str],
+                          graph: Dict[str, Tuple[List[str], List[str]]]
+                          ) -> List[str]:
+    """Unit link order TPC produces for a program's uses graph.
+
+    TPC compiles a unit's interface uses, then its implementation
+    uses, depth-first from the program's uses clause, and links the
+    units in reverse of that post-order (probes LINKORDER and the
+    ORD/cycprobe battery; the model reproduces every OTCHLAN link
+    order tried, see docs/analysis-log.md 2026-10-24). A unit already
+    in progress is skipped, which is what lets an implementation-uses
+    cycle compile.
+    """
+    seen: Set[str] = set()
+    post: List[str] = []
+
+    def visit(name: str) -> None:
+        key = name.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        intf, impl = graph.get(key, ([], []))
+        for dep in intf + impl:
+            visit(dep)
+        post.append(name)
+
+    for name in main_uses:
+        visit(name)
+    return list(reversed(post))
+
+
+def _fix_link_order(unit_sources: Dict[str, str], main_source: str,
+                    code_units: Dict[int, Tuple[str, str]],
+                    demoted: Dict[int, str]
+                    ) -> Tuple[Dict[str, str], str, bool]:
+    """Make the generated units link in original paragraph order.
+
+    When the uses graph predicts another order (see
+    _predicted_link_order), the misplaced units are listed in link
+    order and each gains an implementation-uses edge to its
+    successor where the graph lacks one; edges the order does not
+    need are dropped again. The added unit goes first in the clause
+    (later units shadow earlier ones), and the change is refused if
+    it would make any name the sources declare resolve elsewhere,
+    or if the model still predicts a different order. Returns the
+    (possibly unchanged)
+    sources and whether anything changed. Only the window of units
+    whose predicted place is wrong moves, inside its own slots of
+    the program's uses clause.
+    """
+    para_of: Dict[str, int] = {}
+    for para in sorted(code_units):
+        para_of.setdefault(demoted.get(para, code_units[para][0]).lower(),
+                           para)
+    found = _USES_LINE.search(main_source)
+    if found is None:
+        return unit_sources, main_source, False
+    main_uses = [n.strip() for n in found.group(1).split(",")]
+    files = {stem[:-4].lower(): stem for stem in unit_sources
+             if stem.upper().endswith(".PAS")}
+    graph = {name: _unit_uses(unit_sources[stem])[:2]
+             for name, stem in files.items()}
+
+    def linked(order: List[str]) -> List[str]:
+        return [n.lower() for n in order if n.lower() in para_of]
+
+    want = sorted((n for n in para_of
+                   if n in {u.lower() for u in main_uses}),
+                  key=lambda n: para_of[n])
+    got = linked(_predicted_link_order(main_uses, graph))
+    if got == want or sorted(got) != sorted(want):
+        return unit_sources, main_source, False
+    # Only the window of units whose predicted place is wrong moves:
+    # they take their own slots in the program's uses clause in link
+    # order, and each gains an edge to its successor.
+    wrong = [k for k, (g, w) in enumerate(zip(got, want)) if g != w]
+    chain = want[wrong[0]:wrong[-1] + 1]
+    if any(n not in files for n in chain):
+        return unit_sources, main_source, False
+    chain_names = {n: next(u for u in main_uses if u.lower() == n)
+                   for n in chain}
+    slots = [k for k, u in enumerate(main_uses) if u.lower() in chain]
+    new_main = list(main_uses)
+    for k, n in zip(slots, chain):
+        new_main[k] = chain_names[n]
+    added: List[Tuple[str, str]] = []
+    trial = {k: (list(v[0]), list(v[1])) for k, v in graph.items()}
+    for here, after in zip(chain, chain[1:]):
+        intf, impl = trial[here]
+        if after not in {d.lower() for d in intf + impl}:
+            impl.insert(0, chain_names[after])
+            added.append((here, after))
+    if linked(_predicted_link_order(new_main, trial)) != want:
+        return unit_sources, main_source, False
+    for edge in list(added):
+        here, after = edge
+        trial[here][1].remove(chain_names[after])
+        if linked(_predicted_link_order(new_main, trial)) == want:
+            added.remove(edge)
+        else:
+            trial[here][1].insert(0, chain_names[after])
+
+    def winners(order: Sequence[str],
+                graph_: Dict[str, Tuple[List[str], List[str]]]
+                ) -> Dict[str, Dict[str, str]]:
+        # Per scope (each unit and the program), which unit a name
+        # declared in some interface resolves to: the last one in
+        # the uses list that declares it.
+        declared: Dict[str, Set[str]] = {}
+        for name, stem in files.items():
+            head = _unit_uses(unit_sources[stem])[2]
+            declared[name] = {(a or b).lower()
+                              for a, b in _DECL_NAME.findall(head)}
+        scopes = {"": list(order)}
+        for name, (intf, impl) in graph_.items():
+            scopes[name] = intf + impl
+        out: Dict[str, Dict[str, str]] = {}
+        for scope, uses in scopes.items():
+            table: Dict[str, str] = {}
+            for unit in uses:
+                for ident in declared.get(unit.lower(), ()):
+                    table[ident] = unit.lower()
+            out[scope] = table
+        return out
+
+    before = winners(main_uses, graph)
+    after_w = winners(new_main, trial)
+    for scope, table in before.items():
+        for ident, unit in table.items():
+            if after_w.get(scope, {}).get(ident, unit) != unit:
+                return unit_sources, main_source, False
+    sources = dict(unit_sources)
+    for here, after in added:
+        stem = files[here]
+        text = sources[stem]
+        impl = _IMPL_LINE.search(text)
+        if impl is None:
+            return unit_sources, main_source, False
+        rest = text[impl.end():]
+        existing = re.match(r"uses\s+", rest, re.I)
+        if existing:
+            text = (text[:impl.end()] + rest[:existing.end()]
+                    + chain_names[after] + ", " + rest[existing.end():])
+        else:
+            text = (text[:impl.end()] + f"uses {chain_names[after]};\n"
+                    + rest)
+        sources[stem] = text
+    main_out = (main_source[:found.start()] + "uses "
+                + ", ".join(new_main) + ";" + main_source[found.end():])
+    return sources, main_out, True
+
+
 def _alias_unit_base_publics(
         unit_sources: Dict[str, str], main_source: str,
         decoded_units: Dict[int, UnitSource],
@@ -2729,6 +2899,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     aliases, main_source = _alias_unit_base_publics(
         unit_sources, main_source, decoded_units, unit_entries,
         code_units, segment_relocations, allow_rewrite=True)
+    unit_sources, main_source, reordered = _fix_link_order(
+        unit_sources, main_source, code_units, demoted)
+    if progress is not None and reordered:
+        progress("link order: uses reordered to the original paragraphs")
     if progress is not None:
         for paragraph, old_name, new_name in aliases:
             progress(f"unit base: {code_units[paragraph][0]}.{old_name} "

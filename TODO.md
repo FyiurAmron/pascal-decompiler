@@ -8,14 +8,14 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. OTCHLAN link identity
 
-- Match the original segment order (the link places TPD17C6 before
-  TPD0D57/TPD13ED) and the System segment (1CDDh, 4832 bytes extra).
-- Match the game's System link subset so StrEqual/StackCheck land at
-  0B5Bh/0530h, and pull System block 44 (UpCase).
+- Link the program against the extracted System (TPD1BAE) instead of
+  TPC's own: the stock System lands at 1CDDh (4832 bytes) and 4440
+  relocated words name it instead of 1BAEh. Match the game's System
+  link subset so StrEqual/StackCheck land at 0B5Bh/0530h, and pull
+  System block 44 (UpCase).
+- Close the 9 Crt content bytes at 1B525h.
 - Rebase `Crt1` and the init-section far-call entries to the original
   paragraphs.
-- Verify reloc-masked unit equality for 0D57, 13ED and 17C6, then
-  unpark them.
 - Add a `slow` ratchet test: per-segment size delta and masked diffs
   may only go down.
 - Close the whole-image diff and gate on raw equality.

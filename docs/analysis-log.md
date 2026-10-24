@@ -9367,3 +9367,28 @@ and (25, 0) throughout and are omitted.
   Result on the OTCHLAN link (reloc-masked): every segment of the
   original matches - main 0, TPD0CFB 0, TPD0D57 0 (was 2), TPD13ED 0,
   TPD17C6 0, TPD1BAE 0, _TPD1B44 0. BOMBKI byte-perfect and unchanged.
+
+- Unit link order matches the original 2026-10-24 (OTCHLAN). The link
+  placed TPD17C6 at 0D57h, ahead of TPD0D57 and TPD13ED. TPC compiles a
+  unit's interface uses, then its implementation uses, depth-first from
+  the program's uses clause, skipping a unit already in progress, and
+  links in reverse post-order (LINKORDER plus the ORD/cycprobe battery,
+  logged 2026-10-09/12). That model, _predicted_link_order, reproduces
+  all three OTCHLAN link layouts measured today (the bundle as emitted;
+  TPD13ED implementation-uses TPD17C6 alone, no change; that edge plus
+  the main uses listing TPD0D57, TPD13ED, TPD17C6, original order; the
+  main reorder alone, no change). _fix_link_order applies the smallest
+  such change when the model predicts another order than ascending
+  paragraphs: the misplaced window takes its own slots in the main uses
+  clause in link order, and each unit gains an implementation-uses edge
+  to its successor where needed (first in the clause, and refused if any
+  declared name would change owner). OTCHLAN: main uses ... TPD0D57,
+  TPD13ED, TPD17C6 ...; TPD13ED implementation-uses TPD17C6. Linked
+  paragraphs now equal the original's (0CFB, 0D57, 13ED, 17C6, 1B44,
+  1B4C, 1BAE); every segment matches after reloc masking. BOMBKI's
+  order already matched (no change; byte-perfect).
+  The whole image still differs: TPC also links its own System at 1CDDh
+  (4832 bytes) and the extracted TPD1BAE keeps the original System
+  bytes, so 4440 relocated words name 1CDDh instead of 1BAEh, 6 name the
+  data segment (1E0Bh vs 1CDDh), and 9 Crt bytes at 1B525h differ (the
+  known Crt content diffs). That is the System link subset item.

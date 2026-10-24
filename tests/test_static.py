@@ -13079,3 +13079,50 @@ def test_unit_local_for_loops_keep_their_limit_temp(otchlan_bundle):
     assert "  for L532 := 1 to Length(A1) do" in text
     assert "  L532: Integer;" in text
     assert "    for L772 := 1 to Length(G14DA) do" in text
+
+
+def test_predicted_link_order_follows_the_uses_dfs():
+    """TPC links units in reverse DFS post-order of the uses graph.
+
+    Interface uses compile first, then implementation uses; a unit
+    already in progress is skipped (that is how an implementation-uses
+    cycle compiles). Reproduces the OTCHLAN bundle's measured order
+    before the fix (TPD17C6 ahead of TPD0D57/TPD13ED).
+    """
+    from tpdecomp.project import _predicted_link_order
+    graph = {"tpd0d57": (["Dos", "Crt"], ["TPD13ED"]),
+             "tpd13ed": ([], ["TPD0D57", "Crt"]),
+             "tpd17c6": ([], ["TPD0D57", "TPD13ED", "Crt"]),
+             "tpd0cfb": ([], ["TPD0D57", "TPD13ED"])}
+    main = ["Crt", "Dos", "TPD17C6", "TPD13ED", "TPD0D57", "TPD0CFB"]
+    assert _predicted_link_order(main, graph) == [
+        "TPD0CFB", "TPD17C6", "TPD0D57", "TPD13ED", "Dos", "Crt"]
+
+
+def test_link_order_fix_reorders_only_the_misplaced_window():
+    """The misplaced units take their own uses slots in link order.
+
+    Each one gains an implementation-uses edge to its successor where
+    the graph lacks one, first in the clause so no declared name
+    changes owner.
+    """
+    from tpdecomp.project import _fix_link_order
+    code_units = {0xD57: ("TPD0D57", "TPDR0D57"),
+                  0x13ED: ("TPD13ED", "TPDR13ED"),
+                  0x17C6: ("TPD17C6", "TPDR17C6"),
+                  0x1B4C: ("Crt", "TPDR1B4C")}
+    units = {
+        "TPD0D57.PAS": "unit TPD0D57;\ninterface\nuses Crt;\n"
+                       "procedure A;\nimplementation\nuses TPD13ED;\nend.\n",
+        "TPD13ED.PAS": "unit TPD13ED;\ninterface\nprocedure B;\n"
+                       "implementation\nuses TPD0D57, Crt;\nend.\n",
+        "TPD17C6.PAS": "unit TPD17C6;\ninterface\nprocedure C;\n"
+                       "implementation\nuses TPD0D57, TPD13ED, Crt;\nend.\n",
+    }
+    main = "program P;\nuses Crt, TPD17C6, TPD13ED, TPD0D57;\nbegin\nend.\n"
+    sources, new_main, changed = _fix_link_order(units, main, code_units, {})
+    assert changed
+    assert "uses Crt, TPD0D57, TPD13ED, TPD17C6;" in new_main
+    assert "implementation\nuses TPD17C6, TPD0D57, Crt;" \
+        in sources["TPD13ED.PAS"]
+    assert sources["TPD17C6.PAS"] == units["TPD17C6.PAS"]
