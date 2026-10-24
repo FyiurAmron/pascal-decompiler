@@ -9271,7 +9271,8 @@ def reconstruct_linked_unit(
                 variables.setdefault(off, entry)
         global_size = block_size
         arrays = _byte_arrays(carved_items, prefix)
-        for off, entry in _byte_cell_names(carved_items).items():
+        for off, entry in _byte_cell_names(carved_items,
+                                           elements=False).items():
             # Byte cells behind the condition catalog (see
             # if_cond_text): element names without the prefix the
             # callers add, kind "byte" no other consumer honors.

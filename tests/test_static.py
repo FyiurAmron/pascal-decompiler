@@ -987,7 +987,10 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2163, 1354)
+    # 2157 since string guards joined the or-of-ands catalog: the
+    # mixed far/near `and` heads with a string first guard fold into
+    # one header (CWICZ POWROT and siblings).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2157, 1354)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -4652,8 +4655,12 @@ def test_packed_pushes_withdraw_instead_of_failing_model(otchlan_analysis):
     _, split, _, _, pre_relocs = otchlan_analysis
     items = _var_items(data, split, pre_relocs)
     assert items is not None
-    assert len(items) == 180
+    # 173 since element accesses no longer withdraw string claims
+    # (see _element_refs): 00DCh/0142h/0C38h/0D38h are strings.
+    assert len(items) == 173
     model = {off: kind for kind, off, _ in items}
+    assert model[0x00DC] == "string" and model[0x0142] == "string"
+    assert model[0x0C38] == "string" and model[0x0D38] == "string"
     assert model[0x5A02] == "text"
     assert model[0x0216] == "string"
     assert model[0x01B0] == "string"
@@ -8067,8 +8074,9 @@ def test_no_bare_gotos_in_reconstruction(
     # the two unfused numeric twins (ADD4/BA4C) went back to asm (see
     # _dissolve_twins); the 095B string `or` chain no longer spells
     # its early rungs as `if S = 'x' then goto L09BE;` (see
-    # _qualify_chunk_or_sites).
-    assert count(otchlan_text) == 123
+    # _qualify_chunk_or_sites); the string or-of-ands headers add one
+    # net (B799 -> B7B7, one more C55C exit).
+    assert count(otchlan_text) == 124
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -12936,7 +12944,7 @@ def test_recovered_ret_n_spans_cut_their_own_headered_pieces(otchlan_bundle):
     assert "mov ax, 304h" in block
     thirteen = _procedure_holding(text, "{ code at 13E0h..148Eh }")
     assert "if False then Write('dd;');" in thirteen
-    assert "if False then G01B0 := ';';" in thirteen
+    assert "if False then G00DC := ';';" in thirteen
     assert thirteen.split("\n", 1)[0].startswith(
         "procedure TPD_CODE_PREFIX_")
 
@@ -12970,7 +12978,9 @@ def test_unfused_numeric_twins_stay_asm(otchlan_bundle):
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert "if B37AE <> 0 then goto LAE4F;" not in text
     assert "jne LAE4F" in text
-    assert "je LBABA" in text
+    # BA4C's twin now reads as the head of the string or-of-ands
+    # it guards (see test_string_or_of_ands_render_as_one_if).
+    assert "if B030F = 0 then goto LBABA;" not in text
 
 
 def test_every_recovered_ret_n_span_owns_its_header(otchlan_bundle):
@@ -13141,7 +13151,8 @@ def test_upcase_helper_and_global_sites(otchlan_bundle):
     body = bytes.fromhex("8bdc368a47043c6172063c7a77022c20")
     assert helper_shape(body, 0).name == "upcase"
     text = otchlan_bundle["OTCHLAN.PAS"]
-    assert "B0D39 := ShortInt(UpCase(Char(B0D39)));" in text
+    # ds:0D39h is the first character of the string at 0D38h.
+    assert "G0D38[1] := UpCase(G0D38[1]);" in text
 
 
 def test_crt_patch_record_relocates_the_moved_code():
@@ -13178,3 +13189,34 @@ def test_crt_patch_record_relocates_the_moved_code():
         fields.update((reloc.offset, reloc.offset + 1))
     assert [pos for pos in range(block.size)
             if pos not in fields and block.code[pos] != code[pos]] == []
+
+
+def test_string_or_of_ands_render_as_one_if(otchlan_bundle):
+    """An or-of-ands over string compares renders as one header.
+
+    `if ((S = 'a') and (T = 'b')) or ((S = 'c') and (T = 'd'))`
+    threads like the numeric or-of-ands (probes SOA1/SOA2 in
+    probes/py/strorand_probe.py: each disjunct's false edges reach the
+    next disjunct, the last one's through a far transfer when the body
+    is long). OTCHLAN B694 (chunk) and CED9 (main body).
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "if (G0D38 = 'WAR') and (G01B0 = 'kr342;')" in text
+    assert ("if ((G01B0 = 'kr332;') and (G0D38 = 'WAR')) or "
+            "((G01B0 = 'ku334;') and (G0D38 = 'MAG')) then begin") in text
+
+
+def test_string_element_accesses_keep_their_string(otchlan_bundle):
+    """Byte accesses inside an evidenced string are its elements.
+
+    `S[1] = 'k'`, `Length(S) > 0` and `S := ''` compile to the plain
+    byte forms (probes SE1..SE12 in probes/py/strelem_probe.py), so
+    byte references inside a string with string evidence (a StrEqual
+    operand, a bounded copy) no longer split it into byte cells; the
+    bounded copy's maxlen sizes it.
+    """
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "G00DC: string[100]; { ds:00DCh }" in host
+    assert "G0D38: string; { ds:0D38h }" in host
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "if Length(G0142) > 0 then B030F := 1;" in text

@@ -9473,3 +9473,40 @@ and (25, 0) throughout and are omitted.
   Helper offsets with no fingerprint yet: 1299h (45 sites), 0530h
   (StackCheck: 37, the sized frames of `begin` pieces), 109Fh (35),
   0C12h (22), 115Eh (18), 0116h (4), 04EDh, 10E6h, 0898h.
+
+- Strings modeled as strings despite element accesses 2026-10-24 (fix 2
+  of the TPD1BAE census). _var_layout withdrew a string claim whenever a
+  byte reference fell inside it, so OTCHLAN's ds:00DCh, 0142h, 0C38h and
+  0D38h were ShortInt/Byte cells and every StrEqual/Insert/Write on them
+  stayed asm. probes/py/strelem_probe.py (7.0, SE1..SE12): `S := ''`,
+  `Byte(S[0]) := 0`, `S[1] = 'k'`, `Length(S) > 0`, `Byte(S[0]) = 0`,
+  `ShortInt(S[1]) := 0`, `ShortInt(S[1]) > 5`, `S[1] := UpCase(S[1])`
+  and `B := Byte(S[1])` compile to the plain byte forms. Now:
+  _element_refs collects offsets every access of which is such a form
+  (main and unit streams), and inside a string-evidenced claim (StrEqual
+  operand, bounded-copy or ReadLn destination) they neither withdraw nor
+  bound it; the unit streams' references bound it instead (main code
+  alone does not see every object an extent might swallow). A claim the
+  main references already allowed keeps its old extent. _string_caps
+  sizes a claim from its bounded copies' maxlen (00DCh string[100],
+  0142h, the 0D38h/0C38h ReadLn targets open strings). The characters
+  get names (`ShortInt(G0D38[1])`; main renderer only, the unit models
+  keep their prefixed names), so the UpCase row spells `G0D38[1] :=
+  UpCase(G0D38[1]);`.
+  Two follow-ups the new strings exposed, each byte-verified:
+  1. Structured statements nested in a committed body must close inside
+     it (fits()/emit_body in _pre_entry_items): a nested `if` whose
+     block ran past the outer body's end made TPC retarget the outer
+     jump (B694, +6). Such a site keeps its unstructured form.
+  2. String guards join the or-of-ands catalog. probes/py/
+     strorand_probe.py (SOA1/SOA2): `if ((S = 'a') and (T = 'b')) or
+     ((S = 'c') and (T = 'd')) then` threads exactly like the numeric
+     or-of-ands (OR1-OR4), including the far terminal. or_ands_chain
+     takes str_eq_cmp guards with helpers; the chunk row (B694, BA4C)
+     and a main-body arm (CED9, rung labels internal to the header)
+     render it. On BOMBKI the mixed far/near `and` heads with a string
+     first guard fold into one header the same way (CWICZ POWROT and
+     siblings), byte-perfect.
+  Result: OTCHLAN main raw TPDR1BAE sites 1542 -> 1414, units unchanged
+  (531); every OTCHLAN segment still matches after reloc masking, BOMBKI
+  byte-perfect.

@@ -8,6 +8,7 @@ from __future__ import annotations
 import bisect
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -1004,9 +1005,16 @@ def _qualify_chunk_upcase_sites(
         entry = var_names.get(offset)
         if entry is None or entry[1] not in ("byte", "shortint"):
             continue
-        cast = "Byte" if entry[1] == "byte" else "ShortInt"
-        statement = (f"  {entry[0]} := {cast}(UpCase(Char("
-                     f"{entry[0]})));")
+        element = re.fullmatch(r"(?:Byte|ShortInt)\((.+\[\d+\])\)",
+                               entry[0])
+        if element is not None:
+            # A string character is a Char already (probe UC1).
+            name = element.group(1)
+            statement = f"  {name} := UpCase({name});"
+        else:
+            cast = "Byte" if entry[1] == "byte" else "ShortInt"
+            statement = (f"  {entry[0]} := {cast}(UpCase(Char("
+                         f"{entry[0]})));")
         if len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, ())
@@ -1936,7 +1944,9 @@ def _qualify_chunk_exit_pairs(
     return qualified
 
 
-def _or_ands_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
+def _or_ands_sites(data: bytes, relocs: Set[int],
+                   helpers: Optional[Dict[int, HelperShape]] = None
+                   ) -> Dict[int, Tuple]:
     """Or-of-ands compound-if chains of a pre-entry (see disasm).
 
     Every later guard of a run also starts a valid shorter chain
@@ -1949,7 +1959,7 @@ def _or_ands_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
     best: Dict[Tuple[int, int], Tuple[int, Tuple]] = {}
     for _, group in sorted(insns.items()):
         for n in range(len(group)):
-            got = or_ands_chain(group, n)
+            got = or_ands_chain(group, n, helpers)
             if got is None:
                 continue
             key = (got[1], got[2])
@@ -1962,7 +1972,8 @@ def _or_ands_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
 def _qualify_or_ands_sites(
         sites: Dict[int, Tuple],
         var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list, plain: Set[int]
+        targets: Set[int], spans: list, plain: Set[int],
+        literals: Optional[Dict[int, bytes]] = None
         ) -> Dict[int, Tuple[Tuple[str, ...], int, int, int]]:
     """Or-of-ands chains safe to convert in chunks.
 
@@ -1981,6 +1992,13 @@ def _qualify_or_ands_sites(
         if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
             continue
         disjuncts, body, end, length = site
+        if all(kind == "str" for run in disjuncts
+               for kind, _, _, _ in run) \
+                and all(len(run) == 1 for run in disjuncts):
+            continue                # a plain string `or`: chunk_ors
+        if sum(len(run) for run in disjuncts) == 1 \
+                and disjuncts[0][0][0] == "str":
+            continue                # a lone string compare: its own row
         span_ok = any(s0 <= addr and end <= s1 for s0, s1 in spans)
         if not span_ok:
             continue
@@ -1989,6 +2007,8 @@ def _qualify_or_ands_sites(
             for kind, got, _role, _length in run:
                 if kind == "num":
                     _form, _a, _b, _imm, _w, jcc, target, _l = got
+                elif kind == "str":
+                    target = got[2]
                 else:
                     jcc = got[4]
                     target = got[5]
@@ -2013,6 +2033,22 @@ def _qualify_or_ands_sites(
                              target, glen), var_names, "")
                     else:
                         text = if_cond_text(got, var_names, "")
+                elif kind == "str":
+                    # The recorded jump is `je` (taken on equality,
+                    # "<>" in str_eq_cmp's skip reading) or `jne`;
+                    # the true edge is equality exactly when the
+                    # role and the jump agree.
+                    var_off, literal, _t, _l, skip_cond = got
+                    entry = var_names.get(var_off)
+                    text_lit = (literals or {}).get(literal)
+                    if entry is None or entry[1] != "string" \
+                            or not text_lit:
+                        ok = False
+                        break
+                    equal_taken = skip_cond == "<>"
+                    rel = "=" if (role == "true") == equal_taken else "<>"
+                    text = (f"{entry[0]} {rel} "
+                            f"{_pas_string_literal(text_lit)}")
                 else:
                     text = _arith_guard_text(got, role, var_names, "")
                 if text is None:
@@ -4898,6 +4934,22 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
     return out
 
 
+def _plain_cond_stop(insns: List[Insn], idx: int, target: int) -> int:
+    """Where a plain-piece string compare's structured block ends.
+
+    The near `and`-chain head (`str_eq ; jcc +3 ; jmp JOIN`) runs to
+    the transfer's target, every other head to its own jump target
+    (the plain arm in _pre_entry_items).
+    """
+    head = insns[idx + 8] if idx + 8 < len(insns) else None
+    if head is not None and head.mnemonic == "jmp" and not head.reloc \
+            and head.raw[:1] == b"\xe9" and len(head.raw) == 3 \
+            and head.branch_target is not None and head.end == target \
+            and head.branch_target > target:
+        return head.branch_target
+    return target
+
+
 def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      code_offsets: Optional[Set[int]] = None,
                      labels: Optional[Dict[int, str]] = None,
@@ -5092,6 +5144,25 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             continue
         insns = code_insns[start]
         in_plain = bool(plain) and start in plain
+        body_limits: List[int] = []
+
+        def fits(stop: int) -> bool:
+            # A structured statement must close inside the body it
+            # nests in: a nested block that ran past the outer
+            # body's end would make TPC retarget the outer jump
+            # (the inner `end;` lands past it). Such a site keeps
+            # its unstructured form instead.
+            return not body_limits or stop <= body_limits[-1]
+
+        def emit_body(pos: int, stop: int) -> int:
+            body_limits.append(stop)
+            try:
+                while pos < len(insns) and insns[pos].addr < stop:
+                    pos = emit_one(pos, True)
+            finally:
+                body_limits.pop()
+            return pos
+
         def emit_one(idx, nested: bool = False):
             """Emit insns[idx]; returns the next index. Appends to lines.
 
@@ -5229,7 +5300,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 if total == length:
                     return advance
             oa = or_ands.get(i.addr) if or_ands else None
-            if oa is not None:
+            if oa is not None and fits(oa[2]):
                 # Or-of-ands compound if (872Eh vision, probes OR1-OR4):
                 # the guard run renders as one multi-line condition; the
                 # compiler regenerates the disjunct threading, so the
@@ -5250,8 +5321,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     sub += 1
                 if total != length or sub >= len(insns):
                     return idx + 1
-                while sub < len(insns) and insns[sub].addr < end:
-                    sub = emit_one(sub, True)
+                sub = emit_body(sub, end)
                 lines.append(_Line("  end;", stmt=True))
                 return sub
             wrep = chunk_repeats.get(i.addr) if chunk_repeats else None
@@ -5271,7 +5341,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                        defs=(i.addr,)))
                     return sub
             wor = chunk_ors.get(i.addr) if chunk_ors else None
-            if wor is not None:
+            if wor is not None and fits(wor[3]):
                 # String `or` chains in chunks: one `if (..) or (..)
                 # then` header over the whole chain, so every early
                 # rung keeps its jump to the then-part (see
@@ -5301,13 +5371,13 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     lines.extend(_Line(line, cont=True)
                                  for line in folded[1:])
                     lines.append(_Line("  begin", stmt=True))
-                    while sub < end:
-                        sub = emit_one(sub, True)
+                    sub = emit_body(sub, join)
                     lines.append(_Line("  end;", stmt=True))
                     return sub
             csite = conds.get(i.addr) if usable else None
             if csite is not None and csite[0] in string_names \
-                    and csite[1] in literals:
+                    and csite[1] in literals \
+                    and fits(_plain_cond_stop(insns, idx, csite[2])):
                 var_off, literal, target, length, cond = csite
                 # Near `and`-chain head in a plain piece: the same
                 # `str_eq ; jcc +3 ; jmp JOIN` pair as the chunk
@@ -5341,9 +5411,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                             nbytes=length + 3, stmt=True,
                             span=(i.addr, i.addr + length + 3)))
                         sub = idx + 9
-                        while sub < len(insns) \
-                                and insns[sub].addr < head_jmp.branch_target:
-                            sub = emit_one(sub, True)
+                        sub = emit_body(sub, head_jmp.branch_target)
                         return sub
                     lines.append(_Line(
                         f"  if {string_names[var_off]} "
@@ -5353,9 +5421,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                         span=(i.addr, i.addr + length + 3)))
                     lines.append(_Line("  begin", stmt=True))
                     sub = idx + 9
-                    while sub < len(insns) \
-                            and insns[sub].addr < head_jmp.branch_target:
-                        sub = emit_one(sub, True)
+                    sub = emit_body(sub, head_jmp.branch_target)
                     lines.append(_Line("  end;", stmt=True))
                     return sub
                 lines.append(_Line(f"  if {string_names[var_off]} {cond} "
@@ -5367,8 +5433,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 # the body runs to the jump target (see _plain_spans
                 # for the safety rules keeping it inside this span).
                 sub = idx + 8
-                while sub < len(insns) and insns[sub].addr < target:
-                    sub = emit_one(sub, True)
+                sub = emit_body(sub, target)
                 lines.append(_Line("  end;", stmt=True))
                 return sub
             rsite = readln.get(i.addr) if (usable and readln) else None
@@ -5544,7 +5609,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                     for pos2, other in enumerate(insns)
                                     if pos2 != idx + 7) \
                         and any(other.addr == head_jmp.branch_target
-                                for other in insns):
+                                for other in insns) \
+                        and fits(head_jmp.branch_target):
                     var_off, literal, _, _, cond = entry
                     info = exits.get(head_jmp.branch_target) \
                         if exits else None
@@ -5561,9 +5627,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                             nbytes=length + 3, stmt=True,
                             span=(i.addr, i.addr + length + 3)))
                         sub = idx + 9
-                        while sub < len(insns) \
-                                and insns[sub].addr < head_jmp.branch_target:
-                            sub = emit_one(sub, True)
+                        sub = emit_body(sub, head_jmp.branch_target)
                         return sub
                     lines.append(_Line(
                         f"  if {string_names[var_off]} "
@@ -5573,9 +5637,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                         span=(i.addr, i.addr + length + 3)))
                     lines.append(_Line("  begin", stmt=True))
                     sub = idx + 9
-                    while sub < len(insns) \
-                            and insns[sub].addr < head_jmp.branch_target:
-                        sub = emit_one(sub, True)
+                    sub = emit_body(sub, head_jmp.branch_target)
                     lines.append(_Line("  end;", stmt=True))
                     return sub
                 sub = idx + 8
@@ -5587,7 +5649,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                         break
                     sub += 1
                 if procedural and sub < len(insns) \
-                        and insns[sub].addr == target:
+                        and insns[sub].addr == target and fits(target):
                     entry = conds.get(i.addr) if conds else None
                     if entry is not None and entry[0] in string_names \
                             and entry[1] in literals:
@@ -5600,9 +5662,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                             span=(i.addr, i.addr + length)))
                         lines.append(_Line("  begin", stmt=True))
                         sub = idx + 8
-                        while sub < len(insns) \
-                                and insns[sub].addr < target:
-                            sub = emit_one(sub, True)
+                        sub = emit_body(sub, target)
                         lines.append(_Line("  end;", stmt=True))
                         return sub
                 statement, length, target = wcond
@@ -5646,13 +5706,13 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                             break
                         sub += 1
                     if straight and sub < len(insns) \
-                            and insns[sub].addr == target:
+                            and insns[sub].addr == target \
+                            and fits(target):
                         lines.append(_Line(
                             header, nbytes=length, stmt=True,
                             span=(i.addr, i.addr + length)))
                         lines.append(_Line("  begin", stmt=True))
-                        while first < sub:
-                            first = emit_one(first, True)
+                        emit_body(first, target)
                         lines.append(_Line("  end;", stmt=True))
                         return sub
                     if goto_stmt is not None:
@@ -7112,8 +7172,8 @@ def _asm_groups_once(data: bytes,
                 for addr, hit in table.items():
                     chunk_shapes.setdefault(addr, hit)
             or_ands = _qualify_or_ands_sites(
-                _or_ands_sites(split.pre_entry, pre_entry_relocs),
-                var_names or {}, targets, spans, plain_spans)
+                _or_ands_sites(split.pre_entry, pre_entry_relocs, helpers),
+                var_names or {}, targets, spans, plain_spans, literals)
             # Early-exit spellings: the regenerated epilogues are the
             # plain pieces' `pop bp; ret` (see _mark_plain) and the
             # main block's peeled glue, so exit-targeted jumps read
@@ -7223,6 +7283,13 @@ def _asm_groups_once(data: bytes,
             cond_hoisted = _owned_cond_literals(
                 chunk_conds, cond_sites, pre_insns,
                 hoisted | write_hoisted)
+            # An or-of-ands with string guards takes over its rungs
+            # the same way: every string rung must already have
+            # qualified as a single compare (literal ownership).
+            or_ands = {
+                addr: site for addr, site in or_ands.items()
+                if all(rung in chunk_conds or rung not in cond_sites
+                       for rung in _or_rungs(pre_insns, addr, site[3]))}
             # String `or` chains take over their rungs' single
             # compares only when every rung already qualified as one
             # (so the literal hoisting above stays exact).
@@ -9787,6 +9854,23 @@ def _body_items(split: Split, labels: Dict[int, str],
         # claimed far-repeat exits, so only forward runs here.
         num_goto_candidates: Dict[int, Tuple[str, int, int, int]] = {}
 
+        def consider_with(n: int, cond: str, target: int, length: int,
+                          nhdr: int, label_view) -> None:
+            """consider() against a narrowed label set (see the
+            or-of-ands string arm: its rung edges are internal)."""
+            first = split.body[n].addr
+            scoped = check_then_body(split.body, n, nhdr, target,
+                                     body_end, addr_index, label_view,
+                                     jumpers)
+            if scoped is None:
+                return
+            fall_idx, stop_idx = scoped
+            taken = [split.body[k].addr for k in range(n, n + nhdr)]
+            cost = sum(len(split.body[k].raw) for k in range(n, n + nhdr))
+            if cost != length or any(addr in consumed for addr in taken):
+                return
+            candidates[first] = (cond, target, length, fall_idx, stop_idx)
+
         def consider(n: int, cond: str, target: int, length: int,
                      nhdr: int) -> None:
             """Validate an if-header at `split.body[n]`; record or skip.
@@ -9816,6 +9900,80 @@ def _body_items(split: Split, labels: Dict[int, str],
             if first in consumed:
                 continue
             if helpers is not None:
+                # An or-of-ands over string guards (probes SOA1/SOA2
+                # in probes/py/strorand_probe.py): one header over
+                # the whole run, like the pre-entry chunk row.
+                agot = or_ands_chain(split.body, n, helpers)
+                if agot is not None and all(
+                        kind == "str" for run in agot[0]
+                        for kind, _, _, _ in run) \
+                        and any(len(run) > 1 for run in agot[0]):
+                    # (single-guard disjuncts are or_chain's below)
+                    disjuncts_a, body_a, end_a, length_a = agot
+                    parts_a: List[str] = []
+                    lits_a: List[int] = []
+                    for run in disjuncts_a:
+                        terms: List[str] = []
+                        for _, got_s, role, _ in run:
+                            var_off, literal, _t, _l, skip = got_s
+                            entry = (var_names or {}).get(var_off)
+                            text = (literals or {}).get(literal)
+                            if entry is None or entry[1] != "string" \
+                                    or not text \
+                                    or literal in (hoisted or set()):
+                                terms = []
+                                break
+                            rel = "=" if (role == "true") \
+                                == (skip == "<>") else "<>"
+                            terms.append(f"({entry[0]} {rel} "
+                                         f"{_pas_string_literal(text)})")
+                            lits_a.append(literal)
+                        if not terms:
+                            parts_a = []
+                            break
+                        parts_a.append("(" + " and ".join(terms) + ")"
+                                       if len(terms) > 1 else terms[0])
+                    if parts_a:
+                        from .unit_reconstruct import _fold_call
+                        folded = _fold_call("  if ", parts_a, " then",
+                                            " or")
+                        cost, m = 0, n
+                        while cost < length_a and m < len(split.body):
+                            cost += len(split.body[m].raw)
+                            m += 1
+                        header_addrs = {split.body[k].addr
+                                        for k in range(n, m)}
+                        # The head may be any jump's target (it opens
+                        # the statement); every other header address
+                        # only takes the run's own rung edges.
+                        inner_only = all(
+                            split.body[n].addr <= origin
+                            < split.body[m].addr
+                            for addr in header_addrs
+                            if addr != split.body[n].addr
+                            for origin in jumpers.get(addr, []))
+                        if cost == length_a and split.body[m].addr == body_a \
+                                and inner_only \
+                                and not any(len(line) > 127
+                                            for line in folded):
+                            # The run's own rung edges land inside it
+                            # (each disjunct's false exit is the next
+                            # disjunct's head) and on the body start;
+                            # they are the compiler's, so only outside
+                            # jumpers count for the header labels.
+                            outside = {addr for addr in labels
+                                       if addr not in header_addrs
+                                       and addr != body_a}
+                            consider_with(n, " or ".join(parts_a), end_a,
+                                          length_a, m - n, outside)
+                            if first in candidates:
+                                or_folds[first] = folded
+                                cond_lit[first] = lits_a
+                                consumed.update(split.body[k].addr
+                                                for k in range(n, m))
+                                or_taken[first] = [split.body[k].addr
+                                                   for k in range(n, m)]
+                                continue
                 ogot = or_chain(split.body, n, helpers)
                 if ogot is not None:
                     disjuncts, head, target, length = ogot
@@ -11650,7 +11808,10 @@ def _var_layout(base: int, data_size: int,
                 word_cells: Set[int],
                 shortstrings: Set[int] = frozenset(),
                 short_cells: Set[int] = frozenset(),
-                extra_bytes: Set[int] = frozenset()):
+                extra_bytes: Set[int] = frozenset(),
+                elements: Set[int] = frozenset(),
+                caps: Optional[Dict[int, int]] = None,
+                foreign_refs: Set[int] = frozenset()):
     """Ordered (kind, offset, size) declarations, or None
     when the references do not fit the variable model.
 
@@ -11669,29 +11830,72 @@ def _var_layout(base: int, data_size: int,
     bounded by the next reference: the runtime capacity
     is unobservable, and range checks are off, so any
     fitting bound lays out identically.
+
+    `elements` are offsets every access of which is a byte load,
+    store or compare (see _element_refs): inside a string with
+    string evidence they are element accesses (`S[i]`, `S[0]`),
+    which compile to exactly those byte forms (probes SE1..SE12
+    in probes/py/strelem_probe.py), so they neither withdraw a
+    claim nor bound an extent (`foreign_refs`, the other code
+    streams' data references, bound such a claim instead). `caps` maps a string to the maxlen
+    its bounded copies and ReadLns use (its declared capacity,
+    see str_const_assign): a capacity that fits the extent sizes
+    the declaration, the rest of the extent staying filler (TPC
+    word-aligns the next variable either way).
     """
     vars_: Dict[int, Tuple[str, int]] = {}
     refs = word_refs | byte_refs | push_offs
+    caps = caps or {}
+    evidenced = set(strings) | set(shortstrings) | set(caps)
+
+    relaxed = (refs | set(foreign_refs)) \
+        - (set(elements) - push_offs - word_refs)
+
+    def first_ref(off: int, pool: Set[int]) -> int:
+        return min([ref - off for ref in pool if ref > off]
+                   + [data_size - off, 256])
+
+    def bounding(off: int, extent: int) -> Set[int]:
+        # The references that end a string at `off`. A claim the
+        # main references already allow keeps them (unchanged
+        # layouts). Otherwise, for a string-evidenced claim,
+        # element accesses inside do not end it, but then the
+        # other streams' references (the units') bound it too -
+        # the main code alone does not see every object the
+        # extent might swallow.
+        if off in evidenced and first_ref(off, refs) < extent:
+            return relaxed
+        return refs
+
+    def sized(off: int, extent: int) -> int:
+        cap = caps.get(off)
+        if cap is None:
+            return extent
+        size = 256 if cap == 0xFF else cap + 1
+        return size if size <= extent else extent
+
     for off in push_offs:
         if not base <= off < data_size \
                 or off + 256 > data_size:
             continue                # not an isolated block;
-        if any(off < ref < off + 256 for ref in refs):
+        if any(off < ref < off + 256 for ref in bounding(off, 256)):
             continue                # packed small variables
-        vars_[off] = ("string" if off in strings
-                      else "text", 256)
-    for off in sorted(shortstrings):
+        is_string = off in strings or caps.get(off) == 0xFF
+        vars_[off] = ("string" if is_string else "text", 256)
+    for off in sorted(shortstrings | {o for o in caps
+                                      if o in push_offs}):
         if off in vars_ or not base <= off < data_size:
             continue
-        extent = min([ref - off for ref in refs if ref > off]
-                     + [data_size - off, 256])
+        want = caps.get(off)
+        want = 256 if want in (None, 0xFF) else want + 1
+        extent = first_ref(off, bounding(off, want))
         if extent < 2:
             continue                # a byte overlap owns
                                     # the address instead
         if any(lo < off + extent and off < lo + size
                for lo, (_, size) in vars_.items()):
             continue                # keep the wider claim
-        vars_[off] = ("string", extent)
+        vars_[off] = ("string", sized(off, extent))
     for (lo, _hi), mine in longints.items():
         if not base <= lo < data_size \
                 or lo + 4 > data_size:
@@ -11984,6 +12188,79 @@ def _byte_kind_weights(code: List[Insn]) -> Dict[int, Tuple[int, int, int]]:
     return {off: tuple(w) for off, w in weights.items()}
 
 
+def _element_refs(streams: Sequence[Sequence[Insn]]) -> Set[int]:
+    """Data offsets every access of which is a byte-sized element form.
+
+    The forms `S[i]` and `S[0]` compile to (probes SE1..SE12 in
+    probes/py/strelem_probe.py): byte compares, byte loads into
+    al/ax, and stores of al or an immediate - the same shapes
+    _safe_byte_refs accepts. An offset with any other access (a
+    word access, arithmetic, an address push) is not one.
+    """
+    safe: Set[int] = set()
+    unsafe: Set[int] = set()
+    for code in streams:
+        for ins in code:
+            if "ss:" in ins.text:
+                continue
+            m = re.search(r"\[(0x[0-9a-f]+)\]", ins.text)
+            if m is None:
+                continue
+            off = int(m.group(1), 16)
+            ok = "byte ptr [" in ins.text and (
+                ins.mnemonic == "cmp"
+                or re.fullmatch(r"mov (al|ax), byte ptr \[0x[0-9a-f]+\]",
+                                ins.text) is not None
+                or re.fullmatch(r"mov byte ptr \[0x[0-9a-f]+\], "
+                                r"(al|0x[0-9a-f]+|-?\d+)", ins.text)
+                is not None)
+            (safe if ok else unsafe).add(off)
+    return safe - unsafe
+
+
+def _string_caps(data: bytes, streams: Sequence[Sequence[Insn]]
+                 ) -> Dict[int, int]:
+    """String maxlen per data offset from bounded copies and ReadLns.
+
+    The maxlen word of `S := ...` (str_const_assign) and of
+    `ReadLn(f, S)` (readln_call) is the destination's declared
+    capacity (0xFF for `string`). Two capacities for one offset
+    drop it. Empty without a System segment to fingerprint.
+    """
+    from .helpers import shape_offsets
+    art, _, system_seg, _, _ = analyse(data)
+    if system_seg is None:
+        return {}
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return {}
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    caps: Dict[int, int] = {}
+    bad: Set[int] = set()
+    for code in streams:
+        code = list(code)
+        for pos in range(len(code)):
+            got = None
+            try:
+                hit = str_const_assign(code, pos, helpers)
+                if hit is not None:
+                    got = (hit[0], hit[2])
+                else:
+                    hit = readln_call(code, pos, helpers)
+                    if hit is not None:
+                        got = (hit[1], hit[2])
+            except Exception:
+                got = None
+            if got is None:
+                continue
+            off, cap = got
+            if caps.setdefault(off, cap) != cap:
+                bad.add(off)
+    return {off: cap for off, cap in caps.items() if off not in bad}
+
+
 def _var_items(data: bytes, split: Split,
                pre_relocs: Set[int],
                kind_code: Sequence[Insn] = ()):
@@ -12013,10 +12290,13 @@ def _var_items(data: bytes, split: Split,
     signed = _integer_refs(code)
     unsigned = _unsigned_word_refs(code)
     unit_bytes: Set[int] = set()
+    unit_refs: Set[int] = set()
     unit_list: List[Insn] = []
     if kind_code:
         unit_list = list(kind_code)
-        _, unit_bytes, _ = _collect_ds_refs(unit_list)
+        unit_words, unit_bytes, unit_sites = _collect_ds_refs(unit_list)
+        unit_refs = set(unit_words) | set(unit_bytes) \
+            | {off for off, _ in unit_sites}
         signed |= _integer_refs(unit_list)
         unsigned |= _unsigned_word_refs(unit_list)
     word_cells = unsigned - signed
@@ -12033,11 +12313,15 @@ def _var_items(data: bytes, split: Split,
         for off, (signed_w, unsigned_w, widened) in weights.items():
             if signed_w + widened >= unsigned_w:
                 short_cells.add(off)
+    streams = [code] + ([unit_list] if unit_list else [])
     return _var_layout(base, data_size, word_refs,
                        byte_refs, push_offs, longints,
                        strings, word_cells,
                        _shortstring_cmps(code, sites),
-                       short_cells, unit_bytes)
+                       short_cells, unit_bytes,
+                       elements=_element_refs(streams),
+                       caps=_string_caps(data, streams),
+                       foreign_refs=unit_refs)
 
 
 def _var_name_map(items, global_unit: Optional[str] = None,
@@ -12112,7 +12396,8 @@ def _byte_arrays(items, prefix: str = "",
 
 def _byte_cell_names(items, prefix: str = "",
                      cut: Optional[int] = None,
-                     prefix_of: Optional[Callable[[int], str]] = None
+                     prefix_of: Optional[Callable[[int], str]] = None,
+                     elements: bool = True
                      ) -> Dict[int, Tuple[str, str]]:
     """Per-offset ("Bx[i]", "byte") entries for byte arrays.
 
@@ -12133,6 +12418,16 @@ def _byte_cell_names(items, prefix: str = "",
             owner = "" if cut is not None and off < cut else prefix
         if kind in ("byte", "shortint"):
             names[off] = (f"{owner}B{off:04X}", kind)
+        elif kind == "string" and elements:
+            # A string's characters are byte cells too: `S[i]`
+            # compiles to the byte forms (probes SE3..SE11 in
+            # probes/py/strelem_probe.py), cast so the byte rows'
+            # integer spellings stay valid. Only callers whose
+            # names come pre-qualified take these (a prefix added
+            # in front would land outside the cast).
+            for i in range(1, size):
+                names[off + i] = (
+                    f"ShortInt({owner}G{off:04X}[{i}])", "shortint")
         elif kind in ("bytes", "shbytes"):
             for i in range(size):
                 names[off + i] = (

@@ -543,7 +543,8 @@ def byte_arith_test(insns: List[Insn], index: int
             jcc.mnemonic or "", jcc.branch_target, length)
 
 
-def or_ands_chain(insns: List[Insn], index: int
+def or_ands_chain(insns: List[Insn], index: int,
+                  helpers: Optional[Dict[int, HelperShape]] = None
                   ) -> Optional[Tuple[List[List[Tuple]], int, int, int]]:
     """(disjuncts, body, end, byte length) for an or-of-ands if.
 
@@ -558,7 +559,8 @@ def or_ands_chain(insns: List[Insn], index: int
     jmp placed between guards.
 
     Returns the disjuncts as lists of (kind, tuple, role, length)
-    where kind is "num" (num_cond) or "arith" (byte_arith_test) and
+    where kind is "num" (num_cond), "arith" (byte_arith_test) or,
+    with `helpers`, "str" (str_eq_cmp) and
     role is "true" when the recorded jcc is the guard's true edge,
     plus the body start, the end address, and the chain's byte length
     (start to body, guard transfers included). None unless every
@@ -582,12 +584,26 @@ def or_ands_chain(insns: List[Insn], index: int
                 and JCC_SKIP.get(got[5]) is None:
             got = byte_arith_test(insns, pos)
             kind = "arith"
+        if got is None and helpers is not None:
+            # String guards (probes SOA1/SOA2 in
+            # probes/py/strorand_probe.py): `(S = 'a')` threads like
+            # a numeric guard, `jne` being its skip and `je` its
+            # taken edge.
+            try:
+                got = str_eq_cmp(insns, pos, helpers)
+            except Exception:
+                got = None
+            kind = "str"
         if got is None:
             break
         if kind == "num":
             jcc = got[5]
             target = got[6]
             length = got[7]
+        elif kind == "str":
+            jcc = "je" if got[4] == "<>" else "jne"
+            target = got[2]
+            length = got[3]
         else:
             jcc = got[4]
             target = got[5]

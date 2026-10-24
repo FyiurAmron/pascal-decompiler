@@ -14,6 +14,10 @@ compile to those byte forms. Cases (global `S: string[101]`, `B: Byte`):
   SE6  if Byte(S[0]) > 0 then B := 1;
   SE7  S[1] := UpCase(S[1]);
   SE8  B := Byte(S[1]);
+  SE9  ShortInt(S[1]) := 0;               (variable typecast as a target)
+  SE10 if ShortInt(S[1]) > 5 then B := 1; (signed compare through a cast)
+  SE11 ShortInt(S[1]) := ShortInt(S[1]) + 1;
+  SE12 if Byte(S[0]) = 0 then B := 1;
 For each prints the main block's instructions.
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/strelem_probe.py
 """
@@ -32,6 +36,10 @@ CASES = {
     "SE6": "if Byte(S[0]) > 0 then B := 1;",
     "SE7": "S[1] := UpCase(S[1]);",
     "SE8": "B := Byte(S[1]);",
+    "SE9": "ShortInt(S[1]) := 0;",
+    "SE10": "if ShortInt(S[1]) > 5 then B := 1;",
+    "SE11": "ShortInt(S[1]) := ShortInt(S[1]) + 1;",
+    "SE12": "if Byte(S[0]) = 0 then B := 1;",
 }
 
 TEMPLATE = """program %s;
