@@ -271,6 +271,14 @@ def _form_db_reason(ins: Insn) -> Optional[str]:
         # (probes DU/DU8 in probes/py/dualmov_probe.py), so this
         # form survives only as data.
         return "non-canonical direction, emitted as data"
+    if b == 0x81 and len(raw) >= op_idx + 4:
+        # The word-immediate ALU form: TPC assembles any text
+        # spelling of a value that fits a signed byte (decimal, hex,
+        # a `const`) to the shorter 83 form (probes/py/
+        # imm16form_probe.py), one byte less than the original.
+        imm = int.from_bytes(raw[-2:], "little")
+        if imm < 0x80 or imm >= 0xFF80:
+            return "word immediate TPC would shorten, emitted as data"
     if ins.branch_target is not None and first in _SEG_PREFIX:
         return "redundant segment prefix, emitted as data"   # prefix lost by label rewriting
     _, bare = _bare_string_mnemonic(m)

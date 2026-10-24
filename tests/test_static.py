@@ -1138,6 +1138,25 @@ def test_convert_cross_chunk_plain_call_to_piece_start():
     assert "label in another asm statement" in pieces[2][0].text
 
 
+def test_small_word_immediate_alu_is_emitted_as_data():
+    """TPC assembles `add di, 9` to 83 C7 09, one byte shorter than 81 C7 09 00.
+
+    Probe: probes/py/imm16form_probe.py (decimal, hex and const spellings
+    all shorten; only raw bytes keep the word form).
+    """
+    note = "word immediate TPC would shorten, emitted as data"
+    small = Insn(0, b"\x81\xC7\x09\x00", "add", "di, 9")
+    assert db_note(small, {}) == note
+    neg = Insn(0, b"\x81\xC7\xF6\xFF", "add", "di, 0xfff6")
+    assert db_note(neg, {}) == note
+    cmp_mem = Insn(0, b"\x81\x3E\x50\x00\x05\x00", "cmp", "word ptr [0x50], 5")
+    assert db_note(cmp_mem, {}) == note
+    wide = Insn(0, b"\x81\xC7\x00\x01", "add", "di, 0x100")
+    assert db_note(wide, {}) is None
+    short = Insn(0, b"\x83\xC7\x09", "add", "di, 9")
+    assert db_note(short, {}) is None
+
+
 def test_near_jump_to_label_is_emitted_as_data():
     labels = {5: "@L0005", 5000: "@L1388"}
     near = Insn(0, b"\xE9\x05\x00", "jmp", "0x5", branch_target=5)

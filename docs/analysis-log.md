@@ -8970,3 +8970,26 @@ and (25, 0) throughout and are omitted.
   Source changes were reverted; the next step is either a body
   target recalibrated from the label probe or hoisting enough body
   bytes elsewhere to free Error 124 room.
+
+- Byte-shift census of the OTCHLAN link 2026-10-24 (byte-perfect
+  campaign, step 1). Linked the bundle and walked every segment against
+  the original with an instruction-level diff (build/tmp scripts,
+  OTCHLAN-specific). The 40514/16144/13278/11219 masked-diff counts are
+  mostly cascade: one shift turns every later byte into a diff. The
+  segments show fewer than 100 shift sites in total (main ~70, 0D57 12,
+  13ED 9, 17C6 7, 0CFB none), in a few classes: a `dec ax` the original
+  lacks (13ED x6, 17C6 x34: the host declares the 1-based record table
+  `[0..N]` and renders `G[I - 1].F`, while the original folds the lower
+  bound into the displacement; probes/py/arrlo1_probe.py: `array[0..9]`
+  with `G[I - 1]` emits `dec ax`, `array[1..10]` with `G[I]` does not),
+  an extra `pop bp` or `push bp ; mov bp, sp` (frame size classes), and
+  `jne N` rendered as `je N ; jmp N` (x8).
+  Fixed in this entry: the imm16 ALU form. The original `81 C7 09 00`
+  (`add di, 9`, 36 sites in the main, 0D57 and 17C6 pre-entry code) was
+  rendered as text, which TPC assembles to `83 C7 09`; every spelling
+  (decimal, hex, a `const`) shortens, only an offset operand or `db`
+  keeps the word form (probes/py/imm16form_probe.py). db_note now emits
+  such values (-128..127) as data. Measured: BOMBKI still
+  byte-perfect, 0D57 masked diffs 16144 -> 7239 and its shift events
+  12 -> 5, 0CFB 8 -> 5, the main grows by the data bytes it no longer
+  shortens (delta +48 -> +80 before the other classes are fixed).
