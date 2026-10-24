@@ -14,8 +14,11 @@ Behavior should be documented in: `docs/implemented-features.md`.
   out of `reconstruct_linked_unit`, give main procedures the frame
   model and the soft-abort retry, then retire the main-only rows one
   by one against the per-segment metrics. Done: convert_span shared,
-  run pooling, ratchet; next: the rows behind the held-back spans
-  (log 2026-10-25), then make the route the default.
+  run pooling, ratchet, the route is the default (BOMBKI 14/19 and
+  OTCHLAN 13/39 main procedures). Next: the declined spans (no-native
+  shape, unit-emit, the run-boundary check), the ret-N spans the main
+  route still cuts itself, then delete the main-only rows that no
+  longer win anywhere.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so the
   ~2070 raw `call TPDR1BAE + off` sites must all become the Pascal

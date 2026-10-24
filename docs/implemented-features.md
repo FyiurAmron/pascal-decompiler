@@ -989,12 +989,19 @@ its own scan/commit core for the same reason: its
 domain is gaps plus literal records, not a flat body.
 The per-stage record lives in docs/analysis-log.md.
 
-## Pseudo-unit pre-entry bridge (TP 7.0, experimental)
+## Main procedures through the unit renderer (TP 7.0)
 
-The unit statement backend can decode main-segment
-pre-entry procedure bodies, behind the
-TPDECOMP_MAIN_PROCS_AS_UNITS flag (off by default; verdict
-PARTIAL, see analysis-log 2026-10-12).
+The unit statement backend renders main-segment
+procedure bodies through the same per-span
+conversion physical units use (convert_span: frame
+books, soft-abort retry, literal-run pooling through
+dead statements). On by default since 2026-10-25;
+TPDECOMP_MAIN_PROCS_AS_UNITS=0 keeps the main-only
+rows alone for comparison. A replacement applies only
+where it leaves no more raw System calls and no more
+BASM instructions than the main-only rows
+(_splice_cost), and ret-N spans the main route cuts
+and declares itself stay there.
 scan_pre_entry_spans builds a near-procedure view of
 the pre-entry region - framed spans from
 _procedure_spans, entry hints from direct near

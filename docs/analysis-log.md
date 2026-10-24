@@ -9624,3 +9624,13 @@ and (25, 0) throughout and are omitted.
   61.4% -> 74.4% Pascal (asm lines 1354 -> 759), byte-perfect; OTCHLAN
   13 (adds 396E), 14.0% -> 14.2%, 0 masked diffs. Default output
   unchanged.
+  Step 7 (same day): the route is the default
+  (TPDECOMP_MAIN_PROCS_AS_UNITS=0 opts out). Signature-less far calls in
+  main procedures now convert on shape alone like in units (the main
+  rows' rule; the push-ownership check guards the arity), which the
+  default route needed to keep its 168 `Pxxxx;` statements. Bundle
+  render: BOMBKI main 2157/1354 -> 2238/585 Pascal/asm lines (61.4% ->
+  79.3%), byte-perfect; OTCHLAN main 2169/13301 -> 2200/13168, every
+  segment 0 masked diffs, raw TPDR1BAE unchanged (1414). Test pins
+  moved with the render (repeat 30 -> 46, numeric conditions 228 ->
+  303, exits 13 -> 16, bare gotos 9 -> 3, label declarations 15 -> 4).

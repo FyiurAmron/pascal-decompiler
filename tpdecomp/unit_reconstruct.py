@@ -4879,16 +4879,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_trivial(pos):
         first = instructions[pos]
-        # Far calls in the bridge link against other units'
-        # declarations (see _splice_pre_entry_unit_spans): without
-        # a signature the shape alone cannot know the arity
-        # (an analyzed entry takes none, yet callers push a word),
-        # so only signature-backed entries convert here - the
-        # rest stay BASM, byte-exact as before. Physical units
-        # keep converting on shape alone (custom=True): their
-        # declarations come from the same emitted interface.
+        # Signature-less entries convert on shape alone, in units
+        # and main procedures alike (the main rows' rule too, see
+        # _trivial_pre_sites): the consecutive-push check below
+        # keeps an unclaimed argument from being stranded, and the
+        # bundle gate verifies every conversion.
         hit = trivial_call(instructions, pos, ctx.entries, ctx.sigs,
-                           custom=ctx.paragraph != -1)
+                           custom=True)
         if hit is None:
             return "next"
         name, args, byte_length = hit

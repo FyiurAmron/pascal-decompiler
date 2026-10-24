@@ -987,10 +987,9 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2157 since string guards joined the or-of-ands catalog: the
-    # mixed far/near `and` heads with a string first guard fold into
-    # one header (CWICZ POWROT and siblings).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2157, 1354)
+    # 2238/585 since the main procedures render through the unit
+    # renderer (14 of 19 spliced; _splice_pre_entry_unit_spans).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2238, 585)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -1583,10 +1582,18 @@ def _splice_applied(data, analysis):
                       if offset not in var_names})
     helpers = shape_offsets(
         mz.image[system_seg * 16:bounds[system_seg] * 16])
-    os.environ.pop("TPDECOMP_MAIN_PROCS_AS_UNITS", None)
-    pre_groups, _, _ = _asm_groups(
-        data, code_units, None, var_names, None, None, None,
-        _byte_arrays(var_items, ""))
+    # The flag-off pieces: the main-only rows alone.
+    saved = os.environ.get("TPDECOMP_MAIN_PROCS_AS_UNITS")
+    os.environ["TPDECOMP_MAIN_PROCS_AS_UNITS"] = "0"
+    try:
+        pre_groups, _, _ = _asm_groups(
+            data, code_units, None, var_names, None, None, None,
+            _byte_arrays(var_items, ""))
+    finally:
+        if saved is None:
+            os.environ.pop("TPDECOMP_MAIN_PROCS_AS_UNITS", None)
+        else:
+            os.environ["TPDECOMP_MAIN_PROCS_AS_UNITS"] = saved
     entries, _ = _piece_entries(pre_groups)
     scan = scan_pre_entry_spans(
         split.pre_entry, relocs, helpers, var_names,
@@ -8032,7 +8039,7 @@ def test_bundle_progress_callback_reports_kinds(bombki_bundle):
 
 
 def test_no_bare_gotos_in_reconstruction(
-        bombki_bundle, bombki_text, otchlan_text):
+        bombki_bundle, bombki_text, otchlan_text, otchlan_bundle):
     """Lone asm jumps become bare gotos; paired ones fuse to structure.
 
     A jump whose target carries a Pascal label in the same
@@ -8077,7 +8084,10 @@ def test_no_bare_gotos_in_reconstruction(
         # header.
         return len(re.findall(r"\bgoto L[0-9A-F]{4};", text))
 
-    assert count(bombki_bundle["BOMBKI.PAS"]) == 9
+    # The bundle render takes the unit renderer for main procedures
+    # (structured where the main rows left lone gotos: 9 -> 3); the
+    # single-file render has no unit models and keeps its count.
+    assert count(bombki_bundle["BOMBKI.PAS"]) == 3
     assert count(bombki_text) == 9
     # 140 before the counted-loop fusion; each of its 7 loops drops
     # its `goto T` and its `if ... then goto L` (see _fuse_for_loops);
@@ -8087,6 +8097,7 @@ def test_no_bare_gotos_in_reconstruction(
     # _qualify_chunk_or_sites); the string or-of-ands headers add one
     # net (B799 -> B7B7, one more C55C exit).
     assert count(otchlan_text) == 124
+    assert count(otchlan_bundle["OTCHLAN.PAS"]) == 121
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -9481,14 +9492,18 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     # (LD6C0/LF2D9), not the exit, so the early-exit spelling
     # does not apply; their regenerated near jump stays the
     # original's encoding.
+    # The unit renderer keeps 16FE's or-chain tail as a goto
+    # (structured otherwise; it renders the five-way header).
     assert cond_gotos == [
+        "    if G0564 <> 'POL-ELF' then goto L16FE;",
         "    if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;",
         "    if G0564 <> 'UZYJ SCROLL POWROT' then goto LF2D9;",
     ]
     cond_exits = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
                               line)]
-    assert len(cond_exits) == 13
+    # 16 since the unit renderer spells three more exit rows.
+    assert len(cond_exits) == 16
     assert "G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 
@@ -9561,15 +9576,12 @@ def test_elide_begin_end_switch(bombki_bundle):
         "    WriteLn('NIE MASZ ZADNEJ OCHRONY');\n" \
         "  end;" in main
     assert "  if G0060 = 0 then\n" not in main
-    # goto bodies elide too (the bare goto row is what the pair
-    # fusions read); the default render joins them onto the
-    # header.
-    assert "    if G018C <= 10 then begin\n" \
-        "      goto L291C;\n" \
-        "    end;" in main
+    # The unit renderer's goto rows (the main procedures render
+    # through it) carry their goto on the header line in every
+    # layout.
+    assert "    if G0564 <> 'POL-ELF' then goto L16FE;" in main
     default_main = bombki_bundle["BOMBKI.PAS"]
-    assert "    if G018C <= 10 then " \
-        "goto L291C;" in default_main
+    assert "    if G0564 <> 'POL-ELF' then goto L16FE;" in default_main
 
 
 def test_elide_begin_end_same_line_join():
@@ -10085,7 +10097,9 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"G[0-9A-F]{4} [<>=]+ "
                              r"G[0-9A-F]{4}", line))
               for line in if_lines)
-    assert const == 228
+    # 303 since the main procedures render through the unit
+    # renderer, which structures more numeric ifs.
+    assert const == 303
     assert var == 36
     assert "  if G005A = 14 then" in main
     assert "  if G019C > 0 then" in main
@@ -10108,11 +10122,12 @@ def test_body_repeat_loops_emit(bombki_bundle):
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
+    # 46 since the main procedures render through the unit renderer.
     assert sum(1 for line in main.splitlines()
-               if line.strip() == "repeat") == 30
+               if line.strip() == "repeat") == 46
     untils = [line.strip() for line in main.splitlines()
               if line.strip().startswith("until ")]
-    assert len(untils) == 30
+    assert len(untils) == 46
     assert "until G01D6 <> 24;" in untils
     assert "until KeyPressed;" in untils
     assert not [line for line in untils if "193" in line]
@@ -10150,10 +10165,11 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # 4F53h piece entry convert to real `call TPD_CODE_PREFIX_0A`
     # lines (the entry's dropped frame no longer hides the piece;
     # see _convert_cross_chunk's `starts`).
-    assert main.count("label in another asm statement") == 69
+    # 58 since the main procedures render through the unit
+    # renderer (the 6AE6 ladder converts there).
+    assert main.count("label in another asm statement") == 58
     assert "        jmp LD6C0" in main.splitlines()
     assert "      jmp LF2D9" not in main.splitlines()
-    assert "    jne L6AE6" in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()
     # The body start carries a Pascal label now: an asm line
@@ -10164,7 +10180,7 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # The eight calls into the 4F53h piece entry used to fall to
     # data (the entry's frame drop hid the span start); they now
     # name the piece as declared procedure calls.
-    assert main.count("\n    call TPD_CODE_PREFIX_0A") == 8
+    assert main.count("call TPD_CODE_PREFIX_0A") == 8
     assert "{ call 0x4f53 -- label in another asm statement, " not in main
     # The 5499h pair's target was the piece's own regenerated
     # epilogue, so it renders as an early exit (see _rewrite_exits
@@ -10174,7 +10190,9 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # One declaration dissolved whole: the LISTA near-head
     # wrapper (445Dh) absorbed its only label, so its piece no
     # longer declares any.
-    assert len(re.findall(r"^label ", main, re.M)) == 15
+    # 4 since the unit renderer's procedures declare labels only
+    # where a goto survives.
+    assert len(re.findall(r"^label ", main, re.M)) == 4
 
 
 def test_split_statements_convert_cross_mark_jump():
@@ -12929,7 +12947,8 @@ def test_begin_piece_pools_its_leading_records_through_dead_statements(
     text = otchlan_bundle["OTCHLAN.PAS"]
     block = _procedure_holding(text, "{ code at 7A33h..7D4Fh }")
     head = block.split("asm", 1)[0]
-    assert "6 dead statements" in head
+    # The unit renderer pools the run itself (_run_pool_lines; the
+    # main rows' note line is theirs).
     assert head.count("if False then Write(") == 6
     assert "if False then Write('txrest');" in head
     assert "db " not in head
