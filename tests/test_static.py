@@ -8108,9 +8108,11 @@ def test_no_multi_test_until_in_main(
 
     Main converts single-test far/bool exits only; the only
     near-form exits anywhere (9 in OTCHLAN main) test an
-    unnamed byte with no var model, so they stay bytes too -
-    OTCHLAN main holds no `until` at all. Units keep their
-    own multi-test `until (A) and (B)` machinery.
+    unnamed byte with no var model, so they stay bytes too.
+    Units keep their own multi-test `until (A) and (B)`
+    machinery. The one OTCHLAN `until` is the pre-entry string
+    `or` exit at 2FD7h (probes SRP2/SRP3 in
+    probes/py/strrepeat_probe.py, see _repeat_or_sites).
     """
     import re
     mains = [bombki_bundle["BOMBKI.PAS"], bombki_text, otchlan_text]
@@ -8120,7 +8122,7 @@ def test_no_multi_test_until_in_main(
     assert multi == []
     untils = [line.strip() for line in otchlan_text.splitlines()
               if re.match(r"^until ", line.strip())]
-    assert untils == []
+    assert untils == ["until (G0C36 = 'm') or (G0C36 = 'k');"]
 
 
 def test_body_unit_calls_become_pascal_statements(bombki_bundle):

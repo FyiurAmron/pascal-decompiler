@@ -9272,3 +9272,14 @@ and (25, 0) throughout and are omitted.
   EXIT ; jne TOP`), which the render reads as an empty
   `if (S <> 'm') and (S = 'k') then begin end;` - a string repeat-until
   `or` shape, not handled yet.
+
+- String repeat-until `or` exits in chunks 2026-10-24 (OTCHLAN 2FD7).
+  probes/py/strrepeat_probe.py: `repeat BODY until (S = 'm') or
+  (S = 'k')` lowers to `je EXIT` for every disjunct but the last and a
+  backward `jne TOP` for the last (SRP2/SRP3; a single test is a lone
+  `jne TOP`, SRP1), exactly the 2FD7..3016 bytes. _repeat_or_sites finds
+  such chains, _qualify_chunk_repeat_sites requires named string rungs,
+  one span, and no jump crossing the loop boundary; the pre-entry
+  renderer opens `repeat` at the top and closes with the `until` line.
+  OTCHLAN main: masked diffs 83 -> 82, all of them the TPD0D57 far-call
+  offset bytes; BOMBKI byte-perfect and unchanged.

@@ -1458,6 +1458,98 @@ def _or_rungs(pre_insns, addr: int, length: int) -> Set[int]:
     return set()
 
 
+def _repeat_or_sites(data: bytes, relocs: Set[int],
+                     helpers: Dict[int, HelperShape]
+                     ) -> Dict[int, Tuple[List[Tuple[int, int]], int, int]]:
+    """String `repeat ... until (S = 'a') or ...` exits of a pre-entry.
+
+    `until (S = 'a') or (S = 'b')` lowers to `je EXIT` for every
+    disjunct but the last and `jne TOP` (backward) for the last, EXIT
+    being the end of the chain (probes SRP2/SRP3 in
+    probes/py/strrepeat_probe.py; a single `until S = 'a'` is a lone
+    `jne TOP`, SRP1). Returns {chain start: (disjuncts as (var,
+    literal), loop top, byte length)}; only the earliest start of a
+    run is a chain head.
+    """
+    _, _, insns = _pre_entry_segments(data, relocs)
+    sites: Dict[int, Tuple[List[Tuple[int, int]], int, int]] = {}
+    for _, group in sorted(insns.items()):
+        n = 0
+        while n < len(group):
+            pos, rungs, early, length = n, [], [], 0
+            found = None
+            while pos + 8 <= len(group):
+                got = str_eq_cmp(group, pos, helpers)
+                if got is None:
+                    break
+                var_off, literal, target, nbytes, cond = got
+                rungs.append((var_off, literal))
+                length += nbytes
+                if cond == "<>":
+                    early.append(target)
+                    pos += 8
+                    continue
+                chain_end = group[pos].addr + nbytes
+                if target < group[n].addr and all(
+                        t == chain_end for t in early):
+                    found = (rungs, target, length)
+                break
+            if found is not None:
+                sites[group[n].addr] = found
+                n = pos + 8
+            else:
+                n += 1
+    return sites
+
+
+def _qualify_chunk_repeat_sites(
+        sites: Dict[int, Tuple[List[Tuple[int, int]], int, int]],
+        string_names: Dict[int, str], literals: Dict[int, bytes],
+        jumps: Dict[int, Set[int]], spans: list
+        ) -> Dict[int, Tuple[str, int, int]]:
+    """String repeat-until exits safe to render as `repeat ... until`.
+
+    The loop must sit in one procedure span, every rung must name a
+    string variable and a known record, and no jump may cross the loop
+    boundary either way (`jumps` maps each target to its jumpers):
+    TPC's `repeat` closes exactly at the chain, so a body that leaves
+    the loop or an outside jump into it would have no spelling. Only
+    the chain's own jumps may land inside the chain. Returns
+    {chain start: (until line, byte length, loop top)}.
+    """
+    qualified: Dict[int, Tuple[str, int, int]] = {}
+    for addr, (rungs, top, length) in sites.items():
+        end = addr + length
+        if not any(s0 <= top and end <= s1 for s0, s1 in spans):
+            continue
+        parts = []
+        for var_off, literal in rungs:
+            if var_off not in string_names or literal not in literals:
+                break
+            parts.append(f"({string_names[var_off]} = "
+                         f"{_pas_string_literal(literals[literal])})")
+        else:
+            crossing = False
+            for target, origins in jumps.items():
+                for origin in origins:
+                    inside_t = top < target < end
+                    inside_o = top <= origin < end
+                    if addr <= origin < end:
+                        # The chain's own rungs: to the exit or the top.
+                        continue
+                    if inside_t != inside_o or (
+                            addr < target < end):
+                        crossing = True
+                        break
+                if crossing:
+                    break
+            line = "  until " + (" or ".join(parts) if len(parts) > 1
+                                 else parts[0][1:-1]) + ";"
+            if not crossing and len(line) <= 127:
+                qualified[addr] = (line, length, top)
+    return qualified
+
+
 def _qualify_chunk_cond_sites(
         cond_sites: Dict[int, Tuple[int, int, int, int, str]],
         string_names: Dict[int, str], literals: Dict[int, bytes],
@@ -4790,6 +4882,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_shapes: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      or_ands: Optional[Dict[int, Tuple[Tuple[str, ...], int, int, int]]] = None,
                      chunk_ors: Optional[Dict[int, Tuple[List[str], int, int, int]]] = None,
+                     chunk_repeats: Optional[Dict[int, Tuple[str, int, int]]] = None,
                      exit_pairs: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      exits: Optional[Dict[int, Tuple[int, int]]] = None
                      ) -> List[_Line]:
@@ -4886,6 +4979,10 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     cond_targets |= {target for _, _, _, target, _ in
                      (chunk_nums or {}).values()}
 
+    repeat_tops = {top: addr for addr, (_, _, top)
+                   in (chunk_repeats or {}).items()}
+    repeat_open: set = set()
+
     def put_label(pos: int) -> None:
         if pos in placed and pos not in placed_done:
             placed_done.add(pos)
@@ -4952,6 +5049,11 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             """
             usable = in_plain or nested
             i = insns[idx]
+            if i.addr in repeat_tops and i.addr not in repeat_open:
+                # A pure marker: whatever starts here emits after it.
+                repeat_open.add(i.addr)
+                lines.append(_Line("  repeat", stmt=True,
+                                   refs=(repeat_tops[i.addr],)))
             if i.addr in cond_targets and i.addr not in cond_labeled:
                 # A converted chunk goto's target gains its Pascal
                 # label definition here, ahead of whatever line
@@ -5094,6 +5196,22 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     sub = emit_one(sub, True)
                 lines.append(_Line("  end;", stmt=True))
                 return sub
+            wrep = chunk_repeats.get(i.addr) if chunk_repeats else None
+            if wrep is not None:
+                # String repeat-until exits (see
+                # _qualify_chunk_repeat_sites): the chain is the
+                # `until` line, paired with the `repeat` marker at the
+                # loop top through its def.
+                line, length, _ = wrep
+                sub, total = idx, 0
+                while sub < len(insns) and total < length:
+                    total += len(insns[sub].raw)
+                    sub += 1
+                if total == length:
+                    lines.append(_Line(line, nbytes=length, stmt=True,
+                                       span=(i.addr, i.addr + length),
+                                       defs=(i.addr,)))
+                    return sub
             wor = chunk_ors.get(i.addr) if chunk_ors else None
             if wor is not None:
                 # String `or` chains in chunks: one `if (..) or (..)
@@ -7052,6 +7170,19 @@ def _asm_groups_once(data: bytes,
                                    helpers),
                     string_names, literals, targets, spans).items()
                 if _or_rungs(pre_insns, addr, site[1]) <= set(chunk_conds)}
+            jumps: Dict[int, Set[int]] = {}
+            for group in pre_insns.values():
+                for insn in group:
+                    if insn.branch_target is not None \
+                            and insn.mnemonic != "call":
+                        jumps.setdefault(insn.branch_target,
+                                         set()).add(insn.addr)
+            chunk_repeats = {
+                addr: site for addr, site in _qualify_chunk_repeat_sites(
+                    _repeat_or_sites(split.pre_entry, pre_entry_relocs,
+                                     helpers),
+                    string_names, literals, jumps, spans).items()
+                if _or_rungs(pre_insns, addr, site[1]) <= set(chunk_conds)}
             # Numeric Reads qualify the same way (modeled Word
             # destination, Text file), and the LongInt div-assign
             # needs a modeled LongInt destination and Integer
@@ -7134,6 +7265,7 @@ def _asm_groups_once(data: bytes,
             trivial=trivial_pre_sites,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
             chunk_conds=chunk_conds, chunk_ors=chunk_ors,
+            chunk_repeats=chunk_repeats,
             chunk_nums=chunk_num_conds,
             chunk_reads=chunk_reads, chunk_assigns=chunk_assigns,
             plain_lsubrands=plain_lsubrands,
@@ -7175,6 +7307,7 @@ def _asm_groups_once(data: bytes,
         trivial=trivial_pre_sites,
         chunk_stmts=chunk_write_stmts,
         chunk_conds=chunk_conds, chunk_ors=chunk_ors,
+        chunk_repeats=chunk_repeats,
         chunk_nums=chunk_num_conds,
         chunk_reads=chunk_reads,
         chunk_assigns=chunk_assigns,

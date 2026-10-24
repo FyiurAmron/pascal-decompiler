@@ -8,8 +8,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 1. OTCHLAN link identity
 
-- Render the 2FD7h `repeat ReadLn(S) until (S = 'm') or (S = 'k')` loop
-  (string repeat-until `or` exit; the jcc diff at 3014h).
 - Fix the TPD0D57 far-call offsets that land 2-3 bytes low (82 bytes
   of the main segment's masked diff).
 - Match the game's System link subset so StrEqual/StackCheck land at
