@@ -8056,7 +8056,9 @@ def test_no_bare_gotos_in_reconstruction(
 
     assert count(bombki_bundle["BOMBKI.PAS"]) == 9
     assert count(bombki_text) == 9
-    assert count(otchlan_text) == 140
+    # 140 before the counted-loop fusion; each of its 7 loops drops
+    # its `goto T` and its `if ... then goto L` (see _fuse_for_loops).
+    assert count(otchlan_text) == 126
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -12792,3 +12794,61 @@ def test_linked_obj_data_segment_words_relocate_to_the_data_unit(otchlan_bundle)
     assert "uses TPDLOW;" in wrapper
     obj = otchlan_bundle["TPD1BAE.OBJ"]
     assert b"\x03LOW" in obj
+
+
+def test_counted_loop_lowering_fuses_to_for():
+    """`V := A; jmp T; L: inc V; T: S; cmp V, B; jne L` reads as `for`.
+
+    The goto spelling of the loop is two bytes longer (its conditional
+    goto lowers to `je over ; jmp L`), so only the `for` statement
+    regenerates the original bytes (probes/py/forword_probe.py,
+    probes/py/forglobal_probe.py).
+    """
+    from tpdecomp.reconstruct import _fuse_for_loops
+    init = _Line("  G104E := 1;", nbytes=6, stmt=True, span=(0, 6))
+    jump = _Line("    jmp L000C", nbytes=2, refs=(12,), span=(6, 8),
+                 insn=Insn(6, b"\xEB\x04", "jmp", "0xc", branch_target=12))
+    plabel = _Line("  L0008:", defs=(8,), refs=(8,), plabel=True)
+    local = _Line("    @L0008:", defs=(8,))
+    step = _Line("    inc word ptr [104Eh]", nbytes=4, span=(8, 12),
+                 insn=Insn(8, b"\xFF\x06\x4E\x10", "inc",
+                           "word ptr [0x104e]"))
+    tlabel = _Line("  L000C:", defs=(12,), refs=(12,), plabel=True)
+    body = _Line("  B0001 := 7;", nbytes=5, stmt=True, span=(12, 17),
+                 defs=(12,))
+    test = _Line("  if G104E <> 210 then goto L0008;", nbytes=8, stmt=True,
+                 refs=(8,), span=(17, 25))
+    tail = _Line("  B0002 := 1;", nbytes=5, stmt=True, span=(25, 30))
+    group = [init, jump, plabel, local, step, tlabel, body, test, tail]
+    _fuse_for_loops(group)
+    assert [line.text for line in group] == [
+        "  for G104E := 1 to 210 do begin", "  B0001 := 7;", "  end;",
+        "  B0002 := 1;"]
+    assert group[0].stmt and group[0].nbytes == 12
+    assert group[0].span == (0, 12)
+    assert group[1].defs == ()
+
+    # A reference into the body from outside keeps the goto form.
+    keep = [_Line(l.text, nbytes=l.nbytes, defs=l.defs, refs=l.refs,
+                  insn=l.insn, span=l.span, stmt=l.stmt, plabel=l.plabel)
+            for l in (init, jump, plabel, local, step, tlabel, body, test)]
+    keep.append(_Line("    jmp L0008", nbytes=2, refs=(8,),
+                      insn=Insn(40, b"\xEB\x00", "jmp", "0x8",
+                                branch_target=8)))
+    _fuse_for_loops(keep)
+    assert keep[0].text == "  G104E := 1;"
+
+    # A bound that does not run upward (start >= bound) never fuses.
+    flat = [_Line(l.text, nbytes=l.nbytes, defs=l.defs, refs=l.refs,
+                  insn=l.insn, span=l.span, stmt=l.stmt, plabel=l.plabel)
+            for l in (init, jump, plabel, local, step, tlabel, body, test)]
+    flat[7].text = "  if G104E <> 1 then goto L0008;"
+    _fuse_for_loops(flat)
+    assert flat[0].text == "  G104E := 1;"
+
+
+def test_otchlan_counted_loops_render_as_for(otchlan_text):
+    import re
+    assert "  for G104E := 1 to 210 do begin" in otchlan_text
+    assert len(re.findall(r"^\s*for G[0-9A-F]{4} := \d+ (?:to|downto) \d+ "
+                          r"do begin$", otchlan_text, re.M)) == 7

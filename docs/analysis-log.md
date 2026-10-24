@@ -9047,3 +9047,21 @@ and (25, 0) throughout and are omitted.
   diff). Letting the splice decide first needs the cut set to follow the
   applied set; a naive iteration (re-cut with the applied ends) applied
   1 of 39 spans instead of 4 and was reverted.
+
+- Counted loops render as `for` 2026-10-24 (byte-perfect campaign, main
+  segment). The eight `jne N` -> `je N ; jmp N` sites (+16 bytes) were
+  loops of the shape `V := A ; jmp T ; L: inc V ; T: body ; cmp V, B ;
+  jne L`, which the decompiler spelled as a goto loop. Probes
+  probes/py/forword_probe.py and probes/py/forglobal_probe.py (TPC 7.01):
+  `for V := A to B do` over a global Word or Byte compiles to exactly
+  that shape (`dec` for `downto`), in the main block and in a procedure,
+  while the goto spelling lowers `if V <> B then goto L` to `je over ;
+  jmp L` and reloads the counter through ax (two bytes longer). The bytes
+  decide the match (a two-byte jump over exactly one inc/dec of the
+  counter's own address) and the statement lines supply the bounds;
+  _fuse_for_loops fuses only when nothing else references the loop's
+  labels and the bound runs in the loop's direction. OTCHLAN renders 7
+  such loops (G104E x6, G01AE); BOMBKI renders none. Measured on the
+  OTCHLAN link: main delta +80 -> +64 bytes, the 8 `jne` blocks gone from
+  the instruction diff; BOMBKI byte-perfect, TPD0CFB/13ED/17C6 unchanged.
+  The bare-goto count in the OTCHLAN render drops 140 -> 126.

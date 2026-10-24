@@ -7084,6 +7084,7 @@ def _asm_groups_once(data: bytes,
     for group in pre_groups:
         parts = [g for g in _split_statements(group, progress) if g]
         for part in parts:
+            _fuse_for_loops(part)
             _goto_trivial_jumps(part)
             # A converted goto joins its header line the way the
             # earlier emission passes left it (the merge the
@@ -7095,6 +7096,7 @@ def _asm_groups_once(data: bytes,
             _drop_dead_plabels(part)
         pre_final.extend(parts)
     for part in body_groups:
+        _fuse_for_loops(part)
         _goto_trivial_jumps(part)
         _elide_begin_end(part)
         _fuse_and_ifs(part, set())
@@ -7102,6 +7104,142 @@ def _asm_groups_once(data: bytes,
         _rewrite_exits(part, exits)
         _drop_dead_plabels(part)
     return pre_final, body_groups, pre_headers
+_FOR_INIT_RE = re.compile(r"^\s*([A-Za-z_][\w.]*) := (-?\d+);$")
+_FOR_TEST_RE = re.compile(
+    r"^\s*if ([A-Za-z_][\w.]*) <> (-?\d+) then goto (L[0-9A-F]{4});$")
+_FOR_VAR_ADDR_RE = re.compile(r"(?:^|\.)[A-Za-z]([0-9A-F]{4})$")
+_FOR_STR_RE = re.compile(r"'(?:[^']|'')*'")
+_FOR_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z_0-9]*\b")
+# inc/dec of a global (opcode pair -> direction); FF is the word and FE
+# the byte form, ModRM 06 increments and 0E decrements.
+_FOR_STEP_OPS = {b"\xFF\x06": "to", b"\xFF\x0E": "downto",
+                 b"\xFE\x06": "to", b"\xFE\x0E": "downto"}
+
+
+def _structure_delta(text: str) -> int:
+    """Net block depth a Pascal statement line opens (strings ignored)."""
+    words = [w.lower() for w in _FOR_IDENT_RE.findall(
+        _FOR_STR_RE.sub("''", text))]
+    opens = sum(1 for w in words if w in ("begin", "repeat", "case", "asm"))
+    closes = sum(1 for w in words if w in ("end", "until"))
+    return opens - closes
+
+
+def _label_only(line: _Line) -> bool:
+    return line.insn is None and not line.stmt and line.call_to is None \
+        and not line.is_comment and bool(line.defs)
+
+
+def _fuse_for_loops(group: List[_Line]) -> None:
+    """Spell TPC's counted-loop lowering as a `for` statement, in place.
+
+    `for V := A to B do S` over a global counter compiles to
+    `V := A ; jmp T ; L: inc V ; T: S ; cmp V, B ; jne L` (`dec` for
+    `downto`; probes/py/forword_probe.py, probes/py/forglobal_probe.py:
+    the same shape for Word and Byte counters, in the main block and in
+    a procedure). The goto spelling of the same loop is not
+    byte-equal: its conditional goto lowers to `je over ; jmp L`, two
+    bytes longer. The bytes decide the match - the two-byte jump over
+    exactly one four-byte inc/dec of the counter's own address - and the
+    statement lines supply the bounds. Only a loop whose labels nothing
+    else references fuses, so no jump into or out of the body loses its
+    target; the labels and the three control lines go, and the `for`
+    header and its closing `end;` take over the covered bytes.
+    """
+    if not group or group[0].plain:
+        return
+    if not any(line.stmt for line in group):
+        return
+    n = len(group)
+    i = 0
+    while i < n:
+        init = group[i]
+        m = _FOR_INIT_RE.match(init.text) \
+            if init.stmt and init.insn is None else None
+        if m is None or init.span is None or i + 1 >= n:
+            i += 1
+            continue
+        jline = group[i + 1]
+        jmp = jline.insn
+        if jmp is None or jline.stmt or jmp.mnemonic != "jmp" \
+                or jmp.reloc or jmp.raw != b"\xEB\x04":
+            i += 1
+            continue
+        name, start_val = m.group(1), int(m.group(2))
+        lb, target = jmp.end, jmp.end + 4
+        j = i + 2
+        dropped = [i + 1]
+        while j < n and _label_only(group[j]) \
+                and set(group[j].defs) <= {lb}:
+            dropped.append(j)
+            j += 1
+        if j >= n:
+            i += 1
+            continue
+        inc = group[j]
+        step = inc.insn
+        direction = _FOR_STEP_OPS.get(step.raw[:2]) \
+            if step is not None and not inc.stmt and not step.reloc \
+            and step.addr == lb and len(step.raw) == 4 else None
+        am = _FOR_VAR_ADDR_RE.search(name)
+        if direction is None or am is None \
+                or int(am.group(1), 16) != int.from_bytes(
+                    step.raw[2:4], "little"):
+            i += 1
+            continue
+        dropped.append(j)
+        j += 1
+        while j < n and _label_only(group[j]) \
+                and set(group[j].defs) <= {target}:
+            dropped.append(j)
+            j += 1
+        body_start = j
+        depth = 0
+        end = None
+        for k in range(body_start, n):
+            line = group[k]
+            if not (line.stmt and line.insn is None):
+                continue
+            tm = _FOR_TEST_RE.match(line.text)
+            if depth == 0 and tm is not None and tm.group(1) == name \
+                    and tm.group(3) == f"L{lb:04X}":
+                end = k
+                break
+            depth += _structure_delta(line.text)
+            if depth < 0:
+                break
+        if end is None or end == body_start:
+            i += 1
+            continue
+        bound = int(_FOR_TEST_RE.match(group[end].text).group(2))
+        if (direction == "to" and not start_val < bound) \
+                or (direction == "downto" and not start_val > bound):
+            i += 1
+            continue
+        dropped.append(end)
+        gone = set(dropped)
+        if any(k not in gone and (lb in (line.refs or ())
+                                  or target in (line.refs or ()))
+               for k, line in enumerate(group)):
+            i += 1
+            continue
+        indent = init.text[:len(init.text) - len(init.text.lstrip())]
+        header = _Line(
+            f"{indent}for {name} := {start_val} {direction} {bound} "
+            f"do begin",
+            nbytes=init.nbytes + jmp.end - jmp.addr + len(step.raw),
+            span=(init.span[0], inc.span[1]) if inc.span else None,
+            stmt=True)
+        footer = _Line(f"{indent}end;", nbytes=group[end].nbytes,
+                       span=group[end].span, stmt=True)
+        first = group[body_start]
+        if target in first.defs:
+            first.defs = tuple(d for d in first.defs if d != target)
+        group[i:end + 1] = [header] + group[body_start:end] + [footer]
+        n = len(group)
+        i += 1
+
+
 def _goto_trivial_jumps(group: List[_Line]) -> None:
     """Spell plain asm jumps as `goto` statements, in place.
 
