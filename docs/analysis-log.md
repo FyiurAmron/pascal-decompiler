@@ -9120,3 +9120,82 @@ and (25, 0) throughout and are omitted.
   original sites 7A15, 899B and 9288, which close spans 76D7, 8172 and
   9029: the first needs its run to meet the head, the second a
   one-character record handled, the third its entry mapped.
+
+- Cause of the 130D/148E block 2026-10-24 (byte-perfect campaign, main
+  segment; analysis only, no source change). The +78 at 130D is exactly
+  the four 'Patrzysz na ...' records (19+19+21+19 bytes) pooled ahead of
+  piece 03, and the matching -94 at 148E is where they sat in the
+  original. Piece 03 holds three spans (130D `ret 24`, 13E0 `ret 8`, 14DE)
+  because a `ret N` span is not cut off unless its parameters are
+  declared, so the whole piece is one procedure: TPC pools the literals
+  of its converted WriteLn statements ahead of that one procedure, while
+  the original had each span as its own procedure with the records in
+  between. Cutting the `ret N` spans needs the recovered-parameter header
+  in the ungated path, which today exists only behind
+  TPDECOMP_PREENTRY_UNIT. Probes for that route:
+  probes/py/asmparam_probe.py (TPC 7.01): a parameterised `assembler;`
+  procedure gets `55 89 E5` and `5D C2 N 00` from its header, without a
+  string copy for either `const S: string` or value `S: string`; the same
+  header in `begin` mode with a value string adds the 256-byte copy
+  prologue, so a begin piece would need `const` for value strings.
+  probes/py/onechar_probe.py: a one-character record is pooled by
+  `S := ';'`, `if S = ';'`, `Q(';')` and `Write(S + ';')`, but not by
+  `Write(';')` (a Char), so the dead statement for such a record needs a
+  string variable. Constraints found for the cut: the piece's records
+  and the 16 data bytes ahead of 13E0 (five records, `;` among them,
+  not detected as records today) must pool ahead of TPC's frame, which an
+  `assembler;` procedure with parameters cannot do (its frame comes
+  first), so those pieces need `begin` mode with `const` strings and
+  dead pool statements; the call offsets into a cut piece then count from
+  the frame, not from the run start. Of the 21 `ret N` spans, 130D is the
+  only one with no bytes ahead of its head.
+
+- Recovered `ret N` spans cut into headered pieces by default 2026-10-24
+  (byte-perfect campaign, main segment; the 130D/148E block). Until now
+  the parameter recovery and the per-span cut ran only behind
+  TPDECOMP_PREENTRY_UNIT, so a `ret N` span stayed joined to its neighbour
+  and TPC pooled the neighbour's converted-WriteLn literals ahead of the
+  one merged procedure (+78 at 130D, -94 at 148E in the instruction diff).
+  The default route now recovers the parameters, cuts every recovered
+  span it can (_param_cut_ends: the span alone in its piece, nothing
+  naming the bytes that vanish into TPC's frame, the bytes ahead of its
+  head empty or poolable) and declares the header itself:
+  (const A0: string; ...) for value strings, because a `begin` procedure
+  with a value string copies it in its own prologue
+  (probes/py/asmparam_probe.py: APVLB adds the 256-byte copy, APASM and the
+  `const` form do not). Probe results for the other pieces of the design:
+  an `assembler;` or `begin` procedure with a header always gets `55 89 E5`
+  and `5D C2 N 00` itself, so the raw head and the `pop bp` before the
+  trimmed `ret N` drop (_drop_param_frame); bytes ahead of the head can
+  only pool through dead statements in `begin` mode, and a one-character
+  or empty record needs a string variable for its dead statement
+  (probes/py/onechar_probe.py: `Write(';')` is a Char and pools nothing);
+  the gap before a head is read as records by tiling it from the previous
+  span's end (the string detector's thresholds missed the 1 to 3 character
+  records around 13D0, so the tiled starts anchor it now).
+  _UncutParam/_param_cut_ends keep a cut only when it lands alone in one
+  piece (size splits and fused tails fall back to the joined form, and the
+  caller re-runs with those spans excluded). Calls into a headered piece
+  keep their own pushes as `asm call NAME end;`. Measured on the OTCHLAN
+  link: 17 of 21 recovered spans cut (the other four: 40B0 and 486F with
+  jump targets inside the tail, 4919 and 4CBD behind an uncut span); main
+  delta +32 -> +16 bytes, shift events 52 -> 11, masked diffs 33619 ->
+  34920 (the diff count rose because the instruction-level classes it
+  hid are now exposed as plain byte diffs; the size delta and the shift
+  count are the meaningful numbers here), 27 pieces instead of 19;
+  BOMBKI byte-perfect and unchanged. Remaining blocks: the uncut 40B0
+  region (+151, +771 at the span), 48FF..4CB7 and 6786..693B deletions,
+  and the two `jne`/`je` over-jump flips at ADD4 and BA4C.
+
+- The last four recovered `ret N` spans cut 2026-10-24 (OTCHLAN main).
+  40B0..485A was rejected because `jle 4856` names its `pop bp`;
+  486F, 4919 and 4CBD then failed `joined-before` behind it. A jump to
+  the `pop bp` needs no exclusion: the dropped raw `5D` leaves the label
+  line in place, and it lands on the `5D` that TPC's own tail starts
+  with. With all 21 spans cut, the OTCHLAN link main is 53168 / 53168
+  bytes (it was +16), shift events 11 -> 4, unresolved diff bytes
+  8517 -> 987; there are 30 pieces. BOMBKI is byte-perfect and
+  unchanged. Remaining instruction-diff blocks in the main segment:
+  one byte deleted at 2658, a replace at 3977, the `jne`/`je` flips at
+  ADD4 and BA4C (+2 each), and the C703..C942 region after the last
+  span (+315 inserted, then deletions that net it back out).

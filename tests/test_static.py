@@ -1183,8 +1183,11 @@ def test_large_executable_chunk_procedures_fit_metric(name):
 
 @pytest.mark.parametrize("name, markers, begin", [
     ("BOMBKI.EXE", 22, [3, 10, 19]),
-    ("OTCHLAN.EXE", 3, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 16,
-                        17, 18]),
+    # 30 pieces since the recovered `ret N` spans cut their own
+    # (see _param_cut_ends); the main body reaches four of them.
+    ("OTCHLAN.EXE", 4, [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14,
+                        16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28,
+                        29]),
 ])
 def test_body_calls_cover_pieces_and_begin_calls_the_rest(name, markers,
                                                           begin):
@@ -1498,7 +1501,7 @@ def _pre_entry_unit_scan(data, analysis):
      {("unit-scan-declined", 4), ("literal-run-owned-elsewhere", 1)}),
     ("OTCHLAN.EXE", 39, [0x095B, 0x2440, 0x3255, 0x396E, 0x3EED,
      0x4919],
-     {("unit-scan-declined", 23), ("literal-run-not-tiled", 7),
+     {("unit-scan-declined", 29), ("literal-run-owned-elsewhere", 1),
       ("no-native-shape", 3)}),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
@@ -12854,6 +12857,13 @@ def test_otchlan_counted_loops_render_as_for(otchlan_text):
                           r"do begin$", otchlan_text, re.M)) == 7
 
 
+def _procedure_holding(text, marker):
+    """The `procedure ... end;` block of a bundle render holding `marker`."""
+    at = text.index(marker)
+    start = text.rfind("\nprocedure ", 0, at) + 1
+    return text[start:text.index("\nend;\n", at) + 6]
+
+
 def test_sized_begin_piece_drops_its_raw_frame(otchlan_bundle):
     """A `begin` piece with a sized frame gets TPC's own `55 89 E5` and `5D C3`.
 
@@ -12867,8 +12877,7 @@ def test_sized_begin_piece_drops_its_raw_frame(otchlan_bundle):
     # stays a call; the single-file render emits it as data and keeps
     # the raw frame (nothing regenerates the check there).
     text = otchlan_bundle["OTCHLAN.PAS"]
-    block = re.search(r"procedure TPD_CODE_PREFIX_01;.*?\nend;\n",
-                      text, re.S).group(0)
+    block = _procedure_holding(text, "{ code at 095Bh..0A23h }")
     assert "push bp" not in block
     assert "mov bp, sp" not in block
     assert "pop bp" not in block
@@ -12887,11 +12896,49 @@ def test_begin_piece_pools_its_leading_records_through_dead_statements(
     """
     import re
     text = otchlan_bundle["OTCHLAN.PAS"]
-    block = re.search(r"procedure TPD_CODE_PREFIX_0B;.*?\nend;\n",
-                      text, re.S).group(0)
+    block = _procedure_holding(text, "{ code at 7A33h..7D4Fh }")
     head = block.split("asm", 1)[0]
     assert "6 dead statements" in head
     assert head.count("if False then Write(") == 6
     assert "if False then Write('txrest');" in head
     assert "db " not in head
     assert "push bp" not in block and "pop bp" not in block
+
+
+def test_recovered_ret_n_spans_cut_their_own_headered_pieces(otchlan_bundle):
+    """Recovered `ret N` spans become procedures that declare their parameters.
+
+    TPC then regenerates `55 89 E5` and the callee-cleaned `5D C2 N 00`
+    itself (probes/py/asmparam_probe.py). Value strings go `const`: a
+    `begin` procedure with a value string copies it in its own
+    prologue, which the original body already carries as raw bytes.
+    The bytes ahead of each head pool through dead statements (a
+    one-character or empty record through a string variable, see
+    probes/py/onechar_probe.py), and the raw frame ends drop.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    header_at = text.index("(const A0: string; const A1: string; "
+                           "const A2: string; var A3: Word; "
+                           "var A4: Word; var A5: Word);")
+    block = text[text.rfind("\nprocedure ", 0, header_at) + 1:
+                 text.index("\nend;\n", header_at) + 6]
+    assert block.split("\n", 2)[1] == "assembler;"
+    assert "push bp" not in block and "pop bp" not in block
+    assert "mov ax, 304h" in block
+    thirteen = _procedure_holding(text, "{ code at 13E0h..148Eh }")
+    assert "if False then Write('dd;');" in thirteen
+    assert "if False then G01B0 := ';';" in thirteen
+    assert thirteen.split("\n", 1)[0].startswith(
+        "procedure TPD_CODE_PREFIX_")
+
+
+def test_every_recovered_ret_n_span_owns_its_header(otchlan_bundle):
+    """All 21 recovered `ret N` spans of the OTCHLAN main cut.
+
+    A jump to a span's `pop bp` (40B0's `jle 4856`) needs no
+    exclusion: the dropped raw `5D` leaves its label on TPC's own.
+    """
+    import re
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert len(re.findall(r"^procedure TPD_CODE_PREFIX_[0-9A-F]{2}\(",
+                          text, re.M)) == 21

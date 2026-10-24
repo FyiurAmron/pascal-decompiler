@@ -11,7 +11,7 @@ import re
 import time
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import (TYPE_CHECKING, Callable, Dict, FrozenSet, List, Optional,
+from typing import (TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Optional,
                     Sequence, Set, Tuple, Union)
 
 from .detect import Artifact, detect
@@ -4166,20 +4166,28 @@ def param_slot_name(index: int) -> str:
     return f"A{index}"
 
 
-def param_decl_text(slots: Tuple[ParamSlot, ...]) -> str:
+def param_decl_text(slots: Tuple[ParamSlot, ...],
+                    const_strings: bool = False) -> str:
     """`(A0: ...; ...)` header for declarable slots, else "".
 
     Static-link and hidden-result slots never declare (the
     link is implicit, the result rides the frame teardown);
     `string[N]` carries its clamped capacity, `var` its
-    prefix. Empty when nothing declares.
+    prefix. Empty when nothing declares. `const_strings` spells
+    value strings `const`: a `begin` procedure with a value
+    string copies it into a local in its own prologue
+    (probes/py/asmparam_probe.py), which the original body
+    already carries as raw bytes, while a `const` string is
+    passed as the same far pointer and copies nothing.
     """
     items = []
     for index, slot in enumerate(slots):
         if slot.is_link or slot.is_result:
             continue
         cap = f"[{slot.capacity}]" if slot.capacity else ""
-        pre = "var " if slot.is_var else ""
+        pre = "var " if slot.is_var else (
+            "const " if const_strings and slot.typename == "string"
+            else "")
         items.append(f"{pre}{param_slot_name(index)}: "
                      f"{slot.typename}{cap}")
     return "(" + "; ".join(items) + ")" if items else ""
@@ -4508,9 +4516,33 @@ def _pre_entry_segments_cached(data: bytes,
                 preferred.add(int.from_bytes(ins.raw[1:3], "little"))
     except Exception:
         preferred = set()
+    # A gap between two located spans (or ahead of the first) that
+    # tiles exactly into non-empty length-prefixed records is a
+    # compiler-pooled literal run, however short the records are:
+    # TPC pools the literals ahead of the procedure that names them,
+    # so the bytes up to a span's prologue are its records. Their
+    # starts anchor the string detector, which would otherwise read
+    # the short ones as instructions that straddle the next
+    # prologue (the table thresholds want 20 bytes or 12 characters).
+    anchored: Set[int] = set()
+    previous = 0
+    for start, end in spans:
+        pos = previous
+        gap_starts: List[int] = []
+        while previous < start and pos < start:
+            count = data[pos]
+            if pos + 1 + count > start:
+                gap_starts = []
+                break
+            gap_starts.append(pos)
+            pos += 1 + count
+        if pos == start and gap_starts:
+            anchored.update(gap_starts)
+        previous = max(previous, end)
     segments: List[Tuple[str, int, int, object]] = []
     pos = 0
-    for run_start, strings in _pascal_string_runs(data, claimed, preferred):
+    for run_start, strings in _pascal_string_runs(
+            data, claimed, preferred, anchored or None):
         if run_start > pos:
             segments.append(("gap", pos, run_start, None))
         for string_start, text in strings:
@@ -6512,13 +6544,20 @@ def _asm_groups(data: bytes,
     so the loop ends after at most the goto-site count.
     """
     skip: Set[int] = set()
+    no_cut: FrozenSet[int] = frozenset()
     while True:
         try:
             return _asm_groups_once(data, code_units, far_names,
                                     var_names, progress, unit_entries,
                                     sigs, arrays, skip,
                                     unit_ifaces=unit_ifaces,
-                                    bridge_ifaces=bridge_ifaces)
+                                    bridge_ifaces=bridge_ifaces,
+                                    no_cut=no_cut)
+        except _UncutParam as uncut:
+            if uncut.starts <= no_cut:
+                raise RuntimeError("parameterized span cut did not "
+                                   "settle") from uncut
+            no_cut = no_cut | uncut.starts
         except _BlockedByFarGoto as blocked:
             fresh = set(blocked.addrs) - skip
             if not fresh:
@@ -6539,9 +6578,12 @@ def _asm_groups_once(data: bytes,
                      unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
                      bridge_ifaces: Optional[
                          Dict[Tuple[int, int], Tuple]] = None,
+                     no_cut: FrozenSet[int] = frozenset(),
                     ) -> Tuple[List[List[_Line]], List[List[_Line]],
                                Dict[int, str]]:
     """One _asm_groups attempt; `goto_skip` leaves heads as bytes.
+    `no_cut` names recovered `ret N` span starts that stay joined to
+    their neighbours (see _UncutParam).
 
     The third element maps spliced parameterized span starts to
     their `(params)` declaration text (see
@@ -7019,21 +7061,36 @@ def _asm_groups_once(data: bytes,
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     pre_headers: Dict[int, str] = {}
     pre_bases: Dict[int, int] = {}
-    if split.pre_entry and os.environ.get("TPDECOMP_PREENTRY_UNIT"):
-        # Recovered parameterized spans cut their own pieces
-        # (see _span_pieces): the recovery runs before piece
-        # cutting so each `ret N` span owns its const run and
-        # span exactly. Flag-off builds pass nothing and cut
-        # exactly as before.
+    gated = bool(split.pre_entry
+                 and os.environ.get("TPDECOMP_PREENTRY_UNIT"))
+    located: List[Tuple[int, int]] = []
+    if split.pre_entry:
+        for start, end in _procedure_spans(split.pre_entry):
+            if not located or start >= located[-1][1]:
+                located.append((start, end))
+    string_var = next((name for _, name in sorted(string_names.items())),
+                      None)
+    cut_starts: FrozenSet[int] = frozenset()
+    if split.pre_entry:
+        # Recovered parameterized spans cut their own pieces (see
+        # _span_pieces): the recovery runs before piece cutting so
+        # each `ret N` span owns its const run and span exactly. The
+        # gated unit route cuts every recovered span and takes its
+        # headers from the splice; the default route cuts the spans
+        # _param_cut_ends accepts and declares the headers itself.
         pre_recovered = recover_pre_entry_params(
             split.pre_entry, pre_entry_relocs, helpers,
             var_names or {}, split.body)
-        located_ends = []
-        for start, end in _procedure_spans(split.pre_entry):
-            if not located_ends or start >= located_ends[-1][1]:
-                located_ends.append((start, end))
-        pre_param_ends = frozenset(
-            end for start, end in located_ends if start in pre_recovered)
+        if gated:
+            pre_param_ends = frozenset(
+                end for start, end in located if start in pre_recovered)
+        else:
+            refs_all = {t for line in pre_fresh for t in line.refs}
+            pre_param_ends = _param_cut_ends(
+                split.pre_entry, located, pre_recovered, refs_all,
+                string_var, no_cut)
+            cut_starts = frozenset(start for start, end in located
+                                   if end in pre_param_ends)
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh,
         param_ends=pre_param_ends)
@@ -7043,8 +7100,7 @@ def _asm_groups_once(data: bytes,
     # miss, gain `begin` calls, and move every later segment.
     entries, starts = _piece_entries(pre_groups)
     _mark_plain(split.pre_entry, pre_groups, plain_spans)
-    pre_headers: Dict[int, str] = {}
-    if split.pre_entry and os.environ.get("TPDECOMP_PREENTRY_UNIT"):
+    if gated:
         # Experimental pseudo-unit route (the pre-entry scan API pins
         # the scan; gated by env var until the trial-link verdict).
         from .unit_reconstruct import scan_pre_entry_spans
@@ -7062,9 +7118,39 @@ def _asm_groups_once(data: bytes,
             progress(f"  pre-entry unit: {len(applied)} of "
                      f"{len(scan.entries)} hinted spans "
                      f"({len(scan.spans)} converted)")
+    # Each cut span must have landed alone in its piece (a size split
+    # or a fused tail leaves its header without one procedure to
+    # sit on): name the offenders and let the caller cut again.
+    headered: Dict[int, Tuple[int, int]] = {}
+    uncut: Set[int] = set()
+    piece_at = _piece_by_insn(pre_groups)
+    for start, end in located:
+        if start not in cut_starts:
+            continue
+        index = piece_at.get(start)
+        group = pre_groups[index] if index is not None else []
+        tops = [line.span[1] for line in group if line.span is not None]
+        if not group or group[0].plain or not tops \
+                or max(tops) != end - 3:
+            uncut.add(start)
+            continue
+        headered[index] = (start, end)
+    if uncut:
+        raise _UncutParam(uncut)
     if split.pre_entry and _pool_leading_records(
-            split.pre_entry, pre_entry_relocs, pre_groups, entries):
+            split.pre_entry, pre_entry_relocs, pre_groups, entries,
+            string_var, cut_starts):
         entries, starts = _piece_entries(pre_groups)
+    for index, (start, end) in headered.items():
+        lows = [line.span[0] for line in pre_groups[index]
+                if line.span is not None]
+        if min(lows) != start:
+            uncut.add(start)
+        else:
+            pre_headers[start] = param_decl_text(
+                pre_recovered[start][0], True)
+    if uncut:
+        raise _UncutParam(uncut)
     # The body is built after the pieces so its calls to a piece's
     # entry can become real calls with the piece's const-run offset
     # (see _piece_entries).
@@ -7075,7 +7161,8 @@ def _asm_groups_once(data: bytes,
                              sigs=sigs,
                              unit_ifaces=bridge_ifaces or unit_ifaces,
                              goto_skip=goto_skip,
-                             writes=body_write_sites)
+                             writes=body_write_sites,
+                             headered=frozenset(headered))
     _convert_cross_chunk(pre_groups + [body_fresh], pre_bases, starts)
     if progress is not None:
         progress(f"  pieces: {len(pre_groups)} span pieces, "
@@ -7084,8 +7171,10 @@ def _asm_groups_once(data: bytes,
                                                  _BLOCK_EXTRA,
                                                  _BODY_TARGET) if g]
     pre_final = []
-    for group in pre_groups:
+    for gindex, group in enumerate(pre_groups):
         parts = [g for g in _split_statements(group, progress) if g]
+        if gindex in headered and len(parts) != 1:
+            raise _UncutParam({headered[gindex][0]})
         for part in parts:
             _fuse_for_loops(part)
             _goto_trivial_jumps(part)
@@ -7097,6 +7186,9 @@ def _asm_groups_once(data: bytes,
             _fuse_then_begin(part)
             _rewrite_exits(part, exits)
             _drop_dead_plabels(part)
+            if gindex in headered and not _drop_param_frame(
+                    part, *headered[gindex]):
+                raise _UncutParam({headered[gindex][0]})
         pre_final.extend(parts)
     for part in body_groups:
         _fuse_for_loops(part)
@@ -7243,57 +7335,170 @@ def _fuse_for_loops(group: List[_Line]) -> None:
         i += 1
 
 
+def _piece_by_insn(groups: List[List[_Line]]) -> Dict[int, int]:
+    """Map each instruction address a piece holds to the piece's index."""
+    found: Dict[int, int] = {}
+    for index, group in enumerate(groups):
+        for line in group:
+            if line.insn is not None:
+                found.setdefault(line.insn.addr, index)
+    return found
+
+
+class _UncutParam(Exception):
+    """A parameterized span could not stay in a piece of its own.
+
+    Raised when the piece cut for a recovered `ret N` span turned
+    out split (by size) or fused away from its tail, so its header
+    could not land on one procedure; the caller re-runs with the
+    named span starts left joined to their neighbours.
+    """
+
+    def __init__(self, starts: Iterable[int]) -> None:
+        self.starts = frozenset(starts)
+        super().__init__("parameterized span not cuttable: %r"
+                         % (sorted(self.starts),))
+
+
+def _tile_records(data: bytes, lo: int, hi: int
+                  ) -> Optional[List[Tuple[int, bytes]]]:
+    """(offset, text) of the length-prefixed records tiling [lo, hi), else None.
+
+    An empty record (`db 0`) is the pooled `''` literal (probe E2 in
+    probes/py/emptystr_probe.py).
+    """
+    out: List[Tuple[int, bytes]] = []
+    pos = lo
+    while pos < hi:
+        count = data[pos]
+        if pos + 1 + count > hi:
+            return None
+        out.append((pos, bytes(data[pos + 1:pos + 1 + count])))
+        pos += 1 + count
+    return out
+
+
+def _pool_statement(text: bytes, string_var: Optional[str]) -> Optional[str]:
+    """The dead statement that makes TPC pool one record, else None.
+
+    A literal of two or more characters pools through `Write`; a
+    one-character literal is a Char there and pools nothing, and the
+    empty one is no Write argument at all, so those go through a
+    string variable instead (probes/py/onechar_probe.py). Over-long
+    lines are refused (TPC's 127 column limit).
+    """
+    literal = _pas_string_literal(text)
+    if len(text) <= 1:
+        if string_var is None:
+            return None
+        line = f"  if False then {string_var} := {literal};"
+    else:
+        line = f"  if False then Write({literal});"
+    return line if len(line) <= 120 else None
+
+
+def _record_gap(data: bytes, lo: int, hi: int,
+                string_var: Optional[str]) -> Optional[List[Tuple[int, bytes]]]:
+    """The records a piece pools ahead of its frame, when they can pool.
+
+    The bytes [lo, hi) must tile into distinct records (TPC pools one
+    copy of a literal), each expressible as a dead statement.
+    """
+    records = _tile_records(data, lo, hi)
+    if not records or len({text for _, text in records}) != len(records):
+        return None
+    if any(_pool_statement(text, string_var) is None
+           for _, text in records):
+        return None
+    return records
+
+
+def _param_cut_ends(data: bytes, located: List[Tuple[int, int]],
+                    recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]],
+                    refs: Set[int], string_var: Optional[str],
+                    no_cut: FrozenSet[int] = frozenset()
+                    ) -> FrozenSet[int]:
+    """Span ends of recovered `ret N` spans that can own a piece.
+
+    A cut span's header makes TPC emit the frame `55 89 E5` and the
+    callee-cleaned tail `5D C2 N 00` itself, so the span must be
+    alone in its piece (the previous span ended in a cut, mirroring
+    _span_pieces), no jump or label may name the bytes that vanish
+    into TPC's frame (a jump to the `pop bp` is fine: TPC's own tail
+    opens on the same `5D`, and the dropped raw one leaves the label
+    on it), and the bytes ahead of its head must be
+    empty or pool through dead statements: an `assembler;` or
+    `begin` procedure puts its own frame first.
+    """
+    cuts: Set[int] = set()
+    previous = 0
+    last_end = 0
+    for start, end in located:
+        eligible = (
+            previous == last_end and start in recovered
+            and start not in no_cut and end < len(data)
+            and data[start:start + 3] == b"\x55\x89\xE5"
+            and data[end - 4:end - 3] == b"\x5D"
+            and data[end - 3:end - 2] == b"\xC2"
+            and bool(param_decl_text(recovered[start][0], True))
+            and not any(b in refs for b in (
+                start + 1, start + 2, end - 3, end - 2, end - 1)))
+        if eligible and previous < start:
+            eligible = _record_gap(data, previous, start,
+                                   string_var) is not None
+        if eligible:
+            cuts.add(end)
+            previous = end
+        elif end < len(data) and data[end - 1] == 0xC3 \
+                and (end - 1) not in refs:
+            previous = end
+        last_end = end
+    return frozenset(cuts)
+
+
 def _pool_leading_records(data: bytes, relocs: Set[int],
                           groups: List[List[_Line]],
-                          entries: Dict[int, int]) -> bool:
-    """Pool a `begin` piece's leading record run through dead statements.
+                          entries: Dict[int, int],
+                          string_var: Optional[str] = None,
+                          cut_starts: FrozenSet[int] = frozenset()) -> bool:
+    """Pool a piece's leading record run through dead statements.
 
     TPC pools only the string literals a procedure's statements name,
-    ahead of its own frame, so a record run that sits in the body as
-    `db` lands behind that frame (and a record only a live statement
-    names pools in that statement's first-use order, not the run's).
-    A literal inside a branch TPC folds away still pools, in source
-    order, and generates no code; later live uses reuse the pooled
-    copy, and the procedure symbol sits on the frame after the pool
-    (probes/py/poolorder_probe.py, probes/py/deadlit_probe.py). So a
-    piece that already renders in `begin` mode and opens on its
-    records, which tile the bytes up to a frame head, gets one `if
-    False then Write('lit');` per record in run order, and its `db`
-    lines go. Records of length below two are no pooled strings
-    (a one-char literal is a Char), so such a run is left alone, as is
-    anything the lines do not account for exactly. Returns whether
-    any piece changed (the caller refreshes the piece entries).
+    ahead of its own frame, in order of first use, so a record run
+    that sits in the body as `db` lands behind that frame. A literal
+    inside a branch TPC folds away still pools, in source order, and
+    generates no code; later live uses reuse the pooled copy, and the
+    procedure symbol sits on the frame after the pool
+    (probes/py/poolorder_probe.py, probes/py/deadlit_probe.py). A
+    piece that renders in `begin` mode (or owns a header, see
+    _param_cut_ends) and whose gap before its frame tiles into
+    distinct records gets a dead statement per record, in run order,
+    and its `db` lines go (a record a live statement names has no
+    `db` line left; its dead statement just pools it first). Anything
+    the lines do not account for exactly is left alone. Returns whether any piece
+    changed (the caller refreshes the piece entries).
     """
-    segments, _, _ = _pre_entry_segments(data, relocs)
-    records = {s: (e, bytes(t)) for kind, s, e, t in segments
-               if kind == "string"}
     changed = False
     previous = 0
+    located: List[Tuple[int, int]] = []
     for start, end in _procedure_spans(data):
-        run = sorted(s for s in records if previous <= s < start)
-        previous = max(previous, end)
-        if not run or data[start:start + 3] != b"\x55\x89\xE5":
+        if not located or start >= located[-1][1]:
+            located.append((start, end))
+    piece_at = _piece_by_insn(groups)
+    for start, end in located:
+        gap_lo, previous = previous, end
+        if gap_lo >= start or data[start:start + 3] != b"\x55\x89\xE5":
             continue
-        index = entries.get(start)
-        if index is None or not 0 <= index < len(groups):
+        records = _record_gap(data, gap_lo, start, string_var)
+        if records is None:
+            continue
+        index = piece_at.get(start)
+        if index is None:
             continue
         group = groups[index]
-        if not group or group[0].plain \
-                or not any(line.stmt for line in group):
+        if not group or group[0].plain:
             continue
-        spans = [line.span for line in group if line.span is not None]
-        if not spans or min(lo for lo, _ in spans) != run[0]:
-            continue
-        cursor = run[0]
-        ok = True
-        for rec in run:
-            rec_end, text = records[rec]
-            if rec != cursor or rec_end - rec != len(text) + 1 \
-                    or not 2 <= len(text) <= 255:
-                ok = False
-                break
-            cursor = rec_end
-        if not ok or cursor != start:
+        if start not in cut_starts and not any(line.stmt for line in group):
             continue
         head = next((i for i, line in enumerate(group)
                      if line.insn is not None
@@ -7309,28 +7514,85 @@ def _pool_leading_records(data: bytes, relocs: Set[int],
                 and line.span is None and not line.is_comment \
                 and line.defs == (start,)
 
-        if any(line.insn is not None or line.stmt or line.refs
-               or line.call_to is not None or line.plabel
-               or (line.defs and not entry_label(line))
+        def gap_bytes(line: _Line) -> bool:
+            # A line standing for bytes inside the record gap: the
+            # gap may decode as instructions or as `db` lines, and
+            # either way the records replace it.
+            return line.span is not None and gap_lo <= line.span[0] \
+                and line.span[1] <= start and not line.stmt \
+                and line.call_to is None and not line.plabel \
+                and not line.defs and not line.refs
+
+        if any(not (gap_bytes(line) or entry_label(line)
+                    or line.is_comment)
                for line in lead):
+            continue
+        covered: Set[int] = set()
+        for line in lead:
+            if gap_bytes(line):
+                covered.update(range(line.span[0], line.span[1]))
+        # A record's bytes are either all in the listing or all gone
+        # (a converted statement names it and its `db` left with it);
+        # a partial overlap means the lines and the tiling disagree.
+        if any(0 < sum(1 for b in range(off, off + len(text) + 1)
+                       if b in covered) < len(text) + 1
+               for off, text in records) \
+                or sum(len(text) + 1 for off, text in records
+                       if off in covered) != len(covered):
+            continue
+        if not covered:
+            # Every record is already named by a live statement (its
+            # `db` left with it): TPC pools them itself, in order.
             continue
         keep = [line for line in lead
                 if entry_label(line) or (
                     line.is_comment
                     and "code-referenced Pascal short string"
-                    not in line.text)]
-        pool = [_Line("  if False then Write("
-                      f"{_pas_string_literal(records[rec][1])});",
-                      stmt=True, extra_cost=float(len(records[rec][1]) + 2))
-                for rec in run]
+                    not in line.text
+                    and "code at " in line.text)]
+        # Every record pools through a dead statement ahead of the
+        # piece's own: first use then follows the run's order, and a
+        # live statement naming the same literal reuses the pooled
+        # copy (probe POLIV in probes/py/poolorder_probe.py).
+        pool = [_Line(_pool_statement(text, string_var) or "", stmt=True,
+                      extra_cost=float(len(text) + 2))
+                for _, text in records]
         if _COMMENTS:
             pool.insert(0, _Line(
-                f"  {{ {len(run)} dead statements: they only make TPC pool "
-                f"the string records ahead of this procedure and "
+                f"  {{ {len(records)} dead statements: they only make TPC "
+                f"pool the string records ahead of this procedure and "
                 f"generate no code }}", is_comment=True))
-        group[:head] = keep + pool
+        group[:] = keep + pool + group[head:]
         changed = True
     return changed
+
+
+def _drop_param_frame(part: List[_Line], start: int, end: int) -> bool:
+    """Drop the raw `push bp ; mov bp, sp` head and `pop bp` of a headered piece.
+
+    A procedure with a parameter header gets TPC's own `55 89 E5` head
+    and `5D C2 N 00` tail, in `assembler;` and `begin` mode alike
+    (probes/py/asmparam_probe.py), so the original frame bytes and the
+    `pop bp` ahead of the trimmed `ret N` must not land twice. Returns
+    False when the piece does not hold them as plain instruction lines
+    (no label may sit on them): the caller then keeps the span joined.
+    """
+    def find(addr: int, raw: bytes) -> Optional[int]:
+        for pos, line in enumerate(part):
+            if line.insn is not None and line.insn.addr == addr \
+                    and line.insn.raw == raw and not line.stmt \
+                    and not line.defs and not line.refs:
+                return pos
+        return None
+
+    push = find(start, b"\x55")
+    mov = find(start + 1, b"\x89\xE5")
+    pop = find(end - 4, b"\x5D")
+    if push is None or mov is None or pop is None:
+        return False
+    for pos in sorted((push, mov, pop), reverse=True):
+        del part[pos]
+    return True
 
 
 def _goto_trivial_jumps(group: List[_Line]) -> None:
@@ -8526,8 +8788,13 @@ def _body_items(split: Split, labels: Dict[int, str],
                     Tuple[int, ...], str]]] = None,
                 pre_insns: Optional[Dict[int, List[Insn]]] = None,
                 cond_drops: Optional[Set[int]] = None,
+                headered: FrozenSet[int] = frozenset(),
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, instructions, and statements.
+
+    `headered` names the pieces that own a parameter header: a bare
+    `Name;` call would lack their arguments (Error 88), so a call
+    into one stays an `asm call` that keeps the caller's own pushes.
 
     `goto_skip` names goto-dispatch head addresses to leave as
     assembler bytes: a converted far jump pins every cut up to its
@@ -9763,6 +10030,8 @@ def _body_items(split: Split, labels: Dict[int, str],
                 hexs = "0" + hexs if hexs[0] in "ABCDEF" else hexs
                 text = (f"  asm call TPD_CODE_PREFIX_{target:02X} "
                         f"+ {hexs}h end;")
+            elif target in headered:
+                text = f"  asm call TPD_CODE_PREFIX_{target:02X} end;"
             items.append(_Line(text, nbytes=len(i.raw), call_to=target,
                                  span=(i.addr, i.end)))
             continue
