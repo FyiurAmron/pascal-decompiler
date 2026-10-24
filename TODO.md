@@ -9,8 +9,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
 ### 1. OTCHLAN link identity
 
 - Fix the TPD0D57 frame-temp order (13 `lea di, [bp-N]` sites whose
-  100h-apart temps swap) and the main far call to 66A7 that links as
-  A4D6.
+  100h-apart temps swap, plus one at 6726h).
 - Match the game's System link subset so StrEqual/StackCheck land at
   0B5Bh/0530h, and pull System block 44 (UpCase).
 - Rebase `Crt1` and the init-section far-call entries to the original

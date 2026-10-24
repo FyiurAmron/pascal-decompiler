@@ -13023,3 +13023,15 @@ def test_randseed_constant_pair_is_one_longint_store(otchlan_bundle):
     text = otchlan_bundle["TPD0D57.PAS"]
     assert text.count("LongInt(G00C4) := 52539;") == 2
     assert "G00C4[1] := 0;" not in text
+
+
+def test_unshaped_far_calls_name_their_unit_entry(otchlan_bundle):
+    """A shape statement dissolved back to asm names its unit entry.
+
+    The bare `TPDRxxxx + off` form resolves against the segment-base
+    public, which a source unit carries on one of its entries (see
+    _alias_unit_base_publics), not on offset 0: OTCHLAN 48AB's
+    `call TPDR0D57 + 66A7h` linked as A4D6.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "call TPDR0D57 + " not in text

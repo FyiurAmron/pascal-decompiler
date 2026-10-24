@@ -9305,3 +9305,13 @@ and (25, 0) throughout and are omitted.
   cause 1 alone, 1250 and 11289 before), TPD0D57 7233 -> 14 (13 `lea di,
   [bp-N]` displacements that swap 100h-apart frame temps, plus one);
   BOMBKI byte-perfect and unchanged.
+
+- Unshaped far calls name their unit entry 2026-10-24 (OTCHLAN 48AB).
+  _unshape_asm_only_span_stmts re-rendered the instructions of a
+  dissolved shape statement without `unit_entries`, so a far call into a
+  source unit came out as `call TPDR0D57 + 66A7h`. TPDR0D57 is the
+  segment-base public the unit carries on one of its entries (see
+  _alias_unit_base_publics; here P3E2F at 3E2F), so the offset landed at
+  3E2F + 66A7 = A4D6. The fallback arm already passed the entries; the
+  unshape pass now does too. OTCHLAN main: masked diffs 2 -> 0 (the main
+  segment matches the original after reloc masking); TPD0D57 still 14.

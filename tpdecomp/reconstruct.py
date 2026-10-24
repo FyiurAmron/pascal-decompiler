@@ -4774,7 +4774,9 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
                                   far_names: Optional["SystemSymbols"],
                                   plain: Set[int],
                                   code_units: Optional[
-                                      Dict[int, Tuple[str, str]]] = None
+                                      Dict[int, Tuple[str, str]]] = None,
+                                  unit_entries: Optional[
+                                      Dict[int, Dict[int, str]]] = None
                                   ) -> List[_Line]:
     """Dissolve shape statements that would flip an asm-only span.
 
@@ -4830,9 +4832,15 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
                 refs = ((i.branch_target,)
                         if i.branch_target is not None
                         and i.branch_target in labels else ())
+                # A bundled far call names its unit entry exactly as
+                # the fallback arm does: the bare `TPDRxxxx + off`
+                # form resolves against the segment-base public,
+                # which a source unit carries on one of its entries
+                # (see _alias_unit_base_publics), not on offset 0.
                 out.append(_Line(basm(i, labels, system_seg,
                                       code_units if bundled else None,
-                                      far_names),
+                                      far_names,
+                                      unit_entries if bundled else None),
                                  nbytes=len(i.raw), refs=refs, insn=i,
                                  span=(i.addr, i.end)))
             continue
@@ -7276,7 +7284,7 @@ def _asm_groups_once(data: bytes,
             exit_pairs=exit_pairs, exits=exits)
     pre_items = _unshape_asm_only_span_stmts(
         pre_items, split.pre_entry, labels, system_seg, far_names,
-        plain_spans, code_units)
+        plain_spans, code_units, unit_entries)
     if progress is not None:
         progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
     groups = _split_statements(pre_items + body_items, progress,
@@ -7320,7 +7328,7 @@ def _asm_groups_once(data: bytes,
         if split.pre_entry else []
     pre_fresh = _unshape_asm_only_span_stmts(
         pre_fresh, split.pre_entry, labels, system_seg, far_names,
-        plain_spans, code_units) if split.pre_entry else []
+        plain_spans, code_units, unit_entries) if split.pre_entry else []
     pre_param_ends: FrozenSet[int] = frozenset()
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     pre_headers: Dict[int, str] = {}
