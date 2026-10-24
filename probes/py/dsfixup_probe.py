@@ -1,0 +1,138 @@
+"""Probe 7.01: can a linked OBJ get a relocated data-segment word?
+
+Hypothesis: an OMF segment-base fixup framed by an EXTDEF that names
+a Pascal global (`W`) resolves to the program's data segment, so the
+OBJ word in `mov dx, <ds> ; mov ds, dx` becomes a real relocation
+pointing at the data segment instead of a stale literal. A bare
+literal (no fixup) is the control. Cases:
+  PROG   OBJ linked from the program, EXTDEF names a program global
+  UNIT   OBJ linked from a unit, EXTDEF names an interface global of
+         another unit
+  PLAIN  control: same OBJ, word left literal
+  CONST  like UNIT, but the owner unit holds a typed constant
+         (`const W: Word = 5`) instead of a var and has no code,
+         like the bundle's TPDLOW leaf
+  NOUSES like UNIT, but the OBJ's unit does not `uses` the unit that
+         owns the global (the program lists the owner after it), to
+         see whether the linker needs a uses edge for the EXTDEF
+For each build prints whether the word at +1 is a relocation site and
+which paragraph it holds, next to the image's data segment (the
+highest relocation target other than this site).
+Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/dsfixup_probe.py
+"""
+import sys
+sys.path.insert(0, "tests")
+import dosbox
+from tpdecomp.omf import make_binary_object
+from tpdecomp.mz import parse_mz
+
+CODE = bytes([0xBA, 0xDD, 0x1C, 0x8E, 0xDA, 0xCB])
+
+PROG = """program DSP;
+{$F+}
+var W: Word;
+procedure Ld; external;
+{$L LD.OBJ}
+begin
+  W := 1;
+  Ld;
+end.
+"""
+
+UNIT_A = """unit DSA;
+interface
+var W: Word;
+implementation
+begin
+  W := 0;
+end.
+"""
+
+UNIT_B = """unit DSB;
+interface
+procedure Ld;
+implementation
+uses DSA;
+{$F+}
+procedure Ld; external;
+{$L LD.OBJ}
+end.
+"""
+
+UNIT_B2 = """unit DSB;
+interface
+procedure Ld;
+implementation
+{$F+}
+procedure Ld; external;
+{$L LD.OBJ}
+end.
+"""
+
+UNIT_MAIN2 = """program DSN;
+uses DSB, DSA;
+begin
+  W := 1;
+  Ld;
+end.
+"""
+
+UNIT_MAIN = """program DSU;
+uses DSA, DSB;
+begin
+  W := 1;
+  Ld;
+end.
+"""
+
+
+def report(label, out, main):
+    key = main + ".EXE"
+    if key not in out:
+        log = out.get(main + ".LOG", b"").decode("latin1").strip().splitlines()
+        print(label, "FAILED:", log[-3:])
+        return
+    mz = parse_mz(out[key])
+    img = bytes(mz.image)
+    sites = {h * 16 + o for h, o in mz.relocs}
+    at = img.find(bytes([0xBA]) + b"\xDD\x1C\x8E\xDA")
+    word_at = None
+    if at < 0:
+        for i in range(len(img) - 5):
+            if img[i] == 0xBA and img[i + 3:i + 5] == b"\x8E\xDA" \
+                    and img[i + 5] == 0xCB:
+                at = i
+                break
+    if at < 0:
+        print(label, "OBJ code not found in image")
+        return
+    word_at = at + 1
+    value = int.from_bytes(img[word_at:word_at + 2], "little")
+    data_seg = max(t for t in mz.reloc_targets())
+    print("%-6s word=%04X reloc_site=%s  data segment (max target)=%04X"
+          % (label, value, word_at in sites, data_seg))
+
+
+if __name__ == "__main__":
+    for label, name, fix in (("PROG", "W", True), ("PLAIN", None, False)):
+        obj = make_binary_object(CODE, "Ld", segment_relocations=(
+            {1: name} if fix else None))
+        out = dosbox.compile_make("7.01", {"DSP": PROG}, "DSP",
+                                  objects={"LD.OBJ": obj})
+        report(label, out, "DSP")
+    obj = make_binary_object(CODE, "Ld", segment_relocations={1: "W"})
+    out = dosbox.compile_make(
+        "7.01", {"DSA": UNIT_A, "DSB": UNIT_B, "DSU": UNIT_MAIN}, "DSU",
+        objects={"LD.OBJ": obj})
+    report("UNIT", out, "DSU")
+    out = dosbox.compile_make(
+        "7.01", {"DSA": UNIT_A, "DSB": UNIT_B2, "DSN": UNIT_MAIN2}, "DSN",
+        objects={"LD.OBJ": obj})
+    report("NOUSES", out, "DSN")
+    ucst = UNIT_A.replace("var W: Word;", "const W: Word = 5;").replace(
+        "begin\n  W := 0;\nend.", "end.")
+    main_c = UNIT_MAIN.replace("  W := 1;\n", "")
+    out = dosbox.compile_make(
+        "7.01", {"DSA": ucst, "DSB": UNIT_B, "DSU": main_c}, "DSU",
+        objects={"LD.OBJ": obj})
+    report("CONST", out, "DSU")

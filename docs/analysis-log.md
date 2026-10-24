@@ -9008,3 +9008,25 @@ and (25, 0) throughout and are omitted.
   masked diffs 0. BOMBKI stays byte-perfect. Remaining main-segment
   classes: extra `pop bp` (x11), `jne N` as `je N ; jmp N` (x8), and
   frame head/tail differences (push bp ; mov bp, sp x2, x2 deleted).
+
+- Data-segment words in linked OBJs relocate to the data unit 2026-10-24.
+  TPD1BAE showed 7 relocs original against 5 linked since 0c17918. The
+  two missing sites are its `mov dx, <ds> ; mov ds, dx` pairs (+1, +11Bh).
+  Before 0c17918 they were relocated, but to the phantom TPD1CDD code
+  unit (1CE3, data segment 1E1F), so the ledger's reloc-site masking
+  showed 7/7 and 0 diffs while the word named the wrong segment; after
+  it the fixup symbol no longer resolved and the word stayed the literal
+  1CDD, which falls inside TPD1BAE's own range. Probe
+  probes/py/dsfixup_probe.py (TPC 7.01): an OMF segment-base fixup framed
+  by an EXTDEF naming a Pascal global resolves to the data segment (word
+  = the image's data paragraph, loader reloc present), for a program
+  global, an interface global of another unit, and a typed constant of a
+  code-less unit alike; the bare literal stays 1CDD with no reloc, and
+  the wrapper must `uses` the owner (Error 46 otherwise). Linked OBJ
+  words equal to the data paragraph now carry that fixup against `Low`
+  and their wrapper `uses TPDLOW` (project.reconstruct_bundle,
+  data_users). Measured: TPD1BAE 7/7 relocs, all four DS loads (the OBJ
+  copy and the implicit System) point at the data segment 1E10, 0 diffs;
+  other rows and BOMBKI unchanged. The reloc-site mask still hides the
+  value, so this is checked by the new static test and the DS-load scan
+  in build/tmp, not by the ledger.

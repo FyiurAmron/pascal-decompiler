@@ -2437,6 +2437,29 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             compile_order.extend(members_of[rep])
         remaining.difference_update(ready)
 
+    # A linked OBJ word holding the data segment (`mov dx, <ds> ; mov
+    # ds, dx`) is a loader relocation to the real data segment, not
+    # to a code unit: left bare it keeps the original paragraph,
+    # which names some other segment once the link lays out
+    # differently. An OMF fixup framed by an EXTDEF naming a global
+    # of the data-owning unit resolves to the data segment
+    # (probes/py/dsfixup_probe.py), provided the wrapper `uses` that
+    # unit. The low typed-constant unit is the leaf owner.
+    data_users: Set[int] = set()
+    if low_unit_source is not None:
+        for source_segment, (start, end) in segment_bounds.items():
+            if source_segment in decoded_units or source_segment in demoted \
+                    or source_segment in in_cycle \
+                    or len(members_of.get(rep_of[source_segment], ())) != 1:
+                continue
+            for relocation_segment, relocation_offset in mz.relocs:
+                site = relocation_segment * 16 + relocation_offset
+                if not start <= site or site + 2 > end \
+                        or mz.word(site) != data_para:
+                    continue
+                segment_relocations[source_segment][site - start] = "Low"
+                data_users.add(source_segment)
+
     unit_sources = {}
     objects = {}
 
@@ -2641,9 +2664,12 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                                 interface=False, demoted=demoted)
                    if start_para in in_cycle
                    else ("uses " + ", ".join(dict.fromkeys(
-                       demoted.get(target, code_units[target][0])
-                       for target in sorted(dependencies[start_para]))) + ";\n"
-                         if dependencies[start_para] else ""))
+                       [demoted.get(target, code_units[target][0])
+                        for target in sorted(dependencies[start_para])]
+                       + ([low_unit_name]
+                          if start_para in data_users else []))) + ";\n"
+                         if dependencies[start_para]
+                         or start_para in data_users else ""))
                 + f"procedure {symbol}; external;\n"
                 + external_declarations
                 + _init_tail([start_para], inits, unit_entries, kinds,

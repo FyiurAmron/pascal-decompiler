@@ -12777,3 +12777,18 @@ def test_folded_record_table_declares_one_based_array(otchlan_bundle):
     assert re.search(r"G31EA: array\[1\.\.\d+\] of T31EA", host)
     assert not re.search(r"G31EA\[[^\]]* - 1\]", user)
     assert "G31EA[1].F0000 :=" in user
+
+
+def test_linked_obj_data_segment_words_relocate_to_the_data_unit(otchlan_bundle):
+    """An OBJ's `mov dx, <ds>` word names the data segment through an EXTDEF.
+
+    Left as a bare literal it keeps the original paragraph, which points
+    into another segment once the link lays out differently. The fixup
+    framed by an EXTDEF naming a global of the data-owning unit resolves
+    to the data segment (probes/py/dsfixup_probe.py), so the wrapper
+    must `uses` that unit and the OBJ must carry the external.
+    """
+    wrapper = otchlan_bundle["TPD1BAE.PAS"]
+    assert "uses TPDLOW;" in wrapper
+    obj = otchlan_bundle["TPD1BAE.OBJ"]
+    assert b"\x03LOW" in obj
