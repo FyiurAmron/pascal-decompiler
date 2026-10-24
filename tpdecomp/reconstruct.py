@@ -1746,21 +1746,32 @@ def _qualify_chunk_wordsub_sites(
     for addr, site in _qualify_shape_sites(sites, targets, spans).items():
         if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
             continue
-        word, byte, doubled, arg, imm_first, length = site
-        wentry = word_names.get(word)
-        name = byte_names.get(byte)
-        if wentry is None or name is None:
+        statement = _wordsub_text(site, word_names)
+        if statement is None or len(statement) > 120:
             continue
-        if wentry[1] not in ("word", "integer"):
-            continue
-        term = f"2 * {name}" if doubled else name
-        rhs = (f"{wentry[0]} - {arg} - {term}" if imm_first
-               else f"{wentry[0]} - {term} - {arg}")
-        statement = f"  {wentry[0]} := {rhs};"
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
+        qualified[addr] = ((statement,), site[-1], ())
     return qualified
+
+
+def _wordsub_text(site: Tuple, var_names: Dict[int, Tuple[str, str]]
+                  ) -> Optional[str]:
+    """Statement for one word_sub_byte_assign hit, else None.
+
+    Shared by the main rows and the unit renderer (see
+    _qualify_chunk_wordsub_sites for the probes).
+    """
+    word, byte, doubled, arg, imm_first, _ = site
+    wentry = var_names.get(word)
+    bentry = var_names.get(byte)
+    if wentry is None or bentry is None \
+            or bentry[1] not in ("byte", "shortint") \
+            or wentry[1] not in ("word", "integer"):
+        return None
+    name = bentry[0]
+    term = f"2 * {name}" if doubled else name
+    rhs = (f"{wentry[0]} - {arg} - {term}" if imm_first
+           else f"{wentry[0]} - {term} - {arg}")
+    return f"  {wentry[0]} := {rhs};"
 
 
 def _word_mul_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
@@ -1794,21 +1805,24 @@ def _qualify_chunk_wordmul_sites(
     for addr, site in _qualify_shape_sites(sites, targets, spans).items():
         if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
             continue
-        word, term_a, term_b, mul_val, length = site
-        wentry = word_names.get(word)
-        aentry = word_names.get(term_a)
-        bentry = word_names.get(term_b)
-        if wentry is None or aentry is None or bentry is None:
+        statement = _wordmul_text(site, word_names)
+        if statement is None or len(statement) > 120:
             continue
-        if any(entry[1] not in ("word", "integer")
-               for entry in (wentry, aentry, bentry)):
-            continue
-        statement = (f"  {wentry[0]} := {wentry[0]} - "
-                     f"({aentry[0]} - {bentry[0]}) * {mul_val};")
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
+        qualified[addr] = ((statement,), site[-1], ())
     return qualified
+
+
+def _wordmul_text(site: Tuple, var_names: Dict[int, Tuple[str, str]]
+                  ) -> Optional[str]:
+    """Statement for one word_sub_mul_assign hit, else None (shared)."""
+    word, term_a, term_b, mul_val, _ = site
+    entries = [var_names.get(off) for off in (word, term_a, term_b)]
+    if any(entry is None or entry[1] not in ("word", "integer")
+           for entry in entries):
+        return None
+    wentry, aentry, bentry = entries
+    return (f"  {wentry[0]} := {wentry[0]} - "
+            f"({aentry[0]} - {bentry[0]}) * {mul_val};")
 
 
 def _qualify_chunk_byteexpr_sites(
@@ -1832,20 +1846,28 @@ def _qualify_chunk_byteexpr_sites(
     for addr, site in _qualify_shape_sites(sites, targets, spans).items():
         if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
             continue
-        dst, mul, word, op, arg, length = site
-        name = byte_names.get(dst)
-        entry = word_names.get(word)
-        if name is None or entry is None or entry[1] != "integer":
+        statement = _byteexpr_text(site, word_names)
+        if statement is None or len(statement) > 120:
             continue
-        rhs = f"{name} + {entry[0]}"
-        if mul is not None:
-            rhs += f" * {mul}"
-        rhs += f" {op} {arg}"
-        statement = f"  {name} := {rhs};"
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
+        qualified[addr] = ((statement,), site[-1], ())
     return qualified
+
+
+def _byteexpr_text(site: Tuple, var_names: Dict[int, Tuple[str, str]]
+                   ) -> Optional[str]:
+    """Statement for one byte_expr_word hit, else None (shared)."""
+    dst, mul, word, op, arg, _ = site
+    dentry = var_names.get(dst)
+    entry = var_names.get(word)
+    if dentry is None or dentry[1] not in ("byte", "shortint") \
+            or entry is None or entry[1] != "integer":
+        return None
+    name = dentry[0]
+    rhs = f"{name} + {entry[0]}"
+    if mul is not None:
+        rhs += f" * {mul}"
+    rhs += f" {op} {arg}"
+    return f"  {name} := {rhs};"
 
 
 _JCC_REL = {"je": "=", "jne": "<>", "jl": "<", "jle": "<=",
@@ -2324,47 +2346,72 @@ def _qualify_chunk_expr_sites(
             sites, targets, spans).items():
         if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
             continue
-        dst, start, ops, length = site
-        dentry = var_names.get(dst)
-        if dentry is None or dentry[1] not in ("word", "integer"):
+        statement = _expr_text(site, var_names)
+        if statement is None or len(statement) > 120:
             continue
-        kind = dentry[1]
-        parts: List[str] = []
-        if start[0] == "imm":
-            value = start[1]
-            if kind == "integer" and value >= 0x8000:
-                continue
-            parts.append(str(value))
-        else:
-            sentry = var_names.get(start[1])
-            if sentry is None or sentry[1] != kind:
-                continue
-            parts.append(sentry[0])
-        ok = True
-        for op, arg in ops:
-            if op in ("mul", "addv", "subv"):
-                ventry = var_names.get(arg)
-                if ventry is None or ventry[1] != kind:
-                    ok = False
-                    break
-                parts.append((" * " if op == "mul" else
-                              " + " if op == "addv" else " - ")
-                             + ventry[0])
-            elif op == "shl2":
-                parts.append(" * 2")
-            else:
-                value = arg
-                if kind == "integer" and value >= 0x8000:
-                    value -= 0x10000
-                parts.append((" + " if op == "add" else " - ")
-                             + str(value))
-        if not ok:
-            continue
-        statement = f"  {dentry[0]} := " + "".join(parts) + ";"
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
+        qualified[addr] = ((statement,), site[-1], ())
     return qualified
+
+
+def _expr_text(site: Tuple, var_names: Dict[int, Tuple[str, str]]
+               ) -> Optional[str]:
+    """Statement for one expr_store_assign hit, else None (shared)."""
+    dst, start, ops, _ = site
+    dentry = var_names.get(dst)
+    if dentry is None or dentry[1] not in ("word", "integer"):
+        return None
+    kind = dentry[1]
+    parts: List[str] = []
+    if start[0] == "imm":
+        value = start[1]
+        if kind == "integer" and value >= 0x8000:
+            return None
+        parts.append(str(value))
+    else:
+        sentry = var_names.get(start[1])
+        if sentry is None or sentry[1] != kind:
+            return None
+        parts.append(sentry[0])
+    for op, arg in ops:
+        if op in ("mul", "addv", "subv"):
+            ventry = var_names.get(arg)
+            if ventry is None or ventry[1] != kind:
+                return None
+            parts.append((" * " if op == "mul" else
+                          " + " if op == "addv" else " - ")
+                         + ventry[0])
+        elif op == "shl2":
+            parts.append(" * 2")
+        else:
+            value = arg
+            if kind == "integer" and value >= 0x8000:
+                value -= 0x10000
+            parts.append((" + " if op == "add" else " - ")
+                         + str(value))
+    return f"  {dentry[0]} := " + "".join(parts) + ";"
+
+
+def expr_stmt(insns: Sequence[Insn], pos: int,
+              var_names: Dict[int, Tuple[str, str]]
+              ) -> Optional[Tuple[str, int]]:
+    """(statement, byte length) for a word/byte expression store.
+
+    The main rows' expression families in their priority order
+    (expr_store_assign, byte_expr_word, word_sub_mul_assign,
+    word_sub_byte_assign; probes EXPR/EXPR2, AR1/AR6/AR7,
+    WT1-WT3, SB1-SB8), for the unit renderer. None when no
+    family matches or an operand is unnamed.
+    """
+    for shape, text in ((expr_store_assign, _expr_text),
+                        (byte_expr_word, _byteexpr_text),
+                        (word_sub_mul_assign, _wordmul_text),
+                        (word_sub_byte_assign, _wordsub_text)):
+        site = shape(insns, pos)
+        if site is None:
+            continue
+        statement = text(site, var_names)
+        return None if statement is None else (statement, site[-1])
+    return None
 
 
 def _qualify_chunk_num_conds(

@@ -4913,6 +4913,30 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    expr_names: Dict[int, Tuple[str, str]] = {}
+    insn_list = list(instructions)
+
+    def attempt_expr_store(pos):
+        # The main rows' expression stores (reconstruct.expr_stmt).
+        from .reconstruct import expr_stmt
+        first = instructions[pos]
+        if first.mnemonic != "mov" or first.reloc:
+            return "next"
+        if not expr_names:
+            expr_names.update(
+                (off, (_var_text(ctx, off, entry), entry[1]))
+                for off, entry in ctx.variables.items())
+        hit = expr_stmt(insn_list, pos, expr_names)
+        if hit is None:
+            return "next"
+        statement, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None or len(statement) > _STATEMENT_CAP:
+            return "skip"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
     def frame_disp(ins: Insn, opcode: int, reg: int) -> Optional[int]:
         # Depth N of a plain `OP r, [bp-N]` / `OP [bp-N], r` form
         # (disp8 or disp16), else None.
@@ -6054,6 +6078,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("byte_self_arith", attempt_byte_self_arith),
         ("byte_add_word", attempt_byte_add_word),
         ("word_copy", attempt_word_copy),
+        ("expr_store", attempt_expr_store),
         ("near_call", attempt_near_call),
         ("param_call", attempt_param_call),
     ]

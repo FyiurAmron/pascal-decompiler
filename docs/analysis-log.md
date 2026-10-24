@@ -9599,3 +9599,10 @@ and (25, 0) throughout and are omitted.
   with 0 masked main diffs. Remaining held back on BOMBKI: 2396 (goto
   header row), 7D80 (LongInt compare and ReadLn into a string), 872E
   (multi-line or-of-ands with computed terms).
+  Step 4 (same day): the main rows' expression-store families
+  (expr_store_assign, byte_expr_word, word_sub_mul_assign,
+  word_sub_byte_assign) now render through shared text functions
+  (_expr_text, _byteexpr_text, _wordmul_text, _wordsub_text, driven by
+  reconstruct.expr_stmt), and the unit renderer commits them as the
+  `expr_store` row. Default output unchanged on both artifacts; with
+  the flag BOMBKI 2396 now splices (BASM 8 -> 7), byte-perfect.
