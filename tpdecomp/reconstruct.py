@@ -6892,7 +6892,8 @@ def _asm_groups_once(data: bytes,
         applied, pre_headers, pre_bases = _splice_pre_entry_unit_spans(
             split.pre_entry, pre_groups, entries,
             [span for span in scan.spans
-             if span.start not in cut_starts or span.shell is not None])
+             if span.start not in cut_starts or span.shell is not None],
+            cut_starts)
         pre_spliced = {start: entries[start] for start in applied
                        if start in entries}
         # A spliced piece's literal run pools ahead of its code (the
@@ -6965,7 +6966,10 @@ def _asm_groups_once(data: bytes,
                              unit_ifaces=bridge_ifaces or unit_ifaces,
                              goto_skip=goto_skip,
                              writes=body_write_sites,
-                             headered=frozenset(headered))
+                             headered=frozenset(headered)
+                             | frozenset(index for start, index
+                                         in pre_spliced.items()
+                                         if start in pre_headers))
     _convert_cross_chunk(pre_groups + [body_fresh], pre_bases, starts,
                          pre_spliced)
     trailing = None
@@ -8384,6 +8388,11 @@ def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
                 depth -= 1
                 if depth == 0:
                     break
+            elif depth == 1 and stripped.startswith("end else"):
+                # The inner `if` owns an else: fusing would hang it
+                # on the joint condition (taken when the OUTER test
+                # fails), a different program.
+                return None
         pos += 1
     else:
         return None
@@ -8614,6 +8623,12 @@ def _and_string_at(lines: List[str], parts: List[Optional[List[str]]],
             depth -= 1
             if depth == 0:
                 break
+        elif not in_asm and depth == 1 \
+                and stripped.startswith("end else"):
+            # The inner `if` owns an else: fusing would hang it on
+            # the joint condition (taken when the OUTER test fails),
+            # a different program.
+            return None
         pos += 1
     else:
         return None
@@ -10547,7 +10562,7 @@ def _splice_cost_le(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
 
 def _splice_pre_entry_unit_spans(
         data: bytes, groups: List[List[_Line]], entries: Dict[int, int],
-        spans,
+        spans, cut_starts: FrozenSet[int] = frozenset(),
         ) -> Tuple[Set[int], Dict[int, str], Dict[int, int]]:
     """Replace eligible raw near-span bodies with unit-backend output.
 
@@ -10830,9 +10845,21 @@ def _splice_pre_entry_unit_spans(
             if target is None or target not in located_starts:
                 resolved.append(line)
                 continue
+            callee = entries.get(target)
+            if callee is not None and callee < index \
+                    and line.text.lstrip().startswith(f"P{target:04X}(") \
+                    and (target in headers or target in cut_starts):
+                # A call to a declared, headered piece (a ret-N span
+                # the splice or the default route gave its parameters)
+                # is a Pascal call by the piece's name: TPC pushes the
+                # arguments and the literal pointers itself, and the
+                # procedure symbol sits on the span entry.
+                resolved.append(replace(line, text=line.text.replace(
+                    f"P{target:04X}", f"TPD_CODE_PREFIX_{callee:02X}", 1)))
+                continue
             fixed = _resolve_p_line(data, line, target, entries,
                                     groups,
-                                    {s: by_start[s].run_start
+                                    {s: by_start[s].start
                                      for s in applied
                                      if s in by_start},
                                     run_set)

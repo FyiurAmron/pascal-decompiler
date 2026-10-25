@@ -436,12 +436,13 @@ def test_otchlan_bundle_links_split_units():
     assert "TPD13ED.TPU" in rebuilt
     assert "Crt.TPU" in rebuilt
     # Recovered Word-function interface plus its call sites:
-    # nine P66A7 expression statements in the main block
-    # (eight plain assigns plus the long-sub, whose pair
+    # ten P66A7 expression statements in the main block
+    # (nine plain assigns plus the long-sub, whose pair
     # joins on load evidence), and fused LongInt inits.
     assert "function P66A7(A0: Word): Word;" in sources["TPD0D57"]
+    # (ten since A803 converts whole through the unit renderer)
     assert sum(1 for line in sources["OTCHLAN"].splitlines()
-               if "P66A7(" in line and ":=" in line) == 9
+               if "P66A7(" in line and ":=" in line) == 10
     assert "G5888 := P66A7(2) + 16;" in sources["OTCHLAN"]
     assert "G58A8 := G58A8 - P66A7(100);" in sources["OTCHLAN"]
     assert sources["OTCHLAN"].count("G58A8 := 1000;") == 2

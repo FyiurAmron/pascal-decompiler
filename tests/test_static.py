@@ -8102,7 +8102,8 @@ def test_no_bare_gotos_in_reconstruction(
     # its early rungs as `if S = 'x' then goto L09BE;` (see
     # _qualify_chunk_or_sites); the string or-of-ands headers add one
     # net (B799 -> B7B7, one more C55C exit).
-    assert count(otchlan_text) == 108
+    # 75 since A803 and the other large procedures convert whole.
+    assert count(otchlan_text) == 75
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -9219,8 +9220,9 @@ def test_chunk_funcall_shapes(otchlan_bundle):
                  "G0C12 := P66A7(35) + 70;",
                  "G58A8 := G58A8 - P66A7(100);"):
         assert line in main
+    # Ten since A803 converts whole (`B0C08 := P66A7(20) + 50`).
     assert sum(1 for line in main.splitlines()
-               if "P66A7(" in line and ":=" in line) == 9
+               if "P66A7(" in line and ":=" in line) == 10
 
 
 def test_long_const_carve_join(otchlan_bundle):
@@ -12994,7 +12996,9 @@ def test_unfused_numeric_twins_stay_asm(otchlan_bundle):
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert "if B37AE <> 0 then goto LAE4F;" not in text
-    assert "jne LAE4F" in text
+    # A803 converts whole through the unit renderer now: the twin is
+    # a structured `if` there, not asm.
+    assert "jne LAE4F" not in text
     # BA4C's twin now reads as the head of the string or-of-ands
     # it guards (see test_string_or_of_ands_render_as_one_if).
     assert "if B030F = 0 then goto LBABA;" not in text

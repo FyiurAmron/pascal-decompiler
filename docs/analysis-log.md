@@ -9743,3 +9743,23 @@ and (25, 0) throughout and are omitted.
   the string-compare rows whose unit equivalents (str_eq*, or, repeat)
   differ in literal-run handling for the 4 procedures still on the
   default route (013A, 4CBD-class shells with a workspace, 0399, 13E0).
+  A803 and the last splice gaps (same day). OTCHLAN A803 (2054 lines,
+  the biggest procedure) converted and fit but never spliced, for two
+  reasons found by tracing: (1) its calls to the headered pieces
+  9537/9B08 (`P9B08('e')`) found no piece name - the splice only
+  resolved calls into unheadered spans; a call into a declared,
+  headered piece now spells `TPD_CODE_PREFIX_NN(args)`, which TPC
+  resolves by name (the header-bearing call into a piece the splice
+  itself headered keeps its `asm call` form in the main body); and
+  the folded-offset base of a spliced callee is its span start, not
+  its run start. (2) Fusing `if A then begin if B then begin X end
+  else Y end` into `if (A) and (B)` hung the else on the joint
+  condition (taken when A fails): both fusers (_and_fusion_at,
+  _and_string_at) now refuse an inner `if` that owns an else. The
+  second one would have been a miscompile, caught by the link (3 bytes
+  short at AEFB). OTCHLAN now sends 36 of 39 main procedures through
+  the unit renderer (36 of 37 converted; 0399 has no shape, 13E0's run
+  is owned elsewhere, 013A keeps the default route), 0 masked diffs in
+  every segment; raw System calls in the main 1024 -> 972, asm lines
+  10963 -> 10284 (20.3% Pascal). BOMBKI unchanged (17 of 19,
+  byte-perfect). Slow suite: the same 8 stale pins.
