@@ -9690,3 +9690,11 @@ and (25, 0) throughout and are omitted.
   _qualify_chunk_{bareread,byteexpr,exit_pairs,lsubcall,strread,
   wordmul,wordsub}_sites, _qualify_longdiv_sites, _qualify_read_sites.
   Smoke (full bundle path now): BOMBKI 5.2s, OTCHLAN 11.9s.
+  Deleted the main-only rows the bundle path no longer reaches (output
+  identical on both artifacts with each disabled): the pre-entry
+  expression families byte_expr/word_mul/word_sub, the chunk
+  Read/bare-ReadLn qualifiers, the long-sub call qualifier, the numeric
+  Read and LongInt div arms, and the exit-pair arm (13 functions, about
+  470 lines of reconstruct.py). Their statements render through the
+  unit renderer's shared rows; the gates in the slow BOMBKI link test
+  count the same sites through _qualify_shape_sites.

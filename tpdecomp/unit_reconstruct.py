@@ -4267,7 +4267,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_long_sub_call(pos):
         # `L := L - F(N)` (probes SIGCALL/SIGCALL2): a recovered
         # Word function or Random, shared with the main rows
-        # (_qualify_chunk_lsubcall_sites).
+        # (the main rows' former long-sub row, probes SIGCALL).
         first = instructions[pos]
         try:
             hit = long_sub_call_assign(insn_list, pos, ctx.helpers)
@@ -4405,7 +4405,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_long_div(pos):
         # LongInt `L := L div M` (probe RDPLAIN), shared with the
-        # main rows (_qualify_longdiv_sites).
+        # main rows (the former pre-entry div arm).
         first = instructions[pos]
         hit = long_div_assign(instructions, pos, ctx.helpers)
         if hit is None:
@@ -4445,7 +4445,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 return "abort"
         elif dest[0] == "byte":
             # A byte store names a Byte/ShortInt cell, as in the
-            # main rows (_qualify_chunk_readint_sites).
+            # main rows (the former pre-entry read arm).
             entry = ctx.variables.get(dest[1])
             if entry is None or entry[1] not in ("byte", "shortint"):
                 return "abort"

@@ -9161,7 +9161,6 @@ def test_chunk_funcall_shapes(otchlan_bundle):
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
     from tpdecomp.reconstruct import _pre_entry_segments, \
-        _qualify_chunk_lsubcall_sites, \
         _qualify_chunk_unitcall_sites, analyse
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     mz = parse_mz(data)
@@ -9209,12 +9208,9 @@ def test_chunk_funcall_shapes(otchlan_bundle):
     assert long_sub_call_assign(ashape, 0, helpers) == \
         (0x58A8, "imm", 100, ("far", 0x0D57, 0x66A7), 33)
     assert long_sub_call_assign(ashape, 2, helpers) is None
-    got = _qualify_chunk_lsubcall_sites(
-        {0x100: long_sub_call_assign(ashape, 0, helpers)},
-        var_names, entries, recovered, set(), spans, set())
-    assert [line for lines, _, _ in got.values()
-            for line in lines] == [
-        "  G58A8 := G58A8 - P66A7(100);"]
+    # The statement renders in the unit renderer's long_sub_call
+    # row (main procedures go through it); pinned on the game
+    # site below.
     # The game long-sub site matches the grammar and its
     # pair joins (load evidence wins the overlap - see
     # test_long_const_carve_join below), so the full
@@ -9339,7 +9335,6 @@ def test_chunk_read_family(bombki_bundle, bombki_analysis):
     """
     from tpdecomp.reconstruct import _pre_entry_segments, \
         _procedure_spans, _qualify_chunk_readln_sites, \
-        _qualify_chunk_strread_sites, _qualify_chunk_bareread_sites, \
         _var_items, _var_name_map, _byte_cell_names, \
         _readln_sites, _readstr_sites, _bareread_sites
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -9368,19 +9363,9 @@ def test_chunk_read_family(bombki_bundle, bombki_analysis):
                 targets.add(i.branch_target)
     qreadln = _qualify_chunk_readln_sites(
         rl, text_names, string_names, targets, spans)
-    qstrread = _qualify_chunk_strread_sites(
-        rs, text_names, string_names, targets, spans)
-    qbareread = _qualify_chunk_bareread_sites(
-        br, text_names, targets, spans)
-    assert len(qreadln) == 19 and len(qstrread) == 1 \
-        and len(qbareread) == 1
-    assert set(qreadln) | set(qstrread) | set(qbareread) == \
-        set(rl) | set(rs) | set(br)
-    by_addr = {}
-    for addr, (stmt, _, _) in list(qreadln.items()) \
-            + list(qstrread.items()) + list(qbareread.items()):
-        by_addr[addr] = stmt
-    assert by_addr[0x3832] == ("  ReadLn;",)
+    assert len(qreadln) == 19 and set(qreadln) == set(rl)
+    # The closer-form Read and the bare ReadLn (0x3832) render
+    # through the unit renderer's rows (read_str, readln).
     main = bombki_bundle["BOMBKI.PAS"]
     assert main.count("ReadLn(G0564);") == 49
     assert main.count("Read(G007E, G0264);") == 1

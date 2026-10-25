@@ -25,12 +25,12 @@ from tpdecomp.reconstruct import (
     _longdiv_sites, _plain_spans,
     _lsubrand_sites,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
-    _qualify_chunk_assign_sites, _qualify_chunk_bareread_sites,
+    _qualify_chunk_assign_sites,
     _qualify_chunk_readln_sites,
-    _qualify_chunk_strread_sites, _qualify_chunk_write_stmts,
-    _qualify_file_sites, _qualify_longdiv_sites,
+    _qualify_chunk_write_stmts,
+    _qualify_file_sites, _qualify_shape_sites,
     _qualify_plain_lsubrand_sites, _qualify_random_sites,
-    _qualify_read_sites, _qualify_writeln_sites, _random_sites,
+    _qualify_writeln_sites, _random_sites,
     _readint_sites, _readln_sites, _readstr_sites, _strassign_sites,
     _var_items,
     _var_name_map, _write_stmt_sites, _writemix_sites, _writeln_sites, analyse, body_bytes,
@@ -1524,16 +1524,18 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
             read_sites, text_names, gate_string_names,
             file_targets, file_spans).items()
         if not in_plain_span(addr)}
+    # The closer-form Read and the bare ReadLn render through the
+    # unit renderer now (its read_str/readln rows); the gate
+    # counts their sites with the same rules.
     chunk_strreads = {
-        addr: site for addr, site in _qualify_chunk_strread_sites(
-            readstr_sites, text_names, gate_string_names,
-            file_targets, file_spans).items()
-        if not in_plain_span(addr)}
+        addr: site for addr, site in _qualify_shape_sites(
+            readstr_sites, file_targets, file_spans).items()
+        if not in_plain_span(addr) and site[0] in text_names
+        and site[1] in gate_string_names and site[2] == 0xFF}
     chunk_barereads = {
-        addr: site for addr, site in _qualify_chunk_bareread_sites(
-            bareread_sites, text_names,
-            file_targets, file_spans).items()
-        if not in_plain_span(addr)}
+        addr: site for addr, site in _qualify_shape_sites(
+            bareread_sites, file_targets, file_spans).items()
+        if not in_plain_span(addr) and site[0] in text_names}
     assert len(chunk_readlns) == 4 and len(chunk_strreads) == 1 \
         and len(chunk_barereads) == 0
     # Byte-exactness rides the whole-image assert below (the
@@ -1653,10 +1655,18 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
                       if k == "integer"}
     gate_byte_names = {off: n for off, (n, k) in var_names.items()
                        if k in ("byte", "shortint")}
-    qualified_reads = _qualify_read_sites(
-        _readint_sites(split.pre_entry, pre_relocs, helpers),
-        text_names, gate_word_names, file_targets, file_spans,
-        gate_arrays, gate_long_names, gate_byte_names)
+    # Rendered by the unit renderer's read_int row now; the gate
+    # counts the sites its destinations name.
+    def read_dest(dest):
+        kind, off = dest
+        return (kind == "word" and off in gate_word_names
+                or kind == "long" and off in gate_long_names
+                or kind == "byte" and off in gate_byte_names)
+    qualified_reads = {
+        addr: site for addr, site in _qualify_shape_sites(
+            _readint_sites(split.pre_entry, pre_relocs, helpers),
+            file_targets, file_spans).items()
+        if site[0] in text_names and read_dest(site[1])}
     assert len(qualified_reads) == 80
     assert sources["BOMBKI"].count("Read(G007E, ") == 80
     assert sources["BOMBKI"].count(
@@ -1685,9 +1695,11 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
             f"read site {address:04X}h"
     # The LongInt div-assign (same probe): only the core call
     # words move; both operands and stores keep their offsets.
-    qualified_divs = _qualify_longdiv_sites(
-        _longdiv_sites(split.pre_entry, pre_relocs, helpers),
-        gate_long_names, gate_int_names, file_targets, file_spans)
+    qualified_divs = {
+        addr: site for addr, site in _qualify_shape_sites(
+            _longdiv_sites(split.pre_entry, pre_relocs, helpers),
+            file_targets, file_spans).items()
+        if site[0] in gate_long_names and site[1] in gate_int_names}
     assert sorted(qualified_divs) == [0x7FA4]
     assert "G021A := G021A div G018C;" \
         in sources["BOMBKI"]
