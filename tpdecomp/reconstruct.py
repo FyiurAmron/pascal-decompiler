@@ -4613,6 +4613,9 @@ class _Line:
                                             # statement outside the
                                             # surrounding asm block (see
                                             # _asm_block)
+    frame: Optional[Tuple] = None           # whole-shell splice (see
+                                            # _splice_pre_entry_unit_spans):
+                                            # (needs check, var decls)
     plain: bool = False                     # the piece holding this line
                                             # is emitted as a plain
                                             # procedure, so TPC
@@ -6303,7 +6306,7 @@ def _split_statements(items: List[_Line],
 
     def emit_db(idx: int) -> None:
         items[idx:idx + 1] = _data_fallback(
-            items[idx].insn, span=items[idx].span)
+            items[idx].insn, span=items[idx].span, stmt=items[idx].stmt)
 
     while True:
         passes[0] += 1
@@ -6542,7 +6545,8 @@ def _convert_crossed(items: List[_Line], cut: int, def_index: Dict[int, int]) ->
                 crossed.add(idx)
     for idx in sorted(crossed, reverse=True):
         ins = items[idx].insn
-        items[idx:idx + 1] = _data_fallback(ins, span=items[idx].span)
+        items[idx:idx + 1] = _data_fallback(ins, span=items[idx].span,
+                                            stmt=items[idx].stmt)
     return crossed
 
 
@@ -7579,12 +7583,17 @@ def _asm_groups_once(data: bytes,
             var_names or {}, arrays or {}, system_seg,
             split.body, code_units=code_units,
             unit_entries=unit_entries, sigs=sigs,
-            protected_literals=referenced, recovered=pre_recovered)
-        # The default route already cuts and declares the ret-N
-        # spans _param_cut_ends accepts; the splice leaves those.
+            protected_literals=referenced, recovered=pre_recovered,
+            ifaces=bridge_ifaces or unit_ifaces)
+        # The default route cuts and declares the ret-N spans
+        # _param_cut_ends accepts; the splice takes one of those
+        # only whole-shell (its own header and frame), never inside
+        # the raw wrapper, where a value-string copy the renderer
+        # names as its parameter would read the caller's pointer.
         applied, pre_headers, pre_bases = _splice_pre_entry_unit_spans(
             split.pre_entry, pre_groups, entries,
-            [span for span in scan.spans if span.start not in cut_starts])
+            [span for span in scan.spans
+             if span.start not in cut_starts or span.shell is not None])
         pre_spliced = {start: entries[start] for start in applied
                        if start in entries}
         # A spliced piece's literal run pools ahead of its code (the
@@ -7605,7 +7614,9 @@ def _asm_groups_once(data: bytes,
     uncut: Set[int] = set()
     piece_at = _piece_by_insn(pre_groups)
     for start, end in located:
-        if start not in cut_starts:
+        if start not in cut_starts or start in pre_spliced:
+            # A spliced span carries the splice's own header and
+            # frame handling (see _splice_pre_entry_unit_spans).
             continue
         index = piece_at.get(start)
         group = pre_groups[index] if index is not None else []
@@ -11281,6 +11292,50 @@ def _splice_pre_entry_unit_spans(
             continue
         lo = min(start for start, _ in ranges)
         hi = max(end for _, end in ranges)
+        if candidate.shell is not None:
+            # Whole shell: the replacement is the body alone, and
+            # TPC rebuilds frame, check, locals and epilogue from
+            # the header and the declarations (probes in
+            # probes/py/nearframe_probe.py). The piece must hold
+            # this span and its run, nothing else.
+            needs, decl, var_decls = candidate.shell
+            if lo < candidate.run_start or hi > candidate.end \
+                    or hi < candidate.end - 3 \
+                    or any(start != candidate.start
+                           and any(not (line_end <= start
+                                        or line_start >= end)
+                                   for line_start, line_end in ranges)
+                           for start, end in located):
+                continue
+            frame = (needs, tuple(var_decls))
+            # The piece's leading notes (`{ code at ... }`) stay.
+            notes = []
+            for line in group:
+                if line.span is not None \
+                        and line.span[0] >= candidate.start:
+                    break
+                if line.is_comment and line.span is None:
+                    notes.append(replace(line, frame=frame))
+            replacement = notes + [replace(line, frame=frame)
+                           for line in candidate.lines
+                           if not line.plabel
+                           or dict(candidate.labels).get(line.defs[0])
+                           == f"L{line.defs[0]:04X}"]
+            if len(replacement) != len(notes) + len(candidate.lines) \
+                    or len(replacement) == len(notes):
+                continue
+            if not _splice_cost_le(_splice_cost(replacement),
+                                   _splice_cost(group)):
+                continue
+            if _group_metric(replacement) > _STMT_TARGET:
+                continue
+            backup.setdefault(index, list(groups[index]))
+            groups[index][:] = replacement
+            applied.add(candidate.start)
+            if decl:
+                headers[candidate.start] = decl
+            bases[index] = candidate.start
+            continue
         # The wrapper must own this literal run and this one
         # cuttable near span.  _span_pieces removes its final
         # C3 - or its final `ret N` for a parameterized piece -
@@ -11318,7 +11373,7 @@ def _splice_pre_entry_unit_spans(
                 # A zero-parameter wrapper cannot feed `[bp+N]`
                 # reads (see PreEntrySpan).
                 continue
-            decl = param_decl_text(candidate.params)
+            decl = param_decl_text(candidate.params, True)
             if not decl:
                 # Nothing declarable (link/result slots only):
                 # a header-less wrapper could not feed `ret N`.
@@ -13238,13 +13293,23 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     if line.span is not None))
                 header_of[first] = pre_headers[span]
         for index, group in enumerate(pre_groups):
+            frame = next((line.frame for line in group
+                          if line.frame is not None), None)
             needs = check is not None and index in checked
+            if frame is not None:
+                # A whole-shell splice: TPC rebuilds the check
+                # pair under {$S+} (probe NFVAL/NFSOFF).
+                needs = frame[0]
             if needs != state:
                 out.append("{$S+}" if needs else "{$S-}")
                 state = needs
             decl = header_of.get(index, "")
             out.append(f"procedure TPD_CODE_PREFIX_{index:02X}{decl};")
-            if group and (group[0].plain
+            if frame is not None and frame[1]:
+                out.append("var")
+                out.extend(f"  {name}: {type_text};"
+                           for name, type_text, _ in frame[1])
+            if group and (group[0].plain or frame is not None
                           or any(line.stmt for line in group)):
                 decl = _procedure_labels([group])
                 if decl:

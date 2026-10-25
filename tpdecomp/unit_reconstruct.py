@@ -39,6 +39,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_call, random_sub_call, read_int_call,
                       readln_call, readln_local_call, reset_rewrite_call,
                       read_str_call, long_div_assign, or_ands_chain,
+                      long_sub_call_assign,
                       repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
                       repeat_cond_or_end,
@@ -162,6 +163,10 @@ class PreEntrySpan:
                                 # reconstruct.recover_pre_entry_params);
                                 # kept untyped here (frozen record) so
                                 # this module needs no runtime import
+    # Whole-shell conversion (see scan_pre_entry_spans): TPC rebuilds
+    # the frame from the header and the declared locals, so `lines`
+    # hold the body only. (needs StackCheck, header text, var decls).
+    shell: Optional[Tuple[bool, str, Tuple[Tuple[str, str, int], ...]]] = None
 
 
 @dataclass(frozen=True)
@@ -586,6 +591,15 @@ class _SpanCtx:
     # temp-base depth -> value-string parameter name for
     # compiler-copied params (see attempt_param_copy): temp
     # references render as the parameter.
+    far_arity: Optional[Dict[Tuple[int, int], int]] = None
+    far_funcs: Dict[Tuple[int, int], str] = field(default_factory=dict)
+    # (seg, off) -> name of a recovered one-word Word function in
+    # another unit (main procedures; reconstruct._unit_callee_name's
+    # rule): `W := F(N) + C` and `L := L - F(N)` call it.
+    # (seg, off) -> argument words of each signature-less far
+    # callee's active declaration (main procedures, see
+    # scan_pre_entry_spans); None in physical units, whose
+    # shapes convert unchecked and the bundle gate verifies.
     cross_bytes: Dict[int, int] = field(default_factory=dict)
     # (seg << 16 | off) -> callee-popped bytes for cross-unit
     # recovered callees (see reconstruct_linked_unit): the
@@ -4161,7 +4175,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if hit is None:
             return "next"
         var_off, limit, is_var, addend, callee, byte_length = hit
-        if callee != ("helper", "random_limit"):
+        fname = "Random"
+        if isinstance(callee, tuple) and len(callee) == 3 \
+                and callee[0] == "far" \
+                and (callee[1], callee[2]) in ctx.far_funcs:
+            # A recovered Word function in another unit (probes
+            # SIGCALL/SIGCALL2), the main rows' unitcall form.
+            fname = ctx.far_funcs[(callee[1], callee[2])]
+        elif callee != ("helper", "random_limit"):
             # Signature-wide slot (probe SIGRAND); only the
             # helper callee renders - unit and near callees
             # need signature recovery. Abort like an
@@ -4189,7 +4210,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         else:
             limit_text = str(limit)
         plus = f" + {addend}" if addend else ""
-        statement = f"  {target} := Random({limit_text}){plus};"
+        statement = f"  {target} := {fname}({limit_text}){plus};"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
@@ -4232,6 +4253,47 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
+        return ("commit", stop)
+
+    def attempt_long_sub_call(pos):
+        # `L := L - F(N)` (probes SIGCALL/SIGCALL2): a recovered
+        # Word function or Random, shared with the main rows
+        # (_qualify_chunk_lsubcall_sites).
+        first = instructions[pos]
+        try:
+            hit = long_sub_call_assign(insn_list, pos, ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        dst, kind, value, callee, byte_length = hit
+        if callee == ("helper", "random_limit"):
+            fname = "Random"
+        elif isinstance(callee, tuple) and len(callee) == 3 \
+                and callee[0] == "far" \
+                and (callee[1], callee[2]) in ctx.far_funcs:
+            fname = ctx.far_funcs[(callee[1], callee[2])]
+        else:
+            return "next"
+        dentry = ctx.variables.get(dst)
+        if dentry is None or dentry[1] != "longint":
+            return "next"
+        if kind == "imm":
+            limit_text = str(value)
+        elif kind == "varpush":
+            lentry = ctx.variables.get(value)
+            if lentry is None or lentry[1] not in ("word", "integer"):
+                return "next"
+            limit_text = _var_text(ctx, value, lentry)
+        else:
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        name = _var_text(ctx, dst, dentry)
+        statement = f"  {name} := {name} - {fname}({limit_text});"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
     def attempt_random_sub(pos):
@@ -4889,6 +4951,25 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if hit is None:
             return "next"
         name, args, byte_length = hit
+        if ctx.far_arity is not None:
+            # The arguments a call pushes need not sit next to it
+            # (string temps built between them), so a main
+            # procedure's signature-less call converts only when
+            # its callee's active declaration takes exactly the
+            # words the shape spells (the main rows' rule, see
+            # reconstruct._trivial_pre_sites).
+            callee = next((instructions[k].far_call
+                           for k in range(pos, len(instructions))
+                           if instructions[k].far_call is not None),
+                          None)
+            sig = ctx.sigs.get(callee[0], {}).get(callee[1]) \
+                if callee is not None else None
+            if sig is None:
+                want = sum(2 if arg[0] == "longvar" else 1
+                           for arg in args)
+                if callee is None \
+                        or ctx.far_arity.get(callee) != want:
+                    return "next"
         stop = take(pos, byte_length)
         if stop is None:
             return "abort"
@@ -6151,6 +6232,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("random", attempt_random),
         ("random_add", attempt_random_add),
         ("random_sub", attempt_random_sub),
+        ("long_sub_call", attempt_long_sub_call),
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
         ("read_str", attempt_read_str),
@@ -6646,6 +6728,7 @@ def scan_pre_entry_spans(
         sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
         protected_literals: Set[int] = frozenset(),
         recovered: Optional[Dict[int, Tuple[Tuple, int]]] = None,
+        ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
         ) -> PreEntryScan:
     """Run the unit statement backend over near pre-entry procedures.
 
@@ -6720,6 +6803,22 @@ def scan_pre_entry_spans(
     entry_maps[pseudo_para] = {start: f"P{start:04X}"
                                for start in sorted(entries)}
     all_starts = tuple(start for start, _ in located)
+    far_funcs = {key: name for key, entry in (ifaces or {}).items()
+                 if entry[2] == "Word" and entry[3] == 1
+                 for name in [(unit_entries or {}).get(key[0], {})
+                              .get(key[1])] if name}
+    far_arity = {key: entry[3] for key, entry in (ifaces or {}).items()
+                 if not any(slot.is_var or slot.size > 2
+                            for slot in entry[4]
+                            if not slot.is_link and not slot.is_result)}
+    # Near shells (see _split_span_shell): the check pair drops
+    # only on a unanimous helper, as in the units.
+    shells = {start: _split_span_shell(span_insns[start], start, end,
+                                       system_seg, near=True)
+              for start, end in located}
+    check_offs = {shell[3] for shell in shells.values()
+                  if shell is not None and shell[3] is not None}
+    shell_check = next(iter(check_offs)) if len(check_offs) == 1 else None
     out: List[PreEntrySpan] = []
     rejected: List[Tuple[int, str]] = []
     previous = 0
@@ -6816,14 +6915,6 @@ def scan_pre_entry_spans(
             rejected.append((start, "far-target-unnamed"))
             previous = end
             continue
-        # The one per-span path physical units use (convert_span).
-        # The wrapper keeps the raw frame as BASM for now, so the
-        # frame books see no locals: the declared area is exactly the
-        # parameter temps.
-        temps = frame_temp_bytes(slots)
-        if temps is None:
-            rejected.append((start, "unit-scan-declined"))
-            continue
         run_records = {offset: record_text[offset] for offset in run}
 
         def make_ctx(locals_map, frame_caps, b_start, b_end, b_slots,
@@ -6833,8 +6924,56 @@ def scan_pre_entry_spans(
                 tuple(run_ranges), all_starts, entry_maps, entry_maps,
                 code_units or {}, system_seg, pseudo_para, b_start, b_end,
                 sigs or {}, arrays, param_map, b_slots,
-                frame_locals=locals_map, frame_caps=frame_caps)
+                frame_locals=locals_map, frame_caps=frame_caps,
+                far_arity=far_arity, far_funcs=far_funcs)
 
+        # Whole shell first: the body alone converts, with its
+        # declared locals and parameters, and TPC rebuilds the
+        # frame, check, `sub sp`, value-string copies and
+        # epilogue (probes in probes/py/nearframe_probe.py).
+        shell = shells.get(start)
+        if shell is not None and (shell[3] is None
+                                  or shell[3] == shell_check):
+            check_end, sub_end, epi_start, check_off, sub_sp, ret, _ = shell
+            needs = check_off is not None
+            kept = [i for i in full if sub_end <= i.addr < epi_start]
+            frame = frame_of(kept)
+            shell_slots = None
+            if frame.params or ret:
+                if start in recovered:
+                    shell_slots = recovered[start][0]
+            else:
+                shell_slots = ()
+            if kept and shell_slots is not None:
+                conv = convert_span(
+                    kept, shell_slots, sub_sp, kept[0].addr, kept[-1].end,
+                    helpers, all_starts, callee_rets, code_units or {},
+                    pseudo_para, make_ctx)
+                # A string workspace (frame_ws) sizes the frame right
+                # but places TPC's own statement temps one level
+                # off where the original body used a deeper level
+                # than any converted statement needs (OTCHLAN 013A:
+                # `G15DA := G15DA + L282` at bp-21Eh rebuilds at
+                # bp-31Eh), so a shell with one stays in its raw
+                # wrapper.
+                if not isinstance(conv, str) and conv.funct is None \
+                        and not conv.ctx.frame_ws[0]:
+                    out.append(PreEntrySpan(
+                        start, end, run_start, tuple(run),
+                        tuple(conv.source_ids),
+                        tuple(sorted(conv.pascal_labels.items())),
+                        False, bool(frame.params), shell_slots,
+                        (needs, param_decl_text(shell_slots),
+                         tuple(conv.var_decls))))
+                    continue
+        # The one per-span path physical units use (convert_span),
+        # inside the main wrapper's raw frame: the frame books see
+        # no locals, so the declared area is exactly the parameter
+        # temps.
+        temps = frame_temp_bytes(slots)
+        if temps is None:
+            rejected.append((start, "unit-scan-declined"))
+            continue
         conv = convert_span(
             instructions, slots, temps, body_start, body_end, helpers,
             all_starts, callee_rets, code_units or {},
@@ -8415,7 +8554,7 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
 
 
 def _split_span_shell(insns: List[Insn], start: int, end: int,
-                      system_seg: Optional[int]
+                      system_seg: Optional[int], near: bool = False
                       ) -> Optional[Tuple[int, int, int, Optional[int], int, int, bool]]:
     """Shell cut points for one span: (check_end, sub_end, epi_start,
     check_off, sub_sp, ret, far), else None.
@@ -8437,8 +8576,11 @@ def _split_span_shell(insns: List[Insn], start: int, end: int,
     to the dropped `ret N` (probes FARFR/STACKCHECK/FRM) - so
     only the middle renders, as Pascal statements or BASM.
     Anything else (missing frame, gapped sweep, unknown
-    prologue bytes, a nonstandard tail, near forms) keeps
-    the OMF path.
+    prologue bytes, a nonstandard tail) keeps the OMF path.
+    `near` takes the main program's shells instead: the same
+    head, a `ret`/`ret N` tail (probe NF* in
+    probes/py/nearframe_probe.py: TPC rebuilds the near shell
+    from the header and locals exactly like the far one).
     """
     if len(insns) < 3 or insns[0].raw != b"\x55" \
             or insns[1].raw != b"\x89\xE5":
@@ -8480,11 +8622,12 @@ def _split_span_shell(insns: List[Insn], start: int, end: int,
     if len(insns) - pos < 2:
         return None
     last = insns[-1]
-    if last.raw == b"\xCB":
-        ret, far = 0, True
-    elif len(last.raw) == 3 and last.raw[:1] == b"\xCA":
+    ret_op, retn_op = (b"\xC3", b"\xC2") if near else (b"\xCB", b"\xCA")
+    if last.raw == ret_op:
+        ret, far = 0, not near
+    elif len(last.raw) == 3 and last.raw[:1] == retn_op:
         ret = int.from_bytes(last.raw[1:3], "little")
-        far = True
+        far = not near
     else:
         # Near shells regenerate unprobed - a later probe
         # extends this; today such spans keep OMF.

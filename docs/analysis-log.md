@@ -9645,3 +9645,24 @@ and (25, 0) throughout and are omitted.
   test_otchlan_link_ledger_applies_tpu_bundle fail identically at
   3c5cabb, before this work; they are stale, not regressions, and
   stay listed in TODO.
+  Step 8 (same day): whole near shells. probes/py/nearframe_probe.py
+  (7.0, NFVAL/NFVAL0/NFLOC/NFINT/NFSOFF) shows TPC builds a main-program
+  procedure's shell exactly like a far one: `55 89 E5`, the StackCheck
+  pair under {$S+}, `sub sp` from the declared locals, the value-string
+  copy from a value parameter, `mov sp, bp; pop bp; ret N`.
+  _split_span_shell takes near shells (`near=True`), and
+  scan_pre_entry_spans first tries the unit path's whole conversion
+  (body only, convert_span with sub_sp, locals and slots); the splice
+  emits such a piece with its own header, `var` section and {$S}
+  state. Declined: shells that need a string workspace level (TPC's
+  temps land one level off where the raw body used a deeper one,
+  OTCHLAN 013A). Also: main far calls to signature-less entries check
+  the callee's active arity (far_arity, the main rows' rule; a call's
+  pushes need not sit next to it), recovered one-word Word functions
+  in other units render (`W := F(N) + C`, `L := L - F(N)`), and
+  data fallbacks from the statement splitter keep `stmt`.
+  Result: OTCHLAN 30 of 39 main procedures through the unit renderer
+  (13 before), main 14.2% -> 16.0% Pascal (asm 13168 -> 12359 lines),
+  raw TPDR1BAE 1414 -> 1297, 0 masked diffs in every segment; BOMBKI
+  17 of 19, asm 585 -> 551, byte-perfect. The slow suite fails only
+  the 9 pins already stale at 3c5cabb.

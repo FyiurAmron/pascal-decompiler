@@ -14,11 +14,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
   out of `reconstruct_linked_unit`, give main procedures the frame
   model and the soft-abort retry, then retire the main-only rows one
   by one against the per-segment metrics. Done: convert_span shared,
-  run pooling, ratchet, the route is the default (BOMBKI 14/19 and
-  OTCHLAN 13/39 main procedures). Next: the declined spans (no-native
-  shape, unit-emit, the run-boundary check), the ret-N spans the main
-  route still cuts itself, then delete the main-only rows that no
-  longer win anywhere.
+  run pooling, ratchet, the route is the default, whole near shells
+  (BOMBKI 17/19, OTCHLAN 30/39 main procedures). Next: shells needing
+  a string workspace level (013A class), unit-emit 288C/A803, then
+  delete the main-only rows that no longer win anywhere.
 - Refresh the stale OTCHLAN slow pins (failing since before 3c5cabb;
   list in `docs/analysis-log.md` 2026-10-25): each needs a look at
   whether the render is right before its pin moves.

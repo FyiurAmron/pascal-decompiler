@@ -987,9 +987,10 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2238/585 since the main procedures render through the unit
-    # renderer (14 of 19 spliced; _splice_pre_entry_unit_spans).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2238, 585)
+    # 2238/551 since the main procedures render through the unit
+    # renderer (17 of 19 spliced, whole shells included;
+    # _splice_pre_entry_unit_spans).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2238, 551)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -1505,12 +1506,16 @@ def _pre_entry_unit_scan(data, analysis):
       0x4ADD, 0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36, 0x68BC,
       0x7D80, 0x872E],
      {("literal-run-owned-elsewhere", 1)}),
+    # Whole-shell conversion (near frames rebuilt from header and
+    # locals, probes/py/nearframe_probe.py) adds the spans whose only
+    # shapes needed their locals named.
     ("OTCHLAN.EXE", 39,
-     [0x013A, 0x04E2, 0x095B, 0x14DE, 0x1AD5, 0x2440, 0x30E2, 0x3255,
-      0x35D2, 0x396E, 0x3D40, 0x3EED, 0x40B0, 0x4919, 0x4CBD, 0x6B23,
-      0x76D7, 0x7A33, 0x7D85, 0x7E85, 0x8172, 0x8BBA, 0x8DE0, 0x9029,
-      0x92BA, 0x9537, 0x9B08],
-     {("no-native-shape", 9), ("literal-run-owned-elsewhere", 1),
+     [0x0005, 0x00B1, 0x013A, 0x04E2, 0x095B, 0x130D, 0x14DE, 0x1AD5,
+      0x2440, 0x30E2, 0x3255, 0x35D2, 0x389D, 0x396E, 0x3D40, 0x3EED,
+      0x40B0, 0x486F, 0x4919, 0x4CBD, 0x6B23, 0x76D7, 0x7A33, 0x7D85,
+      0x7E85, 0x7F44, 0x8172, 0x899E, 0x8BBA, 0x8DE0, 0x9029, 0x92BA,
+      0x9537, 0x9B08],
+     {("no-native-shape", 2), ("literal-run-owned-elsewhere", 1),
       ("unit-emit", 2)}),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
@@ -1648,7 +1653,7 @@ def test_pre_entry_splice_applies_boundary_relaxed_spans(
     # when the unit renderer leaves no more raw System calls or BASM
     # than the default route's lines.
     assert _splice_applied(data, bombki_analysis) == {
-        0x16EF, 0x1C2A, 0x2BA1, 0x43A5, 0x5C36, 0x7D80, 0x872E}
+        0x16EF, 0x1C2A, 0x2396, 0x2BA1, 0x43A5, 0x5C36, 0x7D80, 0x872E}
 
 
 def test_writeln_call_shape_recognised(bombki_analysis):
@@ -8097,7 +8102,7 @@ def test_no_bare_gotos_in_reconstruction(
     # _qualify_chunk_or_sites); the string or-of-ands headers add one
     # net (B799 -> B7B7, one more C55C exit).
     assert count(otchlan_text) == 124
-    assert count(otchlan_bundle["OTCHLAN.PAS"]) == 121
+    assert count(otchlan_bundle["OTCHLAN.PAS"]) == 109
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -12930,7 +12935,11 @@ def test_sized_begin_piece_drops_its_raw_frame(otchlan_bundle):
     assert "push bp" not in block
     assert "mov bp, sp" not in block
     assert "pop bp" not in block
-    assert "mov ax, 2" in block and "sub sp, 2" in block
+    # Whole shell since the unit renderer converts main procedures
+    # (probes/py/nearframe_probe.py): the check and `sub sp` middle
+    # rebuild from the declared locals too.
+    assert "sub sp" not in block
+    assert block.split("\n")[1:4] == ["var", "  L1: Byte;", "  Pad1: Byte;"]
 
 
 def test_begin_piece_pools_its_leading_records_through_dead_statements(
@@ -12967,14 +12976,18 @@ def test_recovered_ret_n_spans_cut_their_own_headered_pieces(otchlan_bundle):
     probes/py/onechar_probe.py), and the raw frame ends drop.
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
-    header_at = text.index("(const A0: string; const A1: string; "
-                           "const A2: string; var A3: Word; "
+    # Whole shell (the unit renderer, probes/py/nearframe_probe.py):
+    # value strings are plain value parameters again, since TPC's
+    # own prologue copies them and the raw copy dropped with the
+    # rest of the shell.
+    header_at = text.index("(A0: string; A1: string; "
+                           "A2: string; var A3: Word; "
                            "var A4: Word; var A5: Word);")
     block = text[text.rfind("\nprocedure ", 0, header_at) + 1:
                  text.index("\nend;\n", header_at) + 6]
-    assert block.split("\n", 2)[1] == "assembler;"
+    assert block.split("\n", 2)[1] == "var"
     assert "push bp" not in block and "pop bp" not in block
-    assert "mov ax, 304h" in block
+    assert "mov ax, 304h" not in block
     thirteen = _procedure_holding(text, "{ code at 13E0h..148Eh }")
     assert "if False then Write('dd;');" in thirteen
     assert "if False then G00DC := ';';" in thirteen
