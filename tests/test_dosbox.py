@@ -452,8 +452,11 @@ def test_otchlan_bundle_links_split_units():
     # puts 13ED after it). The data-segment head is not a unit:
     # TPDLOW supplies its bytes as typed constants, so no phantom
     # TPD1CDD code segment sits before the stock System.
-    assert order == ["Otchlan", "TPD0CFB", "TPD17C6", "TPD0D57",
-                     "TPD13ED", "Dos", "Crt", "TPD1BAE", "System"]
+    # The original's paragraph order since _fix_link_order
+    # predicts TPC's DFS (reverse post-order over interface-then-
+    # implementation uses).
+    assert order == ["Otchlan", "TPD0CFB", "TPD0D57", "TPD13ED",
+                     "TPD17C6", "Dos", "Crt", "TPD1BAE", "System"]
     # Every source-emitted unit procedure declares the frame
     # the original carries. The declared pad stops at the
     # deepest evidenced local: TPC's own string-expression
@@ -1265,15 +1268,17 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # sites while their `<>` rows fold in; exit-targeted rows then
     # read as early exits (`if G0564 = 'x' then Exit;`, 13 of
     # them), and the body's far-jump tails stay data (the raw
-    # `db 0E9h` form), keeping their `<>` heads: 322 `=` and 23
-    # `<>` for the landed one-part body.
-    assert sum(line.count("G0564 = '") for line in if_lines) == 322
+    # `db 0E9h` form), keeping their `<>` heads. 320 `=` and 25
+    # `<>` since the main procedures render through the unit
+    # renderer: the 16EF race chain spells its `and` of `<>`
+    # guards (and its POL-ELF goto tail) instead of two `=` heads.
+    assert sum(line.count("G0564 = '") for line in if_lines) == 320
     # Far-goto exits convert through the suffix rule (stale
     # goto indexes once dissolved them all; re-resolved by
     # site, 27 WYJSCIE gotos convert): a converted jump
     # cannot cross a statement part, so pinning heads yield
     # through far-goto feedback until parts link.
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 23
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 25
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     # Dropped StackCheck prologues (source units compile checked

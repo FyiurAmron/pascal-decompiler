@@ -8714,7 +8714,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C71.PAS"][10] == "0"
     assert rows["_TPD1C71.PAS"][12:] == [
         "[PAS+OBJ", "==", "System", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2163", "1354", "61.5"]
+    assert rows["BOMBKI.PAS"][:3] == ["2238", "585", "79.3"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     assert extra["System"][3:6] == ["-", "/", "3456"]

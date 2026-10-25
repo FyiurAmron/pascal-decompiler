@@ -19,6 +19,9 @@ Behavior should be documented in: `docs/implemented-features.md`.
   shape, unit-emit, the run-boundary check), the ret-N spans the main
   route still cuts itself, then delete the main-only rows that no
   longer win anywhere.
+- Refresh the stale OTCHLAN slow pins (failing since before 3c5cabb;
+  list in `docs/analysis-log.md` 2026-10-25): each needs a look at
+  whether the render is right before its pin moves.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so the
   ~2070 raw `call TPDR1BAE + off` sites must all become the Pascal

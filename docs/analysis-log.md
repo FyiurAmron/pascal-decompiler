@@ -9634,3 +9634,14 @@ and (25, 0) throughout and are omitted.
   segment 0 masked diffs, raw TPDR1BAE unchanged (1414). Test pins
   moved with the render (repeat 30 -> 46, numeric conditions 228 ->
   303, exits 13 -> 16, bare gotos 9 -> 3, label declarations 15 -> 4).
+  Slow-suite check after step 7: the route moves two BOMBKI link pins
+  (`G0564 = '` 322 -> 320, `<>` 23 -> 25: the 16EF race chain renders
+  as one `and` of `<>` guards) and the CLI ratio row (2238/585/79.3).
+  test_otchlan_bundle_links_split_units pinned the pre-61aefd8 link
+  order; it now pins the original's paragraph order. Seven OTCHLAN
+  slow pins (chunk-procedure name, `+ 31h` calls, TPD0D57 P6912
+  chains, P55CA field sites, TPD17C6 record sites, cyclic-unit uses
+  clauses) and the Crt paragraph in
+  test_otchlan_link_ledger_applies_tpu_bundle fail identically at
+  3c5cabb, before this work; they are stale, not regressions, and
+  stay listed in TODO.
