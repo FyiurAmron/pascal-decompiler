@@ -1414,6 +1414,15 @@ def _soften_abort(attempt):
     return attempt_soft
 
 
+def _frame_fors(shapes) -> List[Tuple]:
+    """The committed `for` rows over frame-local counters.
+
+    A global-counter loop (attempt_for_global) has no limit temp
+    and no counter local, so it stays out of the frame books.
+    """
+    return [row for row in shapes.fors.values() if row[6] is not None]
+
+
 def _run_pool_lines(ctx: _SpanCtx) -> Optional[List[str]]:
     """Dead statements pooling a span's whole literal run, else None.
 
@@ -5128,6 +5137,118 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         disp = int.from_bytes(ins.raw[2:size], "little", signed=True)
         return -disp if disp < 0 else None
 
+    def attempt_for_global(pos):
+        # `for V := A to/downto B do BODY` over a global counter
+        # with a constant limit (probes PGLOB/PGBYT/PGDWN/PGBDY in
+        # probes/py/forglobal_probe.py, forword_probe.py):
+        #   mov V, A ; jmp T ; L: inc/dec V ; T: BODY ;
+        #   cmp V, B ; jne L
+        # (the main rows' _fuse_for_loops reads the same bytes).
+        n = len(instructions)
+        if pos + 3 > n:
+            return "next"
+        init, skip, step = instructions[pos:pos + 3]
+        if init.reloc or skip.reloc or step.reloc:
+            return "next"
+        if init.raw[:2] == b"\xc7\x06" and len(init.raw) == 6:
+            width, start_val = 2, int.from_bytes(init.raw[4:6], "little")
+        elif init.raw[:2] == b"\xc6\x06" and len(init.raw) == 5:
+            width, start_val = 1, init.raw[4]
+        else:
+            return "next"
+        var_off = int.from_bytes(init.raw[2:4], "little")
+        if skip.raw != b"\xeb\x04" or len(step.raw) != 4 \
+                or step.addr != skip.end \
+                or int.from_bytes(step.raw[2:4], "little") != var_off:
+            return "next"
+        op = (b"\xff" if width == 2 else b"\xfe")
+        if step.raw[:2] == op + b"\x06":
+            direction = "to"
+        elif step.raw[:2] == op + b"\x0e":
+            direction = "downto"
+        else:
+            return "next"
+        loop_top, body_start = step.addr, step.end
+        # The tail: the one `jne L` back to the step, after a
+        # compare of the counter with an immediate.
+        tail_pos = None
+        for k in range(pos + 3, n):
+            ins = instructions[k]
+            if ins.mnemonic == "jne" and len(ins.raw) == 2 \
+                    and ins.branch_target == loop_top:
+                tail_pos = k - 1
+                break
+        if tail_pos is None or tail_pos < pos + 3:
+            return "next"
+        tcmp = instructions[tail_pos]
+        if tcmp.reloc or int.from_bytes(tcmp.raw[2:4], "little") != var_off:
+            return "next"
+        if width == 2 and tcmp.raw[:2] == b"\x81\x3e" and len(tcmp.raw) == 6:
+            limit = int.from_bytes(tcmp.raw[4:6], "little")
+        elif width == 2 and tcmp.raw[:2] == b"\x83\x3e" \
+                and len(tcmp.raw) == 5:
+            limit = tcmp.raw[4] - 0x100 if tcmp.raw[4] >= 0x80 \
+                else tcmp.raw[4]
+        elif width == 1 and tcmp.raw[:2] == b"\x80\x3e" \
+                and len(tcmp.raw) == 5:
+            limit = tcmp.raw[4]
+        else:
+            return "next"
+        end_pos = tail_pos + 2
+        end = instructions[end_pos].addr if end_pos < n else ctx.body_end
+        tail_start = tcmp.addr
+        if any(k in consumed for k in range(pos, pos + 3)) \
+                or any(k in consumed for k in range(tail_pos, end_pos)):
+            return "next"
+        # The same edge rules as the frame-local row: only the
+        # loop's own edges reach head and tail, and the body
+        # jumps only within itself, to its end, past the loop,
+        # or to the exit.
+        own = {instructions[k].addr for k in range(pos, pos + 3)} \
+            | {instructions[k].addr for k in range(tail_pos, end_pos)}
+        for target, origins in jumpers.items():
+            for origin in origins:
+                if target in own and target != init.addr \
+                        and origin not in own:
+                    if not (target == tail_start
+                            and body_start <= origin < tail_start):
+                        return "next"
+                if body_start < target < tail_start \
+                        and not body_start <= origin < tail_start:
+                    return "next"
+        for k in range(pos + 3, tail_pos):
+            ins = instructions[k]
+            target = ins.branch_target
+            if target is None or ins.mnemonic in ("call", "lcall"):
+                continue
+            if not (body_start <= target <= tail_start
+                    or target == end or target == ctx.body_end):
+                return "next"
+        entry = ctx.variables.get(var_off)
+        kinds = ("word", "integer") if width == 2 else ("byte",)
+        if entry is None or entry[1] not in kinds:
+            return "next"
+        if entry[1] == "integer":
+            start_val -= 0x10000 if start_val >= 0x8000 else 0
+            limit -= 0x10000 if limit >= 0x8000 else 0
+        elif limit < 0:
+            return "next"
+        # The bound must run in the loop's direction: a `for`
+        # whose start already passed the limit compiles a guard
+        # this shape does not have.
+        if (direction == "to" and start_val > limit) \
+                or (direction == "downto" and start_val < limit):
+            return "next"
+        header = (f"  for {_var_text(ctx, var_off, entry)} := "
+                  f"{start_val} {direction} {limit} do")
+        if len(header) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, pos + 3))
+        consumed.update(range(tail_pos, end_pos))
+        found.fors[init.addr] = (body_start, tail_start, end, header,
+                                 None, entry[1] == "integer", None)
+        return ("commit", pos + 3)
+
     def attempt_for_local(pos):
         # `for I := A to/downto B do BODY` over a frame-local
         # counter with a non-constant limit (probes FLA/FLI/FLG/
@@ -6187,6 +6308,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     # lone ifs) fall through to later rows instead of failing.
     table = [
         ("for_local", attempt_for_local),
+        ("for_global", attempt_for_global),
         ("write", attempt_write),
         ("new", attempt_new),
         ("dispose", attempt_dispose),
@@ -9452,7 +9574,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                  array)]
     ctx = make_ctx(locals_map, frame_caps, body_start, body_end, slots)
     shapes = _span_shapes(instructions, ctx)
-    if shapes is not None and shapes.fors:
+    if shapes is not None and _frame_fors(shapes):
         # A `for` limit is a compiler temp at the frame bottom,
         # and the statement temps sit 100h per level below the
         # declared area or below the limit (probes FLA/FLC in
@@ -9460,7 +9582,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
         # body can reach temps no converted statement makes TPC
         # allocate, so the frame must come out at one of those
         # two depths; otherwise the loops stay asm.
-        deepest = max(l for *_, l in shapes.fors.values())
+        deepest = max(l for *_, l in _frame_fors(shapes))
         ws = ctx.frame_ws[0]
         if sub_sp not in (deepest - 2 + 256 * ws,
                           deepest + 256 * ws):
@@ -9505,14 +9627,14 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     # program's statement parts.
     source_lines = [line.text for line in source_ids]
     ws = ctx.frame_ws[0]
-    if shapes.fors:
+    if _frame_fors(shapes):
         # A `for` limit is a compiler temp at the frame bottom
         # (probes FLA/FLC in probes/py/forlocal_probe.py): the
         # declared area ends right above the deepest limit, and
         # the statement temps sit below it. Every named local
         # must survive the trimmed books, the limit must name
         # none, and the counter must stay declared.
-        deepest = max(l for *_, l in shapes.fors.values())
+        deepest = max(l for *_, l in _frame_fors(shapes))
         trimmed = _partition_frame_locals(
             instructions, deepest - 2, temps,
             caps=frame_caps, op_depths=op_depths,
@@ -9527,10 +9649,10 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                            locals_map[depth][0]),
                            "\n".join(source_lines))) \
                 or any(i not in trimmed[1]
-                       for _, _, _, _, i, _, _ in shapes.fors.values()):
+                       for _, _, _, _, i, _, _ in _frame_fors(shapes)):
             return "for-books"
         var_decls = trimmed[0]
-        for _, _, _, _, i, signed, _ in shapes.fors.values():
+        for _, _, _, _, i, signed, _ in _frame_fors(shapes):
             if signed:
                 # The past-test signedness decides the counter
                 # type (`jg`/`jle`: Integer).

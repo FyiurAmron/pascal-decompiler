@@ -1454,6 +1454,11 @@ def _var_carve_partition(data: bytes,
                     edges=tuple(sorted(additions)))
 
 
+def main_program_file(name: str) -> str:
+    """The bundle's file name for the main program of input `name`."""
+    return _pascal_ident(name).upper() + ".PAS"
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
@@ -2909,7 +2914,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                      f"-> {new_name}")
     files: Dict[str, Union[str, bytes]] = {
         **unit_sources,
-        _pascal_ident(name).upper() + ".PAS": main_source,
+        main_program_file(name): main_source,
         **objects,
     }
     for paragraph, blob in provided_tpus.items():

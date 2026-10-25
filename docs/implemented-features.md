@@ -103,11 +103,8 @@
   segment, a reference strictly inside a 256-byte variable or a longint other than its high
   half, an odd word reference, or overlapping variables) - the bundle main rejects OTCHLAN on
   these grounds (its far-pointer pushes are var parameters naming small records and arrays),
-  so the bundle keeps it varless and the surviving cells host in unit TPD0CFB; the single-file
-  `--only-main` render, which rebuilds this section from the image alone, currently still
-  derives an OTCHLAN section (an unreferenced-gap filler F0052 spanning ds:0052h..00C3h, then
-  G00C4 first) - the two render flavors disagree for OTCHLAN until that path aligns. Verified
-  for BOMBKI:
+  so the bundle keeps it varless and the surviving cells host in unit TPD0CFB (`--only-main`
+  emits the bundle's main file, so there is one flavor). Verified for BOMBKI:
   the emitted section (95 Integer, 22 ShortInt, 2 LongInt, 2 string, 3 Text, 12 fillers,
   contiguous ds:0052h..ds:08A1h) matches the hand-derived reference exactly, a probe program
   declaring exactly these variables places all 127 referenced offsets at their original ds
@@ -519,9 +516,8 @@ paragraph order and the linked units land at the original
 paragraphs (BOMBKI union_diff 57 runs at merge time: 32
 P1-family re-encodings plus 25 body runs; the span-owned
 bytes fix later moved it to 127 with newly decoded code).
-The standalone single-file listing is unchanged:
-`--only-main` output keeps the far calls as db
-data exactly as before. The System unit (the system kind's
+`--only-main` emits the bundle's main file, so it
+names the same far calls. The System unit (the system kind's
 only member observed; pristine stock Crt provably stays
 unit) demotes to underscore doc-only once no other
 emitted source references its public names
@@ -2208,17 +2204,12 @@ them back to `call Pxxxx` exactly as the fallback arm would
 (note-bearing far relocs dissolve to their db bytes), keeping
 OTCHLAN's byte diff at its 40573 baseline.
 
-## Var-section flavors (single-file vs bundle)
+## Single-file output
 
-The single-file render and the bundle's main declare different
-var flavors by design. A `--only-main` render has no host unit,
-so it derives the pre-entry's own section (a self-contained
-preview must read sanely; OTCHLAN derives `F0052` gap filler and
-`G00C4` first). The bundle's main is carved against the host
-unit's record (`var_carve`), so wherever the units own the data
-bytes the main stays varless (OTCHLAN's bundle main has no var
-section). test_otchlan_var_section_flavors pins both flavors;
-the emission site carries the comment.
+`--only-main` is not a separate mode: the CLI builds the whole
+bundle and writes only its main program file
+(cli._main_program_text). Inputs the bundle does not take (TPUs,
+TP 5.5) reconstruct on their own through reconstruct().
 
 ## Library data ownership in the shared record (TP 7.0)
 

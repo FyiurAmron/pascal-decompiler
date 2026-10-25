@@ -33,10 +33,13 @@ def bombki_bundle(bombki_data):
 
 
 @pytest.fixture(scope="session")
-def bombki_text(bombki_data):
-    """Default BOMBKI single-file reconstruction, built once."""
-    from tpdecomp.reconstruct import reconstruct
-    return reconstruct(bombki_data, "BOMBKI.EXE")
+def bombki_text(bombki_bundle):
+    """BOMBKI's main program as the bundle reconstructs it.
+
+    The single-file output is the bundle's main file (see
+    cli._main_program_text): one path, no separate mode.
+    """
+    return bombki_bundle["BOMBKI.PAS"]
 
 
 @pytest.fixture(scope="session")
@@ -60,10 +63,10 @@ def otchlan_data():
 
 
 @pytest.fixture(scope="session")
-def otchlan_text(otchlan_data):
-    """Default OTCHLAN single-file reconstruction, built once."""
-    from tpdecomp.reconstruct import reconstruct
-    return reconstruct(otchlan_data, "OTCHLAN.EXE")
+def otchlan_text(otchlan_bundle):
+    """OTCHLAN's main program as the bundle reconstructs it (see
+    bombki_text)."""
+    return otchlan_bundle["OTCHLAN.PAS"]
 
 
 @pytest.fixture(scope="session")

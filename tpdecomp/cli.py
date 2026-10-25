@@ -15,7 +15,7 @@ from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
 from .ledger import (doc_only_name, link_ledger_with_image, stdlib_shim,
                      unit_stock_marker)
-from .project import reconstruct_bundle
+from .project import main_program_file, reconstruct_bundle
 from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
 
@@ -518,6 +518,21 @@ def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> float:
     return waited
 
 
+def _main_program_text(data: bytes, path: str, symbols, log) -> str:
+    """The main program's source as the bundle reconstructs it.
+
+    One path: the whole bundle is built (unit models, far-call
+    names, the shared renderer) and only its main file is kept.
+    Inputs the bundle does not take (TPUs, TP 5.5) have no linked
+    units to model and reconstruct on their own.
+    """
+    art = detect(data)
+    if art.kind != "exe" or art.version != "7.0":
+        return reconstruct(data, path, far_names=symbols, progress=log)
+    files = reconstruct_bundle(data, path, far_names=symbols, progress=log)
+    return files[main_program_file(path)]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="tpdecomp", description=__doc__)
     ap.add_argument("input", help="EXE or TPU file produced by Turbo Pascal 5.5 / 7.0")
@@ -527,8 +542,9 @@ def main(argv=None) -> int:
                     help="write a multi-file TP 7.0 project bundle here "
                          "(required unless --only-main)")
     ap.add_argument("-m", "--only-main", action="store_true",
-                    help="emit only the main program as single-file Pascal "
-                         "instead of the default bundle")
+                    help="reconstruct the whole bundle, then emit only the "
+                         "main program's file (no project directory, no "
+                         "ledger)")
     ap.add_argument("--config",
                     help="read decompiler settings from this INI file "
                          "instead of tpdecomp.ini")
@@ -557,8 +573,6 @@ def main(argv=None) -> int:
         return 0
     if a.only_main and a.project_dir:
         ap.error("--only-main and --project-dir cannot be combined")
-    if a.only_main and a.no_ledger:
-        ap.error("--no-ledger needs bundle mode (it is the default)")
     if a.yes and a.no:
         ap.error("--yes and --no cannot be combined")
     if not a.only_main and not a.project_dir:
@@ -645,7 +659,7 @@ def main(argv=None) -> int:
             elif record.exists():
                 record.unlink()
             return 0
-        text = reconstruct(data, a.input, far_names=symbols, progress=log)
+        text = _main_program_text(data, a.input, symbols, log)
     except (NotImplementedError, ValueError) as e:
         if not a.verbose:
             print(file=sys.stderr)

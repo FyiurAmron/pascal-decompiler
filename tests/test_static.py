@@ -208,18 +208,22 @@ def test_pre_entry_region_without_code_evidence_is_unclassified():
 
 @pytest.mark.parametrize("name,needle", [
     ("BOMBKI.EXE", "WriteLn('NOSISZ ZE SOBA:');"),
-    ("OTCHLAN.EXE", "db 04h, '****'"),
+    # The record pools through a dead statement since main
+    # procedures render through the unit renderer.
+    ("OTCHLAN.EXE", "if False then Write('****');"),
 ])
 def test_large_executable_pre_entry_data_is_compiled_and_wrapped(
         name, needle, bombki_text, otchlan_text):
     text = bombki_text if name == "BOMBKI.EXE" else otchlan_text
     assert needle in text
-    assert "0FFh" in text  # high byte encoded as numeric
-    # TPC 7.0 rejects source lines over 127 chars (Error 11);
-    # same-line body joins stay under the limit, and the
+    if name == "OTCHLAN.EXE":
+        assert "0FFh" in text  # high byte encoded as numeric
+    # TPC 7.0 rejects source lines over 127 chars (Error 11;
+    # probe LL: 127 compiles, 128 does not); the unit renderer's
+    # statements use the whole width (_STATEMENT_CAP), and the
     # pre-entry listing wraps at 120.
     for line in text.splitlines():
-        assert len(line) <= 126, line
+        assert len(line) <= 127, line
 
 
 def test_string_listing_emits_pascal_punctuation_literally():
@@ -373,8 +377,6 @@ def test_cli_requires_project_dir_or_only_main(tmp_path, capsys):
               str(tmp_path / "bundle")])
     with pytest.raises(SystemExit):
         main([str(p), "-o", str(tmp_path / "x.pas")])
-    with pytest.raises(SystemExit):
-        main([str(p), "--only-main", "--no-ledger"])
     assert main([str(p), "--only-main",
                  "-o", str(tmp_path / "x.pas")]) == 0
     assert (tmp_path / "x.pas").read_text().startswith("{ tpdecomp:")
@@ -719,7 +721,9 @@ def test_cli(tmp_path, capsys):
     p = Path(__file__).parent / "BOMBKI.EXE"
     out = tmp_path / "bombki.pas"
     assert main([str(p), "--only-main", "-o", str(out)]) == 0
-    assert b"0FFh" in out.read_bytes()
+    # The bundle's main file (one path, see cli._main_program_text).
+    assert out.read_bytes().startswith(b"{ tpdecomp: reconstructed from")
+    assert b"program Bombki;" in out.read_bytes()
     q = tmp_path / "u.tpu"
     q.write_bytes(fx("tp55", "UNIT1.TPU"))
     assert main([str(q), "--only-main"]) == 0
@@ -1223,10 +1227,15 @@ def test_body_calls_cover_pieces_and_begin_calls_the_rest(name, markers,
 
 
 @pytest.mark.slow
-def test_far_names_name_system_calls(otchlan_text):
+def test_far_names_name_system_calls():
+    """System routine names are comments only (library render).
+
+    reconstruct() alone, without the bundle's unit models: the names
+    annotate far transfers and change no code.
+    """
     from tpdecomp.tpu import SystemSymbols
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
-    plain = otchlan_text
+    plain = reconstruct(data, "OTCHLAN.EXE")
     assert "-- far transfer to System." not in plain
     syms = SystemSymbols({0x530: "SomeHelper"})
     named = reconstruct(data, "OTCHLAN.EXE", far_names=syms)
@@ -1369,7 +1378,8 @@ def test_body_word_stores_become_pascal_statements(bombki_text, bombki_analysis)
         text, re.M)
     words = [(name, value) for name, value in found
              if re.fullmatch(r"-?\d+", value)]
-    assert len(words) == 226
+    # 231 since the main procedures render through the unit renderer.
+    assert len(words) == 231
     assert ("G01D6", "11") in words
     assert ("G017E", "-10") in words
     assert ("G0066", "500") in words
@@ -1922,7 +1932,7 @@ def test_body_computed_writes_render_expressions(bombki_bundle):
     assert "G018C * 2" in main
 
 
-def test_str_const_assign_shape_recognised(bombki_text, bombki_analysis):
+def test_str_const_assign_shape_recognised(bombki_bundle, bombki_analysis):
     """`S := 'literal'` sites: 2 in BOMBKI, 19 bytes each.
 
     The shape is the (literal, variable, maxlen) argument sequence plus
@@ -1982,8 +1992,8 @@ def test_str_const_assign_shape_recognised(bombki_text, bombki_analysis):
     assert sites == [(0x2BAB, 0x0564, 0x2B75, 0xFF, 19),
                      (0x381F, 0x0564, 0x36EB, 0xFF, 19)]
     assert all(lit in records for _, _, lit, _, _ in sites)
-    text = bombki_text
-    assert "  G0564: string; { ds:0564h }" in text
+    # The bundle declares the cell in the unit that owns it.
+    assert "  G0564: string; { ds:0564h }" in bombki_bundle["TPD129D.PAS"]
 
 
 def test_les_ptr_load_shapes():
@@ -4573,8 +4583,10 @@ def test_plain_span16_converts_ifs(bombki_text):
     # them). The body's far-jump tails stay data (the raw `db 0E9h`
     # form, see _body_items), and those rows keep their `<>` heads,
     # so the tallies read 322 `=` and 23 `<>`.
-    assert sum(line.count("G0564 = '") for line in if_lines) == 322
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 23
+    # 320/25 since the main procedures render through the unit
+    # renderer (the 16EF race chain renders as one `and` of `<>`).
+    assert sum(line.count("G0564 = '") for line in if_lines) == 320
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 25
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -4627,17 +4639,14 @@ def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
     assert "P0050" not in text              # pad gone: transfers visible
     assert "  G0052: Integer; { ds:0052h }" in text
     assert "WriteLn('" in text                # the visible transfers
-    assert text.index("G07A2: Text;") < text.index(
-        "procedure TPD_CODE_PREFIX_0B;")
     assert text.count("WriteLn('###################!!!CHECKPOINT!!!"
                       "#########################');") == 6
     piece_start = text.index("procedure TPD_CODE_PREFIX_0B;")
     piece_end = text.index("procedure TPD_CODE_PREFIX_0C;", piece_start)
     piece = text[piece_start:piece_end]
-    head = piece.splitlines()[:3]
-    assert head[0] == "procedure TPD_CODE_PREFIX_0B;"
-    assert head[1] == "label L520A, L5247, L5284, L52C1, L5305;"
-    assert head[2] == "begin"
+    head = piece.splitlines()[:2]
+    # Structured since the unit renderer takes the piece: no labels.
+    assert head == ["procedure TPD_CODE_PREFIX_0B;", "begin"]
     assert "assembler;" not in piece
     assert "code-referenced Pascal short string at 5186h" not in text
     assert max(len(line) for line in text.splitlines()
@@ -4647,7 +4656,8 @@ def test_data_base_pad_covers_hidden_file_io(bombki_text, otchlan_text):
     # (5902h/5A02h) renders implicitly, so no file operand is named.
     assert "WriteLn('" in otchlan_text
     assert "WriteLn(G5A02" not in otchlan_text
-    assert "  G00C4: Integer;" in otchlan_text  # layout unchanged either way
+    # (G00C4 is a System.RandSeed view in the host unit, see
+    # test_otchlan_host_aliases_the_system_randseed_cells.)
     assert not _visible_file_io([], [[_Line("  G01D6 := 11;", stmt=True)]])
     assert _visible_file_io([], [[_Line("  Writeln(T, S);", stmt=True)]])
     assert not _visible_file_io(
@@ -7010,9 +7020,6 @@ def test_body_crt_statements_emit(bombki_text, bombki_bundle):
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
-    text = bombki_text
-    assert "  ClrScr;" not in text.splitlines()
-    assert "  Delay(5000);" not in text.splitlines()
     bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
     stripped = [line.strip() for line in main.splitlines()]
@@ -7138,9 +7145,12 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
                 if re.match(r"^if ", line.strip()) and " or " not in line]
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
+    # 320 + 25 since the main procedures render through the unit
+    # renderer (the 16EF race chain); KUP PACZEK joins its `and`.
     assert (sum(line.count("G0564 = '") for line in if_lines)
-            + sum(line.count("G0564 <> '") for line in if_lines)) == 322 + 23
-    assert "if G0564 = 'KUP PACZEK' then begin" in found
+            + sum(line.count("G0564 <> '") for line in if_lines)) == 320 + 25
+    assert "  if (G0564 = 'KUP PACZEK') and (G021A >= 8) then begin" \
+        in text.splitlines()
     assert "if G0564 = 'LISTA' then begin" in found
     # Or-chain disjuncts never convert alone (their terminal jump
     # leaves any single-statement body): the F11A dispatch keeps
@@ -8091,9 +8101,9 @@ def test_no_bare_gotos_in_reconstruction(
 
     # The bundle render takes the unit renderer for main procedures
     # (structured where the main rows left lone gotos: 9 -> 3); the
-    # single-file render has no unit models and keeps its count.
+    # single-file output is the same file.
     assert count(bombki_bundle["BOMBKI.PAS"]) == 3
-    assert count(bombki_text) == 9
+    assert count(bombki_text) == 3
     # 140 before the counted-loop fusion; each of its 7 loops drops
     # its `goto T` and its `if ... then goto L` (see _fuse_for_loops);
     # the two unfused numeric twins (ADD4/BA4C) went back to asm (see
@@ -8101,8 +8111,7 @@ def test_no_bare_gotos_in_reconstruction(
     # its early rungs as `if S = 'x' then goto L09BE;` (see
     # _qualify_chunk_or_sites); the string or-of-ands headers add one
     # net (B799 -> B7B7, one more C55C exit).
-    assert count(otchlan_text) == 124
-    assert count(otchlan_bundle["OTCHLAN.PAS"]) == 109
+    assert count(otchlan_text) == 109
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -8157,9 +8166,13 @@ def test_no_multi_test_until_in_main(
              for line in text.splitlines()
              if re.match(r"^until \(.*\) and ", line.strip())]
     assert multi == []
+    # The main procedures render through the unit renderer, so
+    # their frame-local exits (L*) convert too.
     untils = [line.strip() for line in otchlan_text.splitlines()
-              if re.match(r"^until ", line.strip())]
-    assert untils == ["until (G0C36 = 'm') or (G0C36 = 'k');"]
+              if re.match(r"^until ", line.strip())
+              and not re.match(r"^until L\d+ ", line.strip())]
+    assert untils == ["until (G0C36 = 'm') or (G0C36 = 'k');",
+                      "until KeyPressed;"]
 
 
 def test_body_unit_calls_become_pascal_statements(bombki_bundle):
@@ -8719,7 +8732,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C71.PAS"][10] == "0"
     assert rows["_TPD1C71.PAS"][12:] == [
         "[PAS+OBJ", "==", "System", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2238", "585", "79.3"]
+    assert rows["BOMBKI.PAS"][:3] == ["2238", "551", "80.2"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     assert extra["System"][3:6] == ["-", "/", "3456"]
@@ -9655,29 +9668,22 @@ def test_byte_arrays_switch(bombki_bundle):
     assert "B024C: array[0..23] of Byte;" in old["TPD129D.PAS"]
 
 
-def test_otchlan_var_section_flavors(otchlan_bundle, otchlan_text):
-    """The single-file and bundle mains declare different var flavors.
+def test_otchlan_main_var_section(otchlan_bundle):
+    """The main program follows the bundle's carve.
 
-    A `--only-main` render has no host and derives the pre-entry's
-    own section (F0052 gap filler, G00C4 first). The bundle main
-    follows the carve: it declares the data prefix below the
-    measured System block (F0052) and a bridge over the System
-    span the record no longer owns (F0088); the cells the code
-    uses (G5888, ...) are published by the unit that owns them
-    and the main's implementation uses clause makes them visible.
-    Intended divergence, pinned here: the single-file render is a
-    self-contained preview, not a linkable part (see the comment
-    at the emission site in reconstruct()).
+    It declares the data prefix below the measured System block
+    (F0052) and a bridge over the System span the record no
+    longer owns (F0088); the cells the code uses (G5888, ...)
+    are published by the unit that owns them, and the main's
+    implementation uses clause makes them visible. (The
+    single-file output is this same file, see
+    cli._main_program_text.)
     """
-    assert "\nvar\n" in otchlan_text
-    assert "  F0052: array[0..113] of Byte;" in otchlan_text
-    assert "  G00C4: Integer;" in otchlan_text
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "\nvar\n" in main
     assert "  F0052: array[0..53] of Byte;" in main
     assert "  F0088: array[0..79] of Byte;" in main
     assert "  G5888 := P66A7(2) + 16;" in main
-
 
 def test_otchlan_host_declares_the_unowned_gap(otchlan_bundle):
     """The host declares the gap no unit owns.

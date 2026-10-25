@@ -8450,8 +8450,11 @@ def _elide_begin_end(items: List[_Line]) -> None:
 
 
 def _then_begin_merged(prev: str, cur: str) -> Optional[str]:
-    """`begin` fused onto a preceding `then` header, fitting 127 columns."""
-    if cur.strip() == "begin" and prev.rstrip().endswith("then") \
+    """`begin` fused onto a preceding `then`/`do` header, fitting 127 columns."""
+    if cur.strip() == "begin" \
+            and (prev.rstrip().endswith(" then")
+                 or prev.lstrip().startswith("for ")
+                 and prev.rstrip().endswith(" do")) \
             and len(prev + " begin") <= 127:
         return prev + " begin"
     return None
@@ -13061,14 +13064,11 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                         for line in group if line.stmt)
             progress(f"groups: {len(pre_groups)} pre-entry, "
                      f"{len(body_groups)} body, {stmts} statements")
-        # Without a host unit (the single-file render, or a bundle
-        # with no carved host) the main declares the pre-entry's own
-        # cells: a self-contained preview must read sanely. The
-        # bundle's main is carved against the host's record
-        # (`var_carve` above), so it stays varless where the units
-        # own the bytes - a `--only-main` render derives cells
-        # while the bundle main has no var section (a static test
-        # pins the intended divergence).
+        # Without a host unit (a library reconstruct() call, or a
+        # bundle with no carved host) the main declares the
+        # pre-entry's own cells. The bundle's main is carved against
+        # the host's record (`var_carve` above), so it stays varless
+        # where the units own the bytes.
         if global_unit is None and var_carve is None and var_items \
                 and var_items[0][1] == 0x52 \
                 and not _visible_file_io(pre_groups, body_groups):

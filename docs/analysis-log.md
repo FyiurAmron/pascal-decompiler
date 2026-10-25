@@ -9666,3 +9666,27 @@ and (25, 0) throughout and are omitted.
   raw TPDR1BAE 1414 -> 1297, 0 masked diffs in every segment; BOMBKI
   17 of 19, asm 585 -> 551, byte-perfect. The slow suite fails only
   the 9 pins already stale at 3c5cabb.
+
+- `--only-main` is the bundle's main file 2026-10-25. The CLI builds
+  the whole bundle and writes only its main program
+  (cli._main_program_text; TPUs and TP 5.5 inputs, which the bundle
+  does not take, still go through reconstruct()). The bombki_text and
+  otchlan_text fixtures are the bundle's main files. The single-file
+  render had no unit models, so the unit renderer could not take its
+  procedures and the main-only rows carried it alone; it did not
+  compile for BOMBKI either (measured 2026-10-25 against
+  `tools/tp70`). What the bundle main had lost against it:
+  the 7 OTCHLAN global-counter `for` loops, which only the main rows'
+  _fuse_for_loops spelled. The unit renderer gains attempt_for_global
+  (probes PGLOB/PGBYT/PGDWN/PGBDY in probes/py/forglobal_probe.py,
+  forword_probe.py: `V := A ; jmp T ; L: inc/dec V ; T: body ;
+  cmp V, B ; jne L`), kept out of the frame-local `for` books
+  (_frame_fors), and `for ... do` headers take `begin` on their line
+  like `then` headers. Bundle output: OTCHLAN main asm 12359 -> 12331
+  lines, 0 masked diffs in every segment; BOMBKI byte-perfect.
+  Statement lines may use TPC's full 127 columns (probe LL), and the
+  test now allows that. Main-only rows the bundle path no longer
+  reaches on either artifact (output identical with each disabled):
+  _qualify_chunk_{bareread,byteexpr,exit_pairs,lsubcall,strread,
+  wordmul,wordsub}_sites, _qualify_longdiv_sites, _qualify_read_sites.
+  Smoke (full bundle path now): BOMBKI 5.2s, OTCHLAN 11.9s.
