@@ -626,6 +626,7 @@ class _SpanCtx:
     # the local-counter `for` row (see attempt_for_local); the
     # caller turns it off when its frame books do not balance.
     frame_ws: List[int] = field(default_factory=lambda: [0])
+    chain_temps: List[Tuple[int, int]] = field(default_factory=list)
     # string-expression workspace levels the committed rows
     # need (see _string_chain_levels): TPC allocates one
     # 0x100-byte temp per level below the declared frame, so
@@ -1412,6 +1413,20 @@ def _soften_abort(attempt):
         got = attempt(pos)
         return "next" if got == "abort" else got
     return attempt_soft
+
+
+def _chain_temps_land(ctx: "_SpanCtx", sub_sp: int) -> bool:
+    """Whether TPC rebuilds the span's string-chain temps where they are.
+
+    A chain at level 1 puts its temp at `declared + 256`, and the
+    frame is `declared + 256 * ws` (probes CHAIN/COPY in
+    probes/py/frm_probe.py), so a converted chain's recorded temp
+    depth must be `sub_sp - 256 * (ws - 1)` (a 2-byte slack covers
+    the result-slot variant). No workspace needs no check.
+    """
+    ws = ctx.frame_ws[0]
+    return all(depth >= sub_sp - 256 * (ws - 1) - 2
+               for depth, _ in ctx.chain_temps) if ws else True
 
 
 def _frame_fors(shapes) -> List[Tuple]:
@@ -3053,6 +3068,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         consumed.update(range(pos, stop))
         ctx.frame_ws[0] = max(ctx.frame_ws[0],
                               _string_chain_levels(parts))
+        ctx.chain_temps.append((temp, _string_chain_levels(parts)))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
         return ("commit", stop)
@@ -3212,6 +3228,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         consumed.update(range(pos, stop))
         ctx.frame_ws[0] = max(ctx.frame_ws[0],
                               _string_chain_levels(parts))
+        ctx.chain_temps.append((temp, _string_chain_levels(parts)))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
         return ("commit", stop)
@@ -7072,14 +7089,15 @@ def scan_pre_entry_spans(
                     helpers, all_starts, callee_rets, code_units or {},
                     pseudo_para, make_ctx)
                 # A string workspace (frame_ws) sizes the frame right
-                # but places TPC's own statement temps one level
-                # off where the original body used a deeper level
-                # than any converted statement needs (OTCHLAN 013A:
+                # only when the converted chains' temps land where
+                # TPC puts them: the first level sits 256 bytes above
+                # the frame bottom per level the source needs. Where
+                # the original body used a deeper level than any
+                # converted statement needs (OTCHLAN 013A:
                 # `G15DA := G15DA + L282` at bp-21Eh rebuilds at
-                # bp-31Eh), so a shell with one stays in its raw
-                # wrapper.
+                # bp-31Eh), the shell stays in its raw wrapper.
                 if not isinstance(conv, str) and conv.funct is None \
-                        and not conv.ctx.frame_ws[0]:
+                        and _chain_temps_land(conv.ctx, sub_sp):
                     out.append(PreEntrySpan(
                         start, end, run_start, tuple(run),
                         tuple(conv.source_ids),

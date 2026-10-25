@@ -1520,12 +1520,12 @@ def _pre_entry_unit_scan(data, analysis):
     # locals, probes/py/nearframe_probe.py) adds the spans whose only
     # shapes needed their locals named.
     ("OTCHLAN.EXE", 39,
-     [0x0005, 0x00B1, 0x013A, 0x04E2, 0x095B, 0x130D, 0x14DE, 0x1AD5,
+     [0x0005, 0x00B1, 0x013A, 0x04E2, 0x095B, 0x0A41, 0x130D, 0x14DE, 0x1AD5,
       0x2440, 0x30E2, 0x3255, 0x35D2, 0x389D, 0x396E, 0x3D40, 0x3EED,
       0x40B0, 0x486F, 0x4919, 0x4CBD, 0x6B23, 0x76D7, 0x7A33, 0x7D85,
       0x7E85, 0x7F44, 0x8172, 0x899E, 0x8BBA, 0x8DE0, 0x9029, 0x92BA,
       0x9537, 0x9B08],
-     {("no-native-shape", 2), ("literal-run-owned-elsewhere", 1),
+     {("no-native-shape", 1), ("literal-run-owned-elsewhere", 1),
       ("unit-emit", 2)}),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
@@ -12946,12 +12946,12 @@ def test_begin_piece_pools_its_leading_records_through_dead_statements(
     import re
     text = otchlan_bundle["OTCHLAN.PAS"]
     block = _procedure_holding(text, "{ code at 7A33h..7D4Fh }")
-    head = block.split("asm", 1)[0]
-    # The unit renderer pools the run itself (_run_pool_lines; the
-    # main rows' note line is theirs).
-    assert head.count("if False then Write(") == 6
-    assert "if False then Write('txrest');" in head
-    assert "db " not in head
+    # The whole shell converts (probes/py/nearframe_probe.py), and
+    # the live statements name the run's records in order, so no
+    # dead pool is needed (_run_pool_lines pools only when they
+    # do not): the literals ride the statements themselves.
+    assert "L22 := 'txrest' + L22;" in block
+    assert "db " not in block.split("repeat", 1)[0]
     assert "push bp" not in block and "pop bp" not in block
 
 

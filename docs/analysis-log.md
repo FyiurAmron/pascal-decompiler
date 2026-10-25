@@ -9698,3 +9698,20 @@ and (25, 0) throughout and are omitted.
   470 lines of reconstruct.py). Their statements render through the
   unit renderer's shared rows; the gates in the slow BOMBKI link test
   count the same sites through _qualify_shape_sites.
+  Shells with a string workspace (same day). The whole-shell
+  conversion skipped every span whose chains needed a frame workspace
+  level (frame_ws), which held back OTCHLAN 4CBD, 9537, 9B08, 0A41:
+  the guard was too coarse. What 013A showed is narrower: a converted
+  chain whose temp the original body placed deeper than TPC will
+  (`G15DA := G15DA + L282` at bp-21Eh rebuilds at bp-31Eh, 013A has
+  frame 31Eh with ws=1) shifts every access. The rule now is
+  _chain_temps_land: each recorded chain temp must sit at or above
+  `sub_sp - 256 * (ws - 1)` (2-byte slack), measured over the 34
+  OTCHLAN and BOMBKI workspace spans (probes CHAIN/COPY in
+  probes/py/frm_probe.py give the 256-per-level layout). 013A stays a
+  raw wrapper; 4CBD, 9537, 9B08 and 0A41 convert. Verified by link:
+  OTCHLAN 34 of 39 main procedures through the unit renderer, 0 masked
+  diffs in every segment; raw System calls in the main 1297 -> 1037,
+  asm lines 12331 -> 11011 (18.8% Pascal); BOMBKI byte-perfect, 17 of
+  19. Slow suite unchanged (8, all stale before this work). Smoke:
+  BOMBKI 4.9s, OTCHLAN 11.3s.

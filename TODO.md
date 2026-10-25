@@ -15,11 +15,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
   model and the soft-abort retry, then retire the main-only rows one
   by one against the per-segment metrics. Done: convert_span shared,
   run pooling, ratchet, the route is the default, whole near shells
-  (BOMBKI 17/19, OTCHLAN 30/39 main procedures), `--only-main` emits
-  the bundle's main file. Next: delete the main-only rows the bundle
-  no longer reaches (list in `docs/analysis-log.md` 2026-10-25), then
-  shells needing a string workspace level (013A class) and unit-emit
-  288C/A803.
+  (BOMBKI 17/19, OTCHLAN 34/39 main procedures), `--only-main` emits
+  the bundle's main file, the main-only rows the bundle no longer
+  reached are deleted. Next: OTCHLAN 013A (a chain temp the original
+  placed one level deeper), 0399 (no native shape), 288C/A803 (unit
+  emit), 13E0 (run owned elsewhere), BOMBKI 073C/36F4; then the
+  remaining main-only rows go as each procedure moves.
 - Refresh the stale OTCHLAN slow pins (failing since before 3c5cabb;
   list in `docs/analysis-log.md` 2026-10-25): each needs a look at
   whether the render is right before its pin moves.
