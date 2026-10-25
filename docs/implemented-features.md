@@ -2620,6 +2620,47 @@ byte-identical to the original. The OTCHLAN bundle previously
 carried the head as a phantom TPD1CDD code segment; the link
 test pins its absence and the data equality.
 
+## Main string evidence and linked low tables (TP 7.0)
+
+The capacity sweep behind sized strings reads the main program's
+pre-entry procedure spans as well as its body and the unit spans,
+each span disassembled with only its own relocations. Statement
+copies there evidence global capacities like any unit site: the
+six `G00DC := '...'` copies inside 0x4CBD size G00DC to
+string[100]. A byte reference strictly inside a string's characters
+(`mov al, [0xdd]` is `G00DC[1]`) is an element read and does not
+veto the capacity; word and dword static references still do.
+An evidenced capacity also shaves an open 256-byte string cell:
+`_carve_string_cells` declares `string[capacity]` at the cell base
+and fills the tail, so every offset after it stays put.
+
+The absolute-table sweep (`sweep_absolute_tables`) reaches the
+main renderer through `scan_pre_entry_spans`: linked typed
+constants below the variable block are named through the shared
+TPDLOW unit (`TPDLOW.Low.K0000[...]`, `K002E`, `K005B`), and the
+main program's uses clause lists TPDLOW when it names one. The
+main's pre-entry procedures resolve the same string, data-table,
+record and pointer layouts as physical units, so a chain like
+17C6's direction expression renders with the same table views.
+
+String-expression rows accept a scaled table or pointer-table
+source inside `Copy` (`Copy(G1229[I], 1, 4)`), and a pushed
+copy index/count may come from a frame or global cell with an
+adjustment (`mov al, [bp-N]; xor ah, ah [; inc/dec ax |
+add/sub ax, C]; push ax`), which is how TPC lowers
+`Copy(S, 1, Length(S) - 1)`. `str_far_assign` renders
+`A := 'literal'` into a far string `var` parameter
+(`les di, [bp+N]; push es; push di; mov ax, 0FFh; push ax;
+call` the bounded-copy core).
+
+A physical-unit span whose committed string chains do not land
+where TPC allocates their workspace (`_chain_temps_land`) is
+re-rendered once with the chain rows pooled as asm. Raw asm that
+keeps a higher frame level then retains the full pad, so the
+compiler's workspace and the original frame agree byte-for-byte;
+without the retry a tail `Copy` rebuilt its result at bp-318h
+where the source had bp-218h.
+
 ## Probe archive
 
 - The archived compiler probes under `probes/py/` pass a full

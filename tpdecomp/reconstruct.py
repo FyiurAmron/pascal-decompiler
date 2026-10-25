@@ -6338,6 +6338,14 @@ def _asm_groups(data: bytes,
                 unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
                 bridge_ifaces: Optional[
                     Dict[Tuple[int, int], Tuple]] = None,
+                string_caps: Optional[Dict[int, int]] = None,
+                table_layouts: Optional[Dict[int, Tuple[int, int, str,
+                                                           Optional[int]]]] = None,
+                pointer_layouts: Optional[Dict[int, Dict[int, Tuple[str,
+                                                                     Optional[int]]]]] = None,
+                record_layouts: Optional[Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
+                low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
+                low_unit: Optional[str] = None,
                 ) -> Tuple[List[List[_Line]], List[List[_Line]],
                            Dict[int, str]]:
     """(pre-entry chunk groups, body groups, param headers).
@@ -6366,7 +6374,13 @@ def _asm_groups(data: bytes,
                                     sigs, arrays, skip,
                                     unit_ifaces=unit_ifaces,
                                     bridge_ifaces=bridge_ifaces,
-                                    no_cut=no_cut)
+                                    no_cut=no_cut,
+                                    string_caps=string_caps,
+                                    table_layouts=table_layouts,
+                                    pointer_layouts=pointer_layouts,
+                                    record_layouts=record_layouts,
+                                    low_tables=low_tables,
+                                    low_unit=low_unit)
         except _UncutParam as uncut:
             if uncut.starts <= no_cut:
                 raise RuntimeError("parameterized span cut did not "
@@ -6393,6 +6407,14 @@ def _asm_groups_once(data: bytes,
                      bridge_ifaces: Optional[
                          Dict[Tuple[int, int], Tuple]] = None,
                      no_cut: FrozenSet[int] = frozenset(),
+                     string_caps: Optional[Dict[int, int]] = None,
+                     table_layouts: Optional[Dict[int, Tuple[int, int, str,
+                                                                Optional[int]]]] = None,
+                     pointer_layouts: Optional[Dict[int, Dict[int, Tuple[str,
+                                                                          Optional[int]]]]] = None,
+                     record_layouts: Optional[Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
+                     low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
+                     low_unit: Optional[str] = None,
                     ) -> Tuple[List[List[_Line]], List[List[_Line]],
                                Dict[int, str]]:
     """One _asm_groups attempt; `goto_skip` leaves heads as bytes.
@@ -6883,7 +6905,11 @@ def _asm_groups_once(data: bytes,
             split.body, code_units=code_units,
             unit_entries=unit_entries, sigs=sigs,
             protected_literals=referenced, recovered=pre_recovered,
-            ifaces=bridge_ifaces or unit_ifaces)
+            ifaces=bridge_ifaces or unit_ifaces,
+            string_caps=string_caps, table_layouts=table_layouts,
+            pointer_layouts=pointer_layouts,
+            record_layouts=record_layouts,
+            low_tables=low_tables, low_unit=low_unit)
         # The default route cuts and declares the ret-N spans
         # _param_cut_ends accepts; the splice takes one of those
         # only whole-shell (its own header and frame), never inside
@@ -12250,6 +12276,13 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     Dict[int, Tuple[int, int,
                                     Tuple[Tuple[int, str, Optional[int]],
                                           ...]]]] = None,
+                string_caps: Optional[Dict[int, int]] = None,
+                table_layouts: Optional[Dict[int, Tuple[int, int, str,
+                                                           Optional[int]]]] = None,
+                pointer_layouts: Optional[Dict[int, Dict[int, Tuple[str,
+                                                                     Optional[int]]]]] = None,
+                low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
+                low_unit: Optional[str] = None,
                 drop_padding: Optional[bool] = None,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
@@ -12379,7 +12412,11 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             var_names, progress,
             unit_entries, sigs,
             arrays=arrays, unit_ifaces=unit_ifaces,
-            bridge_ifaces=bridge_ifaces)
+            bridge_ifaces=bridge_ifaces,
+            string_caps=string_caps, table_layouts=table_layouts,
+            pointer_layouts=pointer_layouts,
+            record_layouts=record_layouts,
+            low_tables=low_tables, low_unit=low_unit)
         # Statement conversion and chunking orphan labels: drop
         # definitions no emitted line references before anything
         # reads declarations or emits text below.
@@ -12440,6 +12477,11 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             if use_name not in seen_uses:
                 seen_uses.add(use_name)
                 use_names.append(use_name)
+        if low_tables and low_unit and low_unit not in seen_uses:
+            # The main names the linked typed constants through
+            # the shared data unit (see scan_pre_entry_spans).
+            seen_uses.add(low_unit)
+            use_names.append(low_unit)
         out.append("uses " + ", ".join(use_names) + ";")
     if pre_groups or len(body_groups) > 1:
         # One statement part cannot hold the whole code (TPC rejects it with

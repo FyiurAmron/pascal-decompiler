@@ -1181,7 +1181,10 @@ def test_near_jump_to_label_is_emitted_as_data():
 def test_large_executable_chunk_procedures_fit_metric(name):
     data = (Path(__file__).parent / name).read_bytes()
     text = reconstruct(data, name)
-    assert "procedure TPD_CODE_PREFIX_00;" in text
+    headers = {"BOMBKI.EXE": "procedure TPD_CODE_PREFIX_00;",
+               "OTCHLAN.EXE":
+                   "procedure TPD_CODE_PREFIX_00(const A0: string);"}
+    assert headers[name] in text
     pre, body, _ = _asm_groups(data)
     assert pre
     for group in pre + body:
@@ -1626,11 +1629,10 @@ def test_bundle_resolves_p_calls():
 
     396E's `P30E2` sites resolve into piece calls (see
     test_splice_resolves_p_calls_into_tpd_piece_calls): no
-    `P30E2(` reference survives. (The TPDECOMP_MAIN_PROCS_AS_UNITS
-    flag selects the archived pseudo-unit route, which also
-    carries the `(A0: Integer)` splice headers; the shipped
-    driver ignores it.) Slow: full reconstruct_bundle without
-    linking.
+    `P30E2(` reference survives. 30E2's span is spliced whole
+    (PREFIX_0D), so its six callers name the Boolean procedure
+    directly and no `+ 31h` offset survives. Slow: full
+    reconstruct_bundle without linking.
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
@@ -1638,11 +1640,10 @@ def test_bundle_resolves_p_calls():
     text = bundle["OTCHLAN.PAS"]
     text = text.decode("latin1") if isinstance(text, bytes) else text
     assert "P30E2(" not in text
-    # Six `+ 31h` calls land across the default route (30E2's
-    # own callers plus one unrelated piece whose run happens to
-    # share the size).
-    assert len(re.findall(
-        r"call TPD_CODE_PREFIX_[0-9A-F]{2} \+ 31h", text)) == 6
+    assert not re.findall(
+        r"call TPD_CODE_PREFIX_[0-9A-F]{2} \+ 31h", text)
+    assert "procedure TPD_CODE_PREFIX_0D(A0: Boolean);" in text
+    assert len(re.findall(r"TPD_CODE_PREFIX_0D\(", text)) >= 6
 
 def test_pre_entry_splice_applies_boundary_relaxed_spans(
         bombki_analysis):
@@ -4053,12 +4054,12 @@ def test_unit_string_chain_game_sites():
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     text = bundle["TPD0D57.PAS"]
     assert "function P6912(A1: Word): string;" in text
-    assert ("G15DA := G15DA + "
-            "P6912(L1026) + ';';") in text
+    assert ("G15DA := Concat(G15DA, "
+            "P6912(L1026), ';');") in text
     assert "G457B[L1038 - 200]" in text
     assert "L824 := P6912(" in text
-    assert ("G14DA := G14DA + "
-            "P6912(") in text
+    assert ("G14DA := Concat(G14DA, "
+            "P6912(L776), ';');") in text
     assert ("TPD13ED.P3466('targowanie', "
             "L1572, L1573);") in text
     assert ("procedure P3466(A0: string; var A1: Byte; "
@@ -4067,13 +4068,15 @@ def test_unit_string_chain_game_sites():
     # The measured standard pair renders implicitly.
     assert ("WriteLn('[', "
             "P6779(L260, 1)") in text
-    # 13ED's 40-element 1-based record table is carved at its
-    # actual base; folded field arms subtract the folded element.
-    assert "G31EA[L257 - 1].F0002" in bundle["TPD13ED.PAS"]
-    assert "G31EA[L259 - 1].F0002" in bundle["TPD13ED.PAS"]
-    assert ("G31EA[0].F0002 := 'miecze';"
+    # 13ED's 40-element record table declares naturally 1-based
+    # at ds:31EA (the code's own element numbering), so indexed
+    # arms use the index unchanged.
+    assert "G31EA: array[1..40] of T31EA;" in bundle["TPD0D57.PAS"]
+    assert "G31EA[L257].F0002" in bundle["TPD13ED.PAS"]
+    assert "G31EA[L259].F0002" in bundle["TPD13ED.PAS"]
+    assert ("G31EA[1].F0002 := 'miecze';"
             in bundle["TPD13ED.PAS"])
-    assert "G31EA[L1 - 1].F0001" in bundle["TPD13ED.PAS"]
+    assert "G31EA[L1].F0001" in bundle["TPD13ED.PAS"]
 
 
 @pytest.mark.slow
@@ -4103,8 +4106,8 @@ def test_55ca_pointer_table_and_far_params():
     assert ("G3048[G31E4]^.F0000 := "
             "L802;") in text
     assert ("G3048[G31E4]^.F0009 := "
-            "G3048[G31E4]^.F0009 + "
-            "P6912(G31DC) + ';';") in text
+            "Concat(G3048[G31E4]^.F0009, "
+            "P6912(G31DC), ';');") in text
     assert "P1A17('wstep' + L286);" in text
     assert ("P1F34(P6912(G31DC), 1, 1, "
             "L1058);") in text
@@ -4196,33 +4199,34 @@ def test_boolean_call_condition_game_sites():
 
 @pytest.mark.slow
 def test_folded_record_table_game_site():
-    """OTCHLAN 17C6:0721 uses the folded 0x46D0 record table.
+    """OTCHLAN 17C6:0721 uses the 0x46D0 record table.
 
     The initialization loop and direct field writes address
-    one stride before the actual base, so the sweep declares
-    the 210-element array at 0x46D0 and the scaled/direct
-    record rows name its fields. Text writes come through
-    the direct string row and the scaled record-string row;
-    word constants use the record field row. Probe R3 in
-    probes/py/recordfold_probe.py pins the 1-based 15-byte
-    record lowering. The span now converts and the unit
-    converts whole (parked full on its absolute data view).
+    the table from its own lower bound, so the sweep declares
+    the 210-element array naturally 1-based at 0x46D0 and the
+    scaled/direct record rows name its fields unchanged. Text
+    writes come through the direct string row and the scaled
+    record-string row; word constants use the record field
+    row. Probe R3 in probes/py/recordfold_probe.py pins the
+    1-based 15-byte record lowering. The span converts and
+    the unit converts whole (parked full on its absolute data
+    view).
     """
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     text = bundle["TPD17C6.PAS"]
     assert "Partial reconstruction" not in text
-    assert "G46D0[L1 - 1].F0006 := 'ks332;';" in text
-    assert "G46D0[0].F0002 := 4;" in text
-    assert "G46D0[0].F0006 := 'ky348;';" in text
+    assert "G46D0[L1].F0006 := 'ks332;';" in text
+    assert "G46D0[1].F0002 := 4;" in text
+    assert "G46D0[1].F0006 := 'ky348;';" in text
     assert "G46D0[67].F0004 := 70;" in text
     host = bundle["TPD0D57.PAS"]
-    assert "G46D0: array[0..209] of T46D0;" in host
+    assert "G46D0: array[1..210] of T46D0;" in host
     assert "F0006: string[8];" in host
     assert "G4966: Integer;" not in host
     main = bundle["OTCHLAN.PAS"]
-    assert ("G46D0[44].F0002 := "
+    assert ("G46D0[45].F0002 := "
             "G58AC + 1;") in main
 
 
@@ -4251,12 +4255,12 @@ def test_unit_1ad0_expression_chain_game_site():
     assert "TPDLOW" in text
     assert "W5870" not in text
     assert "G5870 := G5870 + 1;" in text
-    assert ("G46D0[L1281 - 1].F0006 := "
+    assert ("G46D0[L1281].F0006 := "
             "TPDLOW.Low.K0000[G586A] + TPDLOW.Low.K002E[G586C] + "
             "L1024 + TPDLOW.Low.K005B[G5870] + ';';") in text
-    assert ("if G46D0[L1281 - 1].F0006 = 'le345;' then begin"
+    assert ("if G46D0[L1281].F0006 = 'le345;' then begin"
             in text)
-    assert ("G46D0[L1281 - 1].F0006 := 'ld345;';" in text)
+    assert ("G46D0[L1281].F0006 := 'ld345;';" in text)
 
 
 def test_scrub_var_evidence_keeps_honest():
@@ -8103,7 +8107,10 @@ def test_no_bare_gotos_in_reconstruction(
     # _qualify_chunk_or_sites); the string or-of-ands headers add one
     # net (B799 -> B7B7, one more C55C exit).
     # 75 since A803 and the other large procedures convert whole.
-    assert count(otchlan_text) == 75
+    # The pre-entry capacity sweep made six `if ... then G00DC :=
+    # '...'` statements native; four of their early-exit jumps stay
+    # bare gotos (the chain's raw tail has no early-exit spelling).
+    assert count(otchlan_text) == 79
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -8269,7 +8276,11 @@ def test_otchlan_bundle_splits_cyclic_units(otchlan_bundle):
     # edge (the mutual 0D57 call, the host's data) rides its
     # implementation section: no interface cycle survives.
     assert "uses" not in iface_user.split("implementation")[0]
-    assert "uses TPD0D57" in iface_user.split("implementation")[1]
+    impl_uses = next(line for line in
+                     iface_user.split("implementation")[1].splitlines()
+                     if line.startswith("uses "))
+    assert "TPD0D57" in impl_uses.removeprefix("uses ").rstrip(";") \
+        .split(", ")
     follower = bundle["TPD17C6.PAS"]
     assert "uses TPD0D57, TPD13ED, Crt, TPD1BAE" in follower
     # Every uses clause names each unit once: no circular
@@ -13307,3 +13318,52 @@ def test_real_parser_reads_leaf_operands():
         helpers, {}, "", {}, (), (), (0x100,), {}, {}, {}, 0x1BAE,
         -1, 0x100, 0x120, {}, {}, slots=slots)
     assert ("A0 * A1", 7, 1) in _real_parses(ctx, body, 0)
+
+
+def test_string_capacity_sweep_reads_pre_entry_spans(otchlan_data,
+                                                     otchlan_analysis):
+    """Pre-entry procedure spans evidence global string capacities.
+
+    The main's own body never assigns G00DC directly: the six
+    `G00DC := '...'` copies live in the pre-entry span at 0x4CBD,
+    and a byte element read at ds:00DD (`G00DC[1]`) must not be
+    mistaken for an overlay. G1270's bounded copy then sizes an
+    open-string cell down to string[70] (see the carve test).
+    """
+    from tpdecomp.unit_reconstruct import sweep_string_capacities
+    _, split, _, _, relocs = otchlan_analysis
+    caps = sweep_string_capacities(
+        otchlan_data, [0xD57], list(split.body), split.pre_entry,
+        frozenset(relocs))
+    assert caps.get(0x00DC) == 100
+    assert caps.get(0x1270) == 70
+
+
+def test_carved_string_cell_shrinks_to_capacity():
+    """An evidenced capacity shaves an open string cell, tiling exact.
+
+    `_carve_string_cells` keeps every following offset in place by
+    filling the tail (the declaration shrinks, the layout does not).
+    """
+    from tpdecomp.unit_reconstruct import _carve_string_cells
+    items = [("string", 0x1270, 256), ("filler", 0x1370, 16)]
+    carved = _carve_string_cells(items, {0x1270: 70})
+    assert carved == [("string", 0x1270, 71),
+                      ("filler", 0x12B7, 185),
+                      ("filler", 0x1370, 16)]
+
+
+def test_otchlan_main_names_linked_low_tables(otchlan_bundle):
+    """Main pre-entry chains name the shared TPDLOW typed constants.
+
+    TPD17C6 already renders its direction chain through
+    TPDLOW.Low.K0000/K002E/K005B; the main's spliced procedures use
+    the same views (PREFIX_24), so the program's uses clause must
+    expose TPDLOW directly.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    uses = next(line for line in text.splitlines()
+                if line.startswith("uses "))
+    assert "TPDLOW" in uses.removeprefix("uses ").rstrip(";").split(", ")
+    assert "TPDLOW.Low.K0000[" in text
+    assert "TPDLOW.Low.K005B[" in text

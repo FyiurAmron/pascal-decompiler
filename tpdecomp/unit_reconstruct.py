@@ -627,6 +627,12 @@ class _SpanCtx:
     allow_for: bool = True
     # the local-counter `for` row (see attempt_for_local); the
     # caller turns it off when its frame books do not balance.
+    allow_temps: bool = True
+    # string-expression chain rows that make TPC allocate a
+    # frame workspace (see _string_chain_levels); the caller
+    # turns it off when raw asm still reserves deeper levels,
+    # so the compiler's workspace cannot land where the rows
+    # recorded theirs.
     frame_ws: List[int] = field(default_factory=lambda: [0])
     chain_temps: List[Tuple[int, int]] = field(default_factory=list)
     # string-expression workspace levels the committed rows
@@ -3221,6 +3227,23 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if entry is None or entry[1] not in ("word", "integer"):
                 return None
             return entry[0]
+        if kind == "adj":
+            space, ident, adjust, cell = val
+            if space == "local":
+                entry = ctx.frame_locals.get(ident)
+                if entry is None or entry[1] != cell:
+                    return None
+                name = entry[0]
+            else:
+                var = ctx.variables.get(ident)
+                if var is None or var[1] != cell:
+                    return None
+                name = f"{ctx.prefix}{var[0]}"
+            if adjust > 0:
+                return f"{name} + {adjust}"
+            if adjust < 0:
+                return f"{name} - {-adjust}"
+            return name
         var = ctx.variables.get(val)
         if var is None or var[1] not in ("word", "integer"):
             return None
@@ -3499,7 +3522,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for part in parts:
             if part[0] == "copyfn":
                 _, src, idx, cnt = part
-                src_text = _str_src_text(src[0], src[1])
+                if src[0] == "table":
+                    src_text = _table_source_text(ctx, src)
+                elif src[0] == "ptable":
+                    src_text = _ptr_table_text(ctx, src)
+                else:
+                    src_text = _str_src_text(src[0], src[1])
                 idx_text = _index_text(idx[0], idx[1])
                 cnt_text = _index_text(cnt[0], cnt[1])
                 if src_text is None or idx_text is None \
@@ -3584,6 +3612,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     return "next"
         if not _temp_scratch_free(temp, stop) \
                 and not _temp_dead_slot(temp, pos, stop):
+            return "next"
+        if not ctx.allow_temps:
             return "next"
         consumed.update(range(pos, stop))
         ctx.frame_ws[0] = max(ctx.frame_ws[0],
@@ -3744,6 +3774,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         if not _temp_scratch_free(temp, stop) \
                 and not _temp_dead_slot(temp, pos, stop):
+            return "next"
+        if not ctx.allow_temps:
             return "next"
         consumed.update(range(pos, stop))
         ctx.frame_ws[0] = max(ctx.frame_ws[0],
@@ -4241,6 +4273,59 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
+
+    def attempt_str_far_assign(pos):
+        # `A := 'literal'` where A is a far string `var`
+        # parameter: the literal arm, then `les di, [bp+N] ;
+        # push es ; push di`, the open-string maxlen 0xFF and the
+        # bounded-copy call (the shape PREFIX_14 repeats; the
+        # parameter slot recovered as `var string`).
+        first = instructions[pos]
+        try:
+            src = str_chain_arm(instructions, pos)
+        except Exception:
+            src = None
+        if src is None or src[0] != "lit":
+            return "next"
+        stop = pos + 3
+        if stop + 5 > len(instructions):
+            return "next"
+        les, push_es, push_di, mov_ax, push_ax = \
+            instructions[stop:stop + 5]
+        if les.reloc or les.raw[:2] != b"\xc4\x7e" or len(les.raw) != 3 \
+                or push_es.raw != b"\x06" or push_es.reloc \
+                or push_di.raw != b"\x57" or push_di.reloc \
+                or mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+                or mov_ax.reloc or push_ax.raw != b"\x50" \
+                or push_ax.reloc:
+            return "next"
+        stop += 5
+        if stop >= len(instructions):
+            return "next"
+        call = instructions[stop]
+        if call.mnemonic != "lcall" or call.far_call is None:
+            return "next"
+        shape = ctx.helpers.get(call.far_call[1])
+        if shape is None or shape.name != "str_insert":
+            return "next"
+        maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+        if maxlen != 0xFF:
+            return "next"
+        depth = int.from_bytes(les.raw[2:3], "little", signed=True)
+        slot = next((s for s in ctx.slots
+                     if s.offset == depth and s.is_var), None)
+        name = _far_param_name(ctx, depth)
+        if slot is None or slot.typename != "string" or name is None:
+            return "next"
+        literal = ctx.record_text.get(src[1])
+        if literal is None or not note_literal(src[1]):
+            return "next"
+        statement = f"  {name} := {_pas_string_literal(literal)};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop + 1))
+        found.flats[first.addr] = (instructions[stop].end, [statement])
+        return ("commit", stop + 1)
 
     def _frame_string(depth: int) -> Optional[Tuple[str, str]]:
         # A frame-tier string operand spelling (see
@@ -7195,6 +7280,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("long_if", attempt_long_if),
         ("long_far", attempt_long_far),
         ("str_assign", attempt_str_assign),
+        ("str_far_assign", attempt_str_far_assign),
         ("lea_assign", attempt_lea_assign),
         ("indexed_assign", attempt_indexed_assign),
         ("record_str_assign", attempt_record_str_assign),
@@ -7709,6 +7795,14 @@ def scan_pre_entry_spans(
         protected_literals: Set[int] = frozenset(),
         recovered: Optional[Dict[int, Tuple[Tuple, int]]] = None,
         ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
+        string_caps: Optional[Dict[int, int]] = None,
+        table_layouts: Optional[Dict[int, Tuple[int, int, str,
+                                                   Optional[int]]]] = None,
+        pointer_layouts: Optional[Dict[int, Dict[int, Tuple[str,
+                                                             Optional[int]]]]] = None,
+        record_layouts: Optional[Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
+        low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
+        low_unit: Optional[str] = None,
         ) -> PreEntryScan:
     """Run the unit statement backend over near pre-entry procedures.
 
@@ -7897,15 +7991,37 @@ def scan_pre_entry_spans(
             continue
         run_records = {offset: record_text[offset] for offset in run}
 
+        span_variables = variables
+        span_tables = table_layouts or {}
+        if low_tables:
+            # Linked typed constants below the var block (see
+            # sweep_absolute_tables): the shared unit declares
+            # them as K views, and the main names them through
+            # TPDLOW exactly like a demoted guest does.
+            span_variables = dict(variables)
+            span_tables = dict(span_tables)
+            for low_base, low_layout in low_tables.items():
+                low_name = f"K{low_base:04X}" if low_unit is None \
+                    else f"{low_unit}.Low.K{low_base:04X}"
+                span_variables.setdefault(low_base, (low_name, "table"))
+                span_tables.setdefault(
+                    low_base, (low_layout[0], low_layout[1],
+                               "string", low_layout[1] - 1))
+
         def make_ctx(locals_map, frame_caps, b_start, b_end, b_slots,
                      _run=tuple(run), _records=run_records):
             return _SpanCtx(
-                helpers, variables, "", _records, _run,
+                helpers, span_variables, "", _records, _run,
                 tuple(run_ranges), all_starts, entry_maps, entry_maps,
                 code_units or {}, system_seg, pseudo_para, b_start, b_end,
                 sigs or {}, arrays, param_map, b_slots,
                 frame_locals=locals_map, frame_caps=frame_caps,
-                far_arity=far_arity, far_funcs=far_funcs)
+                far_arity=far_arity, far_funcs=far_funcs,
+                string_caps=string_caps or {},
+                table_layouts=span_tables,
+                pointer_layouts=pointer_layouts or {},
+                record_layouts=record_layouts or {},
+                local_tables=frozenset(low_tables or ()))
 
         # Whole shell first: the body alone converts, with its
         # declared locals and parameters, and TPC rebuilds the
@@ -8370,12 +8486,15 @@ def record_type_decl(
 
 def sweep_string_capacities(
         data: bytes, paragraphs: Sequence[int],
-        main_insns: Sequence["Insn"]
+        main_insns: Sequence["Insn"],
+        main_pre: bytes = b"",
+        main_relocs: FrozenSet[int] = frozenset()
         ) -> Dict[int, int]:
     """String capacities evidenced by bounded-copy destinations.
 
     Item 6 statement catalog. Sweeps unit spans plus the main
-    body for Insert-assign shapes with a near `mov di`
+    body and its pre-entry procedure spans for Insert-assign
+    shapes with a near `mov di`
     destination (probes ASGSTR/MIXU in
     probes/py/strassign_probe.py) and ReadLn shapes with
     one (probes RD/RD1 in probes/py/read_probe.py): the copy's maxlen is the
@@ -8397,8 +8516,15 @@ def sweep_string_capacities(
     helpers = shape_offsets(
         mz.image[system_seg * 16:bounds[system_seg] * 16])
     import re as _re
-    memref = _re.compile(r"ptr \[(0x[0-9a-f]+)\]")
+    memref = _re.compile(
+        r"(byte|word|dword) ptr \[(0x[0-9a-f]+)\]")
     bodies: List[Sequence["Insn"]] = [main_insns]
+    if main_pre:
+        from .reconstruct import _procedure_spans
+        for start, end in _procedure_spans(main_pre):
+            bodies.append(disassemble(
+                main_pre[start:end], start,
+                {o for o in main_relocs if start <= o < end}))
     for paragraph in paragraphs:
         analysis = analyse_unit(data, paragraph)
         base = paragraph * 16
@@ -8425,7 +8551,12 @@ def sweep_string_capacities(
     for body in bodies:
         for pos, ins in enumerate(body):
             for match in memref.finditer(ins.text):
-                static.add(int(match.group(1), 16))
+                # A byte access strictly inside a string's
+                # characters is an element read (S[1] sits at
+                # base+1), not evidence of a different object;
+                # only wider accesses conflict.
+                if match.group(1) != "byte":
+                    static.add(int(match.group(2), 16))
             try:
                 assign = str_const_assign(body, pos, helpers)
             except Exception:
@@ -8475,6 +8606,24 @@ def _carve_string_cells(
     """
     carved: List[Tuple[str, int, int]] = []
     for kind, off, size in items:
+        if kind == "string":
+            # An open string's evidenced capacity can be
+            # smaller: `S := 'literal'` and bounded copies
+            # pass the declared size, so the cell shrinks and
+            # a filler keeps the following offsets exact.
+            # Only a cap at the cell's own base shrinks it; a
+            # cap inside the characters would be an overlay.
+            capacity = caps.get(off)
+            if size == 256 and capacity is not None \
+                    and capacity != 0xFF:
+                extent = capacity + 1
+                carved.append(("string", off, extent))
+                if extent < size:
+                    carved.append(("filler", off + extent,
+                                   size - extent))
+                continue
+            carved.append((kind, off, size))
+            continue
         if kind not in ("filler", "bytes"):
             carved.append((kind, off, size))
             continue
@@ -10372,7 +10521,8 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                  body_start: int, body_end: int, helper_map,
                  starts, callee_rets, code_units, paragraph,
                  make_ctx: Callable[..., "_SpanCtx"],
-                 crossed: Optional[Set[Tuple[int, int]]] = None
+                 crossed: Optional[Set[Tuple[int, int]]] = None,
+                 allow_temps: bool = True
                  ) -> Union[str, SpanConversion]:
     """Convert one procedure body through the unit renderer.
 
@@ -10432,6 +10582,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                 ("Frame", f"array[0..{array - 1}] of Byte",
                  array)]
     ctx = make_ctx(locals_map, frame_caps, body_start, body_end, slots)
+    ctx.allow_temps = allow_temps
     shapes = _span_shapes(instructions, ctx)
     if shapes is not None and _frame_fors(shapes):
         # A `for` limit is a compiler temp at the frame bottom,
@@ -11100,31 +11251,46 @@ def reconstruct_linked_unit(
         run = tuple(record.offset for record in records
                     if _previous_span_end(start, analysis.spans)
                     <= record.offset < start)
+        def make_span_ctx(locals_map, frame_caps, body_start,
+                          body_end, slots):
+            return _SpanCtx(helper_map, unit_variables,
+                            "" if name_prefix is not None else prefix,
+                            {off: record_text[off] for off in run}, run,
+                            run_ranges, tuple(starts), unit_entries,
+                            unit_entries, code_units, system_seg,
+                            paragraph, body_start, body_end, sigs or {},
+                            arrays, params=callee_params,
+                            results=callee_results,
+                            frame_locals=locals_map,
+                            pointer_layouts=layouts,
+                            string_caps=string_caps,
+                            frame_caps=frame_caps, slots=slots,
+                            local_tables=frozenset(absolute_tables),
+                            local_names=frozenset(absolute_local),
+                            table_layouts=unit_tables,
+                            record_layouts=record_tables,
+                            cross_bytes=cross_bytes,
+                            cross_slots=cross_slots,
+                            cross_names=cross_names,
+                            cross_results=cross_results)
+
         conv = convert_span(
             instructions, slots, sub_sp, body_start, body_end,
             helper_map, starts, callee_rets, code_units, paragraph,
-            lambda locals_map, frame_caps, body_start, body_end, slots:
-            _SpanCtx(helper_map, unit_variables,
-                     "" if name_prefix is not None else prefix,
-                     {off: record_text[off] for off in run}, run,
-                     run_ranges, tuple(starts), unit_entries,
-                     unit_entries, code_units, system_seg, paragraph,
-                     body_start, body_end, sigs or {},
-                     arrays, params=callee_params,
-                     results=callee_results,
-                     frame_locals=locals_map,
-                     pointer_layouts=layouts,
-                     string_caps=string_caps,
-                     frame_caps=frame_caps, slots=slots,
-                     local_tables=frozenset(absolute_tables),
-                     local_names=frozenset(absolute_local),
-                     table_layouts=unit_tables,
-                     record_layouts=record_tables,
-                     cross_bytes=cross_bytes,
-                     cross_slots=cross_slots,
-                     cross_names=cross_names,
-                     cross_results=cross_results),
-            crossed=unit_crossed)
+            make_span_ctx, crossed=unit_crossed)
+        if not isinstance(conv, str) \
+                and not _chain_temps_land(conv.ctx, sub_sp):
+            # Raw asm keeps a frame level above the converted
+            # chains' workspace (OTCHLAN 0D57:63F9: the tail
+            # Copy rebuilt at bp-318h where the source had it
+            # at bp-218h, beside the asm chain's own levels).
+            # Re-render with temp rows pooled as asm: the full
+            # pad then reproduces the original frame exactly.
+            conv = convert_span(
+                instructions, slots, sub_sp, body_start, body_end,
+                helper_map, starts, callee_rets, code_units, paragraph,
+                make_span_ctx, crossed=unit_crossed,
+                allow_temps=False)
         if isinstance(conv, str):
             note_span(start, conv)
             if span_census is None and not partial:

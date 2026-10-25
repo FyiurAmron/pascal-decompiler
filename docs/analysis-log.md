@@ -9811,3 +9811,56 @@ and (25, 0) throughout and are omitted.
   pair), so the expression chain cannot be spelled as BASM; a
   Pascal source construct that makes the code generator emit
   8B F8 directly is the open question there.
+- Main string evidence and linked low tables 2026-10-25/26. The
+  capacity sweep now disassembles the main program's pre-entry
+  procedure spans (relocations bounded per span) beside the main
+  body and the unit spans, so the six `G00DC := '...'` copies
+  inside 0x4CBD evidence its declared string[100]. The capacity
+  veto had treated a byte `mov al, [0xdd]` (a character read,
+  `G00DC[1]`) as an overlapping object; only word/dword static
+  references now conflict, since a byte access strictly inside a
+  string's characters is an element read. Five guarded literal
+  assigns convert on the reconciled capacity. G1270's bounded
+  copy proves string[70], and `_carve_string_cells` now shaves an
+  open 256-byte cell to capacity+1 with a filler tail, keeping
+  every later offset exact. The absolute-table sweep reaches the
+  main's pre-entry context too: `scan_pre_entry_spans` names the
+  shared TPDLOW `Low.K0000/K002E/K005B` views and the main's uses
+  clause gains TPDLOW, so PREFIX_24's direction chain renders
+  `TPDLOW.Low.K0000[L258] + TPDLOW.Low.K0000[L260] + L522 +
+  TPDLOW.Low.K005B[L264] + ';'` beside 17C6's own chain. `_asm_groups(_once)` and
+  `reconstruct` thread the string/table/pointer/record layouts plus
+  the low-table views into the scan.
+  String rows grew the copyfn table and pointer-table source arms
+  (`G1229[L257]` style), and `word_push_arg` understands an
+  adjusted pushed cell (`mov al,[bp-N]; xor ah,ah [; inc/dec ax |
+  add/sub ax,C]; push ax`) for `Copy(S, 1, Length(S) - 1)` and its
+  -2 sibling. A new `str_far_assign` row renders `A := 'literal'`
+  into a far string var parameter (`les di,[bp+N]; push es; push
+  di; mov ax,0FFh; push ax; call str_insert`).
+  Frame-exactness gate: a physical-unit span whose converted
+  chains leave raw asm reserving a higher frame level fails
+  `_chain_temps_land`; it now re-renders once with `allow_temps`
+  off, pooling those rows as asm, instead of silently shifting the
+  compiler workspace. 0D57:63F9's tail `Copy(A0, L278, 10)`
+  rebuilt its temp at bp-318h where the source had bp-218h (one
+  byte off, the only unit diff after the chain work); the retry
+  restores the full pad and the byte, and also converts spans that
+  had failed outright in the first pass.
+  Result: OTCHLAN main 2671/9386 -> 2611/8452 Pascal/asm (22.2% ->
+  23.6%), raw `call TPDR1BAE + off` sites in the main 769 -> 673,
+  main `str_insert` calls 117 -> 45; every linked segment matches
+  (main 0, 0CFB 0, 0D57 0, 13ED 0, 17C6 0, 1BAE 0, B44 0 masked
+  diffs), Crt follows the 128-byte Dos stub at its original 1B4C
+  paragraph. BOMBKI unchanged 2238/551, byte-perfect. Fast suite
+  398 passed; full suite 507 passed after moving eight stale pins:
+  the OTCHLAN chunk header keeps `(const A0: string)`; 30E2 is
+  spliced so no `+31h` call remains; append chains render as
+  `Concat`; the G31EA and G46D0 tables declare naturally 1-based
+  at their bases; 13ED's implementation uses list gained TPD17C6.
+  The 45 remaining main `str_insert` sites split into 22 tail
+  copies whose `Copy` source indexes the ds:1229 string table laid
+  over G1150's bytes (the var model still declares G1150, so the
+  table has no owner name), 3 near-variable destinations, 2 frame
+  to near, 2 table-index sources into near cells, and the remaining
+  branch-guarded shapes.

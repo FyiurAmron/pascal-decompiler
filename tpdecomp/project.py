@@ -2034,6 +2034,14 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             recovered_ifaces[(paragraph, off)] = (
                 name, header, funct, argwords, tuple(callee_slots))
     record_layouts = None
+    # Sweep results keep empty defaults for the paths that skip the
+    # var-model block (a cyclic pair without global items); the
+    # main render then gets no capacity/table evidence, not a
+    # NameError.
+    string_caps: Dict[int, int] = {}
+    table_layouts: Dict[int, Tuple[int, int, str, Optional[int]]] = {}
+    pointer_layouts: Dict[int, Dict[int, Tuple[str, Optional[int]]]] = {}
+    low_all: Dict[int, Tuple[int, int]] = {}
     low_unit_name = "TPDLOW"
     low_tables_by_para: Dict[int, Dict[int, Tuple[int, int]]] = {}
     low_unit_source: Optional[str] = None
@@ -2194,7 +2202,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             list(main_split.body))
         string_caps = sweep_string_capacities(
             data, [para for para in ordered if para not in cycled],
-            list(main_split.body))
+            list(main_split.body), main_split.pre_entry, main_relocs)
         table_layouts = sweep_data_tables(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body))
@@ -2896,6 +2904,12 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                                          host_name)
                               if var_carve is not None else None,
                               record_layouts=record_layouts,
+                              string_caps=string_caps,
+                              table_layouts=table_layouts,
+                              pointer_layouts=pointer_layouts,
+                              low_tables=low_all
+                              if low_unit_source is not None else None,
+                              low_unit=low_unit_name,
                               drop_padding=False)
     if low_unit_source is not None:
         unit_sources[low_unit_name + ".PAS"] = low_unit_source

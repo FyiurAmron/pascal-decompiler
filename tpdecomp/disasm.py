@@ -1499,6 +1499,58 @@ def word_push_arg(insns: List[Insn], index: int
             and insns[index + 1].raw == b"\x50" \
             and not insns[index + 1].reloc:
         return ("mov", int.from_bytes(first.raw[1:3], "little"), 6, 2)
+    # A byte or word cell with an optional adjustment, pushed as
+    # the Copy index/count: `mov al, [bp-N] ; xor ah, ah
+    # [; inc/dec ax | add/sub ax, C] ; push ax`, and the word
+    # forms without the widening. TPC lowers `Copy(S, 1,
+    # Length(S) - 1)` this way.
+    cell = None
+    if first.mnemonic == "mov" and not first.reloc:
+        for prefix, size, kind in ((b"\x8a\x46", 3, "byte"),
+                                   (b"\x8a\x86", 4, "byte"),
+                                   (b"\x8b\x46", 3, "word"),
+                                   (b"\x8b\x86", 4, "word")):
+            if first.raw[:2] == prefix and len(first.raw) == size:
+                disp = int.from_bytes(first.raw[2:], "little", signed=True)
+                if disp < 0:
+                    cell = ("local", -disp, kind)
+                break
+        else:
+            if first.raw[:1] == b"\xa0" and len(first.raw) == 3:
+                cell = ("global", int.from_bytes(first.raw[1:3], "little"),
+                        "byte")
+            elif first.raw[:1] == b"\xa1" and len(first.raw) == 3:
+                cell = ("global", int.from_bytes(first.raw[1:3], "little"),
+                        "word")
+    if cell is not None:
+        space, ident, kind = cell
+        pos = index + 1
+        if kind == "byte":
+            if pos >= len(insns) or insns[pos].raw != b"\x30\xe4" \
+                    or insns[pos].reloc:
+                return None
+            pos += 1
+        adjust = 0
+        if pos < len(insns):
+            nxt = insns[pos]
+            if not nxt.reloc and nxt.raw == b"\x48":
+                adjust, pos = -1, pos + 1
+            elif not nxt.reloc and nxt.raw == b"\x40":
+                adjust, pos = 1, pos + 1
+            elif not nxt.reloc and nxt.raw[:1] == b"\x05" \
+                    and len(nxt.raw) == 3:
+                adjust = int.from_bytes(nxt.raw[1:3], "little")
+                pos += 1
+            elif not nxt.reloc and nxt.raw[:1] == b"\x2d" \
+                    and len(nxt.raw) == 3:
+                adjust = -int.from_bytes(nxt.raw[1:3], "little")
+                pos += 1
+        if pos >= len(insns) or insns[pos].raw != b"\x50" \
+                or insns[pos].reloc:
+            return None
+        length = sum(len(ins.raw) for ins in insns[index:pos + 1])
+        return ("adj", (space, ident, adjust, kind), length,
+                pos + 1 - index)
     return None
 
 
@@ -1560,8 +1612,6 @@ def str_expr_def(insns: List[Insn], index: int,
             pos += 1
         else:
             return None
-    elif table_src:
-        return None
     else:
         idx = word_push_arg(insns, pos)
         if idx is None:
@@ -2142,7 +2192,7 @@ def str_expr_chain(insns: List[Insn], index: int,
     if pos is None:
         return None
     if core == "copyfn":
-        _, src, idx, cnt = inputs
+        src, idx, cnt = inputs
         parts: list = [("copyfn", src, idx, cnt)]
     elif inputs[0][0] in ("table", "ptable"):
         parts = [inputs[0]]

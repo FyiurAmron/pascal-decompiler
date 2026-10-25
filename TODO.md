@@ -15,22 +15,30 @@ Behavior should be documented in: `docs/implemented-features.md`.
   model and the soft-abort retry, then retire the main-only rows one
   by one against the per-segment metrics. Done: convert_span shared,
   run pooling, ratchet, the route is the default, whole near shells
-  (BOMBKI 17/19, OTCHLAN 34/39 main procedures), `--only-main` emits
+  (BOMBKI 17/19, OTCHLAN 36/39 main procedures), `--only-main` emits
   the bundle's main file, the main-only rows the bundle no longer
-  reached are deleted. Next: OTCHLAN 013A (a chain temp the original
+  reached are deleted, and the main's pre-entry spans resolve the
+  same string/table/low-table layouts as units (OTCHLAN main
+  2611/8452, 23.6%). Next: OTCHLAN 013A (a chain temp the original
   placed one level deeper), 0399 (no native shape), 288C/A803 (unit
   emit), 13E0 (run owned elsewhere), BOMBKI 073C/36F4; then the
   remaining main-only rows go as each procedure moves.
-- Refresh the stale OTCHLAN slow pins (failing since before 3c5cabb;
-  list in `docs/analysis-log.md` 2026-10-25): each needs a look at
-  whether the render is right before its pin moves.
+- Finish the main `str_insert` family: 45 sites left after the
+  pre-entry capacity and low-table work. The 22 tail copies whose
+  `Copy` source indexes the ds:1229 string table laid over G1150's
+  bytes need an owner name for that table (the var model still
+  declares G1150, so `_table_source_text` has no table variable);
+  then 3 near-variable destinations, 2 frame-to-near, 2 table-index
+  sources into near cells, and the branch-guarded shapes.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so the
-  ~2070 raw `call TPDR1BAE + off` sites must all become the Pascal
-  statements TPC lowers to them; the stock System already comes out
-  byte-identical to the game's. Census by helper in
-  `docs/analysis-log.md` (2026-10-24): io_check, str_eq, str_insert
-  and the Write/ReadLn helpers dominate. Two structural blockers own
+  ~1122 raw `call TPDR1BAE + off` sites in the bundle (OTCHLAN main
+  673) must all become the Pascal statements TPC lowers to them; the
+  stock System already comes out byte-identical to the game's.
+  Census by helper in `docs/analysis-log.md` (2026-10-26): io_check
+  212, text_readln 93, str_eq 83, text_writeln 72, str_insert 65,
+  text_read_str 58, text_write_long 45, str_append 39,
+  text_write_str 38, text_read_int 34. Two structural blockers own
   most sites: main pieces declare no frame locals (~740 sites), and
   the var model declares strings with byte references inside them as
   byte cells (`probes/py/strelem_probe.py`: element spellings are

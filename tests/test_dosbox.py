@@ -777,11 +777,12 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     row = next(row for row in rows or [] if row.filename == "Crt.TPU")
     # The paragraph follows the source-emitted units: every
     # demand unit compiles now, so the segment before Crt sizes
-    # to the rebuilt units rather than the original's. 0D57
-    # keeps all 49 procedures (the BASM near call to P4D1E
-    # references it) and its segment sizes to the original
-    # 26976 bytes, so Crt follows at this paragraph.
-    assert row.linked_para == 0x1B52
+    # to the rebuilt units. 0D57 keeps all 49 procedures (the
+    # BASM near call to P4D1E references it) and its segment
+    # sizes to the original 26976 bytes, and the 128-byte Dos
+    # stub precedes Crt exactly as the original EXE lays it out
+    # (relocation ranges 1B44..1B4C, 1B4C..1BAE).
+    assert row.linked_para == 0x1B4C
     # The provided TPU links: the segment is the original's size.
     assert row.orig_size == 1568 and row.linked_size == 1568
     sources = {fn[:-4]: c for fn, c in bundle.items()
