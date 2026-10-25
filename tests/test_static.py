@@ -5823,7 +5823,7 @@ def test_chunk_trivial_shapes(bombki_bundle):
     """
     from tpdecomp.reconstruct import (
         _qualify_chunk_byte_const_sites, _qualify_chunk_longarith_sites,
-        _qualify_chunk_word_const_sites, _qualify_chunk_word_copy_sites,
+        _qualify_chunk_word_copy_sites,
         _qualify_chunk_word_zero_sites)
 
     def rendered(got):
@@ -5835,12 +5835,7 @@ def test_chunk_trivial_shapes(bombki_bundle):
                  0x25C: ("B024C[16]", "shortint"),
                  0x60: ("S0060", "string")}
     spans = [(0, 0x10000)]
-    assert rendered(_qualify_chunk_word_const_sites(
-        {0x100: (0x52, 0x8000, 6)}, var_names, set(), spans, set())) \
-        == ["  G0052 := -32768;"]
-    assert rendered(_qualify_chunk_word_const_sites(
-        {0x100: (0x54, 0x8000, 6)}, var_names, set(), spans, set())) \
-        == ["  G0054 := 32768;"]
+    # (Word constants render in the unit renderer's word_const row.)
     assert rendered(_qualify_chunk_byte_const_sites(
         {0x100: (0x25C, 1, 5)}, var_names, set(), spans, set())) \
         == ["  B024C[16] := 1;"]
@@ -5870,9 +5865,6 @@ def test_chunk_trivial_shapes(bombki_bundle):
         set(), spans, set()) == {}
     assert _qualify_chunk_word_zero_sites(
         {0x100: (0x54, 5)}, var_names, {0x102}, spans, set()) == {}
-    assert _qualify_chunk_word_const_sites(
-        {0x100: (0x54, 1, 6)}, var_names,
-        set(), [(0x100, 0x110)], {0x100}) == {}
     main = bombki_bundle["BOMBKI.PAS"]
     assert "G021A := G021A + 30;" in main
     assert "G021A := G021A + G019E;" in main
@@ -9239,9 +9231,8 @@ def test_long_const_carve_join(otchlan_bundle):
     100000 all spell one adjacent mov-pair, lo first): the
     pair offset must name a joined LongInt, and the value
     is the halves as signed 32-bit. Plain pieces read it
-    in the pre-entry arm, chunks through
-    _qualify_chunk_longconst_sites, the body through the
-    arith row - one shared reading everywhere. The carver
+    in the pre-entry arm, units and main procedures through
+    the word_const row, the body through the arith row - one shared reading everywhere. The carver
     joins only load-backed pairs (game 58A8: every use is
     pair-shaped, zero counter-evidence); consecutive
     pushes also spell adjacent word arguments, so
@@ -9252,8 +9243,7 @@ def test_long_const_carve_join(otchlan_bundle):
     converts now that its pair is one LongInt.
     """
     from tpdecomp.disasm import Insn, disassemble, long_const_assign
-    from tpdecomp.reconstruct import _qualify_chunk_longconst_sites, \
-        _var_items, analyse
+    from tpdecomp.reconstruct import _var_items, analyse
     pair = list(disassemble(
         bytes.fromhex("c7 06 a8 58 e8 03 c7 06 aa 58 00 00"),
         0, set()))
@@ -9281,17 +9271,8 @@ def test_long_const_carve_join(otchlan_bundle):
                     reloc[1].text, reloc=True)
     assert long_const_assign(reloc, 0) is None
     # Word offsets match the grammar but never land: only a
-    # joined LongInt renders.
-    var_names = {0x5882: ("G5882", "word"),
-                 0x58A8: ("G58A8", "longint")}
-    assert _qualify_chunk_longconst_sites(
-        {0x100: (0x5882, 0x14000F, 12)}, var_names,
-        set(), [(0, 0x10000)], set()) == {}
-    got = _qualify_chunk_longconst_sites(
-        {0x100: (0x58A8, 1000, 12)}, var_names,
-        set(), [(0, 0x10000)], set())
-    assert [line for lines, _, _ in got.values()
-            for line in lines] == ["  G58A8 := 1000;"]
+    # joined LongInt renders (the unit renderer's word_const row,
+    # pinned on the game sites below).
     # Carve: OTCHLAN 58A8 joins on load evidence, its
     # push-only rival stays covered, push-only 5884/5886
     # stay Integers, BOMBKI is untouched.

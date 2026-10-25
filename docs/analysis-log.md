@@ -9734,3 +9734,12 @@ and (25, 0) throughout and are omitted.
   class keep the default route for the shell-ws reason above), raw
   System calls in the main 1037 -> 1024, 0 masked diffs everywhere;
   BOMBKI byte-perfect. Slow suite unchanged.
+  Deleted six more main-only rows the bundle path no longer reaches
+  (output identical on both artifacts with each disabled): the chunk
+  LongInt constant, Word constant and UpCase qualifiers with their site
+  scanners, the pre-entry Random assignment qualifier and arm, and the
+  plain-piece Random statement. The three chunk families that still
+  change the output (chunk_cond, chunk_or/chunk_repeat, readln) are
+  the string-compare rows whose unit equivalents (str_eq*, or, repeat)
+  differ in literal-run handling for the 4 procedures still on the
+  default route (013A, 4CBD-class shells with a workspace, 0399, 13E0).

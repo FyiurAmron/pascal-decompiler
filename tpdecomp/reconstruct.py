@@ -902,27 +902,6 @@ def _lsubcall_sites(data: bytes, relocs: Set[int],
     return sites
 
 
-def _longconst_sites(data: bytes, relocs: Set[int]
-                     ) -> Dict[int, Tuple[int, int, int]]:
-    """LongInt constant-init sites of a pre-entry.
-
-    Returns `sites` mapping a site's first address to its
-    disasm.long_const_assign tuple (pair offset, signed
-    32-bit value, byte length): two adjacent C7 stores to
-    lo, lo+2. The qualifier gates on a joined LongInt
-    pair; adjacent word inits match here but never land.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int, int]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = long_const_assign(group, n)
-            if got is None:
-                continue
-            sites[group[n].addr] = got
-    return sites
-
-
 def _arith_sites(data: bytes, relocs: Set[int]
                  ) -> Dict[int, Tuple[int, int, str, int, bool, int]]:
     """Word arithmetic-assign sites of a pre-entry.
@@ -944,69 +923,6 @@ def _arith_sites(data: bytes, relocs: Set[int]
                 continue
             sites[group[n].addr] = got
     return sites
-
-
-def _word_const_sites(data: bytes, relocs: Set[int]
-                      ) -> Dict[int, Tuple[int, int, int]]:
-    """Word constant-init sites of a pre-entry: (offset, value, length).
-
-    The disasm.word_const_assign shape (probe wordasg in
-    probes/py/wordasg_probe.py): the plain Pascal `G := N`
-    spelling. The value stays raw unsigned here; the qualifier
-    signs it by the destination kind.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int, int]] = {}
-    for _, group in sorted(insns.items()):
-        for ins in group:
-            got = word_const_assign(ins)
-            if got is not None:
-                sites[ins.addr] = (got[0], got[1], len(ins.raw))
-    return sites
-
-
-def _upcase_sites(data: bytes, relocs: Set[int],
-                  helpers: Dict[int, HelperShape]
-                  ) -> Dict[int, Tuple[int, int]]:
-    """Global `X := UpCase(X)` sites of a pre-entry: (offset, length).
-
-    The disasm.upcase_assign shape over a data byte (frame bytes
-    need a frame model the main pieces do not have).
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = upcase_assign(group, n, helpers)
-            if got is not None and got[0] == "mem":
-                sites[group[n].addr] = (got[1], got[2])
-    return sites
-
-
-def _qualify_chunk_upcase_sites(
-        sites: Dict[int, Tuple[int, int]],
-        var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list,
-        plain: Set[int]
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """`X := UpCase(X)` stores safe to convert in chunks.
-
-    UpCase takes and returns a Char, and TPC gives a Char, a
-    string index and a cast Byte/ShortInt the same bytes (probe
-    UC1..UC5 in probes/py/upcase_probe.py), so a byte or ShortInt
-    cell renders through casts.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, (offset, length) in _qualify_shape_sites(
-            sites, targets, spans).items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        statement = upcase_text(var_names.get(offset))
-        if statement is None or len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
-    return qualified
 
 
 def upcase_text(entry: Optional[Tuple[str, str]]) -> Optional[str]:
@@ -1216,28 +1132,6 @@ def _qualify_shape_sites(sites: Dict, targets: Set[int],
             if not any(addr < t < addr + site[-1] for t in targets)
             and any(s0 <= addr and addr + site[-1] <= s1
                    for s0, s1 in spans)}
-
-
-def _qualify_random_sites(
-        random_sites: Dict[int, Tuple[int, int, bool, int, Tuple, int]],
-        word_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list
-        ) -> Dict[int, Tuple[int, int, bool, int, Tuple, int]]:
-    """Random-assignment sites safe to convert, shared by emitter and gate.
-
-    The destination must name a modeled Word/Integer global, and
-    a variable limit must name one too (mirrors _body_items).
-    The call slot is signature-wide (probe SIGRAND in
-    probes/py/sigrand_probe.py); only the helper callee
-    converts - unit and near callees need signature recovery.
-    """
-    return {addr: (var_off, limit, is_var, addend, callee, length)
-            for addr, (var_off, limit, is_var, addend, callee,
-                       length)
-            in _qualify_shape_sites(random_sites, targets, spans).items()
-            if var_off in word_names
-            and (not is_var or limit in word_names)
-            and callee == ("helper", "random_limit")}
 
 
 def _qualify_file_sites(
@@ -1976,39 +1870,6 @@ def _qualify_chunk_longarith_sites(
     return qualified
 
 
-def _qualify_chunk_word_const_sites(
-        sites: Dict[int, Tuple[int, int, int]],
-        var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list,
-        plain: Set[int]
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """Word constant inits safe to convert in chunks.
-
-    Item 4: the C7 06 store (probe wordasg), rendered `G := N`
-    with the value signed by the destination kind exactly as the
-    body arm does (Integer renders 0FFF6h as -10). Joined
-    LongInt cells decline: the pair converts whole through the
-    long arms or stays bytes. Only chunk addresses land here.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, site in _qualify_shape_sites(
-            sites, targets, spans).items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        offset, value, length = site
-        entry = var_names.get(offset)
-        if entry is None or entry[1] not in ("word", "integer"):
-            continue
-        if entry[1] == "integer" and value >= 0x8000:
-            value -= 0x10000
-        statement = f"  {entry[0]} := {value};"
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
-    return qualified
-
-
 def _qualify_chunk_byte_const_sites(
         sites: Dict[int, Tuple[int, int, int]],
         var_names: Dict[int, Tuple[str, str]],
@@ -2502,40 +2363,6 @@ def _qualify_chunk_unitcall_sites(
         if len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, (kind,))
-    return qualified
-
-
-def _qualify_chunk_longconst_sites(
-        sites: Dict[int, Tuple[int, int, int]],
-        var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list,
-        plain: Set[int]
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """LongInt constant inits safe to convert in chunks.
-
-    Item 4: the chunk analogue of the plain lconst arm over
-    the shared long_const_assign shape (probe LCONST in
-    probes/py/lconst_probe.py): the pair offset must name a
-    joined LongInt, no jump may land inside the shape, the
-    shape must sit within one procedure span, and the line
-    fits 120 columns. Only chunk addresses land here (plain
-    pieces keep the plain arm, like chunk_writes).
-    Returns {addr: ((statement,), byte length, ())}.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, site in _qualify_shape_sites(
-            sites, targets, spans).items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        lo, value, length = site
-        dentry = var_names.get(lo)
-        if dentry is None or dentry[1] != "longint":
-            continue
-        statement = f"  {dentry[0]} := {value};"
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
     return qualified
 
 
@@ -4696,7 +4523,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      files: Optional[Dict[int, Tuple[str, int, int, int]]] = None,
                      byte_names: Optional[Dict[int, str]] = None,
                      long_names: Optional[Dict[int, str]] = None,
-                     randoms: Optional[Dict[int, Tuple[int, int, bool, int, Tuple, int]]] = None,
                      trivial: Optional[Dict[int, Tuple[str, str, int]]] = None,
                      arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                      chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None,
@@ -4707,7 +4533,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_assigns: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      plain_lsubrands: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_funcalls: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
-                     chunk_longconsts: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_ariths: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_shapes: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      or_ands: Optional[Dict[int, Tuple[Tuple[str, ...], int, int, int]]] = None,
@@ -4766,11 +4591,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     statement wherever it sits; its Assign name joins the hoisted
     set so no db copy doubles the TPC-hoisted literal, and its
     piece emits as a mixed `begin...end` procedure instead.
-    `randoms` maps a
-    Random-assignment site to its (destination, limit,
-    limit-is-var, addend, byte length) per disasm.random_call: a
-    modeled Word/Integer destination (and limit, when variable)
-    becomes `G := Random(N)[ + C];` under the same rules.
     `chunk_writes` maps a 1-arg WriteLn site in a non-plain piece
     per `_qualify_writeln_sites`; such a site becomes a
     `WriteLn(F, 'x');` statement wherever it sits (hoisting its
@@ -5215,21 +5035,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     advance += 1
                 if total == length:
                     return advance
-            lcstmt = chunk_longconsts.get(i.addr) if chunk_longconsts else None
-            if lcstmt is not None:
-                # LongInt constant inits in chunks (item 4): the
-                # statement pre-rendered at qualify time over the
-                # shared long_const_assign shape against a joined
-                # pair, same advance pattern as above.
-                statements, length, _ = lcstmt
-                lines.append(_Line(statements[0], nbytes=length, stmt=True,
-                                   span=(i.addr, i.addr + length)))
-                advance, total = idx, 0
-                while advance < len(insns) and total < length:
-                    total += len(insns[advance].raw)
-                    advance += 1
-                if total == length:
-                    return advance
             wastmt = chunk_ariths.get(i.addr) if chunk_ariths else None
             if wastmt is not None:
                 # Word arithmetic assigns in chunks (item 4): the
@@ -5452,22 +5257,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 else:
                     statement = (f"  {'Rewrite' if arg else 'Reset'}"
                                  f"({file_name});")
-                advance, total = idx, 0
-                while advance < len(insns) and total < length:
-                    total += len(insns[advance].raw)
-                    advance += 1
-                if total == length:
-                    lines.append(_Line(statement, nbytes=length, stmt=True,
-                                       span=(i.addr, i.addr + length)))
-                    return advance
-            rsite = randoms.get(i.addr) if randoms else None
-            if rsite is not None and rsite[0] in (word_names or {}) \
-                    and (not rsite[2] or rsite[1] in (word_names or {})):
-                var_off, limit, is_var, addend, callee, length = rsite
-                limit_text = word_names[limit][0] if is_var else str(limit)
-                plus = f" + {addend}" if addend else ""
-                statement = (f"  {word_names[var_off][0]} := "
-                             f"Random({limit_text}){plus};")
                 advance, total = idx, 0
                 while advance < len(insns) and total < length:
                     total += len(insns[advance].raw)
@@ -6657,7 +6446,6 @@ def _asm_groups_once(data: bytes,
     readstr_sites: Dict[int, Tuple[int, int, int, int]] = {}
     readstr_sites: Dict[int, Tuple[int, int, int, int]] = {}
     bareread_sites: Dict[int, Tuple[int, int]] = {}
-    random_pre_sites: Dict[int, Tuple[int, int, bool, int, Tuple, int]] = {}
     trivial_pre_sites: Dict[int, Tuple[str, str, int]] = {}
     file_sites: Dict[int, Tuple[str, int, int, int]] = {}
     file_hoisted: Set[int] = set()
@@ -6768,14 +6556,6 @@ def _asm_groups_once(data: bytes,
                                   helpers),
                     var_names or {}, unit_entries or {},
                     unit_ifaces, targets, spans, plain_spans))
-            # Chunk LongInt constant inits convert through the
-            # shared long_const_assign shape (item 4, probe
-            # LCONST; the same bytes the plain path reads as
-            # `L := N` - one shared reading everywhere). Only
-            # joined pairs land; adjacent word inits decline.
-            chunk_longconsts = _qualify_chunk_longconst_sites(
-                _longconst_sites(split.pre_entry, pre_entry_relocs),
-                var_names or {}, targets, spans, plain_spans)
             chunk_ariths = _qualify_chunk_arith_sites(
                 _arith_sites(split.pre_entry, pre_entry_relocs),
                 var_names or {}, targets, spans, plain_spans)
@@ -6793,17 +6573,9 @@ def _asm_groups_once(data: bytes,
                         _long_arith_sites(split.pre_entry,
                                           pre_entry_relocs),
                         var_names or {}, targets, spans, plain_spans),
-                    _qualify_chunk_word_const_sites(
-                        _word_const_sites(split.pre_entry,
-                                          pre_entry_relocs),
-                        var_names or {}, targets, spans, plain_spans),
                     _qualify_chunk_byte_const_sites(
                         _byte_const_sites(split.pre_entry,
                                           pre_entry_relocs),
-                        var_names or {}, targets, spans, plain_spans),
-                    _qualify_chunk_upcase_sites(
-                        _upcase_sites(split.pre_entry,
-                                      pre_entry_relocs, helpers),
                         var_names or {}, targets, spans, plain_spans),
                     _qualify_chunk_word_zero_sites(
                         _word_zero_sites(split.pre_entry,
@@ -6942,12 +6714,6 @@ def _asm_groups_once(data: bytes,
                                      helpers),
                     string_names, literals, jumps, spans).items()
                 if _or_rungs(pre_insns, addr, site[1]) <= set(chunk_conds)}
-            # Random assignments convert in pre-entry pieces too
-            # (the plain families never included one).
-            random_pre_sites = _qualify_random_sites(
-                _random_sites(split.pre_entry, pre_entry_relocs,
-                              helpers),
-                word_names, targets, spans)
             # Trivial far calls convert in pre-entry pieces too
             # (the plain families never included one): bare and
             # single-argument calls to signature-backed unit
@@ -7004,7 +6770,7 @@ def _asm_groups_once(data: bytes,
             byte_names={o: n for o, (n, k) in (var_names or {}).items()
                         if k in ("byte", "shortint")},
             long_names=long_names,
-            randoms=random_pre_sites, arrays=arrays,
+            arrays=arrays,
             trivial=trivial_pre_sites,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
             chunk_conds=chunk_conds, chunk_ors=chunk_ors,
@@ -7013,7 +6779,6 @@ def _asm_groups_once(data: bytes,
             chunk_reads=chunk_reads, chunk_assigns=chunk_assigns,
             plain_lsubrands=plain_lsubrands,
             chunk_funcalls=chunk_funcalls,
-            chunk_longconsts=chunk_longconsts,
             chunk_ariths=chunk_ariths,
             chunk_shapes=chunk_shapes, or_ands=or_ands,
             exits=exits)
@@ -7045,7 +6810,7 @@ def _asm_groups_once(data: bytes,
         byte_names={o: n for o, (n, k) in (var_names or {}).items()
                     if k in ("byte", "shortint")},
         long_names=long_names, arrays=arrays,
-        randoms=random_pre_sites, chunk_writes=chunk_writes,
+        chunk_writes=chunk_writes,
         trivial=trivial_pre_sites,
         chunk_stmts=chunk_write_stmts,
         chunk_conds=chunk_conds, chunk_ors=chunk_ors,
@@ -7055,7 +6820,6 @@ def _asm_groups_once(data: bytes,
         chunk_assigns=chunk_assigns,
         plain_lsubrands=plain_lsubrands,
         chunk_funcalls=chunk_funcalls,
-        chunk_longconsts=chunk_longconsts,
         chunk_ariths=chunk_ariths,
         chunk_shapes=chunk_shapes, or_ands=or_ands,
         exits=exits) \

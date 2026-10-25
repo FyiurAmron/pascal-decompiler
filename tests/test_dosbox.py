@@ -29,7 +29,7 @@ from tpdecomp.reconstruct import (
     _qualify_chunk_readln_sites,
     _qualify_chunk_write_stmts,
     _qualify_file_sites, _qualify_shape_sites,
-    _qualify_plain_lsubrand_sites, _qualify_random_sites,
+    _qualify_plain_lsubrand_sites, _qualify_shape_sites,
     _qualify_writeln_sites, _random_sites,
     _readint_sites, _readln_sites, _readstr_sites, _strassign_sites,
     _var_items,
@@ -1839,9 +1839,15 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # Pre-entry Random assignments convert through the mixed-piece
     # path now (nine sites; the plain families never included
     # one). Each moves its single helper fixup to TPC's System.
-    qualified_randoms = _qualify_random_sites(
-        _random_sites(split.pre_entry, pre_relocs, helpers),
-        gate_word_names, file_targets, file_spans)
+    # Rendered by the unit renderer's random row; the gate counts
+    # the sites whose destination (and variable limit) it names.
+    qualified_randoms = {
+        addr: site for addr, site in _qualify_shape_sites(
+            _random_sites(split.pre_entry, pre_relocs, helpers),
+            file_targets, file_spans).items()
+        if site[0] in gate_word_names
+        and (not site[2] or site[1] in gate_word_names)
+        and site[4] == ("helper", "random_limit")}
     assert len(qualified_randoms) == 9
     assert sources["BOMBKI"].count(":= Random(") == 29
     for address, (_, _, _, _, _, length) in sorted(qualified_randoms.items()):
