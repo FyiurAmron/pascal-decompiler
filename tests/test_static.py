@@ -13241,3 +13241,69 @@ def test_string_element_accesses_keep_their_string(otchlan_bundle):
     assert "G0D38: string; { ds:0D38h }" in host
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert "if Length(G0142) > 0 then B030F := 1;" in text
+
+
+def test_real_literal_shortest_decimal():
+    """Six-byte Turbo Reals decode to the literal TPC reads back.
+
+    Encodings banked by probes/py/realarith_probe.py: exponent first,
+    then the 40-bit fraction little-endian with the sign in its top
+    bit; a zero exponent byte is zero. The shortest decimal inside
+    the encoding's half-unit interval wins, so `0.01` comes back
+    instead of its exact 40-bit expansion.
+    """
+    from tpdecomp.unit_reconstruct import _real_literal
+    cases = {
+        "7a713d0ad723": "0.01",
+        "7dcdcccccc4c": "0.1",
+        "7e9a9999991999": "0.15",
+        "810000000000": "1.0",
+        "810000000040": "1.5",
+        "8100000000c0": "-1.5",
+        "820000000000": "2.0",
+        "820000000020": "2.5",
+        "840000000020": "10.0",
+        "870000000048": "100.0",
+        "800000000000": "0.5",
+        "000000000000": "0.0",
+    }
+    for raw, want in cases.items():
+        assert _real_literal(bytes.fromhex(raw)) == want
+
+
+def test_real_parser_reads_leaf_operands():
+    """`A0 * A1` parses with both operands as Real parameters.
+
+    TPC loads the left operand into dx:bx:ax and the right one into
+    cx:si:di before the block-34 wrapper (probe P01 in
+    probes/py/realarith_probe.py); the parser must name both sides.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _SpanCtx, _real_parses
+    helpers = {0x108F: HelperShape("real_mul", 0, False, "")}
+    body = [Insn(0x100, bytes.fromhex("8b460c"), "mov",
+                 "ax, word ptr [bp + 0xc]"),
+            Insn(0x103, bytes.fromhex("8b5e0e"), "mov",
+                 "bx, word ptr [bp + 0xe]"),
+            Insn(0x106, bytes.fromhex("8b5610"), "mov",
+                 "dx, word ptr [bp + 0x10]"),
+            Insn(0x109, bytes.fromhex("8b4e06"), "mov",
+                 "cx, word ptr [bp + 6]"),
+            Insn(0x10C, bytes.fromhex("8b7608"), "mov",
+                 "si, word ptr [bp + 8]"),
+            Insn(0x10F, bytes.fromhex("8b7e0a"), "mov",
+                 "di, word ptr [bp + 0xa]"),
+            Insn(0x112, bytes.fromhex("9a8f10ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x108F))]
+    slots = (ParamSlot(offset=0xC, size=6, is_var=False,
+                       typename="Real", capacity=None, is_link=False,
+                       is_result=False),
+             ParamSlot(offset=6, size=6, is_var=False,
+                       typename="Real", capacity=None, is_link=False,
+                       is_result=False))
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x100,), {}, {}, {}, 0x1BAE,
+        -1, 0x100, 0x120, {}, {}, slots=slots)
+    assert ("A0 * A1", 7, 1) in _real_parses(ctx, body, 0)

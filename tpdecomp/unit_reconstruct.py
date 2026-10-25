@@ -11,8 +11,10 @@ never guessed.
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING, Union
 
 from .data_layout import (gap_filler_type, gap_filler_types,
@@ -941,6 +943,519 @@ def _value_param(ctx: _SpanCtx, depth: int) -> Optional[Tuple[str, object]]:
             # A parameter is local to the unit: the host prefix
             # names the shared data only, never a parameter.
             return param_slot_name(index), slot
+    return None
+
+
+# System block 34 wrapper offsets relative to real_mul (probe
+# probes/py/realarith_probe.py reports the same five wrappers in
+# the 7.0 and 7.01 TPLs; real_add/real_sub/real_compare have no
+# standalone fingerprint because their five-byte skeleton is too
+# generic, so the block-relative offset names them).
+_REAL_WRAPPERS = {
+    -0x12: "real_add",
+    -0x0C: "real_sub",
+    0x00: "real_mul",
+    0x06: "real_div",
+    0x10: "real_compare",
+    0x14: "int_to_real",
+    0x18: "real_trunc",
+}
+_REAL_BINARY = {"real_add": "+", "real_sub": "-",
+                "real_mul": "*", "real_div": "/"}
+
+
+def _real_helper(ctx: _SpanCtx, ins: Insn) -> Optional[str]:
+    """Name of a System block-34 wrapper call, else None."""
+    if ins.mnemonic != "lcall" or ins.far_call is None \
+            or ins.far_call[0] != ctx.system_seg:
+        return None
+    off = ins.far_call[1]
+    name = getattr(ctx.helpers.get(off), "name", None)
+    if name in _REAL_WRAPPERS.values():
+        return name
+    mul = next((at for at, shape in ctx.helpers.items()
+                if getattr(shape, "name", None) == "real_mul"), None)
+    if mul is None:
+        return None
+    return _REAL_WRAPPERS.get(off - mul)
+
+
+def _reg_load(ins: Insn) -> Optional[Tuple[int, Tuple]]:
+    """(register, ref) for a 16-bit register load, else None.
+
+    `ref` is ("mem", offset), ("frame", signed displacement), or
+    ("imm", value). Only the addressing forms TPC uses for scalar
+    leaves are accepted.
+    """
+    if ins.reloc or ins.mnemonic != "mov":
+        return None
+    raw = ins.raw
+    if len(raw) == 3 and raw[0] == 0xA1:
+        return (0, ("mem", int.from_bytes(raw[1:3], "little")))
+    if len(raw) == 3 and 0xB8 <= raw[0] <= 0xBF:
+        return (raw[0] - 0xB8,
+                ("imm", int.from_bytes(raw[1:3], "little")))
+    if raw[:1] == b"\x8b" and len(raw) >= 3:
+        modrm = raw[1]
+        reg = (modrm >> 3) & 7
+        mod = modrm >> 6
+        rm = modrm & 7
+        if rm == 6 and mod == 0 and len(raw) == 4:
+            return (reg, ("mem", int.from_bytes(raw[2:4], "little")))
+        if rm == 6 and mod == 1 and len(raw) == 3:
+            return (reg, ("frame",
+                          int.from_bytes(raw[2:3], "little", signed=True)))
+        if rm == 6 and mod == 2 and len(raw) == 4:
+            return (reg, ("frame",
+                          int.from_bytes(raw[2:4], "little", signed=True)))
+    return None
+
+
+def _reg_zero(ins: Insn) -> Optional[int]:
+    """Register index of `xor r, r` / `sub r, r`, else None."""
+    if ins.reloc or len(ins.raw) != 2 or ins.raw[0] not in (
+            0x29, 0x2B, 0x31, 0x33):
+        return None
+    modrm = ins.raw[1]
+    if modrm & 0xC0 != 0xC0:
+        return None
+    reg, rm = (modrm >> 3) & 7, modrm & 7
+    return reg if reg == rm else None
+
+
+def _real_literal(raw: bytes) -> str:
+    """Pascal decimal literal for one six-byte Turbo Real value.
+
+    The layout is the one probes/py/realarith_probe.py banks: byte
+    0 is the exponent biased by 0x81, bytes 1..5 are the 39-bit
+    mantissa fraction in little-endian order, and the mantissa's
+    top bit is the sign. The shortest decimal that rounds back into
+    this Real's interval is emitted, so TPC reads the same six
+    bytes back (`0.01`, not the exact 0.010000000000005116 that the
+    40-bit fraction spells).
+    """
+    exp = raw[0]
+    mantissa = int.from_bytes(raw[1:6], "little")
+    if exp == 0:
+        # Turbo Real spells zero with a zero exponent byte; TPC
+        # writes `xor` triples for it (probe P25 in
+        # probes/py/realarith_probe.py).
+        return "0.0"
+    negative = bool(mantissa & (1 << 39))
+    mantissa &= (1 << 39) - 1
+    value = math.ldexp(1.0 + mantissa / float(1 << 39), exp - 0x81)
+    if negative:
+        value = -value
+    target = Fraction(value)
+    unit = Fraction(math.ldexp(1.0, exp - 0x81 - 39))
+    best = None
+    for digits in range(1, 15):
+        for text in (format(value, f".{digits}f"),
+                     format(value, f".{digits}g")):
+            try:
+                if abs(Fraction(text) - target) > unit / 2:
+                    continue
+            except (ValueError, ZeroDivisionError):
+                continue
+            if "e" in text or "E" in text:
+                text = text.replace("e", "E")
+            elif "." in text:
+                text = text.rstrip("0")
+                if text.endswith("."):
+                    text += "0"
+            else:
+                text += ".0"
+            key = ("E" in text, len(text), text)
+            if best is None or key < best[0]:
+                best = (key, text)
+    if best is not None:
+        return best[1]
+    return repr(float(value)).replace("e", "E")
+
+
+def _real_const(insns: Sequence[Insn], pos: int,
+                regs: Tuple[int, int, int]) -> Optional[Tuple[str, int]]:
+    """(literal, stop) for a Real constant loaded into `regs`."""
+    words = []
+    cursor = pos
+    for reg in regs:
+        if cursor >= len(insns):
+            return None
+        hit = _reg_load(insns[cursor])
+        if hit is not None and hit[0] == reg and hit[1][0] == "imm":
+            words.append(hit[1][1])
+            cursor += 1
+            continue
+        if _reg_zero(insns[cursor]) == reg:
+            words.append(0)
+            cursor += 1
+            continue
+        return None
+    raw = bytes([words[0] & 0xFF, (words[0] >> 8) & 0xFF,
+                 words[1] & 0xFF, (words[1] >> 8) & 0xFF,
+                 words[2] & 0xFF, (words[2] >> 8) & 0xFF])
+    return (_real_literal(raw), cursor)
+
+
+def _word_ref_entry(ctx: _SpanCtx, ref: Tuple
+                    ) -> Optional[Tuple[str, str]]:
+    """(Pascal name, declared kind) for a scalar word cell."""
+    if ref[0] == "mem":
+        entry = ctx.variables.get(ref[1])
+        if entry is None:
+            return None
+        return (_var_text(ctx, ref[1], entry), entry[1])
+    if ref[0] != "frame":
+        return None
+    disp = ref[1]
+    if disp < 0:
+        return ctx.frame_locals.get(-disp)
+    got = _value_param(ctx, disp)
+    if got is None:
+        return None
+    kind = {"Integer": "integer", "Word": "word", "Byte": "byte",
+            "ShortInt": "shortint", "LongInt": "longint"}.get(
+                got[1].typename)
+    return None if kind is None else (got[0], kind)
+
+
+def _word_ref_text(ctx: _SpanCtx, ref: Tuple,
+                   kind: str) -> Optional[str]:
+    """Pascal name for a scalar word leaf of the given kind, else None."""
+    entry = _word_ref_entry(ctx, ref)
+    if entry is None or entry[1] != kind:
+        return None
+    return entry[0]
+
+
+def _word_signed_text(ctx: _SpanCtx, ref: Tuple,
+                      kind: str) -> Optional[str]:
+    """Name for a leaf widened as `kind`, casting a differing cell.
+
+    TPC's signedness follows the *source* type: a Word cell read as
+    a signed value spells `Integer(W)` (`cwd`/`cdq`), an Integer
+    cell read unsigned spells `Word(I)` (`xor dx, dx`), probe RC6
+    in build/tmp/reacomp6.py. Byte and ShortInt cells already carry
+    their own widening.
+    """
+    entry = _word_ref_entry(ctx, ref)
+    if entry is None:
+        return None
+    name, declared = entry
+    if declared == kind:
+        return name
+    if kind == "integer" and declared in ("word",):
+        return f"Integer({name})"
+    if kind == "word" and declared in ("integer",):
+        return f"Word({name})"
+    if kind == "word" and declared == "byte":
+        return name
+    if kind == "byte" and declared == "byte":
+        return name
+    if kind == "shortint" and declared == "shortint":
+        return name
+    if kind == "longint" and declared == "longint":
+        return name
+    return None
+
+
+def _byte_load(ins: Insn) -> Optional[Tuple]:
+    """(ref) for `mov al, byte [..]`, else None."""
+    if ins.reloc or ins.mnemonic != "mov":
+        return None
+    raw = ins.raw
+    if len(raw) == 3 and raw[0] == 0xA0:
+        return ("mem", int.from_bytes(raw[1:3], "little"))
+    if raw[:1] == b"\x8a" and len(raw) >= 3:
+        modrm = raw[1]
+        reg = (modrm >> 3) & 7
+        mod = modrm >> 6
+        rm = modrm & 7
+        if reg != 0:
+            return None
+        if rm == 6 and mod == 0 and len(raw) == 4:
+            return ("mem", int.from_bytes(raw[2:4], "little"))
+        if rm == 6 and mod == 1 and len(raw) == 3:
+            return ("frame",
+                    int.from_bytes(raw[2:3], "little", signed=True))
+        if rm == 6 and mod == 2 and len(raw) == 4:
+            return ("frame",
+                    int.from_bytes(raw[2:4], "little", signed=True))
+    return None
+
+
+def _int_leaf_load(ctx: _SpanCtx, insns: Sequence[Insn],
+                   pos: int) -> Optional[Tuple[str, str, int]]:
+    """(text, kind, stop) for a scalar integer widened into dx:ax.
+
+    Handles the four widening families probes RC6 (build/tmp/
+    reacomp6.py) and realarith_probe.py bank: Integer `cdq`, Word
+    `xor dx, dx`, LongInt two words, Byte `xor ah, ah` +
+    `xor dx, dx`, and ShortInt `cbw` + `cdq`. The returned stop is
+    just past the widening; the caller adds its own call if any.
+    """
+    if pos >= len(insns):
+        return None
+    load = _reg_load(insns[pos])
+    if load is not None and load[0] == 0 and load[1][0] != "imm":
+        ref = load[1]
+        cur = pos + 1
+        if cur >= len(insns):
+            return None
+        if insns[cur].raw == b"\x99":
+            text = _word_signed_text(ctx, ref, "integer")
+            return None if text is None else (text, "integer", cur + 1)
+        if _reg_zero(insns[cur]) == 2:
+            text = _word_signed_text(ctx, ref, "word")
+            return None if text is None else (text, "word", cur + 1)
+        high = _reg_load(insns[cur])
+        if high is not None and high[0] == 2 and high[1][0] == ref[0] \
+                and high[1][1] == ref[1] + 2:
+            text = _word_signed_text(ctx, ref, "longint")
+            return None if text is None else (text, "longint", cur + 1)
+        return None
+    ref = _byte_load(insns[pos])
+    if ref is None:
+        return None
+    cur = pos + 1
+    if cur >= len(insns):
+        return None
+    if insns[cur].raw == b"\x30\xe4":
+        cur += 1
+        if cur < len(insns) and _reg_zero(insns[cur]) == 2:
+            text = _word_signed_text(ctx, ref, "byte")
+            return None if text is None else (text, "byte", cur + 1)
+        return None
+    if insns[cur].raw == b"\x98" and cur + 1 < len(insns) \
+            and insns[cur + 1].raw == b"\x99":
+        text = _word_signed_text(ctx, ref, "shortint")
+        return None if text is None else (text, "shortint", cur + 2)
+    return None
+
+
+def _real_int_leaf(ctx: _SpanCtx, insns: Sequence[Insn],
+                   pos: int) -> Optional[Tuple[str, int]]:
+    """(text, stop) for an Integer/Word/LongInt promoted to Real."""
+    got = _int_leaf_load(ctx, insns, pos)
+    if got is None:
+        return None
+    text, _, stop = got
+    if stop >= len(insns) \
+            or _real_helper(ctx, insns[stop]) != "int_to_real":
+        return None
+    return (text, stop + 1)
+
+
+def _long_leaf(ctx: _SpanCtx, insns: Sequence[Insn], pos: int
+               ) -> Optional[Tuple[str, str, int]]:
+    """(text, kind, stop) for a 32-bit integer leaf in dx:ax.
+
+    TPC widens a 16-bit leaf with `cdq` (Integer) or `xor dx, dx`
+    (Word/Byte), loads a LongInt as two words, and reaches a far
+    var parameter through `les di, [bp+N]` plus es-relative loads
+    (probes RC4/RC5 in build/tmp/reacomp4.py and reacomp5.py).
+    """
+    if pos >= len(insns):
+        return None
+    ins = insns[pos]
+    raw = ins.raw
+    # A far var parameter: les di, [bp+N].
+    if raw[:2] == b"\xc4\x7e" and len(raw) == 3:
+        disp = int.from_bytes(raw[2:3], "little", signed=True)
+        if pos + 1 >= len(insns) or insns[pos + 1].raw != b"\x26\x8b\x05":
+            return None
+        name = _far_param_name(ctx, disp)
+        if name is None:
+            return None
+        kind = next((slot.typename for slot in ctx.slots
+                     if slot.offset == disp and slot.is_var), None)
+        if kind == "LongInt" and pos + 2 < len(insns) \
+                and insns[pos + 2].raw == b"\x26\x8b\x55\x02":
+            return (name, "longint", pos + 3)
+        if kind == "Word" and pos + 2 < len(insns) \
+                and _reg_zero(insns[pos + 2]) == 2:
+            return (name, "word", pos + 3)
+        if kind == "Integer" and pos + 2 < len(insns) \
+                and insns[pos + 2].raw == b"\x99":
+            return (name, "integer", pos + 3)
+        return None
+    return _int_leaf_load(ctx, insns, pos)
+
+
+def _real_reg_leaf(ctx: _SpanCtx, insns: Sequence[Insn], pos: int,
+                   regs: Tuple[int, int, int]) -> Optional[Tuple[str, int]]:
+    """(text, stop) for a six-byte Real parameter loaded into `regs`."""
+    loads = []
+    cursor = pos
+    for reg in regs:
+        if cursor >= len(insns):
+            return None
+        hit = _reg_load(insns[cursor])
+        if hit is None or hit[0] != reg or hit[1][0] == "imm":
+            return None
+        loads.append(hit[1])
+        cursor += 1
+    ref = loads[0]
+    for step, other in enumerate(loads[1:], 1):
+        if other[0] != ref[0] or other[1] != ref[1] + 2 * step:
+            return None
+    if ref[0] == "frame" and ref[1] > 0:
+        got = _value_param(ctx, ref[1])
+        if got is not None and got[1].typename == "Real":
+            return (got[0], cursor)
+    return None
+
+
+def _real_second(ctx: _SpanCtx, insns: Sequence[Insn], pos: int
+                 ) -> Optional[Tuple[str, int]]:
+    """(text, stop) for a right-hand Real operand in cx:si:di."""
+    got = _real_const(insns, pos, (1, 6, 7))
+    if got is None:
+        got = _real_reg_leaf(ctx, insns, pos, (1, 6, 7))
+    return got
+
+
+def _real_prec(ltext: str, lprec: int, op: str, rtext: str,
+               rprec: int) -> Tuple[str, int]:
+    """One binary Real expression, parenthesized to keep the tree."""
+    prec = 1 if op in "*/" else 2
+    if lprec and lprec < prec:
+        ltext = f"({ltext})"
+    if rprec and rprec <= prec:
+        rtext = f"({rtext})"
+    return (f"{ltext} {op} {rtext}", prec)
+
+
+def _real_parses(ctx: _SpanCtx, insns: Sequence[Insn], pos: int,
+                 depth: int = 0,
+                 memo: Optional[Dict[int, List[Tuple]]] = None
+                 ) -> List[Tuple[str, int, int]]:
+    """Every (text, stop, precedence) parse of a Real expression at `pos`.
+
+    TPC's Real codegen is a two-register stack: the accumulator is
+    dx:bx:ax and the second operand cx:si:di. A right operand that
+    is a leaf loads straight into cx:si:di after the left side; a
+    complex right side is evaluated first and pushed, then the
+    left side follows into the accumulator and the right
+    reappears through the pops. A commutative operator may instead
+    evaluate the complex side first and load the simple left side
+    into cx:si:di. The parser mirrors exactly those three shapes,
+    so a parse only exists when the bytes spell it (probe
+    probes/py/realarith_probe.py).
+    """
+    if memo is None:
+        memo = {}
+    if depth > 8 or pos >= len(insns):
+        return []
+    if pos in memo:
+        return memo[pos]
+    memo[pos] = []
+    cands: List[Tuple[str, int, int]] = []
+    leaf = _real_int_leaf(ctx, insns, pos)
+    if leaf is not None:
+        cands.append((leaf[0], leaf[1], 0))
+    reg = _real_reg_leaf(ctx, insns, pos, (0, 3, 2))
+    if reg is not None:
+        cands.append((reg[0], reg[1], 0))
+    const = _real_const(insns, pos, (0, 3, 2))
+    if const is not None:
+        cands.append((const[0], const[1], 0))
+    out = list(cands)
+    if depth < 8:
+        # A simple right operand: left already in the accumulator.
+        for ltext, mid, lprec in list(cands):
+            arg = _real_second(ctx, insns, mid)
+            if arg is None or arg[1] >= len(insns):
+                continue
+            op = _REAL_BINARY.get(_real_helper(ctx, insns[arg[1]]))
+            if op is None:
+                continue
+            text, prec = _real_prec(ltext, lprec, op, arg[0], 0)
+            out.append((text, arg[1] + 1, prec))
+        # A complex right operand, any operator.
+        for rtext, mid, rprec in list(cands):
+            if not _push_acc(insns, mid):
+                continue
+            for ltext, mid2, lprec in _real_parses(
+                    ctx, insns, mid + 3, depth + 1, memo):
+                if not _pop_arg(insns, mid2) or mid2 >= len(insns):
+                    continue
+                op = _REAL_BINARY.get(_real_helper(ctx, insns[mid2 + 3])) \
+                    if mid2 + 3 < len(insns) else None
+                if op is None:
+                    continue
+                text, prec = _real_prec(ltext, lprec, op, rtext, rprec)
+                out.append((text, mid2 + 4, prec))
+        # A complex right with a simple left (commutative only).
+        for rtext, mid, rprec in list(cands):
+            arg = _real_second(ctx, insns, mid)
+            if arg is None or arg[1] >= len(insns):
+                continue
+            op = _REAL_BINARY.get(_real_helper(ctx, insns[arg[1]]))
+            if op not in ("+", "*"):
+                continue
+            text, prec = _real_prec(arg[0], 0, op, rtext, rprec)
+            out.append((text, arg[1] + 1, prec))
+    seen = set()
+    unique = []
+    for text, stop, prec in out:
+        key = (text, stop)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append((text, stop, prec))
+    memo[pos] = unique[:64]
+    return memo[pos]
+
+
+def _push_acc(insns: Sequence[Insn], pos: int) -> bool:
+    return pos + 3 <= len(insns) \
+        and insns[pos].raw == b"\x52" \
+        and insns[pos + 1].raw == b"\x53" \
+        and insns[pos + 2].raw == b"\x50"
+
+
+def _pop_arg(insns: Sequence[Insn], pos: int) -> bool:
+    return pos + 3 <= len(insns) \
+        and insns[pos].raw == b"\x59" \
+        and insns[pos + 1].raw == b"\x5e" \
+        and insns[pos + 2].raw == b"\x5f"
+
+
+# jcc after a Real compare, read as "skip the then body": the body
+# runs when the negated condition holds, so the relation is the
+# complement of the jump's meaning (probe probes/py/realarith_probe.py
+# P14..P18: jb is >=, jae is <, jbe is >, ja is <=, jne is =, je is <>).
+_REAL_SKIP_JCC = {"jb": ">=", "jae": "<", "jbe": ">", "ja": "<=",
+                  "jne": "=", "je": "<>"}
+
+
+def _real_cmp_at(ctx: _SpanCtx, insns: Sequence[Insn], pos: int
+                 ) -> Optional[Tuple[str, str, str, int, int]]:
+    """(left, right, relation, stop, header_stop) for a Real compare."""
+    for ltext, mid, _ in _real_parses(ctx, insns, pos):
+        # Both sides simple: left into the accumulator, right into
+        # cx:si:di.
+        arg = _real_second(ctx, insns, mid)
+        if arg is not None and arg[1] < len(insns) \
+                and _real_helper(ctx, insns[arg[1]]) == "real_compare":
+            j = arg[1] + 1
+            if j < len(insns) and insns[j].mnemonic in _REAL_SKIP_JCC:
+                return (ltext, arg[0], _REAL_SKIP_JCC[insns[j].mnemonic],
+                        j + 1, insns[j].end)
+        # Complex right: the first parse is the right operand.
+        if not _push_acc(insns, mid):
+            continue
+        for ltext2, mid2, _ in _real_parses(ctx, insns, mid + 3):
+            if not _pop_arg(insns, mid2) or mid2 + 3 >= len(insns):
+                continue
+            if _real_helper(ctx, insns[mid2 + 3]) != "real_compare":
+                continue
+            j = mid2 + 4
+            if j < len(insns) and insns[j].mnemonic in _REAL_SKIP_JCC:
+                return (ltext2, ltext,
+                        _REAL_SKIP_JCC[insns[j].mnemonic],
+                        j + 1, insns[j].end)
     return None
 
 
@@ -6359,6 +6874,225 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.eof_targets.add(target)
         return ("commit", stop)
 
+    def attempt_real_if(pos):
+        # A Real comparison with a skip to the join (probes P14..P18
+        # in probes/py/realarith_probe.py: the operands ride
+        # dx:bx:ax and cx:si:di, real_compare sets the unsigned-style
+        # flags, and the jcc is the negated relation).
+        first = instructions[pos]
+        got = _real_cmp_at(ctx, instructions, pos)
+        if got is None:
+            return "next"
+        left, right, relation, stop, header_stop = got
+        target = instructions[stop - 1].branch_target
+        if target is None or target <= header_stop:
+            return "next"
+        if target != ctx.body_end and target not in by_addr:
+            return "abort"
+        statement = f"  if {left} {relation} {right} then"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.conds[first.addr] = (target, statement, header_stop)
+        return ("commit", stop)
+
+    def _real_store_at(pos):
+        # (ref, kind, length) for a word/byte store of ax/al, or a
+        # two-word LongInt store of dx:ax.
+        if pos >= len(instructions):
+            return None
+        ins = instructions[pos]
+        if ins.reloc:
+            return None
+        raw = ins.raw
+        ref = None
+        width = None
+        if len(raw) == 3 and raw[0] == 0xA3:
+            ref = ("mem", int.from_bytes(raw[1:3], "little"))
+            width = 2
+        elif len(raw) == 3 and raw[0] == 0xA2:
+            ref = ("mem", int.from_bytes(raw[1:3], "little"))
+            width = 1
+        elif len(raw) == 4 and raw[:2] in (b"\x89\x06", b"\x88\x06"):
+            ref = ("mem", int.from_bytes(raw[2:4], "little"))
+            width = 2 if raw[0] == 0x89 else 1
+        elif len(raw) == 3 and raw[:2] in (b"\x89\x46", b"\x88\x46"):
+            ref = ("frame", int.from_bytes(raw[2:3], "little",
+                                           signed=True))
+            width = 2 if raw[0] == 0x89 else 1
+        elif len(raw) == 4 and raw[:2] in (b"\x89\x86", b"\x88\x86"):
+            ref = ("frame", int.from_bytes(raw[2:4], "little",
+                                           signed=True))
+            width = 2 if raw[0] == 0x89 else 1
+        elif raw[:2] == b"\xc4\x7e" and len(raw) == 3:
+            ref = ("far", int.from_bytes(raw[2:3], "little",
+                                         signed=True))
+            width = 2
+        elif raw[:2] == b"\xc4\xbe" and len(raw) == 4:
+            ref = ("far", int.from_bytes(raw[2:4], "little",
+                                         signed=True))
+            width = 2
+        if ref is None:
+            return None
+        if ref[0] == "far":
+            if pos + 1 >= len(instructions):
+                return None
+            st = instructions[pos + 1]
+            if st.reloc or st.raw != b"\x26\x89\x05":
+                return None
+            if pos + 2 < len(instructions) \
+                    and instructions[pos + 2].raw == b"\x26\x89\x55\x02":
+                return (ref, "longint", 3)
+            return (ref, "word", 2)
+        if width == 2 and pos + 1 < len(instructions):
+            hi = instructions[pos + 1]
+            if not hi.reloc and hi.raw[:2] in (b"\x89\x16", b"\x89\x56",
+                                               b"\x89\x96"):
+                hraw = hi.raw
+                if hraw[:2] == b"\x89\x16" and len(hraw) == 4:
+                    href = ("mem", int.from_bytes(hraw[2:4], "little"))
+                elif hraw[:2] == b"\x89\x56" and len(hraw) == 3:
+                    href = ("frame", int.from_bytes(hraw[2:3], "little",
+                                                    signed=True))
+                else:
+                    href = ("frame", int.from_bytes(hraw[2:4], "little",
+                                                    signed=True))
+                if href[0] == ref[0] and href[1] == ref[1] + 2:
+                    return (ref, "longint", 2)
+        return (ref, "word" if width == 2 else "byte", 1)
+
+    def attempt_real_trunc_store(pos):
+        # `D := Trunc(<real expression>)`, with an optional 32-bit
+        # +1/-1 before the store (probe RC3 in
+        # build/tmp/reacomp3.py: byte, word and LongInt destinations
+        # store al, ax and dx:ax; the add/adc and sub/sbb pairs are
+        # the LongInt increment/decrement the compiler keeps).
+        first = instructions[pos]
+        for text, mid, _ in _real_parses(ctx, instructions, pos):
+            if mid >= len(instructions) \
+                    or _real_helper(ctx, instructions[mid]) != "real_trunc":
+                continue
+            stop = mid + 1
+            delta = ""
+            if stop + 2 <= len(instructions):
+                a, b = instructions[stop], instructions[stop + 1]
+                if a.raw == b"\x05\x01\x00" and b.raw == b"\x83\xd2\x00":
+                    delta = " + 1"
+                    stop += 2
+                elif a.raw == b"\x2d\x01\x00" \
+                        and b.raw == b"\x83\xda\x00":
+                    delta = " - 1"
+                    stop += 2
+            store = _real_store_at(stop)
+            if store is None:
+                continue
+            ref, kind, length = store
+            if kind == "longint":
+                dest = _word_ref_text(ctx, ref, "longint")
+            elif kind == "word":
+                dest = _word_ref_text(ctx, ref, "word") \
+                    or _word_ref_text(ctx, ref, "integer")
+            else:
+                dest = _word_ref_text(ctx, ref, "byte") \
+                    or _word_ref_text(ctx, ref, "shortint")
+            if dest is None:
+                continue
+            statement = f"  {dest} := Trunc({text}){delta};"
+            if len(statement) > _STATEMENT_CAP:
+                continue
+            stop += length
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end,
+                                       [statement])
+            return ("commit", stop)
+        return "next"
+
+    def attempt_real_trunc_arith(pos):
+        # `D := D +/- Trunc(<real expression>)[ +/- C]` for a
+        # 16-bit, LongInt or far-var destination (probes RC4 and
+        # RC5 in build/tmp/reacomp4.py, reacomp5.py): the trunc
+        # result moves to cx:bx, the left side loads into dx:ax,
+        # the two combine with add/adc or sub/sbb, an optional
+        # constant follows, and the store widens by destination.
+        first = instructions[pos]
+        for text, mid, _ in _real_parses(ctx, instructions, pos):
+            if mid >= len(instructions) \
+                    or _real_helper(ctx, instructions[mid]) != "real_trunc":
+                continue
+            stop = mid + 1
+            if stop + 2 > len(instructions) \
+                    or instructions[stop].raw not in (b"\x8b\xc8",
+                                                      b"\x89\xc1") \
+                    or instructions[stop + 1].raw not in (b"\x8b\xda",
+                                                          b"\x89\xd3"):
+                continue
+            stop += 2
+            source = _long_leaf(ctx, instructions, stop)
+            if source is None:
+                continue
+            source_text, source_kind, stop = source
+            if stop + 2 > len(instructions):
+                continue
+            a, b = instructions[stop], instructions[stop + 1]
+            if a.raw == b"\x03\xc1" and b.raw == b"\x13\xd3":
+                operator = "+"
+            elif a.raw == b"\x2b\xc1" and b.raw == b"\x1b\xd3":
+                operator = "-"
+            else:
+                continue
+            stop += 2
+            tail = ""
+            if stop + 2 <= len(instructions):
+                a, b = instructions[stop], instructions[stop + 1]
+                delta = None
+                if a.raw[:1] == b"\x05" and len(a.raw) == 3 \
+                        and b.raw == b"\x83\xd2\x00":
+                    delta = int.from_bytes(a.raw[1:3], "little")
+                    if delta >= 0x8000:
+                        delta -= 0x10000
+                    tail = f" + {delta}"
+                elif a.raw[:1] == b"\x2d" and len(a.raw) == 3 \
+                        and b.raw == b"\x83\xda\x00":
+                    delta = int.from_bytes(a.raw[1:3], "little")
+                    if delta >= 0x8000:
+                        delta -= 0x10000
+                    tail = f" - {delta}"
+                if tail:
+                    stop += 2
+            store = _real_store_at(stop)
+            if store is None:
+                continue
+            ref, kind, length = store
+            dest = None
+            if ref[0] == "far":
+                dest = _far_param_name(ctx, ref[1])
+                want = {"longint": "LongInt", "word": "Word",
+                        "integer": "Integer"}[kind]
+                slot = next((s for s in ctx.slots
+                             if s.offset == ref[1] and s.is_var), None)
+                if slot is None or slot.typename != want:
+                    dest = None
+            elif kind == "longint":
+                dest = _word_ref_text(ctx, ref, "longint")
+            elif kind == "word":
+                dest = _word_ref_text(ctx, ref, "word") \
+                    or _word_ref_text(ctx, ref, "integer")
+            else:
+                dest = _word_ref_text(ctx, ref, "byte") \
+                    or _word_ref_text(ctx, ref, "shortint")
+            if dest is None:
+                continue
+            statement = (f"  {dest} := {source_text} {operator} "
+                         f"Trunc({text}){tail};")
+            if len(statement) > _STATEMENT_CAP:
+                continue
+            stop += length
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end,
+                                       [statement])
+            return ("commit", stop)
+        return "next"
+
     def attempt_real_trunc(pos):
         # `A := Trunc(Integer(B) / 2.0);` for a far var Word/Integer
         # destination: signed load, int-to-real, 2.0 in the Real
@@ -6432,6 +7166,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("new", attempt_new),
         ("dispose", attempt_dispose),
         ("eof_goto", attempt_eof_goto),
+        ("real_if", attempt_real_if),
+        ("real_trunc_store", attempt_real_trunc_store),
+        ("real_trunc_arith", attempt_real_trunc_arith),
         ("real_trunc", attempt_real_trunc),
         ("str_repeat_or", attempt_str_repeat_or),
         ("or", attempt_or),

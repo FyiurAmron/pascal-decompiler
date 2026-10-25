@@ -4,7 +4,9 @@
 where TPC writes `89 C1` / `29 C8`, breaking byte-identity. DU
 compiles each order of mov/add/sub/xor/or with two registers and
 reports TPC's chosen opcode, pinning which raw forms survive BASM
-and which must stay db data.
+and which must stay db data. The `mov di, ax` pair covers the
+`mov di, ax` 8B F8 sites in OTCHLAN's computed indices: TPC
+assembles them as 89 C7, so BASM cannot spell those bytes.
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/dualmov_probe.py
 """
@@ -26,6 +28,8 @@ begin
     mov bx, dx
     mov dx, bx
     mov si, ax
+    mov di, ax
+    mov ax, di
     sub ax, cx
     sub cx, ax
     add ax, dx

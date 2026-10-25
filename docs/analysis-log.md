@@ -9763,3 +9763,51 @@ and (25, 0) throughout and are omitted.
   every segment; raw System calls in the main 1024 -> 972, asm lines
   10963 -> 10284 (20.3% Pascal). BOMBKI unchanged (17 of 19,
   byte-perfect). Slow suite: the same 8 stale pins.
+- Real arithmetic through the unit renderer 2026-10-25
+  (probes/py/realarith_probe.py). The probe compiles the same
+  ten shapes under 7.0 and 7.01 and banks the layout: System
+  block 34 holds add at mul-12h, sub at mul-0Ch, mul, div at
+  +6h, compare at +10h, int-to-real at +14h and trunc at +18h;
+  the accumulator is dx:bx:ax, the second operand cx:si:di,
+  and every operation is a wrapper call. Only mul, div,
+  int-to-real and trunc have a byte fingerprint; _real_helper
+  names add/sub/compare by the block-relative offset from the
+  fingerprinted real_mul. A Real constant is three register
+  loads (mov imm16 or a zeroing xor), six bytes little-endian
+  with the exponent first and the sign in the fraction's top
+  bit; TPC spells zero with a zero exponent byte. _real_literal
+  emits the shortest decimal inside the encoding's half-unit
+  interval, so 0.01 comes back instead of its exact 40-bit
+  expansion, and 0.0 for the zero exponent. The probe also
+  round-trips twelve literals through the compiled triples and
+  pins the P01 operand order and the three-word store.
+  _real_parses mirrors TPC's two-register stack: a leaf (an int
+  widened by cwd/xor-long/byte/shortint, a six-byte Real
+  parameter, or a constant), a simple second operand in
+  cx:si:di, a complex right evaluated first and pushed with
+  push dx/bx/ax + pop cx/si/di, and the commutative simple-left
+  form. Rows: attempt_real_if (the jcc skips the then body, so
+  jb is >=, jae is <, jbe is >, ja is <=, jne is =, je is <>),
+  attempt_real_trunc_store (byte, Word/Integer, LongInt and far
+  var destinations, with the LongInt +1/-1 pairs),
+  attempt_real_trunc_arith (`D := D +/- Trunc(expr) +/- C`
+  over 16-bit, LongInt and far var destinations). The older
+  attempt_real_trunc row stays for the far-var Word/Integer
+  store; _word_signed_text spells Integer(W)/Word(I) casts when
+  the widening disagrees with the declared cell (probe RC6).
+  Result: OTCHLAN main 2616/10284 -> 2671/9386 Pascal/asm
+  (20.3% -> 22.2%), raw System calls in the main 972 -> 769,
+  0 masked diffs in every segment; BOMBKI unchanged
+  2238/551, byte-perfect. Two new fast unit tests (literal
+  round-trip, leaf-operand parse); fast suite 395 passed.
+  Slow suite: the same 8 stale pins.
+  The remaining raw Real calls in the OTCHLAN main (10
+  int-to-real, 9 trunc, 3 mul, 7 div) split into two classes:
+  Write arguments whose value is `Trunc(L / 180.0)` (the
+  pushed LongInt arm) and computed indexed leaves whose address
+  chain contains 8B F8 `mov di, ax`. TPC's assembler only emits
+  the direction-bit-clear 89 C7 form from text
+  (probes/py/dualmov_probe.py now carries the `mov di, ax`
+  pair), so the expression chain cannot be spelled as BASM; a
+  Pascal source construct that makes the code generator emit
+  8B F8 directly is the open question there.
