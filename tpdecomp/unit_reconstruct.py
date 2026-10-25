@@ -39,7 +39,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_call, random_sub_call, read_int_call,
                       readln_call, readln_local_call, reset_rewrite_call,
                       read_str_call, long_div_assign, or_ands_chain,
-                      long_sub_call_assign,
+                      long_sub_call_assign, upcase_assign,
                       repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
                       repeat_cond_or_end,
@@ -1939,7 +1939,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 if ins.branch_target is not None \
                         and ins.mnemonic != "call" \
                         and not header_stop <= ins.branch_target \
-                        <= join:
+                        <= join \
+                        and not (ins.mnemonic == "jmp" and ins.end == join
+                                 and ins.branch_target > join):
+                    # (A body-final jump past the join is the then
+                    # part's else-skip: the body keeps it as data, and
+                    # the else side stays whatever it converts to.)
                     ok = False
                     break
                 if ins.addr in jumpers:
@@ -3503,6 +3508,62 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         consumed.update(range(pos, stop))
         found.repeats[first.addr] = (
             target, instructions[stop - 1].end, statement)
+        return ("commit", stop)
+
+    def attempt_str_repeat_or(pos):
+        # `until (S = 'a') or (S = 'b')` over global strings (probes
+        # SRP2/SRP3 in probes/py/strrepeat_probe.py): `je EXIT` for
+        # every disjunct but the last and a backward `jne TOP` for
+        # the last, EXIT being the end of the chain. Shared with the
+        # main rows (the former _repeat_or_sites). Weak like the
+        # repeat exits; failures fall through.
+        first = instructions[pos]
+        rungs: List[Tuple[int, int]] = []
+        early: List[int] = []
+        length = 0
+        cur = pos
+        top = None
+        while cur + 8 <= len(instructions):
+            try:
+                got = str_eq_cmp(instructions, cur, ctx.helpers)
+            except Exception:
+                got = None
+            if got is None:
+                break
+            var_off, literal, target, nbytes, cond = got
+            rungs.append((var_off, literal))
+            length += nbytes
+            if cond == "<>":
+                early.append(target)
+                cur += 8
+                continue
+            chain_end = instructions[cur].addr + nbytes
+            if target < first.addr and all(t == chain_end for t in early):
+                top = target
+            break
+        if top is None or len(rungs) < 2:
+            return "next"
+        stop = take(pos, length)
+        if stop is None:
+            return "next"
+        parts = []
+        for var_off, literal in rungs:
+            variable = ctx.variables.get(var_off)
+            if variable is None or variable[1] != "string" \
+                    or not note_literal(literal):
+                return "next"
+            parts.append(f"({ctx.prefix}{variable[0]} = "
+                         f"{_pas_string_literal(ctx.record_text[literal])})")
+        header = _fold_call("  until ", parts, ";", " or")
+        if any(len(line) > _STATEMENT_CAP for line in header):
+            return "next"
+        end = instructions[stop - 1].end
+        if end != ctx.body_end and end not in by_addr:
+            return "next"
+        if not loop_ok(top, pos, end):
+            return "next"
+        consumed.update(range(pos, stop))
+        found.repeats[first.addr] = (top, end, "\n".join(header))
         return ("commit", stop)
 
     def attempt_str_eq_repeat(pos):
@@ -5118,6 +5179,33 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     expr_names: Dict[int, Tuple[str, str]] = {}
     insn_list = list(instructions)
 
+    def attempt_upcase(pos):
+        # `X := UpCase(X)` over a global byte cell (probes UC1..UC5
+        # in probes/py/upcase_probe.py), shared with the main rows'
+        # former pre-entry arm through reconstruct.upcase_text.
+        from .reconstruct import upcase_text
+        first = instructions[pos]
+        if first.mnemonic != "mov" or first.reloc:
+            return "next"
+        try:
+            hit = upcase_assign(insn_list, pos, ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None or hit[0] != "mem":
+            return "next"
+        entry = ctx.variables.get(hit[1])
+        statement = upcase_text(
+            None if entry is None
+            else (_var_text(ctx, hit[1], entry), entry[1]))
+        if statement is None or len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = take(pos, hit[2])
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
     def attempt_expr_store(pos):
         # The main rows' expression stores (reconstruct.expr_stmt).
         from .reconstruct import expr_stmt
@@ -5462,6 +5550,20 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             consumed.add(pos)
             return ("commit", pos + 1)
         variable = ctx.variables.get(offset)
+        if pair is not None and variable is not None \
+                and variable[1] == "longint" and pair[0] == offset:
+            # The pair of adjacent halves over a joined LongInt is
+            # one LongInt constant (probe LCONST in
+            # probes/py/lconst_probe.py: 1000, -1 and 100000 all
+            # spell one mov-pair, lo first), the main rows'
+            # long-const reading.
+            name = _var_text(ctx, offset, variable)
+            statement = f"  {name} := {pair[1]};"
+            stop = pos + 2
+            found.flats[first.addr] = (instructions[pos + 1].end,
+                                       [statement])
+            consumed.update(range(pos, stop))
+            return ("commit", stop)
         if variable is not None and variable[1] == "longint":
             # A low half store through a longint variable: only
             # the pair base names one (a high half has no entry
@@ -6331,6 +6433,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("dispose", attempt_dispose),
         ("eof_goto", attempt_eof_goto),
         ("real_trunc", attempt_real_trunc),
+        ("str_repeat_or", attempt_str_repeat_or),
         ("or", attempt_or),
         ("or_ands", attempt_or_ands),
         ("num_or", attempt_num_or),
@@ -6397,6 +6500,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("byte_self_arith", attempt_byte_self_arith),
         ("byte_add_word", attempt_byte_add_word),
         ("word_copy", attempt_word_copy),
+        ("upcase", attempt_upcase),
         ("expr_store", attempt_expr_store),
         ("near_call", attempt_near_call),
         ("param_call", attempt_param_call),

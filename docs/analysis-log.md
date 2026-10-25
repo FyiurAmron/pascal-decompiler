@@ -9715,3 +9715,22 @@ and (25, 0) throughout and are omitted.
   asm lines 12331 -> 11011 (18.8% Pascal); BOMBKI byte-perfect, 17 of
   19. Slow suite unchanged (8, all stale before this work). Smoke:
   BOMBKI 4.9s, OTCHLAN 11.3s.
+  Last two OTCHLAN emit failures (same day): 288C and A803 declined in
+  _emit_span. Two causes, found by tracing which emitted range returned
+  False. (1) The 2FD7h `until (G0C36 = 'm') or (G0C36 = 'k')` exit,
+  rendered only by the main rows' _repeat_or_sites: the unit renderer
+  gains attempt_str_repeat_or (probes SRP2/SRP3 in
+  probes/py/strrepeat_probe.py: `je EXIT` per disjunct but the last,
+  backward `jne TOP` for the last), so the loop that straddled the
+  emitted ranges converts whole. (2) The 872E-class or-of-ands ending
+  in a body-final `jmp` past the join (B694 in A806/A812): the then
+  part's else-skip stays data inside the body, so or_chain_ok no
+  longer calls a `jmp` ending exactly at the join a stray edge. Also
+  moved to the shared renderer: LongInt constant pairs (the pre-entry
+  long-const arm; `G58A8 := 1000;`) and `X := UpCase(X)` over global
+  bytes (upcase_text, shared with the remaining main row). Result:
+  OTCHLAN 35 of 39 main procedures through the unit renderer (rejected:
+  0399 no native shape, 13E0 run owned elsewhere; 013A and the 4CBD
+  class keep the default route for the shell-ws reason above), raw
+  System calls in the main 1037 -> 1024, 0 masked diffs everywhere;
+  BOMBKI byte-perfect. Slow suite unchanged.

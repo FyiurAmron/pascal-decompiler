@@ -1002,23 +1002,28 @@ def _qualify_chunk_upcase_sites(
             sites, targets, spans).items():
         if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
             continue
-        entry = var_names.get(offset)
-        if entry is None or entry[1] not in ("byte", "shortint"):
-            continue
-        element = re.fullmatch(r"(?:Byte|ShortInt)\((.+\[\d+\])\)",
-                               entry[0])
-        if element is not None:
-            # A string character is a Char already (probe UC1).
-            name = element.group(1)
-            statement = f"  {name} := UpCase({name});"
-        else:
-            cast = "Byte" if entry[1] == "byte" else "ShortInt"
-            statement = (f"  {entry[0]} := {cast}(UpCase(Char("
-                         f"{entry[0]})));")
-        if len(statement) > 120:
+        statement = upcase_text(var_names.get(offset))
+        if statement is None or len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, ())
     return qualified
+
+
+def upcase_text(entry: Optional[Tuple[str, str]]) -> Optional[str]:
+    """Statement for `X := UpCase(X)` over a named byte cell, else None.
+
+    A string character is a Char already (probe UC1); a Byte or
+    ShortInt cell goes through casts (probes UC2..UC5 in
+    probes/py/upcase_probe.py). Shared with the unit renderer.
+    """
+    if entry is None or entry[1] not in ("byte", "shortint"):
+        return None
+    element = re.fullmatch(r"(?:Byte|ShortInt)\((.+\[\d+\])\)", entry[0])
+    if element is not None:
+        name = element.group(1)
+        return f"  {name} := UpCase({name});"
+    cast = "Byte" if entry[1] == "byte" else "ShortInt"
+    return f"  {entry[0]} := {cast}(UpCase(Char({entry[0]})));"
 
 
 def _byte_const_sites(data: bytes, relocs: Set[int]

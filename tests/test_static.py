@@ -1520,13 +1520,12 @@ def _pre_entry_unit_scan(data, analysis):
     # locals, probes/py/nearframe_probe.py) adds the spans whose only
     # shapes needed their locals named.
     ("OTCHLAN.EXE", 39,
-     [0x0005, 0x00B1, 0x013A, 0x04E2, 0x095B, 0x0A41, 0x130D, 0x14DE, 0x1AD5,
-      0x2440, 0x30E2, 0x3255, 0x35D2, 0x389D, 0x396E, 0x3D40, 0x3EED,
-      0x40B0, 0x486F, 0x4919, 0x4CBD, 0x6B23, 0x76D7, 0x7A33, 0x7D85,
-      0x7E85, 0x7F44, 0x8172, 0x899E, 0x8BBA, 0x8DE0, 0x9029, 0x92BA,
-      0x9537, 0x9B08],
-     {("no-native-shape", 1), ("literal-run-owned-elsewhere", 1),
-      ("unit-emit", 2)}),
+     [0x0005, 0x00B1, 0x013A, 0x04E2, 0x095B, 0x0A41, 0x130D, 0x14DE,
+      0x1AD5, 0x2440, 0x288C, 0x30E2, 0x3255, 0x35D2, 0x389D, 0x396E,
+      0x3D40, 0x3EED, 0x40B0, 0x486F, 0x4919, 0x4CBD, 0x6B23, 0x76D7,
+      0x7A33, 0x7D85, 0x7E85, 0x7F44, 0x8172, 0x899E, 0x8BBA, 0x8DE0,
+      0x9029, 0x92BA, 0x9537, 0x9B08, 0xA803],
+     {("no-native-shape", 1), ("literal-run-owned-elsewhere", 1)}),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
                                   rejected, bombki_analysis,
@@ -8111,7 +8110,7 @@ def test_no_bare_gotos_in_reconstruction(
     # its early rungs as `if S = 'x' then goto L09BE;` (see
     # _qualify_chunk_or_sites); the string or-of-ands headers add one
     # net (B799 -> B7B7, one more C55C exit).
-    assert count(otchlan_text) == 109
+    assert count(otchlan_text) == 108
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
