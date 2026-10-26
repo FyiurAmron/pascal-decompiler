@@ -9142,6 +9142,28 @@ def test_bundle_tpu_wins_by_exclusion():
         == side
 
 
+def test_chunk_bare_write_statements(monkeypatch):
+    """Chunk bare terminators name the implicit or explicit file.
+
+    `write_stmt` matches a zero-group tail, so the chunk qualifier
+    must spell `WriteLn;` for a standard file and
+    `WriteLn(Name);` for an application Text (probe WB in
+    probes/py/writebare_probe.py: both compile identically to the
+    file setup plus terminator).
+    """
+    import sys
+    from tpdecomp.reconstruct import _qualify_chunk_write_stmts
+    R = sys.modules["tpdecomp.reconstruct"]
+    monkeypatch.setattr(R, "STANDARD_FILES", {0x6A2})
+    sites = {0x100: (0x6A2, (), True, 15),
+             0x200: (0x5A02, (), True, 15)}
+    got = _qualify_chunk_write_stmts(
+        sites, {0x6A2: "Output", 0x5A02: "G5A02"}, {}, {},
+        set(), [(0, 0x300)])
+    assert got[0x100] == (("  WriteLn;",), 15, ())
+    assert got[0x200] == (("  WriteLn(G5A02);",), 15, ())
+
+
 def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
     """Pre-entry multi-group Write/WriteLn converts in chunks.
 

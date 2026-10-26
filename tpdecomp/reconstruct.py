@@ -2476,10 +2476,21 @@ def _qualify_chunk_write_stmts(
             else:
                 parts = []
                 break
-        if not parts:
+        if not parts and groups:
             continue
         from .unit_reconstruct import _fold_call
         name = "WriteLn" if is_writeln else "Write"
+        if not groups:
+            # A bare terminator: `WriteLn(Output)` and the
+            # implicit `WriteLn;` compile identically (probe WB
+            # in probes/py/writebare_probe.py).
+            if file_off in STANDARD_FILES:
+                line = f"  {name};"
+            else:
+                line = f"  {name}({text_names[file_off]});"
+            if len(line) <= 120:
+                qualified[addr] = ((line,), length, ())
+            continue
         opener = f"  {name}({_file_argument(text_names[file_off], file_off)}"
         folded = _fold_call(opener, parts, ");", single_cap=116)
         # The listing wraps at 120 columns (see
