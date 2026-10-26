@@ -3205,6 +3205,130 @@ def test_readln_local_renders_frame_dest():
     assert shapes.flats[0x300][1] == ["  ReadLn(F, L203);"]
 
 
+def test_frame_array_arm_shape():
+    """A scaled frame string-array element address parses.
+
+    Probe framearray_probe.py: `A[i]` in a frame lowers to the
+    index load, its byte widening, the stride constant, `mul`,
+    `mov di, ax` and the folded `lea di, [bp+di-D]`. A 1-based
+    source array folds one stride into D, so the parser returns
+    the displacement as stored plus the index descriptor.
+    """
+    from tpdecomp.disasm import Insn, frame_array_arm
+    body = [Insn(0x300, bytes.fromhex("8a46fe"), "mov",
+                 "al, byte ptr [bp - 2]"),
+            Insn(0x303, b"\x30\xe4", "xor", "ah, ah"),
+            Insn(0x305, bytes.fromhex("ba5100"), "mov", "dx, 0x51"),
+            Insn(0x308, bytes.fromhex("f7e2"), "mul", "dx"),
+            Insn(0x30A, bytes.fromhex("8bf8"), "mov", "di, ax"),
+            Insn(0x30C, bytes.fromhex("8dbb51f9"), "lea",
+                 "di, [bp + di - 0x6af]")]
+    assert frame_array_arm(body, 0) == (0x6AF, 0x51, ("local", 2), 6)
+    # The word-index spelling skips the widening.
+    assert frame_array_arm(body[1:], 0) is None
+    # A global counter names its data offset.
+    body[0] = Insn(0x300, bytes.fromhex("a0da00"), "mov",
+                   "al, byte ptr [0xda]")
+    assert frame_array_arm(body, 0) == (0x6AF, 0x51, ("global", 0xDA), 6)
+    # The game's 04E2:05BD arm: two arrays, `string[80]` (stride
+    # 81) and `string[8]` (stride 9).
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.reconstruct import analyse
+    _, split, _, _, pre = analyse(data)
+    insns = list(disassemble(split.pre_entry[0x4E2:0x921], 0x4E2, pre))
+    at = {i.addr: n for n, i in enumerate(insns)}
+    assert frame_array_arm(insns, at[0x5BD]) == (0x6AF, 81, ("local", 2), 6)
+    assert frame_array_arm(insns, at[0x74F]) == (0x69B, 9, ("local", 4), 6)
+
+
+def test_readln_frame_array_renders_element():
+    """`ReadLn(F, A[i])` into a frame array element commits.
+
+    The element arm feeds the shared read shape; the maxlen must
+    equal the declared element capacity (stride - 1).
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x929: HelperShape("text_read_str", 10, False, ""),
+               0x800: HelperShape("text_readln", 6, False, ""),
+               0x4F4: HelperShape("io_check", 0, False, "")}
+    body = [Insn(0x300, bytes.fromhex("bf0200"), "mov", "di, 2"),
+            Insn(0x303, b"\x1e", "push", "ds"),
+            Insn(0x304, b"\x57", "push", "di"),
+            Insn(0x305, bytes.fromhex("8a46fe"), "mov",
+                 "al, byte ptr [bp - 2]"),
+            Insn(0x308, b"\x30\xe4", "xor", "ah, ah"),
+            Insn(0x30A, bytes.fromhex("ba5100"), "mov", "dx, 0x51"),
+            Insn(0x30D, bytes.fromhex("f7e2"), "mul", "dx"),
+            Insn(0x30F, bytes.fromhex("8bf8"), "mov", "di, ax"),
+            Insn(0x311, bytes.fromhex("8dbb51f9"), "lea",
+                 "di, [bp + di - 0x6af]"),
+            Insn(0x315, b"\x16", "push", "ss"),
+            Insn(0x316, b"\x57", "push", "di"),
+            Insn(0x317, bytes.fromhex("b85000"), "mov", "ax, 0x50"),
+            Insn(0x31A, b"\x50", "push", "ax"),
+            Insn(0x31B, b"\x9a\x29\x09\xae\x1b", "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x929)),
+            Insn(0x320, b"\x9a\x00\x08\xae\x1b", "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x800)),
+            Insn(0x325, b"\x9a\xf4\x04\xae\x1b", "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x4F4))]
+    ctx = _SpanCtx(
+        helpers, {2: ("F", "text")}, "", {}, (), (), (0x300,),
+        {}, {}, {}, None, -1, 0x300, 0x32A, {}, {},
+        frame_locals={0x65E: ("L65E", "array:1711:81:1"),
+                      2: ("L2", "byte")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  ReadLn(F, L65E[L2]);"]
+    # A capacity that disagrees with the stride pools to BASM.
+    body[12] = Insn(0x317, bytes.fromhex("b85100"), "mov", "ax, 0x51")
+    shapes = _span_shapes(body, ctx)
+    assert shapes is None or 0x300 not in shapes.flats
+
+
+def test_sweep_frame_arrays_sizes_from_bounds():
+    """Element arms plus the counter's compare bound size the array."""
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import sweep_frame_arrays
+    body = [Insn(0, bytes.fromhex("8a46fe"), "mov",
+                 "al, byte ptr [bp - 2]"),
+            Insn(3, b"\x30\xe4", "xor", "ah, ah"),
+            Insn(5, bytes.fromhex("ba5100"), "mov", "dx, 0x51"),
+            Insn(8, bytes.fromhex("f7e2"), "mul", "dx"),
+            Insn(10, bytes.fromhex("8bf8"), "mov", "di, ax"),
+            Insn(12, bytes.fromhex("8dbb51f9"), "lea",
+                 "di, [bp + di - 0x6af]"),
+            Insn(16, bytes.fromhex("807efe0f"), "cmp",
+                 "byte ptr [bp - 2], 0xf"),
+            Insn(20, bytes.fromhex("75a0"), "jne", "0x0",
+                 branch_target=0)]
+    assert sweep_frame_arrays(body, "S") == {(0x6AF, 0x51): 15}
+    # Without the compare the arm alone proves no extent.
+    assert sweep_frame_arrays(body[:-2], "S") == {}
+
+
+def test_carve_frame_arrays_splits_pad():
+    """A proved array replaces the tail of its pad cell.
+
+    The folded displacement pins the element-1 base to the pad's
+    far end; a 1-based array folds one stride out, so the pad
+    ends at D - stride and the lower pad stays a pad. The total
+    tiling is unchanged.
+    """
+    from tpdecomp.unit_reconstruct import _carve_frame_arrays
+    decls = [("L1", "Byte", 4),
+             ("Pad1", "array[0..1625] of Byte", 1626)]
+    locals_map = {1: ("L1", "byte")}
+    _carve_frame_arrays(decls, locals_map, {(0x6AF, 0x51): 15})
+    assert decls == [("L1", "Byte", 4),
+                     ("Pad1", "array[0..491] of Byte", 492),
+                     ("L65E", "array[1..14] of string[80]", 1134)]
+    assert locals_map[1630] == ("L65E", "array:1711:81:1")
+
+
 def test_read_dests_evidence_capacities():
     """Read destinations evidence capacities like copies do.
 
@@ -6639,6 +6763,21 @@ def test_file_call_rows(otchlan_bundle):
     assert "  Close(G2D3A);" in unit
 
 
+def test_frame_array_read_rows(otchlan_bundle):
+    """OTCHLAN's frame string arrays render as declared arrays.
+
+    TPD_CODE_PREFIX_04 reads `L65E[L2]` (array[1..14] of
+    string[80], stride 81) and builds `L692` (array[1..4] of
+    string[8], stride 9); probe framearray_probe.py pins the
+    scaled element lowering. The partition derives each array
+    from the pad the element base sits in.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  ReadLn(L1942, L65E[L2]);" in main
+    assert "  L65E: array[1..14] of string[80];" in main
+    assert "  L692: array[1..4] of string[8];" in main
+
+
 def test_close_call_shapes(bombki_analysis):
     """`Close(f)`: file setup, close core, I/O check, no store.
 
@@ -8417,8 +8556,9 @@ def test_no_bare_gotos_in_reconstruction(
     # around them, whose branch guards add one bare goto. The file
     # call rows (Assign/Reset/Rewrite/Close over frame Texts) turn
     # 04E2's trailing close into `Close(L1942)`, and the transfer
-    # that used to sit inside that asm block reads as one goto.
-    assert count(otchlan_text) == 81
+    # that used to sit inside that asm block reads as one goto; the
+    # frame-array `ReadLn(L1942, L65E[L2])` loop entry adds one more.
+    assert count(otchlan_text) == 82
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 

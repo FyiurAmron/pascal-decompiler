@@ -41,7 +41,9 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_add_call,
                       random_call, random_sub_call, read_int_call,
                       readln_call, readln_local_call, reset_rewrite_call,
+                      readln_frame_array_call,
                       read_str_call, read_str_local_call, long_div_assign,
+                      read_frame_array_call,
                       or_ands_chain,
                       long_sub_call_assign, upcase_assign,
                       repeat_bool_far_end,
@@ -55,7 +57,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_eq_cmp, str_expr_append, str_expr_calldef,
                       str_expr_chain,
                       str_expr_def, str_expr_append_calldef, str_expr_tail,
-                      str_num_call,
+                      str_num_call, frame_array_arm,
                       sweep_table_bounds, sweep_table_uses,
                       val_call,
                       word_arith_assign, word_const_assign, long_const_assign,
@@ -419,6 +421,38 @@ def _text_file_name(ctx, file_off: int) -> Optional[str]:
     if variable is None or variable[1] != "text":
         return None
     return ctx.prefix + variable[0]
+
+
+def _frame_array_element(ctx, folded: int, stride: int,
+                         counter: Tuple[str, int]) -> Optional[str]:
+    """Pascal text for a frame string-array element `A[i]`.
+
+    The array declaration is keyed by its base depth in
+    `frame_locals` with an `array:<folded>:<stride>:<lo>` kind
+    (see _carve_frame_arrays); the index is the counter the arm
+    loaded, resolved like any scalar local/global.
+    """
+    if counter[0] == "local":
+        entry = ctx.frame_locals.get(counter[1])
+        if entry is None or entry[1] not in ("byte", "shortint",
+                                             "word", "integer"):
+            return None
+        index_text = entry[0]
+    else:
+        var = ctx.variables.get(counter[1])
+        if var is None or var[1] not in ("byte", "shortint",
+                                         "word", "integer"):
+            return None
+        index_text = _var_text(ctx, counter[1], var)
+    for _, (name, kind) in ctx.frame_locals.items():
+        if not kind.startswith("array:"):
+            continue
+        parts = kind.split(":")
+        if len(parts) != 4:
+            continue
+        if int(parts[1]) == folded and int(parts[2]) == stride:
+            return f"{name}[{index_text}]"
+    return None
 
 
 def _byte_target(ctx, offset: int) -> Optional[str]:
@@ -5108,7 +5142,30 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             except Exception:
                 local = None
             if local is None:
-                return "next"
+                try:
+                    elem = readln_frame_array_call(
+                        instructions, pos, ctx.helpers)
+                except Exception:
+                    elem = None
+                if elem is None:
+                    return "next"
+                file_off, folded, stride, counter, maxlen, byte_length = elem
+                stop = take(pos, byte_length)
+                file_name = _text_file_name(ctx, file_off)
+                element = _frame_array_element(ctx, folded, stride,
+                                               counter)
+                if stop is None or file_name is None \
+                        or element is None or maxlen != stride - 1:
+                    return "abort"
+                statement = (
+                    f"  ReadLn({_file_argument(file_name, file_off)}"
+                    f"{element});")
+                if len(statement) > _STATEMENT_CAP:
+                    return "abort"
+                consumed.update(range(pos, stop))
+                found.flats[first.addr] = (instructions[stop - 1].end,
+                                           [statement])
+                return ("commit", stop)
             file_off, depth, maxlen, byte_length = local
             stop = take(pos, byte_length)
             file_name = _text_file_name(ctx, file_off)
@@ -5154,7 +5211,28 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         first = instructions[pos]
         hit = read_str_call(instructions, pos, ctx.helpers)
         if hit is None:
-            return "next"
+            try:
+                elem = read_frame_array_call(
+                    instructions, pos, ctx.helpers)
+            except Exception:
+                elem = None
+            if elem is None:
+                return "next"
+            file_off, folded, stride, counter, maxlen, byte_length = elem
+            stop = take(pos, byte_length)
+            file_name = _text_file_name(ctx, file_off)
+            element = _frame_array_element(ctx, folded, stride, counter)
+            if stop is None or file_name is None or element is None \
+                    or maxlen != stride - 1:
+                return "abort"
+            statement = (f"  Read({_file_argument(file_name, file_off)}"
+                         f"{element});")
+            if len(statement) > _STATEMENT_CAP:
+                return "abort"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end,
+                                       [statement])
+            return ("commit", stop)
         file_off, str_off, maxlen, byte_length = hit
         stop = take(pos, byte_length)
         file_name = _text_file_name(ctx, file_off)
@@ -10158,6 +10236,38 @@ def sweep_frame_files(instructions: Sequence[Insn],
     return found
 
 
+def sweep_frame_arrays(instructions: Sequence[Insn],
+                       scope: object
+                       ) -> Dict[Tuple[int, int], int]:
+    """Frame string-array candidates from scaled element addresses.
+
+    Item 6 variable model. Every `[bp+di-D]` element arm (see
+    frame_array_arm) names its index counter; the counter's
+    equality compare bound sizes the array (an increment-then-test
+    loop's last body index is bound - 1). Returns
+    {(folded displacement, stride): max bound}; the partition
+    derives the declared base and lower bound from the pad cell
+    the array sits in (see _carve_frame_arrays).
+    """
+    bounds = sweep_table_bounds(instructions, scope)
+    found: Dict[Tuple[int, int], int] = {}
+    for pos in range(len(instructions)):
+        try:
+            arm = frame_array_arm(instructions, pos)
+        except Exception:
+            arm = None
+        if arm is None:
+            continue
+        folded, stride, counter, _ = arm
+        bound = bounds.get((scope, counter[0], counter[1]))
+        if bound is None:
+            continue
+        key = (folded, stride)
+        if bound > found.get(key, -1):
+            found[key] = bound
+    return found
+
+
 def sweep_callarg_strings(instructions: Sequence[Insn],
                           spans: Set[int], ret_of: Dict[int, int],
                           paragraph: Optional[int]
@@ -10318,12 +10428,72 @@ def _string_chain_levels(parts: Sequence[Tuple]) -> int:
     return calls + extra
 
 
+def _carve_frame_arrays(
+        decls: List[Tuple[str, str, int]],
+        locals_map: Dict[int, Tuple[str, str]],
+        arrays: Optional[Dict[Tuple[int, int], int]]
+        ) -> None:
+    """Split pad cells into declared frame string arrays.
+
+    Item 6 variable model. A scaled frame element address (see
+    frame_array_arm) proves an array; the displacement carries the
+    declared base plus the lower bound times the stride, so a pad
+    cell whose far end satisfies `folded = end + lo * stride` with
+    lo 0 or 1 hosts the array at its own far end (the region TPC
+    packs for the object). `bound` is the loop's equality compare
+    value; an increment-then-test loop's last body index is
+    bound - 1, so a 1-based array has bound - 1 elements and a
+    0-based one bound. The remaining lower pad stays a pad, so the
+    total tiling (and every later depth) is unchanged; an extent
+    that does not tile cleanly is left as pad and its rows pool.
+    """
+    if not arrays:
+        return
+    for (folded, stride), bound in sorted(arrays.items(),
+                                         key=lambda item: -item[0][0]):
+        cursor = 1
+        for k, (name, typename, size) in enumerate(decls):
+            start = cursor
+            end = cursor + size - 1
+            cursor = end + 1
+            if not name.startswith("Pad"):
+                continue
+            delta = folded - end
+            if delta < 0 or delta % stride:
+                continue
+            lo = delta // stride
+            if lo not in (0, 1):
+                continue
+            count = bound - lo
+            if count < 1:
+                continue
+            asize = count * stride
+            if asize > size or asize % 2 or end % 2:
+                continue
+            prefix = size - asize
+            replacement: List[Tuple[str, str, int]] = []
+            if prefix:
+                replacement.append(
+                    (name, f"array[0..{prefix - 1}] of Byte", prefix))
+            arr_name = f"L{end:X}"
+            replacement.append(
+                (arr_name,
+                 f"array[{lo}..{lo + count - 1}] of string[{stride - 1}]",
+                 asize))
+            decls[k:k + 1] = replacement
+            locals_map[end] = (
+                arr_name, f"array:{folded}:{stride}:{lo}")
+            break
+
+
 def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             caps: Optional[Dict[int, int]] = None,
                             op_depths: Optional[Set[int]] = None,
                             file_depths: Optional[Set[int]] = None,
                             arg_depths: Optional[Set[int]] = None,
-                            word_depths: Optional[Set[int]] = None
+                            word_depths: Optional[Set[int]] = None,
+                            array_depths: Optional[Dict[Tuple[int, int],
+                                                        int]] = None
                             ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
     """(decls, locals_map) partitioning the locals area, else None.
 
@@ -10656,6 +10826,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
             locals_map[hi] = (name, kind)
         cursor = hi + 1
     pad_to(temps + total)
+    _carve_frame_arrays(decls, locals_map, array_depths)
     if cursor != temps + total + 1 or \
             sum(size for _, _, size in decls) != total:
         return None
@@ -10810,12 +10981,15 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     arg_depths = sweep_callarg_strings(instructions, starts,
                                        callee_rets, paragraph)
     word_depths = sweep_val_word_depths(instructions, helper_map)
+    array_depths = sweep_frame_arrays(instructions,
+                                      (paragraph, body_start))
     part = _partition_frame_locals(instructions, sub_sp, temps,
                                    caps=frame_caps,
                                    op_depths=op_depths,
                                    file_depths=file_depths,
                                    arg_depths=arg_depths,
-                                   word_depths=word_depths)
+                                   word_depths=word_depths,
+                                   array_depths=array_depths)
     if part is None:
         var_decls: List[Tuple[str, str, int]] = [] if not array else [
             ("Frame", f"array[0..{array - 1}] of Byte", array)]
@@ -10896,7 +11070,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
             instructions, deepest - 2, temps,
             caps=frame_caps, op_depths=op_depths,
             file_depths=file_depths, arg_depths=arg_depths,
-            word_depths=word_depths) \
+            word_depths=word_depths, array_depths=array_depths) \
             if deepest - 2 >= temps else None
         if trimmed is None \
                 or any(depth not in trimmed[1]

@@ -9972,3 +9972,24 @@ and (25, 0) throughout and are omitted.
   so the table layout over-counts and its extent crosses the
   single `G1270: string[70]` cell plus the filler run - no owner
   name yet.
+- Frame string arrays and their ReadLn rows 2026-10-26. Probe
+  framearray_probe.py (`A: array[1..14] of string[80]`) proves the
+  element address TPC emits: the index load, a byte's `xor ah, ah`
+  widening, the stride constant in dx, `mul dx`, `mov di, ax`, and
+  the folded `lea di, [bp+di-D]`. A 1-based source array folds one
+  stride into D, so D = element-1 base + stride. `frame_array_arm`
+  parses the whole arm, `readln_frame_array_call` /
+  `read_frame_array_call` extend the read rows, and
+  `sweep_frame_arrays` sizes each candidate from its counter's
+  equality-compare bound. `_carve_frame_arrays` splits the pad cell
+  ending at D - lo*stride into a 0-based prefix pad plus the
+  declared `array[lo..lo+count-1] of string[stride-1]`; the total
+  tiling is unchanged and an extent that does not tile stays a pad.
+  TPD_CODE_PREFIX_04 declares `L65E: array[1..14] of string[80]`
+  and `L692: array[1..4] of string[8]`, and its
+  `ReadLn(L1942, L65E[L2])` converts (the loop-entry transfer then
+  reads as one bare goto). All linked segments stay exact (0 masked
+  diffs, sizes and relocs exact); OTCHLAN main 2757/7081 ->
+  2762/7064 (28.1%); the three units and BOMBKI are unchanged,
+  BOMBKI still byte-perfect. Raw bundle calls 547 -> 544 (main 296
+  -> 293).

@@ -1382,6 +1382,17 @@ through `xor dx, dx` rather than the signed `cdq`: `wordlong` for
 for `mov al, [b] ; xor ah, ah` (probe W9 in the same file). The
 unit renderer and the main chunk qualifier share these arms.
 
+## Frame string arrays (TP 7.0)
+
+A local `array[lo..hi] of string[C]` is addressed element-wise as a
+byte or word index load, the stride constant `C+1`, `mul`, `mov di,
+ax` and the folded `lea di, [bp+di-D]`, where `D` is the element-1
+base plus `lo * (C+1)` (probe probes/py/framearray_probe.py).
+`frame_array_arm` parses the arm, `sweep_frame_arrays` sizes the
+array from the index counter's equality bound and
+`_carve_frame_arrays` splits the pad cell at the array's far end;
+`ReadLn(f, A[i])` and `Read(f, A[i])` render through the read rows.
+
 ## Frame-local Text calls (TP 7.0)
 
 `Assign(F, S)`, `Reset(F)`, `Rewrite(F)` and `Close(F)` take the

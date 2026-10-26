@@ -7010,6 +7010,138 @@ def read_bare_call(insns: List[Insn], index: int,
     return file_off, length
 
 
+def frame_array_arm(insns: List[Insn], index: int
+                    ) -> Optional[Tuple[int, int, Tuple, int]]:
+    """(folded displacement, stride, index, insn count) for `A[i]`.
+
+    A scaled frame string-array element address (probe
+    probes/py/framearray_probe.py): an index load (byte with
+    `xor ah, ah`, or word), the stride constant, the multiply,
+    `mov di, ax` and the folded `lea di, [bp + di - D]`. `D` is
+    the declared base plus `lo * stride` because TPC folds the
+    source lower bound into the displacement; the index stays the
+    source index. Returns the index descriptor ("local", depth) or
+    ("global", offset) so the caller can name the counter.
+    """
+    if index >= len(insns):
+        return None
+    load = insns[index]
+    if load.reloc or load.mnemonic != "mov":
+        return None
+    raw = load.raw
+    byte = False
+    counter: Optional[Tuple[str, int]] = None
+    if raw[:2] == b"\x8a\x46" and len(raw) == 3:
+        disp = int.from_bytes(raw[2:3], "little", signed=True)
+        if disp < 0:
+            counter, byte = ("local", -disp), True
+    elif raw[:2] == b"\x8a\x86" and len(raw) == 4:
+        disp = int.from_bytes(raw[2:4], "little", signed=True)
+        if disp < 0:
+            counter, byte = ("local", -disp), True
+    elif raw[:1] == b"\xa0" and len(raw) == 3:
+        counter, byte = ("global", int.from_bytes(raw[1:3], "little")), True
+    elif raw[:2] == b"\x8b\x46" and len(raw) == 3:
+        disp = int.from_bytes(raw[2:3], "little", signed=True)
+        if disp < 0:
+            counter = ("local", -disp)
+    elif raw[:2] == b"\x8b\x86" and len(raw) == 4:
+        disp = int.from_bytes(raw[2:4], "little", signed=True)
+        if disp < 0:
+            counter = ("local", -disp)
+    elif raw[:1] == b"\xa1" and len(raw) == 3:
+        counter = ("global", int.from_bytes(raw[1:3], "little"))
+    if counter is None:
+        return None
+    pos = index + 1
+    if byte:
+        widen = insns[pos] if pos < len(insns) else None
+        if widen is None or widen.reloc or widen.raw != b"\x30\xe4":
+            return None
+        pos += 1
+    if pos + 4 > len(insns):
+        return None
+    stride_at, mul, mov_di, lea = insns[pos:pos + 4]
+    if stride_at.reloc or len(stride_at.raw) != 3 \
+            or stride_at.raw[:1] not in (b"\xba", b"\xb9"):
+        return None
+    mul_op = b"\xf7\xe2" if stride_at.raw[0] == 0xBA else b"\xf7\xe1"
+    if mul.reloc or mul.raw != mul_op:
+        return None
+    if mov_di.reloc or mov_di.raw != b"\x8b\xf8":
+        return None
+    if lea.reloc or lea.mnemonic != "lea" or len(lea.raw) != 4 \
+            or lea.raw[:1] != b"\x8d" or lea.raw[1] != 0xBB:
+        return None
+    folded = -int.from_bytes(lea.raw[2:4], "little", signed=True)
+    if folded <= 0:
+        return None
+    stride = int.from_bytes(stride_at.raw[1:3], "little")
+    if stride < 3:
+        return None
+    return folded, stride, counter, pos + 4 - index
+
+
+def _read_frame_array_call(insns: List[Insn], index: int,
+                           helpers: Dict[int, HelperShape],
+                           names: Tuple[str, ...]
+                           ) -> Optional[Tuple[int, int, int, Tuple, int, int]]:
+    """(file, displacement, stride, index, maxlen, length) for a read.
+
+    The shared matcher behind the frame-array ReadLn/Read rows (probe
+    framearray_probe.py): a file arm, the scaled element address, the
+    frame far arm, the maxlen word and the helper calls named by
+    `names`. `maxlen` is the element capacity the source declared.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, skip = file_arm
+    arm = frame_array_arm(insns, index + skip)
+    if arm is None:
+        return None
+    folded, stride, counter, arm_len = arm
+    pos = index + skip + arm_len
+    if pos + 4 + len(names) > len(insns):
+        return None
+    push_ss, push_di, mov_ax, push_ax = insns[pos:pos + 4]
+    if push_ss.reloc or push_ss.raw != b"\x16" \
+            or push_di.reloc or push_di.raw != b"\x57" \
+            or mov_ax.reloc or mov_ax.raw[:1] != b"\xb8" \
+            or len(mov_ax.raw) != 3 \
+            or push_ax.reloc or push_ax.raw != b"\x50":
+        return None
+    calls = insns[pos + 4:pos + 4 + len(names)]
+    for ins, name in zip(calls, names):
+        if ins.far_call is None or ins.mnemonic != "lcall":
+            return None
+        found = helpers.get(ins.far_call[1])
+        if found is None or found.name != name:
+            return None
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in
+                 insns[index:pos + 4 + len(names)])
+    return file_off, folded, stride, counter, maxlen, length
+
+
+def readln_frame_array_call(insns: List[Insn], index: int,
+                            helpers: Dict[int, HelperShape]
+                            ) -> Optional[Tuple[int, int, int, Tuple, int, int]]:
+    """ReadLn(f, A[i]) into a frame string-array element."""
+    return _read_frame_array_call(
+        insns, index, helpers,
+        ("text_read_str", "text_readln", "io_check"))
+
+
+def read_frame_array_call(insns: List[Insn], index: int,
+                          helpers: Dict[int, HelperShape]
+                          ) -> Optional[Tuple[int, int, int, Tuple, int, int]]:
+    """Read(f, A[i]) into a frame string-array element."""
+    return _read_frame_array_call(
+        insns, index, helpers,
+        ("text_read_str", "text_write_close", "io_check"))
+
+
 def _read_local_call(insns: List[Insn], index: int,
                      helpers: Dict[int, HelperShape],
                      names: Tuple[str, ...]
@@ -7022,7 +7154,6 @@ def _read_local_call(insns: List[Insn], index: int,
     maxlen (0xFF open, the capacity for `string[N]`), and the
     three helper calls named by `names`.
     """
-
     file_arm = text_file_arm(insns, index)
     if file_arm is None:
         return None
