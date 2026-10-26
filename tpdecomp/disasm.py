@@ -7062,6 +7062,150 @@ def _width_at(insns: List[Insn], pos: int, total: int
     return None
 
 
+def _real_const_triple(insns: List[Insn], index: int
+                       ) -> Optional[Tuple[bytes, int]]:
+    """(six Real bytes, next position) for one cx/si/di constant.
+
+    TPC loads a Real right-hand operand into cx:si:di as three
+    word moves (or xor-zeroing) - six bytes little-endian with the
+    exponent first (probe probes/py/realarith_probe.py, and the
+    same triple in the game's write groups). Returns None when the
+    window is not exactly that shape.
+    """
+    words: List[int] = []
+    pos = index
+    loaders = ((b"\xb9", b"\x31\xc9"), (b"\xbe", b"\x31\xf6"),
+               (b"\xbf", b"\x31\xff"))
+    for mov, zero in loaders:
+        if pos >= len(insns):
+            return None
+        ins = insns[pos]
+        if ins.reloc:
+            return None
+        raw = ins.raw
+        if raw[:1] == mov and len(raw) == 3:
+            words.append(int.from_bytes(raw[1:3], "little"))
+            pos += 1
+        elif raw == zero:
+            words.append(0)
+            pos += 1
+        else:
+            return None
+    packed = bytes((words[0] & 0xFF, words[0] >> 8,
+                    words[1] & 0xFF, words[1] >> 8,
+                    words[2] & 0xFF, words[2] >> 8))
+    return packed, pos
+
+
+def real_trunc_group(insns: List[Insn], index: int,
+                     helpers: Dict[int, HelperShape]
+                     ) -> Optional[Tuple[Tuple, int]]:
+    """("realtrunc", source, op, real, width) and its byte length.
+
+    A written `Trunc(<integer> / <real constant>)` group (probe
+    probes/py/realwrite_probe.py, identical in both TPL builds and
+    the game link):
+
+        mov ax, [V] [; mov dx, [V+2] | cdq]
+        call int_to_real
+        mov cx, R ; mov/xor si, R ; mov/xor di, R
+        call real_div | real_mul
+        call real_trunc
+        push dx ; push ax ; <width> ; call text_write_long
+
+    The source descriptor names the integer operand ("int" for a
+    sign-extended word, "long" for a LongInt pair) at a data
+    offset, or ("frame", displacement) for a stack slot. The
+    constant stays as its six raw bytes; the renderer spells it
+    through _real_literal.
+    """
+    if index >= len(insns):
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov":
+        return None
+    raw = first.raw
+    pos = index
+    source: Optional[Tuple] = None
+    if raw[:1] == b"\xa1" and len(raw) == 3:
+        off = int.from_bytes(raw[1:3], "little")
+        second = insns[pos + 1] if pos + 1 < len(insns) else None
+        if second is not None and not second.reloc:
+            if second.raw == b"\x99":
+                source, pos = ("int", off), pos + 2
+            elif second.raw[:2] == b"\x8b\x16" \
+                    and len(second.raw) == 4 \
+                    and int.from_bytes(second.raw[2:4], "little") == off + 2:
+                source, pos = ("long", off), pos + 2
+    elif raw[0] == 0x8B and len(raw) in (3, 4) \
+            and (raw[1] & 0xC7) == 0x46 \
+            and (raw[1] >> 3) & 7 == 0:
+        size = 3 if (raw[1] & 0xC0) == 0x40 else 4
+        if len(raw) == size:
+            disp = int.from_bytes(raw[2:size], "little", signed=True)
+            second = insns[pos + 1] if pos + 1 < len(insns) else None
+            if second is not None and not second.reloc:
+                if second.raw == b"\x99":
+                    source, pos = ("frame", disp), pos + 2
+                elif second.raw[0] == 0x8B and len(second.raw) in (3, 4) \
+                        and (second.raw[1] & 0xC7) == 0x46 \
+                        and (second.raw[1] >> 3) & 7 == 2:
+                    size2 = 3 if (second.raw[1] & 0xC0) == 0x40 else 4
+                    if len(second.raw) == size2:
+                        high = int.from_bytes(second.raw[2:size2], "little",
+                                              signed=True)
+                        if high == disp + 2:
+                            source, pos = ("framelong", disp), pos + 2
+    if source is None:
+        return None
+    if pos >= len(insns):
+        return None
+    to_real = insns[pos]
+    found = helpers.get(to_real.far_call[1]) \
+        if to_real.mnemonic == "lcall" and to_real.far_call is not None \
+        else None
+    if found is None or found.name != "int_to_real":
+        return None
+    pos += 1
+    const = _real_const_triple(insns, pos)
+    if const is None:
+        return None
+    literal, pos = const
+    if pos >= len(insns):
+        return None
+    op = insns[pos]
+    shape = helpers.get(op.far_call[1]) \
+        if op.mnemonic == "lcall" and op.far_call is not None else None
+    if shape is None or shape.name not in ("real_div", "real_mul"):
+        return None
+    operator = "/" if shape.name == "real_div" else "*"
+    pos += 1
+    if pos >= len(insns):
+        return None
+    trunc = insns[pos]
+    shape = helpers.get(trunc.far_call[1]) \
+        if trunc.mnemonic == "lcall" and trunc.far_call is not None else None
+    if shape is None or shape.name != "real_trunc":
+        return None
+    pos += 1
+    if pos + 2 > len(insns) or insns[pos].raw != b"\x52" \
+            or insns[pos].reloc or insns[pos + 1].raw != b"\x50" \
+            or insns[pos + 1].reloc:
+        return None
+    width_at = _width_at(insns, pos + 2, len(insns))
+    if width_at is None:
+        return None
+    width, call_pos = width_at
+    call = insns[call_pos]
+    found = helpers.get(call.far_call[1]) \
+        if call.far_call is not None else None
+    if call.mnemonic != "lcall" or found is None \
+            or found.name != "text_write_long":
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:call_pos + 1])
+    return ("realtrunc", source, operator, literal, width), length
+
+
 def _value_operand(raw: bytes) -> Optional[Tuple[str, int]]:
     """("mem", offset) or ("imm", value) for a mov-ax load, else None."""
     if len(raw) == 3 and raw[:1] in (b"\xa1", b"\xb8"):
@@ -7412,6 +7556,21 @@ def write_stmt(insns: List[Insn], index: int,
                         used.extend(insns[pos:stop + 3])
                         pos = stop + 3
                         continue
+        # Real-valued group: `Trunc(<integer> / <real>)` written
+        # through the long core (probe realwrite_probe.py).
+        real = real_trunc_group(insns, pos, helpers)
+        if real is not None:
+            group, byte_length = real
+            stop = pos
+            got = 0
+            while stop < total and got < byte_length:
+                got += len(insns[stop].raw)
+                stop += 1
+            if got == byte_length:
+                groups.append(group)
+                used.extend(insns[pos:stop])
+                pos = stop
+                continue
         # String group: literal (cs), string variable (ds),
         # or frame string (ss: a compiler-copied temp or a
         # named local, see attempt_param_copy).

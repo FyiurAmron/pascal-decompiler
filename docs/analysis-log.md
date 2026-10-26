@@ -9924,3 +9924,26 @@ and (25, 0) throughout and are omitted.
   exact). BOMBKI unchanged 2238/551, byte-perfect. Raw bundle calls
   718 -> 678 (main 381 -> 373). Fast suite 401 passed; span bisect
   OTCHLAN 36 applied / 0 diffs, BOMBKI 17 / 0.
+- Real write groups and the standard Input/Output pair 2026-10-26.
+  The game's remaining Real write sites are `Trunc(<integer> /
+  <real literal>)` groups: int_to_real on the source, the six-byte
+  constant in cx:si:di, real_div/real_mul, real_trunc, then the
+  dx:ax pair through text_write_long. Probe realwrite_probe.py
+  compiles the same lowering for LongInt and Integer sources, both
+  operators, local/global sources and explicit widths; the 180.0
+  triple is byte-identical to the game's 6E37h/AC84h sites.
+  `real_trunc_group` parses the whole group, `write_stmt` accepts
+  it, and both the unit renderer and the main chunk qualifier
+  spell it `Trunc(Source / 180.0)`. OTCHLAN main 2717/7381 ->
+  2719/7293 (27.2%), 0 diffs / 53168 bytes / 2597 relocs exact;
+  raw bundle calls 678 -> 658 (main 373 -> 353). BOMBKI unchanged
+  2238/551, byte-perfect.
+  The pair at ds:5902h/5A02h is the linked System's implicit
+  Input/Output, not an application pair: every zero-group WriteLn
+  site is the 5A02h file setup (12 sites), 5902h is only ever
+  read, neither is Assigned/Reset/Rewrite anywhere, and the
+  documented DGROUP order puts System's 100h-stride Input/Output
+  after the used units' data. `_standard_pair` and
+  `_undeclared_data` are correct to leave both undeclared; the
+  remaining asm writes to 5A02h are unconverted statements, not a
+  missing Text declaration.

@@ -1382,6 +1382,18 @@ through `xor dx, dx` rather than the signed `cdq`: `wordlong` for
 for `mov al, [b] ; xor ah, ah` (probe W9 in the same file). The
 unit renderer and the main chunk qualifier share these arms.
 
+## Real write groups (TP 7.0)
+
+A written `Trunc(<integer> / <real literal>)` lowers to an
+int_to_real promotion, the six-byte Real constant in cx:si:di, a
+real_div or real_mul call, real_trunc, and the dx:ax pair into
+text_write_long (probe probes/py/realwrite_probe.py: identical in
+both TPL builds and the game link). `real_trunc_group` parses the
+group with data-segment, frame and value-parameter sources and any
+width; `write_stmt` carries it as a `realtrunc` group, and both the
+unit renderer and the main chunk qualifier spell the argument
+`Trunc(Source / Literal)`.
+
 ## Val rows and Val-addressed cells (TP 7.0)
 
 `Val(S, V, Code)` lowers to a source-string arm, a code-variable

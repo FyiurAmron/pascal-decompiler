@@ -2427,6 +2427,25 @@ def _qualify_chunk_write_stmts(
                     break
                 width = part[2] if len(part) > 2 else 0
                 parts.append(entry[0] + (f":{width}" if width else ""))
+            elif kind == "realtrunc":
+                # Trunc(integer / real) written through the long
+                # core (probe realwrite_probe.py). Chunk groups
+                # are data-segment cells.
+                source, operator, raw_real, width = \
+                    part[1], part[2], part[3], part[4]
+                if source[0] not in ("long", "int"):
+                    parts = []
+                    break
+                entry = var_names.get(source[1])
+                wanted = "longint" if source[0] == "long" else "integer"
+                if entry is None or entry[1] != wanted:
+                    parts = []
+                    break
+                from .unit_reconstruct import _real_literal
+                parts.append(
+                    f"Trunc({entry[0]} {operator} "
+                    f"{_real_literal(raw_real)})"
+                    + (f":{width}" if width else ""))
             elif kind == "wordlong":
                 # Unsigned word widened (probe W9 in
                 # probes/py/writebare_probe.py).

@@ -24,7 +24,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
   Read and numeric Read rows, accepts bare `WriteLn` and sized
   string destinations, and reads unsigned Word/Byte writes
   through the long core: main `text_readln` 55 -> 13,
-  `text_read_str` 17 -> 0, `text_writeln` 38 -> 14. The Val family
+  `text_read_str` 17 -> 0, `text_writeln` 38 -> 14, and Real
+  `Trunc(x / 180.0)` write groups render through the shared
+  grammar (`text_write_str` 29 -> 23, `text_writeln` 19 -> 17).
+  The Val family
   renders `Val(S, V, Code)` in every decoded unit and in the main
   pre-entry spans (40 of 45 sites), with the code/value word cells
   carved from filler by Val evidence; the five leftovers have
@@ -48,11 +51,11 @@ Behavior should be documented in: `docs/implemented-features.md`.
   (OTCHLAN main 373 of 678 across the four source units) must
   become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
-  by helper in `docs/analysis-log.md` (2026-10-26): io_check 84,
-  str_eq 83, str_insert 56, int_to_real 33, str_append 30,
-  text_write_str 29, real_trunc 29, random_limit 27, ?0C12 22,
+  by helper in `docs/analysis-log.md` (2026-10-26): io_check 82,
+  str_eq 83, str_insert 56, int_to_real 31, str_append 30,
+  text_write_str 23, real_trunc 27, random_limit 27, ?0C12 22,
   file_close 22, file_assign 22, str_of_long 22, str_copy_fn 21,
-  text_writeln 19, text_readln 18, ?115E 17, ?1299 5. Three
+  text_readln 18, text_writeln 17, ?115E 17, ?1299 3. Three
   structural blockers own most sites: frame string arrays
   (`[bp+di-N]` destinations), the var model declaring strings with
   byte references inside them as byte cells

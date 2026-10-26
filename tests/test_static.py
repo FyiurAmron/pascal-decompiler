@@ -3002,6 +3002,74 @@ def test_text_file_arm_frame_reads():
     assert got is not None and got[:3] == (-0x200, 0x100, 0x50)
 
 
+def test_real_trunc_write_group():
+    """Trunc(integer / real) write groups (probe realwrite_probe).
+
+    The compiler promotes the integer source with int_to_real,
+    loads the six-byte Real constant into cx:si:di, divides or
+    multiplies, truncates to LongInt and writes the dx:ax pair
+    through text_write_long - identical in both TPL builds and the
+    game link (probes/py/realwrite_probe.py).
+    """
+    from tpdecomp.disasm import real_trunc_group, write_stmt
+    helpers = {0x10A3: HelperShape("int_to_real", 0, False, ""),
+               0x1095: HelperShape("real_div", 0, False, ""),
+               0x108F: HelperShape("real_mul", 0, False, ""),
+               0x10A7: HelperShape("real_trunc", 0, False, ""),
+               0x09EC: HelperShape("text_write_long", 6, True, ""),
+               0x0964: HelperShape("text_write_str", 6, True, ""),
+               0x0840: HelperShape("text_writeln", 4, True, ""),
+               0x04F4: HelperShape("io_check", 0, False, "")}
+
+    def shape(text):
+        return list(disassemble(bytes.fromhex(text), 0, set()))
+
+    def call(prefix):
+        return prefix + "9a" + "9510ae1b"
+
+    # LongInt source divided by 180.0, default width.
+    body = ("a16212" "8b166412" "9aa310ae1b" "b98800" "31f6" "bf0034"
+            "9a9510ae1b" "9aa710ae1b" "52" "50" "31c0" "50"
+            "9aec09ae1b")
+    got = real_trunc_group(shape(body), 0, helpers)
+    assert got == (("realtrunc", ("long", 0x1262), "/",
+                    bytes.fromhex("880000000034"), 0),
+                   len(bytes.fromhex(body)))
+    # Integer source times 0.05, explicit width.
+    body = ("a19258" "99" "9aa310ae1b" "b97ccd" "becccc" "bfcc4c"
+            "9a8f10ae1b" "9aa710ae1b" "52" "50" "b80500" "50"
+            "9aec09ae1b")
+    got = real_trunc_group(shape(body), 0, helpers)
+    assert got is not None
+    group, _ = got
+    assert group[0] == "realtrunc" and group[1] == ("int", 0x5892)
+    assert group[2] == "*" and group[4] == 5
+    # Frame source: `mov ax, [bp-4] ; cdq`.
+    body = ("8b46fc" "99" "9aa310ae1b" "b98200" "31f6" "31ff"
+            "9a9510ae1b" "9aa710ae1b" "52" "50" "31c0" "50"
+            "9aec09ae1b")
+    got = real_trunc_group(shape(body), 0, helpers)
+    assert got is not None and got[0][1] == ("frame", -4)
+    # A foreign arithmetic core declines.
+    wrong = dict(helpers)
+    wrong[0x1095] = HelperShape("real_mul", 0, False, "")
+    assert real_trunc_group(shape(body), 0, wrong)[0][2] == "*"
+    # Full write statement: file setup, one Real group, terminator.
+    text = ("bf025a" "1e" "57" + body +
+            "9a4008ae1b" "9af404ae1b")
+    hit = write_stmt(shape(text), 0, helpers)
+    assert hit is not None
+    file_off, groups, is_writeln, _ = hit
+    assert file_off == 0x5A02 and is_writeln
+    assert groups == (("realtrunc", ("frame", -4), "/",
+                       bytes.fromhex("820000000000"), 0),)
+    # A differing high-word load is not a LongInt pair.
+    bad = shape("a16212" "8b166612" "9aa310ae1b" "b98800" "31f6"
+                "bf0034" "9a9510ae1b" "9aa710ae1b" "52" "50"
+                "31c0" "50" "9aec09ae1b")
+    assert real_trunc_group(bad, 0, helpers) is None
+
+
 def test_val_call_shapes():
     """Val(S, V, Code) argument and store shapes (probe val_probe).
 
@@ -8370,6 +8438,26 @@ def test_strongly_connected_groups_cycles():
     assert _strongly_connected({1: {2}, 2: {3}, 3: set()}) == [[1], [2], [3]]
     assert _strongly_connected({1: {1}}) == [[1]]
     assert _strongly_connected({}) == []
+
+
+def test_real_trunc_write_rows(otchlan_bundle):
+    """OTCHLAN's two Real-division writes render as Trunc groups.
+
+    Both `WriteLn('Jest w okolicach godziny ', ...)` sites divide
+    G1262 by 180.0, truncate and write the LongInt (probe
+    realwrite_probe.py). Everything else around them keeps its
+    original form.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    line = ("  WriteLn('Jest w okolicach godziny ', "
+            "Trunc(G1262 / 180.0), ' i jest to ', G031A, "
+            "' dzien twojej krucjaty');")
+    assert main.count("Trunc(G1262 / 180.0)") == 2
+    nested = ("    WriteLn('Jest w okolicach godziny ', "
+              "Trunc(G1262 / 180.0), ' i jest to ', G031A, "
+              "' dzien twojej krucjaty.');")
+    assert line in main
+    assert nested in main
 
 
 def test_val_rows_convert_unit_sites(otchlan_bundle):

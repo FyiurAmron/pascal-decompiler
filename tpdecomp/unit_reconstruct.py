@@ -1530,6 +1530,35 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             width = group[2] if len(group) > 2 else 0
             args.append(ctx.prefix + var[0]
                         + (f":{width}" if width else ""))
+        elif kind == "realtrunc":
+            # `Trunc(<integer> / <real>)` written through the long
+            # core (probe probes/py/realwrite_probe.py).
+            source, operator, raw_real, width = \
+                group[1], group[2], group[3], group[4]
+            if source[0] in ("long", "int"):
+                entry = ctx.variables.get(source[1])
+                wanted = "longint" if source[0] == "long" else "integer"
+                if entry is None or entry[1] != wanted:
+                    return None
+                source_text = _var_text(ctx, source[1], entry)
+            else:
+                disp = source[1]
+                longint = source[0] == "framelong"
+                wanted = "LongInt" if longint else "Integer"
+                if disp > 0:
+                    got = _value_param(ctx, disp)
+                    if got is None or got[1].typename != wanted:
+                        return None
+                    source_text = got[0]
+                else:
+                    entry = ctx.frame_locals.get(-disp)
+                    if entry is None \
+                            or entry[1] != wanted.lower():
+                        return None
+                    source_text = entry[0]
+            rendered = (f"Trunc({source_text} {operator} "
+                        f"{_real_literal(raw_real)})")
+            args.append(rendered + (f":{width}" if width else ""))
         elif kind == "wordlong":
             # Unsigned word widened with `xor dx, dx` (probe W9
             # in probes/py/writebare_probe.py).
