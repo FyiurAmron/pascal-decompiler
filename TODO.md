@@ -58,18 +58,22 @@ Behavior should be documented in: `docs/implemented-features.md`.
   (OTCHLAN main 293 of 544 across the four source units) must
   become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
-  by helper in `docs/analysis-log.md` (2026-10-26): str_eq 83,
-  str_insert 56, io_check 36, int_to_real 31, str_append 30,
+  by helper in `docs/analysis-log.md` (2026-10-26): str_eq 81,
+  str_insert 55, io_check 34, int_to_real 31, str_append 30,
   real_trunc 27, random_limit 27, text_write_str 23, ?0C12 22,
   str_of_long 22, str_copy_fn 21, text_writeln 17, text_readln 17,
   ?115E 17, real_mul 16, str_copy 15, upcase 13, text_read_str 12,
-  real_div 12, val_core 5. The four file helpers leave the census
+  real_div 12, val_core 5 (535 total: main 284, 0D57 109, 13ED 95,
+  17C6 47). The four file helpers leave the census
   except three unchecked `{$I-}` opens. Three structural blockers
   own most sites: the var model declaring strings with byte
   references inside them as byte cells
   (`probes/py/strelem_probe.py`: element spellings are
   byte-neutral), compiler query temps feeding statement sources,
-  and frame string-array elements passed as call arguments.
+  and frame string-array elements passed as call arguments. The
+  main's folded ds:1229 string table now declares at 0x1270
+  (`array[1..5]`) and converts its prefix rows; only its main-body
+  chunk uses wait for the body route.
 - Add a `slow` ratchet test: per-segment size delta and masked diffs
   may only go down.
 - Close the whole-image diff and gate on raw equality.

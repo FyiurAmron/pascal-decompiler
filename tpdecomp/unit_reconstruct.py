@@ -788,6 +788,24 @@ def _fold_call(opener: str, items: List[str], closer: str = ");",
     return lines
 
 
+def _record_name(ctx: "_SpanCtx", base: int) -> Optional[str]:
+    """Pascal name of a carved record array, with its prefix applied.
+
+    A unit's variable table names the array itself (`record` kind).
+    The main's name map instead spells the first element's field at
+    the array base (see reconstruct), so the field name's stem still
+    names the declared array.
+    """
+    var = ctx.variables.get(base)
+    if var is not None and var[1] == "record":
+        return f"{ctx.prefix}{var[0]}"
+    if var is not None:
+        head = var[0].split("[", 1)[0]
+        if head.endswith(f"G{base:04X}"):
+            return head
+    return None
+
+
 def _record_field_at(ctx: _SpanCtx, addr: int
                      ) -> Optional[Tuple[str, str, Optional[int]]]:
     """(field text, kind, capacity) for a direct record-field address.
@@ -799,8 +817,8 @@ def _record_field_at(ctx: _SpanCtx, addr: int
     """
     for rec_base, layout in ctx.record_layouts.items():
         count, stride, fields = layout
-        var = ctx.variables.get(rec_base)
-        if var is None or var[1] != "record" or not stride:
+        name = _record_name(ctx, rec_base)
+        if name is None or not stride:
             continue
         rel = addr - rec_base
         if not 0 <= rel < count * stride:
@@ -810,7 +828,7 @@ def _record_field_at(ctx: _SpanCtx, addr: int
         for field_off, kind, capacity in fields:
             if field_off != off:
                 continue
-            text = f"{ctx.prefix}{var[0]}[{index}].F{off:04X}"
+            text = f"{name}[{index}].F{off:04X}"
             return text, kind, capacity
     return None
 
@@ -846,8 +864,8 @@ def _table_source_text(ctx: _SpanCtx, part: Tuple,
         _, stride, fields = layout
         if stride != factor:
             continue
-        var = ctx.variables.get(rec_base)
-        if var is None or var[1] != "record":
+        name = _record_name(ctx, rec_base)
+        if name is None:
             continue
         for off, kind, cap in fields:
             if kind != "string":
@@ -859,13 +877,13 @@ def _table_source_text(ctx: _SpanCtx, part: Tuple,
                 # the code address: the host declares [1..count],
                 # so the folded access reads `G[I]` as written.
                 if _layout_lo(layout) == 1:
-                    return f"{ctx.prefix}{var[0]}[{index_text}].F{off:04X}"
+                    return f"{name}[{index_text}].F{off:04X}"
                 folded = f"({index_text}) - 1" \
                     if any(c in index_text for c in " +-") \
                     else f"{index_text} - 1"
-                return f"{ctx.prefix}{var[0]}[{folded}].F{off:04X}"
+                return f"{name}[{folded}].F{off:04X}"
             if base == rec_base + off and _layout_lo(layout) == 0:
-                return f"{ctx.prefix}{var[0]}[{index_text}].F{off:04X}"
+                return f"{name}[{index_text}].F{off:04X}"
     layout = ctx.table_layouts.get(base)
     var = ctx.variables.get(base)
     if layout is None or layout[1] != factor or layout[2] != "string" \
@@ -964,8 +982,8 @@ def _table_field_text(ctx: _SpanCtx, group: Tuple) -> Optional[str]:
         _, stride, fields = layout
         if stride != factor:
             continue
-        var = ctx.variables.get(rec_base)
-        if var is None or var[1] != "record":
+        name = _record_name(ctx, rec_base)
+        if name is None:
             continue
         lo = _layout_lo(layout)
         for off, kind, _ in fields:
@@ -983,7 +1001,7 @@ def _table_field_text(ctx: _SpanCtx, group: Tuple) -> Optional[str]:
                 index = counter
             else:
                 continue
-            return f"{ctx.prefix}{var[0]}[{index}].F{off:04X}"
+            return f"{name}[{index}].F{off:04X}"
     return None
 
 
@@ -4007,8 +4025,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             _, stride, fields = layout
             if stride != factor:
                 continue
-            variable = ctx.variables.get(rec_base)
-            if variable is None or variable[1] != "record":
+            name = _record_name(ctx, rec_base)
+            if name is None:
                 continue
             lo = _layout_lo(layout)
             for off, kind, capacity in fields:
@@ -4025,7 +4043,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 if not note_literal(literal):
                     return "next"
                 statement = (
-                    f"  {ctx.prefix}{variable[0]}[{target}].F{off:04X} := "
+                    f"  {name}[{target}].F{off:04X} := "
                     f"{_pas_string_literal(ctx.record_text[literal])};")
                 if len(statement) > _STATEMENT_CAP:
                     return "next"
@@ -9308,8 +9326,11 @@ def sweep_data_tables(
             key = (base, factor)
             cell = raw.setdefault(key, {"elems": set(), "bounds": []})
             cell["elems"].add(entry)  # type: ignore[union-attrs]
-            if counter in counts:
-                cell["bounds"].append(counts[counter])  # type: ignore[union-attrs]
+            bound = _loop_bound_after(body, end, counter, scope)
+            if bound is None and counter in counts:
+                bound = counts[counter]
+            if bound is not None:
+                cell["bounds"].append(bound)  # type: ignore[union-attrs]
     layouts: Dict[int, Tuple[int, int, str, Optional[int]]] = {}
     spans = sorted((base, base + (max(cell["bounds"]) + 1) * factor)  # type: ignore[operator]
                     for (base, factor), cell in raw.items()
@@ -9688,10 +9709,59 @@ def sweep_record_tables(
         for base, (count, stride, _, _) in tables.items())
     layouts: Dict[int, Tuple[int, int,
                              Tuple[Tuple[int, str, Optional[int]], ...]]] = {}
-    spans: List[Tuple[int, int]] = list(other)
     by_factor: Dict[int, List[int]] = {}
     for (factor, disp) in fields:
         by_factor.setdefault(factor, []).append(disp)
+
+    def groups(factor: int) -> List[List[int]]:
+        out: List[List[int]] = []
+        for disp in sorted(set(by_factor[factor])):
+            if out and disp - out[-1][0] < factor:
+                out[-1].append(disp)
+            else:
+                out.append([disp])
+        return out
+
+    # A folded 1-based array of strings has one anchor per element
+    # (the string is the whole element), so it never clusters into
+    # a multi-field record. A direct string access at the next
+    # stride's base confirms the fold: declare the array at the
+    # actual base with the source lower bound 1 and drop the folded
+    # table it contains (probes/py/arrlo1_probe.py: only [1..N]
+    # reproduces the bytes).
+    for factor in sorted(by_factor):
+        for group in groups(factor):
+            if len(group) != 1:
+                continue
+            disp = group[0]
+            cell = fields[(factor, disp)]
+            if set(cell["elems"]) != {("string", factor - 1)} \
+                    or not cell["bounds"]:
+                continue
+            actual = disp + factor
+            if direct_strings.get(actual) != factor - 1:
+                continue
+            table = tables.get(disp)
+            if table is None or table[1] != factor \
+                    or table[2] != "string":
+                continue
+            count = max(cell["bounds"])
+            if count <= 0:
+                continue
+            own = (disp, disp + table[0] * factor)
+            extent = count * factor
+            if any(other < actual + extent and actual < other_end
+                   for other, other_end in other if (other, other_end) != own):
+                continue
+            del tables[disp]
+            layouts[actual] = RecordLayout(
+                count, factor, ((0, "string", factor - 1),), 1)
+    other = sorted(
+        (base, base + count * stride)
+        for base, (count, stride, _, _) in tables.items())
+    spans: List[Tuple[int, int]] = list(other)
+    for actual, layout in layouts.items():
+        spans.append((actual, actual + layout[0] * layout[1]))
     for factor in sorted(by_factor):
         disps = sorted(set(by_factor[factor]))
         cluster: List[int] = []

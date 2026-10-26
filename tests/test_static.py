@@ -2767,13 +2767,20 @@ def test_record_tables_fold_to_actual_base():
     art, split, _, _, _ = analyse(data)
     tables = sweep_data_tables(data, [0x17C6], list(split.body))
     assert tables[0x457B] == (11, 31, "string", 30)
+    # The main's 0x1229 table takes its own loop's bound (5), not
+    # the unrelated G00DA maximum of 40 (see _loop_bound_after).
+    assert tables[0x1229] == (6, 71, "string", 70)
     records = sweep_record_tables(data, [0x17C6], list(split.body),
                                   tables)
     assert 0x46C1 not in records
     assert records == {
         0x58CA: (9, 4, ((0, "word", None), (2, "word", None))),
         0x46D0: (210, 15, ((0, "word", None), (2, "word", None),
-                           (4, "word", None), (6, "string", 8)))}
+                           (4, "word", None), (6, "string", 8))),
+        # The main's 0x1229 folded string table (G00DA, bound 5)
+        # shifts to its actual base 0x1270 and declares as a
+        # one-field record array (see the folded-string rule).
+        0x1270: (5, 71, ((0, "string", 70),))}
 
 
 def test_record_cells_carve_and_declare():
@@ -6778,6 +6785,25 @@ def test_frame_array_read_rows(otchlan_bundle):
     assert "  L692: array[1..4] of string[8];" in main
 
 
+def test_folded_string_table_rows(otchlan_bundle):
+    """The main's folded ds:1229 string table converts as [1..5].
+
+    The prefix loops index `0x1229 + 71 * I` with I 1..5; the
+    declared base 0x1270 is one stride in, so the table declares
+    as `array[1..5] of T1270` (a one-field record, the shape the
+    record model can name) and every folded access keeps its
+    index. `_record_name` recovers the array name from the main's
+    field-spelled base (see reconstruct's var map).
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    unit = otchlan_bundle["TPD0D57.PAS"]
+    assert "  G1270: array[1..5] of T1270;" in unit
+    assert "  T1270 = record\n    F0000: string[70];\n  end;" in unit
+    assert "  G1270[L257].F0000 := '****';" in main
+    assert "  if G1270[L1].F0000 = '****' then goto L090D;" in main
+    assert "  WriteLn(L256, G1270[L292].F0000);" in main
+
+
 def test_close_call_shapes(bombki_analysis):
     """`Close(f)`: file setup, close core, I/O check, no store.
 
@@ -8557,8 +8583,11 @@ def test_no_bare_gotos_in_reconstruction(
     # call rows (Assign/Reset/Rewrite/Close over frame Texts) turn
     # 04E2's trailing close into `Close(L1942)`, and the transfer
     # that used to sit inside that asm block reads as one goto; the
-    # frame-array `ReadLn(L1942, L65E[L2])` loop entry adds one more.
-    assert count(otchlan_text) == 82
+    # frame-array `ReadLn(L1942, L65E[L2])` loop entry adds one
+    # more. The folded string table (0x1270) converts three entry
+    # transfers and one guard into gotos (four loop entries and
+    # `if G1270[L1].F0000 = '****' then goto L090D;`).
+    assert count(otchlan_text) == 87
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 

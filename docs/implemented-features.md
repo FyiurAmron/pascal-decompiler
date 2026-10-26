@@ -1382,6 +1382,19 @@ through `xor dx, dx` rather than the signed `cdq`: `wordlong` for
 for `mov al, [b] ; xor ah, ah` (probe W9 in the same file). The
 unit renderer and the main chunk qualifier share these arms.
 
+## Folded string tables (TP 7.0)
+
+The unanimous data-table sweep sizes each table from the loop bound
+of the use itself (`_loop_bound_after`), not the counter's global
+maximum. A string table whose code base is one stride below its
+declared base (`add di, BASE` with a 1-based source array) is
+confirmed by a direct string access at that next stride and shifts
+there: `sweep_record_tables` declares it as a one-field record array
+with lower bound 1, so every folded scaled access reads
+`G....[I].F....` index-for-index. `_record_name` recovers the array
+name when the main's name map spells the first element's field at
+the array base.
+
 ## Frame string arrays (TP 7.0)
 
 A local `array[lo..hi] of string[C]` is addressed element-wise as a

@@ -9993,3 +9993,25 @@ and (25, 0) throughout and are omitted.
   2762/7064 (28.1%); the three units and BOMBKI are unchanged,
   BOMBKI still byte-perfect. Raw bundle calls 547 -> 544 (main 296
   -> 293).
+- Folded string tables and per-use loop bounds 2026-10-26. The
+  unanimous data-table sweep took each counter's global maximum, so
+  the main's ds:1229 table (G00DA, five inserts) inherited an
+  unrelated 40-element loop and its 41 x 71 extent swallowed the
+  whole 0x1229..0x13D3 region. `sweep_data_tables` now prefers
+  `_loop_bound_after` for each use (the record sweep already did),
+  yielding the 6-element 0-based reading, and a new folded-string
+  rule in `sweep_record_tables` shifts a single-anchor string table
+  to its actual base when a direct string access confirms the next
+  stride: 0x1229 + 71 = 0x1270, `array[1..5]` of `string[70]`. It
+  declares as a one-field record (`T1270 = record F0000:
+  string[70] end`), the shape the record model can name; every
+  folded access reads `G1270[I].F0000` with the source index
+  unchanged. `_record_name` recovers the array name when the main's
+  name map spells the first element's field at the array base. The
+  smaller reserved extent also unblocks byte evidence inside
+  TPD0D57 (0x14D5/0x1749/0x17B1...) and TPD0CFB's `B14D5` guard.
+  All linked segments stay exact (0 masked diffs, sizes and relocs
+  exact); OTCHLAN main 2762/7064 -> 2774/6991 (28.4%), 0D57
+  1958/3751 -> 1984/3739, 0CFB 82/164 -> 77/162; 13ED, 17C6 and
+  BOMBKI unchanged, BOMBKI still byte-perfect. Raw bundle calls
+  544 -> 535 (main 293 -> 284).
