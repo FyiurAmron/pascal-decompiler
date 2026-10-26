@@ -9899,3 +9899,28 @@ and (25, 0) throughout and are omitted.
   it as a standard file because no Assign shape was recovered)
   and 26 `text_write_str` (ten literals to ds:5A02, the rest the
   computed table strings).
+- Val rows and Val-addressed cells 2026-10-26. The unnamed System
+  helper at +1299h is TPC's Val core: probe val_probe.py compiles
+  `Val(S, V, Code)` for Integer, Word, Byte and LongInt values with
+  local and global Code and finds the same 16-byte core in both TPL
+  builds and the game link. The lowering is source arm, code arm,
+  call, then a compiler store of the returned dx:ax into the value
+  (word/byte, LongInt pair, frame slot or far var parameter).
+  `val_call` parses it and the unit renderer emits
+  `Val(S, V, Code);`; naming failures pool the shape as BASM.
+  The code variable is only ever addressed (push ds/ss), so the var
+  model left it a filler gap. `code_val_evidence` notes the word
+  destinations from every unit and from the main's verified code,
+  merged into the existing unit-evidence refinement, and
+  `refine_global_items` carves the cells out of filler with the
+  layout unchanged; `sweep_val_word_depths` feeds the same evidence
+  to `_partition_frame_locals` (`word_depths`).
+  Result: 40 of 45 Val sites render (0D57 25, 13ED 4, 17C6 3, main
+  8); the five leftovers have compiler query-temp sources (a
+  Copy/Insert chain, the 0C12 insert helper, or a str_of_char temp).
+  OTCHLAN main 2708/7440 -> 2717/7381 (26.9%), 0D57 1886/4102 ->
+  1933/3896, 13ED 828/1873 -> 835/1838, 17C6 834/1505 -> 838/1482;
+  every linked segment matches (0 masked diffs, sizes and relocs
+  exact). BOMBKI unchanged 2238/551, byte-perfect. Raw bundle calls
+  718 -> 678 (main 381 -> 373). Fast suite 401 passed; span bisect
+  OTCHLAN 36 applied / 0 diffs, BOMBKI 17 / 0.

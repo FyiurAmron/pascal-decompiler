@@ -25,7 +25,8 @@ from .stockunits import (PatchedUnit, identify_stock_unit,
                          match_stock_code, patched_unit_code,
                          scan_stock_windows, stock_entry_names,
                          whole_code_hits, window_entry_names)
-from .unit_reconstruct import (UnitSource, low_data_unit_source,
+from .unit_reconstruct import (UnitSource, code_val_evidence,
+                               low_data_unit_source,
                                reconstruct_linked_unit,
                                refine_global_items, scrub_var_evidence,
                                sweep_absolute_tables, sweep_absolute_vars,
@@ -1972,6 +1973,14 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # membership see unit-side uses.
     unit_code: List[Insn] = []
     mz_model = parse_mz(data)
+    model_helpers: Dict[int, object] = {}
+    if system_seg is not None:
+        from .helpers import shape_offsets
+        bounds_model = dict(mz_model.relocation_segment_ranges())
+        if system_seg in bounds_model:
+            model_helpers = shape_offsets(
+                mz_model.image[system_seg * 16:
+                               bounds_model[system_seg] * 16])
     for para in code_units:
         if kinds.get(para) != "unit" or para in demoted:
             continue
@@ -2142,6 +2151,19 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     # A wider kind wins over a byte note: the byte
                     # access addresses the low half of the wider
                     # cell, so the cell keeps its width.
+                    merged[offset] = kind
+        # The main program's pieces use the same shapes, and their
+        # Val arguments name word cells no direct reference reaches
+        # (see code_val_evidence). Main evidence never overrides a
+        # unit's airtight kind.
+        if model_helpers:
+            for offset, kind in code_val_evidence(
+                    _verified_code(main_split, main_relocs),
+                    model_helpers).items():
+                if kind == "integer" or offset not in merged:
+                    merged[offset] = kind
+                elif merged[offset] == "byte" \
+                        and kind in ("word", "integer"):
                     merged[offset] = kind
         # Plain same-kind compares propagate Integer across units
         # (see _propagate_eq_integers): guests see the host's

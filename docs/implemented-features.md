@@ -1382,6 +1382,27 @@ through `xor dx, dx` rather than the signed `cdq`: `wordlong` for
 for `mov al, [b] ; xor ah, ah` (probe W9 in the same file). The
 unit renderer and the main chunk qualifier share these arms.
 
+## Val rows and Val-addressed cells (TP 7.0)
+
+`Val(S, V, Code)` lowers to a source-string arm, a code-variable
+arm, a far call to the Val core, and a compiler store of the
+returned dx:ax into the value (probe probes/py/val_probe.py: the
+core's first 16 bytes are identical in both TPL builds and the
+game link). `val_call` parses that whole skeleton: literal,
+data-segment or frame sources (`str_chain_arm`), data-segment or
+frame code words (`text_file_arm`), and word, byte, LongInt,
+frame and far-var-parameter value stores. The unit renderer emits
+`Val(S, V, Code);`; naming failures pool the shape as BASM so the
+rest of a span still converts.
+
+The code pointer and the compiler's value store are the only
+accesses a word cell may ever have, so the var model would leave
+it a filler gap. `code_val_evidence` feeds both the units'
+(`unit_var_evidence`) and the main program's evidence into
+`refine_global_items`, carving the cells out of filler without
+moving a byte; `sweep_val_word_depths` does the same for frame
+locals in `_partition_frame_locals`.
+
 ## Assign rows for file vars (TP 7.0)
 
 `Assign(F, name)` renders through Text variables plus

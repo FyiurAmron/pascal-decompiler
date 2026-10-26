@@ -124,6 +124,13 @@ _SHAPES: List[tuple] = [
      " bytes in one analyzed build; the other links no Str)."
      " Framed convention: `retf 0xc` pops value, width,"
      " dest and maxlen alike."),
+    ("558becc47e0a268a0d32ed47e3092680", "val_core", 8, True,
+     "Val(s, v, code) core: takes the source string and the"
+     " code pointer, parses the number into dx:ax and stores"
+     " the 1-based error position through the code pointer"
+     " (probe probes/py/val_probe.py: identical bytes in both"
+     " TPL builds and the game link; the compiler stores the"
+     " returned value itself right after the call)."),
 ]
 
 # (16-byte core at entry + 3, name, pops, framed, note) for helpers

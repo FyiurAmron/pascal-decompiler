@@ -56,6 +56,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_expr_def, str_expr_append_calldef, str_expr_tail,
                       str_num_call,
                       sweep_table_bounds, sweep_table_uses,
+                      val_call,
                       word_arith_assign, word_const_assign, long_const_assign,
                       word_copy, word_zero_assign, write_stmt)
 from .helpers import shape_offsets
@@ -5220,6 +5221,70 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def attempt_val(pos):
+        # `Val(S, V, Code)`: the compiler passes the source and
+        # the code variable to the Val core, then stores the
+        # returned value itself (probe VAL in
+        # probes/py/val_probe.py).
+        first = instructions[pos]
+        try:
+            hit = val_call(instructions, pos, ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        dest, code, src, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        source = _str_src_text(src[0], src[1])
+        if source is None:
+            # An unnameable source temp pools as BASM: the
+            # bytes stay exact and the rest of the span still
+            # converts (the shape is weak, like the assign rows).
+            return "next"
+        if dest[0] in ("fword", "fbyte", "flong"):
+            name = _far_param_name(ctx, dest[1])
+            slot = next((s for s in ctx.slots if s.offset == dest[1]
+                         and s.is_var), None)
+            wanted = {"fword": ("Word", "Integer"),
+                      "fbyte": ("Byte", "ShortInt"),
+                      "flong": ("LongInt",)}[dest[0]]
+            if name is None or slot is None \
+                    or slot.typename not in wanted:
+                return "next"
+        else:
+            kinds = {"word": ("word", "integer"),
+                     "byte": ("byte", "shortint"),
+                     "long": ("longint",)}
+            if dest[0] in kinds:
+                entry = ctx.variables.get(dest[1])
+                if entry is None or entry[1] not in kinds[dest[0]]:
+                    return "next"
+                name = _var_text(ctx, dest[1], entry)
+            else:
+                entry = ctx.frame_locals.get(dest[1])
+                if entry is None or entry[1] not in kinds[dest[0][1:]]:
+                    return "next"
+                name = entry[0]
+        if code[0] == "global":
+            entry = ctx.variables.get(code[1])
+            if entry is None or entry[1] not in ("word", "integer"):
+                return "next"
+            code_name = _var_text(ctx, code[1], entry)
+        else:
+            entry = ctx.frame_locals.get(code[1])
+            if entry is None or entry[1] not in ("word", "integer"):
+                return "next"
+            code_name = entry[0]
+        statement = f"  Val({source}, {name}, {code_name});"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_assign(pos):
         first = instructions[pos]
         hit = assign_call(instructions, pos, ctx.helpers)
@@ -7383,6 +7448,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("long_sub_call", attempt_long_sub_call),
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
+        ("val", attempt_val),
         ("read_str", attempt_read_str),
         ("read_str_local", attempt_read_str_local),
         ("long_div", attempt_long_div),
@@ -8176,6 +8242,35 @@ def scan_pre_entry_spans(
     return PreEntryScan(tuple(sorted(entries)), tuple(out), tuple(rejected))
 
 
+def code_val_evidence(code: Sequence["Insn"],
+                      helpers: Dict[int, HelperShape]
+                      ) -> Dict[int, str]:
+    """Word evidence from Val argument addresses.
+
+    The Val core stores the error position through its code
+    pointer and the compiler stores the returned value, so a
+    data-segment argument in either role is a word variable even
+    when the surrounding stream never loads or stores it directly.
+    Both the units' and the main program's variable evidence use
+    this sweep to carve such cells out of filler gaps (see
+    unit_var_evidence and reconstruct_bundle).
+    """
+    out: Dict[int, str] = {}
+    for pos in range(len(code)):
+        try:
+            hit = val_call(code, pos, helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            continue
+        value, dest, _src, _length = hit
+        if dest[0] == "global":
+            out.setdefault(dest[1], "word")
+        if value[0] == "word":
+            out.setdefault(value[1], "word")
+    return out
+
+
 def unit_var_evidence(data: bytes, paragraph: int
                       ) -> Optional[Dict[int, str]]:
     """Word/integer/pointer variable evidence from one unit's spans.
@@ -8312,6 +8407,8 @@ def unit_var_evidence(data: bytes, paragraph: int
         _words, byte_refs, _sites = _collect_ds_refs(body)
         for offset in sorted(byte_refs):
             note(offset, "byte")
+        for offset, kind in code_val_evidence(body, helpers).items():
+            note(offset, kind)
     return evidence
 
 
@@ -9924,6 +10021,32 @@ def _pre_entry_ret_map(pre_entry: bytes) -> Dict[int, int]:
     return out
 
 
+def sweep_val_word_depths(instructions: Sequence[Insn],
+                          helpers: Dict[int, HelperShape]
+                          ) -> Set[int]:
+    """Frame word locals addressed only as Val arguments.
+
+    Val's code pointer and the compiler-stored value are word
+    variables even when the only access is the `lea` address arm
+    (see val_call), so the frame partitioner must carve them
+    instead of leaving pad bytes.
+    """
+    depths: Set[int] = set()
+    for pos in range(len(instructions)):
+        try:
+            hit = val_call(instructions, pos, helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            continue
+        value, dest, _src, _length = hit
+        if dest[0] == "local":
+            depths.add(dest[1])
+        if value[0] == "lword":
+            depths.add(value[1])
+    return depths
+
+
 def sweep_frame_caps(instructions: Sequence[Insn],
                      helpers: dict
                      ) -> Dict[int, int]:
@@ -10181,7 +10304,8 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             caps: Optional[Dict[int, int]] = None,
                             op_depths: Optional[Set[int]] = None,
                             file_depths: Optional[Set[int]] = None,
-                            arg_depths: Optional[Set[int]] = None
+                            arg_depths: Optional[Set[int]] = None,
+                            word_depths: Optional[Set[int]] = None
                             ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
     """(decls, locals_map) partitioning the locals area, else None.
 
@@ -10265,6 +10389,12 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                 widths[depth] = 2
             else:
                 widths.setdefault(depth, 1)
+    # Val code/value addresses are word variables with no direct
+    # width evidence (see sweep_val_word_depths): a byte access to
+    # the same depth is the low half of the wider cell.
+    for depth in (word_depths or ()):
+        if depth > temps:
+            widths[depth] = max(widths.get(depth, 0), 2)
     for first, second in zip(body, body[1:]):
         if second.branch_target is None or first.reloc \
                 or second.reloc or first.mnemonic != "cmp" \
@@ -10661,11 +10791,13 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     file_depths = sweep_frame_files(instructions, helper_map)
     arg_depths = sweep_callarg_strings(instructions, starts,
                                        callee_rets, paragraph)
+    word_depths = sweep_val_word_depths(instructions, helper_map)
     part = _partition_frame_locals(instructions, sub_sp, temps,
                                    caps=frame_caps,
                                    op_depths=op_depths,
                                    file_depths=file_depths,
-                                   arg_depths=arg_depths)
+                                   arg_depths=arg_depths,
+                                   word_depths=word_depths)
     if part is None:
         var_decls: List[Tuple[str, str, int]] = [] if not array else [
             ("Frame", f"array[0..{array - 1}] of Byte", array)]
@@ -10745,7 +10877,8 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
         trimmed = _partition_frame_locals(
             instructions, deepest - 2, temps,
             caps=frame_caps, op_depths=op_depths,
-            file_depths=file_depths, arg_depths=arg_depths) \
+            file_depths=file_depths, arg_depths=arg_depths,
+            word_depths=word_depths) \
             if deepest - 2 >= temps else None
         if trimmed is None \
                 or any(depth not in trimmed[1]
@@ -10780,7 +10913,8 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
             trimmed = _partition_frame_locals(
                 instructions, sub_sp - 256 * ws, temps,
                 caps=frame_caps, op_depths=op_depths,
-                file_depths=file_depths, arg_depths=arg_depths)
+                file_depths=file_depths, arg_depths=arg_depths,
+                word_depths=word_depths)
             if trimmed is not None:
                 lost = [name for depth, (name, _) in
                         locals_map.items()

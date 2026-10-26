@@ -19,17 +19,22 @@ Behavior should be documented in: `docs/implemented-features.md`.
   the bundle's main file, the main-only rows the bundle no longer
   reached are deleted, and the main's pre-entry spans resolve the
   same string/table/low-table layouts as units (OTCHLAN main
-  2708/7440, 26.7%). The text/file I/O family now shares one file
+  2717/7381, 26.9%). The text/file I/O family now shares one file
   arm (data-segment or frame-local Text) across Write, ReadLn,
   Read and numeric Read rows, accepts bare `WriteLn` and sized
   string destinations, and reads unsigned Word/Byte writes
   through the long core: main `text_readln` 55 -> 13,
-  `text_read_str` 17 -> 0, `text_writeln` 38 -> 14. Next: the
-  frame string-array rows (`[bp+di-N]` destinations, 10 main
-  ReadLn sites), OTCHLAN 013A (a chain temp the original placed
-  one level deeper), 0399 (no native shape), 288C/A803 (unit
-  emit), 13E0 (run owned elsewhere), BOMBKI 073C/36F4; then the
-  remaining main-only rows go as each procedure moves.
+  `text_read_str` 17 -> 0, `text_writeln` 38 -> 14. The Val family
+  renders `Val(S, V, Code)` in every decoded unit and in the main
+  pre-entry spans (40 of 45 sites), with the code/value word cells
+  carved from filler by Val evidence; the five leftovers have
+  compiler query-temp sources (a Copy/Insert chain or `str_of_char`
+  temp). Next: the frame string-array rows (`[bp+di-N]`
+  destinations, 10 main ReadLn sites), OTCHLAN 013A (a chain temp
+  the original placed one level deeper), 0399 (no native shape),
+  288C/A803 (unit emit), 13E0 (run owned elsewhere), BOMBKI
+  073C/36F4; then the remaining main-only rows go as each
+  procedure moves.
 - Finish the main `str_insert` family: 45 sites left after the
   pre-entry capacity and low-table work. The 22 tail copies whose
   `Copy` source indexes the ds:1229 string table laid over G1150's
@@ -40,18 +45,20 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle
-  (OTCHLAN main 381 of 725 across the four source units) must
+  (OTCHLAN main 373 of 678 across the four source units) must
   become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
   by helper in `docs/analysis-log.md` (2026-10-26): io_check 84,
-  str_eq 83, str_insert 56, ?1299 45, int_to_real 33,
-  str_append 30, text_write_str 29, real_trunc 29,
-  random_limit 27, text_writeln 19, text_readln 18,
-  str_copy_fn 21, file_close 22, file_assign 22. Two structural
-  blockers own most sites: frame string arrays (`[bp+di-N]`
-  destinations) and the var model declaring strings with byte
-  references inside them as byte cells (`probes/py/strelem_probe.py`:
-  element spellings are byte-neutral).
+  str_eq 83, str_insert 56, int_to_real 33, str_append 30,
+  text_write_str 29, real_trunc 29, random_limit 27, ?0C12 22,
+  file_close 22, file_assign 22, str_of_long 22, str_copy_fn 21,
+  text_writeln 19, text_readln 18, ?115E 17, ?1299 5. Three
+  structural blockers own most sites: frame string arrays
+  (`[bp+di-N]` destinations), the var model declaring strings with
+  byte references inside them as byte cells
+  (`probes/py/strelem_probe.py`: element spellings are
+  byte-neutral), and compiler query temps feeding statement
+  sources.
 - Add a `slow` ratchet test: per-segment size delta and masked diffs
   may only go down.
 - Close the whole-image diff and gate on raw equality.

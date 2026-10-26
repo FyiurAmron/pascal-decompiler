@@ -3002,6 +3002,51 @@ def test_text_file_arm_frame_reads():
     assert got is not None and got[:3] == (-0x200, 0x100, 0x50)
 
 
+def test_val_call_shapes():
+    """Val(S, V, Code) argument and store shapes (probe val_probe).
+
+    The compiler passes the source string and the code pointer to
+    the Val core, then stores dx:ax itself by the value's width
+    and location (probes/py/val_probe.py: identical core bytes in
+    both TPL builds and the game link). Data-segment sources and
+    code, frame sources and code, far var parameters, byte stores
+    and LongInt pairs all share the skeleton.
+    """
+    from tpdecomp.disasm import val_call
+    helpers = {0x6AE: HelperShape("val_core", 8, True, "")}
+
+    def shape(text):
+        return list(disassemble(bytes.fromhex(text), 0, set()))
+
+    got = val_call(shape("bf66001e57" "bf7e001e57" "9aae060a00"
+                         "a37c00"), 0, helpers)
+    assert got == (("word", 0x7C), ("global", 0x7E),
+                   ("mov", 0x66), 18)
+    got = val_call(shape("8d7efc1657" "bf70011e57" "9aae060a00"
+                         "8946fe"), 0, helpers)
+    assert got == (("lword", 2), ("global", 0x170),
+                   ("lea", 4), 18)
+    got = val_call(shape("8dbe00fd1657" "8d7efc1657" "9aae060a00"
+                         "c47e04" "268905"), 0, helpers)
+    assert got == (("fword", 4), ("local", 4), ("lea", 0x300), 22)
+    got = val_call(shape("bf66001e57" "bf7e001e57" "9aae060a00"
+                         "a36c01" "89166e01"), 0, helpers)
+    assert got == (("long", 0x16C), ("global", 0x7E),
+                   ("mov", 0x66), 22)
+    got = val_call(shape("bf66001e57" "bf7e001e57" "9aae060a00"
+                         "a26a01"), 0, helpers)
+    assert got == (("byte", 0x16A), ("global", 0x7E),
+                   ("mov", 0x66), 18)
+    # A foreign core and a relocated setup word decline.
+    other = {0x6AE: HelperShape("str_insert", 8, True, "")}
+    assert val_call(shape("bf66001e57" "bf7e001e57" "9aae060a00"
+                          "a37c00"), 0, other) is None
+    moved = shape("bf66001e57" "bf7e001e57" "9aae060a00" "a37c00")
+    moved[0] = moved[0].__class__(0, moved[0].raw, moved[0].mnemonic,
+                                  moved[0].op_str, reloc=True)
+    assert val_call(moved, 0, helpers) is None
+
+
 def test_readln_local_call_shape():
     """`ReadLn(F, local)` argument shape (probes RL1/RL2, game 0D57:20C9).
     Global file setup, `lea` dest arm, maxlen (0xFF open,
@@ -8325,6 +8370,34 @@ def test_strongly_connected_groups_cycles():
     assert _strongly_connected({1: {2}, 2: {3}, 3: set()}) == [[1], [2], [3]]
     assert _strongly_connected({1: {1}}) == [[1]]
     assert _strongly_connected({}) == []
+
+
+def test_val_rows_convert_unit_sites(otchlan_bundle):
+    """Val statements replace the raw Val core calls (probe val_probe).
+
+    The four decoded units carry 45 Val sites; 40 render as Pascal
+    and the five whose source is a compiler query temp stay raw.
+    The code variables are carved out of filler gaps by the Val
+    evidence (see code_val_evidence), so the host block declares
+    them next to their neighbours without moving any byte.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert host.count("Val(") == 25
+    assert host.count("1299h") == 1
+    assert otchlan_bundle["TPD13ED.PAS"].count("Val(") == 4
+    assert "1299h" not in otchlan_bundle["TPD13ED.PAS"]
+    assert otchlan_bundle["TPD17C6.PAS"].count("Val(") == 3
+    assert main.count("Val(") == 8
+    assert "G2D38: Integer; { ds:2D38h }" in host
+    assert "G3740: Integer; { ds:3740h }" in host
+    assert "G4578: Integer; { ds:4578h }" in host
+    assert "G02F8: Integer; { ds:02F8h }" in host
+    assert "  Val(A0, L1038, G2D38);" in host
+    assert "  Val(A2, A5, L772);" in main
+    assert "  Val(A1, L774, G3740);" in otchlan_bundle["TPD13ED.PAS"]
+    assert "  Val(L1282, L1540, G4578);" in otchlan_bundle["TPD17C6.PAS"]
+    assert "    Val(L560, L562, G02F8);" in main
 
 
 @pytest.mark.slow

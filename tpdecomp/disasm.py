@@ -6278,6 +6278,144 @@ def read_int_call(insns: List[Insn], index: int,
     return file_off, dest, terminator, sum(len(ins.raw) for ins in used)
 
 
+def _val_store(insns: List[Insn], index: int
+               ) -> Optional[Tuple[Tuple[str, int], List[Insn]]]:
+    """(value descriptor, store instructions) for one Val result.
+
+    The compiler stores the value the Val core returns in dx:ax
+    itself, by the destination's width (probe VAL in
+    probes/py/val_probe.py): a word or byte store, a LongInt
+    pair, a frame local (`[bp-N]`), or a far var parameter
+    through `les di, [bp+D]`. Descriptors are ("word" | "byte" |
+    "long", offset) for data-segment cells, ("lword" |
+    "lbyte" | "llong", depth) for frame locals, and ("fword" |
+    "fbyte" | "flong", depth) for far var parameters.
+    """
+    if index >= len(insns):
+        return None
+    first = insns[index]
+    if first.reloc:
+        return None
+    raw = first.raw
+    if raw[:1] == b"\xa3" and len(raw) == 3:
+        low = int.from_bytes(raw[1:3], "little")
+        if index + 1 < len(insns):
+            second = insns[index + 1]
+            if not second.reloc and second.mnemonic == "mov" \
+                    and second.raw[:2] == b"\x89\x16" \
+                    and len(second.raw) == 4 \
+                    and int.from_bytes(second.raw[2:4], "little") \
+                    == low + 2:
+                return ("long", low), [first, second]
+        return ("word", low), [first]
+    if raw[:1] == b"\xa2" and len(raw) == 3:
+        return ("byte", int.from_bytes(raw[1:3], "little")), [first]
+    # Frame store: mov [bp+disp], ax/al, mod 01 or 10.
+    if raw[0] in (0x89, 0x88) and len(raw) in (3, 4) \
+            and (raw[1] & 0xC0) in (0x40, 0x80) \
+            and (raw[1] & 0x07) == 6 and (raw[1] >> 3) & 7 == 0:
+        size = 3 if (raw[1] & 0xC0) == 0x40 else 4
+        if len(raw) != size:
+            return None
+        disp = int.from_bytes(raw[2:size], "little", signed=True)
+        if disp >= 0:
+            return None
+        depth = -disp
+        if raw[0] == 0x88:
+            return ("lbyte", depth), [first]
+        if index + 1 < len(insns):
+            second = insns[index + 1]
+            if not second.reloc and len(second.raw) in (3, 4) \
+                    and second.raw[0] == 0x89 \
+                    and (second.raw[1] & 0xC0) in (0x40, 0x80) \
+                    and (second.raw[1] & 0x07) == 6 \
+                    and (second.raw[1] >> 3) & 7 == 2:
+                size2 = 3 if (second.raw[1] & 0xC0) == 0x40 else 4
+                if len(second.raw) == size2:
+                    high = int.from_bytes(second.raw[2:size2], "little",
+                                          signed=True)
+                    if high == disp + 2:
+                        return ("llong", depth), [first, second]
+        return ("lword", depth), [first]
+    # Far var parameter: les di, [bp+D] then an es: store.
+    if raw[0] == 0xC4 and len(raw) in (3, 4) \
+            and (raw[1] & 0xC0) in (0x40, 0x80) \
+            and (raw[1] & 0x07) == 6 and (raw[1] >> 3) & 7 == 7:
+        size = 3 if (raw[1] & 0xC0) == 0x40 else 4
+        if len(raw) != size:
+            return None
+        disp = int.from_bytes(raw[2:size], "little", signed=True)
+        if disp <= 0 or index + 1 >= len(insns):
+            return None
+        store = insns[index + 1]
+        if store.reloc:
+            return None
+        if store.raw == b"\x26\x89\x05":
+            if index + 2 < len(insns):
+                high = insns[index + 2]
+                if not high.reloc and high.raw == b"\x26\x89\x55\x02":
+                    return ("flong", disp), [first, store, high]
+            return ("fword", disp), [first, store]
+        if store.raw == b"\x26\x88\x05":
+            return ("fbyte", disp), [first, store]
+    return None
+
+
+def val_call(insns: List[Insn], index: int,
+             helpers: Dict[int, HelperShape]
+             ) -> Optional[Tuple[Tuple[str, int], Tuple[str, int],
+                                Tuple[str, int], int]]:
+    """(value, code, source, byte length) for `Val(S, V, Code)`.
+
+    Item 4 statement catalog. The compiler passes only the source
+    string and the code variable to the Val core, then stores the
+    returned value itself (probe probes/py/val_probe.py, same
+    bytes in both TPL builds and the game link):
+
+        <source arm> ; <code arm> ; call far Val core ;
+        <value store>
+
+    The source arm is a literal, a data-segment string, or a
+    frame string (see str_chain_arm); the code arm is a
+    data-segment or frame word variable (see text_file_arm); the
+    value store is parsed by _val_store. Every instruction must
+    be reloc-free: converted sites substitute the core exactly
+    like every other helper call.
+    """
+    src = str_chain_arm(insns, index)
+    if src is None:
+        return None
+    src_kind, src_val, src_len = src
+    pos = index
+    taken = 0
+    while taken < src_len and pos < len(insns):
+        taken += len(insns[pos].raw)
+        pos += 1
+    if taken != src_len:
+        return None
+    code_arm = text_file_arm(insns, pos)
+    if code_arm is None:
+        return None
+    code_off, code_len = code_arm
+    call_at = pos + code_len
+    if call_at >= len(insns):
+        return None
+    call = insns[call_at]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "val_core":
+        return None
+    stored = _val_store(insns, call_at + 1)
+    if stored is None:
+        return None
+    value, used = stored
+    length = sum(len(ins.raw) for ins in insns[index:call_at + 1])
+    length += sum(len(ins.raw) for ins in used)
+    return value, ("global" if code_off >= 0 else "local",
+                   abs(code_off)), (src_kind, src_val), length
+
+
 def close_call(insns: List[Insn], index: int,
                  helpers: Dict[int, HelperShape]
                  ) -> Optional[Tuple[int, int]]:
