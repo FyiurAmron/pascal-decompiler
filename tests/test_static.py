@@ -6529,6 +6529,116 @@ def test_unit_numeric_repeat_exits_convert(bombki_bundle):
                if line.strip() == "G0264 := '';") == 2
 
 
+def test_assign_variable_name_shapes():
+    """`Assign(F, S)` takes string-variable names in both segments.
+
+    Probe FILELOCAL: the name arm is a literal (`push cs`), a
+    data-segment string (`mov di, off ; push ds`) or a frame string
+    (`lea di, [bp-N] ; push ss`), and the file arm is global or
+    frame-local. The parse reports which space owns the name.
+    """
+    from tpdecomp.disasm import Insn, assign_variable_call
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x549: HelperShape("file_assign", 8, False, "")}
+
+    def lcall(addr):
+        return Insn(addr, bytes.fromhex("9a4905ae1b"), "lcall", "x",
+                    reloc=True, far_call=(0x1BAE, 0x549))
+
+    # Assign(local Text, local string).
+    body = [Insn(0x300, bytes.fromhex("8dbe00ff"), "lea",
+                 "di, [bp - 0x100]"),
+            Insn(0x304, b"\x16", "push", "ss"),
+            Insn(0x305, b"\x57", "push", "di"),
+            Insn(0x306, bytes.fromhex("8dbef0fe"), "lea",
+                 "di, [bp - 0x110]"),
+            Insn(0x30A, b"\x16", "push", "ss"),
+            Insn(0x30B, b"\x57", "push", "di"),
+            lcall(0x30C)]
+    assert assign_variable_call(body, 0, helpers) == \
+        (-0x100, "ss", 0x110, 17)
+    # Assign(global Text, local string).
+    body = [Insn(0x300, bytes.fromhex("bf5000"), "mov", "di, 0x50"),
+            Insn(0x303, b"\x1e", "push", "ds"),
+            Insn(0x304, b"\x57", "push", "di"),
+            Insn(0x305, bytes.fromhex("8dbef0fe"), "lea",
+                 "di, [bp - 0x110]"),
+            Insn(0x309, b"\x16", "push", "ss"),
+            Insn(0x30A, b"\x57", "push", "di"),
+            lcall(0x30B)]
+    assert assign_variable_call(body, 0, helpers) == (0x50, "ss", 0x110, 16)
+    # Assign(local Text, global string).
+    body = [Insn(0x300, bytes.fromhex("8dbe00ff"), "lea",
+                 "di, [bp - 0x100]"),
+            Insn(0x304, b"\x16", "push", "ss"),
+            Insn(0x305, b"\x57", "push", "di"),
+            Insn(0x306, bytes.fromhex("bf5001"), "mov", "di, 0x150"),
+            Insn(0x309, b"\x1e", "push", "ds"),
+            Insn(0x30A, b"\x57", "push", "di"),
+            lcall(0x30B)]
+    assert assign_variable_call(body, 0, helpers) == (0x100 - 0x200, "ds",
+                                                      0x150, 16)
+    # A foreign core declines.
+    wrong = {0x549: HelperShape("file_close", 8, False, "")}
+    assert assign_variable_call(body, 0, wrong) is None
+
+
+def test_open_close_frame_file_shapes():
+    """`Reset`/`Rewrite`/`Close` accept a frame-local Text.
+
+    Probe FILELOCAL: the file arm may be `lea di, [bp-N] ; push ss
+    ; push di`; the open core still fixes Reset vs Rewrite and both
+    checked rows keep the I/O check.
+    """
+    from tpdecomp.disasm import (Insn, close_call,
+                                 reset_rewrite_call)
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x5C7: HelperShape("file_open_reset", 0, False, ""),
+               0x5CC: HelperShape("file_open_rewrite", 0, False, ""),
+               0x621: HelperShape("file_close", 0, False, ""),
+               0x4F4: HelperShape("io_check", 0, False, "")}
+
+    def arm(addr, name, off):
+        return Insn(addr, bytes.fromhex("9a") + off.to_bytes(2, "little")
+                    + bytes.fromhex("ae1b"), "lcall", name,
+                    reloc=True, far_call=(0x1BAE, off))
+
+    setup = [Insn(0x300, bytes.fromhex("8dbe00ff"), "lea",
+                  "di, [bp - 0x100]"),
+             Insn(0x304, b"\x16", "push", "ss"),
+             Insn(0x305, b"\x57", "push", "di")]
+    body = setup + [arm(0x306, "rewrite", 0x5CC),
+                    arm(0x30B, "check", 0x4F4)]
+    assert reset_rewrite_call(body, 0, helpers) == (-0x100, True, 16)
+    body = setup + [arm(0x306, "reset", 0x5C7),
+                    arm(0x30B, "check", 0x4F4)]
+    assert reset_rewrite_call(body, 0, helpers) == (-0x100, False, 16)
+    body = setup + [arm(0x306, "close", 0x621),
+                    arm(0x30B, "check", 0x4F4)]
+    assert close_call(body, 0, helpers) == (-0x100, 16)
+
+
+def test_file_call_rows(otchlan_bundle):
+    """OTCHLAN's local-Text file rows render through the frame model.
+
+    TPD_CODE_PREFIX_06 (main) assigns its local Text from a local
+    string and rewrites/closes it (probe FILELOCAL); TPD0D57 binds
+    its book file from a value-string parameter and opens it in the
+    same shapes.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  Assign(L256, L272);" in main
+    assert "  Rewrite(L256);" in main
+    assert "  Close(L256);" in main
+    assert "  Assign(L1942, 'book.dat');" in main
+    assert "  Reset(L1942);" in main
+    unit = otchlan_bundle["TPD0D57.PAS"]
+    assert "  Assign(L768, A1);" in unit
+    assert "  Assign(G2D3A, A2);" in unit
+    assert "  Reset(G2D3A);" in unit
+    assert "  Close(G2D3A);" in unit
+
+
 def test_close_call_shapes(bombki_analysis):
     """`Close(f)`: file setup, close core, I/O check, no store.
 
@@ -8304,8 +8414,11 @@ def test_no_bare_gotos_in_reconstruction(
     # '...'` statements native; four of their early-exit jumps stay
     # bare gotos (the chain's raw tail has no early-exit spelling).
     # The frame-file read rows convert the numeric ReadLn tails
-    # around them, whose branch guards add one bare goto.
-    assert count(otchlan_text) == 80
+    # around them, whose branch guards add one bare goto. The file
+    # call rows (Assign/Reset/Rewrite/Close over frame Texts) turn
+    # 04E2's trailing close into `Close(L1942)`, and the transfer
+    # that used to sit inside that asm block reads as one goto.
+    assert count(otchlan_text) == 81
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 

@@ -9947,3 +9947,28 @@ and (25, 0) throughout and are omitted.
   `_undeclared_data` are correct to leave both undeclared; the
   remaining asm writes to 5A02h are unconverted statements, not a
   missing Text declaration.
+- Frame-local file calls and variable name arms 2026-10-26. Probe
+  filelocal_probe.py compiles `Assign(F, S)`, `Reset(F)`,
+  `Rewrite(F)` and `Close(F)` with a frame-local Text and with the
+  name as a literal, a data-segment string or a frame-local string;
+  both TPL builds use one skeleton: global arm `mov di, off ; push
+  ds ; push di`, frame arm `lea di, [bp-N] ; push ss ; push di`,
+  the far core, and (for the opens and Close) the I/O check.
+  `string_ptr_arm` parses the three name spellings,
+  `assign_variable_call` parses every file/name combination,
+  `reset_rewrite_call` and `close_call` now start from the shared
+  `text_file_arm`, and the unit rows resolve frame files and names
+  through `_text_file_name`/`_frame_string`. All linked segments
+  stay exact (0 masked diffs, sizes and relocs exact); OTCHLAN main
+  2719/7293 -> 2757/7081 (28.0%), 0D57 1933/3896 -> 1958/3751,
+  13ED 835/1838 -> 842/1795, 17C6 838/1482 -> 844/1455; BOMBKI
+  unchanged 2238/551, byte-perfect. Raw bundle calls 658 -> 547
+  (main 353 -> 296); only three unchecked `{$I-}` opens (one
+  Assign plus the IOResult condition around them) stay raw.
+  The ds:1229 displaced base is a 1-based `array[1..N] of
+  string[70]` whose declared base is 1270h (0x1229 + 71): the main
+  body's G00DA loop compares 5 there, while the sweep's
+  max-over-counter bound of 40 belongs to an unrelated G00DA loop,
+  so the table layout over-counts and its extent crosses the
+  single `G1270: string[70]` cell plus the filler run - no owner
+  name yet.

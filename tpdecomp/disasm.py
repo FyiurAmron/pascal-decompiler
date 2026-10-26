@@ -6437,26 +6437,22 @@ def close_call(insns: List[Insn], index: int,
     the argument setup is plain code, so a relocated instruction
     there means the bytes are not this shape.
     """
-    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
-            ("push", b"\x57", 1))
-    names = ("file_close", "io_check")
-    if index + len(want) + len(names) > len(insns):
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
         return None
-    window = insns[index:index + len(want)]
-    for ins, (mnemonic, opcode, size) in zip(window, want):
-        if ins.mnemonic != mnemonic or ins.reloc \
-                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
-            return None
-    calls = insns[index + len(want):index + len(want) + len(names)]
+    file_off, skip = file_arm
+    names = ("file_close", "io_check")
+    if index + skip + len(names) > len(insns):
+        return None
+    calls = insns[index + skip:index + skip + len(names)]
     for ins, name in zip(calls, names):
         if ins.far_call is None or ins.mnemonic != "lcall":
             return None
         found = helpers.get(ins.far_call[1])
         if found is None or found.name != name:
             return None
-    file_off = int.from_bytes(window[0].raw[1:3], "little")
-    length = sum(len(ins.raw) for ins in window) \
-        + sum(len(ins.raw) for ins in calls)
+    length = sum(len(ins.raw) for ins in
+                 insns[index:index + skip + len(names)])
     return file_off, length
 
 
@@ -6581,6 +6577,75 @@ def assign_call(insns: List[Insn], index: int,
         + len(call.raw)
 
 
+def string_ptr_arm(insns: List[Insn], index: int
+                   ) -> Optional[Tuple[str, int, int]]:
+    """(space, value, instruction count) for a short-string pointer.
+
+    Three spellings feed a string by address in TPC's call
+    setups (probes FILEIO/FILELOCAL):
+
+        mov di, OFF ; push cs ; push di   literal record in code
+        mov di, OFF ; push ds ; push di   data-segment string
+        lea di, [bp-N] ; push ss ; push di frame string
+
+    `value` is the data/code offset for the first two and the
+    positive frame depth for the last.
+    """
+    if index + 3 > len(insns):
+        return None
+    first, push_seg, push_di = insns[index:index + 3]
+    if first.reloc or push_seg.reloc or push_di.reloc \
+            or push_di.raw != b"\x57":
+        return None
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xbf" \
+            and len(first.raw) == 3:
+        if push_seg.raw == b"\x0e":
+            return "cs", int.from_bytes(first.raw[1:3], "little"), 3
+        if push_seg.raw == b"\x1e":
+            return "ds", int.from_bytes(first.raw[1:3], "little"), 3
+        return None
+    if first.mnemonic == "lea" \
+            and first.raw[:2] in (b"\x8d\xbe", b"\x8d\x7e") \
+            and len(first.raw) in (4, 3) and push_seg.raw == b"\x16":
+        disp = int.from_bytes(first.raw[2:], "little", signed=True)
+        if disp < 0:
+            return "ss", -disp, 3
+    return None
+
+
+def assign_variable_call(insns: List[Insn], index: int,
+                         helpers: Dict[int, HelperShape]
+                         ) -> Optional[Tuple[int, str, int, int]]:
+    """(file, name space, name value, length) for Assign.
+
+    The `Assign(Text, name)` shape with the name as a literal
+    record or as a string variable in either segment (probes
+    FILEIO and FILELOCAL): a file arm (global or frame-local),
+    a string pointer arm, and the far Assign core. The file arm
+    may be frame-local (negative depth); the name value is a
+    code/data offset or a frame depth according to `space`.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, skip = file_arm
+    name_arm = string_ptr_arm(insns, index + skip)
+    if name_arm is None:
+        return None
+    space, value, name_skip = name_arm
+    call_pos = index + skip + name_skip
+    if call_pos >= len(insns):
+        return None
+    call = insns[call_pos]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "file_assign":
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:call_pos + 1])
+    return file_off, space, value, length
+
+
 def assign_local_call(insns: List[Insn], index: int,
                       helpers: Dict[int, HelperShape]
                       ) -> Optional[Tuple[int, int, int]]:
@@ -6688,16 +6753,13 @@ def reset_rewrite_call(insns: List[Insn], index: int,
     is plain code, so a relocated instruction there means the
     bytes are not this shape.
     """
-    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
-            ("push", b"\x57", 1))
-    if index + len(want) + 2 > len(insns):
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
         return None
-    window = insns[index:index + len(want)]
-    for ins, (mnemonic, opcode, size) in zip(window, want):
-        if ins.mnemonic != mnemonic or ins.reloc \
-                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
-            return None
-    open_call, check = insns[index + len(want):index + len(want) + 2]
+    file_off, skip = file_arm
+    if index + skip + 2 > len(insns):
+        return None
+    open_call, check = insns[index + skip:index + skip + 2]
     if open_call.far_call is None or open_call.mnemonic != "lcall":
         return None
     found = helpers.get(open_call.far_call[1])
@@ -6710,9 +6772,7 @@ def reset_rewrite_call(insns: List[Insn], index: int,
     found = helpers.get(check.far_call[1])
     if found is None or found.name != "io_check":
         return None
-    file_off = int.from_bytes(window[0].raw[1:3], "little")
-    length = sum(len(ins.raw) for ins in window) \
-        + len(open_call.raw) + len(check.raw)
+    length = sum(len(ins.raw) for ins in insns[index:index + skip + 2])
     return file_off, is_rewrite, length
 
 

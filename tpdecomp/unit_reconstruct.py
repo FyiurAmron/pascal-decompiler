@@ -20,7 +20,8 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tup
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
 from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_chain, arith_cond_text,
-                      arith_test, assign_call, assign_file_depth, assign_local_call, basm, boolean_call,
+                      arith_test, assign_call, assign_file_depth, assign_local_call,
+                      assign_variable_call, basm, boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       frame_byte_const,
                       far_slot_ptr_load, far_slot_random, far_slot_store,
@@ -5316,44 +5317,32 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_assign(pos):
         first = instructions[pos]
-        hit = assign_call(instructions, pos, ctx.helpers)
+        hit = assign_variable_call(instructions, pos, ctx.helpers)
         if hit is None:
-            try:
-                local = assign_local_call(instructions, pos,
-                                          ctx.helpers)
-            except Exception:
-                local = None
-            if local is None:
-                return "next"
-            depth, name_off, byte_length = local
-            stop = take(pos, byte_length)
-            variable = ctx.frame_locals.get(depth)
-            if stop is None or variable is None \
-                    or variable[1] != "text" \
-                    or not note_literal(name_off):
-                return "abort"
-            # A frame Text renders bare like any local (see
-            # the string rows); the declaration evidences it.
-            statement = (f"  Assign({variable[0]}, "
-                         f"{_pas_string_literal(ctx.record_text[name_off])});")
-            if len(statement) > _STATEMENT_CAP:
-                return "abort"
-            consumed.update(range(pos, stop))
-            found.flats[first.addr] = (instructions[stop - 1].end,
-                                       [statement])
-            return ("commit", stop)
-        file_off, name_off, byte_length = hit
+            return "next"
+        file_off, space, value, byte_length = hit
         stop = take(pos, byte_length)
-        variable = ctx.variables.get(file_off)
-        if stop is None or variable is None \
-                or variable[1] != "text" \
-                or not note_literal(name_off):
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None:
             return "abort"
-        # Assign always names its file; the standard pair
-        # stays implicit-only and is never assigned in
-        # application code (see attempt_close).
-        statement = (f"  Assign({ctx.prefix}{variable[0]}, "
-                     f"{_pas_string_literal(ctx.record_text[name_off])});")
+        if space == "cs":
+            if not note_literal(value):
+                return "abort"
+            name_text = _pas_string_literal(ctx.record_text[value])
+        elif space == "ds":
+            entry = ctx.variables.get(value)
+            if entry is None or entry[1] != "string":
+                return "abort"
+            name_text = f"{ctx.prefix}{entry[0]}"
+        else:
+            # A frame-local name arms a string variable by
+            # address (probe FILELOCAL: `Assign(F, S)` with both
+            # local).
+            resolved = _frame_string(value)
+            if resolved is None:
+                return "abort"
+            name_text = resolved[1]
+        statement = f"  Assign({file_name}, {name_text});"
         if len(statement) > _STATEMENT_CAP:
             return "abort"
         consumed.update(range(pos, stop))
@@ -5364,19 +5353,20 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_open(pos):
         # Reset/Rewrite(Text) (probe FILEIO in
         # probes/py/fileio_probe.py), shared with the main rows.
+        # The file arm may be a declared frame Text (probe
+        # FILELOCAL).
         first = instructions[pos]
         hit = reset_rewrite_call(instructions, pos, ctx.helpers)
         if hit is None:
             return "next"
         file_off, is_rewrite, byte_length = hit
         stop = take(pos, byte_length)
-        variable = ctx.variables.get(file_off)
-        if stop is None or variable is None \
-                or variable[1] != "text" \
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None \
                 or file_off in STANDARD_FILES:
             return "abort"
         name = "Rewrite" if is_rewrite else "Reset"
-        statement = f"  {name}({ctx.prefix}{variable[0]});"
+        statement = f"  {name}({file_name});"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
@@ -5388,14 +5378,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         file_off, byte_length = hit
         stop = take(pos, byte_length)
-        variable = ctx.variables.get(file_off)
-        if stop is None or variable is None \
-                or variable[1] != "text" \
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None \
                 or file_off in STANDARD_FILES:
             return "abort"
         # Close always names its file; the standard pair stays
         # implicit-only and is never closed in application code.
-        statement = f"  Close({ctx.prefix}{variable[0]});"
+        statement = f"  Close({file_name});"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)

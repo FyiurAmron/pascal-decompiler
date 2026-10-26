@@ -1382,6 +1382,17 @@ through `xor dx, dx` rather than the signed `cdq`: `wordlong` for
 for `mov al, [b] ; xor ah, ah` (probe W9 in the same file). The
 unit renderer and the main chunk qualifier share these arms.
 
+## Frame-local Text calls (TP 7.0)
+
+`Assign(F, S)`, `Reset(F)`, `Rewrite(F)` and `Close(F)` take the
+same skeleton for data-segment and frame-local Texts: a file arm
+(`mov di, off ; push ds` or `lea di, [bp-N] ; push ss`), a string
+pointer arm for the Assign name (code literal, data-segment string
+or frame string), the far core, and the I/O check for the opens and
+Close (probe probes/py/filelocal_probe.py). `string_ptr_arm`,
+`assign_variable_call` and the shared `text_file_arm` feed the rows;
+frame files and names resolve through the declared locals.
+
 ## Real write groups (TP 7.0)
 
 A written `Trunc(<integer> / <real literal>)` lowers to an
