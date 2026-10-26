@@ -19,8 +19,15 @@ Behavior should be documented in: `docs/implemented-features.md`.
   the bundle's main file, the main-only rows the bundle no longer
   reached are deleted, and the main's pre-entry spans resolve the
   same string/table/low-table layouts as units (OTCHLAN main
-  2611/8452, 23.6%). Next: OTCHLAN 013A (a chain temp the original
-  placed one level deeper), 0399 (no native shape), 288C/A803 (unit
+  2708/7440, 26.7%). The text/file I/O family now shares one file
+  arm (data-segment or frame-local Text) across Write, ReadLn,
+  Read and numeric Read rows, accepts bare `WriteLn` and sized
+  string destinations, and reads unsigned Word/Byte writes
+  through the long core: main `text_readln` 55 -> 13,
+  `text_read_str` 17 -> 0, `text_writeln` 38 -> 14. Next: the
+  frame string-array rows (`[bp+di-N]` destinations, 10 main
+  ReadLn sites), OTCHLAN 013A (a chain temp the original placed
+  one level deeper), 0399 (no native shape), 288C/A803 (unit
   emit), 13E0 (run owned elsewhere), BOMBKI 073C/36F4; then the
   remaining main-only rows go as each procedure moves.
 - Finish the main `str_insert` family: 45 sites left after the
@@ -31,18 +38,20 @@ Behavior should be documented in: `docs/implemented-features.md`.
   then 3 near-variable destinations, 2 frame-to-near, 2 table-index
   sources into near cells, and the branch-guarded shapes.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
-  cannot name a System helper (`probes/py/sysname_probe.py`), so the
-  ~1122 raw `call TPDR1BAE + off` sites in the bundle (OTCHLAN main
-  673) must all become the Pascal statements TPC lowers to them; the
-  stock System already comes out byte-identical to the game's.
-  Census by helper in `docs/analysis-log.md` (2026-10-26): io_check
-  212, text_readln 93, str_eq 83, text_writeln 72, str_insert 65,
-  text_read_str 58, text_write_long 45, str_append 39,
-  text_write_str 38, text_read_int 34. Two structural blockers own
-  most sites: main pieces declare no frame locals (~740 sites), and
-  the var model declares strings with byte references inside them as
-  byte cells (`probes/py/strelem_probe.py`: element spellings are
-  byte-neutral).
+  cannot name a System helper (`probes/py/sysname_probe.py`), so
+  every raw `call TPDR1BAE + off` site in the source bundle
+  (OTCHLAN main 381 of 725 across the four source units) must
+  become the Pascal statements TPC lowers to them; the stock
+  System already comes out byte-identical to the game's. Census
+  by helper in `docs/analysis-log.md` (2026-10-26): io_check 84,
+  str_eq 83, str_insert 56, ?1299 45, int_to_real 33,
+  str_append 30, text_write_str 29, real_trunc 29,
+  random_limit 27, text_writeln 19, text_readln 18,
+  str_copy_fn 21, file_close 22, file_assign 22. Two structural
+  blockers own most sites: frame string arrays (`[bp+di-N]`
+  destinations) and the var model declaring strings with byte
+  references inside them as byte cells (`probes/py/strelem_probe.py`:
+  element spellings are byte-neutral).
 - Add a `slow` ratchet test: per-segment size delta and masked diffs
   may only go down.
 - Close the whole-image diff and gate on raw equality.

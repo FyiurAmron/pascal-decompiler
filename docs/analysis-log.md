@@ -9864,3 +9864,38 @@ and (25, 0) throughout and are omitted.
   table has no owner name), 3 near-variable destinations, 2 frame
   to near, 2 table-index sources into near cells, and the remaining
   branch-guarded shapes.
+- Text/file I/O family 2026-10-26. One file arm now serves the
+  whole read/write family: `text_file_arm` accepts the
+  data-segment `mov di, F ; push ds ; push di` and the
+  frame-local `lea di, [bp-N] ; push ss ; push di`, returning a
+  negative depth for the latter. `readln_call`, `read_str_call`,
+  `read_bare_call`, `read_int_call` and `readln_local_call` use it;
+  the rows resolve the depth through `_text_file_name` against
+  `ctx.frame_locals`. A sized string destination now converts when
+  its maxlen equals the measured capacity (`ctx.string_caps`), not
+  only for open `string`; `read_str_local_call` adds the
+  closer-form twin of the local-dest ReadLn row. `write_stmt`
+  accepts a zero-group tail (`WriteLn(T)` and the implicit
+  `WriteLn;` compile identically, probe WB in
+  probes/py/writebare_probe.py) and reads unsigned Word and Byte
+  values through the long core: `wordlong` (`mov ax,[w] ;
+  xor dx, dx`), `wordlocal` (`mov ax,[bp-N] ; xor dx, dx`) and
+  `bytelong` (`mov al,[b] ; xor ah, ah ; xor dx, dx`), probe W9 in
+  the same file. `_render_write` and the main chunk qualifier grew
+  the matching arms. `sweep_file_offsets` keeps only global arms
+  (frame files are declarations, not cells).
+  Result: OTCHLAN main 2611/8452 -> 2708/7440 Pascal/asm
+  (23.6% -> 26.7%), raw `call TPDR1BAE + off` sites in the main
+  673 -> 381; every linked segment matches (main 0, 0CFB 0,
+  0D57 0, 13ED 0, 17C6 0, 1BAE 0, B44 0 masked diffs).
+  0D57 1885/4138, 13ED 828/1873, 17C6 834/1505, 0CFB 82/164;
+  BOMBKI unchanged 2238/551, byte-perfect. Fast suite 399 passed;
+  full suite 508 passed. Span bisect: OTCHLAN 36 applied / 0
+  diffs, BOMBKI 17 / 0. Smoke: BOMBKI 4.93 s, OTCHLAN 11.58 s.
+  The main's remaining text calls are 13 `text_readln` (10 are
+  frame string-array destinations `[bp+di-N]`), 14 `text_writeln`
+  (six computed table strings and eight writes to the global Text
+  at ds:5A02, which no owner declares; `_undeclared_data` treats
+  it as a standard file because no Assign shape was recovered)
+  and 26 `text_write_str` (ten literals to ds:5A02, the rest the
+  computed table strings).

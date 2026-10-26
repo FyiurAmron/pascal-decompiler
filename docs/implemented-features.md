@@ -1361,6 +1361,27 @@ maxlens into string caps, frame dests into frame caps,
 like bounded copies. Game 0x2E3A opens at FF through
 the read evidence, unblocking its str_eq site.
 
+## Shared Text file arm and word/byte long writes (TP 7.0)
+
+`text_file_arm` parses the file operand every text helper shares:
+`mov di, F ; push ds ; push di` names a data-segment Text, and
+`lea di, [bp-N] ; push ss ; push di` names a frame-local one
+(negative depth). `readln_call`, `read_str_call`, `read_bare_call`,
+`read_int_call` and `readln_local_call` return that offset and the
+rows resolve it through `_text_file_name`; `read_str_local_call`
+adds the closer-form twin of the local-dest ReadLn row. Sized
+string destinations convert when the call's maxlen equals the
+measured capacity, so `ReadLn(F, S)` with `S: string[100]` names
+the declaration instead of declining on the open-string 0xFF test.
+
+`write_stmt` accepts a zero-group tail: `WriteLn(T)` and the
+implicit `WriteLn;` compile to the same file setup plus terminator
+(probe WB in probes/py/writebare_probe.py). Unsigned values widen
+through `xor dx, dx` rather than the signed `cdq`: `wordlong` for
+`mov ax, [w]`, `wordlocal` for `mov ax, [bp-N]`, and `bytelong`
+for `mov al, [b] ; xor ah, ah` (probe W9 in the same file). The
+unit renderer and the main chunk qualifier share these arms.
+
 ## Assign rows for file vars (TP 7.0)
 
 `Assign(F, name)` renders through Text variables plus

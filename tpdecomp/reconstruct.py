@@ -2427,6 +2427,29 @@ def _qualify_chunk_write_stmts(
                     break
                 width = part[2] if len(part) > 2 else 0
                 parts.append(entry[0] + (f":{width}" if width else ""))
+            elif kind == "wordlong":
+                # Unsigned word widened (probe W9 in
+                # probes/py/writebare_probe.py).
+                entry = var_names.get(part[1])
+                if entry is None or entry[1] != "word":
+                    parts = []
+                    break
+                width = part[2] if len(part) > 2 else 0
+                parts.append(entry[0] + (f":{width}" if width else ""))
+            elif kind == "bytelong":
+                # Unsigned byte widened (probe WB in
+                # probes/py/writebare_probe.py). Chunk groups
+                # are data-segment cells; frame sources stay
+                # with the span rows.
+                if part[1] != "global":
+                    parts = []
+                    break
+                entry = var_names.get(part[2])
+                if entry is None or entry[1] != "byte":
+                    parts = []
+                    break
+                width = part[3] if len(part) > 3 else 0
+                parts.append(entry[0] + (f":{width}" if width else ""))
             elif kind == "cbw":
                 # Signed array byte (probe CBWCAST in
                 # probes/py/cbwcast_probe.py): the cell names

@@ -1783,10 +1783,31 @@ def test_write_stmt_general_shapes(bombki_analysis):
                  and not ln}
     assert new_mixed == old_mixed
     assert len(new_mixed) == 29
-    # Rejected: file setup with no value group before the terminator.
+    # A bare terminator (no value group) is the file setup
+    # followed directly by the tail: `WriteLn(T)` and the
+    # implicit `WriteLn;` compile identically (probe WB in
+    # probes/py/writebare_probe.py).
     noargs = list(disassemble(bytes.fromhex("bfa2071e57")
                               + bytes.fromhex("9add05711c9a9102711c"), 0, set()))
-    assert write_stmt(noargs, 0, helpers) is None
+    assert write_stmt(noargs, 0, helpers) == (0x7A2, (), True, 15)
+    # Unsigned word and byte groups: zero-extension through
+    # `xor dx, dx` into the long core (probes W9/WB in
+    # probes/py/writebare_probe.py).
+    shapes = {0x9EC: HelperShape("text_write_long", 8, True, ""),
+              0x840: HelperShape("text_writeln", 4, True, ""),
+              0x4F4: HelperShape("io_check", 0, False, "")}
+    word = list(disassemble(
+        bytes.fromhex("bf025a1e57") + bytes.fromhex("a18458")
+        + bytes.fromhex("31d2525031c050")
+        + bytes.fromhex("9aec0900009a400800009af4040000"), 0, set()))
+    assert write_stmt(word, 0, shapes) == (
+        0x5A02, (("wordlong", 0x5884, 0),), True, 30)
+    byte = list(disassemble(
+        bytes.fromhex("bf025a1e57") + bytes.fromhex("a0d800")
+        + bytes.fromhex("30e431d2525031c050")
+        + bytes.fromhex("9aec0900009a400800009af4040000"), 0, set()))
+    assert write_stmt(byte, 0, shapes) == (
+        0x5A02, (("bytelong", "global", 0xD8, 0),), True, 32)
     # Rejected: a relocated setup word is not the plain sequence.
     moved = list(disassemble(bytes.fromhex("bfa2071e57bf00000e5731c050")
                              + bytes.fromhex("9a0107711c9add05711c9a9102711c"),
@@ -2920,6 +2941,65 @@ def test_str_num_renders_conversion_call():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert shapes.flats[0x200][1] == ["  Str(L201, L40E);"]
+
+
+def test_text_file_arm_frame_reads():
+    """Frame-local Text files in the read rows (game PREFIX_0A).
+
+    `lea di, [bp-N] ; push ss ; push di` names the declared
+    Text local; readln_call, read_str_call, read_int_call and
+    readln_local_call return the negative depth, and the closer
+    twin read_str_local_call accepts the same file arm.
+    """
+    from tpdecomp.disasm import (Insn, read_int_call, read_str_call,
+                                 read_str_local_call, readln_call,
+                                 readln_local_call)
+    helpers = {0x635: HelperShape("text_read_str", 10, False, ""),
+               0x59D: HelperShape("text_readln", 6, False, ""),
+               0x5FE: HelperShape("text_write_close", 4, False, ""),
+               0x291: HelperShape("io_check", 0, False, ""),
+               0x990: HelperShape("text_read_int", 8, False, "")}
+
+    def call(off):
+        return Insn(0, b"\x9a" + off.to_bytes(2, "little") + b"\x05\x00",
+                    "lcall", "x", reloc=True, far_call=(5, off))
+
+    file_arm = [Insn(0, bytes.fromhex("8dbe00fe"), "lea",
+                     "di, [bp - 0x200]"),
+                Insn(5, b"\x16", "push", "ss"),
+                Insn(6, b"\x57", "push", "di")]
+    dest = [Insn(7, bytes.fromhex("bf202b"), "mov", "di, 0x2b20"),
+            Insn(10, b"\x1e", "push", "ds"),
+            Insn(11, b"\x57", "push", "di")]
+    maxlen = [Insn(12, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+              Insn(15, b"\x50", "push", "ax")]
+    global_dest = file_arm + dest + maxlen
+    shape = global_dest + [call(0x635), call(0x59D), call(0x291)]
+    got = readln_call(shape, 0, helpers)
+    assert got is not None and got[:3] == (-0x200, 0x2B20, 0xFF)
+    closer = global_dest + [call(0x635), call(0x5FE), call(0x291)]
+    got = read_str_call(closer, 0, helpers)
+    assert got is not None and got[:3] == (-0x200, 0x2B20, 0xFF)
+    numeric = file_arm + [
+        call(0x990),
+        Insn(7, bytes.fromhex("a38458"), "mov",
+             "word ptr [0x5884], ax"),
+        call(0x59D), call(0x291)]
+    got = read_int_call(numeric, 0, helpers)
+    assert got is not None
+    assert got[:3] == (-0x200, ("word", 0x5884), True)
+    local_dest = file_arm + [
+        Insn(7, bytes.fromhex("8dbe00ff"), "lea", "di, [bp - 0x100]"),
+        Insn(12, b"\x16", "push", "ss"),
+        Insn(13, b"\x57", "push", "di"),
+        Insn(14, bytes.fromhex("b85000"), "mov", "ax, 0x50"),
+        Insn(17, b"\x50", "push", "ax")]
+    shape = local_dest + [call(0x635), call(0x59D), call(0x291)]
+    got = readln_local_call(shape, 0, helpers)
+    assert got is not None and got[:3] == (-0x200, 0x100, 0x50)
+    closer = local_dest + [call(0x635), call(0x5FE), call(0x291)]
+    got = read_str_local_call(closer, 0, helpers)
+    assert got is not None and got[:3] == (-0x200, 0x100, 0x50)
 
 
 def test_readln_local_call_shape():
@@ -8110,7 +8190,9 @@ def test_no_bare_gotos_in_reconstruction(
     # The pre-entry capacity sweep made six `if ... then G00DC :=
     # '...'` statements native; four of their early-exit jumps stay
     # bare gotos (the chain's raw tail has no early-exit spelling).
-    assert count(otchlan_text) == 79
+    # The frame-file read rows convert the numeric ReadLn tails
+    # around them, whose branch guards add one bare goto.
+    assert count(otchlan_text) == 80
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 

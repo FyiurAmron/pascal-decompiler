@@ -6155,6 +6155,34 @@ def random_sub_call(insns: List[Insn], index: int,
     return dst_off, limit, sub, length
 
 
+def text_file_arm(insns: List[Insn], index: int
+                  ) -> Optional[Tuple[int, int]]:
+    """(file offset, instruction count) for a Text file setup.
+
+    A near Text variable is `mov di, F ; push ds ; push di`; a
+    frame-local Text is `lea di, [bp-N] ; push ss ; push di`.
+    The local form returns the negative displacement, which the
+    rows resolve against the declared frame Text (see
+    _render_write and the read rows). Any relocation declines.
+    """
+    if index + 3 > len(insns):
+        return None
+    first, push_seg, push_di = insns[index:index + 3]
+    if first.reloc or push_seg.reloc or push_di.reloc \
+            or push_di.mnemonic != "push" or push_di.raw != b"\x57":
+        return None
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xbf" \
+            and len(first.raw) == 3 and push_seg.raw == b"\x1e":
+        return int.from_bytes(first.raw[1:3], "little"), 3
+    if first.mnemonic == "lea" \
+            and first.raw[:2] in (b"\x8d\xbe", b"\x8d\x7e") \
+            and len(first.raw) in (4, 3) and push_seg.raw == b"\x16":
+        disp = int.from_bytes(first.raw[2:], "little", signed=True)
+        if disp < 0:
+            return disp, 3
+    return None
+
+
 def read_int_call(insns: List[Insn], index: int,
                     helpers: Dict[int, HelperShape]
                     ) -> Optional[Tuple[int, Tuple[str, int], bool, int]]:
@@ -6183,23 +6211,24 @@ def read_int_call(insns: List[Insn], index: int,
     builds read integers through a dedicated 072D-class arm while
     the stock toolchain reuses the string arm, so converted sites
     substitute the helper exactly like every other helper move.
+    The file arm may also be frame-local (`lea di, [bp-N] ;
+    push ss ; push di`): the negative depth is returned so the
+    row can name the declared local.
     """
-    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
-            ("push", b"\x57", 1))
-    if index + len(want) + 1 > len(insns):
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
         return None
-    setup = insns[index:index + len(want)]
-    for ins, (mnemonic, opcode, size) in zip(setup, want):
-        if ins.mnemonic != mnemonic or ins.reloc \
-                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
-            return None
-    arm = insns[index + len(want)]
+    file_off, setup_len = file_arm
+    if index + setup_len + 1 > len(insns):
+        return None
+    setup = insns[index:index + setup_len]
+    arm = insns[index + setup_len]
     if arm.far_call is None or arm.mnemonic != "lcall":
         return None
     found = helpers.get(arm.far_call[1])
     if found is None or found.name != "text_read_int":
         return None
-    rest = insns[index + len(want) + 1:]
+    rest = insns[index + setup_len + 1:]
     if not rest:
         return None
     first = rest[0]
@@ -6215,17 +6244,17 @@ def read_int_call(insns: List[Insn], index: int,
         if high != low + 2:
             return None
         dest: Tuple[str, int] = ("long", low)
-        used = [setup[0], setup[1], setup[2], arm, first, rest[1]]
+        used = list(setup) + [arm, first, rest[1]]
         tail = rest[2:]
     elif first.mnemonic == "mov" and first.raw[:1] == b"\xa3" \
             and len(first.raw) == 3:
         dest = ("word", int.from_bytes(first.raw[1:3], "little"))
-        used = [setup[0], setup[1], setup[2], arm, first]
+        used = list(setup) + [arm, first]
         tail = rest[1:]
     elif first.mnemonic == "mov" and first.raw[:1] == b"\xa2" \
             and len(first.raw) == 3:
         dest = ("byte", int.from_bytes(first.raw[1:3], "little"))
-        used = [setup[0], setup[1], setup[2], arm, first]
+        used = list(setup) + [arm, first]
         tail = rest[1:]
     else:
         return None
@@ -6246,7 +6275,6 @@ def read_int_call(insns: List[Insn], index: int,
     else:
         return None
     used.extend((closer, check))
-    file_off = int.from_bytes(setup[0].raw[1:3], "little")
     return file_off, dest, terminator, sum(len(ins.raw) for ins in used)
 
 
@@ -6672,40 +6700,44 @@ def readln_call(insns: List[Insn], index: int,
     di` immediates are returned raw: `file` a data-segment Text
     variable, `str` a data-segment string variable. A `ReadLn(s)`
     without a file compiles identically (TPC passes Input
-    explicitly), so emission always names the file. The far calls
+    explicitly), so emission always names the file. The file arm
+    may also be frame-local (`lea di, [bp-N] ; push ss ; push
+    di`), in which case the negative depth is returned and
+    resolved against the declared local. The far calls
     carry relocated segment words (the loader rewrites them), but
     the argument setup is plain code, so a relocated instruction
     there means the bytes are not this shape. Plain `Read(f, s)`
     ends with the Write closer instead of the terminator and is
     deliberately not matched.
     """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, skip = file_arm
     want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
-            ("push", b"\x57", 1),
-            ("mov", b"\xbf", 3), ("push", b"\x1e", 1),
             ("push", b"\x57", 1),
             ("mov", b"\xb8", 3), ("push", b"\x50", 1))
     names = ("text_read_str", "text_readln", "io_check")
-    if index + len(want) + len(names) > len(insns):
+    if index + skip + len(want) + len(names) > len(insns):
         return None
-    window = insns[index:index + len(want)]
+    window = insns[index + skip:index + skip + len(want)]
     for ins, (mnemonic, opcode, size) in zip(window, want):
         if ins.mnemonic != mnemonic or ins.reloc \
                 or not ins.raw.startswith(opcode) or len(ins.raw) != size:
             return None
-    calls = insns[index + len(want):index + len(want) + len(names)]
+    calls = insns[index + skip + len(want):
+                  index + skip + len(want) + len(names)]
     for ins, name in zip(calls, names):
         if ins.far_call is None or ins.mnemonic != "lcall":
             return None
         found = helpers.get(ins.far_call[1])
         if found is None or found.name != name:
             return None
-    file_off = int.from_bytes(window[0].raw[1:3], "little")
-    str_off = int.from_bytes(window[3].raw[1:3], "little")
-    maxlen = int.from_bytes(window[6].raw[1:3], "little")
-    length = sum(len(ins.raw) for ins in window) \
-        + sum(len(ins.raw) for ins in calls)
+    str_off = int.from_bytes(window[0].raw[1:3], "little")
+    maxlen = int.from_bytes(window[3].raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in
+                 insns[index:index + skip + len(want) + len(names)])
     return file_off, str_off, maxlen, length
-
 
 def read_str_call(insns: List[Insn], index: int,
                   helpers: Dict[int, HelperShape]
@@ -6717,33 +6749,36 @@ def read_str_call(insns: List[Insn], index: int,
     instead of the ReadLn terminator (probe RDBARE in
     probes/py/rdbare_probe.py banks both): same file and
     string arms, same maxlen, then read-str, closer,
-    IOResult. Helpers match by fingerprint, not offset.
+    IOResult. Helpers match by fingerprint, not offset; the file
+    arm may be frame-local like readln_call (negative depth).
     """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, skip = file_arm
     want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
-            ("push", b"\x57", 1),
-            ("mov", b"\xbf", 3), ("push", b"\x1e", 1),
             ("push", b"\x57", 1),
             ("mov", b"\xb8", 3), ("push", b"\x50", 1))
     names = ("text_read_str", "text_write_close", "io_check")
-    if index + len(want) + len(names) > len(insns):
+    if index + skip + len(want) + len(names) > len(insns):
         return None
-    window = insns[index:index + len(want)]
+    window = insns[index + skip:index + skip + len(want)]
     for ins, (mnemonic, opcode, size) in zip(window, want):
         if ins.mnemonic != mnemonic or ins.reloc \
                 or not ins.raw.startswith(opcode) or len(ins.raw) != size:
             return None
-    calls = insns[index + len(want):index + len(want) + len(names)]
+    calls = insns[index + skip + len(want):
+                  index + skip + len(want) + len(names)]
     for ins, name in zip(calls, names):
         if ins.far_call is None or ins.mnemonic != "lcall":
             return None
         found = helpers.get(ins.far_call[1])
         if found is None or found.name != name:
             return None
-    file_off = int.from_bytes(window[0].raw[1:3], "little")
-    str_off = int.from_bytes(window[3].raw[1:3], "little")
-    maxlen = int.from_bytes(window[6].raw[1:3], "little")
-    length = sum(len(ins.raw) for ins in window) \
-        + sum(len(ins.raw) for ins in calls)
+    str_off = int.from_bytes(window[0].raw[1:3], "little")
+    maxlen = int.from_bytes(window[3].raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in
+                 insns[index:index + skip + len(want) + len(names)])
     return file_off, str_off, maxlen, length
 
 
@@ -6755,55 +6790,48 @@ def read_bare_call(insns: List[Insn], index: int,
     Item 4 statement catalog. The file-only `ReadLn(Text)`
     shape (probe RDBARE in probes/py/rdbare_probe.py): the
     file setup, then the ReadLn terminator and IOResult
-    with no string arm. Helpers match by fingerprint.
+    with no string arm. Helpers match by fingerprint; the file
+    arm may be frame-local like readln_call (negative depth).
     """
-    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
-            ("push", b"\x57", 1))
-    names = ("text_readln", "io_check")
-    if index + len(want) + len(names) > len(insns):
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
         return None
-    window = insns[index:index + len(want)]
-    for ins, (mnemonic, opcode, size) in zip(window, want):
-        if ins.mnemonic != mnemonic or ins.reloc \
-                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
-            return None
-    calls = insns[index + len(want):index + len(want) + len(names)]
+    file_off, skip = file_arm
+    names = ("text_readln", "io_check")
+    if index + skip + len(names) > len(insns):
+        return None
+    calls = insns[index + skip:index + skip + len(names)]
     for ins, name in zip(calls, names):
         if ins.far_call is None or ins.mnemonic != "lcall":
             return None
         found = helpers.get(ins.far_call[1])
         if found is None or found.name != name:
             return None
-    file_off = int.from_bytes(window[0].raw[1:3], "little")
-    length = sum(len(ins.raw) for ins in window) \
-        + sum(len(ins.raw) for ins in calls)
+    length = sum(len(ins.raw) for ins in
+                 insns[index:index + skip + len(names)])
     return file_off, length
 
 
-def readln_local_call(insns: List[Insn], index: int,
-                      helpers: Dict[int, HelperShape]
-                      ) -> Optional[Tuple[int, int, int, int]]:
-    """(file offset, depth, maxlen, byte length) for ReadLn(f, local).
+def _read_local_call(insns: List[Insn], index: int,
+                     helpers: Dict[int, HelperShape],
+                     names: Tuple[str, ...]
+                     ) -> Optional[Tuple[int, int, int, int]]:
+    """(file offset, depth, maxlen, byte length) for a local-dest read.
 
-    Item 4 statement catalog. The `ReadLn(Text, s)` shape
-    with a frame-local destination (probes RL1/RL2 in
-    probes/py/readlocal_probe.py): a global
-    file setup, a `lea` dest arm, a maxlen (0xFF open, the
-    capacity for `string[N]`), and the same read triple.
-    The lea depth resolves at the row; positive
-    displacements (parameters) decline like everywhere.
+    The shared matcher behind readln_local_call and
+    read_str_local_call: a file setup (global or frame-local; a
+    negative file offset names the local), a `lea` dest arm, a
+    maxlen (0xFF open, the capacity for `string[N]`), and the
+    three helper calls named by `names`.
     """
-    names = ("text_read_str", "text_readln", "io_check")
-    if index + 8 + len(names) > len(insns):
+
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
         return None
-    setup = insns[index:index + 3]
-    if any(ins.mnemonic != want or ins.reloc
-           or not ins.raw.startswith(opcode) or len(ins.raw) != size
-           for ins, (want, opcode, size) in zip(
-               setup, (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
-                       ("push", b"\x57", 1)))):
+    file_off, skip = file_arm
+    if index + skip + 5 + len(names) > len(insns):
         return None
-    arm = insns[index + 3:index + 6]
+    arm = insns[index + skip:index + skip + 3]
     lea, push_ss, push_di = arm
     if lea.mnemonic != "lea" or lea.reloc or len(lea.raw) not in (3, 4) \
             or lea.raw[:1] != b"\x8d":
@@ -6819,24 +6847,56 @@ def readln_local_call(insns: List[Insn], index: int,
     depth = -int.from_bytes(lea.raw[2:], "little", signed=True)
     if depth <= 0:
         return None
-    rest = insns[index + 6:index + 8]
+    rest = insns[index + skip + 3:index + skip + 5]
     mov_ax, push_ax = rest
     if mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
             or mov_ax.reloc or push_ax.raw != b"\x50" \
             or push_ax.reloc:
         return None
-    calls = insns[index + 8:index + 8 + len(names)]
+    calls = insns[index + skip + 5:index + skip + 5 + len(names)]
     for ins, name in zip(calls, names):
         if ins.far_call is None or ins.mnemonic != "lcall":
             return None
         found = helpers.get(ins.far_call[1])
         if found is None or found.name != name:
             return None
-    file_off = int.from_bytes(setup[0].raw[1:3], "little")
     maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
     length = sum(len(ins.raw) for ins in
-                 insns[index:index + 8 + len(names)])
+                 insns[index:index + skip + 5 + len(names)])
     return file_off, depth, maxlen, length
+
+
+def readln_local_call(insns: List[Insn], index: int,
+                      helpers: Dict[int, HelperShape]
+                      ) -> Optional[Tuple[int, int, int, int]]:
+    """(file offset, depth, maxlen, byte length) for ReadLn(f, local).
+
+    Item 4 statement catalog. The `ReadLn(Text, s)` shape
+    with a frame-local destination (probes RL1/RL2 in
+    probes/py/readlocal_probe.py): a file setup, a `lea` dest
+    arm, a maxlen (0xFF open, the capacity for `string[N]`),
+    and the read triple. The lea depth resolves at the row;
+    positive displacements (parameters) decline like
+    everywhere.
+    """
+    return _read_local_call(
+        insns, index, helpers,
+        ("text_read_str", "text_readln", "io_check"))
+
+
+def read_str_local_call(insns: List[Insn], index: int,
+                        helpers: Dict[int, HelperShape]
+                        ) -> Optional[Tuple[int, int, int, int]]:
+    """(file offset, depth, maxlen, byte length) for Read(f, local).
+
+    The closer-form twin of readln_local_call (probe RDBARE
+    banks the global-dest pair; the local-dest arm is the same
+    `lea` shape with the Write closer instead of the ReadLn
+    terminator).
+    """
+    return _read_local_call(
+        insns, index, helpers,
+        ("text_read_str", "text_write_close", "io_check"))
 
 
 def _width_at(insns: List[Insn], pos: int, total: int
@@ -7059,6 +7119,8 @@ def write_stmt(insns: List[Insn], index: int,
                      a LongInt calls long_mul (probe LONGMUL).
         CharGroup := mov al, c ; push ax ; xor ax, ax ; push ax ;
                      call WriteChar
+        WordLong := mov ax, [w] ; xor dx, dx ; push dx ;
+                     push ax ; <width> ; call WriteLong
         WordCallGroup := <call args> [push cs] ; call F ;
                      xor dx, dx ; push dx ; push ax ; <width> ;
                      call WriteLong
@@ -7066,9 +7128,14 @@ def write_stmt(insns: List[Insn], index: int,
                    | call WriteLnTerm ; call IOResult           (WriteLn)
 
     A length-1 literal is a Char (`mov al, imm8`), never a string
-    (probe W0). A bare `WriteLn;` (no groups) is not evidenced and
-    does not match. Groups return as ("str", seg, off) with seg in
+    (probe W0). A bare terminator (no groups) is the file setup
+    followed directly by the tail; `WriteLn(T)` and the implicit
+    `WriteLn;` compile identically (probe WB in
+    probes/py/writebare_probe.py). Groups return as ("str", seg,
+    off) with seg in
     {"cs", "ds"}, ("long", off, width), ("long*", expr-raws),
+    ("wordlong", off, width), ("wordlocal", depth, width),
+    ("bytelong", space, off, width),
     ("cbw", off, width),
     ("sub", left, right), ("add", left, right), ("mul", left,
     right, factor), ("add4", left, right), ("shl", off),
@@ -7095,13 +7162,28 @@ def write_stmt(insns: List[Insn], index: int,
     if index + 3 > len(insns):
         return None
     setup = insns[index:index + 3]
-    if any(ins.mnemonic != want or ins.reloc
-           or not ins.raw.startswith(opcode) or len(ins.raw) != size
-           for ins, (want, opcode, size) in zip(
-               setup, (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
-                       ("push", b"\x57", 1)))):
+    first, push_seg, push_di = setup
+    file_off: Optional[int] = None
+    if not first.reloc and not push_seg.reloc and not push_di.reloc \
+            and push_di.mnemonic == "push" \
+            and push_di.raw == b"\x57":
+        if first.mnemonic == "mov" and first.raw[:1] == b"\xbf" \
+                and len(first.raw) == 3 \
+                and push_seg.raw == b"\x1e":
+            file_off = int.from_bytes(first.raw[1:3], "little")
+        elif first.mnemonic == "lea" \
+                and first.raw[:2] in (b"\x8d\xbe", b"\x8d\x7e") \
+                and len(first.raw) in (4, 3) \
+                and push_seg.raw == b"\x16":
+            # A frame-local Text: `lea di, [bp-N] ; push ss ;
+            # push di`. The negative offset tells the renderer
+            # to name the declared local (see _render_write).
+            disp = int.from_bytes(first.raw[2:], "little",
+                                  signed=True)
+            if disp < 0:
+                file_off = disp
+    if file_off is None:
         return None
-    file_off = int.from_bytes(setup[0].raw[1:3], "little")
     groups: List[Tuple] = []
     used = [setup[0], setup[1], setup[2]]
     pos = index + 3
@@ -7406,6 +7488,78 @@ def write_stmt(insns: List[Insn], index: int,
                         used.append(call)
                         pos += 7
                         continue
+        # Word group: an unsigned word zero-extends with
+        # `xor dx, dx` instead of the signed `cdq` (probe W9 in
+        # probes/py/writebare_probe.py).
+        if pos + 7 <= total:
+            window = insns[pos:pos + 5]
+            if all(ins.mnemonic == want and not ins.reloc
+                   and ins.raw.startswith(opcode) and len(ins.raw) == size
+                   for ins, (want, opcode, size) in zip(
+                       window, (("mov", b"\xa1", 3),
+                                ("xor", b"\x31\xd2", 2),
+                                ("push", b"\x52", 1),
+                                ("push", b"\x50", 1)))):
+                width_at = _width_at(insns, pos + 4, total)
+                if width_at is not None:
+                    width, _ = width_at
+                    call = insns[pos + 6]
+                    found = helpers.get(call.far_call[1]) \
+                        if call.far_call is not None else None
+                    if call.mnemonic == "lcall" and found is not None \
+                            and found.name == "text_write_long":
+                        groups.append(("wordlong", int.from_bytes(
+                            window[0].raw[1:3], "little"), width))
+                        used.extend(window[:4])
+                        used.extend(insns[pos + 4:pos + 6])
+                        used.append(call)
+                        pos += 7
+                        continue
+        # Byte group: an unsigned byte zero-extends into the
+        # long core (probe WB in probes/py/writebare_probe.py):
+        # `mov al, [B] ; xor ah, ah ; xor dx, dx ; push dx ;
+        # push ax ; <width> ; WriteLong`.
+        if pos + 8 <= total:
+            load = insns[pos]
+            space = None
+            ident = 0
+            if load.mnemonic == "mov" and not load.reloc:
+                if load.raw[:1] == b"\xa0" and len(load.raw) == 3:
+                    space, ident = "global", int.from_bytes(
+                        load.raw[1:3], "little")
+                elif load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
+                    disp = int.from_bytes(load.raw[2:3], "little",
+                                          signed=True)
+                    if disp < 0:
+                        space, ident = "local", -disp
+                elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
+                    disp = int.from_bytes(load.raw[2:4], "little",
+                                          signed=True)
+                    if disp < 0:
+                        space, ident = "local", -disp
+            if space is not None:
+                window = insns[pos:pos + 5]
+                if window[1].raw == b"\x30\xe4" and not window[1].reloc \
+                        and window[2].raw == b"\x31\xd2" \
+                        and not window[2].reloc \
+                        and window[3].raw == b"\x52" \
+                        and not window[3].reloc \
+                        and window[4].raw == b"\x50" \
+                        and not window[4].reloc:
+                    width_at = _width_at(insns, pos + 5, total)
+                    if width_at is not None:
+                        width, _ = width_at
+                        call = insns[pos + 7]
+                        found = helpers.get(call.far_call[1]) \
+                            if call.far_call is not None else None
+                        if call.mnemonic == "lcall" and found is not None \
+                                and found.name == "text_write_long":
+                            groups.append(("bytelong", space, ident,
+                                           width))
+                            used.extend(insns[pos:pos + 7])
+                            used.append(call)
+                            pos += 8
+                            continue
         # LongInt-pair group: a carved LongInt pushed high word
         # first, then low word (probe W1 in
         # probes/py/writelongint_probe.py) -
@@ -7635,6 +7789,47 @@ def write_stmt(insns: List[Insn], index: int,
                         used.append(call)
                         pos += 7
                         continue
+        # Frame word group: `mov ax, [bp-N]` with the
+        # zero-extending `xor dx, dx` tail (probe W9 in
+        # probes/py/writebare_probe.py) - a Word local.
+        if pos + 7 <= total:
+            window = insns[pos:pos + 5]
+            first = window[0]
+            depth = None
+            if first.mnemonic == "mov" and not first.reloc \
+                    and len(first.raw) in (3, 4) \
+                    and first.raw[:1] == b"\x8b":
+                modrm = first.raw[1]
+                if modrm & 0xC7 in (0x46, 0x86) \
+                        and (modrm >> 3) & 7 == 0:
+                    size = 3 if (modrm & 0xC0) == 0x40 else 4
+                    if len(first.raw) == size:
+                        disp = int.from_bytes(first.raw[2:size],
+                                              "little", signed=True)
+                        if disp < 0:
+                            depth = -disp
+            rest_ok = all(
+                ins.mnemonic == want and not ins.reloc
+                and ins.raw.startswith(opcode) and len(ins.raw) == size
+                for ins, (want, opcode, size) in zip(
+                    window[1:], (("xor", b"\x31\xd2", 2),
+                                 ("push", b"\x52", 1),
+                                 ("push", b"\x50", 1))))
+            if depth is not None and rest_ok:
+                width_at = _width_at(insns, pos + 4, total)
+                if width_at is not None:
+                    width, _ = width_at
+                    call = insns[pos + 6]
+                    found = helpers.get(call.far_call[1]) \
+                        if call.far_call is not None else None
+                    if call.mnemonic == "lcall" and found is not None \
+                            and found.name == "text_write_long":
+                        groups.append(("wordlocal", depth, width))
+                        used.extend(window[:4])
+                        used.extend(insns[pos + 4:pos + 6])
+                        used.append(call)
+                        pos += 7
+                        continue
         matched = False
         for stop in range(pos, min(pos + 10, total - 5)):
             ins = insns[stop]
@@ -7674,8 +7869,6 @@ def write_stmt(insns: List[Insn], index: int,
         if matched:
             continue
         break
-    if not groups:
-        return None
     tail = insns[pos:pos + 2]
     if len(tail) == 2 and all(ins.mnemonic == "lcall"
                               and ins.far_call is not None for ins in tail):

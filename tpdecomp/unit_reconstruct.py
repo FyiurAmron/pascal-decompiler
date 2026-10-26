@@ -40,7 +40,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_add_call,
                       random_call, random_sub_call, read_int_call,
                       readln_call, readln_local_call, reset_rewrite_call,
-                      read_str_call, long_div_assign, or_ands_chain,
+                      read_str_call, read_str_local_call, long_div_assign,
+                      or_ands_chain,
                       long_sub_call_assign, upcase_assign,
                       repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
@@ -397,6 +398,25 @@ def _var_text(ctx, offset: int, entry: Tuple[str, str]) -> str:
     """
     return entry[0] if offset in ctx.local_names \
         else f"{ctx.prefix}{entry[0]}"
+
+
+def _text_file_name(ctx, file_off: int) -> Optional[str]:
+    """Pascal name for a Text file arm, global or frame-local.
+
+    A negative offset is the frame depth from write_stmt's
+    `lea di, [bp-N] ; push ss ; push di` setup and names the
+    declared local; a non-negative offset is a data-segment
+    Text variable.
+    """
+    if file_off < 0:
+        entry = ctx.frame_locals.get(-file_off)
+        if entry is None or entry[1] != "text":
+            return None
+        return entry[0]
+    variable = ctx.variables.get(file_off)
+    if variable is None or variable[1] != "text":
+        return None
+    return ctx.prefix + variable[0]
 
 
 def _byte_target(ctx, offset: int) -> Optional[str]:
@@ -1471,8 +1491,8 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
     """Pascal text for a compositional Write/WriteLn statement."""
     from .reconstruct import _pas_string_literal
 
-    variable = ctx.variables.get(file_off)
-    if variable is None or variable[1] != "text":
+    file_name = _text_file_name(ctx, file_off)
+    if file_name is None:
         return None
     args: List[str] = []
     for group in groups:
@@ -1509,6 +1529,39 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             width = group[2] if len(group) > 2 else 0
             args.append(ctx.prefix + var[0]
                         + (f":{width}" if width else ""))
+        elif kind == "wordlong":
+            # Unsigned word widened with `xor dx, dx` (probe W9
+            # in probes/py/writebare_probe.py).
+            var = ctx.variables.get(group[1])
+            if var is None or var[1] != "word":
+                return None
+            width = group[2] if len(group) > 2 else 0
+            args.append(ctx.prefix + var[0]
+                        + (f":{width}" if width else ""))
+        elif kind == "wordlocal":
+            # A Word frame local zero-extended (probe W9 in
+            # probes/py/writebare_probe.py).
+            entry = ctx.frame_locals.get(group[1])
+            if entry is None or entry[1] != "word":
+                return None
+            width = group[2] if len(group) > 2 else 0
+            args.append(entry[0] + (f":{width}" if width else ""))
+        elif kind == "bytelong":
+            # An unsigned byte widened with `xor dx, dx` (probe
+            # WB in probes/py/writebare_probe.py).
+            space, ident = group[1], group[2]
+            if space == "local":
+                entry = ctx.frame_locals.get(ident)
+                if entry is None or entry[1] != "byte":
+                    return None
+                name = entry[0]
+            else:
+                entry = ctx.variables.get(ident)
+                if entry is None or entry[1] != "byte":
+                    return None
+                name = _var_text(ctx, ident, entry)
+            width = group[3] if len(group) > 3 else 0
+            args.append(name + (f":{width}" if width else ""))
         elif kind == "cbw":
             # Signed byte widened (probe CBWCAST in
             # probes/py/cbwcast_probe.py), as in the main rows.
@@ -1593,7 +1646,9 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
     # would name it.
     items = list(args)
     if file_off not in STANDARD_FILES:
-        items.insert(0, ctx.prefix + variable[0])
+        items.insert(0, file_name)
+    if not items:
+        return [f"  {name};"]
     folded = _fold_call(f"  {name}(", items)
     if any(len(line) > _STATEMENT_CAP for line in folded):
         return None
@@ -5025,9 +5080,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 return "next"
             file_off, depth, maxlen, byte_length = local
             stop = take(pos, byte_length)
-            variable = ctx.variables.get(file_off)
-            if stop is None or variable is None \
-                    or variable[1] != "text":
+            file_name = _text_file_name(ctx, file_off)
+            if stop is None or file_name is None:
                 return "abort"
             if ctx.frame_caps.get(depth, 0xFF) != maxlen:
                 # Only capacity-evidenced destinations
@@ -5037,7 +5091,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if resolved is None:
                 return "abort"
             statement = (
-                f"  ReadLn({_file_argument(ctx.prefix + variable[0], file_off)}"
+                f"  ReadLn({_file_argument(file_name, file_off)}"
                 f"{resolved[1]});")
             if len(statement) > _STATEMENT_CAP:
                 return "abort"
@@ -5047,13 +5101,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return ("commit", stop)
         file_off, str_off, maxlen, byte_length = hit
         stop = take(pos, byte_length)
-        variable = ctx.variables.get(file_off)
+        file_name = _text_file_name(ctx, file_off)
         target = ctx.variables.get(str_off)
-        if stop is None or maxlen != 0xFF or variable is None \
-                or variable[1] != "text" or target is None \
+        if stop is None or file_name is None or target is None \
                 or target[1] != "string":
             return "abort"
-        statement = (f"  ReadLn({_file_argument(ctx.prefix + variable[0], file_off)}"
+        if ctx.string_caps.get(str_off, 0xFF) != maxlen:
+            # A sized destination must carry the same measured
+            # capacity (an open string's maxlen is 0xFF).
+            return "skip"
+        statement = (f"  ReadLn({_file_argument(file_name, file_off)}"
                      f"{ctx.prefix}{target[0]});")
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
@@ -5069,16 +5126,43 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         file_off, str_off, maxlen, byte_length = hit
         stop = take(pos, byte_length)
-        variable = ctx.variables.get(file_off)
+        file_name = _text_file_name(ctx, file_off)
         target = ctx.variables.get(str_off)
-        if stop is None or maxlen != 0xFF or variable is None \
-                or variable[1] != "text" or target is None \
+        if stop is None or file_name is None or target is None \
                 or target[1] != "string":
             return "abort"
-        statement = (f"  Read({_file_argument(ctx.prefix + variable[0], file_off)}"
+        if ctx.string_caps.get(str_off, 0xFF) != maxlen:
+            return "skip"
+        statement = (f"  Read({_file_argument(file_name, file_off)}"
                      f"{_var_text(ctx, str_off, target)});")
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_read_str_local(pos):
+        # Read(Text, local): the closer-form twin of the
+        # ReadLn local row (see read_str_local_call).
+        first = instructions[pos]
+        hit = read_str_local_call(instructions, pos, ctx.helpers)
+        if hit is None:
+            return "next"
+        file_off, depth, maxlen, byte_length = hit
+        stop = take(pos, byte_length)
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None:
+            return "abort"
+        if ctx.frame_caps.get(depth, 0xFF) != maxlen:
+            return "skip"
+        resolved = _frame_string(depth)
+        if resolved is None:
+            return "abort"
+        statement = (f"  Read({_file_argument(file_name, file_off)}"
+                     f"{resolved[1]});")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
         return ("commit", stop)
 
     def attempt_long_div(pos):
@@ -5109,9 +5193,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         file_off, dest, terminator, byte_length = hit
         stop = take(pos, byte_length)
-        variable = ctx.variables.get(file_off)
-        if stop is None or variable is None \
-                or variable[1] != "text":
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None:
             return "abort"
         if dest[0] == "word":
             entry = ctx.variables.get(dest[1])
@@ -5131,7 +5214,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "abort"
         name = "ReadLn" if terminator else "Read"
         statement = (f"  {name}("
-                     f"{_file_argument(ctx.prefix + variable[0], file_off)}"
+                     f"{_file_argument(file_name, file_off)}"
                      f"{ctx.prefix}{entry[0]});")
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
@@ -7301,6 +7384,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
         ("read_str", attempt_read_str),
+        ("read_str_local", attempt_read_str_local),
         ("long_div", attempt_long_div),
         ("close", attempt_close),
         ("open", attempt_open),
@@ -9890,6 +9974,11 @@ def sweep_frame_caps(instructions: Sequence[Insn],
         except Exception:
             read = None
         if read is None:
+            try:
+                read = read_str_local_call(instructions, pos, helpers)
+            except Exception:
+                read = None
+        if read is None:
             continue
         _, dest_val, maxlen, _ = read
         note("lea", dest_val, maxlen)
@@ -10034,27 +10123,35 @@ def sweep_file_offsets(data: bytes, paragraphs: Sequence[int],
             except Exception:
                 hit = None
             if hit is not None:
-                found.add(hit[0])
+                if hit[0] >= 0:
+                    found.add(hit[0])
                 continue
             try:
                 local = readln_local_call(body, pos, helpers)
             except Exception:
                 local = None
+            if local is None:
+                try:
+                    local = read_str_local_call(body, pos, helpers)
+                except Exception:
+                    local = None
             if local is not None:
-                found.add(local[0])
+                if local[0] >= 0:
+                    found.add(local[0])
                 continue
             try:
                 numbered = read_int_call(body, pos, helpers)
             except Exception:
                 numbered = None
             if numbered is not None:
-                found.add(numbered[0])
+                if numbered[0] >= 0:
+                    found.add(numbered[0])
                 continue
             try:
                 written = write_stmt(body, pos, helpers)
             except Exception:
                 written = None
-            if written is not None:
+            if written is not None and written[0] >= 0:
                 found.add(written[0])
     return found
 
