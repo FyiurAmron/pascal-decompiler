@@ -2861,6 +2861,33 @@ function returning Word keeps its signature rows. Nine game sites
 convert in TPD13ED, whose frame Random calls previously stayed
 asm because the shared matcher only accepted a global destination.
 
+## Random arithmetic chains (TP 7.0)
+
+A `Random(N)` result still in ax feeds word arithmetic, `div`/`mod`,
+a second Random call, a reversed subtract, a stashed 32-bit combine,
+a call argument, a table index, a condition, or a trunc numerator
+(probes randar_probe.py R/A/M/B/C/T/S/G, randfeed_probe.py F1..F3,
+rndlim_probe.py L1..L4, rndreal_probe.py Q01..Q04, rndw_probe.py
+W1..W6, rndseed_probe.py D1/D2). `_random_head` factors the shared
+call prefix (imm/mem/varpush/byte/cbwbyte/frame/local/regax limits,
+one `shl` doubling or `add`-computed limit, signature-wide transfer,
+`inc`/`add` addend); only the fingerprinted Random core names.
+`random_arith_tail` reads the word ops TPC applies to the result
+(`inc`/`dec`, `add`/`sub` immediate or `[V]`, `shl` for `* 2`,
+`shr` for `div 2`, `mul [V]`), and the rows spell `G :=
+Random(N)[ tail]` through a global/frame/far store. A rev-sub
+(`C - Random(N)`, stashed through dx) folds into the arith row;
+a two-call combine keeps right-first order (the bytes-first head
+is the right operand). A long combine stashes the result 32-bit
+beside a widened side and spells the widening through
+`Integer()` (`A18 := Integer(A6) - (Random(20) + 20)`); a
+pushed `push ax` head feeds a call argument
+(`Delay(Random(9));`); a fed head feeds a trunc numerator; a
+stored result names the RandSeed halves
+(`LongInt(G00C4) := Random(5235);`). Nop-padded combines are
+post-compile patches, not TPC output (probe rndnop_probe.py
+N1..N4): they keep raw BASM and no row matches across the holes.
+
 ## Halt statements (TP 7.0)
 
 `Halt` and `Halt(0)` both zero ax and make one far call to the

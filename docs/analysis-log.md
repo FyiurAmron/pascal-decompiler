@@ -10292,10 +10292,18 @@ and (25, 0) throughout and are omitted.
   doubling or add-computed limit, signature-wide transfer,
   inc/add addend); the tails cover word arithmetic, div/mod,
   two-call, reversed-sub, long combines, call pushes, indexed
-  uses, conditions and RandSeed stores. Rows render them in
+  uses, conditions and RandSeed stores (see the per-matcher
+  docstrings: `random_arith_tail` with its `stop_at`/`no_zero`
+  tail guards, `random_rev_sub`, `random_two_call`,
+  `random_long_combine`, `random_call_push`,
+  `random_index_use`, `random_cond_cmp`, `random_divmod`,
+  `random_seed_store`, `random_feed_trunc`). Rows render them in
   units and the main body (rev-sub folded into the arith row;
   two-call keeps right-first order: the bytes-first head is
-  the right operand). Nop-padded combines stay raw (post-
+  the right operand). Open follow-ups (TODO): reversed two-call
+  falsification probes, the Q01/Q04 fed-numerator forms, and
+  the `L2 := Random(A0)` depth-2 frame store. Nop-padded combines
+  stay raw (post-
   compile patches). OTCHLAN main 2856/5838, 0D57 +3 (Delay/
   RandSeed x2), 13ED +5 long combines, all segments exact;
   BOMBKI 5.6s, OTCHLAN 13.0s smoke; full suite 544 passed.

@@ -13,71 +13,21 @@ Behavior should be documented in: `docs/implemented-features.md`.
   `docs/analysis-log.md` 2026-10-25): factor the per-span conversion
   out of `reconstruct_linked_unit`, give main procedures the frame
   model and the soft-abort retry, then retire the main-only rows one
-  by one against the per-segment metrics. Done: convert_span shared,
-  run pooling, ratchet, the route is the default, whole near shells
-  (BOMBKI 17/19, OTCHLAN 36/39 main procedures), `--only-main` emits
-  the bundle's main file, the main-only rows the bundle no longer
-  reached are deleted, and the main's pre-entry spans resolve the
-  same string/table/low-table layouts as units and render
-  cross-unit calls against the callee's recovered slots and
-  frame string-array elements as arguments (OTCHLAN main
-  2856/5838, 32.9%). The text/file I/O family now shares one file
-  arm (data-segment or frame-local Text) across Write, ReadLn,
-  Read and numeric Read rows, accepts bare `WriteLn` and sized
-  string destinations, and reads unsigned Word/Byte writes
-  through the long core: main `text_readln` 55 -> 13,
-  `text_read_str` 17 -> 0, `text_writeln` 38 -> 14, and Real
-  `Trunc(x / 180.0)` write groups render through the shared
-  grammar (`text_write_str` 29 -> 23, `text_writeln` 19 -> 17).
-  The file calls now take frame-local Texts and string-variable
-  names (`Assign`/`Reset`/`Rewrite`/`Close`, probe
-  filelocal_probe.py); only three `{$I-}` unchecked opens stay
-  raw. Frame string arrays now declare and convert their ReadLn
-  rows (`L65E: array[1..14] of string[80]`, probe
-  framearray_probe.py); four element arms now pass `L65E[L2]`
-  as a call argument (`TPD_CODE_PREFIX_02/03`,
-  `TPD0D57.TPDR0D57`), while the P47F5 call still targets an
-  open `var string` slot a sized element cannot satisfy
-  (probe varstr_probe.py). Standalone `Delete` statements now
-  render (13 sites across the main and three units; probe
-  insertdelete_probe.py), and a `Copy` chain reads a folded
-  table element (`L514 := Copy(G1270[L257].F0000, 1, 4)`).
-  Far string parameters now serve as assignment arms
-  (`les di, [bp+N] ; push es ; push di`, values read through
-  the caller pointer and `var` slots written): `A2 := A1`,
-  `A0 := A1`, `A1 := A0`. Bare `Randomize;` statements convert
-  in unit spans (18 sites; the clock-seed fingerprint masks the
-  link-dependent RandSeed words). Two-variable string compares
-  (`if A = B`, `until A = B`) now render through a pair row
-  (probe strpair_probe.py SP1), including folded-table and
-  pointer-field arms; converting one compare can unlock a whole
-  span's literal compares (str_eq 81 -> 40). A pointer-table
-  field now also opens a `Copy` chain (`L832 :=
-  Copy(G3048[L782]^.F0009, L774, 1)`), and `L := Random(N)`
-  stores into frame locals render through the Random core (9
-  sites; probe randframe_probe.py). The `str_insert`/char sites
-  stay raw.
-  The Val family
-  renders `Val(S, V, Code)` in every decoded unit and in the main
-  pre-entry spans (41 of 45 sites), with the code/value word cells
-  carved from filler by Val evidence; the four leftovers have
-  compiler query-temp sources (a Copy/Insert chain or `str_of_char`
-  temp). Next: the 0A84 copy-core assignments that have no plain
-  frame/global pair (near-shell
-  bodies whose frames are not modeled yet; 0D57:P5A97's
-  `Copy(A1, L516, Length(A0))` also waits on converting the
-  enclosing byte-limit `for`, whose 2-byte limit temp TPC must
-  reserve before the string temp or the frame loses two bytes),
-  then
-  the frame array P47F5 call once a capacity-typed `var string`
-  parameter has a declaration spelling (a named type shared by
-  the array element and the parameter; probe varstr_probe.py
-  VS5/VS7), OTCHLAN 013A (a chain temp
-  the original placed one level deeper), 0399 (the scan converts
-  it, the splice cost still declines), 13E0 (run owned
-  elsewhere), BOMBKI
-  073C/36F4; then the remaining main-only rows go as each
-  procedure moves.
+  by one against the per-segment metrics.
+- Convert the 0A84 copy-core assignments that have no plain
+  frame/global pair (near-shell bodies whose frames are not modeled
+  yet; 0D57:P5A97's `Copy(A1, L516, Length(A0))` also waits on
+  converting the enclosing byte-limit `for`, whose 2-byte limit
+  temp TPC must reserve before the string temp or the frame loses
+  two bytes).
+- Convert the frame array P47F5 call once a capacity-typed `var
+  string` parameter has a declaration spelling (a named type shared
+  by the array element and the parameter; probe varstr_probe.py
+  VS5/VS7).
+- Convert OTCHLAN 013A (a chain temp the original placed one level
+  deeper), 0399 (the scan converts it, the splice cost still
+  declines), 13E0 (run owned elsewhere), and BOMBKI 073C/36F4.
+- Retire the remaining main-only rows as each procedure moves.
 - Finish the `str_insert` (0A84h bounded-copy) family: 41 sites
   left (the pre-entry shell now owns 3 of the former 44). `Copy` chains read
   folded table elements
@@ -92,17 +42,18 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle
-  (OTCHLAN main 240 of 410 across the four source units) must
+  (OTCHLAN main 217 of 368 across the four source units) must
   become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
   by helper in `docs/analysis-log.md` (2026-10-27): str_insert 41,
   str_eq 39, int_to_real 31, str_append 29, real_trunc 27,
-  str_of_long 19, text_write_str 21, str_copy_fn 16,
-  random_limit 19, text_readln 17, real_mul 16, str_copy 14,
-  text_writeln 15, upcase 2, text_read_str 12, real_div 12,
-  str_delete 4, text_write_long 8, str_of_char 7, val_core 4,
-  text_write_char 5, ?0530 3, text_read_int 4, halt 1
-  (410 total: main 240, 0D57 71, 13ED 75, 17C6 24, 0CFB 0;
+  text_write_str 21, str_of_long 19, text_readln 17, str_copy_fn 16,
+  real_mul 16, text_writeln 15, str_copy 14, text_read_str 12,
+  real_div 12, random_limit 11, text_write_long 8, str_of_char 7,
+  text_write_char 5, str_delete 4, val_core 4, text_read_int 4,
+  ?0530 3, upcase 2, halt 1, plus singletons (?04ED, ?0898,
+  ?10E6, file_assign, file_open_reset, text_write_close)
+  (368 total: main 217, 0D57 61, 13ED 67, 17C6 23, 0CFB 0;
   io_check 34, counted after its opener). The four
   file helpers leave the census
   except three unchecked `{$I-}` opens. Three structural blockers
@@ -115,6 +66,11 @@ Behavior should be documented in: `docs/implemented-features.md`.
   main's folded ds:1229 string table now declares at 0x1270
   (`array[1..5]`) and converts its prefix rows; only its main-body
   chunk uses wait for the body route.
+- Add reversed two-call probes (`Random(20)+Random(10)` must keep
+  byte order) before trusting the two-call render order.
+- Convert the Q01/Q04 fed-numerator forms (`Trunc(...)` with a
+  Random-fed numerator) and the `L2 := Random(A0)` depth-2 frame
+  store.
 - Heuristic: in a chain of < <= > >= comparisons or-ed or and-ed, sort them
   so that the > >= are grouped first and < <= are grouped last, assuming
   the same left-hand argument, e.g. instead of (current)
