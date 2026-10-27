@@ -21,7 +21,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
   same string/table/low-table layouts as units and render
   cross-unit calls against the callee's recovered slots and
   frame string-array elements as arguments (OTCHLAN main
-  2801/6091, 31.5%). The text/file I/O family now shares one file
+  2814/6071, 31.7%). The text/file I/O family now shares one file
   arm (data-segment or frame-local Text) across Write, ReadLn,
   Read and numeric Read rows, accepts bare `WriteLn` and sized
   string destinations, and reads unsigned Word/Byte writes
@@ -45,7 +45,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
   Far string parameters now serve as assignment arms
   (`les di, [bp+N] ; push es ; push di`, values read through
   the caller pointer and `var` slots written): `A2 := A1`,
-  `A0 := A1`, `A1 := A0`. The `str_insert`/char sites stay raw.
+  `A0 := A1`, `A1 := A0`. Bare `Randomize;` statements convert
+  in unit spans (18 sites; the clock-seed fingerprint masks the
+  link-dependent RandSeed words). The `str_insert`/char sites
+  stay raw.
   The Val family
   renders `Val(S, V, Code)` in every decoded unit and in the main
   pre-entry spans (40 of 45 sites), with the code/value word cells
@@ -77,17 +80,17 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle
-  (OTCHLAN main 276 of 512 across the four source units) must
+  (OTCHLAN main 267 of 494 across the four source units) must
   become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
   by helper in `docs/analysis-log.md` (2026-10-27): str_eq 81,
   str_insert 45, int_to_real 31, str_append 30, real_trunc 27,
   random_limit 27, str_of_long 22, text_write_str 21,
-  str_copy_fn 20, ?115E 18, text_readln 17, real_mul 16,
-  str_copy 15, text_writeln 15, upcase 13, text_read_str 12,
-  real_div 12, str_delete 9, text_write_long 8, str_of_char 7,
-  val_core 5 (512 total: main 276, 0D57 97, 13ED 92, 17C6 46,
-  0CFB 1; io_check 34, counted after its opener). The four
+  str_copy_fn 20, text_readln 17, real_mul 16, str_copy 15,
+  text_writeln 15, upcase 12, text_read_str 12, real_div 12,
+  str_delete 9, text_write_long 8, str_of_char 7, val_core 5
+  (494 total: main 267, 0D57 97, 13ED 85, 17C6 45, 0CFB 0;
+  io_check 34, counted after its opener). The four
   file helpers leave the census
   except three unchecked `{$I-}` opens. Three structural blockers
   own most sites: the var model declaring strings with byte

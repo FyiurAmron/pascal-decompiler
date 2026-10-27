@@ -10088,3 +10088,23 @@ and (25, 0) throughout and are omitted.
   unchanged, all linked segments exact, BOMBKI unchanged
   2238/551, byte-perfect. Raw bundle calls 521 -> 512 (main
   279 -> 276, 0D57 103 -> 97).
+- Randomize statements 2026-10-27. The game's 115Eh core is
+  `mov ah, 2Ch ; int 21h ; mov RandSeed.lo, cx ; mov
+  RandSeed.hi, dx ; retf`, i.e. the DOS-clock seed
+  randrkey_probe.py pins for `Randomize;`. The catalogued
+  fingerprint had the stock link's data words (ds:003Eh/0040h)
+  hard-coded, so the game's link (RandSeed at ds:00C4h/00C6h,
+  see randseed_probe.py) went unnamed and 18 sites stayed raw.
+  Masking the two words keeps the opcodes and names the core in
+  both links. The unit renderer gains a bare `randomize` row
+  (reconstruct's main-body row did the same for the body);
+  18 sites convert in the four units (main 9, 13ED 7, 17C6 1,
+  0CFB 1). Converting a call inside a large asm block can move a
+  label into the statement list, so three jumps read `jmp Lxxxx`
+  and one bare `goto` appears (the pinned bare-goto count moves
+  89 -> 90) while the ledger holds. OTCHLAN main 2801/6091 ->
+  2814/6071 (31.7%), 13ED 845/1769 -> 852/1764, 17C6 845/1447
+  -> 847/1447, 0CFB 77/162 -> 78/161; 0D57 unchanged, all linked
+  segments exact, BOMBKI unchanged 2238/551, byte-perfect. Raw
+  bundle calls 512 -> 494 (main 276 -> 267, 13ED 92 -> 85,
+  17C6 46 -> 45, 0CFB 1 -> 0).

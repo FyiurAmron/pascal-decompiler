@@ -39,7 +39,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       ptr_table_empty_cmp, ptr_table_field_arm,
                       ptr_table_push_arm,
                       random_add_call,
-                      random_call, random_sub_call, read_int_call,
+                      random_call, random_sub_call, randomize_call,
+                      read_int_call,
                       readln_call, readln_local_call, reset_rewrite_call,
                       readln_frame_array_call,
                       read_str_call, read_str_local_call, long_div_assign,
@@ -5151,6 +5152,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_randomize(pos):
+        # `Randomize;` is one bare far call to the clock-seed core
+        # (probe RANDRKEY in probes/py/randrkey_probe.py); the
+        # helper is matched by fingerprint and its data words move
+        # with the link.
+        first = instructions[pos]
+        length = randomize_call(instructions, pos, ctx.helpers)
+        if length is None:
+            return "next"
+        stop = pos + 1
+        statement = "  Randomize;"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_random(pos):
         first = instructions[pos]
         hit = random_call(instructions, pos, ctx.helpers)
@@ -7718,6 +7735,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("far_store", attempt_far_param_store),
         ("far_call_result", attempt_far_call_result),
         ("call_result", attempt_call_result),
+        ("randomize", attempt_randomize),
         ("random", attempt_random),
         ("random_add", attempt_random_add),
         ("random_sub", attempt_random_sub),

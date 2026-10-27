@@ -2798,6 +2798,19 @@ whose source is a scaled string-table element resolves in the
 copyfn part too: `L514 := Copy(G1270[L257].F0000, 1, 4)` folds
 the 1-based record base through `_table_source_text`.
 
+## Randomize statements (TP 7.0)
+
+`Randomize;` is one bare far call to the DOS-clock seed core
+(probe randrkey_probe.py). The body moves the clock into
+RandSeed with two `mov [imm16], reg` stores, so the two data
+words move with the link (OTCHLAN seeds ds:00C4h, a stock 7.01
+link ds:003Eh); the fingerprint masks exactly those four bytes
+and keeps the opcodes and the `retf`. The unit renderer's
+`randomize` row renders the bare call as the statement, 18 game
+sites across four units. A converted call can split a large asm
+block at its label, letting the surrounding jump render as a
+`goto`/`jmp` to that Pascal label (the ledger holds).
+
 ## Far string parameter arms (TP 7.0)
 
 `les di, [bp+N] ; push es ; push di` is a string address arm

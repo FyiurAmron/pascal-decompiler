@@ -8710,7 +8710,9 @@ def test_no_bare_gotos_in_reconstruction(
     # whole, whose `jmp L3087` escapes the converted region and adds
     # one more bare goto. The folded-table Copy chain rebuilds
     # 0005's prefix loop head, whose entry jump remains a bare goto.
-    assert count(otchlan_text) == 89
+    # The Randomize row splits a large asm block at L5CE8, whose
+    # entry jump becomes a bare goto.
+    assert count(otchlan_text) == 90
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -13882,6 +13884,20 @@ def test_link_order_fix_reorders_only_the_misplaced_window():
     assert "implementation\nuses TPD17C6, TPD0D57, Crt;" \
         in sources["TPD13ED.PAS"]
     assert sources["TPD17C6.PAS"] == units["TPD17C6.PAS"]
+
+
+def test_randomize_statement_rows(otchlan_bundle):
+    """`Randomize;` converts in unit spans (game 115Eh core).
+
+    The helper body is the DOS-clock seed of RandSeed; its two data
+    words move with the link (OTCHLAN seeds ds:00C4h, stock 7.01
+    ds:003Eh), so the fingerprint masks them. Every game site is a
+    bare far call, and the units render it as the statement.
+    """
+    assert otchlan_bundle["OTCHLAN.PAS"].count("  Randomize;") == 9
+    assert otchlan_bundle["TPD13ED.PAS"].count("  Randomize;") == 7
+    assert otchlan_bundle["TPD17C6.PAS"].count("  Randomize;") == 1
+    assert otchlan_bundle["TPD0CFB.PAS"].count("        Randomize;") == 1
 
 
 def test_upcase_helper_and_global_sites(otchlan_bundle):

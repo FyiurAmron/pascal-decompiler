@@ -179,8 +179,9 @@ _SHAPES_MASKED = [
     # `Randomize;` is one bare far call). Only the 13 body bytes
     # are pinned; RandSeed lives at fixed data offsets either way.
     ("b42ccd21890e3e0089164000cb000000",
-     "ffffffffffffffffffffffffff000000", "randomize", 0, False,
-     "Randomize core: seeds RandSeed from the DOS clock, no args"),
+     "ffffffffffff0000ffff0000ff000000", "randomize", 0, False,
+     "Randomize core: seeds RandSeed from the DOS clock, no args"
+     " (the two data words move with the link: OTCHLAN seeds ds:00C4h)"),
     # A third RTL build variant carries identical skeletons with
     # relocated data words (see docs/analysis-log.md 2026-10-13:
     # its StrEqual offset moves against stock like the rest). No
