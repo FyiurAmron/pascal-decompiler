@@ -39,7 +39,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       ptr_table_empty_cmp, ptr_table_field_arm,
                       ptr_table_push_arm,
                       random_add_call,
-                      random_call, random_sub_call, randomize_call,
+                      random_call, random_frame_call, random_sub_call,
+                      randomize_call,
                       read_int_call,
                       readln_call, readln_local_call, reset_rewrite_call,
                       readln_frame_array_call,
@@ -58,7 +59,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_eq_cmp, str_expr_append, str_expr_calldef,
                       str_expr_chain,
                       str_expr_def, str_expr_append_calldef, str_expr_tail,
-                      str_num_call, frame_array_arm,
+                      str_num_call, str_pair_cmp, frame_array_arm,
                       sweep_table_bounds, sweep_table_uses,
                       val_call,
                       word_arith_assign, word_const_assign, long_const_assign,
@@ -2959,6 +2960,107 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.conds[first.addr] = (target, statement, header_stop)
         return ("commit", stop)
 
+    def _str_side_text(kind: str, val) -> Optional[str]:
+        # One side of a two-variable string compare. Near cells
+        # resolve through the variable table or, failing that, a
+        # direct carved record field; frame tiers through
+        # _frame_string; far parameters through their slots;
+        # scaled tables and pointer fields through their layouts.
+        if kind == "mov":
+            var = ctx.variables.get(val)
+            if var is not None and var[1] == "string":
+                return f"{ctx.prefix}{var[0]}"
+            record = _record_field_at(ctx, val)
+            if record is not None and record[1] == "string":
+                return record[0]
+            return None
+        if kind == "ptr":
+            return _far_string_param(ctx, val)
+        if kind == "table":
+            return _table_source_text(ctx, val)
+        if kind == "ptable":
+            return _ptr_table_text(ctx, val)
+        if kind != "lea":
+            return None
+        resolved = _frame_string(val)
+        return None if resolved is None else resolved[1]
+
+    def attempt_str_pair(pos):
+        # A two-variable string compare (`if A = B then`, `if A
+        # = B then goto L`), see disasm.str_pair_cmp. The
+        # literal rows above own every compare with a literal
+        # side; this one resolves both sides through the same
+        # models as the string rows. Weak: failures fall through.
+        first = instructions[pos]
+        try:
+            got = str_pair_cmp(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        (akind, aval), (bkind, bval), target, byte_length, text = got
+        left = _str_side_text(akind, aval)
+        if left is None:
+            return "next"
+        right = _str_side_text(bkind, bval)
+        if right is None:
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        header_stop = instructions[stop - 1].end
+        if target <= header_stop:
+            return "next"
+        if target != ctx.body_end and target not in by_addr:
+            return "next"
+        # A body instruction jumping before the header closes an
+        # enclosing loop or goto outside this then-block: the
+        # compare is a rung of that structure, not an if (the
+        # rendered `until` would sit inside a block its repeat
+        # never opens and the emit gate would fail the span).
+        end_pos = by_addr.get(target, len(instructions))
+        if any(instructions[mid].branch_target is not None
+               and instructions[mid].branch_target <= first.addr
+               for mid in range(stop, end_pos)):
+            return "next"
+        if stop < len(instructions):
+            jmp = instructions[stop]
+            gtarget = jmp.branch_target \
+                if jmp.mnemonic == "jmp" and not jmp.reloc else None
+            total = take(pos, byte_length + len(jmp.raw)) \
+                if gtarget is not None else None
+            gok = total is not None and (
+                gtarget == ctx.body_end or gtarget in by_addr)
+            if gok and gtarget is not None and gtarget <= first.addr:
+                gok = False
+            if gok and gtarget is not None:
+                disp = gtarget - jmp.end
+                if jmp.raw[:1] == b"\xEB":
+                    gok = abs(disp) <= 127
+                else:
+                    gok = abs(disp) > 127
+            if gok and gtarget is not None:
+                taken = [instructions[k].addr
+                         for k in range(pos, total)]
+                if any(addr in jumpers for addr in taken[1:]):
+                    gok = False
+            if gok and gtarget is not None:
+                tail = "Exit;" if gtarget == ctx.body_end \
+                    else f"goto L{gtarget:04X};"
+                statement = (
+                    f"  if {left} {text} {right} then {tail}")
+                if len(statement) <= _STATEMENT_CAP:
+                    consumed.update(range(pos, total))
+                    found.gotos[first.addr] = (
+                        gtarget, statement, jmp.end)
+                    return ("commit", total)
+        statement = f"  if {left} {text} {right} then"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.conds[first.addr] = (target, statement, header_stop)
+        return ("commit", stop)
+
     def attempt_ptr_empty(pos):
         # `Tab[I]^.S = ''` on a pointer table field: the
         # compiler tests the length byte (see
@@ -3945,6 +4047,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     # Copy source (folded 1-based record arrays
                     # rebase here).
                     src_text = _table_source_text(ctx, src)
+                elif src[0] == "ptable":
+                    # A pointer-table field is a far source
+                    # part, not a (kind, value) arm: its value
+                    # is the whole field tuple.
+                    src_text = _ptr_table_text(ctx, src)
                 else:
                     src_text = _str_src_text(src[0], src[1])
                 idx_text = _index_text(idx[0], idx[1])
@@ -4389,6 +4496,39 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         statement = (f"  until {ctx.prefix}{variable[0]} {text} "
                      f"{_pas_string_literal(ctx.record_text[literal])};")
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        if not loop_ok(target, pos, instructions[stop - 1].end):
+            return "next"
+        consumed.update(range(pos, stop))
+        found.repeats[first.addr] = (
+            target, instructions[stop - 1].end, statement)
+        return ("commit", stop)
+
+    def attempt_str_pair_repeat(pos):
+        # A two-variable string compare closing a repeat loop
+        # (`until A = B`), see disasm.str_pair_cmp. Weak like
+        # the other repeat exits.
+        first = instructions[pos]
+        try:
+            got = str_pair_cmp(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        (akind, aval), (bkind, bval), target, byte_length, text = got
+        if target >= first.addr:
+            return "next"
+        left = _str_side_text(akind, aval)
+        if left is None:
+            return "next"
+        right = _str_side_text(bkind, bval)
+        if right is None:
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        statement = f"  until {left} {text} {right};"
         if len(statement) > _STATEMENT_CAP:
             return "next"
         if not loop_ok(target, pos, instructions[stop - 1].end):
@@ -5212,6 +5352,52 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         statement = f"  {target} := {fname}({limit_text}){plus};"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_random_frame(pos):
+        # `L := Random(N)` over a frame local (probe RF1 in
+        # probes/py/randframe_probe.py): the same call head and
+        # addends as the global row, then a direct frame store.
+        # The limit may be an immediate, a value parameter or a
+        # global word; only the Random helper names.
+        first = instructions[pos]
+        try:
+            hit = random_frame_call(instructions, pos, ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        depth, width, lkind, limit, addend, byte_length = hit
+        entry = ctx.frame_locals.get(depth)
+        if entry is None:
+            return "next"
+        if width == 2:
+            if entry[1] not in ("word", "integer"):
+                return "next"
+        elif entry[1] not in ("byte", "shortint"):
+            return "next"
+        if lkind == "imm":
+            argument = str(limit)
+        elif lkind == "local":
+            got = _value_param(ctx, limit)
+            if got is None or got[1].size != 2:
+                return "next"
+            argument = got[0]
+        else:
+            var = ctx.variables.get(limit)
+            if var is None or var[1] not in ("word", "integer"):
+                return "next"
+            argument = f"{ctx.prefix}{var[0]}"
+        suffix = f" + {addend}" if addend else ""
+        statement = f"  {entry[0]} := Random({argument}){suffix};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
         return ("commit", stop)
 
     def attempt_random_add(pos):
@@ -7704,6 +7890,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_eq_local_far", attempt_str_eq_local_far),
         ("str_eq_local", attempt_str_eq_local),
         ("str_eq_table", attempt_str_eq_table),
+        ("str_pair", attempt_str_pair),
         ("ptr_empty", attempt_ptr_empty),
         ("bool_call_if", attempt_bool_call_if),
         ("bool_call_or", attempt_bool_call_or),
@@ -7713,6 +7900,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("local_repeat", attempt_local_repeat),
         ("str_repeat", attempt_str_repeat),
         ("str_eq_repeat", attempt_str_eq_repeat),
+        ("str_pair_repeat", attempt_str_pair_repeat),
         ("param_copy", attempt_param_copy),
         ("bytefed_if", attempt_bytefed_if),
         ("len_if", attempt_len_if),
@@ -7737,6 +7925,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("call_result", attempt_call_result),
         ("randomize", attempt_randomize),
         ("random", attempt_random),
+        ("random_frame", attempt_random_frame),
         ("random_add", attempt_random_add),
         ("random_sub", attempt_random_sub),
         ("long_sub_call", attempt_long_sub_call),

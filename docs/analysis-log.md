@@ -10108,3 +10108,54 @@ and (25, 0) throughout and are omitted.
   segments exact, BOMBKI unchanged 2238/551, byte-perfect. Raw
   bundle calls 512 -> 494 (main 276 -> 267, 13ED 92 -> 85,
   17C6 46 -> 45, 0CFB 1 -> 0).
+- Two-variable string compares 2026-10-27. TPC lowers `if A = B`
+  to two string address arms, the equality helper and a bare
+  jcc (probe strpair_probe.py SP1: value/value, open/sized,
+  reversed arms and an `until` all share it; `jne` spells `=`,
+  `je` spells `<>`). The unit renderer's new `str_pair` /
+  `str_pair_repeat` rows resolve each arm through the existing
+  models: near cells through the variable table or a carved
+  record field, `lea` tiers through temps and named locals, `ptr`
+  through the far-parameter slots, scaled tables through
+  `_table_source_text` and pointer fields through
+  `_ptr_table_text`. This is the first row to use the table and
+  pointer arms on both sides of a compare; the game folds the
+  0x1270 table element (`until L86 = G1270[L1].F0000`) and the
+  0x3048 pointer field (`if G3048[L514]^.F0000 = A1`).
+  A pair whose then-body jumps back before the header is a rung
+  of an enclosing loop, not an if: converting it produced a
+  structurally wrong span (the fail test render grew 6352 asm
+  lines and lost 19 Pascal lines before the ledger held). The
+  row declines it, and `_chain_temps_land` keeps the span spliced
+  instead of falling back to raw asm. Converting one pair also
+  unlocks the span's literal compares and numeric rungs, so the
+  equality census drops by 41: main 36 -> 32 text sites, 0D57
+  28 -> 10, 13ED 5 -> 3, 17C6 24 -> 7. OTCHLAN main 2814/6071 ->
+  2817/6034 (31.8%), 0D57 2018/3626 -> 2054/3457, 13ED
+  852/1764 -> 858/1744, 17C6 847/1447 -> 873/1258, 0CFB
+  unchanged; all linked segments exact, BOMBKI unchanged
+  2238/551, byte-perfect. Raw bundle calls 494 -> 453 (main
+  267 -> 263, 0D57 97 -> 79, 13ED 85 -> 83, 17C6 45 -> 28).
+  One converted pair splits the 0B08 loop's asm block at LBBEB,
+  so the pinned bare-goto count moves 90 -> 91.
+- Pointer-table Copy sources and frame Random stores 2026-10-27.
+  Two independent gaps in the unit renderer. (1) A `Copy` chain
+  whose source is a pointer-table field decoded in
+  `str_expr_def` but the chain row handed the part tuple's first
+  two elements to the `(kind, value)` source resolver, so every
+  such chain declined. The row now resolves the full field tuple
+  through `_ptr_table_text` and renders
+  `L832 := Copy(G3048[L782]^.F0009, L774, 1)` (0D57:P63F9).
+  (2) The shared random matcher only accepted a global result
+  store (`mov [imm16], ax`), so the frame destinations the units
+  use stayed asm even though the call head is identical. A
+  separate `random_frame_call` matcher accepts the immediate,
+  value-parameter and global-word limits, the inc/add addends
+  and word/byte frame stores (probe randframe_probe.py RF1, which
+  also pins that `Byte := Word` truncation stores `al` with no
+  extra code). The unit row renders `L := Random(N)` for 8 sites
+  in TPD13ED. OTCHLAN main 2817/6034 unchanged, 0D57 2054/3457
+  -> 2057/3437, 13ED 858/1744 -> 867/1709, 17C6 unchanged, 0CFB
+  unchanged; all linked segments exact, BOMBKI unchanged
+  2238/551, byte-perfect. Raw bundle calls 453 -> 443 (0D57
+  79 -> 77, 13ED 83 -> 75; main 263, 17C6 28, 0CFB 0).

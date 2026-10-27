@@ -1436,6 +1436,83 @@ def str_table_eq_cmp(insns: List[Insn], index: int,
     return part, literal, jump.branch_target, length, text
 
 
+def str_operand_arm(insns: List[Insn], index: int
+                    ) -> Optional[Tuple[str, object, int]]:
+    """(kind, value, instruction count) for one non-literal string arm.
+
+    The union of the string rows' address arms: a near variable
+    (`mov`), a frame address (`lea`), a far `var string` parameter
+    (`ptr`), a scaled table/record element (`table`, value the
+    part tuple), or a pointer table field (`ptable`, value the
+    full field part). The count is in instructions, the unit the
+    pair matcher advances by. Literals decline - the literal rows
+    own those compares.
+    """
+    arm = str_chain_arm(insns, index)
+    if arm is not None:
+        kind, value, _ = arm
+        if kind == "lit":
+            return None
+        # Every chain arm is three instructions (`mov`/`lea`/`les`
+        # plus two pushes); str_chain_arm's third value is a byte
+        # count, while this function's callers advance by
+        # instruction index.
+        return kind, value, 3
+    table = str_table_arm(insns, index)
+    if table is not None:
+        part, length = table
+        return "table", part, length
+    push = ptr_table_push_arm(insns, index)
+    if push is not None:
+        part, field, length = push
+        return "ptable", ("ptable",) + part[1:] + (field,), length
+    return None
+
+
+def str_pair_cmp(insns: List[Insn], index: int,
+                 helpers: Dict[int, HelperShape]
+                 ) -> Optional[Tuple[Tuple, Tuple, int, int, str]]:
+    """(left, right, target, byte length, condition) for `S1 = S2`.
+
+    Two non-literal string arms compared through the equality
+    helper, then a bare je/jne (a two-variable compare
+    `if A = B` / `until A = B`):
+
+        <arm>                      (see str_operand_arm)
+        <arm>
+        call far string equality
+        je/jne target
+
+    Equality is symmetric, so the arm order needs no source
+    distinction. `jne` spells `=` and `je` spells `<>` (probes
+    EQB and SP1 in probes/py/strpair_probe.py, the same reading
+    as str_eq_cmp). Any relocated instruction stays bytes.
+    """
+    left = str_operand_arm(insns, index)
+    if left is None:
+        return None
+    pos = index + left[2]
+    right = str_operand_arm(insns, pos)
+    if right is None:
+        return None
+    pos += right[2]
+    if pos + 2 > len(insns):
+        return None
+    call, jump = insns[pos], insns[pos + 1]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_eq":
+        return None
+    if jump.reloc or jump.mnemonic not in ("je", "jne") \
+            or len(jump.raw) != 2 or jump.branch_target is None:
+        return None
+    text = "=" if jump.mnemonic == "jne" else "<>"
+    length = sum(len(ins.raw) for ins in insns[index:pos + 2])
+    return ((left[0], left[1]), (right[0], right[1]),
+            jump.branch_target, length, text)
+
+
 def str_chain_arm(insns: List[Insn], index: int
                   ) -> Optional[Tuple[str, int, int]]:
     """(kind, value, byte length) for one string address arm.
@@ -6104,6 +6181,103 @@ def random_call(insns: List[Insn], index: int,
     used.append(rest[0])
     length = sum(len(ins.raw) for ins in used)
     return var_off, limit, is_var, addend, callee, length
+
+
+def random_frame_call(insns: List[Insn], index: int,
+                      helpers: Dict[int, HelperShape]
+                      ) -> Optional[Tuple[int, int, str, int, int, int]]:
+    """(depth, width, limit kind, limit, addend, length) for a frame store.
+
+    `L := Random(N)` with L a frame local (probe RF1 in
+    probes/py/randframe_probe.py): the random_call head with a
+    constant limit, a value parameter push (`push [bp+N]`) or a
+    global word limit, the fingerprinted Random core, optional
+    inc/add addends, then a direct store of ax (Word/Integer
+    destination) or al (Byte/ShortInt destination):
+
+        mov ax, N ; push ax
+        | push word ptr [bp+N]      (value parameter)
+        | push word ptr [V]         (global word)
+        call far Random
+        [inc ax]* [add ax, C]
+        mov [bp-N], ax | mov [bp-N], al
+
+    Only the Random helper matches: a user function result needs
+    its signature. The addend is the inc chain plus the add
+    immediate (as in random_call). Any relocated instruction but
+    the call declines.
+    """
+    if index + 3 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc:
+        return None
+    lkind = ""
+    limit = 0
+    pos = index
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+            and len(first.raw) == 3:
+        limit = int.from_bytes(first.raw[1:3], "little")
+        lkind = "imm"
+        pos += 1
+        if pos >= len(insns) or insns[pos].reloc \
+                or insns[pos].raw != b"\x50":
+            return None
+        pos += 1
+    elif first.mnemonic == "push" and not first.reloc \
+            and first.raw[:2] in (b"\xff\xb6", b"\xff\x76", b"\xff\x36"):
+        if first.raw[:2] == b"\xff\x36" and len(first.raw) == 4:
+            lkind = "var"
+            limit = int.from_bytes(first.raw[2:4], "little")
+        else:
+            size = 4 if first.raw[:2] == b"\xff\xb6" else 3
+            if len(first.raw) != size:
+                return None
+            disp = int.from_bytes(first.raw[2:], "little",
+                                  signed=True)
+            if disp <= 0:
+                return None
+            lkind = "local"
+            limit = disp
+        pos += 1
+    else:
+        return None
+    if pos >= len(insns):
+        return None
+    call = insns[pos]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "random_limit":
+        return None
+    pos += 1
+    addend = 0
+    while pos < len(insns) and insns[pos].mnemonic == "inc" \
+            and not insns[pos].reloc and insns[pos].raw == b"\x40":
+        addend += 1
+        pos += 1
+    if pos < len(insns) and insns[pos].mnemonic == "add" \
+            and not insns[pos].reloc and insns[pos].raw[:1] == b"\x05" \
+            and len(insns[pos].raw) == 3:
+        addend += int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 1
+    if pos >= len(insns):
+        return None
+    store = insns[pos]
+    if store.reloc or len(store.raw) not in (3, 4):
+        return None
+    width = 0
+    if store.raw[:2] in (b"\x89\x46", b"\x89\x86"):
+        width = 2
+    elif store.raw[:2] in (b"\x88\x46", b"\x88\x86"):
+        width = 1
+    else:
+        return None
+    depth = int.from_bytes(store.raw[2:], "little", signed=True)
+    if depth >= 0:
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:pos + 1])
+    return -depth, width, lkind, limit, addend, length
 
 
 def random_add_call(insns: List[Insn], index: int,

@@ -6840,6 +6840,51 @@ def test_far_param_string_assign_rows(otchlan_bundle):
     assert "  A2 := A1;" in unit
 
 
+def test_str_pair_rows(otchlan_bundle):
+    """Two-variable compares render as if/until statements.
+
+    The pairs come from disasm.str_pair_cmp (probe strpair_probe.py
+    SP1): a frame temp against a value-string parameter, two
+    locals, a frame local against a carved record field, a folded
+    table element and a pointer table field. The main renderer's
+    and-chain fusion turns the last main site into one compound
+    header; the unit spans render theirs directly.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  if L514 = A0 then G1270[L257].F0000 := '****';" in main
+    assert "  until L86 = G1270[L1].F0000;" in main
+    assert "  until L1290 = L1034;" in main
+    assert ("  if (B16DA <> 0) and (L2560 <> G01B0) then begin"
+            in main)
+    unit = otchlan_bundle["TPD0D57.PAS"]
+    assert "  if L524 = A0 then begin" in unit
+    assert "  if G46D0[L264].F0006 = A0 then begin" in unit
+    assert "  until L512 = A0;" in unit
+    assert "  if G3048[L514]^.F0000 = A1 then begin" in unit
+    assert "  if A0 = L772 then begin" in unit
+    assert "  until G2E3A = L516;" in unit
+    unit = otchlan_bundle["TPD13ED.PAS"]
+    assert "  until L514 = L770;" in unit
+    assert "  until L768 = A1;" in unit
+    unit = otchlan_bundle["TPD17C6.PAS"]
+    assert "  if G46D0[L1281].F0006 = L2328 then goto L21B9;" in unit
+    assert "  if L1038 <> L2318 then goto L3648;" in unit
+    assert ("  if (L2328 = A0) and (G46D0[L1281].F0006 <> A0) "
+            "then begin" in unit)
+
+
+def test_ptr_table_copy_source_rows(otchlan_bundle):
+    """A pointer-table field can open a Copy chain.
+
+    `L832 := Copy(G3048[L782]^.F0009, L774, 1)` splices the
+    pointer-table source into the chain, then the bounded copy
+    into the sized local (probe ptrfield_probe.py PT1/PT2).
+    """
+    unit = otchlan_bundle["TPD0D57.PAS"]
+    assert ("  L832 := Copy(G3048[L782]^.F0009, L774, 1);"
+            in unit)
+
+
 def test_frame_array_read_rows(otchlan_bundle):
     """OTCHLAN's frame string arrays render as declared arrays.
 
@@ -6884,7 +6929,10 @@ def test_folded_string_table_rows(otchlan_bundle):
     unit = otchlan_bundle["TPD0D57.PAS"]
     assert "  G1270: array[1..5] of T1270;" in unit
     assert "  T1270 = record\n    F0000: string[70];\n  end;" in unit
-    assert "  G1270[L257].F0000 := '****';" in main
+    # The two-variable compare row wraps the prefix guard around
+    # the element store (the frame temp holds parameter A0).
+    assert ("  if L514 = A0 then G1270[L257].F0000 := '****';"
+            in main)
     assert "  if G1270[L1].F0000 = '****' then goto L090D;" in main
     assert "  WriteLn(L256, G1270[L292].F0000);" in main
     # A Copy chain reads the folded element (the copy core's
@@ -6958,6 +7006,42 @@ def test_delete_call_shapes():
     other = {0xC12: HelperShape("str_copy", 10, False, "")}
     insns = disassemble(frame, 0, set())
     assert delete_call(insns, 0, other) is None
+
+
+def test_str_pair_cmp_shapes():
+    """Two-variable string compares parse both arms and both polarities.
+
+    Probe strpair_probe.py SP1 pins the lowering: two
+    `mov`/`lea`/`les`-plus-two-pushes arms, the equality helper
+    and a bare `je`/`jne`. `jne` spells `=` and `je` spells `<>`
+    (the str_eq_cmp reading). A literal arm belongs to the literal
+    rows and any other helper declines.
+    """
+    from tpdecomp.disasm import disassemble, str_pair_cmp, str_operand_arm
+    from tpdecomp.helpers import HelperShape
+    helpers = {0xB5B: HelperShape("str_eq", 0, False, "")}
+    pair = bytes.fromhex("bf50001e57bf60001e579a5b0bae1b7503")
+    insns = disassemble(pair, 0, set())
+    assert str_operand_arm(insns, 0) == ("mov", 0x50, 3)
+    assert str_pair_cmp(insns, 0, helpers) == (
+        ("mov", 0x50), ("mov", 0x60), 0x14, len(pair), "=")
+    negated = bytes.fromhex("bf50001e57bf60001e579a5b0bae1b7403")
+    insns = disassemble(negated, 0, set())
+    assert str_pair_cmp(insns, 0, helpers)[-1] == "<>"
+    frames = bytes.fromhex("8dbedafe16578dbe00ff1657"
+                           "9a5b0bae1b7503")
+    insns = disassemble(frames, 0, set())
+    got = str_pair_cmp(insns, 0, helpers)
+    assert got[:2] == (("lea", 0x126), ("lea", 0x100))
+    ptr = bytes.fromhex("c47e040657bf60001e579a5b0bae1b7503")
+    insns = disassemble(ptr, 0, set())
+    assert str_pair_cmp(insns, 0, helpers)[0] == ("ptr", 4)
+    literal = bytes.fromhex("bf00000e57bf60001e579a5b0bae1b7503")
+    insns = disassemble(literal, 0, set())
+    assert str_pair_cmp(insns, 0, helpers) is None
+    other = {0xB5B: HelperShape("str_copy", 0, False, "")}
+    insns = disassemble(pair, 0, set())
+    assert str_pair_cmp(insns, 0, other) is None
 
 
 def test_assign_reset_rewrite_call_shapes(bombki_analysis):
@@ -8711,8 +8795,11 @@ def test_no_bare_gotos_in_reconstruction(
     # one more bare goto. The folded-table Copy chain rebuilds
     # 0005's prefix loop head, whose entry jump remains a bare goto.
     # The Randomize row splits a large asm block at L5CE8, whose
-    # entry jump becomes a bare goto.
-    assert count(otchlan_text) == 90
+    # entry jump becomes a bare goto. The two-variable compare row
+    # converts a pair inside the 0B08 loop, splitting its asm block
+    # at LBBEB (one more bare goto); `_chain_temps_land` keeps the
+    # span spliced instead of falling back to raw asm.
+    assert count(otchlan_text) == 91
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -13884,6 +13971,55 @@ def test_link_order_fix_reorders_only_the_misplaced_window():
     assert "implementation\nuses TPD17C6, TPD0D57, Crt;" \
         in sources["TPD13ED.PAS"]
     assert sources["TPD17C6.PAS"] == units["TPD17C6.PAS"]
+
+
+def test_random_frame_call_shape():
+    """`L := Random(N)` into a frame local parses its limit and store.
+
+    Probe randframe_probe.py RF1 pins the immediate, value
+    parameter and global limits, the inc/add addends and the word
+    and byte stores. Only the Random helper matches; a user
+    function result keeps its own row.
+    """
+    from tpdecomp.disasm import disassemble, random_frame_call
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x10C9: HelperShape("random_limit", 2, False, "")}
+    imm = bytes.fromhex("b86400509ac910ae1b8946fc")
+    insns = disassemble(imm, 0, set())
+    assert random_frame_call(insns, 0, helpers) == (
+        4, 2, "imm", 0x64, 0, len(imm))
+    addend = bytes.fromhex("b80a00509ac910ae1b40050300"
+                           "8846fd")
+    insns = disassemble(addend, 0, set())
+    assert random_frame_call(insns, 0, helpers) == (
+        3, 1, "imm", 10, 4, len(addend))
+    local = bytes.fromhex("ffb606009ac910ae1b8946fe")
+    insns = disassemble(local, 0, set())
+    assert random_frame_call(insns, 0, helpers) == (
+        2, 2, "local", 6, 0, len(local))
+    glob = bytes.fromhex("ff3654009ac910ae1b898600ff")
+    insns = disassemble(glob, 0, set())
+    assert random_frame_call(insns, 0, helpers) == (
+        0x100, 2, "var", 0x54, 0, len(glob))
+    other = {0x10C9: HelperShape("randomize", 0, False, "")}
+    insns = disassemble(imm, 0, set())
+    assert random_frame_call(insns, 0, other) is None
+
+
+def test_random_frame_rows(otchlan_bundle):
+    """Frame-local Random stores render in unit spans.
+
+    The limit may be an immediate or a global word; the
+    destination is a Word/Integer or a Byte/ShortInt local
+    (probe randframe_probe.py RF1, including `+ C` addends).
+    """
+    text = otchlan_bundle["TPD13ED.PAS"]
+    assert "  L1028 := Random(100);" in text
+    assert "  L1028 := Random(60);" in text
+    assert "  L257 := Random(100);" in text
+    assert "  L258 := Random(5);" in text
+    assert "  L259 := Random(70);" in text
+    assert "  L261 := Random(70);" in text
 
 
 def test_randomize_statement_rows(otchlan_bundle):

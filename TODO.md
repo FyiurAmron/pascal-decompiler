@@ -21,7 +21,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
   same string/table/low-table layouts as units and render
   cross-unit calls against the callee's recovered slots and
   frame string-array elements as arguments (OTCHLAN main
-  2814/6071, 31.7%). The text/file I/O family now shares one file
+  2817/6034, 31.8%). The text/file I/O family now shares one file
   arm (data-segment or frame-local Text) across Write, ReadLn,
   Read and numeric Read rows, accepts bare `WriteLn` and sized
   string destinations, and reads unsigned Word/Byte writes
@@ -47,7 +47,15 @@ Behavior should be documented in: `docs/implemented-features.md`.
   the caller pointer and `var` slots written): `A2 := A1`,
   `A0 := A1`, `A1 := A0`. Bare `Randomize;` statements convert
   in unit spans (18 sites; the clock-seed fingerprint masks the
-  link-dependent RandSeed words). The `str_insert`/char sites
+  link-dependent RandSeed words). Two-variable string compares
+  (`if A = B`, `until A = B`) now render through a pair row
+  (probe strpair_probe.py SP1), including folded-table and
+  pointer-field arms; converting one compare can unlock a whole
+  span's literal compares (str_eq 81 -> 40). A pointer-table
+  field now also opens a `Copy` chain (`L832 :=
+  Copy(G3048[L782]^.F0009, L774, 1)`), and `L := Random(N)`
+  stores into frame locals render through the Random core (9
+  sites; probe randframe_probe.py). The `str_insert`/char sites
   stay raw.
   The Val family
   renders `Val(S, V, Code)` in every decoded unit and in the main
@@ -66,12 +74,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
   elsewhere), BOMBKI
   073C/36F4; then the remaining main-only rows go as each
   procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 45 sites
-  left (8 global, 36 frame, 1 indexed). `Copy` chains read
+- Finish the `str_insert` (0A84h bounded-copy) family: 44 sites
+  left (8 global, 35 frame, 1 indexed). `Copy` chains read
   folded table elements
   (`L514 := Copy(G1270[L257].F0000, 1, 4)`), and `lea`/`les`
   arms render frame, global and far-parameter pairs
-  (`A2 := A1`, `A0 := A1`, `A1 := A0`). The 30 chain tails and
+  (`A2 := A1`, `A0 := A1`, `A1 := A0`). The 29 chain tails and
   8 unshaped sites wait on the near-shell frame partitions and
   their destination capacities; the 7 plain pairs are 3
   frame->global and 1 frame->ptr in those spans, 2 main-body
@@ -80,16 +88,17 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle
-  (OTCHLAN main 267 of 494 across the four source units) must
+  (OTCHLAN main 263 of 443 across the four source units) must
   become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
-  by helper in `docs/analysis-log.md` (2026-10-27): str_eq 81,
-  str_insert 45, int_to_real 31, str_append 30, real_trunc 27,
-  random_limit 27, str_of_long 22, text_write_str 21,
-  str_copy_fn 20, text_readln 17, real_mul 16, str_copy 15,
-  text_writeln 15, upcase 12, text_read_str 12, real_div 12,
-  str_delete 9, text_write_long 8, str_of_char 7, val_core 5
-  (494 total: main 267, 0D57 97, 13ED 85, 17C6 45, 0CFB 0;
+  by helper in `docs/analysis-log.md` (2026-10-27): str_insert 44,
+  str_eq 40, int_to_real 31, str_append 30, real_trunc 27,
+  str_of_long 22, text_write_str 21, str_copy_fn 19,
+  random_limit 19, text_readln 17, real_mul 16, str_copy 15,
+  text_writeln 15, upcase 13, text_read_str 12, real_div 12,
+  str_delete 9, text_write_long 8, str_of_char 7, val_core 5,
+  text_write_char 5, ?0530 4, text_read_int 4, ?0116 4
+  (443 total: main 263, 0D57 77, 13ED 75, 17C6 28, 0CFB 0;
   io_check 34, counted after its opener). The four
   file helpers leave the census
   except three unchecked `{$I-}` opens. Three structural blockers

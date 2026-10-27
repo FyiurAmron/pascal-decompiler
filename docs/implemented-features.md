@@ -1925,6 +1925,17 @@ OTCHLAN 1F43 renders
 from 42/49 to 43/49; the unit stays parked, so linked
 bytes are unchanged.
 
+## Pointer-table Copy sources (TP 7.0)
+
+A pointer-table field can open a `Copy` chain, not only append to
+one: `L832 := Copy(G3048[L782]^.F0009, L774, 1)` (probe
+ptrfield_probe.py PT1/PT2). The definer's source part is a full
+pointer-table field tuple, so the chain row now resolves it
+through the pointer-table model instead of the `(kind, value)`
+string arms; the destination then checks its declared capacity
+as usual. The converted tail drops the last copy core from the
+0D57 census.
+
 ## Multi-arm table string chains (TP 7.0)
 
 A chain can open with a scaled table element and continue
@@ -2797,6 +2808,39 @@ and count words; 13 game sites render (`Delete(L332, 1, 1)`,
 whose source is a scaled string-table element resolves in the
 copyfn part too: `L514 := Copy(G1270[L257].F0000, 1, 4)` folds
 the 1-based record base through `_table_source_text`.
+
+## Two-variable string compares (TP 7.0)
+
+`if A = B` and `until A = B` compile to two string address arms,
+the equality helper and a bare `je`/`jne` (probe strpair_probe.py
+SP1). `jne` spells `=` and `je` spells `<>`, the same reading as
+the literal compares. The pair row unions the existing address
+arms - near variable, frame address, far `var string` parameter,
+scaled table/record element and pointer table field - and leaves
+every literal compare to the literal rows. Equality is symmetric,
+so the arm order needs no source distinction. Resolved sides use
+the same models as the string statement rows, which brings folded
+tables (`G1270[L1].F0000`), carved record fields and pointer
+fields into conditions. A converted pair can unlock the rest of
+its span's literal compares (the game's four source units drop
+41 raw equality calls); the main renderer's `and`-chain fusion
+can then merge a pair rung with a numeric neighbour. A pair whose
+body jumps back before its header is a rung of an enclosing loop,
+not an `if`, and stays asm so the span keeps its real structure
+and its temps land.
+
+## Frame-local Random stores (TP 7.0)
+
+`L := Random(N)` with a frame-local destination compiles to the
+global form's call head, the Random core and a direct
+`mov [bp-N], ax` store (probe randframe_probe.py RF1); a Byte
+destination stores `al` for the same source, and `+ C` folds into
+the `inc`/`add` addend chain. The limit may be an immediate
+(`Random(100)`), a value parameter (`push [bp+N]`) or a global
+word. Only the fingerprinted Random core names here; a user
+function returning Word keeps its signature rows. Nine game sites
+convert in TPD13ED, whose frame Random calls previously stayed
+asm because the shared matcher only accepted a global destination.
 
 ## Randomize statements (TP 7.0)
 
