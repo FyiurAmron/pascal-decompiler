@@ -6873,6 +6873,24 @@ def test_str_pair_rows(otchlan_bundle):
             "then begin" in unit)
 
 
+def test_str_chain_arg_call_rows(otchlan_bundle):
+    """Pre-entry pieces pass Copy and Concat expressions to calls.
+
+    TPD_CODE_PREFIX_02's `P4E87(Copy(L282, 1, 4),
+    Copy(L282, 5, 9))` (probe strarg_probe.py SA1): two chain
+    definers then the far call. Converting it lets the whole
+    shell splice, so the piece keeps its recovered frame and
+    locals instead of one raw asm block.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("  TPD0D57.P4E87(Copy(L282, 1, 4), "
+            "Copy(L282, 5, 9));") in main
+    assert ("procedure TPD_CODE_PREFIX_02(A0: string);\n"
+            "var\n"
+            "  Pad1: Byte;\n"
+            "  L282: string[24];") in main
+
+
 def test_ptr_table_copy_source_rows(otchlan_bundle):
     """A pointer-table field can open a Copy chain.
 
@@ -7006,6 +7024,48 @@ def test_delete_call_shapes():
     other = {0xC12: HelperShape("str_copy", 10, False, "")}
     insns = disassemble(frame, 0, set())
     assert delete_call(insns, 0, other) is None
+
+
+def test_str_chain_arg_call_shapes():
+    """String-expression call arguments parse the definer run.
+
+    Probe strarg_probe.py SA1 pins the lowering: each argument is
+    evaluated into its own string temp in declaration order, then
+    the call. Two Copy arms and a Concat arm are pinned here; a
+    plain push argument stays with call_with_args.
+    """
+    from tpdecomp.disasm import disassemble, str_chain_arg_call
+    from tpdecomp.helpers import HelperShape
+    helpers = {0xAA8: HelperShape("str_copy_fn", 4, False, ""),
+               0xA6A: HelperShape("str_copy", 4, False, ""),
+               0xAE9: HelperShape("str_append", 4, False, "")}
+    copies = bytes.fromhex(
+        "8dbee2fd16578dbee6fe1657b8010050b80400509aa80aae1b"
+        "8dbee2fc16578dbee6fe1657b8050050b80900509aa80aae1b"
+        "e8d30f")
+    insns = disassemble(copies, 0, set())
+    target, args, length = str_chain_arg_call(
+        insns, 0, {0x1008}, {0x1008: 8}, helpers)
+    assert target == 0x1008 and length == len(copies)
+    assert [temp for temp, _ in args] == [0x21E, 0x31E]
+    assert args[0][1][0][1] == "copyfn"
+    assert args[0][1][0][2][1][1] == 1
+    assert args[1][1][0][2][1][1] == 5
+    concat = bytes.fromhex(
+        "8dbe00ff1657bfb0011e579a6a0aae1b"
+        "bf42011e579ae90aae1be8f30f")
+    insns = disassemble(concat, 0, set())
+    target, args, length = str_chain_arg_call(
+        insns, 0, {0x1010}, {0x1010: 4}, helpers)
+    assert target == 0x1010 and length == len(concat)
+    assert len(args) == 1
+    assert args[0][1][0][1] == "copy"
+    assert args[0][1][1][0] == "src"
+    wrong = dict(helpers)
+    wrong[0xAE9] = HelperShape("str_eq", 4, False, "")
+    insns = disassemble(concat, 0, set())
+    assert str_chain_arg_call(insns, 0, {0x1010},
+                              {0x1010: 4}, wrong) is None
 
 
 def test_str_pair_cmp_shapes():
@@ -8959,6 +9019,8 @@ def test_val_rows_convert_unit_sites(otchlan_bundle):
 
     The four decoded units carry 45 Val sites; 40 render as Pascal
     and the five whose source is a compiler query temp stay raw.
+    The main's pre-entry shell TPD_CODE_PREFIX_02 adds its own Val
+    once the shell splices (see test_str_chain_arg_call_rows).
     The code variables are carved out of filler gaps by the Val
     evidence (see code_val_evidence), so the host block declares
     them next to their neighbours without moving any byte.
@@ -8970,7 +9032,7 @@ def test_val_rows_convert_unit_sites(otchlan_bundle):
     assert otchlan_bundle["TPD13ED.PAS"].count("Val(") == 4
     assert "1299h" not in otchlan_bundle["TPD13ED.PAS"]
     assert otchlan_bundle["TPD17C6.PAS"].count("Val(") == 3
-    assert main.count("Val(") == 8
+    assert main.count("Val(") == 9
     assert "G2D38: Integer; { ds:2D38h }" in host
     assert "G3740: Integer; { ds:3740h }" in host
     assert "G4578: Integer; { ds:4578h }" in host

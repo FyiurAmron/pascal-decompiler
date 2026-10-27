@@ -2792,6 +2792,17 @@ compiler's workspace and the original frame agree byte-for-byte;
 without the retry a tail `Copy` rebuilt its result at bp-318h
 where the source had bp-218h.
 
+Dropping an unnamed local is only safe while no later converted
+`for` needs the compiler's 2-byte loop-limit slot above the string
+workspace. In 0D57:P5A97 the original reserves that slot before
+the 0x100-byte `Copy` temp (limit 773..774, temp 775..1030). The
+render leaves the enclosing byte-limit `for` as raw asm, so TPC
+sees only a later `for`, allocates the string temp first
+(773..1028) and reuses its top for the limit; the copy `lea` and
+the `sub sp` immediate lose two bytes. The `Length(A0)` copy
+count converts, but its site keeps the raw row until the
+enclosing loop converts and reserves the slot first.
+
 ## Standalone Delete statements (TP 7.0)
 
 Probe insertdelete_probe.py pins `Delete(Dest, Index, Count)`
@@ -2867,6 +2878,28 @@ from the span's recovered slots, and the chain/assignment rows
 use it for sources and destinations: `A2 := A1`, `A0 := A1`,
 `A1 := A0`. A `var string` destination requires the open-string
 maxlen 0xFF; a sized slot would need a named type alias.
+
+## String expressions as call arguments (TP 7.0)
+
+A call argument can be a string expression, not just a variable or
+literal: TPD_CODE_PREFIX_02 passes `Copy(L282, 1, 4)` and
+`Copy(L282, 5, 9)` to a unit procedure. Probe strarg_probe.py
+(SA1) pins the lowering: each expression is evaluated into its own
+0x100-byte frame temp, its far pointer is left on the stack, and
+TPC pushes the arguments in declaration order, so the first
+definer builds the first parameter and sits at the shallowest temp
+level. `str_chain_arg_call` parses a run of `str_expr_def` chain
+openers plus `str_expr_append` parts, then the near or far call,
+and requires the pushed total to equal the callee's ret bytes
+(four per expression). The `chain_arg_call` row resolves the
+callee's slots through the same near/cross maps as the plain
+push rows, rejects `var` and non-string slots, renders each
+expression from its parts, banks one workspace level per
+expression and commits the whole run as one statement. Converting
+the site lets TPD_CODE_PREFIX_02's shell splice: the piece keeps
+its recovered value parameter, `L282: string[24]`, its `Val`,
+`Delete`, `TPD0D57.P4E87(...)` and `TPD_CODE_PREFIX_00/01` calls,
+and the main's `const A0` shim and dead-statement note go.
 
 ## Probe archive
 

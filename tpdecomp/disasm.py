@@ -1392,6 +1392,82 @@ def lea_str_assign(insns: List[Insn], index: int,
     return src_kind, src, dst_kind, dst, maxlen, length
 
 
+def str_chain_arg_call(insns: List[Insn], index: int,
+                       span_starts: Set[int],
+                       ret_bytes: Dict[int, int],
+                       helpers: Dict[int, HelperShape],
+                       paragraph: Optional[int] = None,
+                       cross_bytes: Optional[Dict[int, int]] = None
+                       ) -> Optional[Tuple[int, List[Tuple[int, list]],
+                                           int]]:
+    """(target, args, byte length) for call arguments that are expressions.
+
+    Main pre-entry pieces pass string expressions straight to a
+    procedure (probe strarg_probe.py SA1 pins the lowering):
+    each argument is evaluated into its own string temp, and its
+    far pointer stays on the stack for the callee. TPC pushes
+    arguments in declaration order, so the first definer is the
+    first parameter. The bytes are a run of chain definers
+    (str_expr_def) plus optional appends (str_expr_append), then
+    the call:
+
+        <definer Copy(S, 1, 4)>          (first parameter, level 1)
+        <definer Copy(S, 5, 9)>          (second parameter, level 2)
+        lcall callee
+
+    Only expressions are accepted: a plain variable or literal
+    argument rides the ordinary pushed-argument rows. `args`
+    lists `(temp, parts)` in byte (declaration) order. The
+    pushed total is four bytes per expression argument, which
+    must equal the callee's `ret N` (`ret_bytes` for a near
+    callee, `cross_bytes` for a far one); any other word
+    arguments would sit before the first definer and stay
+    unconverted. The call itself is an `lcall` with a resolved
+    far target or a bare near `call`.
+    """
+    pos = index
+    args: List[Tuple[int, list]] = []
+    while True:
+        hit = str_expr_def(insns, pos, helpers)
+        if hit is None:
+            break
+        core, temp, inputs, deflen = hit
+        parts: list = [("def", core, inputs)]
+        pos = _adv_chain(insns, pos, deflen)
+        if pos is None:
+            return None
+        while True:
+            add = str_expr_append(insns, pos, helpers)
+            if add is None:
+                break
+            parts.append(add[0])
+            pos = _adv_chain(insns, pos, add[1])
+            if pos is None:
+                return None
+        args.append((temp, parts))
+    if not args or pos >= len(insns):
+        return None
+    call = insns[pos]
+    if call.mnemonic == "lcall" and call.far_call is not None             and len(call.raw) == 5:
+        seg, off = call.far_call
+        target = (seg << 16) | off
+        want = (cross_bytes or {}).get(target)
+        stop = pos + 1
+    elif call.mnemonic == "call" and call.raw[:1] == b"\xE8" \
+            and len(call.raw) == 3 and not call.reloc:
+        target = call.branch_target
+        if target is None or target not in span_starts:
+            return None
+        want = ret_bytes.get(target)
+        stop = pos + 1
+    else:
+        return None
+    if want is None or want != 4 * len(args):
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:stop])
+    return target, args, length
+
+
 def str_table_eq_cmp(insns: List[Insn], index: int,
                      helpers: Dict[int, HelperShape]
                      ) -> Optional[Tuple[Tuple, int, int, int, str]]:

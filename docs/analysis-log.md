@@ -10159,3 +10159,43 @@ and (25, 0) throughout and are omitted.
   unchanged; all linked segments exact, BOMBKI unchanged
   2238/551, byte-perfect. Raw bundle calls 453 -> 443 (0D57
   79 -> 77, 13ED 83 -> 75; main 263, 17C6 28, 0CFB 0).
+- String-expression call arguments 2026-10-27. TPD_CODE_PREFIX_02
+  passes two expression results straight to a unit procedure
+  (`TPD0D57.P4E87(Copy(L282, 1, 4), Copy(L282, 5, 9))`), but the
+  unit row only took plain pushed arms, so the whole shell stayed
+  raw asm. Probe strarg_probe.py (SA1) pins the lowering: each
+  argument is evaluated into its own 0x100-byte temp and its far
+  pointer stays on the stack; TPC pushes in declaration order, so
+  the first definer is the first parameter and rides the
+  shallowest temp. `str_chain_arg_call` parses a run of chain
+  definers (`str_expr_def`) plus appends (`str_expr_append`) and
+  requires the pushed total to equal the callee's ret bytes
+  (4 per expression). The new `chain_arg_call` row resolves the
+  callee's slots through the shared near/far maps, renders each
+  expression, banks one workspace level per argument, and rejects
+  `var`/non-string slots. TPD_CODE_PREFIX_02 now keeps its
+  recovered value parameter, `L282: string[24]` and the
+  `Copy`/`Val`/`TPD17C6.P0004` statements; the shell splices
+  (no more dead-statement note) and the `const A0` shim goes.
+  OTCHLAN main 2817/6034 -> 2848/5904 (32.5%), 0D57 2057/3437,
+  13ED 867/1709, 17C6 873/1258, 0CFB 78/161 unchanged; all linked
+  segments exact, BOMBKI unchanged 2238/551, byte-perfect. Raw
+  bundle calls 443 -> 430 (main 263 -> 250; units unchanged).
+- `Copy(S, i, Length(S))` is real but its frame is not free
+  2026-10-27. TPD0D57:P5A97 copies with the index from a byte
+  local and the count from the source string's length byte
+  (`mov al, byte ptr [bp - 0x100] ; xor ah, ah ; push ax`), so
+  the `_index_text` operand resolver could spell `Length(A0)` and
+  convert the site. The linked frame then shrinks from 0x406 to
+  0x404: the source has a `for` loop before the Copy whose limit
+  temp is the same 2-byte slot at bp-0x306, and TPC reserves that
+  slot before the 0x100-byte Copy temp (limit 773..774, string
+  775..1030). In the render that first loop is still raw asm, so
+  TPC sees only the later `for` and allocates the string temp
+  first (773..1028), reusing its top for the limit; the Copy
+  `lea` moves from bp-0x406 to bp-0x404 and the sub-sp immediate
+  loses 2. The bytes differ only in those three places, but the
+  frame is not the original's. The spelling was reverted; the
+  site waits on converting the enclosing `for` (counter L516,
+  byte limit at 0x305, body containing the Copy and the
+  compare/Exit) so the limit slot is reserved first.

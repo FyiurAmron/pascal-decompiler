@@ -59,7 +59,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_eq_cmp, str_expr_append, str_expr_calldef,
                       str_expr_chain,
                       str_expr_def, str_expr_append_calldef, str_expr_tail,
-                      str_num_call, str_pair_cmp, frame_array_arm,
+                      str_chain_arg_call, str_num_call, str_pair_cmp,
+                      frame_array_arm,
                       sweep_table_bounds, sweep_table_uses,
                       val_call,
                       word_arith_assign, word_const_assign, long_const_assign,
@@ -3956,6 +3957,123 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ctx.frame_ws[0] = max(ctx.frame_ws[0],
                               _string_chain_levels(parts))
         ctx.chain_temps.append((temp, _string_chain_levels(parts)))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_chain_arg_call(pos):
+        first = instructions[pos]
+        # String expressions passed straight to a procedure (probe
+        # strarg_probe.py SA1): a run of chain definers and
+        # appends, then the call. TPC pushes arguments in
+        # declaration order, so the first definer is the first
+        # parameter; each argument banks the levels TPC reserves
+        # for its own temp.
+        try:
+            hit = str_chain_arg_call(instructions, pos, span_set,
+                                     ret_of, ctx.helpers,
+                                     ctx.paragraph,
+                                     cross_bytes=ctx.cross_bytes)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        target, args, byte_length = hit
+        if target >= 1 << 16:
+            seg, off = target >> 16, target & 0xFFFF
+            slots = ctx.cross_slots.get((seg, off))
+            callee = ctx.cross_names.get((seg, off))
+        else:
+            slots = ctx.params.get(target)
+            callee = f"P{target:04X}"
+        if slots is None or callee is None:
+            return "next"
+        declarable = [s for s in slots
+                      if not getattr(s, "is_link", False)
+                      and not getattr(s, "is_result", False)]
+        if len(declarable) != len(args):
+            return "next"
+        if any(s.size != 4 or s.typename != "string"
+               or getattr(s, "is_var", False) for s in declarable):
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        for mid in range(pos, stop):
+            for origin in jumpers.get(instructions[mid].addr, []):
+                opos = by_addr.get(origin)
+                if opos is None or (opos < pos and mid > pos):
+                    return "next"
+        texts: List[str] = []
+        level = 0
+        for temp, parts in args:
+            if not _temp_scratch_free(temp, stop) \
+                    and not _temp_dead_slot(temp, pos, stop):
+                return "next"
+            rendered: List[str] = []
+            for part in parts:
+                if part[0] == "def":
+                    core, inputs = part[1], part[2]
+                    if core == "copy":
+                        src = inputs[0]
+                    elif core == "copyfn":
+                        src, idx, cnt = inputs
+                    else:
+                        return "next"
+                    if src[0] == "table":
+                        src_text = _table_source_text(ctx, src)
+                    elif src[0] == "ptable":
+                        src_text = _ptr_table_text(ctx, src)
+                    else:
+                        src_text = _str_src_text(src[0], src[1])
+                    if src_text is None:
+                        return "next"
+                    if core == "copy":
+                        rendered.append(src_text)
+                    else:
+                        idx_text = _index_text(idx[0], idx[1])
+                        cnt_text = _index_text(cnt[0], cnt[1])
+                        if idx_text is None or cnt_text is None:
+                            return "next"
+                        rendered.append(
+                            f"Copy({src_text}, {idx_text}, {cnt_text})")
+                elif part[0] == "src":
+                    text = _str_src_text(part[1], part[2])
+                    if text is None:
+                        return "next"
+                    rendered.append(text)
+                elif part[0] == "table":
+                    text = _table_source_text(ctx, part)
+                    if text is None:
+                        return "next"
+                    rendered.append(text)
+                elif part[0] == "ptable":
+                    text = _ptr_table_text(ctx, part)
+                    if text is None:
+                        return "next"
+                    rendered.append(text)
+                else:
+                    return "next"
+            if not rendered:
+                return "next"
+            expr = rendered[0]
+            for add in rendered[1:]:
+                expr = f"{expr} + {add}"
+            texts.append(expr)
+            level += max(1, _string_chain_levels(parts))
+        # TPC pushes arguments in declaration order, so the
+        # first definer in the bytes is the first parameter.
+        statement = f"  {callee}({', '.join(texts)});"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        if not ctx.allow_temps:
+            return "next"
+        consumed.update(range(pos, stop))
+        ctx.frame_ws[0] = max(ctx.frame_ws[0], level)
+        at = 0
+        for temp, parts in args:
+            at += max(1, _string_chain_levels(parts))
+            ctx.chain_temps.append((temp, at))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
         return ("commit", stop)
@@ -7916,6 +8034,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_num", attempt_str_num),
         ("expr_call", attempt_expr_call),
         ("expr_chain", attempt_expr_chain),
+        ("chain_arg_call", attempt_chain_arg_call),
         ("ptr_assign", attempt_ptr_assign),
         ("ptr_source", attempt_ptr_source),
         ("indexed_ptr_store", attempt_indexed_ptr_store),
