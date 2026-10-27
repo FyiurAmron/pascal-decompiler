@@ -2861,6 +2861,16 @@ function returning Word keeps its signature rows. Nine game sites
 convert in TPD13ED, whose frame Random calls previously stayed
 asm because the shared matcher only accepted a global destination.
 
+## Halt statements (TP 7.0)
+
+`Halt` and `Halt(0)` both zero ax and make one far call to the
+finalization core (probe halt_probe.py H1..H4; `Halt(N)` loads N
+into ax first). The core's entry window embeds a link-dependent
+segment word, so its fingerprint masks that word; the unit `halt`
+row matches the setup and call and renders `Halt;` for zero,
+`Halt(N);` otherwise. Three OTCHLAN error paths convert; one main
+site inside the unspliced A803 pre-entry span stays raw.
+
 ## Randomize statements (TP 7.0)
 
 `Randomize;` is one bare far call to the DOS-clock seed core

@@ -156,6 +156,14 @@ _SHAPES_INNER = [
 # `mov ax, imm16` plus near-call displacements (probes RD/RD1 in
 # probes/py/read_probe.py: same skeleton, different words).
 _SHAPES_MASKED = [
+    # Linked bytes at 0116h: 33 C9 33 DB BA DD 1C 8E DA FB A3 B8 00 8B C1
+    # 0B C3; the stock 7.01 link has 0C 1E in place of DD 1C (probe
+    # halt_probe.py H1..H4: Halt/Halt(0) zero ax, Halt(N) loads N).
+    ("33c933dbba00008edafba3b8008bc10b",
+     "ffffffffff0000ffffffffffffffffff", "halt", 0, False,
+     "Halt: exit code in ax, stores it and runs finalization"
+     " (never returns; the embedded segment word moves with the"
+     " link)"),
     # Linked bytes at 06C6h: 55 8B EC C4 5E 0C B8 E9 06 8B 4E 06 8B 7E 08 8B;
     # the probe link has 58 06 in place of E9 06.
     ("558becc45e0cb8e9068b4e068b7e088b",

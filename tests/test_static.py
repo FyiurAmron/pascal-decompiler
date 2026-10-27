@@ -14134,6 +14134,34 @@ def test_randomize_statement_rows(otchlan_bundle):
     assert otchlan_bundle["TPD0CFB.PAS"].count("        Randomize;") == 1
 
 
+def test_halt_rows(otchlan_bundle):
+    """Halt/Halt(0) lower to zero ax plus the finalization core.
+
+    Probe halt_probe.py H1..H4 pins the shape: `Halt` and
+    `Halt(0)` both zero ax, `Halt(N)` loads N, and every form calls
+    the same core at the stock 7.01 offset 0116h. The fingerprint
+    masks the embedded segment word, which moves with the link.
+    The 0D57 error paths render; one site in the unspliced A803
+    main span stays raw.
+    """
+    from tpdecomp.helpers import shape_offsets
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    _, _, system_seg, _, _ = analyse(data)
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    found = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    assert found[0x116].name == "halt"
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert main.count("Halt;") == 1
+    assert host.count("Halt;") == 2
+    assert main.count("TPDR1BAE + 0116h") == 1
+    assert "TPDR1BAE + 0116h" not in host
+
+
 def test_upcase_helper_and_sites(otchlan_bundle):
     """System block 44 is UpCase, and global/frame sites convert.
 

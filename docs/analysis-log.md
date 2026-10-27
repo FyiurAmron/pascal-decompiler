@@ -10254,3 +10254,19 @@ and (25, 0) throughout and are omitted.
   unchanged; all linked segments exact, BOMBKI unchanged
   2238/551, byte-perfect. Raw bundle calls 416 -> 413 (main
   242 -> 241, 0D57 74 -> 73, 17C6 25 -> 24); str_delete 7 -> 4.
+- Halt statements 2026-10-27. Probe halt_probe.py (H1..H4)
+  identifies System+0116h as the Halt core: `Halt` and `Halt(0)`
+  both zero ax, `Halt(N)` loads N, and every form makes one far
+  call. The helper's entry window embeds a link-dependent segment
+  word (game 0x1CDD, stock 7.01 0x1E0C); a masked fingerprint
+  names it without pinning that word. The unit `halt` row matches
+  the zero/imm setup and the call, rendering `Halt;` for zero and
+  `Halt(N);` otherwise. Three error paths convert (main 1,
+  0D57 2); the fourth main site sits in the still-unspliced A803
+  pre-entry span and stays raw. OTCHLAN main 2855/5842 ->
+  2856/5838 (32.9%), 0D57 2062/3395 -> 2064/3387, 13ED and
+  17C6 unchanged, 0CFB unchanged; all linked segments exact,
+  BOMBKI unchanged 2238/551, byte-perfect. Raw bundle calls
+  413 -> 410 (main 241 -> 240, 0D57 73 -> 71); the uncatalogued
+  `?0116` family is gone, leaving one named `halt` call in the
+  A803 span.

@@ -5433,6 +5433,37 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_halt(pos):
+        # `Halt;` / `Halt(N);` is the exit code in ax and one far
+        # call to the finalization core (probe halt_probe.py
+        # H1..H4; the helper is matched by fingerprint). TPC
+        # spells Halt(0) exactly like Halt.
+        if pos + 2 > len(instructions):
+            return "next"
+        setup, call = instructions[pos:pos + 2]
+        if call.mnemonic != "lcall" or call.far_call is None:
+            return "next"
+        shape = ctx.helpers.get(call.far_call[1])
+        if shape is None or shape.name != "halt":
+            return "next"
+        if setup.raw in (b"\x31\xc0", b"\x33\xc0") \
+                and not setup.reloc:
+            code = 0
+        elif setup.raw[:1] == b"\xb8" and len(setup.raw) == 3 \
+                and not setup.reloc:
+            code = int.from_bytes(setup.raw[1:3], "little")
+        else:
+            return "next"
+        statement = "  Halt;" if code == 0 else f"  Halt({code});"
+        length = len(setup.raw) + len(call.raw)
+        stop = take(pos, length)
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[instructions[pos].addr] = (
+            instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
     def attempt_randomize(pos):
         # `Randomize;` is one bare far call to the clock-seed core
         # (probe RANDRKEY in probes/py/randrkey_probe.py); the
@@ -8098,6 +8129,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("far_store", attempt_far_param_store),
         ("far_call_result", attempt_far_call_result),
         ("call_result", attempt_call_result),
+        ("halt", attempt_halt),
         ("randomize", attempt_randomize),
         ("random", attempt_random),
         ("random_frame", attempt_random_frame),
