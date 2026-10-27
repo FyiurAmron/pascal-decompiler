@@ -7420,19 +7420,22 @@ def test_random_seed_store_shapes():
 
 
 def test_random_call_arg_and_seed_rows(otchlan_bundle):
-    """`Delay(Random(9))` and `RandSeed := Random(N)` render in units.
+    """`Delay(Random(9))`, `RandSeed := Random(N)` and result stores render.
 
     Game 0D57:5411 pushes a Random result straight into the Crt
     Delay call (probe RNDAR C07); 0D57:48B9/4A93 zero-extend
     Random results over the System.RandSeed view halves (the
     LongInt view spells the store like the constant pair,
-    probe randseed_probe.py).
+    probe randseed_probe.py); 0D57:P66A7 stores straight to
+    its Word result slot (probe RNDRES in
+    probes/py/randres_probe.py).
     """
     text = otchlan_bundle["TPD0D57.PAS"]
     assert "  Delay(Random(9));" in text
     assert text.count("LongInt(G00C4) := Random(") == 2
     assert "LongInt(G00C4) := Random(5235);" in text
     assert "LongInt(G00C4) := Random(52539);" in text
+    assert "  P66A7 := Random(A0);" in text
 
 
 def test_random_long_combine_rows(otchlan_bundle):
@@ -7453,6 +7456,20 @@ def test_random_long_combine_rows(otchlan_bundle):
     assert "  A18 := Integer(A6) - (Random(10) + 15);" in text
 
 
+def test_random_pushed_trunc_rows(otchlan_bundle):
+    """Pushed-limit Random long combines render (RNDAR Q04/Q05).
+
+    Game 13ED `.2D8D/.2EA6/.2F11/.2F6B` push a whole
+    `Trunc(...)` result as the Random limit and combine the
+    call 32-bit beside a second trunc; the source spells both
+    truncs and the pushed-limit Random (probe RNDAR Q05).
+    """
+    text = otchlan_bundle["TPD13ED.PAS"]
+    assert "  A6 := Integer(A2) + Trunc(Integer(A2) * 0.4) + " \
+        "Random(Trunc(Integer(A2) * 0.2));" in text
+    assert text.count("Random(Trunc(") == 4
+
+
 def test_random_head_and_tail_shapes():
     """The shared Random head and arithmetic tails parse (RNDAR battery).
 
@@ -7468,12 +7485,19 @@ def test_random_head_and_tail_shapes():
     from tpdecomp.disasm import (random_arith_tail, random_call_push,
                                  random_cond_cmp, random_divmod,
                                  random_index_use, random_long_combine,
-                                 random_long_rsub, random_rev_sub,
+                                 random_long_rsub, random_pushed_trunc_long,
+                                 random_rev_sub,
                                  random_two_call, random_word_sink,
                                  _random_head)
     from tpdecomp.helpers import HelperShape
-    helpers = {0x10C9: HelperShape("random_limit", 2, False, "")}
+    helpers = {0x10C9: HelperShape("random_limit", 2, False, ""),
+               0x10A3: HelperShape("int_to_real", 0, False, ""),
+               0x108F: HelperShape("real_mul", 0, False, ""),
+               0x10A7: HelperShape("real_trunc", 0, False, "")}
     call = bytes.fromhex("9a c9 10 ae 1b")
+    iconv = bytes.fromhex("9a a3 10 ae 1b")
+    imul = bytes.fromhex("9a 8f 10 ae 1b")
+    itrunc = bytes.fromhex("9a a7 10 ae 1b")
     # Head: immediate, variable, doubled, byte-fed, cbw-fed,
     # frame-local, value-param, and computed (push-ax) limits.
     imm = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
@@ -7574,6 +7598,21 @@ def test_random_head_and_tail_shapes():
                              0, set()))
     assert random_long_combine(stash, 0, helpers) == (
         "imm", 10, 20, ("mem", 0x1234), None, True, 26)
+    # Pushed-limit long combine (probe RNDAR Q05): a trunc
+    # pushed as the limit, the call combined 32-bit beside a
+    # second trunc.
+    pushed = list(disassemble(
+        bytes.fromhex("8b 46 1c 99") + iconv
+        + bytes.fromhex("b9 7e cd be cc cc bf cc 4c") + imul
+        + itrunc + bytes.fromhex("50") + call
+        + bytes.fromhex("31 d2 52 50") + bytes.fromhex("8b 46 1c 99")
+        + iconv + bytes.fromhex("b9 7f cd be cc cc bf cc 4c")
+        + imul + itrunc + bytes.fromhex("8b c8 8b da 8b 46 1c 99 "
+                                        "03 c1 13 d3 59 5b 03 c1 "
+                                        "13 d3"), 0, set()))
+    assert random_pushed_trunc_long(pushed, 0, helpers) == (
+        ("frame+", 0x1C), True, bytes.fromhex("7ecdcccccc4c"),
+        bytes.fromhex("7fcdcccccc4c"), 0, True, 84)
     par = list(disassemble(bytes.fromhex("8b 46 5e"), 0, set()))
     assert par is not None
     rev = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
@@ -7597,6 +7636,21 @@ def test_random_head_and_tail_shapes():
                            + bytes.fromhex("5a 03 c2"), 0, set()))
     assert random_two_call(two, 0, helpers)[:3] == (
         ("imm", 20, 0), ("imm", 10, 0), "add")
+    # Reversed two-call falsification (probe RNDAR A16/A17):
+    # `Random(20) + Random(10)` emits the 10-limit call first
+    # (right-first), and a bytefed second call (cbw widening)
+    # still parses.
+    rev = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
+                           + bytes.fromhex("50 b8 14 00 50") + call
+                           + bytes.fromhex("5a 03 c2"), 0, set()))
+    assert random_two_call(rev, 0, helpers)[:3] == (
+        ("imm", 10, 0), ("imm", 20, 0), "add")
+    bytetwo = list(disassemble(
+        bytes.fromhex("a0 54 00 98 50") + call
+        + bytes.fromhex("50 b8 0a 00 50") + call
+        + bytes.fromhex("5a 03 c2"), 0, set()))
+    assert random_two_call(bytetwo, 0, helpers)[:3] == (
+        ("cbwbyte", 0x54, 0), ("imm", 10, 0), "add")
     pusharg = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
                                + bytes.fromhex("50"), 0, set()))
     assert random_call_push(pusharg, 0, helpers) == ("imm", 10, 0,
@@ -13829,7 +13883,7 @@ def test_real_fed_numerator_parses_at_conversion():
         helpers, {}, "", {}, (), (), (0x1B00,), {}, {}, {}, 0x1BAE,
         -1, 0x1B00, 0x1B30, {}, {}, slots=slots)
     parses = _real_parses(ctx, body, 0)
-    assert ("Random(9) + 1", 6, 0) in parses
+    assert ("Random(9) + 1", 6, 2) in parses
 
 
 def test_real_operator_helpers_do_not_type_slots():
@@ -14284,13 +14338,16 @@ def test_scalar_unit_functions_leave_their_result_reload_to_tpc(
     TPC appends `mov ax, [bp-2]` / `mov al, [bp-1]` after a scalar
     function's statement part itself (probes FRW/FRB/FRWR in
     probes/py/funcreload_probe.py); keeping the original's reload
-    doubles it. OTCHLAN 0D57:66A7 ends `G := ...; mov [bp-2], ax`.
+    doubles it. OTCHLAN 0D57:P66A7 assigns its result straight
+    from the Random call (`P66A7 := Random(A0);`, probe RNDRES in
+    probes/py/randres_probe.py), so there is no trailing reload
+    to drop - the store IS the statement.
     """
     text = otchlan_bundle["TPD0D57.PAS"]
     head = "function P66A7(A0: Word): Word;"
     at = text.index(head, text.index("implementation"))
     body = text[at:text.index("\nend;\n", at)]
-    assert body.endswith("mov word ptr [bp - 2], ax\n  end;")
+    assert body.endswith("  P66A7 := Random(A0);")
 
 
 def test_randseed_constant_pair_is_one_longint_store(otchlan_bundle):

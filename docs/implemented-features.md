@@ -2882,9 +2882,13 @@ is the right operand). A long combine stashes the result 32-bit
 beside a widened side and spells the widening through
 `Integer()` (`A18 := Integer(A6) - (Random(20) + 20)`); a
 pushed `push ax` head feeds a call argument
-(`Delay(Random(9));`); a fed head feeds a trunc numerator; a
-stored result names the RandSeed halves
-(`LongInt(G00C4) := Random(5235);`). Nop-padded combines are
+(`Delay(Random(9));`); a fed head feeds a trunc numerator
+(`Trunc(X / (Random(9) + 1))`); a pushed-limit combine spells
+the whole trunc as the limit (`Random(Trunc(...))`); a stored
+result names the RandSeed halves (`LongInt(G00C4) :=
+Random(5235);`) or the Word function-result slot
+(`P66A7 := Random(A0);`, probe RNDRES in
+probes/py/randres_probe.py). Nop-padded combines are
 post-compile patches, not TPC output (probe rndnop_probe.py
 N1..N4): they keep raw BASM and no row matches across the holes.
 

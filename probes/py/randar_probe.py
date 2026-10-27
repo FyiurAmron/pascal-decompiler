@@ -15,7 +15,10 @@ the end assert every case compiled.
 Case naming: `R` real/standalone stores, `A` addend chains,
 `M` mul/div/mod, `B` both-sides/byte/frame/index sources,
 `C` conditions and calls, `T` trunc/real contexts,
-`S` RandSeed stores.
+`S` RandSeed stores. A16/A17 are the reversed two-call
+falsification: `Random(20)+Random(10)` must emit the 10-limit
+call first (right-first evaluation), and a bytefed second call
+must still lose.
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/randar_probe.py
 """
@@ -51,6 +54,8 @@ CASES = {
     "A07": "    G := Random(10) - V;\n",
     "A08": "    G := Random(V) - Random(10);\n",
     "A09": "    G := Random(10) + Random(20);\n",
+    "A16": "    G := Random(20) + Random(10);\n",
+    "A17": "    G := Random(10) + Random(ShortInt(B));\n",
     "A10": "    X := X + Random(10);\n",
     "A11": "    X := X - Random(10);\n",
     "A12": "    W := W + Random(10);\n",

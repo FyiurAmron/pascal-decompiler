@@ -10300,9 +10300,12 @@ and (25, 0) throughout and are omitted.
   `random_seed_store`, `random_feed_trunc`). Rows render them in
   units and the main body (rev-sub folded into the arith row;
   two-call keeps right-first order: the bytes-first head is
-  the right operand). Open follow-ups (TODO): reversed two-call
-  falsification probes, the Q01/Q04 fed-numerator forms, and
-  the `L2 := Random(A0)` depth-2 frame store. Nop-padded combines
+  the right operand). Follow-up work landed separately:
+  reversed two-call falsification probes (RNDAR A16/A17),
+  the Q01 fed-numerator form (`Trunc(X / (Random(9) + 1))`),
+  the pushed-limit long combine (`Random(Trunc(...))`,
+  `random_pushed_trunc_long`), and the result-slot store
+  (`P66A7 := Random(A0)`, probe RNDRES). Nop-padded combines
   stay raw (post-
   compile patches). OTCHLAN main 2856/5838, 0D57 +3 (Delay/
   RandSeed x2), 13ED +5 long combines, all segments exact;

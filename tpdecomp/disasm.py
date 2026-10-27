@@ -6724,6 +6724,228 @@ def random_long_combine(insns: List[Insn], index: int,
             len(ins.raw) for ins in insns[index:cwd_at + 3])
 
 
+def random_pushed_trunc_long(insns: List[Insn], index: int,
+                             helpers: Dict[int, HelperShape]
+                             ) -> Optional[Tuple]:
+    """(...) for long `M + Trunc(M * C1) + Random(Trunc(M * C0))`.
+
+    TPC pushes a whole `Trunc(...)` result as a Random limit and
+    combines the call 32-bit beside a second trunc (game 13ED
+    blocks `.2D8D/.2EA6/.2F11/.2F6B`, probe RNDAR Q04/Q05):
+    `Widen(M) ; int_to_real ; Const ; mul ; trunc ; push ax ;
+    call Random ; [inc|add addend] ; xor dx, dx ; push dx ;
+    push ax ; Widen(M) ; int_to_real ; Const ; mul ; trunc ;
+    mov cx, ax ; mov bx, dx ; Widen(M) ; add|sub ax, cx ;
+    adc|sbb dx, bx ; pop cx ; pop bx ; add|sub ax, cx ;
+    adc|sbb dx, bx`. All three widened leaves must name the
+    same cell (the probe covers the same-variable form).
+    Returns (ref, signed, const0, const1, addend, is_add, byte
+    length) with ref ("mem", off) / ("frame+", disp), consts
+    raw six-byte Reals, and is_add for the final combine.
+    Only named helpers match; any reloc in setup declines.
+    """
+    total = len(insns)
+
+    def hname(ins: Insn) -> Optional[str]:
+        if ins.mnemonic != "lcall" or ins.far_call is None:
+            return None
+        got = helpers.get(ins.far_call[1])
+        return got.name if got is not None else None
+
+    def widen(pos: int) -> Optional[Tuple[Tuple, bool, int]]:
+        if pos + 1 >= total:
+            return None
+        load, wide = insns[pos:pos + 2]
+        if load.reloc or load.mnemonic != "mov":
+            return None
+        raw = load.raw
+        ref: object = None
+        if len(raw) == 3 and raw[:1] == b"\xa1":
+            ref = ("mem", int.from_bytes(raw[1:3], "little"))
+        elif len(raw) == 3 and raw[:2] == b"\x8b\x46":
+            disp = int.from_bytes(raw[2:3], "little", signed=True)
+            if disp <= 0:
+                return None
+            ref = ("frame+", disp)
+        else:
+            return None
+        if wide.reloc:
+            return None
+        if wide.raw == b"\x99":
+            return ref, True, pos + 2
+        if wide.raw == b"\x31\xd2":
+            return ref, False, pos + 2
+        return None
+
+    def const(pos: int) -> Optional[Tuple[bytes, int]]:
+        if pos + 2 >= total:
+            return None
+        cx, si, di = insns[pos:pos + 3]
+        if cx.reloc or si.reloc or di.reloc:
+            return None
+        if len(cx.raw) != 3 or cx.raw[:1] != b"\xb9":
+            return None
+        if len(si.raw) != 3 or si.raw[:1] != b"\xbe":
+            return None
+        if len(di.raw) == 3 and di.raw[:1] == b"\xbf":
+            dival = int.from_bytes(di.raw[1:3], "little")
+        elif di.raw == b"\x31\xff":
+            dival = 0
+        else:
+            return None
+        cxval = int.from_bytes(cx.raw[1:3], "little")
+        sival = int.from_bytes(si.raw[1:3], "little")
+        raw = bytes([cxval & 0xFF, (cxval >> 8) & 0xFF,
+                     sival & 0xFF, (sival >> 8) & 0xFF,
+                     dival & 0xFF, (dival >> 8) & 0xFF])
+        return raw, pos + 3
+
+    def trunc_at(pos: int) -> Optional[int]:
+        if pos >= total:
+            return None
+        ins = insns[pos]
+        if hname(ins) != "real_trunc":
+            return None
+        return pos + 1
+
+    def int_to_real_at(pos: int) -> Optional[int]:
+        if pos >= total:
+            return None
+        ins = insns[pos]
+        if hname(ins) != "int_to_real":
+            return None
+        return pos + 1
+
+    def mul_at(pos: int) -> Optional[int]:
+        if pos >= total:
+            return None
+        ins = insns[pos]
+        if hname(ins) != "real_mul":
+            return None
+        return pos + 1
+
+    # Limit trunc: widen, convert, const, mul, trunc.
+    got = widen(index)
+    if got is None:
+        return None
+    ref, signed, pos = got
+    pos2 = int_to_real_at(pos)
+    if pos2 is None:
+        return None
+    gotc = const(pos2)
+    if gotc is None:
+        return None
+    const0, pos = gotc
+    pos2 = mul_at(pos)
+    if pos2 is None:
+        return None
+    pos2 = trunc_at(pos2)
+    if pos2 is None:
+        return None
+    pos = pos2
+    # Pushed limit into a bare-push Random head.
+    if pos + 1 >= total:
+        return None
+    push, call = insns[pos:pos + 2]
+    if push.reloc or push.raw != b"\x50":
+        return None
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "random_limit":
+        return None
+    pos += 2
+    addend = 0
+    while pos < total and not insns[pos].reloc \
+            and insns[pos].raw == b"\x40":
+        addend += 1
+        pos += 1
+    if pos < total and not insns[pos].reloc \
+            and insns[pos].mnemonic == "add" \
+            and len(insns[pos].raw) == 3 \
+            and insns[pos].raw[:1] == b"\x05":
+        addend += int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 1
+    # Stashed as a pushed dx:ax pair for the later long combine.
+    if pos + 2 >= total:
+        return None
+    zero, pdx, pax = insns[pos:pos + 3]
+    if zero.reloc or zero.raw != b"\x31\xd2":
+        return None
+    if pdx.reloc or pdx.raw != b"\x52":
+        return None
+    if pax.reloc or pax.raw != b"\x50":
+        return None
+    pos += 3
+    # Main trunc into cx:bx.
+    got = widen(pos)
+    if got is None:
+        return None
+    ref2, _, pos = got
+    if ref2 != ref:
+        return None
+    pos2 = int_to_real_at(pos)
+    if pos2 is None:
+        return None
+    gotc = const(pos2)
+    if gotc is None:
+        return None
+    const1, pos = gotc
+    pos2 = mul_at(pos)
+    if pos2 is None:
+        return None
+    pos2 = trunc_at(pos2)
+    if pos2 is None:
+        return None
+    pos = pos2
+    if pos + 1 >= total:
+        return None
+    movcx, movbx = insns[pos:pos + 2]
+    if movcx.reloc or movcx.raw != b"\x8b\xc8":
+        return None
+    if movbx.reloc or movbx.raw != b"\x8b\xda":
+        return None
+    pos += 2
+    # Minuend widen, first combine, pops, final combine.
+    got = widen(pos)
+    if got is None:
+        return None
+    ref3, _, pos = got
+    if ref3 != ref:
+        return None
+    if pos + 1 >= total:
+        return None
+    combine, carry = insns[pos:pos + 2]
+    if combine.reloc or combine.raw not in (b"\x03\xc1",
+                                            b"\x2b\xc1"):
+        return None
+    want = b"\x13\xd3" if combine.raw == b"\x03\xc1" \
+        else b"\x1b\xd3"
+    if carry.reloc or carry.raw != want:
+        return None
+    pos += 2
+    if pos + 3 >= total:
+        return None
+    popcx, popbx, combine2, carry2 = insns[pos:pos + 4]
+    if popcx.reloc or popcx.raw != b"\x59":
+        return None
+    if popbx.reloc or popbx.raw != b"\x5b":
+        return None
+    if combine2.reloc or combine2.raw not in (b"\x03\xc1",
+                                              b"\x2b\xc1"):
+        return None
+    want2 = b"\x13\xd3" if combine2.raw == b"\x03\xc1" \
+        else b"\x1b\xd3"
+    if carry2.reloc or carry2.raw != want2:
+        return None
+    if combine.raw != combine2.raw:
+        return None
+    pos += 4
+    return ref, signed, const0, const1, addend, \
+        combine.raw == b"\x03\xc1", sum(
+            len(ins.raw) for ins in insns[index:pos])
+
+
 def random_two_call(insns: List[Insn], index: int,
                     helpers: Dict[int, HelperShape]
                     ) -> Optional[Tuple]:
@@ -6743,7 +6965,8 @@ def random_two_call(insns: List[Insn], index: int,
             return None
         kind, value, doublings, computed, addend, callee, head_len = got
         if doublings or computed or callee != ("helper", "random_limit") \
-                or kind not in ("imm", "mem", "varpush"):
+                or kind not in ("imm", "mem", "varpush", "byte",
+                                "cbwbyte"):
             return None
         end = pos
         seen = 0

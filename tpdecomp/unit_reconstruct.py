@@ -42,6 +42,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_call, random_cond_cmp,
                       random_seed_store,
                       random_divmod, random_feed_trunc,
+                      random_pushed_trunc_long,
                       random_frame_call, random_index_use,
                       random_long_combine, random_long_rsub,
                       random_rev_sub, random_sub_call,
@@ -699,6 +700,10 @@ class _SpanCtx:
     # turns it off when raw asm still reserves deeper levels,
     # so the compiler's workspace cannot land where the rows
     # recorded theirs.
+    funct: Optional[str] = None
+    # this span's own result kind ("Word"/"Boolean"/... or
+    # None), computed by convert_span before the shapes run:
+    # result-slot rows stay dormant without one.
     frame_ws: List[int] = field(default_factory=lambda: [0])
     chain_temps: List[Tuple[int, int]] = field(default_factory=list)
     # string-expression workspace levels the committed rows
@@ -1451,9 +1456,10 @@ def _real_prec(ltext: str, lprec: int, op: str, rtext: str,
                rprec: int) -> Tuple[str, int]:
     """One binary Real expression, parenthesized to keep the tree."""
     prec = 1 if op in "*/" else 2
-    if lprec and lprec < prec:
+    if lprec and lprec > prec:
         ltext = f"({ltext})"
-    if rprec and rprec <= prec:
+    if rprec and (rprec > prec
+                  or (rprec == prec and op in "-/")):
         rtext = f"({rtext})"
     return (f"{ltext} {op} {rtext}", prec)
 
@@ -1507,7 +1513,11 @@ def _real_parses(ctx: _SpanCtx, insns: Sequence[Insn], pos: int,
                 and _real_helper(ctx, insns[end]) == "int_to_real":
             text = _fed_numer_text(ctx, fed[0], fed[1], fed[2])
             if text is not None:
-                cands.append((text, end + 1, 0))
+                # A fed addend is an outer `+ C` (probe RNDAR
+                # Q01): the numerator is a +-expression, not an
+                # atom, so it parenthesizes as a divisor.
+                cands.append((text, end + 1,
+                              2 if fed[2] else 0))
     reg = _real_reg_leaf(ctx, insns, pos, (0, 3, 2))
     if reg is not None:
         cands.append((reg[0], reg[1], 0))
@@ -5576,11 +5586,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_random_frame(pos):
         # `L := Random(N)` over a frame local (probe RF1 in
-        # probes/py/randframe_probe.py): the same call head and
+        # probes/py/randframe_probe.py), or `F := Random(N)`
+        # over the Word function-result slot (probe RNDRES in
+        # probes/py/randres_probe.py): the same call head and
         # addends as the global row, then a direct frame store.
         # The limit may be an immediate, a value parameter, a
         # global word, a frame local, or a byte cell (RNDAR
-        # battery); only the Random helper names.
+        # battery); only the Random helper names. A result-slot
+        # store (depth `temps`, one word above the string temps
+        # for a Word/Boolean result) is pad in the locals map,
+        # so it names through the function itself.
         first = instructions[pos]
         try:
             hit = random_frame_call(instructions, pos, ctx.helpers)
@@ -5591,12 +5606,33 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         depth, width, lkind, limit, addend, byte_length = hit
         entry = ctx.frame_locals.get(depth)
         if entry is None:
-            return "next"
-        if width == 2:
+            # The Word function-result slot is pad in the locals
+            # map (probe RNDRES in probes/py/randres_probe.py):
+            # it sits one word above the string temps and names
+            # through the function's own entry. Mirror
+            # convert_span's bookkeeping: string temps plus one
+            # word for a Word/Boolean result.
+            temps = frame_temp_bytes(ctx.slots)
+            if temps is None:
+                return "next"
+            if ctx.funct in ("Word", "Boolean"):
+                temps += 2
+            if ctx.funct not in ("Word", "Boolean") \
+                    or depth != temps or width != 2:
+                return "next"
+            span = max((s for s in ctx.spans
+                        if s <= first.addr), default=None)
+            name = ctx.entries.get(ctx.paragraph, {}).get(span) \
+                if span is not None else None
+            if name is None:
+                return "next"
+            entry = (name, "word")
+        if entry is not None and width == 2:
             if entry[1] not in ("word", "integer"):
                 return "next"
-        elif entry[1] not in ("byte", "shortint"):
-            return "next"
+        elif entry is not None:
+            if entry[1] not in ("byte", "shortint"):
+                return "next"
         if lkind == "imm":
             argument = str(limit)
         elif lkind == "local":
@@ -6182,6 +6218,73 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if len(statement) > _STATEMENT_CAP:
             return "next"
         stop = take(pos, comb_len + sink[3])
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_random_pushed_trunc(pos):
+        first = instructions[pos]
+        # `D := M + Trunc(M * C1) + Random(Trunc(M * C0))` long
+        # (game 13ED `.2D8D/.2EA6/.2F11/.2F6B`, probes RNDAR Q04
+        # and RNDLIM L1): a trunc pushed as the Random limit and
+        # the call combined 32-bit beside a second trunc (see
+        # `random_pushed_trunc_long`). The three widened leaves
+        # name one cell or the row declines. Weak like the
+        # other Random rows.
+        try:
+            got = random_pushed_trunc_long(instructions, pos,
+                                           ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        ref, signed, const0, const1, addend, is_add, \
+            push_len = got
+        if ref[0] == "mem":
+            side = ctx.variables.get(ref[1])
+            if side is None or side[1] not in ("word", "integer"):
+                return "next"
+            side_text = _var_text(ctx, ref[1], side)
+        else:
+            got_param = _value_param(ctx, ref[1])
+            if got_param is None or got_param[1].size != 2:
+                return "next"
+            side_text = got_param[0]
+            if got_param[1].typename == "Word":
+                side_text = f"Integer({side_text})"
+            elif not signed:
+                side_text = f"Word({side_text})"
+        try:
+            lit0 = _real_literal(const0)
+            lit1 = _real_literal(const1)
+        except Exception:
+            return "next"
+        base = f"Random(Trunc({side_text} * {lit0}))"
+        if addend:
+            base = f"({base} + {addend})"
+        symbol = "+" if is_add else "-"
+        statement = (f"{side_text} + Trunc({side_text} * {lit1}) "
+                     f"{symbol} {base}")
+        end = _walk_stop(instructions, pos, push_len)
+        if end is None:
+            return "next"
+        try:
+            sink = random_word_sink(instructions, end)
+        except Exception:
+            sink = None
+        if sink is None or sink[0] not in ("global", "far"):
+            return "next"
+        named = _random_sink_text(sink)
+        if named is None:
+            return "next"
+        target, _ = named
+        statement = f"  {target} := {statement};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = take(pos, push_len + sink[3])
         if stop is None:
             return "next"
         consumed.update(range(pos, stop))
@@ -8683,14 +8786,29 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             fed_text = _fed_numer_text(ctx, fed[0], fed[1], fed[2])
             if fed_text is None:
                 fed = None
-        fed_end = pos + fed[3] if fed is not None else -1
+        fed_end = _walk_stop(instructions, pos, fed[3]) \
+            if fed is not None else None
+        if fed_end is not None:
+            # The conversion itself is one past the fed region.
+            fed_end += 1
         parses = _real_parses(ctx, instructions, pos)
         if fed is not None:
             # The fed head opens a word call, not a Real
             # expression, so it never parses from `pos`
             # (probe randfeed_probe.py F1): the fed numerator
             # only parses from its own end at the conversion.
-            parses = [(fed_text, fed_end, 0)]
+            # A fed numerator inside a larger expression
+            # (probe RNDAR Q01: `Trunc(X / (Random(9) + 1))`)
+            # already parses through `_real_parses`, so the
+            # override only applies when the conversion is
+            # followed straight by the trunc (the F1 direct
+            # form).
+            if fed_end is None or fed_end >= len(instructions) \
+                    or _real_helper(
+                        ctx, instructions[fed_end]) != "real_trunc":
+                fed = None
+            else:
+                parses = [(fed_text, fed_end, 0)]
         for text, mid, trprec in parses:
             _ = trprec
             if mid >= len(instructions):
@@ -8753,12 +8871,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             fed_text = _fed_numer_text(ctx, fed[0], fed[1], fed[2])
             if fed_text is None:
                 fed = None
-        fed_end = pos + fed[3] if fed is not None else -1
+        fed_end = _walk_stop(instructions, pos, fed[3]) \
+            if fed is not None else None
+        if fed_end is not None:
+            # The conversion itself is one past the fed region.
+            fed_end += 1
         parses = _real_parses(ctx, instructions, pos)
         if fed is not None:
             # Like the store row: the fed numerator only parses
-            # from its own end at the conversion.
-            parses = [(fed_text, fed_end, 0)]
+            # from its own end at the conversion, and only for
+            # the direct form (see above).
+            if fed_end is None or fed_end >= len(instructions) \
+                    or _real_helper(
+                        ctx, instructions[fed_end]) != "real_trunc":
+                fed = None
+            else:
+                parses = [(fed_text, fed_end, 0)]
         for text, mid, _ in parses:
             if mid >= len(instructions):
                 continue
@@ -8984,6 +9112,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("random_two", attempt_random_two),
         ("random_long_rsub", attempt_random_long_rsub),
         ("random_long_combine", attempt_random_long_combine),
+        ("random_pushed_trunc", attempt_random_pushed_trunc),
         ("random_index", attempt_random_index),
         ("random_cond", attempt_random_cond),
         ("long_sub_call", attempt_long_sub_call),
@@ -12556,6 +12685,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                  array)]
     ctx = make_ctx(locals_map, frame_caps, body_start, body_end, slots)
     ctx.allow_temps = allow_temps
+    ctx.funct = funct
     shapes = _span_shapes(instructions, ctx)
     if shapes is not None and _frame_fors(shapes):
         # A `for` limit is a compiler temp at the frame bottom,

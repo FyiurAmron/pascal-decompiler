@@ -66,11 +66,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
   main's folded ds:1229 string table now declares at 0x1270
   (`array[1..5]`) and converts its prefix rows; only its main-body
   chunk uses wait for the body route.
-- Add reversed two-call probes (`Random(20)+Random(10)` must keep
-  byte order) before trusting the two-call render order.
-- Convert the Q01/Q04 fed-numerator forms (`Trunc(...)` with a
-  Random-fed numerator) and the `L2 := Random(A0)` depth-2 frame
-  store.
 - Heuristic: in a chain of < <= > >= comparisons or-ed or and-ed, sort them
   so that the > >= are grouped first and < <= are grouped last, assuming
   the same left-hand argument, e.g. instead of (current)
