@@ -10199,3 +10199,23 @@ and (25, 0) throughout and are omitted.
   site waits on converting the enclosing `for` (counter L516,
   byte limit at 0x305, body containing the Copy and the
   compare/Exit) so the limit slot is reserved first.
+- Frame UpCase stores 2026-10-27. Probe upcase_probe.py (UC1..UC5)
+  has pinned that a Char, a string index, a global Byte and a
+  frame Byte all lower to the same four instructions
+  (`mov al, X ; push ax ; call UpCase ; mov X, al`). The unit
+  `upcase` row only accepted the global-byte matcher arm, so the
+  frame-arm sites stayed asm. The row now resolves a frame depth
+  through the span's books: a direct Byte/ShortInt cell uses the
+  shared cast spelling, while a byte inside a named frame string
+  or a value-string parameter temp renders as its Char element.
+  Eleven sites convert (main 7, 0D57 1, 17C6 3):
+  `L264[1] := UpCase(L264[1]);`, `A0[1] := UpCase(A0[1]);`,
+  `L804[1] := UpCase(L804[1]);`, `L2596[1] := ...`. The two main
+  leftovers are an indexed global element whose store is a
+  non-canonical `mov dl, al` and the ds:0C39 char inside the
+  unspliced A803 pre-entry span. OTCHLAN main 2848/5904 ->
+  2855/5868 (32.7%), 0D57 2057/3437 -> 2058/3431, 17C6
+  873/1258 -> 878/1239, 13ED and 0CFB unchanged; all linked
+  segments exact, BOMBKI unchanged 2238/551, byte-perfect. Raw
+  bundle calls 430 -> 419 (main 250 -> 243, 0D57 77 -> 76,
+  17C6 28 -> 25).

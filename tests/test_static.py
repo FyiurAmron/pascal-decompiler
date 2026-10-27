@@ -14098,14 +14098,15 @@ def test_randomize_statement_rows(otchlan_bundle):
     assert otchlan_bundle["TPD0CFB.PAS"].count("        Randomize;") == 1
 
 
-def test_upcase_helper_and_global_sites(otchlan_bundle):
-    """System block 44 is UpCase, and global `X := UpCase(X)` sites convert.
+def test_upcase_helper_and_sites(otchlan_bundle):
+    """System block 44 is UpCase, and global/frame sites convert.
 
     The fingerprint holds the whole 16-byte body (no relocated word;
     probe probes/py/upcase_probe.py, the same bytes in a 7.01 link and
     the game's System). TPC gives a Char, a string index and a cast
     byte the same `mov al, X ; push ax ; call UpCase ; mov X, al`
-    (UC1..UC5), so the OTCHLAN ShortInt cells render through casts.
+    (UC1..UC5), so the OTCHLAN ShortInt cells render through casts
+    and a frame byte inside a named string renders as its element.
     """
     from tpdecomp.helpers import helper_shape
     body = bytes.fromhex("8bdc368a47043c6172063c7a77022c20")
@@ -14113,6 +14114,13 @@ def test_upcase_helper_and_global_sites(otchlan_bundle):
     text = otchlan_bundle["OTCHLAN.PAS"]
     # ds:0D39h is the first character of the string at 0D38h.
     assert "G0D38[1] := UpCase(G0D38[1]);" in text
+    # Frame string elements and a value-string parameter temp.
+    assert "  L264[1] := UpCase(L264[1]);" in text
+    assert "  A0[1] := UpCase(A0[1]);" in text
+    assert ("    L804[1] := UpCase(L804[1]);"
+            in otchlan_bundle["TPD0D57.PAS"])
+    assert ("  L2596[1] := UpCase(L2596[1]);"
+            in otchlan_bundle["TPD17C6.PAS"])
 
 
 def test_crt_patch_record_relocates_the_moved_code():

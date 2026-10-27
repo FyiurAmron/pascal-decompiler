@@ -6519,10 +6519,37 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     expr_names: Dict[int, Tuple[str, str]] = {}
     insn_list = list(instructions)
 
+    def _frame_upcase_text(depth: int) -> Optional[str]:
+        # A frame byte cell names itself through the shared cast
+        # spelling; a byte inside a named string (or a value-string
+        # parameter temp) is that string's char element, which is
+        # already a Char (probe upcase_probe.py UC2, the same bytes
+        # as the cast forms).
+        entry = ctx.frame_locals.get(depth)
+        if entry is not None and entry[1] in ("byte", "shortint"):
+            return upcase_text(entry)
+        best = None
+        for cell, (name, kind) in ctx.frame_locals.items():
+            if kind != "string":
+                continue
+            index = cell - depth
+            cap = min(ctx.frame_caps.get(cell, 0xFF), 255)
+            if 1 <= index <= cap and (best is None or cell < best[0]):
+                best = (cell, name, index)
+        for cell, name in ctx.param_temps.items():
+            index = cell - depth
+            if 1 <= index <= 255 and (best is None or cell < best[0]):
+                best = (cell, name, index)
+        if best is None:
+            return None
+        name = f"{best[1]}[{best[2]}]"
+        return f"  {name} := UpCase({name});"
+
     def attempt_upcase(pos):
-        # `X := UpCase(X)` over a global byte cell (probes UC1..UC5
-        # in probes/py/upcase_probe.py), shared with the main rows'
-        # former pre-entry arm through reconstruct.upcase_text.
+        # `X := UpCase(X)` over a global byte cell or a frame byte
+        # (probes UC1..UC5 in probes/py/upcase_probe.py), shared
+        # with the main rows' former pre-entry arm through
+        # reconstruct.upcase_text.
         from .reconstruct import upcase_text
         first = instructions[pos]
         if first.mnemonic != "mov" or first.reloc:
@@ -6531,12 +6558,18 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             hit = upcase_assign(insn_list, pos, ctx.helpers)
         except Exception:
             hit = None
-        if hit is None or hit[0] != "mem":
+        if hit is None:
             return "next"
-        entry = ctx.variables.get(hit[1])
-        statement = upcase_text(
-            None if entry is None
-            else (_var_text(ctx, hit[1], entry), entry[1]))
+        if hit[0] == "mem":
+            offset = hit[1]
+            entry = ctx.variables.get(offset)
+            statement = upcase_text(
+                None if entry is None
+                else (_var_text(ctx, offset, entry), entry[1]))
+        elif hit[0] == "frame":
+            statement = _frame_upcase_text(hit[1])
+        else:
+            return "next"
         if statement is None or len(statement) > _STATEMENT_CAP:
             return "next"
         stop = take(pos, hit[2])

@@ -2866,6 +2866,20 @@ sites across four units. A converted call can split a large asm
 block at its label, letting the surrounding jump render as a
 `goto`/`jmp` to that Pascal label (the ledger holds).
 
+## Frame UpCase stores (TP 7.0)
+
+`X := UpCase(X)` compiles to the same four-instruction shape for a
+global byte, a frame byte, a string character and a cast byte
+(probe upcase_probe.py UC1..UC5). The unit `upcase` row already
+resolved named global bytes; it now also resolves a frame depth
+through the frame books: a direct Byte/ShortInt cell uses the
+shared cast spelling, and a byte inside a named frame string or a
+value-string parameter temp renders as that string's element
+(`L264[1] := UpCase(L264[1]);`, `A0[1] := UpCase(A0[1]);`).
+Eleven game sites convert in the source units. An indexed global
+element whose store is a non-canonical `mov dl, al`, and a global
+character inside the unspliced A803 pre-entry span, remain raw.
+
 ## Far string parameter arms (TP 7.0)
 
 `les di, [bp+N] ; push es ; push di` is a string address arm
