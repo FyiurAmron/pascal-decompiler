@@ -2903,6 +2903,21 @@ def test_str_num_call_shapes():
     assert got[0] == ("mem", False, "local", 0x201, 1)
     assert got[1] == ("lea", 0x40E)
     assert str_num_call(cbw[1:], 0, helpers) is None
+    # A value parameter rides a positive stack offset (game
+    # PREFIX_17 A0: Byte and 0D57 A0/A1: Word).
+    param_byte = [Insn(0, bytes.fromhex("8a4604"), "mov",
+                       "al, byte ptr [bp + 4]")] + cbw[1:]
+    got = str_num_call(param_byte, 0, helpers)
+    assert got is not None
+    assert got[0] == ("mem", False, "param", 4, 1)
+    param_word = [Insn(0, bytes.fromhex("8b4608"), "mov",
+                       "ax, word ptr [bp + 8]"),
+                  Insn(3, bytes.fromhex("31d2"), "xor", "dx, dx"),
+                  Insn(5, b"\x52", "push", "dx"),
+                  Insn(6, b"\x50", "push", "ax")] + long[2:4] + long[4:]
+    got = str_num_call(param_word, 0, helpers)
+    assert got is not None
+    assert got[0] == ("mem", False, "param", 8, 2)
     # Integer global plus cdq (probe S2).
     cdq = [Insn(0, bytes.fromhex("a15c00"), "mov",
                 "ax, word ptr [0x5c]"),
@@ -2979,6 +2994,21 @@ def test_str_num_renders_conversion_call():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert shapes.flats[0x200][1] == ["  Str(L201, L40E);"]
+
+
+def test_str_num_renders_param_values(otchlan_bundle):
+    """A value parameter feeds Str without a local copy.
+
+    TPD_CODE_PREFIX_17 pushes its Byte A0 through
+    `xor dx, dx`; 0D57:P6846/P6912 push Word parameters the same
+    way. The row matches the slot type against the unsigned
+    reading and renders `Str(A0, L1838)` / `Str(A1, L256)`.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "  Str(A0, L1838);" in main
+    assert "  Str(A0, L258);" in host
+    assert "  Str(A1, L256);" in host
 
 
 def test_text_file_arm_frame_reads():

@@ -10219,3 +10219,20 @@ and (25, 0) throughout and are omitted.
   segments exact, BOMBKI unchanged 2238/551, byte-perfect. Raw
   bundle calls 430 -> 419 (main 250 -> 243, 0D57 77 -> 76,
   17C6 28 -> 25).
+- Str value parameters 2026-10-27. The `str_of_long` matcher
+  already accepted a global or frame-local word/byte value, but
+  not a value parameter: the game's `Str(A0, L1838)` (main
+  PREFIX_17, Byte A0) and 0D57:P6846/P6912 (`Str(A0, L258)`,
+  `Str(A1, L256)`, Word parameters) load from `[bp+4]`/`[bp+6]`/
+  `[bp+8]` with `xor dx, dx`. The matcher now returns a `param`
+  space for a positive stack offset; the row resolves it through
+  `_value_param` and requires the slot's declared type to agree
+  with the unsigned reading, so a Char or signed slot declines.
+  The 0D57 frame partition now also names L256 (the string at
+  bp-0x100) instead of leaving it pad, because a committed
+  statement references it; the frame size and every linked byte
+  stay identical. OTCHLAN main 2855/5868 -> 2856/5853 (32.8%),
+  0D57 2058/3431 -> 2060/3405, 13ED and 17C6 unchanged, 0CFB
+  unchanged; all linked segments exact, BOMBKI unchanged
+  2238/551, byte-perfect. Raw bundle calls 419 -> 416 (main
+  243 -> 242, 0D57 76 -> 74); str_of_long 22 -> 19.

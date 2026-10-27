@@ -4426,6 +4426,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 var = ctx.variables.get(ident)
                 if var is not None and var[1] == want:
                     value_text = f"{ctx.prefix}{var[0]}"
+            elif space == "param":
+                # A value parameter rides its caller stack word;
+                # the zero/sign extension in the bytes decides
+                # the unsigned reading, so the slot must agree.
+                got_param = _value_param(ctx, ident)
+                if got_param is not None \
+                        and str(got_param[1].typename).lower() == want:
+                    value_text = got_param[0]
             else:
                 entry = ctx.frame_locals.get(ident)
                 if entry is not None and entry[1] == want:

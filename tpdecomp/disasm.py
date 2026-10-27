@@ -2796,7 +2796,7 @@ def str_num_call(insns: List[Insn], index: int,
     dx:ax. Only the default width converts; relocated
     setups stay bytes. Value returns ("long", hi, lo) or
     ("mem", signed, space, id, size) with space in
-    {"global", "local"} and size in {1, 2}; dest returns
+    {"global", "local", "param"} and size in {1, 2}; dest returns
     the str_chain_arm (kind, val) with kind in {"mov",
     "lea"} - kinds and capacities resolve at the row.
     """
@@ -2828,14 +2828,16 @@ def str_num_call(insns: List[Insn], index: int,
                 disp = int.from_bytes(load.raw[2:3], "little",
                                       signed=True)
                 if disp < 0:
-                    space = "local"
-                    ident = -disp
+                    space, ident = "local", -disp
+                elif disp > 0:
+                    space, ident = "param", disp
             elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
                 disp = int.from_bytes(load.raw[2:4], "little",
                                       signed=True)
                 if disp < 0:
-                    space = "local"
-                    ident = -disp
+                    space, ident = "local", -disp
+                elif disp > 0:
+                    space, ident = "param", disp
             if space is not None:
                 value = ("mem", False, space, ident, 1)
                 pos += 5
@@ -2860,15 +2862,17 @@ def str_num_call(insns: List[Insn], index: int,
                 disp = int.from_bytes(load.raw[2:3], "little",
                                       signed=True)
                 if disp < 0:
-                    space = "local"
-                    ident = -disp
+                    space, ident = "local", -disp
+                elif disp > 0:
+                    space, ident = "param", disp
             elif signed is not None and load.raw[:2] == b"\x8b\x86" \
                     and len(load.raw) == 4:
                 disp = int.from_bytes(load.raw[2:4], "little",
                                       signed=True)
                 if disp < 0:
-                    space = "local"
-                    ident = -disp
+                    space, ident = "local", -disp
+                elif disp > 0:
+                    space, ident = "param", disp
             if space is not None:
                 value = ("mem", signed, space, ident, 2)
                 pos += 4

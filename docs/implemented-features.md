@@ -1320,8 +1320,11 @@ in probes/py/str124e_probe.py: probe head bytes
 identical to game OTCHLAN 0x124E; BOMBKI links no
 Str); framed, `retf 0xc`. `Str(v, s)` rows render
 LongInt global pairs plus zero/sign-extended words
-and cbw bytes (game 15D4/2F8B) through globals and
-frame locals with assign-style capacity checks.
+and cbw bytes (game 15D4/2F8B) through globals,
+frame locals and value parameters (the positive
+`[bp+N]` load names the slot, and the slot type must
+agree with the unsigned reading: `Str(A0, L1838)`,
+`Str(A1, L256)`) with assign-style capacity checks.
 
 ## Unit-side file variables (TP 7.0)
 
