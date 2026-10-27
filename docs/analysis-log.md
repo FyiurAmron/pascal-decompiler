@@ -10048,3 +10048,43 @@ and (25, 0) throughout and are omitted.
   exact; BOMBKI unchanged 2238/551, byte-perfect. Raw System calls
   stay 535 (main 284, 0D57 109, 13ED 95, 17C6 47; 0CFB 1), since
   these rows convert unit calls, not System helpers.
+- Standalone Delete statements 2026-10-27. Probe
+  insertdelete_probe.py compiles Insert and Delete over open and
+  sized strings and pins both helpers: `Insert(Source, Dest,
+  Index)` is one far source arm, one far destination arm, the
+  destination maxlen and the index (game 0BB3h, TP 7.01 05E2h),
+  while `Delete(Dest, Index, Count)` is one far destination arm
+  and the index/count words (game 0C12h, TP 7.01 0641h). The old
+  `str_insert` fingerprint claimed the Insert core; the bounded
+  copy core now owns that name alone and the statement cores are
+  `str_insert_stmt`/`str_delete`. TPD_CODE_PREFIX_04's tail
+  (`Insert(L65E[L2], ...)` followed by `Delete(L332, 1, 1)`)
+  shows these 0A84/0C12 uses are a string assignment and a
+  Delete, not Insert; 13 Delete statements convert across the
+  main, 0D57, 13ED and 17C6. A second gap was the Copy chain's
+  definer: a scaled table element had no rendering in the
+  `copyfn` part, so `L514 := Copy(G1270[L257].F0000, 1, 4)`
+  stayed bytes; the folded 1-based record base now resolves
+  through `_table_source_text`. OTCHLAN main 2791/6168 ->
+  2797/6119 (31.4%), 0D57 1984/3739 -> 2006/3681, 13ED
+  842/1795 -> 845/1769, 17C6 844/1455 -> 845/1447; all linked
+  segments exact, BOMBKI unchanged 2238/551, byte-perfect. Raw
+  bundle calls 536 -> 521 (main 284 -> 279: three Deletes and
+  one Copy pair; 0D57 109 -> 103; 13ED 95 -> 92; 17C6 47 -> 46).
+- Far string parameter arms 2026-10-27. A string assignment
+  whose source or destination is a `var string` parameter lowers
+  through the same two-arm bounded-copy core with a `les di,
+  [bp+N] ; push es ; push di` arm instead of a `lea`/`mov` one
+  (probe insertdelete_probe.py's AS1 sibling and the 0D57:573
+  body). `str_chain_arm` and `lea_str_assign` now return the arm
+  as kind `ptr`, `_far_string_param` resolves the parameter name
+  from the span's recovered slots (any string slot as a source -
+  a value string is read through its caller pointer - and only
+  `is_var` slots as destinations), and the chain/assignment rows
+  render both sides. Nine 0A84 assignments convert (`A2 := A1`
+  and the two `A0 := A1`/`A1 := A0` pairs in TPD_CODE_PREFIX_1F).
+  OTCHLAN main 2797/6119 -> 2801/6091 (31.5%), 0D57 2006/3681
+  -> 2018/3626; 13ED 845/1769, 17C6 845/1447 and 0CFB 77/162
+  unchanged, all linked segments exact, BOMBKI unchanged
+  2238/551, byte-perfect. Raw bundle calls 521 -> 512 (main
+  279 -> 276, 0D57 103 -> 97).

@@ -1523,12 +1523,12 @@ def _pre_entry_unit_scan(data, analysis):
     # locals, probes/py/nearframe_probe.py) adds the spans whose only
     # shapes needed their locals named.
     ("OTCHLAN.EXE", 39,
-     [0x0005, 0x00B1, 0x013A, 0x04E2, 0x095B, 0x0A41, 0x130D, 0x14DE,
-      0x1AD5, 0x2440, 0x288C, 0x30E2, 0x3255, 0x35D2, 0x389D, 0x396E,
-      0x3D40, 0x3EED, 0x40B0, 0x486F, 0x4919, 0x4CBD, 0x6B23, 0x76D7,
-      0x7A33, 0x7D85, 0x7E85, 0x7F44, 0x8172, 0x899E, 0x8BBA, 0x8DE0,
-      0x9029, 0x92BA, 0x9537, 0x9B08, 0xA803],
-     {("no-native-shape", 1), ("literal-run-owned-elsewhere", 1)}),
+     [0x0005, 0x00B1, 0x013A, 0x0399, 0x04E2, 0x095B, 0x0A41, 0x130D,
+      0x14DE, 0x1AD5, 0x2440, 0x288C, 0x30E2, 0x3255, 0x35D2, 0x389D,
+      0x396E, 0x3D40, 0x3EED, 0x40B0, 0x486F, 0x4919, 0x4CBD, 0x6B23,
+      0x76D7, 0x7A33, 0x7D85, 0x7E85, 0x7F44, 0x8172, 0x899E, 0x8BBA,
+      0x8DE0, 0x9029, 0x92BA, 0x9537, 0x9B08, 0xA803],
+     {("literal-run-owned-elsewhere", 1)}),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
                                   rejected, bombki_analysis,
@@ -2293,6 +2293,37 @@ def test_lea_str_arm_and_assign_shapes():
     at = {i.addr: n for n, i in enumerate(flat)}
     assert lea_str_assign(flat, at[0x14C6], real_helpers) == (
         "lit", 5204, "lea", 768, 0xFF, 20)
+
+
+def test_lea_str_assign_far_param_arm():
+    """`les di, [bp+N]` arms name a far string parameter.
+
+    A `var string` parameter's four-byte slot holds the caller's
+    far pointer; `les di, [bp+N] ; push es ; push di` is an
+    address arm for it (probe strstmt_probe.py T2, varstr_probe.py
+    for the type identity). The assignment rows resolve the
+    parameter name from the span's recovered slots.
+    """
+    from tpdecomp.disasm import lea_str_assign, str_chain_arm
+    from tpdecomp.helpers import HelperShape
+    frame = [Insn(0, bytes.fromhex("8dbe00fe"), "lea",
+                  "di, [bp - 0x200]"),
+             Insn(4, b"\x16", "push", "ss"),
+             Insn(5, b"\x57", "push", "di")]
+    ptr = [Insn(6, bytes.fromhex("c47e06"), "les",
+                "di, ptr [bp + 6]"),
+           Insn(9, b"\x06", "push", "es"),
+           Insn(10, b"\x57", "push", "di")]
+    tail = [Insn(11, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(14, b"\x50", "push", "ax"),
+            Insn(15, bytes.fromhex("9a840aae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0xA84))]
+    helpers = {0xA84: HelperShape("str_insert", 10, False, "")}
+    assert str_chain_arm(ptr, 0) == ("ptr", 6, 5)
+    assert lea_str_assign(frame + ptr + tail, 0, helpers) == (
+        "lea", 0x200, "ptr", 6, 0xFF, 20)
+    assert lea_str_assign(ptr + frame + tail, 0, helpers) == (
+        "ptr", 6, "lea", 0x200, 0xFF, 20)
 
 
 def test_param_copy_sequence_drops():
@@ -6773,6 +6804,42 @@ def test_file_call_rows(otchlan_bundle):
     assert "  Close(G2D3A);" in unit
 
 
+def test_delete_statement_rows(otchlan_bundle):
+    """Standalone `Delete(Dest, Index, Count)` statements convert.
+
+    Probe insertdelete_probe.py pins the helper (game 0C12h):
+    one far destination arm plus the index and count words, then
+    the core. The game deletes from frame strings, globals and
+    `var string` slots; the row renders all three.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  Delete(L332, 1, 1);" in main
+    assert "  Delete(L332, 1, L3);" in main
+    assert "    Delete(A0, L513, 1);" in main
+    unit = otchlan_bundle["TPD0D57.PAS"]
+    assert "  Delete(A0, 1, L262);" in unit
+    assert "  Delete(A1, 1, L516);" in unit
+    assert "  Delete(L514, 1, L541);" in unit
+    assert "    Delete(L768, 1, 1);" in otchlan_bundle["TPD13ED.PAS"]
+    assert "Delete(L1282, 1, 1);" in otchlan_bundle["TPD17C6.PAS"]
+
+
+def test_far_param_string_assign_rows(otchlan_bundle):
+    """`les di, [bp+N]` arms name far string parameters.
+
+    Probe strstmt_probe.py T2 and varstr_probe.py: a `var string`
+    parameter's pointer slot is a far destination arm, and a
+    value string read through its slot is a far source. The
+    assignment rows resolve both through the span's recovered
+    slots, producing `A0 := A1`, `A1 := A0` and `A2 := A1`.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  A0 := A1;" in main
+    assert "  A1 := A0;" in main
+    unit = otchlan_bundle["TPD0D57.PAS"]
+    assert "  A2 := A1;" in unit
+
+
 def test_frame_array_read_rows(otchlan_bundle):
     """OTCHLAN's frame string arrays render as declared arrays.
 
@@ -6820,6 +6887,9 @@ def test_folded_string_table_rows(otchlan_bundle):
     assert "  G1270[L257].F0000 := '****';" in main
     assert "  if G1270[L1].F0000 = '****' then goto L090D;" in main
     assert "  WriteLn(L256, G1270[L292].F0000);" in main
+    # A Copy chain reads the folded element (the copy core's
+    # source is a scaled table arm, see attempt_expr_chain).
+    assert "  L514 := Copy(G1270[L257].F0000, 1, 4);" in main
 
 
 def test_close_call_shapes(bombki_analysis):
@@ -6857,6 +6927,37 @@ def test_close_call_shapes(bombki_analysis):
             if got is not None:
                 sites.append(got)
     assert sites == [(0x7E, 15), (0x7E, 15)]
+
+
+def test_delete_call_shapes():
+    """`Delete(Dest, Index, Count)` parses its three arms.
+
+    Probe insertdelete_probe.py pins the game's delete core
+    (0C12h): a far destination arm, then pushed index and count
+    words. Frame and global destinations and immediate, local
+    and widened-byte word operands all resolve.
+    """
+    from tpdecomp.disasm import delete_call, disassemble
+    from tpdecomp.helpers import HelperShape
+    helpers = {0xC12: HelperShape("str_delete", 8, True, "")}
+    frame = bytes.fromhex("8dbedafe1657b8010050b8030050"
+                          "9a120cae1b")
+    insns = disassemble(frame, 0, set())
+    got = delete_call(insns, 0, helpers)
+    assert got == ("lea", 0x126, "imm", 1, "imm", 3, len(frame))
+    glob = bytes.fromhex("bf50001e57ffb6e0ff8a46f030e450"
+                         "9a120cae1b")
+    insns = disassemble(glob, 0, set())
+    got = delete_call(insns, 0, helpers)
+    assert got == ("mov", 0x50, "local", 0x20,
+                   "adj", ("local", 0x10, 0, "byte"), len(glob))
+    literal = bytes.fromhex("bf00000e57b8010050b8010050"
+                            "9a120cae1b")
+    insns = disassemble(literal, 0, set())
+    assert delete_call(insns, 0, helpers) is None
+    other = {0xC12: HelperShape("str_copy", 10, False, "")}
+    insns = disassemble(frame, 0, set())
+    assert delete_call(insns, 0, other) is None
 
 
 def test_assign_reset_rewrite_call_shapes(bombki_analysis):
@@ -8607,8 +8708,9 @@ def test_no_bare_gotos_in_reconstruction(
     # `if G1270[L1].F0000 = '****' then goto L090D;`).
     # The cross-unit call rows convert 0C's initialisation block
     # whole, whose `jmp L3087` escapes the converted region and adds
-    # one more bare goto.
-    assert count(otchlan_text) == 88
+    # one more bare goto. The folded-table Copy chain rebuilds
+    # 0005's prefix loop head, whose entry jump remains a bare goto.
+    assert count(otchlan_text) == 89
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -10869,7 +10971,7 @@ def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
 
 
 def test_helper_shapes_bombki_system():
-    """Entry-shape catalog: 21 runtime helpers by body fingerprint.
+    """Entry-shape catalog: 25 runtime helpers by body fingerprint.
 
     Offsets move per program (block linking) but bodies do not;
     5 of the original 7 verify byte-identically in small tp70 fixtures
@@ -10891,7 +10993,8 @@ def test_helper_shapes_bombki_system():
     system = parse_mz(data).image[0x1C71 * 16:0x1D49 * 16]
     found = shape_offsets(system)
     assert {s.name for s in found.values()} == {
-        "str_eq", "str_insert", "str_copy", "str_append",
+        "str_eq", "str_insert", "str_insert_stmt", "str_delete",
+        "str_copy", "str_append",
         "str_copy_fn", "str_of_char",
         "file_assign", "file_open_reset",
         "file_open_rewrite",
@@ -10901,6 +11004,10 @@ def test_helper_shapes_bombki_system():
         "text_read_int", "file_close", "long_mul", "long_div"}
     assert found[0x9D7].pops == 8 and not found[0x9D7].framed
     assert found[0x900].pops == 10 and not found[0x900].framed
+    assert found[0xA2F].name == "str_insert_stmt"
+    assert found[0xA2F].pops == 12 and found[0xA2F].framed
+    assert found[0xA8E].name == "str_delete"
+    assert found[0xA8E].pops == 8 and found[0xA8E].framed
     assert found[0x2E6].pops == 8 and not found[0x2E6].framed
     assert found[0x369].pops == 4 and found[0x369].framed
     assert found[0x369].name == "file_open_rewrite"

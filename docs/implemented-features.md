@@ -2781,6 +2781,36 @@ compiler's workspace and the original frame agree byte-for-byte;
 without the retry a tail `Copy` rebuilt its result at bp-318h
 where the source had bp-218h.
 
+## Standalone Delete statements (TP 7.0)
+
+Probe insertdelete_probe.py pins `Delete(Dest, Index, Count)`
+as one far destination arm plus two pushed words and the
+delete core (game 0C12h, TP 7.01 0641h). `Insert(Source, Dest,
+Index)` uses a separate core (game 0BB3h, TP 7.01 05E2h) whose
+first far arm is the source, so the helper table names both
+(`str_insert_stmt`, `str_delete`) and the bounded copy core
+`str_insert` (0A84h) no longer claims Insert sites. The unit
+renderer's `delete` row resolves frame, global and far
+`var string` destinations with immediate or cell-backed index
+and count words; 13 game sites render (`Delete(L332, 1, 1)`,
+`Delete(A0, 1, L262)`, `Delete(L514, 1, L541)`). A `Copy` chain
+whose source is a scaled string-table element resolves in the
+copyfn part too: `L514 := Copy(G1270[L257].F0000, 1, 4)` folds
+the 1-based record base through `_table_source_text`.
+
+## Far string parameter arms (TP 7.0)
+
+`les di, [bp+N] ; push es ; push di` is a string address arm
+for a far parameter slot (probe strstmt_probe.py T2). A value
+string is read through its caller pointer; a `var string` slot
+is a write destination and needs `is_var` identity (probe
+varstr_probe.py). `str_chain_arm` and `lea_str_assign` return
+the arm as kind `ptr`, `_far_string_param` resolves the name
+from the span's recovered slots, and the chain/assignment rows
+use it for sources and destinations: `A2 := A1`, `A0 := A1`,
+`A1 := A0`. A `var string` destination requires the open-string
+maxlen 0xFF; a sized slot would need a named type alias.
+
 ## Probe archive
 
 - The archived compiler probes under `probes/py/` pass a full

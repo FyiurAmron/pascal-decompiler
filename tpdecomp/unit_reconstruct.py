@@ -27,7 +27,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       far_slot_ptr_load, far_slot_random, far_slot_store,
                       far_slot_write_group,
                       bytefed_cond, call_with_args, check_then_body,
-                      close_call, trivial_call,
+                      close_call, delete_call, trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
                       len_cond, les_ptr_load, lea_str_arm, lea_str_assign,
                       local_cmp_cond, long_arith_assign, long_cond,
@@ -1011,6 +1011,29 @@ def _far_param_name(ctx: _SpanCtx, depth: int) -> Optional[str]:
     for index, slot in enumerate(ctx.slots):
         if slot.offset == depth and slot.is_var:
             return param_slot_name(index)
+    return None
+
+
+def _far_string_param(ctx: _SpanCtx, depth: int,
+                      var_only: bool = False) -> Optional[str]:
+    """String parameter name for a far pointer slot at `depth`.
+
+    A `les di, [bp+N]` arm names the parameter whose four-byte
+    far pointer sits at that caller stack slot: any string slot
+    can be read through it (a value parameter is read through
+    its caller pointer when it is not copied), while a write
+    destination must be a `var string` slot - TPC copies a value
+    string into a frame temp before assigning to it.
+    """
+    from .reconstruct import param_slot_name
+    for index, slot in enumerate(ctx.slots):
+        if slot.offset != depth or slot.typename != "string" \
+                or getattr(slot, "is_link", False) \
+                or getattr(slot, "is_result", False):
+            continue
+        if var_only and not slot.is_var:
+            continue
+        return param_slot_name(index)
     return None
 
 
@@ -3898,6 +3921,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             dest = _ptr_table_text(ctx, dst, maxlen)
             if dest is None:
                 return "next"
+        elif dst_kind == "ptr":
+            # A far `var string` parameter is an open string.
+            if maxlen != 0xFF:
+                return "next"
+            dest = _far_string_param(ctx, dst, var_only=True)
+            if dest is None:
+                return "next"
         else:
             resolved = _frame_string(dst)
             if resolved is None:
@@ -3909,7 +3939,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for part in parts:
             if part[0] == "copyfn":
                 _, src, idx, cnt = part
-                src_text = _str_src_text(src[0], src[1])
+                if src[0] == "table":
+                    # A scaled string-table element as the
+                    # Copy source (folded 1-based record arrays
+                    # rebase here).
+                    src_text = _table_source_text(ctx, src)
+                else:
+                    src_text = _str_src_text(src[0], src[1])
                 idx_text = _index_text(idx[0], idx[1])
                 cnt_text = _index_text(cnt[0], cnt[1])
                 if src_text is None or idx_text is None \
@@ -4442,6 +4478,39 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             found.elses[first.addr] = tail
         return ("commit", stop)
 
+    def attempt_delete(pos):
+        # `Delete(Dest, Index, Count);` over the far destination
+        # arm and two pushed words (probe insertdelete_probe.py).
+        # The destination resolves like a string source (named
+        # frame local/temp or global string); index and count use
+        # the Copy operand spellings. The destination capacity
+        # never enters the statement.
+        first = instructions[pos]
+        try:
+            hit = delete_call(instructions, pos, ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        dst_kind, dst, ikind, ival, ckind, cval, length = hit
+        dst_text = _str_src_text(dst_kind, dst)
+        index_text = _index_text(ikind, ival)
+        count_text = _index_text(ckind, cval)
+        if dst_text is None or index_text is None \
+                or count_text is None:
+            return "next"
+        statement = (f"  Delete({dst_text}, {index_text}, "
+                     f"{count_text});")
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = take(pos, length)
+        if stop is None:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_str_assign(pos):
         first = instructions[pos]
         try:
@@ -4570,6 +4639,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return f"{ctx.prefix}{var[0]}"
         if kind == "ptable":
             return _ptr_table_text(ctx, val)
+        if kind == "ptr":
+            return _far_string_param(ctx, val)
         resolved = _frame_string(val)
         if resolved is None:
             return None
@@ -4629,6 +4700,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             source = _ptr_table_text(ctx, src)
             if source is None:
                 return "next"
+        elif src_kind == "ptr":
+            source = _far_string_param(ctx, src)
+            if source is None:
+                return "next"
         else:
             resolved = _frame_string(src)
             if resolved is None:
@@ -4642,6 +4717,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             dest = f"{ctx.prefix}{var[0]}"
         elif dst_kind == "ptable":
             dest = _ptr_table_text(ctx, dst, maxlen)
+            if dest is None:
+                return "next"
+        elif dst_kind == "ptr":
+            # A far `var string` parameter is an open string.
+            if maxlen != 0xFF:
+                return "next"
+            dest = _far_string_param(ctx, dst, var_only=True)
             if dest is None:
                 return "next"
         else:
@@ -7621,6 +7703,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("long_if", attempt_long_if),
         ("long_far", attempt_long_far),
         ("str_assign", attempt_str_assign),
+        ("delete", attempt_delete),
         ("str_far_assign", attempt_str_far_assign),
         ("lea_assign", attempt_lea_assign),
         ("indexed_assign", attempt_indexed_assign),

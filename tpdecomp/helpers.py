@@ -52,8 +52,14 @@ _SHAPES: List[tuple] = [
     ("fc8bdc8cda36c5770836c47f04ac268a", "str_eq", 8, False,
      "string equality: two far pointers, flags result, bare jne follows"),
     ("fc8bdc8cda36c5770a36c47f06368b4f", "str_insert", 10, False,
-     "bounded string copy core: S := const (probes ASGSTR/MIXU) and the"
-     " Insert(src, dst, index) core (probe CC1)"),
+     "bounded string copy core: S := const and S := var (probes"
+     " ASGSTR/MIXU); Insert/Delete use the separate cores below"),
+    ("558bec81ec0002837e06017d05c74606", "str_insert_stmt", 12, True,
+     "Insert(Source, Dest, Index): far source, far destination,"
+     " destination maxlen, index (probe insertdelete_probe.py)"),
+    ("558bec81ec0002837e06007e5c837e08", "str_delete", 8, True,
+     "Delete(Dest, Index, Count): far destination, index, count"
+     " (probe insertdelete_probe.py)"),
     ("33d28bdc1e36c47f0836c57704fc33c0", "file_assign", 8, False,
      "Assign(f, name): file-record setup (probes CC2A/B/C)"),
     ("bab2d7eb03bab3d7558becc47e06268b", "file_open_rewrite", 4, True,

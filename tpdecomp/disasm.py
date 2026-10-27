@@ -1304,16 +1304,18 @@ def lea_str_assign(insns: List[Insn], index: int,
     """(src kind, src, dst kind, dst, maxlen, length) for lea assigns.
 
     Item 6 statement catalog. Insert-assign shapes with a
-    frame-tier arm (probes T2 in probes/py/strstmt_probe.py
-    for arm order): two address
+    frame-tier or far-parameter arm (probes T2 in
+    probes/py/strstmt_probe.py for arm order): two address
     arms - each a literal (`mov di ; push cs ; push di`), a
-    near variable (`mov di ; push ds ; push di`), or a local
-    (`lea di ; push ss ; push di`, see lea_str_arm) - plus
-    `mov ax, maxlen ; push ax` plus the bounded-copy call.
+    near variable (`mov di ; push ds ; push di`), a local
+    (`lea di ; push ss ; push di`, see lea_str_arm), or a far
+    `var string` parameter (`les di, [bp+N] ; push es ; push
+    di`) - plus `mov ax, maxlen ; push ax` plus the
+    bounded-copy call.
     The first arm reads as the source, the second as the
-    destination; at least one arm is frame-tier (all-near
-    shapes belong to str_const_assign). The copy helper
-    matches by fingerprint.
+    destination; at least one arm is frame-tier or a far
+    parameter (all-near shapes belong to str_const_assign). The
+    copy helper matches by fingerprint.
     """
     if index >= len(insns):
         return None
@@ -1342,6 +1344,18 @@ def lea_str_assign(insns: List[Insn], index: int,
             if got is not None:
                 arms.append(("lea", got[0]))
                 pos += 3
+            elif first.mnemonic == "les" and not first.reloc \
+                    and first.raw[:2] == b"\xc4\x7e" \
+                    and len(first.raw) == 3 \
+                    and second.raw == b"\x06" and not second.reloc \
+                    and third.raw == b"\x57" and not third.reloc:
+                # A far `var string` parameter arm.
+                depth = int.from_bytes(first.raw[2:3], "little",
+                                       signed=True)
+                if depth <= 0:
+                    return None
+                arms.append(("ptr", depth))
+                pos += 3
             else:
                 # A pointer table field is a far destination
                 # arm (`Tab[I]^.Name := local`).
@@ -1352,7 +1366,7 @@ def lea_str_assign(insns: List[Insn], index: int,
                 arms.append(("ptable",
                              ("ptable",) + part[1:] + (field,)))
                 pos += armlen
-    if all(kind != "lea" for kind, _ in arms):
+    if all(kind not in ("lea", "ptr") for kind, _ in arms):
         return None
     if pos + 3 > len(insns):
         return None
@@ -1370,7 +1384,7 @@ def lea_str_assign(insns: List[Insn], index: int,
     length = sum(len(ins.raw) for ins in insns[index:pos + 2]) \
         + len(call.raw)
     (src_kind, src), (dst_kind, dst) = arms
-    if all(kind != "lea" for kind, _ in arms):
+    if all(kind not in ("lea", "ptr") for kind, _ in arms):
         # All-near shapes belong to str_const_assign (and a
         # future var-to-var row, probe T2 in
         # probes/py/strstmt_probe.py).
@@ -1429,9 +1443,10 @@ def str_chain_arm(insns: List[Insn], index: int
     Item 6 statement catalog. One address operand for the
     string-expression rows (see str_expr_chain): a literal
     (`mov di ; push cs ; push di`), a near variable (`mov di
-    ; push ds ; push di`), or a frame address (`lea di ;
-    push ss ; push di`, see lea_str_arm). Any relocated
-    instruction stays bytes.
+    ; push ds ; push di`), a frame address (`lea di ;
+    push ss ; push di`, see lea_str_arm), or a far `var
+    string` parameter (`les di, [bp+N] ; push es ; push di`).
+    Any relocated instruction stays bytes.
     """
     if index + 3 > len(insns):
         return None
@@ -1452,6 +1467,15 @@ def str_chain_arm(insns: List[Insn], index: int
     if got is not None:
         depth, length = got
         return ("lea", depth, length)
+    if not first.reloc and first.mnemonic == "les" \
+            and first.raw[:2] == b"\xc4\x7e" and len(first.raw) == 3 \
+            and second.raw == b"\x06" and not second.reloc \
+            and third.raw == b"\x57" and not third.reloc:
+        # A far `var string` parameter: the slot holds the
+        # pointer (`les di, [bp+N] ; push es ; push di`).
+        depth = int.from_bytes(first.raw[2:3], "little", signed=True)
+        if depth > 0:
+            return ("ptr", depth, len(first.raw) + 2)
     return None
 
 
@@ -1552,6 +1576,66 @@ def word_push_arg(insns: List[Insn], index: int
         return ("adj", (space, ident, adjust, kind), length,
                 pos + 1 - index)
     return None
+
+
+def delete_call(insns: List[Insn], index: int,
+                helpers: Dict[int, HelperShape]
+                ) -> Optional[Tuple[str, int, str, int, str, int, int]]:
+    """(dst kind, dst, index kind, index, count kind, count, length).
+
+    `Delete(Dest, Index, Count)` lowers to one far destination
+    arm and two pushed words, then the delete core (probe
+    insertdelete_probe.py: source order is index then count).
+    The destination arm is a frame string (`lea di, [bp-D] ;
+    push ss ; push di`) or a near variable (`mov di, off ;
+    push ds ; push di`); a literal destination never occurs.
+    The words use the shared word_push_arg forms (immediates,
+    frame locals with byte widening, globals). Any relocated
+    setup or an unrecognized core stays bytes.
+    """
+    if index >= len(insns):
+        return None
+    pos = index
+    first = insns[pos]
+    if first.mnemonic == "lea" and not first.reloc:
+        got = lea_str_arm(insns, pos)
+        if got is None:
+            return None
+        dst_kind, dst = "lea", got[0]
+        pos += 3
+    elif first.mnemonic == "mov" and not first.reloc \
+            and first.raw[:1] == b"\xbf" and len(first.raw) == 3 \
+            and pos + 2 < len(insns) \
+            and insns[pos + 1].raw == b"\x1e" \
+            and not insns[pos + 1].reloc \
+            and insns[pos + 2].raw == b"\x57" \
+            and not insns[pos + 2].reloc:
+        dst_kind = "mov"
+        dst = int.from_bytes(first.raw[1:3], "little")
+        pos += 3
+    else:
+        return None
+    got = word_push_arg(insns, pos)
+    if got is None:
+        return None
+    index_kind, index_value, _, count = got
+    pos += count
+    got = word_push_arg(insns, pos)
+    if got is None:
+        return None
+    count_kind, count_value, _, amount = got
+    pos += amount
+    if pos >= len(insns):
+        return None
+    call = insns[pos]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_delete":
+        return None
+    length = sum(len(insns[k].raw) for k in range(index, pos + 1))
+    return (dst_kind, dst, index_kind, index_value,
+            count_kind, count_value, length)
 
 
 def str_expr_def(insns: List[Insn], index: int,

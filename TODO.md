@@ -21,7 +21,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
   same string/table/low-table layouts as units and render
   cross-unit calls against the callee's recovered slots and
   frame string-array elements as arguments (OTCHLAN main
-  2791/6168, 31.2%). The text/file I/O family now shares one file
+  2801/6091, 31.5%). The text/file I/O family now shares one file
   arm (data-segment or frame-local Text) across Write, ReadLn,
   Read and numeric Read rows, accepts bare `WriteLn` and sized
   string destinations, and reads unsigned Word/Byte writes
@@ -38,42 +38,57 @@ Behavior should be documented in: `docs/implemented-features.md`.
   as a call argument (`TPD_CODE_PREFIX_02/03`,
   `TPD0D57.TPDR0D57`), while the P47F5 call still targets an
   open `var string` slot a sized element cannot satisfy
-  (probe varstr_probe.py) and the `str_insert`/char sites
-  stay raw. The Val family
+  (probe varstr_probe.py). Standalone `Delete` statements now
+  render (13 sites across the main and three units; probe
+  insertdelete_probe.py), and a `Copy` chain reads a folded
+  table element (`L514 := Copy(G1270[L257].F0000, 1, 4)`).
+  Far string parameters now serve as assignment arms
+  (`les di, [bp+N] ; push es ; push di`, values read through
+  the caller pointer and `var` slots written): `A2 := A1`,
+  `A0 := A1`, `A1 := A0`. The `str_insert`/char sites stay raw.
+  The Val family
   renders `Val(S, V, Code)` in every decoded unit and in the main
   pre-entry spans (40 of 45 sites), with the code/value word cells
   carved from filler by Val evidence; the five leftovers have
   compiler query-temp sources (a Copy/Insert chain or `str_of_char`
-  temp). Next: a standalone `Insert`/`Delete` row for the unit
-  renderer (the 0A84/0C12 tails in TPD_CODE_PREFIX_04), then
+  temp). Next: the 0A84 copy-core assignments that have no plain
+  frame/global pair (the `Length(S)` index deletes, near-shell
+  bodies whose frames are not modeled yet), then
   the frame array P47F5 call once a capacity-typed `var string`
   parameter has a declaration spelling (a named type shared by
   the array element and the parameter; probe varstr_probe.py
   VS5/VS7), OTCHLAN 013A (a chain temp
-  the original placed one level deeper), 0399 (no native shape),
-  288C/A803 (unit emit), 13E0 (run owned elsewhere), BOMBKI
+  the original placed one level deeper), 0399 (the scan converts
+  it, the splice cost still declines), 13E0 (run owned
+  elsewhere), BOMBKI
   073C/36F4; then the remaining main-only rows go as each
   procedure moves.
-- Finish the main `str_insert` family: 45 sites left after the
-  pre-entry capacity and low-table work. The 22 tail copies whose
-  `Copy` source indexes the ds:1229 string table laid over G1150's
-  bytes need an owner name for that table (the var model still
-  declares G1150, so `_table_source_text` has no table variable);
-  then 3 near-variable destinations, 2 frame-to-near, 2 table-index
-  sources into near cells, and the branch-guarded shapes.
+- Finish the `str_insert` (0A84h bounded-copy) family: 45 sites
+  left (8 global, 36 frame, 1 indexed). `Copy` chains read
+  folded table elements
+  (`L514 := Copy(G1270[L257].F0000, 1, 4)`), and `lea`/`les`
+  arms render frame, global and far-parameter pairs
+  (`A2 := A1`, `A0 := A1`, `A1 := A0`). The 30 chain tails and
+  8 unshaped sites wait on the near-shell frame partitions and
+  their destination capacities; the 7 plain pairs are 3
+  frame->global and 1 frame->ptr in those spans, 2 main-body
+  literal->global (the literal pool lives in the body), and 1
+  frame->frame array-element copy (`L332 := L65E[L2]`).
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle
-  (OTCHLAN main 284 of 535 across the four source units) must
+  (OTCHLAN main 276 of 512 across the four source units) must
   become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
-  by helper in `docs/analysis-log.md` (2026-10-26): str_eq 81,
-  str_insert 55, io_check 34, int_to_real 31, str_append 30,
-  real_trunc 27, random_limit 27, text_write_str 23, ?0C12 22,
-  str_of_long 22, str_copy_fn 21, text_writeln 17, text_readln 17,
-  ?115E 17, real_mul 16, str_copy 15, upcase 13, text_read_str 12,
-  real_div 12, val_core 5 (535 total: main 284, 0D57 109, 13ED 95,
-  17C6 47). The four file helpers leave the census
+  by helper in `docs/analysis-log.md` (2026-10-27): str_eq 81,
+  str_insert 45, int_to_real 31, str_append 30, real_trunc 27,
+  random_limit 27, str_of_long 22, text_write_str 21,
+  str_copy_fn 20, ?115E 18, text_readln 17, real_mul 16,
+  str_copy 15, text_writeln 15, upcase 13, text_read_str 12,
+  real_div 12, str_delete 9, text_write_long 8, str_of_char 7,
+  val_core 5 (512 total: main 276, 0D57 97, 13ED 92, 17C6 46,
+  0CFB 1; io_check 34, counted after its opener). The four
+  file helpers leave the census
   except three unchecked `{$I-}` opens. Three structural blockers
   own most sites: the var model declaring strings with byte
   references inside them as byte cells
