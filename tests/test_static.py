@@ -6846,12 +6846,18 @@ def test_delete_statement_rows(otchlan_bundle):
     assert "  Delete(L332, 1, 1);" in main
     assert "  Delete(L332, 1, L3);" in main
     assert "    Delete(A0, L513, 1);" in main
+    # The last-character idiom spells the index as the
+    # destination's own length byte.
+    assert "if L512 = ' ' then Delete(A0, Length(A0), 1);" in main
     unit = otchlan_bundle["TPD0D57.PAS"]
     assert "  Delete(A0, 1, L262);" in unit
     assert "  Delete(A1, 1, L516);" in unit
     assert "  Delete(L514, 1, L541);" in unit
+    assert "  Delete(L272, Length(L272), 1);" in unit
     assert "    Delete(L768, 1, 1);" in otchlan_bundle["TPD13ED.PAS"]
     assert "Delete(L1282, 1, 1);" in otchlan_bundle["TPD17C6.PAS"]
+    assert ("  Delete(L770, Length(L770), 1);"
+            in otchlan_bundle["TPD17C6.PAS"])
 
 
 def test_far_param_string_assign_rows(otchlan_bundle):

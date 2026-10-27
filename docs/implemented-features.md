@@ -2817,8 +2817,13 @@ first far arm is the source, so the helper table names both
 `str_insert` (0A84h) no longer claims Insert sites. The unit
 renderer's `delete` row resolves frame, global and far
 `var string` destinations with immediate or cell-backed index
-and count words; 13 game sites render (`Delete(L332, 1, 1)`,
-`Delete(A0, 1, L262)`, `Delete(L514, 1, L541)`). A `Copy` chain
+and count words, and spells a byte loaded at the destination
+string's base as its own `Length` (`Delete(L770,
+Length(L770), 1)`, the last-character idiom); 16 game sites
+render (`Delete(L332, 1, 1)`, `Delete(A0, 1, L262)`,
+`Delete(L514, 1, L541)`). The `Length` spelling stays scoped to
+Delete: a chain row that used it could move the string workspace
+(see the P5A97 note under frame sizing). A `Copy` chain
 whose source is a scaled string-table element resolves in the
 copyfn part too: `L514 := Copy(G1270[L257].F0000, 1, 4)` folds
 the 1-based record base through `_table_source_text`.

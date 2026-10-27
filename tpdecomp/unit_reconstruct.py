@@ -3548,10 +3548,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ctx.param_temps[depth] = name
         return ("commit", stop)
 
-    def _index_text(kind: str, val: int) -> Optional[str]:
+    def _index_text(kind: str, val: int,
+                    length_ok: bool = False) -> Optional[str]:
         # Copy index/count operand spelling: immediates
         # spell numerically, frame locals and globals
-        # resolve through word/integer names.
+        # resolve through word/integer names. With
+        # `length_ok`, a byte loaded at a named string's
+        # base spells that string's Length (the Delete
+        # family; a chain row must not use it, see the
+        # workspace note).
         if kind == "imm":
             return str(val)
         if kind == "local":
@@ -3564,13 +3569,23 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if space == "local":
                 entry = ctx.frame_locals.get(ident)
                 if entry is None or entry[1] != cell:
-                    return None
-                name = entry[0]
+                    if not length_ok or cell != "byte":
+                        return None
+                    resolved = _frame_string(ident)
+                    if resolved is None:
+                        return None
+                    name = f"Length({resolved[1]})"
+                else:
+                    name = entry[0]
             else:
                 var = ctx.variables.get(ident)
                 if var is None or var[1] != cell:
-                    return None
-                name = f"{ctx.prefix}{var[0]}"
+                    if not length_ok or var is None \
+                            or var[1] != "string" or cell != "byte":
+                        return None
+                    name = f"Length({ctx.prefix}{var[0]})"
+                else:
+                    name = f"{ctx.prefix}{var[0]}"
             if adjust > 0:
                 return f"{name} + {adjust}"
             if adjust < 0:
@@ -4761,8 +4776,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         dst_kind, dst, ikind, ival, ckind, cval, length = hit
         dst_text = _str_src_text(dst_kind, dst)
-        index_text = _index_text(ikind, ival)
-        count_text = _index_text(ckind, cval)
+        index_text = _index_text(ikind, ival, length_ok=True)
+        count_text = _index_text(ckind, cval, length_ok=True)
         if dst_text is None or index_text is None \
                 or count_text is None:
             return "next"

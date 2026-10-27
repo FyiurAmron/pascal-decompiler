@@ -10236,3 +10236,21 @@ and (25, 0) throughout and are omitted.
   unchanged; all linked segments exact, BOMBKI unchanged
   2238/551, byte-perfect. Raw bundle calls 419 -> 416 (main
   243 -> 242, 0D57 76 -> 74); str_of_long 22 -> 19.
+- Length-index Delete statements 2026-10-27. The last-character
+  idiom `Delete(S, Length(S), 1)` loads the index byte from the
+  destination string's own base (`mov al, [bp-N]; xor ah, ah;
+  push ax`). `_index_text` only named byte cells in its `adj`
+  operand, so the three plain frame/global sites stayed asm.
+  The resolver takes a `length_ok` flag now (Delete passes it,
+  chain rows do not: a chain's `Length` count can move the string
+  workspace, see the P5A97 note) and spells the byte at a named
+  string's base as `Length(S)`, local or global. The sites render
+  `Delete(L770, Length(L770), 1)`, `Delete(L272, Length(L272),
+  1)` and `if L512 = ' ' then Delete(A0, Length(A0), 1);`. The
+  0D57 and 17C6 spans also stop splitting their asm at the delete
+  label, so one jump each becomes a Pascal label jump. OTCHLAN
+  main 2856/5853 -> 2855/5842 (32.8%), 0D57 2060/3405 ->
+  2062/3395, 17C6 878/1239 -> 880/1231, 13ED and 0CFB
+  unchanged; all linked segments exact, BOMBKI unchanged
+  2238/551, byte-perfect. Raw bundle calls 416 -> 413 (main
+  242 -> 241, 0D57 74 -> 73, 17C6 25 -> 24); str_delete 7 -> 4.

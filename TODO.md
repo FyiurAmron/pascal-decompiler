@@ -21,7 +21,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
   same string/table/low-table layouts as units and render
   cross-unit calls against the callee's recovered slots and
   frame string-array elements as arguments (OTCHLAN main
-  2856/5853, 32.8%). The text/file I/O family now shares one file
+  2855/5842, 32.8%). The text/file I/O family now shares one file
   arm (data-segment or frame-local Text) across Write, ReadLn,
   Read and numeric Read rows, accepts bare `WriteLn` and sized
   string destinations, and reads unsigned Word/Byte writes
@@ -63,7 +63,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
   carved from filler by Val evidence; the four leftovers have
   compiler query-temp sources (a Copy/Insert chain or `str_of_char`
   temp). Next: the 0A84 copy-core assignments that have no plain
-  frame/global pair (the `Length(S)` index deletes, near-shell
+  frame/global pair (near-shell
   bodies whose frames are not modeled yet; 0D57:P5A97's
   `Copy(A1, L516, Length(A0))` also waits on converting the
   enclosing byte-limit `for`, whose 2-byte limit temp TPC must
@@ -92,7 +92,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle
-  (OTCHLAN main 242 of 416 across the four source units) must
+  (OTCHLAN main 241 of 413 across the four source units) must
   become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
   by helper in `docs/analysis-log.md` (2026-10-27): str_insert 41,
@@ -100,9 +100,9 @@ Behavior should be documented in: `docs/implemented-features.md`.
   str_of_long 19, text_write_str 21, str_copy_fn 16,
   random_limit 19, text_readln 17, real_mul 16, str_copy 14,
   text_writeln 15, upcase 2, text_read_str 12, real_div 12,
-  str_delete 7, text_write_long 8, str_of_char 7, val_core 4,
+  str_delete 4, text_write_long 8, str_of_char 7, val_core 4,
   text_write_char 5, ?0530 3, text_read_int 4, ?0116 4
-  (416 total: main 242, 0D57 74, 13ED 75, 17C6 25, 0CFB 0;
+  (413 total: main 241, 0D57 73, 13ED 75, 17C6 24, 0CFB 0;
   io_check 34, counted after its opener). The four
   file helpers leave the census
   except three unchecked `{$I-}` opens. Three structural blockers
