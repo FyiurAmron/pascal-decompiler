@@ -18,8 +18,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
   (BOMBKI 17/19, OTCHLAN 36/39 main procedures), `--only-main` emits
   the bundle's main file, the main-only rows the bundle no longer
   reached are deleted, and the main's pre-entry spans resolve the
-  same string/table/low-table layouts as units (OTCHLAN main
-  2717/7381, 26.9%). The text/file I/O family now shares one file
+  same string/table/low-table layouts as units and render
+  cross-unit calls against the callee's recovered slots and
+  frame string-array elements as arguments (OTCHLAN main
+  2791/6168, 31.2%). The text/file I/O family now shares one file
   arm (data-segment or frame-local Text) across Write, ReadLn,
   Read and numeric Read rows, accepts bare `WriteLn` and sized
   string destinations, and reads unsigned Word/Byte writes
@@ -32,19 +34,26 @@ Behavior should be documented in: `docs/implemented-features.md`.
   filelocal_probe.py); only three `{$I-}` unchecked opens stay
   raw. Frame string arrays now declare and convert their ReadLn
   rows (`L65E: array[1..14] of string[80]`, probe
-  framearray_probe.py); the nine remaining element arms in
-  TPD_CODE_PREFIX_04 pass elements as call arguments and to
-  `str_insert`, so they still pool. The Val family
+  framearray_probe.py); four element arms now pass `L65E[L2]`
+  as a call argument (`TPD_CODE_PREFIX_02/03`,
+  `TPD0D57.TPDR0D57`), while the P47F5 call still targets an
+  open `var string` slot a sized element cannot satisfy
+  (probe varstr_probe.py) and the `str_insert`/char sites
+  stay raw. The Val family
   renders `Val(S, V, Code)` in every decoded unit and in the main
   pre-entry spans (40 of 45 sites), with the code/value word cells
   carved from filler by Val evidence; the five leftovers have
   compiler query-temp sources (a Copy/Insert chain or `str_of_char`
-  temp). Next: the frame string-array element arms used as call
-  arguments or `str_insert` destinations (nine in
-  TPD_CODE_PREFIX_04), OTCHLAN 013A (a chain temp the original
-  placed one level deeper), 0399 (no native shape), 288C/A803
-  (unit emit), 13E0 (run owned elsewhere), BOMBKI 073C/36F4; then
-  the remaining main-only rows go as each procedure moves.
+  temp). Next: a standalone `Insert`/`Delete` row for the unit
+  renderer (the 0A84/0C12 tails in TPD_CODE_PREFIX_04), then
+  the frame array P47F5 call once a capacity-typed `var string`
+  parameter has a declaration spelling (a named type shared by
+  the array element and the parameter; probe varstr_probe.py
+  VS5/VS7), OTCHLAN 013A (a chain temp
+  the original placed one level deeper), 0399 (no native shape),
+  288C/A803 (unit emit), 13E0 (run owned elsewhere), BOMBKI
+  073C/36F4; then the remaining main-only rows go as each
+  procedure moves.
 - Finish the main `str_insert` family: 45 sites left after the
   pre-entry capacity and low-table work. The 22 tail copies whose
   `Copy` source indexes the ds:1229 string table laid over G1150's
@@ -55,7 +64,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle
-  (OTCHLAN main 293 of 544 across the four source units) must
+  (OTCHLAN main 284 of 535 across the four source units) must
   become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
   by helper in `docs/analysis-log.md` (2026-10-26): str_eq 81,
@@ -70,10 +79,24 @@ Behavior should be documented in: `docs/implemented-features.md`.
   references inside them as byte cells
   (`probes/py/strelem_probe.py`: element spellings are
   byte-neutral), compiler query temps feeding statement sources,
-  and frame string-array elements passed as call arguments. The
+  and sized `var string` actuals (a sized element cannot satisfy
+  an open `var string` slot; probe varstr_probe.py). The
   main's folded ds:1229 string table now declares at 0x1270
   (`array[1..5]`) and converts its prefix rows; only its main-body
   chunk uses wait for the body route.
+- Heuristic: in a chain of < <= > >= comparisons or-ed or and-ed, sort them
+  so that the > >= are grouped first and < <= are grouped last, assuming
+  the same left-hand argument, e.g. instead of (current)
+```
+  if (A0 < A1 * 0.01) and (A0 > 0) then A2 := 'muska ';
+  if (A0 < A1 * 0.02) and (A0 >= A1 * 0.01) then A2 := 'zahacza o ';
+```
+  emit
+```
+  if (A0 > 0) and (A0 < A1 * 0.01) then A2 := 'muska ';
+  if (A0 >= A1 * 0.01) and (A0 < A1 * 0.02) then A2 := 'zahacza o ';
+```
+  (common order for sequential comparisons: low-to-high)
 - Add a `slow` ratchet test: per-segment size delta and masked diffs
   may only go down.
 - Close the whole-image diff and gate on raw equality.

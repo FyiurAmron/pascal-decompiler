@@ -5549,13 +5549,15 @@ def call_with_args(insns: List[Insn], index: int,
     `push word ptr [...]`); a far-pointer arg is a
     `mov`/`lea` setup plus `push seg` plus `push off`; a
     scaled string-table element is the `str_table_arm`
-    sequence through its `push ds ; push di`. Bare
+    sequence through its `push ds ; push di`; a scaled frame
+    string-array element is the `frame_array_arm` sequence
+    through its `lea di, [bp+di-D] ; push ss ; push di`. Bare
     `push reg` with no setup in this window never matches
     (the value is computed earlier - a renderer cannot name
     it). The call target must be a located span start, and
     the pushed total must equal its `ret N` (from
     `ret_bytes`). Returns per-arg (kind, push_count,
-    start_offset) with kind "word"/"far"/"table",
+    start_offset) with kind "word"/"far"/"table"/"frame",
     push_count 1/2, and start_offset the setup position -
     plus the total byte length from the first setup through
     the call.
@@ -5654,6 +5656,20 @@ def call_with_args(insns: List[Insn], index: int,
                              for k in range(index, pos + 1))
                 return key, args, length
             return None
+        # Scaled frame string-array element (probe
+        # framearray_probe.py): the index load through `mul`,
+        # `mov di, ax`, and the folded `lea di, [bp+di-D]`, then
+        # the frame far arm `push ss ; push di`. The caller names
+        # `A[i]` through the frame array model.
+        frame_arm = frame_array_arm(insns, pos)
+        if frame_arm is not None and pos + frame_arm[3] + 2 <= total:
+            seg, off = insns[pos + frame_arm[3]:pos + frame_arm[3] + 2]
+            if seg.raw == b"\x16" and not seg.reloc \
+                    and off.raw == b"\x57" and not off.reloc:
+                args.append(("frame", 2, pos))
+                pushed += 4
+                pos += frame_arm[3] + 2
+                continue
         # Scaled table-element arg: the same DS far arm a
         # string expression source uses (str_table_arm).
         if not shapes_only:

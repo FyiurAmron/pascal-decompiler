@@ -3738,9 +3738,10 @@ def test_chain_live_temp_declines():
 
     A trailing address-take of the accumulator slot
     observes the chain value as the variable's - the
-    chain pools to BASM instead of converting. The run
-    claims the literal (noted during rendering) with no
-    stray range over it, isolating the row verdict.
+    chain pools to BASM instead of converting. The failed
+    row rolls its literal note back, so the run pools the
+    record through a dead statement, isolating the row
+    verdict from the literal bookkeeping.
     """
     from tpdecomp.disasm import Insn
     from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
@@ -3751,7 +3752,7 @@ def test_chain_live_temp_declines():
                Insn(0x32F, bytes.fromhex("57"), "push", "di")])
     record = {0x42: b"*"}
     ctx = _SpanCtx(
-        helpers, {}, "", record, (0x42,),
+        helpers, {0x50: ("S", "string")}, "", record, (0x42,),
         (), (0x300,), {}, {}, {}, None, -1, 0x300,
         end, {}, {},
         frame_locals={0x300: ("LT", "string"),
@@ -3759,6 +3760,8 @@ def test_chain_live_temp_declines():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert 0x300 not in shapes.flats
+    assert shapes.order == []
+    assert shapes.pool == ["  if False then S := '*';"]
 
 
 def test_str_repeat_tolerates_forward_exit():
@@ -6785,6 +6788,21 @@ def test_frame_array_read_rows(otchlan_bundle):
     assert "  L692: array[1..4] of string[8];" in main
 
 
+def test_frame_array_elements_as_call_args(otchlan_bundle):
+    """A frame string-array element passes as a far string argument.
+
+    `call_with_args` recognizes the `frame_array_arm` plus its
+    `push ss ; push di` and `_param_arg_text` names the element
+    through the declared array. The game passes `L65E[L2]` to the
+    main's own procedures and to the unit routine (probe
+    framearray_probe.py pins the element lowering).
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  TPD_CODE_PREFIX_03(L65E[L2]);" in main
+    assert "  TPD_CODE_PREFIX_02(L65E[L2]);" in main
+    assert "  TPD0D57.TPDR0D57(L65E[L2]);" in main
+
+
 def test_folded_string_table_rows(otchlan_bundle):
     """The main's folded ds:1229 string table converts as [1..5].
 
@@ -8587,7 +8605,10 @@ def test_no_bare_gotos_in_reconstruction(
     # more. The folded string table (0x1270) converts three entry
     # transfers and one guard into gotos (four loop entries and
     # `if G1270[L1].F0000 = '****' then goto L090D;`).
-    assert count(otchlan_text) == 87
+    # The cross-unit call rows convert 0C's initialisation block
+    # whole, whose `jmp L3087` escapes the converted region and adds
+    # one more bare goto.
+    assert count(otchlan_text) == 88
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -9772,10 +9793,10 @@ def test_chunk_funcall_shapes(otchlan_bundle):
               if ins.addr == 0x3181)
     assert long_sub_call_assign(group, at, helpers)[0] == 0x58A8
     main = otchlan_bundle["OTCHLAN.PAS"]
-    for line in ("G5888 := P66A7(2) + 16;",
-                 "G1048 := P66A7(100);",
-                 "G0302 := P66A7(2);",
-                 "G0C12 := P66A7(35) + 70;",
+    for line in ("G5888 := TPD0D57.P66A7(2) + 16;",
+                 "G1048 := TPD0D57.P66A7(100);",
+                 "G0302 := TPD0D57.P66A7(2);",
+                 "G0C12 := TPD0D57.P66A7(35) + 70;",
                  "G58A8 := G58A8 - P66A7(100);"):
         assert line in main
     # Ten since A803 converts whole (`B0C08 := P66A7(20) + 50`).
@@ -10208,7 +10229,7 @@ def test_otchlan_main_var_section(otchlan_bundle):
     assert "\nvar\n" in main
     assert "  F0052: array[0..53] of Byte;" in main
     assert "  F0088: array[0..79] of Byte;" in main
-    assert "  G5888 := P66A7(2) + 16;" in main
+    assert "  G5888 := TPD0D57.P66A7(2) + 16;" in main
 
 def test_otchlan_host_declares_the_unowned_gap(otchlan_bundle):
     """The host declares the gap no unit owns.
@@ -12473,14 +12494,50 @@ def test_param_arg_caller_local_string():
         lea, 0, slot, {}, {}, "", [],
         {0x406: ("L406", "word")}) is None
     assert _param_arg_text(
-        lea, 0, ParamSlot(6, 4, False, "pointer", None, False,
+        lea, 0, ParamSlot(6, 4, False, "Pointer", None, False,
                           False), {}, {}, "", [],
-        {0x406: ("L406", "string")}) is None
+        {0x406: ("L406", "string")}) == "@L406"
     mov = [Insn(0, bytes.fromhex("bf3412"), "mov", "di, 0x1234"),
            Insn(3, b"\x16", "push", "ss"),
            Insn(4, b"\x57", "push", "di")]
     assert _param_arg_text(mov, 0, slot, {}, {}, "", [],
                            {0x406: ("L406", "string")}) is None
+
+
+def test_param_arg_var_string_identity():
+    """A `var string` actual must itself be an open string.
+
+    Probe varstr_probe.py VS1: passing `string[80]` to `var S:
+    string` is Error 26, so a sized global or frame local declines
+    and the call stays BASM; an open actual (no evidence) still
+    names. Value string slots accept sized actuals.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _param_arg_text
+    var_slot = ParamSlot(6, 4, True, "string", None)
+    value_slot = ParamSlot(6, 4, False, "string", None)
+    lea = [Insn(0, bytes.fromhex("8dbefafb"), "lea",
+                "di, [bp - 0x406]"),
+           Insn(4, b"\x16", "push", "ss"),
+           Insn(5, b"\x57", "push", "di")]
+    locals_map = {0x406: ("L406", "string")}
+    assert _param_arg_text(lea, 0, var_slot, {}, {}, "", [],
+                           locals_map, (), None, {0x406: 0xFF}) == "L406"
+    assert _param_arg_text(lea, 0, var_slot, {}, {}, "", [],
+                           locals_map, (), None, {0x406: 80}) is None
+    assert _param_arg_text(lea, 0, value_slot, {}, {}, "", [],
+                           locals_map, (), None, {0x406: 80}) == "L406"
+    mov = [Insn(0, bytes.fromhex("bf3412"), "mov", "di, 0x1234"),
+           Insn(3, b"\x1e", "push", "ds"),
+           Insn(4, b"\x57", "push", "di")]
+    names = {0x1234: ("G1234", "string")}
+    assert _param_arg_text(mov, 0, var_slot, names, {}, "", [],
+                           {}, (), None, {}, {0x1234: 0xFF}) == "G1234"
+    assert _param_arg_text(mov, 0, var_slot, names, {}, "", [],
+                           {}, (), None, {}, {0x1234: 80}) is None
+    assert _param_arg_text(mov, 0, value_slot, names, {}, "", [],
+                           {}, (), None, {}, {0x1234: 80}) == "G1234"
 
 
 def test_param_call_renders_caller_locals():
@@ -13541,7 +13598,10 @@ def test_main_block_pools_its_trailing_records(otchlan_bundle):
     assert "pool the main block's string records" in main
     assert main.index("if False then Write('****');") \
         < main.index("if False then Write('lekcja22');")
-    assert "if False then Write('');" in text
+    # The empty record's pool now comes from the converted 0C block's
+    # live `WriteLn('')` statements ahead of the initialisation run;
+    # a dead `Write('')` there would repeat it.
+    assert "  WriteLn('');" in text
     assert "if False then G01B0 := '';" not in text
 
 

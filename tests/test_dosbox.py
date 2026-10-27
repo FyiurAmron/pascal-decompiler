@@ -443,7 +443,7 @@ def test_otchlan_bundle_links_split_units():
     # (ten since A803 converts whole through the unit renderer)
     assert sum(1 for line in sources["OTCHLAN"].splitlines()
                if "P66A7(" in line and ":=" in line) == 10
-    assert "G5888 := P66A7(2) + 16;" in sources["OTCHLAN"]
+    assert "G5888 := TPD0D57.P66A7(2) + 16;" in sources["OTCHLAN"]
     assert "G58A8 := G58A8 - P66A7(100);" in sources["OTCHLAN"]
     assert sources["OTCHLAN"].count("G58A8 := 1000;") == 2
     order = [name for _, name in sorted(

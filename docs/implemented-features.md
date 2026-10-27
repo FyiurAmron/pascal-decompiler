@@ -1270,6 +1270,37 @@ only the kind. Multi-setup word arguments advance two
 positions, bare pushes one (a latent cursor bug this
 found: only single-word-arg calls ever rendered).
 
+## Cross-unit calls in main procedures (TP 7.0)
+
+A main pre-entry span resolves a far call into a decoded
+unit through the same cross maps a linked unit uses:
+`ifaces` supplies the callee slots, result type, clean-up
+words and qualified name, and the shared param-call,
+Boolean-call, call-result and far-result rows render
+`TPD0D57.P66A7(2) + 16` and
+`TPD0D57.P2C8E(G0142, G01B0, @G0142, L2906)`. A value
+`Pointer` slot takes the address of a data or frame
+actual (`@X`; probe ptrarg_probe.py: `@G1` is the
+`mov di, off ; push ds ; push di` arm, while `G1` is a
+string and does not type against Pointer). A `var string`
+slot keeps exact type identity: only an open-string
+actual compiles (probe varstr_probe.py VS1), so sized
+globals and frame locals decline. A row that notes
+literal uses and then declines rolls them back; a stale
+note suppressed the span's dead pool and dropped records
+from the linked data segment.
+
+## Frame string-array elements as call arguments (TP 7.0)
+
+`call_with_args` claims the whole `frame_array_arm`
+address including its trailing `push ss ; push di`, so
+a scaled element becomes a far argument and
+`_param_arg_text` names it through the carved array.
+OTCHLAN renders `TPD_CODE_PREFIX_03(L65E[L2])`,
+`TPD_CODE_PREFIX_02(L65E[L2])` and
+`TPD0D57.TPDR0D57(L65E[L2])`; a `var string` slot still
+declines a sized element (probe varstr_probe.py).
+
 ## Frame-string evidence (TP 7.0)
 
 Open-string candidacy takes an FF-maxlen bounded copy

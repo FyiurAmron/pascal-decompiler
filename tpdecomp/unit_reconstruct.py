@@ -1695,12 +1695,14 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                         and (arg_kind, pushes) != ("word", 1)) \
                         or (slot.size in (4, 6)
                             and (arg_kind, pushes) not in
-                            (("far", 2), ("table", 2), ("long", 2))):
+                            (("far", 2), ("frame", 2), ("table", 2),
+                             ("long", 2))):
                     return None
                 text = _param_arg_text(
                     instructions, start, slot, ctx.variables,
                     ctx.record_text, ctx.prefix, order,
-                    ctx.frame_locals, ctx.slots, ctx.table_layouts)
+                    ctx.frame_locals, ctx.slots, ctx.table_layouts,
+                    ctx.frame_caps, ctx.string_caps)
                 if text is None:
                     return None
                 items.append(text)
@@ -1744,7 +1746,9 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     order: List[int],
                     frame_locals: Optional[Dict[int, Tuple[str, str]]] = None,
                     own_slots: Tuple = (),
-                    table_layouts: Optional[Dict[int, Tuple]] = None
+                    table_layouts: Optional[Dict[int, Tuple]] = None,
+                    frame_caps: Optional[Dict[int, int]] = None,
+                    string_caps: Optional[Dict[int, int]] = None
                     ) -> Optional[str]:
     """Pascal text for one call_with_args argument, else None.
 
@@ -1844,6 +1848,41 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     return None
                 return f"{prefix}{entry[0]}"
             return str(int(src, 16) if src[:2] == "0x" else int(src))
+        if slot.typename == "string":
+            # A scaled frame string-array element (probe
+            # framearray_probe.py) names `A[I]` like a frame
+            # local, for value and `var` string slots alike.
+            try:
+                arm = frame_array_arm(instructions, pos)
+            except Exception:
+                arm = None
+            if arm is not None:
+                if getattr(slot, "is_var", False):
+                    # `var S: string` takes an open string actual
+                    # only (probe varstr_probe.py VS1); an array
+                    # element always has a fixed capacity.
+                    return None
+                folded, stride, counter, _ = arm
+                name = next((entry[0] for entry in
+                             (frame_locals or {}).values()
+                             if entry[1].startswith("array:")
+                             and entry[1].split(":")[1:3]
+                             == [str(folded), str(stride)]), None)
+                if name is None:
+                    return None
+                if counter[0] == "local":
+                    entry = (frame_locals or {}).get(counter[1])
+                    if entry is None or entry[1] not in (
+                            "byte", "word", "integer"):
+                        return None
+                    index_text = entry[0]
+                else:
+                    entry = variables.get(counter[1])
+                    if entry is None or entry[1] not in (
+                            "byte", "word", "integer"):
+                        return None
+                    index_text = f"{prefix}{entry[0]}"
+                return f"{name}[{index_text}]"
         if not getattr(slot, "is_var", False) \
                 and slot.typename == "string" and table_layouts is not None:
             table = str_table_arm(instructions, pos)
@@ -1903,15 +1942,30 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                 return None
             want = {"Byte": "byte", "Boolean": "byte",
                     "Word": "word", "Integer": "integer",
-                    "Text": "text", "string": "string"}
+                    "Text": "text", "string": "string",
+                    "Pointer": "pointer"}
             entry = (frame_locals or {}).get(depth)
             if entry is None:
                 return None
             if getattr(slot, "is_var", False):
                 if entry[1] != want.get(slot.typename):
                     return None
-            elif entry[1] != "string" or slot.typename != "string":
+                if slot.typename == "string" \
+                        and (frame_caps or {}).get(depth, 0xFF) != 0xFF:
+                    # A sized local is a distinct type: only an
+                    # open string actual compiles (probe
+                    # varstr_probe.py VS1).
+                    return None
+            elif slot.typename != "Pointer" \
+                    and (entry[1] != "string"
+                         or slot.typename != "string"):
                 return None
+            if slot.typename == "Pointer" \
+                    and not getattr(slot, "is_var", False):
+                # A value Pointer takes the address of the
+                # actual (`@X`); the same arm is a string
+                # binding for a string slot.
+                return f"@{entry[0]}"
             return entry[0]
         addr = re.fullmatch(r"(0x[0-9a-f]+|\d+)", src)
         if addr is None:
@@ -1925,12 +1979,25 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
             if getattr(slot, "is_var", False):
                 want = {"Byte": "byte", "Boolean": "byte",
                         "Word": "word", "Integer": "integer",
-                        "Text": "text", "string": "string"}
+                        "Text": "text", "string": "string",
+                        "Pointer": "pointer"}
                 if entry[1] != want.get(slot.typename):
                     return None
-            elif entry[1] not in ("string", "text"):
+                if slot.typename == "string" \
+                        and (string_caps or {}).get(value) != 0xFF:
+                    # Type identity: only an open string actual
+                    # compiles against `var S: string` (probe
+                    # varstr_probe.py VS1). An unevidenced
+                    # capacity stays out rather than guessing.
+                    return None
+            elif slot.typename != "Pointer" \
+                    and entry[1] not in ("string", "text"):
                 return None
-            return f"{prefix}{entry[0]}"
+            name = f"{prefix}{entry[0]}"
+            if slot.typename == "Pointer" \
+                    and not getattr(slot, "is_var", False):
+                return f"@{name}"
+            return name
         if seg.text == "push cs":
             if getattr(slot, "is_var", False) \
                     or slot.typename != "string":
@@ -3529,7 +3596,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             text = _param_arg_text(instructions, cursor, slot,
                                    ctx.variables, ctx.record_text,
                                    ctx.prefix, found.order,
-                                   ctx.frame_locals, ctx.slots, ctx.table_layouts)
+                                   ctx.frame_locals, ctx.slots,
+                                   ctx.table_layouts,
+                                   ctx.frame_caps, ctx.string_caps)
             if text is None:
                 return None
             texts.append(text)
@@ -3690,12 +3759,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                             and (kind, pushes) != ("word", 1)) \
                             or (slot.size in (4, 6)
                                 and (kind, pushes) not in
-                                (("far", 2), ("table", 2), ("long", 2))):
+                                (("far", 2), ("frame", 2), ("table", 2),
+                                 ("long", 2))):
                         return "next"
                     text = _param_arg_text(
                         instructions, start, slot, ctx.variables,
                         ctx.record_text, ctx.prefix, found.order,
-                        ctx.frame_locals, ctx.slots, ctx.table_layouts)
+                        ctx.frame_locals, ctx.slots, ctx.table_layouts,
+                        ctx.frame_caps, ctx.string_caps)
                     if text is None:
                         return "next"
                     texts.append(text)
@@ -3724,12 +3795,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
                     or (slot.size in (4, 6)
                         and (kind, pushes) not in
-                        (("far", 2), ("table", 2), ("long", 2))):
+                        (("far", 2), ("frame", 2), ("table", 2),
+                         ("long", 2))):
                 return "next"
             text = _param_arg_text(
                 instructions, start, slot, ctx.variables,
                 ctx.record_text, ctx.prefix, found.order,
-                ctx.frame_locals, ctx.slots, ctx.table_layouts)
+                ctx.frame_locals, ctx.slots, ctx.table_layouts,
+                ctx.frame_caps, ctx.string_caps)
             if text is None:
                 return "next"
             texts.append(text)
@@ -3861,12 +3934,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                             and (kind, pushes) != ("word", 1)) \
                             or (slot.size in (4, 6)
                                 and (kind, pushes) not in
-                                (("far", 2), ("table", 2), ("long", 2))):
+                                (("far", 2), ("frame", 2), ("table", 2),
+                                 ("long", 2))):
                         return "next"
                     text = _param_arg_text(
                         instructions, start, slot, ctx.variables,
                         ctx.record_text, ctx.prefix, found.order,
-                        ctx.frame_locals, ctx.slots, ctx.table_layouts)
+                        ctx.frame_locals, ctx.slots, ctx.table_layouts,
+                        ctx.frame_caps, ctx.string_caps)
                     if text is None:
                         return "next"
                     texts.append(text)
@@ -6663,6 +6738,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
                     or (slot.size in (4, 6)
                         and (kind, pushes) not in (("far", 2),
+                                                   ("frame", 2),
                                                    ("table", 2),
                                                    ("long", 2))):
                 del found.order[mark:]
@@ -6670,7 +6746,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             text = _param_arg_text(
                 instructions, start, slot, ctx.variables,
                 ctx.record_text, ctx.prefix, found.order,
-                ctx.frame_locals, ctx.slots, ctx.table_layouts)
+                ctx.frame_locals, ctx.slots, ctx.table_layouts,
+                ctx.frame_caps, ctx.string_caps)
             if text is None:
                 del found.order[mark:]
                 return None
@@ -6954,6 +7031,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
                     or (slot.size in (4, 6)
                         and (kind, pushes) not in (("far", 2),
+                                                   ("frame", 2),
                                                    ("table", 2),
                                                    ("long", 2))):
                 ok = False
@@ -6961,7 +7039,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             text = _param_arg_text(
                 instructions, start, slot, ctx.variables,
                 ctx.record_text, ctx.prefix, found.order,
-                ctx.frame_locals, ctx.slots, ctx.table_layouts)
+                ctx.frame_locals, ctx.slots, ctx.table_layouts,
+                ctx.frame_caps, ctx.string_caps)
             if text is None:
                 ok = False
                 break
@@ -7595,6 +7674,29 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     if soft_abort:
         table = [(name, _soften_abort(attempt))
                  for name, attempt in table]
+
+    def _rolled_back(attempt):
+        """Run one row and drop any literal uses it noted on failure.
+
+        A row may render an argument or write operand, note the
+        string record it names into `found.order`, and then still
+        decline (a later slot has no spelling, a store fails, the
+        span aborts). Only a committed statement owns its literals:
+        a stale note makes `found.order` cover the run, suppresses
+        the dead pool, and the record's bytes vanish from the
+        linked image. Snapshot and restore on every verdict but
+        commit.
+        """
+        def run(pos):
+            mark = len(found.order)
+            verdict = attempt(pos)
+            if not (isinstance(verdict, tuple) and verdict
+                    and verdict[0] == "commit"):
+                del found.order[mark:]
+            return verdict
+        return run
+
+    table = [(name, _rolled_back(attempt)) for name, attempt in table]
     if _drive_scan(len(instructions), table,
                    skip=lambda pos: pos in consumed) is None:
         return None
@@ -8149,6 +8251,29 @@ def scan_pre_entry_spans(
                  if not any(slot.is_var or slot.size > 2
                             for slot in entry[4]
                             if not slot.is_link and not slot.is_result)}
+    # Cross-unit callees: the main's uses clause names every
+    # decoded unit, so a span's true far call can render through
+    # the callee's recovered slots exactly like a physical unit's
+    # (see reconstruct_linked_unit's cross maps).
+    cross_slots: Dict[Tuple[int, int], Tuple] = {}
+    cross_names: Dict[Tuple[int, int], str] = {}
+    cross_results: Dict[Tuple[int, int], str] = {}
+    crossed_bytes: Dict[int, int] = {}
+    for (seg, off), rec in sorted((ifaces or {}).items()):
+        if seg == pseudo_para or seg not in (code_units or {}) \
+                or off not in (unit_entries or {}).get(seg, {}):
+            continue
+        _, _, cross_result, argwords, callee_slots = rec
+        if any(getattr(s, "is_link", False)
+               or getattr(s, "is_result", False)
+               for s in callee_slots):
+            continue
+        key = (seg, off)
+        cross_slots[key] = tuple(callee_slots)
+        crossed_bytes[(seg << 16) | off] = argwords * 2
+        cross_names[key] = f"{(code_units or {})[seg][0]}.P{off:04X}"
+        if cross_result is not None:
+            cross_results[key] = cross_result
     # Near shells (see _split_span_shell): the check pair drops
     # only on a unanimous helper, as in the units.
     shells = {start: _split_span_shell(span_insns[start], start, end,
@@ -8285,6 +8410,10 @@ def scan_pre_entry_spans(
                 table_layouts=span_tables,
                 pointer_layouts=pointer_layouts or {},
                 record_layouts=record_layouts or {},
+                cross_bytes=crossed_bytes,
+                cross_slots=cross_slots,
+                cross_names=cross_names,
+                cross_results=cross_results,
                 local_tables=frozenset(low_tables or ()))
 
         # Whole shell first: the body alone converts, with its

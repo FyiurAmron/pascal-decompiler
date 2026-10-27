@@ -10015,3 +10015,36 @@ and (25, 0) throughout and are omitted.
   1958/3751 -> 1984/3739, 0CFB 82/164 -> 77/162; 13ED, 17C6 and
   BOMBKI unchanged, BOMBKI still byte-perfect. Raw bundle calls
   544 -> 535 (main 293 -> 284).
+- Cross-unit calls in main procedures 2026-10-27. Main pre-entry
+  spans now resolve far calls into the decoded units the same way a
+  linked unit does: `ifaces` feeds `_SpanCtx.cross_slots`,
+  `cross_names`, `cross_results` and `crossed_bytes`, and the shared
+  param-call, Boolean-call, call-result and far-result rows render
+  `TPD0D57.P66A7(2) + 16`, `TPD0D57.P2C8E(G0142, G01B0, @G0142,
+  L2906)` and the rest against the callee's recovered slots. A
+  `Pointer` value slot takes the address of a data or frame actual
+  (`@X`, probe ptrarg_probe.py: `@G1` is the `mov di, off ; push ds
+  ; push di` arm, a bare `G1` is a string and does not type against
+  a Pointer slot). A `var string` slot keeps exact type identity:
+  only an open-string actual compiles (probe varstr_probe.py VS1),
+  so sized globals and frame locals decline and their calls stay
+  BASM. `_rolled_back` drops literal uses noted by a row that then
+  declines; without it a failed call attempt suppressed the span's
+  dead pool and the two `wsp:` records vanished from the linked
+  image (an 11-byte shift at 08B5F). All linked segments are exact
+  again (0 masked diffs, sizes and relocs exact); OTCHLAN main
+  2774/6991 -> 2787/6195 (31.0%), 0D57 1984/3739, 13ED 842/1795,
+  17C6 844/1455, 0CFB 77/162 unchanged, BOMBKI unchanged 2238/551,
+  byte-perfect.
+- Frame string-array elements as call arguments 2026-10-27. The
+  `call_with_args` frame arm consumed only the `frame_array_arm`
+  through its `lea`, leaving the `push ss ; push di` far arm
+  unconsumed, so no frame element ever became an argument. The arm
+  now claims the whole element address including the far push, and
+  `_param_arg_text` names it through the carved array. OTCHLAN main
+  2787/6195 -> 2791/6168 (31.2%): `TPD_CODE_PREFIX_03(L65E[L2])`,
+  `TPD_CODE_PREFIX_02(L65E[L2])` and
+  `TPD0D57.TPDR0D57(L65E[L2])` convert. All linked segments stay
+  exact; BOMBKI unchanged 2238/551, byte-perfect. Raw System calls
+  stay 535 (main 284, 0D57 109, 13ED 95, 17C6 47; 0CFB 1), since
+  these rows convert unit calls, not System helpers.
