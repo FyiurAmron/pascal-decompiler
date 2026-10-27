@@ -18,7 +18,8 @@ from typing import (TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Op
 from .detect import Artifact, detect
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
-from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
+from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
+                     assign_call, basm, boolean_call,
                      upcase_assign,
                      long_cond,
                      byte_add_word, byte_const_assign, byte_self_arith,
@@ -31,7 +32,13 @@ from .disasm import (Insn, _label_decl, assign_call, basm, boolean_call,
                      long_random_assign, long_sub_call_assign,
                      long_sub_random_assign,
                      expr_store_assign,
-                     num_cond, or_chain, random_call, randomize_call,
+                     num_cond, or_chain, random_add_call, random_call,
+                     random_divmod, random_long_combine,
+                     random_long_rsub, random_rev_sub,
+                     random_two_call, random_word_sink,
+                     random_arith_tail, random_call_push,
+                     random_cond_cmp, random_index_use,
+                     randomize_call,
                      read_bare_call, read_int_call, read_str_call,
                      readln_call,
                      repeat_bool_end, repeat_bool_far_end,
@@ -8855,10 +8862,14 @@ def _body_items(split: Split, labels: Dict[int, str],
     # limit, its limit - names a known word/integer global, and no
     # consumed instruction past the first carries a label (a branch
     # into the middle would lose its target). Overlapping matches
-    # keep the first; anything else stays bytes.
+    # keep the first; anything else stays bytes. Arithmetic tails
+    # (probe RNDAR in probes/py/randar_probe.py) extend the plain
+    # form: head, word operations on the ax result, then the
+    # store - all globals, rendered as one expression.
     readln_sites: Dict[int, Tuple[int, str, str, int]] = {}
     consumed: Set[int] = set()
     random_sites: Dict[int, Tuple[str, str, int, int]] = {}
+    random_expr_sites: Dict[int, Tuple[str, int]] = {}
     trivial_sites: Dict[int, Tuple[str, str, int]] = {}
     or_folds: Dict[int, List[str]] = {}
     or_taken: Dict[int, List[int]] = {}
@@ -8909,6 +8920,123 @@ def _body_items(split: Split, labels: Dict[int, str],
         if cost != length or any(addr in labels for addr in taken[1:]):
             return "next"
         random_sites[first] = (entry[0], limit_text, inc, length)
+        consumed.update(taken)
+        return ("commit", pos + len(taken))
+
+    def _main_random_limit_text(kind, value, addend=0, computed=0):
+        if kind == "imm":
+            base = str(value)
+        elif kind in ("mem", "varpush"):
+            lentry = var_names.get(value)
+            if lentry is None or lentry[1] not in ("word", "integer"):
+                return None
+            base = lentry[0]
+            if computed:
+                base = f"{base} + {computed}"
+        elif kind in ("byte", "cbwbyte"):
+            lentry = var_names.get(value)
+            if lentry is None or lentry[1] not in ("byte", "shortint"):
+                return None
+            base = lentry[0]
+            if kind == "cbwbyte" or lentry[1] == "shortint":
+                base = f"ShortInt({base})"
+        else:
+            return None
+        text = f"Random({base})"
+        if addend:
+            text += f" + {addend}"
+        return text
+
+    def _main_random_tail_text(ops):
+        parts = []
+        for op in ops:
+            if op[0] == "inc":
+                parts.append(" + 1")
+            elif op[0] == "dec":
+                parts.append(" - 1")
+            elif op[0] in ("add", "sub") and op[1] is not None:
+                parts.append(f" {'+' if op[0] == 'add' else '-'} "
+                             f"{op[1]}")
+            elif op[0] in ("add", "sub"):
+                aentry = var_names.get(op[2])
+                if aentry is None or aentry[1] not in (
+                        "byte", "word", "integer"):
+                    return None
+                parts.append(f" {'+' if op[0] == 'add' else '-'} "
+                             f"{aentry[0]}")
+            elif op[0] == "shl":
+                parts.append(" * 2")
+            elif op[0] == "mul":
+                aentry = var_names.get(op[1])
+                if aentry is None or aentry[1] not in (
+                        "word", "integer"):
+                    return None
+                parts.append(f" * {aentry[0]}")
+            else:
+                return None
+        return "".join(parts)
+
+    def attempt_random_arith(pos):
+        first = split.body[pos].addr
+        # A Random feeding a trunc through `xor dx, dx` is the
+        # conversion's numerator (probe RNDAR Q01), never a word
+        # tail: the zeroing opens int_to_real, and a bare `push
+        # ax` head is a computed limit already in ax (probe
+        # RNDLIM L1), not the tail's push. Both decline here so
+        # the conversion (or the computed-limit row) owns them.
+        try:
+            got = _random_head(split.body, pos, helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        kind, value, doublings, computed, addend, callee, head_len = got
+        if doublings or computed or callee != ("helper", "random_limit"):
+            return "next"
+        mid = _adv_chain(split.body, pos, head_len)
+        if mid is None:
+            return "next"
+        if mid < len(split.body) and split.body[mid].raw == b"\x31\xd2":
+            return "next"
+        try:
+            tail = random_arith_tail(split.body, mid)
+        except Exception:
+            tail = None
+        if tail is None:
+            return "next"
+        ops, tail_len = tail
+        end = _adv_chain(split.body, mid, tail_len)
+        if end is None:
+            return "next"
+        try:
+            sink = random_word_sink(split.body, end)
+        except Exception:
+            sink = None
+        if sink is None or sink[0] != "global":
+            return "next"
+        base = _main_random_limit_text(kind, value, addend,
+                                           computed)
+        if base is None:
+            return "next"
+        tail_text = _main_random_tail_text(ops)
+        if tail_text is None:
+            return "next"
+        entry = var_names.get(sink[1])
+        if entry is None or entry[1] not in ("word", "integer"):
+            return "next"
+        text = f"{entry[0]} := {base}{tail_text}"
+        byte_length = head_len + tail_len + sink[3]
+        taken = [first]
+        cost = len(split.body[pos].raw)
+        m = pos + 1
+        while cost < byte_length and m < len(split.body):
+            taken.append(split.body[m].addr)
+            cost += len(split.body[m].raw)
+            m += 1
+        if cost != byte_length or any(addr in labels
+                                       for addr in taken[1:]):
+            return "next"
+        random_expr_sites[first] = (text, byte_length)
         consumed.update(taken)
         return ("commit", pos + len(taken))
 
@@ -9274,6 +9402,7 @@ def _body_items(split: Split, labels: Dict[int, str],
     rows = []
     if helpers is not None and var_names is not None:
         rows.append(("random", attempt_random))
+        rows.append(("random_arith", attempt_random_arith))
     if helpers is not None and var_names is not None:
         text_names = {off: name for off, (name, kind)
                       in var_names.items() if kind == "text"}
@@ -9983,6 +10112,12 @@ def _body_items(split: Split, labels: Dict[int, str],
             plus = f" + {addend}" if addend else ""
             items.append(_Line(f"  {name} := Random({limit_text}){plus};",
                                nbytes=length, stmt=True))
+            continue
+        if i.addr in random_expr_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            text, length = random_expr_sites[i.addr]
+            items.append(_Line(f"  {text};", nbytes=length, stmt=True))
             continue
         if i.addr in readln_sites:
             if i.addr in labels:

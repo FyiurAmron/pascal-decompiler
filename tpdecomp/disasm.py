@@ -321,6 +321,50 @@ def word_const_assign(ins: Insn) -> Optional[Tuple[int, int]]:
     return (addr, value)
 
 
+def random_seed_store(insns: List[Insn], index: int,
+                      helpers: Dict[int, HelperShape]
+                      ) -> Optional[Tuple[int, str, int, int, int]]:
+    """(offset, limit kind, limit, addend, byte length) for `RandSeed := Random(N)`.
+
+    A Random result zero-extended and stored over the
+    System.RandSeed view halves (game 0D57:48B9/4A93): the head
+    with its inc/add addend, `xor dx, dx`, `mov [W], ax`,
+    `mov [W+2], dx`. The halves' offsets name the view; the
+    caller checks the array view and spells
+    `LongInt(view) := Random(N)`. Only the Random helper
+    matches. Any relocated setup declines.
+    """
+    total = len(insns)
+    got = _random_head(insns, index, helpers)
+    if got is None:
+        return None
+    kind, limit, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or callee != ("helper", "random_limit") \
+            or kind not in ("imm", "mem", "varpush"):
+        return None
+    pos = index
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos + 2 >= total:
+        return None
+    zero, lo, hi = insns[pos:pos + 3]
+    if zero.reloc or zero.raw != b"\x31\xd2":
+        return None
+    if lo.reloc or lo.mnemonic != "mov" or len(lo.raw) != 3 \
+            or lo.raw[:1] != b"\xa3":
+        return None
+    off = int.from_bytes(lo.raw[1:3], "little")
+    if hi.reloc or hi.mnemonic != "mov" or len(hi.raw) != 4 \
+            or hi.raw[:2] != b"\x89\x16":
+        return None
+    if int.from_bytes(hi.raw[2:4], "little") != off + 2:
+        return None
+    return off, kind, limit, addend, sum(
+        len(ins.raw) for ins in insns[index:pos + 3])
+
+
 def long_const_assign(group: Sequence[Insn], idx: int
                       ) -> Optional[Tuple[int, int, int]]:
     """(data offset, signed value, length) for a LongInt `L := N`.
@@ -3139,70 +3183,20 @@ def far_slot_random(insns: List[Insn], index: int,
     the random_call head followed by
     `les di, [bp+D] ; mov byte/word ptr es:[di], al/ax`.
     """
-    if index + 3 > len(insns):
+    got = _random_head(insns, index, helpers)
+    if got is None:
         return None
-    first = insns[index]
-    if first.reloc:
+    hkind, limit, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or hkind not in ("imm", "varpush"):
         return None
-    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
-            and len(first.raw) == 3:
-        limit = int.from_bytes(first.raw[1:3], "little")
-        is_var = False
-        rest = insns[index + 1:]
-    elif first.mnemonic == "push" and first.raw[:2] == b"\xff\x36" \
-            and len(first.raw) == 4:
-        limit = int.from_bytes(first.raw[2:4], "little")
-        is_var = True
-        rest = insns[index + 1:]
-    else:
+    pos = index
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos >= len(insns):
         return None
-    push = None
-    if not is_var:
-        if not rest or rest[0].mnemonic != "push" or rest[0].reloc \
-                or rest[0].raw != b"\x50":
-            return None
-        push = rest[0]
-        rest = rest[1:]
-    if not rest:
-        return None
-    head = rest[0]
-    callee: Tuple
-    if head.mnemonic == "lcall" and head.far_call is not None:
-        found = helpers.get(head.far_call[1])
-        callee = ("helper", found.name) if found is not None \
-            else ("far", head.far_call[0], head.far_call[1])
-        used = [first, head] if is_var else [first, push, head]
-        rest = rest[1:]
-    elif head.mnemonic == "push" and head.raw == b"\x0e" \
-            and not head.reloc and len(rest) > 1 \
-            and rest[1].mnemonic == "call" \
-            and not rest[1].reloc \
-            and rest[1].raw[:1] == b"\xE8" \
-            and len(rest[1].raw) == 3:
-        callee = ("manual", rest[1].branch_target)
-        used = [first, head, rest[1]] if is_var \
-            else [first, push, head, rest[1]]
-        rest = rest[2:]
-    elif head.mnemonic == "call" and not head.reloc \
-            and head.raw[:1] == b"\xE8" and len(head.raw) == 3:
-        callee = ("near", head.branch_target)
-        used = [first, head] if is_var else [first, push, head]
-        rest = rest[1:]
-    else:
-        return None
-    addend = 0
-    while rest and rest[0].mnemonic == "inc" and not rest[0].reloc \
-            and rest[0].raw == b"\x40":
-        addend += 1
-        used.append(rest[0])
-        rest = rest[1:]
-    if rest and rest[0].mnemonic == "add" and not rest[0].reloc \
-            and rest[0].raw[:1] == b"\x05" and len(rest[0].raw) == 3:
-        addend += int.from_bytes(rest[0].raw[1:3], "little")
-        used.append(rest[0])
-        rest = rest[1:]
-    if not rest:
-        return None
+    rest = insns[pos:]
     load = far_slot_ptr_load(rest, 0)
     if load is None:
         return None
@@ -3218,9 +3212,9 @@ def far_slot_random(insns: List[Insn], index: int,
         kind = "word"
     else:
         return None
-    length = sum(len(ins.raw) for ins in used) + loadlen \
-        + len(store.raw)
-    return depth, kind, limit, is_var, addend, callee, length
+    length = head_len + loadlen + len(store.raw)
+    return depth, kind, limit, hkind == "varpush", addend, callee, \
+        length
 
 
 def far_slot_write_group(insns: List[Insn], index: int,
@@ -5462,74 +5456,20 @@ def _stashed_random(insns: List[Insn], index: int,
     Every setup instruction is absolute, so any reloc
     there rejects (only a far call itself carries one).
     """
+    got = _random_head(insns, index, helpers)
+    if got is None:
+        return None
+    kind, value, doublings, computed, addend, callee, head_len = got
+    if addend or computed or kind not in ("imm", "mem", "varpush"):
+        return None
     pos = index
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len:
+        return None
     total = len(insns)
-    kind: str
-    value: int
-    if pos < total and not insns[pos].reloc \
-            and insns[pos].mnemonic == "mov" \
-            and len(insns[pos].raw) == 3 \
-            and insns[pos].raw[:1] == b"\xb8":
-        kind = "imm"
-        value = int.from_bytes(insns[pos].raw[1:3], "little")
-        pos += 1
-    elif pos < total and not insns[pos].reloc \
-            and insns[pos].mnemonic == "mov" \
-            and len(insns[pos].raw) == 3 \
-            and insns[pos].raw[:1] == b"\xa1":
-        kind = "mem"
-        value = int.from_bytes(insns[pos].raw[1:3], "little")
-        pos += 1
-    elif pos < total and not insns[pos].reloc \
-            and insns[pos].mnemonic == "push" \
-            and len(insns[pos].raw) == 4 \
-            and insns[pos].raw[:2] == b"\xff\x36":
-        # Pushed variable limit (probe SIGCALL2 in
-        # probes/py/sigcall2_probe.py): the push carries the
-        # limit itself, so no doubling follows it.
-        kind = "varpush"
-        value = int.from_bytes(insns[pos].raw[2:4], "little")
-        pos += 1
-    else:
-        return None
-    doublings = 0
-    if kind != "varpush" and pos < total \
-            and not insns[pos].reloc \
-            and insns[pos].mnemonic == "shl" \
-            and insns[pos].raw == b"\xd1\xe0":
-        doublings = 1
-        pos += 1
-    if kind != "varpush":
-        if pos >= total or insns[pos].reloc \
-                or insns[pos].mnemonic != "push" \
-                or insns[pos].raw != b"\x50":
-            return None
-        pos += 1
-    if pos >= total:
-        return None
-    call = insns[pos]
-    callee: Tuple
-    if call.mnemonic == "lcall" and call.far_call is not None:
-        found = helpers.get(call.far_call[1])
-        callee = ("helper", found.name) if found is not None \
-            else ("far", call.far_call[0], call.far_call[1])
-    elif call.mnemonic == "push" and call.raw == b"\x0e" \
-            and not call.reloc and pos + 1 < total \
-            and insns[pos + 1].mnemonic == "call" \
-            and not insns[pos + 1].reloc \
-            and insns[pos + 1].raw[:1] == b"\xE8" \
-            and len(insns[pos + 1].raw) == 3:
-        # Same-segment far call (probe FC): `push cs`
-        # synthesizes the return segment for a near call.
-        callee = ("manual", insns[pos + 1].branch_target)
-        pos += 1
-    elif call.mnemonic == "call" and not call.reloc \
-            and call.raw[:1] == b"\xE8" \
-            and len(call.raw) == 3:
-        callee = ("near", call.branch_target)
-    else:
-        return None
-    pos += 1
     for raw in (b"\x31\xd2", b"\x8b\xc8", b"\x8b\xda"):
         if pos >= total:
             return None
@@ -6183,84 +6123,777 @@ def random_call(insns: List[Insn], index: int,
     Long-scaled results (`xor dx, dx` etc.) belong to the future
     longint-expression family.
     """
-    if index + 3 > len(insns):
+    got = _random_head(insns, index, helpers)
+    if got is None:
+        return None
+    kind, limit, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or kind not in ("imm", "varpush"):
+        return None
+    pos = index
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos >= len(insns):
+        return None
+    store = insns[pos]
+    if store.mnemonic != "mov" or store.reloc \
+            or store.raw[:1] not in (b"\xa3", b"\xa2") \
+            or len(store.raw) != 3:
+        return None
+    var_off = int.from_bytes(store.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in insns[index:pos + 1])
+    return var_off, limit, kind == "varpush", addend, callee, length
+
+
+def _random_head(insns: List[Insn], index: int,
+                 helpers: Dict[int, HelperShape]
+                 ) -> Optional[Tuple[str, int, object, Tuple, int]]:
+    """(limit kind, value, doubling-or-computed, callee, byte length).
+
+    The shared call prefix of every Random-bearing shape (probes
+    RND1/RNDF in probes/py/random_probe.py, RNDADD in
+    probes/py/rndadd_probe.py, RF1 in probes/py/randframe_probe.py,
+    SIGRAND in probes/py/sigrand_probe.py, the RNDAR battery in
+    probes/py/randar_probe.py, and the RNDLIM battery in
+    probes/py/rndlim_probe.py): a limit, an optional single `shl
+    ax, 1` doubling or `add ax, C` computed limit, the argument
+    push, the call transfer, and the `inc`/`add` addend. Limit
+    kinds: "imm" (`mov ax, N`), "mem" (`mov ax, [V]`),
+    "varpush" (`push [V]`, probes SIGCALL2/V5), "byte"
+    (`mov al, [B] ; xor ah, ah`, RNDAR B01), "cbwbyte"
+    (`mov al, [B] ; cbw`, RNDAR B02), "frame" (`push [bp-N]`,
+    a frame-local limit), "local" (`push [bp+N]`, a value
+    parameter, probe RF1), "regax" (a bare `push ax`, a
+    computed limit already in ax, RNDAR B09/B12 / RNDLIM L1).
+    "mem" and "imm" take one `shl ax, 1` doubling (`Random(V *
+    2)`, RNDAR B11 / RNDLIM L3) or one `add ax, C` computed
+    limit (`Random(V + C)`, RNDLIM L2): the third tuple item is
+    the 1 doubling, the C constant, or 0.
+
+    The call transfer is signature-wide (probe SIGRAND):
+    ("helper", name) for a fingerprinted helper, ("far",
+    segment, offset), ("manual", target), ("near", target).
+    Argument setup is absolute, so any reloc there rejects;
+    only a far call itself carries a reloc.
+    """
+    total = len(insns)
+    if index >= total:
         return None
     first = insns[index]
     if first.reloc:
         return None
+    kind = ""
+    value = 0
+    pos = index
     if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
             and len(first.raw) == 3:
-        limit = int.from_bytes(first.raw[1:3], "little")
-        is_var = False
-        rest = insns[index + 1:]
-    elif first.mnemonic == "push" and first.raw[:2] == b"\xff\x36" \
-            and len(first.raw) == 4:
-        limit = int.from_bytes(first.raw[2:4], "little")
-        is_var = True
-        rest = insns[index + 1:]
+        kind = "imm"
+        value = int.from_bytes(first.raw[1:3], "little")
+        pos += 1
+    elif first.mnemonic == "mov" and first.raw[:1] == b"\xa1" \
+            and len(first.raw) == 3:
+        kind = "mem"
+        value = int.from_bytes(first.raw[1:3], "little")
+        pos += 1
+    elif first.mnemonic == "mov" and first.raw[:1] == b"\xa0" \
+            and len(first.raw) == 3:
+        kind = "byte"
+        value = int.from_bytes(first.raw[1:3], "little")
+        pos += 1
+        if pos >= total or insns[pos].reloc \
+                or insns[pos].raw not in (b"\x30\xe4", b"\x98"):
+            return None
+        if insns[pos].raw == b"\x98":
+            kind = "cbwbyte"
+        pos += 1
+    elif first.mnemonic == "push" and not first.reloc \
+            and len(first.raw) in (3, 4) \
+            and first.raw[:2] in (b"\xff\x36", b"\xff\x76",
+                                   b"\xff\xb6"):
+        if first.raw[:2] == b"\xff\x36" and len(first.raw) == 4:
+            kind = "varpush"
+            value = int.from_bytes(first.raw[2:4], "little")
+        else:
+            size = 4 if first.raw[:2] == b"\xff\xb6" else 3
+            if len(first.raw) != size:
+                return None
+            disp = int.from_bytes(first.raw[2:], "little",
+                                  signed=True)
+            if disp >= 0:
+                kind = "local"
+                value = disp
+            else:
+                kind = "frame"
+                value = -disp
+        pos += 1
+    elif first.mnemonic == "push" and not first.reloc \
+            and first.raw == b"\x50":
+        kind = "regax"
+        pos += 1
     else:
         return None
-    # Argument push for the constant form; the variable form pushes
-    # the limit itself above.
-    push = None
-    if not is_var:
-        if not rest or rest[0].mnemonic != "push" or rest[0].reloc \
-                or rest[0].raw != b"\x50":
+    doublings = 0
+    computed = 0
+    if kind in ("imm", "mem") and pos < total \
+            and not insns[pos].reloc \
+            and insns[pos].mnemonic == "shl" \
+            and insns[pos].raw == b"\xd1\xe0":
+        doublings = 1
+        pos += 1
+    if kind in ("imm", "mem") and pos + 1 < total \
+            and not insns[pos].reloc and not insns[pos + 1].reloc \
+            and insns[pos].mnemonic == "add" \
+            and len(insns[pos].raw) == 3 \
+            and insns[pos].raw[:1] == b"\x05" \
+            and insns[pos + 1].mnemonic == "push" \
+            and insns[pos + 1].raw == b"\x50":
+        # A computed limit (`Random(V + C)`, probe RNDAR B10 /
+        # RNDLIM L2): the addend folds into the pushed limit.
+        computed = int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 2
+    if kind not in ("varpush", "regax", "local", "frame"):
+        if computed:
+            # The computed-limit branch already consumed the
+            # argument push with the addend.
+            pass
+        elif pos >= total or insns[pos].reloc \
+                or insns[pos].mnemonic != "push" \
+                or insns[pos].raw != b"\x50":
             return None
-        push = rest[0]
-        rest = rest[1:]
-    if not rest or rest[0].far_call is None \
-            and rest[0].mnemonic != "lcall" \
-            and rest[0].mnemonic != "call" \
-            and rest[0].raw != b"\x0e":
+        else:
+            pos += 1
+    if pos >= total:
         return None
-    head = rest[0]
+    call = insns[pos]
     callee: Tuple
-    if head.mnemonic == "lcall" and head.far_call is not None:
-        found = helpers.get(head.far_call[1])
+    if call.mnemonic == "lcall" and call.far_call is not None:
+        found = helpers.get(call.far_call[1])
         callee = ("helper", found.name) if found is not None \
-            else ("far", head.far_call[0], head.far_call[1])
-        used = [insns[index], head] if is_var \
-            else [insns[index], push, head]
-        rest = rest[1:]
-    elif head.mnemonic == "push" and head.raw == b"\x0e" \
-            and not head.reloc and len(rest) > 1 \
-            and rest[1].mnemonic == "call" \
-            and not rest[1].reloc \
-            and rest[1].raw[:1] == b"\xE8" \
-            and len(rest[1].raw) == 3:
-        callee = ("manual", rest[1].branch_target)
-        used = [insns[index], head, rest[1]] if is_var \
-            else [insns[index], push, head, rest[1]]
-        rest = rest[2:]
-    elif head.mnemonic == "call" and not head.reloc \
-            and head.raw[:1] == b"\xE8" \
-            and len(head.raw) == 3:
-        callee = ("near", head.branch_target)
-        used = [insns[index], head] if is_var \
-            else [insns[index], push, head]
-        rest = rest[1:]
+            else ("far", call.far_call[0], call.far_call[1])
+        pos += 1
+    elif call.mnemonic == "push" and call.raw == b"\x0e" \
+            and not call.reloc and pos + 1 < total \
+            and insns[pos + 1].mnemonic == "call" \
+            and not insns[pos + 1].reloc \
+            and insns[pos + 1].raw[:1] == b"\xE8" \
+            and len(insns[pos + 1].raw) == 3:
+        callee = ("manual", insns[pos + 1].branch_target)
+        pos += 2
+    elif call.mnemonic == "call" and not call.reloc \
+            and call.raw[:1] == b"\xE8" \
+            and len(call.raw) == 3:
+        callee = ("near", call.branch_target)
+        pos += 1
     else:
         return None
     addend = 0
-    while rest and rest[0].mnemonic == "inc" and not rest[0].reloc \
-            and rest[0].raw == b"\x40":
+    while pos < total and insns[pos].mnemonic == "inc" \
+            and not insns[pos].reloc and insns[pos].raw == b"\x40":
         addend += 1
-        used.append(rest[0])
-        rest = rest[1:]
-    if rest and rest[0].mnemonic == "add" and not rest[0].reloc \
-            and rest[0].raw[:1] == b"\x05" and len(rest[0].raw) == 3:
-        addend += int.from_bytes(rest[0].raw[1:3], "little")
-        used.append(rest[0])
-        rest = rest[1:]
-    if not rest or rest[0].mnemonic != "mov" or rest[0].reloc \
-            or rest[0].raw[:1] not in (b"\xa3", b"\xa2") \
-            or len(rest[0].raw) != 3:
+        pos += 1
+    if pos < total and insns[pos].mnemonic == "add" \
+            and not insns[pos].reloc and insns[pos].raw[:1] == b"\x05" \
+            and len(insns[pos].raw) == 3:
+        addend += int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 1
+    length = sum(len(ins.raw) for ins in insns[index:pos])
+    return kind, value, doublings, computed, addend, callee, length
+
+
+def random_feed_trunc(insns: List[Insn], index: int,
+                        helpers: Dict[int, HelperShape]
+                        ) -> Optional[Tuple[int, bool, int, int]]:
+    """(limit, limit-is-var, addend, byte length) for `Trunc(Random(N))`.
+
+    TPC evaluates a Random call inline when its word value feeds
+    a trunc directly (probe probes/py/randfeed_probe.py F1..F3):
+    `mov ax, N ; push ax ; call Random ; [inc ax]* ; [add ax, C] ;
+    xor dx, dx` opens the trunc's zeroed input - the parse stops
+    there and the epilogue rows (`attempt_real_trunc*`) consume the
+    conversion and trunc through `_real_parses`. The `random_call`
+    head declines (it needs a store); this names the numerator so
+    a caller can spell `Trunc(Random(N)[ + C])`.
+    """
+    got = _random_head(insns, index, helpers)
+    if got is None:
         return None
-    var_off = int.from_bytes(rest[0].raw[1:3], "little")
-    used.append(rest[0])
-    length = sum(len(ins.raw) for ins in used)
-    return var_off, limit, is_var, addend, callee, length
+    kind, value, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or callee != ("helper", "random_limit") \
+            or kind not in ("imm", "varpush"):
+        return None
+    pos = index
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos >= len(insns) or insns[pos].reloc \
+            or insns[pos].raw != b"\x31\xd2":
+        return None
+    length = sum(len(ins.raw)
+                 for ins in insns[index:pos + 1])
+    return value, kind == "varpush", addend, length
+
+
+def random_arith_tail(insns: List[Insn], index: int,
+                      stop_at: Optional[int] = None,
+                      no_zero: bool = False
+                      ) -> Optional[Tuple[List[Tuple], int]]:
+    # `stop_at` caps the tail: a following `xor dx, dx` plus the
+    # stashed-combine epilogue (game 13ED `.523`) belongs to the
+    # long-combine row, never to a word tail. `no_zero` drops a
+    # bare `xor dx, dx` opener instead: the zeroing opens a
+    # conversion (probe RNDAR Q01: `xor dx, dx ; call
+    # int_to_real`), and a tail must not eat a conversion's own
+    # zeroing.
+    """(ops, byte length) for a word-arithmetic tail on ax, else None.
+
+    The operations TPC applies to a Random result still in ax
+    (RNDAR battery in probes/py/randar_probe.py): `inc ax`
+    (R02/R03/C05), `dec ax`, `add ax, imm16` (R04/A01/A14/C08),
+    `sub ax, imm16` (A02/A03), `add ax, [V]` / `sub ax, [V]`
+    (A06/A07, absolute data words only), `shl ax, 1` (M01/M03,
+    `* 2`), `shr ax, 1` (M04, `div 2`), and `mul word ptr [V]`
+    (M02). Each op is ("inc"), ("dec"), ("add", value, None),
+    ("sub", value, None), ("add", None, off), ("sub", None,
+    off), ("shl",), ("shr",), ("mul", off). At least one op
+    must match; a relocated instruction declines. `inc`/`dec`
+    never spell 1/2 through add/sub (TPC always takes inc/dec
+    there, probe ARTOP), and `shl`/`shr` only spell *2/div-2.
+
+    `stop_at` caps the tail at the given instruction index: a
+    following `xor dx, dx` plus the stashed-combine epilogue
+    (game 13ED `.523`) belongs to the long-combine row, never
+    to a word tail, so rows matching a combine pass the
+    epilogue start to keep the tail from eating the addend.
+    """
+    total = len(insns)
+    pos = index
+    ops: List[Tuple] = []
+    limit = len(insns) if stop_at is None else stop_at
+    if no_zero and pos < total and insns[pos].raw == b"\x31\xd2" \
+            and not insns[pos].reloc:
+        # A bare zeroing opens a conversion, never a tail op:
+        # the row consumes it as part of its head length (probe
+        # RNDAR Q01).
+        pos += 1
+        head_zero = True
+    else:
+        head_zero = False
+    while pos < total and pos < limit:
+        ins = insns[pos]
+        if ins.reloc:
+            break
+        raw = ins.raw
+        if ins.mnemonic == "inc" and raw == b"\x40":
+            ops.append(("inc",))
+            pos += 1
+        elif ins.mnemonic == "dec" and raw == b"\x48":
+            ops.append(("dec",))
+            pos += 1
+        elif ins.mnemonic in ("add", "sub") and len(raw) == 3 \
+                and raw[:1] in (b"\x05", b"\x2d"):
+            value = int.from_bytes(raw[1:3], "little")
+            if value in (1, 2):
+                break
+            ops.append(("add" if raw[:1] == b"\x05" else "sub",
+                        value, None))
+            pos += 1
+        elif ins.mnemonic in ("add", "sub") and len(raw) == 4 \
+                and raw[:1] in (b"\x03", b"\x2b"):
+            if raw[1] != 0x06:
+                break
+            off = int.from_bytes(raw[2:4], "little")
+            ops.append(("add" if raw[:1] == b"\x03" else "sub",
+                        None, off))
+            pos += 1
+        elif ins.mnemonic == "shl" and raw == b"\xd1\xe0":
+            ops.append(("shl",))
+            pos += 1
+        elif ins.mnemonic == "shr" and raw == b"\xd1\xe8":
+            ops.append(("shr",))
+            pos += 1
+        elif ins.mnemonic == "mul" and len(raw) == 4 \
+                and raw[:2] == b"\xf7\x26":
+            ops.append(("mul", int.from_bytes(raw[2:4], "little")))
+            pos += 1
+        else:
+            break
+    if not ops and not head_zero:
+        return None
+    if not ops:
+        return [], sum(len(ins.raw) for ins in insns[index:pos])
+    return ops, sum(len(ins.raw) for ins in insns[index:pos])
+
+
+def random_word_sink(insns: List[Insn], index: int
+                     ) -> Optional[Tuple[str, int, int, int]]:
+    """(sink kind, value, width, byte length) for a Random word sink.
+
+    Where a Random result in ax lands (RNDAR battery): a global
+    store (`mov [V], ax`, kind "global"), a frame-local store
+    (`mov [bp-N], ax|al`, kind "frame", value the depth, width
+    2/1), a far var-parameter store (`les di, [bp+D] ;
+    mov es:[di], ax|al`, kind "far", value the depth, width
+    2/1), or a call-argument push (`push ax`, kind "push").
+    Any reloc declines.
+    """
+    total = len(insns)
+    if index >= total:
+        return None
+    first = insns[index]
+    if first.reloc:
+        return None
+    raw = first.raw
+    if first.mnemonic == "mov" and len(raw) == 3 \
+            and raw[:1] == b"\xa3":
+        return ("global", int.from_bytes(raw[1:3], "little"), 2,
+                len(raw))
+    if first.mnemonic == "mov" and len(raw) in (3, 4) \
+            and raw[:2] in (b"\x89\x46", b"\x89\x86",
+                             b"\x88\x46", b"\x88\x86"):
+        size = 4 if raw[1] & 0xC0 == 0x80 else 3
+        if len(raw) != size:
+            return None
+        disp = int.from_bytes(raw[2:], "little", signed=True)
+        if disp >= 0:
+            return None
+        width = 2 if raw[:1] == b"\x89" else 1
+        return ("frame", -disp, width, len(raw))
+    if first.mnemonic == "les" and len(raw) in (3, 4) \
+            and raw[:1] == b"\xc4" and raw[1] == 0x7E:
+        size = 4 if len(raw) == 4 else 3
+        disp = int.from_bytes(raw[2:], "little", signed=True)
+        if disp < 0 or index + 1 >= total:
+            return None
+        store = insns[index + 1]
+        if store.reloc or store.raw not in (b"\x26\x89\x05",
+                                             b"\x26\x88\x05"):
+            return None
+        width = 2 if store.raw == b"\x26\x89\x05" else 1
+        return ("far", disp, width,
+                len(raw) + len(store.raw))
+    if first.mnemonic == "push" and raw == b"\x50":
+        return ("push", 0, 2, len(raw))
+    return None
+
+
+def random_index_use(insns: List[Insn], index: int
+                     ) -> Optional[Tuple[str, int, int, int]]:
+    """(form, base, factor, byte length) past `mov di, ax`.
+
+    A Random result feeding a scaled index (RNDAR B05/B06/B08):
+    `mov di, ax` opens; form "wordtab" is `shl di, 1` plus
+    `mov ax, [di + D]` (a word-table element load, factor 2),
+    form "bytetab" is `mov al, [di + D] ; xor ah, ah` (a byte
+    element, factor 1), and form "store" is `mov di, [G]` ...
+    no - form "store" is `shl di, 1` plus `mov [di + D], ax`
+    (a word-table element store). Base D is the code address.
+    Any reloc declines.
+    """
+    total = len(insns)
+    if index + 2 > total:
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov" \
+            or first.raw != b"\x8b\xf8":
+        return None
+    pos = index + 1
+    if pos < total and not insns[pos].reloc \
+            and insns[pos].raw == b"\xd1\xe7":
+        pos += 1
+        if pos < total and not insns[pos].reloc:
+            load = insns[pos]
+            if load.mnemonic == "mov" and len(load.raw) == 4 \
+                    and load.raw[:2] == b"\x8b\x85":
+                return ("wordtab",
+                        int.from_bytes(load.raw[2:4], "little"),
+                        2, sum(len(i.raw)
+                               for i in insns[index:pos + 1]))
+            if load.mnemonic == "mov" and len(load.raw) == 4 \
+                    and load.raw[:2] == b"\x89\x85":
+                return ("store",
+                        int.from_bytes(load.raw[2:4], "little"),
+                        2, sum(len(i.raw)
+                               for i in insns[index:pos + 1]))
+        return None
+    if pos + 1 < total and not insns[pos].reloc \
+            and not insns[pos + 1].reloc \
+            and insns[pos].mnemonic == "mov" \
+            and len(insns[pos].raw) == 4 \
+            and insns[pos].raw[:2] == b"\x8a\x85" \
+            and insns[pos + 1].raw == b"\x30\xe4":
+        return ("bytetab",
+                int.from_bytes(insns[pos].raw[2:4], "little"), 1,
+                sum(len(i.raw) for i in insns[index:pos + 2]))
+    return None
+
+
+def random_rev_sub(insns: List[Insn], index: int,
+                   helpers: Dict[int, HelperShape]
+                   ) -> Optional[Tuple[str, int, object, str, int]]:
+    """(limit kind, limit, subtrahend, byte length) for rev-subs.
+
+    TPC stashes the Random result in dx first (RNDAR
+    A04/A05/A14, rndnop N1/N2): the head, `mov dx, ax`,
+    `mov ax|al, C|[V]` plus widening (`xor ah, ah` for a byte
+    source), `add|sub ax, dx`. The subtrahend is ("imm",
+    value) or ("mem", offset); the op is "+" (`mov dx, ax`
+    then add, the N1 form) or "-" (the A04 form). Byte sources
+    widen like the byte-fed limit arms. A zeroing instead of a
+    stash (`xor dx, dx`) is a conversion's numerator, never a
+    reversed subtract and never a bare tail start (probe
+    RNDAR Q01); the fed rows own it. Only the Random helper
+    matches.
+    """
+    total = len(insns)
+    got = _random_head(insns, index, helpers)
+    if got is None:
+        return None
+    kind, value, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or addend or callee != ("helper", "random_limit") \
+            or kind not in ("imm", "mem", "varpush"):
+        return None
+    pos = index
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos + 2 > total:
+        return None
+    stash = insns[pos]
+    load = insns[pos + 1]
+    if stash.reloc or stash.raw != b"\x8b\xd0":
+        return None
+    subtr: object
+    op = "-"
+    if load.mnemonic == "mov" and not load.reloc \
+            and load.raw[:1] == b"\xb8" and len(load.raw) == 3:
+        subtr = ("imm", int.from_bytes(load.raw[1:3], "little"))
+        width = pos + 2
+    elif load.mnemonic == "mov" and not load.reloc \
+            and load.raw[:1] == b"\xa1" and len(load.raw) == 3:
+        subtr = ("mem", int.from_bytes(load.raw[1:3], "little"))
+        width = pos + 2
+    elif load.mnemonic == "mov" and not load.reloc \
+            and load.raw[:1] == b"\xa0" and len(load.raw) == 3 \
+            and pos + 3 < total and not insns[pos + 2].reloc \
+            and insns[pos + 2].raw == b"\x30\xe4":
+        # A byte source widens like the byte-fed limit arms
+        # (probe RNDAR B01): `mov al, [B] ; xor ah, ah`.
+        subtr = ("mem", int.from_bytes(load.raw[1:3], "little"))
+        width = pos + 3
+    else:
+        return None
+    if width + 1 > total:
+        return None
+    sub = insns[width]
+    if sub.reloc or sub.raw not in (b"\x2b\xc2", b"\x03\xc2"):
+        return None
+    if sub.raw == b"\x03\xc2":
+        op = "+"
+    return kind, value, subtr, op, sum(
+        len(ins.raw) for ins in insns[index:width + 1])
+
+
+def random_long_rsub(insns: List[Insn], index: int,
+                     helpers: Dict[int, HelperShape]
+                     ) -> Optional[Tuple[str, int, int, int, int]]:
+    """(limit kind, limit, minuend, byte length...) for `X := Random(N) - X`.
+
+    A widened Integer minuend spilled across the call (RNDAR
+    A15): `mov ax, [X] ; cwd ; push dx ; push ax`, the head,
+    `xor dx, dx`, `pop cx ; pop bx`, `sub ax, cx ; sbb dx, bx`.
+    Only the Random helper matches; the minuend must be the
+    same offset the row later stores.
+    """
+    total = len(insns)
+    if index + 4 > total:
+        return None
+    load, cwd, hi, lo = insns[index:index + 4]
+    if load.reloc or load.mnemonic != "mov" \
+            or load.raw[:1] != b"\xa1" or len(load.raw) != 3:
+        return None
+    if cwd.reloc or cwd.raw != b"\x99":
+        return None
+    if hi.reloc or hi.raw != b"\x52" or lo.reloc or lo.raw != b"\x50":
+        return None
+    minuend = int.from_bytes(load.raw[1:3], "little")
+    got = _random_head(insns, index + 4, helpers)
+    if got is None:
+        return None
+    kind, value, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or addend or callee != ("helper", "random_limit") \
+            or kind not in ("imm", "mem", "varpush"):
+        return None
+    pos = index + 4
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos + 4 >= total:
+        return None
+    zero, popcx, popbx, sub, sbb = insns[pos:pos + 5]
+    if zero.reloc or zero.raw != b"\x31\xd2":
+        return None
+    if popcx.reloc or popcx.raw != b"\x59":
+        return None
+    if popbx.reloc or popbx.raw != b"\x5b":
+        return None
+    if sub.reloc or sub.raw != b"\x2b\xc1":
+        return None
+    if sbb.reloc or sbb.raw != b"\x1b\xd3":
+        return None
+    return kind, value, minuend, sum(
+        len(ins.raw) for ins in insns[index:pos + 5])
+
+
+def random_long_combine(insns: List[Insn], index: int,
+                        helpers: Dict[int, HelperShape]
+                        ) -> Optional[Tuple]:
+    """(...) for long `X := X +/- <Random expr>` combines.
+
+    TPC stashes the (possibly added) Random result and combines
+    it 32-bit with a widened side (RNDAR A10/A11, game 13ED
+    blocks `.523/.902/.1018/.1937`): the head with its addend,
+    `xor dx, dx`, `mov cx, ax ; mov bx, dx`, `mov ax, [M]
+    [sub ax, C]`, `cwd`, `add|sub ax, cx ; adc|sbb dx, bx`.
+    Returns (limit kind, limit, addend, minuend offset,
+    minuend sub-const-or-None, is-add, byte length). Only the
+    Random helper matches. Any relocated setup declines; the
+    head's own transfer reloc is already covered there.
+    """
+    total = len(insns)
+    got = _random_head(insns, index, helpers)
+    if got is None:
+        return None
+    kind, value, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or callee != ("helper", "random_limit") \
+            or kind not in ("imm", "mem", "varpush"):
+        return None
+    pos = index
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos + 6 >= total:
+        return None
+    zero, movcx, movbx, load, cwd, combine = insns[pos:pos + 6]
+    if zero.reloc or zero.raw != b"\x31\xd2":
+        return None
+    if movcx.reloc or movcx.raw != b"\x8b\xc8":
+        return None
+    if movbx.reloc or movbx.raw != b"\x8b\xda":
+        return None
+    if load.reloc or load.mnemonic != "mov" \
+            or len(load.raw) not in (3, 4):
+        return None
+    minuend: object = None
+    if load.raw[:1] == b"\xa1" and len(load.raw) == 3:
+        minuend = ("mem", int.from_bytes(load.raw[1:3], "little"))
+    elif load.raw[:2] == b"\x8b\x46" and len(load.raw) == 3:
+        disp = int.from_bytes(load.raw[2:3], "little", signed=True)
+        if disp <= 0:
+            return None
+        minuend = ("param", disp)
+    else:
+        return None
+    sub_const = None
+    cwd_at = pos + 4
+    if pos + 5 < total and not insns[pos + 4].reloc \
+            and insns[pos + 4].mnemonic == "sub" \
+            and len(insns[pos + 4].raw) == 3 \
+            and insns[pos + 4].raw[:1] == b"\x2d":
+        sub_const = int.from_bytes(insns[pos + 4].raw[1:3],
+                                   "little")
+        cwd_at = pos + 5
+    if cwd_at + 2 >= total:
+        return None
+    cwd = insns[cwd_at]
+    combine = insns[cwd_at + 1]
+    if cwd.reloc or cwd.raw != b"\x99":
+        return None
+    if combine.reloc or combine.raw not in (b"\x03\xc1", b"\x2b\xc1"):
+        return None
+    carry = insns[cwd_at + 2]
+    want = b"\x13\xd3" if combine.raw == b"\x03\xc1" else b"\x1b\xd3"
+    if carry.reloc or carry.raw != want:
+        return None
+    return kind, value, addend, minuend, sub_const, \
+        combine.raw == b"\x03\xc1", sum(
+            len(ins.raw) for ins in insns[index:cwd_at + 3])
+
+
+def random_two_call(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape]
+                    ) -> Optional[Tuple]:
+    """(...) for `Random(A) +/- Random(B)` two-call combines.
+
+    Right-first evaluation (RNDAR A08/A09/M08/M09, probe
+    RNDFULL): the first head with its addend, `push ax`, the
+    second head with its addend, `pop dx`, then `add ax, dx`
+    (A09), `sub ax, dx` (A08) or `mul dx` (M08/M09). Returns
+    (first..., second..., op, byte length) with each side
+    (limit kind, limit, addend). Only Random helpers match.
+    """
+
+    def one(pos: int):
+        got = _random_head(insns, pos, helpers)
+        if got is None:
+            return None
+        kind, value, doublings, computed, addend, callee, head_len = got
+        if doublings or computed or callee != ("helper", "random_limit") \
+                or kind not in ("imm", "mem", "varpush"):
+            return None
+        end = pos
+        seen = 0
+        while seen < head_len:
+            seen += len(insns[end].raw)
+            end += 1
+        if seen != head_len:
+            return None
+        return kind, value, addend, end
+
+    total = len(insns)
+    first = one(index)
+    if first is None:
+        return None
+    _, _, _, end = first
+    if end >= total or insns[end].reloc or insns[end].raw != b"\x50":
+        return None
+    second = one(end + 1)
+    if second is None:
+        return None
+    _, _, _, end2 = second
+    if end2 + 1 >= total:
+        return None
+    pop, combine = insns[end2:end2 + 2]
+    if pop.reloc or pop.raw != b"\x5a":
+        return None
+    if combine.reloc or combine.raw not in (b"\x03\xc2", b"\x2b\xc2",
+                                             b"\xf7\xe2"):
+        return None
+    op = "add" if combine.raw == b"\x03\xc2" else \
+        "sub" if combine.raw == b"\x2b\xc2" else "mul"
+    return first[:3], second[:3], op, sum(
+        len(ins.raw) for ins in insns[index:end2 + 2])
+
+
+def random_call_push(insns: List[Insn], index: int,
+                     helpers: Dict[int, HelperShape]
+                     ) -> Optional[Tuple[str, int, int, int]]:
+    """(limit kind, limit, addend, byte length) through `push ax`.
+
+    A Random result passed straight as a call argument (RNDAR
+    C04/C05/C07, game 0D57:5411 `Delay(Random(9))`): the head
+    with its inc/add addend, then `push ax`. The callee
+    resolution stays with the caller (entries/sigs name far
+    calls, slots name near ones). Any relocated setup
+    declines; the call itself carries the transfer reloc.
+    """
+    got = _random_head(insns, index, helpers)
+    if got is None:
+        return None
+    kind, value, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or callee != ("helper", "random_limit"):
+        return None
+    pos = index
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos >= len(insns) \
+            or insns[pos].reloc or insns[pos].raw != b"\x50":
+        return None
+    return kind, value, addend, sum(
+        len(ins.raw) for ins in insns[index:pos + 1])
+
+
+def random_cond_cmp(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape]
+                    ) -> Optional[Tuple[str, int, int, int, int]]:
+    """(limit kind, limit, addend, constant, byte length) for compares.
+
+    `if Random(N)[ + C] <rel> K` (RNDAR C01): the head with its
+    addend, then `cmp ax, imm16`. The jump stays with the
+    caller. Only the Random helper matches. Any relocated
+    setup declines.
+    """
+    got = _random_head(insns, index, helpers)
+    if got is None:
+        return None
+    kind, value, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or callee != ("helper", "random_limit"):
+        return None
+    pos = index
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos >= len(insns):
+        return None
+    cmp_ = insns[pos]
+    if cmp_.reloc or cmp_.mnemonic != "cmp" \
+            or cmp_.raw[:1] != b"\x3d" or len(cmp_.raw) != 3:
+        return None
+    return kind, value, addend, int.from_bytes(
+        cmp_.raw[1:3], "little"), sum(
+            len(ins.raw) for ins in insns[index:pos + 1])
+
+
+def random_divmod(insns: List[Insn], index: int,
+                  helpers: Dict[int, HelperShape]
+                  ) -> Optional[Tuple[str, int, int, str, object, int]]:
+    """(limit kind, limit, addend, form, divisor, length) for div/mod.
+
+    `Random(N)[ + C] div|mod K|V` (RNDAR M05/M06): the head with
+    its addend, `xor dx, dx`, `div cx` (constant divisor, M05)
+    or `div word ptr [V]` (M06), then `xchg dx, ax` for `mod`
+    (the quotient form has no xchg). The divisor is ("imm",
+    value) or ("mem", offset); form is "mod" or "div". Only
+    the Random helper matches. Any relocated setup declines.
+    """
+    got = _random_head(insns, index, helpers)
+    if got is None:
+        return None
+    kind, value, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or callee != ("helper", "random_limit"):
+        return None
+    pos = index
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos + 1 >= len(insns):
+        return None
+    zero, div = insns[pos:pos + 2]
+    if zero.reloc or zero.raw != b"\x31\xd2":
+        return None
+    pos += 1
+    if pos + 1 >= len(insns):
+        return None
+    # The constant divisor rides `mov cx, K` after the zeroing
+    # (RNDAR M05); a variable divisor is `div word ptr [V]`
+    # (RNDAR M06).
+    movcx, div = insns[pos:pos + 2]
+    if not movcx.reloc and movcx.mnemonic == "mov" \
+            and movcx.raw[:1] == b"\xb9" and len(movcx.raw) == 3 \
+            and not div.reloc and div.raw == b"\xf7\xf1":
+        divisor = ("imm", int.from_bytes(movcx.raw[1:3], "little"))
+        pos += 2
+    elif not div.reloc and div.mnemonic == "div" \
+            and len(div.raw) == 4 and div.raw[:2] == b"\xf7\x36":
+        divisor = ("mem", int.from_bytes(div.raw[2:4], "little"))
+        pos += 1
+    else:
+        return None
+    form = "div"
+    if pos < len(insns) and not insns[pos].reloc \
+            and insns[pos].raw == b"\x92":
+        form = "mod"
+        pos += 1
+    length = sum(len(ins.raw) for ins in insns[index:pos])
+    return kind, value, addend, form, divisor, length
 
 
 def random_frame_call(insns: List[Insn], index: int,
@@ -6287,61 +6920,23 @@ def random_frame_call(insns: List[Insn], index: int,
     immediate (as in random_call). Any relocated instruction but
     the call declines.
     """
-    if index + 3 > len(insns):
+    got = _random_head(insns, index, helpers)
+    if got is None:
         return None
-    first = insns[index]
-    if first.reloc:
+    kind, limit, doublings, computed, addend, callee, head_len = got
+    if doublings or computed or callee != ("helper", "random_limit") \
+            or kind not in ("imm", "varpush", "local", "mem",
+                            "byte", "cbwbyte", "frame"):
         return None
-    lkind = ""
-    limit = 0
+    lkind = {"imm": "imm", "varpush": "var",
+             "local": "local", "mem": "mem", "byte": "byte",
+             "cbwbyte": "cbwbyte", "frame": "frame"}[kind]
     pos = index
-    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
-            and len(first.raw) == 3:
-        limit = int.from_bytes(first.raw[1:3], "little")
-        lkind = "imm"
+    seen = 0
+    while seen < head_len:
+        seen += len(insns[pos].raw)
         pos += 1
-        if pos >= len(insns) or insns[pos].reloc \
-                or insns[pos].raw != b"\x50":
-            return None
-        pos += 1
-    elif first.mnemonic == "push" and not first.reloc \
-            and first.raw[:2] in (b"\xff\xb6", b"\xff\x76", b"\xff\x36"):
-        if first.raw[:2] == b"\xff\x36" and len(first.raw) == 4:
-            lkind = "var"
-            limit = int.from_bytes(first.raw[2:4], "little")
-        else:
-            size = 4 if first.raw[:2] == b"\xff\xb6" else 3
-            if len(first.raw) != size:
-                return None
-            disp = int.from_bytes(first.raw[2:], "little",
-                                  signed=True)
-            if disp <= 0:
-                return None
-            lkind = "local"
-            limit = disp
-        pos += 1
-    else:
-        return None
-    if pos >= len(insns):
-        return None
-    call = insns[pos]
-    if call.mnemonic != "lcall" or call.far_call is None:
-        return None
-    found = helpers.get(call.far_call[1])
-    if found is None or found.name != "random_limit":
-        return None
-    pos += 1
-    addend = 0
-    while pos < len(insns) and insns[pos].mnemonic == "inc" \
-            and not insns[pos].reloc and insns[pos].raw == b"\x40":
-        addend += 1
-        pos += 1
-    if pos < len(insns) and insns[pos].mnemonic == "add" \
-            and not insns[pos].reloc and insns[pos].raw[:1] == b"\x05" \
-            and len(insns[pos].raw) == 3:
-        addend += int.from_bytes(insns[pos].raw[1:3], "little")
-        pos += 1
-    if pos >= len(insns):
+    if seen != head_len or pos >= len(insns):
         return None
     store = insns[pos]
     if store.reloc or len(store.raw) not in (3, 4):

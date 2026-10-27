@@ -235,9 +235,21 @@ _SHAPES_MASKED = [
     # Block 34's Real wrappers call block 33 with a relocated
     # near displacement; the fixed skeleton around each call is
     # enough to name the entry (probe probes/py/real_probe.py).
+    # Multiply and the add/sub wrappers share one core call
+    # each; the skeletons below span the wrapper entry through
+    # the join, so the offsets TPC emits inline (add 0x1083,
+    # sub 0x107D, mul 0x108F) each name their own helper
+    # (probe RNDAR Q04).
     ("e800007229cb", "ff0000ffffff", "real_mul", 0, False,
      "Real multiply core call: operands in cx:si:di and dx:bx:ax,"
      " result in dx:bx:ax (the compiler calls this offset directly)"),
+    ("e800007235cb8bc88bf38bfa",
+     "ff0000ffffffffffffffffff", "real_add", 0, False,
+     "Real add wrapper entry: core call plus the argument"
+     " shuffle `mov cx, ax ; mov si, bx ; mov di, dx`"),
+    ("e80000723bcbe8", "ff0000ffffffff", "real_sub", 0, False,
+     "Real subtract wrapper entry: core call plus the next"
+     " wrapper's core call (probe RNDAR Q04)"),
     ("0ac9742ae80000721fcb",
      "ffffffffff0000ffffff", "real_div", 0, False,
      "Real divide wrapper: checks the divisor, operands in"

@@ -7337,6 +7337,290 @@ def test_random_call_shapes(bombki_analysis):
     assert random_sub_call(drain, 0, shapes) == (0x1234, 3, 3, 32)
     assert random_sub_call(drain, 0, {}) is None
     assert random_sub_call(drain[1:], 0, shapes) is None
+    # Random-fed truncs (probe F1..F3 in
+    # probes/py/randfeed_probe.py): `Trunc(Random(N)[ + C])`
+    # evaluates the call inline - zeroed, converted and
+    # truncated with no store and no pushes.
+    from tpdecomp.disasm import random_feed_trunc
+    feed_shapes = {0x0BE4: HelperShape("random_limit", 2, False, ""),
+                   0x0BB0: HelperShape("int_to_real", 0, False, ""),
+                   0x0BF0: HelperShape("real_trunc", 0, False, "")}
+    feed_call = bytes.fromhex("9a e4 0b 71 1c")
+    feed_real = bytes.fromhex("9a b0 0b 71 1c")
+    feed_trunc = bytes.fromhex("9a f0 0b 71 1c")
+    fed = list(disassemble(bytes.fromhex("b8 0a 00 50") + feed_call
+                           + bytes.fromhex("31 d2") + feed_real
+                           + feed_trunc, 0, set()))
+    assert random_feed_trunc(fed, 0, feed_shapes) == (10, False, 0, 11)
+    assert random_feed_trunc(fed, 0, {}) is None
+    assert random_feed_trunc(fed[1:], 0, feed_shapes) is None
+    fed_add = list(disassemble(bytes.fromhex("b8 0a 00 50") + feed_call
+                               + bytes.fromhex("40 05 03 00 31 d2")
+                               + feed_real + feed_trunc, 0, set()))
+    assert random_feed_trunc(fed_add, 0, feed_shapes) == (
+        10, False, 4, 15)
+
+
+def test_random_call_arg_shapes():
+    """Random results pushed as call arguments parse (RNDAR C04-C07).
+
+    `random_call_push` matches the head with its addend through
+    `push ax`; the callee resolution stays with the row (the
+    trivial row's setup grammar cannot see through a computed
+    argument). Only the Random helper matches; a relocated
+    setup or a missing push declines.
+    """
+    from tpdecomp.disasm import random_call_push
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x10C9: HelperShape("random_limit", 2, False, "")}
+    call = bytes.fromhex("9a c9 10 ae 1b")
+    plain = list(disassemble(bytes.fromhex("b8 09 00 50") + call
+                             + bytes.fromhex("50"), 0, set()))
+    assert random_call_push(plain, 0, helpers) == ("imm", 9, 0, 10)
+    assert random_call_push(plain, 0, {}) is None
+    bare = list(disassemble(bytes.fromhex("50") + call
+                            + bytes.fromhex("50"), 0, set()))
+    assert random_call_push(bare, 0, helpers) == ("regax", 0, 0, 7)
+    added = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
+                             + bytes.fromhex("40 05 03 00 50"),
+                             0, set()))
+    assert random_call_push(added, 0, helpers) == ("imm", 10, 4,
+                                                   14)
+    var = list(disassemble(bytes.fromhex("ff 36 34 12") + call
+                           + bytes.fromhex("50"), 0, set()))
+    assert random_call_push(var, 0, helpers) == ("varpush", 0x1234,
+                                                 0, 10)
+    nopush = list(disassemble(bytes.fromhex("b8 09 00 50") + call,
+                              0, set()))
+    assert random_call_push(nopush, 0, helpers) is None
+
+
+def test_random_seed_store_shapes():
+    """`RandSeed := Random(N)` parses its halves (game 0D57:48B9).
+
+    `random_seed_store` matches the head with its addend, the
+    zeroing, and the two half stores over the RandSeed view.
+    Only the Random helper matches; the caller checks the view.
+    """
+    from tpdecomp.disasm import random_seed_store
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x10C9: HelperShape("random_limit", 2, False, "")}
+    call = bytes.fromhex("9a c9 10 ae 1b")
+    seed = list(disassemble(bytes.fromhex("b8 73 14 50") + call
+                            + bytes.fromhex("31 d2 a3 c4 00 89 16 "
+                                            "c6 00"), 0, set()))
+    assert random_seed_store(seed, 0, helpers) == (
+        0xC4, "imm", 0x1473, 0, 18)
+    assert random_seed_store(seed, 0, {}) is None
+    assert random_seed_store(seed[1:], 0, helpers) is None
+    broken = list(disassemble(bytes.fromhex("b8 73 14 50") + call
+                              + bytes.fromhex("31 d2 a3 c4 00 89 16 "
+                                              "c8 00"), 0, set()))
+    assert random_seed_store(broken, 0, helpers) is None
+
+
+def test_random_call_arg_and_seed_rows(otchlan_bundle):
+    """`Delay(Random(9))` and `RandSeed := Random(N)` render in units.
+
+    Game 0D57:5411 pushes a Random result straight into the Crt
+    Delay call (probe RNDAR C07); 0D57:48B9/4A93 zero-extend
+    Random results over the System.RandSeed view halves (the
+    LongInt view spells the store like the constant pair,
+    probe randseed_probe.py).
+    """
+    text = otchlan_bundle["TPD0D57.PAS"]
+    assert "  Delay(Random(9));" in text
+    assert text.count("LongInt(G00C4) := Random(") == 2
+    assert "LongInt(G00C4) := Random(5235);" in text
+    assert "LongInt(G00C4) := Random(52539);" in text
+
+
+def test_random_long_combine_rows(otchlan_bundle):
+    """Word minuends stashed 32-bit render through Integer() (RNDAR G01-G03).
+
+    Game 13ED `.523/.564/.902/.1018` combine a widened Word
+    side with a stashed Random expression; the source spells
+    the widening through Integer() (probe rndw_probe.py
+    W2/W4/W5: the cast widens with cwd exactly like the game),
+    and the addend stays inside the Random group. The
+    `.902`-form keeps its `(M - C)` parentheses against
+    left-associative `-` (probe RNDAR G02).
+    """
+    text = otchlan_bundle["TPD13ED.PAS"]
+    assert "  A18 := Integer(A6) - (Random(20) + 20);" in text
+    assert "  A18 := Integer(A6) - (Random(10) + 10);" in text
+    assert "  A18 := Integer((A6 - 40)) - Random(10);" in text
+    assert "  A18 := Integer(A6) - (Random(10) + 15);" in text
+
+
+def test_random_head_and_tail_shapes():
+    """The shared Random head and arithmetic tails parse (RNDAR battery).
+
+    `_random_head` factors every Random-bearing shape's limit,
+    doubling, transfer and addend; `random_arith_tail` reads the
+    word operations TPC applies to the result still in ax;
+    `random_word_sink` names the global/frame/far/push
+    destinations; the combine matchers cover the stashed,
+    reversed, two-call, call-argument, compare, and div/mod
+    forms. Only the Random helper matches; relocated setups
+    decline.
+    """
+    from tpdecomp.disasm import (random_arith_tail, random_call_push,
+                                 random_cond_cmp, random_divmod,
+                                 random_index_use, random_long_combine,
+                                 random_long_rsub, random_rev_sub,
+                                 random_two_call, random_word_sink,
+                                 _random_head)
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x10C9: HelperShape("random_limit", 2, False, "")}
+    call = bytes.fromhex("9a c9 10 ae 1b")
+    # Head: immediate, variable, doubled, byte-fed, cbw-fed,
+    # frame-local, value-param, and computed (push-ax) limits.
+    imm = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
+                           + bytes.fromhex("a3 78 56"), 0, set()))
+    assert _random_head(imm, 0, helpers)[:4] == ("imm", 10, 0, 0)
+    var = list(disassemble(bytes.fromhex("ff 36 34 12") + call
+                           + bytes.fromhex("a3 78 56"), 0, set()))
+    assert _random_head(var, 0, helpers)[:4] == ("varpush", 0x1234,
+                                                0, 0)
+    mem = list(disassemble(bytes.fromhex("a1 34 12 d1 e0 50") + call
+                           + bytes.fromhex("a3 78 56"), 0, set()))
+    assert _random_head(mem, 0, helpers)[:4] == ("mem", 0x1234, 1,
+                                                0)
+    byted = list(disassemble(bytes.fromhex("a0 34 12 30 e4 50")
+                             + call + bytes.fromhex("a3 78 56"),
+                             0, set()))
+    assert _random_head(byted, 0, helpers)[:4] == ("byte", 0x1234,
+                                                  0, 0)
+    cbwed = list(disassemble(bytes.fromhex("a0 34 12 98 50")
+                             + call + bytes.fromhex("a3 78 56"),
+                             0, set()))
+    assert _random_head(cbwed, 0, helpers)[:4] == ("cbwbyte",
+                                                  0x1234, 0, 0)
+    frame = list(disassemble(bytes.fromhex("ff 76 fe") + call
+                             + bytes.fromhex("a3 78 56"), 0, set()))
+    assert _random_head(frame, 0, helpers)[:4] == ("frame", 2, 0,
+                                                  0)
+    local = list(disassemble(bytes.fromhex("ff 76 06") + call
+                             + bytes.fromhex("a3 78 56"), 0, set()))
+    assert _random_head(local, 0, helpers)[:4] == ("local", 6, 0,
+                                                  0)
+    regax = list(disassemble(bytes.fromhex("50") + call
+                             + bytes.fromhex("a3 78 56"), 0, set()))
+    assert _random_head(regax, 0, helpers)[:4] == ("regax", 0, 0,
+                                                  0)
+    # Computed limits (probe RNDLIM in probes/py/rndlim_probe.py):
+    # `Random(V + C)` folds the add into the pushed limit, and
+    # the pushed-ax form (`Random(Trunc(...))`, game 13ED block
+    # `.2D8D`) carries no limit of its own.
+    vadd = list(disassemble(bytes.fromhex("a1 34 12 05 0a 00 50")
+                            + call + bytes.fromhex("a3 78 56"),
+                            0, set()))
+    assert _random_head(vadd, 0, helpers)[:4] == ("mem", 0x1234, 0,
+                                                  10)
+    vshl = list(disassemble(bytes.fromhex("a1 34 12 d1 e0 50")
+                            + call + bytes.fromhex("a3 78 56"),
+                            0, set()))
+    assert _random_head(vshl, 0, helpers)[2] == 1
+    assert _random_head(vadd, 0, helpers)[3] == 10
+    # A bare zeroing after the head is not a tail op: the
+    # conversion owns it (probe RNDAR Q01: the word tail must
+    # stop before `xor dx, dx ; call int_to_real`).
+    from tpdecomp.disasm import random_arith_tail
+    zero_call = bytes.fromhex("9a e4 0b 71 1c")
+    zero_trunc = bytes.fromhex("9a f0 0b 71 1c")
+    zero = list(disassemble(bytes.fromhex("31 d2") + zero_call
+                            + zero_trunc, 0, set()))
+    assert random_arith_tail(zero, 0) is None
+    assert random_arith_tail(zero, 0, no_zero=True) == ([], 2)
+    assert _random_head(imm, 0, {})[5][0] == "far"
+    bad = list(disassemble(bytes.fromhex("90") + call
+                           + bytes.fromhex("a3 78 56"), 0, set()))
+    assert _random_head(bad, 0, helpers) is None
+    # Tails: inc/dec, add/sub immediates (never 1/2), add/sub
+    # memory, shl/shr, mul memory.
+    tail = list(disassemble(bytes.fromhex(
+        "40 48 05 14 00 2d 05 00 03 06 34 12 2b 06 34 12 "
+        "d1 e0 d1 e8 f7 26 34 12 a3 78 56"), 0, set()))
+    ops, _ = random_arith_tail(tail, 0)
+    assert ops == [("inc",), ("dec",), ("add", 20, None),
+                   ("sub", 5, None), ("add", None, 0x1234),
+                   ("sub", None, 0x1234), ("shl",), ("shr",),
+                   ("mul", 0x1234)]
+    assert random_arith_tail(tail, 1) is not None
+    one = list(disassemble(bytes.fromhex("05 01 00 a3 78 56"),
+                           0, set()))
+    assert random_arith_tail(one, 0) is None
+    empty = list(disassemble(bytes.fromhex("a3 78 56"), 0, set()))
+    assert random_arith_tail(empty, 0) is None
+    # Sinks: global, frame word/byte, far, push.
+    store = list(disassemble(bytes.fromhex("a3 78 56"), 0, set()))
+    assert random_word_sink(store, 0) == ("global", 0x5678, 2, 3)
+    fstore = list(disassemble(bytes.fromhex("89 46 fc"), 0, set()))
+    assert random_word_sink(fstore, 0) == ("frame", 4, 2, 3)
+    bstore = list(disassemble(bytes.fromhex("88 46 fd"), 0, set()))
+    assert random_word_sink(bstore, 0) == ("frame", 3, 1, 3)
+    far = list(disassemble(bytes.fromhex("c4 7e 0a 26 89 05"),
+                           0, set()))
+    assert random_word_sink(far, 0) == ("far", 10, 2, 6)
+    push = list(disassemble(bytes.fromhex("50 9a c9 10 ae 1b"),
+                            0, set()))
+    assert random_word_sink(push, 0) == ("push", 0, 2, 1)
+    # Combines.
+    stash = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
+                             + bytes.fromhex("05 14 00 31 d2 8b c8 "
+                                             "8b da a1 34 12 99 03 c1 "
+                                             "13 d3"),
+                             0, set()))
+    assert random_long_combine(stash, 0, helpers) == (
+        "imm", 10, 20, ("mem", 0x1234), None, True, 26)
+    par = list(disassemble(bytes.fromhex("8b 46 5e"), 0, set()))
+    assert par is not None
+    rev = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
+                           + bytes.fromhex("8b d0 b8 64 00 2b c2"),
+                           0, set()))
+    assert random_rev_sub(rev, 0, helpers) == (
+        "imm", 10, ("imm", 100), "-", 16)
+    plus = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
+                            + bytes.fromhex("8b d0 a0 34 12 30 e4 "
+                                            "03 c2"),
+                            0, set()))
+    assert random_rev_sub(plus, 0, helpers) == (
+        "imm", 10, ("mem", 0x1234), "+", 18)
+    rsub = list(disassemble(
+        bytes.fromhex("a1 34 12 99 52 50 b8 0a 00 50") + call
+        + bytes.fromhex("31 d2 59 5b 2b c1 1b d3"), 0, set()))
+    assert random_long_rsub(rsub, 0, helpers)[:3] == (
+        "imm", 10, 0x1234)
+    two = list(disassemble(bytes.fromhex("b8 14 00 50") + call
+                           + bytes.fromhex("50 b8 0a 00 50") + call
+                           + bytes.fromhex("5a 03 c2"), 0, set()))
+    assert random_two_call(two, 0, helpers)[:3] == (
+        ("imm", 20, 0), ("imm", 10, 0), "add")
+    pusharg = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
+                               + bytes.fromhex("50"), 0, set()))
+    assert random_call_push(pusharg, 0, helpers) == ("imm", 10, 0,
+                                                     10)
+    cond = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
+                            + bytes.fromhex("3d 05 00"), 0, set()))
+    assert random_cond_cmp(cond, 0, helpers) == ("imm", 10, 0, 5,
+                                                12)
+    # Conditions and indexed uses parse (RNDAR C01/B06/B08).
+    from tpdecomp.disasm import random_index_use
+    wtab = list(disassemble(bytes.fromhex("8b f8 d1 e7 8b 85 64 00"),
+                            0, set()))
+    assert random_index_use(wtab, 0) == ("wordtab", 0x64, 2, 8)
+    btab = list(disassemble(bytes.fromhex("8b f8 8a 85 78 00 30 e4"),
+                            0, set()))
+    assert random_index_use(btab, 0) == ("bytetab", 0x78, 1, 8)
+    mod = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
+                           + bytes.fromhex("31 d2 b9 07 00 f7 f1 92"),
+                           0, set()))
+    assert random_divmod(mod, 0, helpers) == (
+        "imm", 10, 0, "mod", ("imm", 7), 17)
+    idx = list(disassemble(bytes.fromhex("8b f8 d1 e7 8b 85 64 00"),
+                           0, set()))
+    assert random_index_use(idx, 0) == ("wordtab", 0x64, 2, 8)
 
 
 def test_body_random_statements_emit(bombki_text):
@@ -13499,6 +13783,55 @@ def test_real_trunc_row_renders_var_param_store():
     assert real_shapes is not None and not real_shapes.flats
 
 
+def test_real_fed_numerator_parses_at_conversion():
+    """A Random-fed numerator parses at `xor dx, dx` (RNDAR Q01).
+
+    The fed head opens a word call, so `_real_parses` at the
+    call yields no candidate: the numerator only parses from
+    its own end where the conversion the rows consume begins.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _SpanCtx, _real_parses
+    helpers = {0x10C9: HelperShape("random_limit", 2, False, ""),
+               0x10A3: HelperShape("int_to_real", 0, False, ""),
+               0x1095: HelperShape("real_div", 0, False, ""),
+               0x10A7: HelperShape("real_trunc", 0, False, "")}
+    body = [Insn(0x1B00, bytes.fromhex("b80900"), "mov",
+                 "ax, 9"),
+            Insn(0x1B03, b"\x50", "push", "ax"),
+            Insn(0x1B04, bytes.fromhex("9ac910ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x10C9)),
+            Insn(0x1B09, b"\x40", "inc", "ax"),
+            Insn(0x1B0A, b"\x31\xd2", "xor", "dx, dx"),
+            Insn(0x1B0C, bytes.fromhex("9aa310ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x10A3)),
+            Insn(0x1B11, bytes.fromhex("8b465c"), "mov",
+                 "ax, word ptr [bp + 0x5c]"),
+            Insn(0x1B14, b"\x99", "cdq", ""),
+            Insn(0x1B15, bytes.fromhex("9aa310ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x10A3)),
+            Insn(0x1B1A, b"\x59", "pop", "cx"),
+            Insn(0x1B1B, b"\x5e", "pop", "si"),
+            Insn(0x1B1C, b"\x5f", "pop", "di"),
+            Insn(0x1B1D, bytes.fromhex("9a9510ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x1095)),
+            Insn(0x1B22, bytes.fromhex("9aa710ae1b"), "lcall", "x",
+                 reloc=True, far_call=(0x1BAE, 0x10A7))]
+    slots = (ParamSlot(offset=0x5C, size=2, is_var=False,
+                       typename="Word", capacity=None, is_link=False,
+                       is_result=False),
+             ParamSlot(offset=0x5E, size=2, is_var=False,
+                       typename="Word", capacity=None, is_link=False,
+                       is_result=False))
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x1B00,), {}, {}, {}, 0x1BAE,
+        -1, 0x1B00, 0x1B30, {}, {}, slots=slots)
+    parses = _real_parses(ctx, body, 0)
+    assert ("Random(9) + 1", 6, 0) in parses
+
+
 def test_real_operator_helpers_do_not_type_slots():
     """Register operators never prove a six-byte Real parameter.
 
@@ -13519,7 +13852,7 @@ def test_real_operator_helpers_do_not_type_slots():
 
 
 def test_real_wrapper_fingerprints_pin_otchlan_offsets():
-    """The four block-34 wrappers land at their measured offsets."""
+    """The six block-34 wrappers land at their measured offsets."""
     from pathlib import Path as _Path
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
@@ -13529,9 +13862,10 @@ def test_real_wrapper_fingerprints_pin_otchlan_offsets():
     shapes = shape_offsets(mz.image[0x1BAE * 16:bounds[0x1BAE] * 16])
     found = {shape.name: off for off, shape in shapes.items()
              if shape.name in ("real_mul", "real_div", "int_to_real",
-                               "real_trunc")}
+                               "real_trunc", "real_add", "real_sub")}
     assert found == {"real_mul": 0x108F, "real_div": 0x1095,
-                     "int_to_real": 0x10A3, "real_trunc": 0x10A7}
+                     "int_to_real": 0x10A3, "real_trunc": 0x10A7,
+                     "real_add": 0x1083, "real_sub": 0x107D}
 
 
 def _indexed_ptr_ctx(frame_locals=None):

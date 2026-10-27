@@ -39,7 +39,14 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       ptr_table_empty_cmp, ptr_table_field_arm,
                       ptr_table_push_arm,
                       random_add_call,
-                      random_call, random_frame_call, random_sub_call,
+                      random_call, random_cond_cmp,
+                      random_seed_store,
+                      random_divmod, random_feed_trunc,
+                      random_frame_call, random_index_use,
+                      random_long_combine, random_long_rsub,
+                      random_rev_sub, random_sub_call,
+                      random_two_call, random_word_sink,
+                      random_arith_tail, random_call_push,
                       randomize_call,
                       read_int_call,
                       readln_call, readln_local_call, reset_rewrite_call,
@@ -1314,6 +1321,7 @@ def _int_leaf_load(ctx: _SpanCtx, insns: Sequence[Insn],
         if _reg_zero(insns[cur]) == 2:
             text = _word_signed_text(ctx, ref, "word")
             return None if text is None else (text, "word", cur + 1)
+
         high = _reg_load(insns[cur])
         if high is not None and high[0] == 2 and high[1][0] == ref[0] \
                 and high[1][1] == ref[1] + 2:
@@ -1350,6 +1358,24 @@ def _real_int_leaf(ctx: _SpanCtx, insns: Sequence[Insn],
             or _real_helper(ctx, insns[stop]) != "int_to_real":
         return None
     return (text, stop + 1)
+
+
+def _fed_numer_text(ctx, limit, is_var, addend):
+    """`Random(N)[ + C]` numerator text fed to Real (probes F1..F3/Q01).
+
+    An immediate limit spells numerically, a variable limit names
+    a global word; anything else declines.
+    """
+    if is_var:
+        entry = ctx.variables.get(limit)
+        if entry is None or entry[1] not in ("word", "integer"):
+            return None
+        base = f"Random({ctx.prefix}{entry[0]})"
+    else:
+        base = f"Random({limit})"
+    if addend:
+        base += f" + {addend}"
+    return base
 
 
 def _long_leaf(ctx: _SpanCtx, insns: Sequence[Insn], pos: int
@@ -1460,6 +1486,28 @@ def _real_parses(ctx: _SpanCtx, insns: Sequence[Insn], pos: int,
     leaf = _real_int_leaf(ctx, insns, pos)
     if leaf is not None:
         cands.append((leaf[0], leaf[1], 0))
+    # A Random-fed numerator parses at the conversion, not at
+    # the call (probe RNDAR Q01): the fed head opens a word
+    # call, so only the tail past its zeroing can start a Real
+    # expression. A stashed-combine spill beside the zeroing
+    # (game 13ED `.1B23`: `mov cx, ax ; mov bx, dx` save the
+    # caller's word beside the fed `xor dx, dx`) is not part
+    # of the numerator: the fed region ends at the zeroing.
+    try:
+        fed = random_feed_trunc(insns, pos, ctx.helpers)
+    except Exception:
+        fed = None
+    if fed is not None:
+        end = pos
+        seen = 0
+        while seen < fed[3]:
+            seen += len(insns[end].raw)
+            end += 1
+        if seen == fed[3] and end < len(insns) \
+                and _real_helper(ctx, insns[end]) == "int_to_real":
+            text = _fed_numer_text(ctx, fed[0], fed[1], fed[2])
+            if text is not None:
+                cands.append((text, end + 1, 0))
     reg = _real_reg_leaf(ctx, insns, pos, (0, 3, 2))
     if reg is not None:
         cands.append((reg[0], reg[1], 0))
@@ -5530,8 +5578,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # `L := Random(N)` over a frame local (probe RF1 in
         # probes/py/randframe_probe.py): the same call head and
         # addends as the global row, then a direct frame store.
-        # The limit may be an immediate, a value parameter or a
-        # global word; only the Random helper names.
+        # The limit may be an immediate, a value parameter, a
+        # global word, a frame local, or a byte cell (RNDAR
+        # battery); only the Random helper names.
         first = instructions[pos]
         try:
             hit = random_frame_call(instructions, pos, ctx.helpers)
@@ -5555,6 +5604,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if got is None or got[1].size != 2:
                 return "next"
             argument = got[0]
+        elif lkind in ("byte", "cbwbyte"):
+            var = ctx.variables.get(limit)
+            if var is None or var[1] not in ("byte", "shortint"):
+                return "next"
+            argument = _var_text(ctx, limit, var)
+            if lkind == "cbwbyte" or var[1] == "shortint":
+                argument = f"ShortInt({argument})"
+        elif lkind == "frame":
+            fentry = ctx.frame_locals.get(limit)
+            if fentry is None or fentry[1] not in (
+                    "byte", "shortint", "word", "integer"):
+                return "next"
+            argument = fentry[0]
         else:
             var = ctx.variables.get(limit)
             if var is None or var[1] not in ("word", "integer"):
@@ -5651,6 +5713,607 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         statement = f"  {name} := {name} - {fname}({limit_text});"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def _random_limit_text(kind, value, addend=0, computed=0):
+        # `Random(...)` argument text (probe RNDAR battery): an
+        # immediate spells numerically, a global word/integer
+        # names itself, a byte names itself (implicit promotion,
+        # no bytes) or through ShortInt for the cbw-fed form, a
+        # value parameter names its slot, and a frame depth must
+        # name a declared local of matching kind. A computed
+        # `Random(V + C)` limit (probe RNDLIM L2) spells the add
+        # inside the call. Anything else (regax computed limits,
+        # mem kinds the row cannot name) declines. The addend
+        # rides `+ C` (TPC's inc chain plus add immediate,
+        # probes R3/R4/RNDADD).
+        if kind == "imm":
+            base = str(value)
+        elif kind in ("mem", "varpush"):
+            entry = ctx.variables.get(value)
+            if entry is None or entry[1] not in ("word", "integer"):
+                return None
+            base = _var_text(ctx, value, entry)
+            if computed:
+                base = f"{base} + {computed}"
+        elif kind == "byte":
+            entry = ctx.variables.get(value)
+            if entry is None or entry[1] not in ("byte", "shortint"):
+                return None
+            base = _var_text(ctx, value, entry)
+            if entry[1] == "shortint":
+                base = f"ShortInt({base})"
+        elif kind == "cbwbyte":
+            entry = ctx.variables.get(value)
+            if entry is None or entry[1] not in ("byte", "shortint"):
+                return None
+            base = f"ShortInt({_var_text(ctx, value, entry)})"
+        elif kind == "local":
+            got = _value_param(ctx, value)
+            if got is None or got[1].size != 2:
+                return None
+            base = got[0]
+        elif kind == "frame":
+            entry = ctx.frame_locals.get(value)
+            if entry is None or entry[1] not in (
+                    "byte", "shortint", "word", "integer"):
+                return None
+            base = entry[0]
+        else:
+            return None
+        text = f"Random({base})"
+        if addend:
+            text += f" + {addend}"
+        return text
+
+    def _random_tail_text(ops, dest_kind=None):
+        # Word-tail text (probe RNDAR battery): inc/dec spell
+        # +1/-1, add/sub immediates spell numerically (TPC never
+        # takes add/sub for 1/2, probe ARTOP), add/sub memory
+        # names the global, shl spells `* 2`, shr spells `div 2`
+        # for Word destinations only (a logical shift; Integer
+        # `div 2` compiles to sar, unprobed), and mul spells
+        # `* V`. Anything else declines.
+        parts = []
+        for op in ops:
+            if op[0] == "inc":
+                parts.append(" + 1")
+            elif op[0] == "dec":
+                parts.append(" - 1")
+            elif op[0] in ("add", "sub") and op[1] is not None:
+                parts.append(f" {'+' if op[0] == 'add' else '-'} "
+                             f"{op[1]}")
+            elif op[0] in ("add", "sub"):
+                entry = ctx.variables.get(op[2])
+                if entry is None or entry[1] not in (
+                        "byte", "word", "integer"):
+                    return None
+                if entry[1] == "byte":
+                    parts.append(f" {'+' if op[0] == 'add' else '-'} "
+                                 f"{_var_text(ctx, op[2], entry)}")
+                else:
+                    parts.append(f" {'+' if op[0] == 'add' else '-'} "
+                                 f"{_var_text(ctx, op[2], entry)}")
+            elif op[0] == "shl":
+                parts.append(" * 2")
+            elif op[0] == "shr":
+                if dest_kind != "word":
+                    return None
+                parts.append(" div 2")
+            elif op[0] == "mul":
+                entry = ctx.variables.get(op[1])
+                if entry is None or entry[1] not in (
+                        "word", "integer"):
+                    return None
+                parts.append(f" * {_var_text(ctx, op[1], entry)}")
+            else:
+                return None
+        return "".join(parts)
+
+    def _random_sink_text(sink):
+        # Word-sink target text: globals name word/integer cells
+        # (bytes fall back to _byte_target), frame depths name
+        # declared locals of matching width, far depths name `var`
+        # Word/Integer slots. Push/call sinks name nothing.
+        kind, value, width = sink[:3]
+        if kind == "global":
+            entry = ctx.variables.get(value)
+            if entry is not None and entry[1] in (
+                    "word", "integer"):
+                return _var_text(ctx, value, entry), entry[1]
+            target = _byte_target(ctx, value)
+            if target is None:
+                return None
+            return target, "byte"
+        if kind == "frame":
+            entry = ctx.frame_locals.get(value)
+            if entry is None:
+                return None
+            if width == 2 and entry[1] in ("word", "integer"):
+                return entry[0], entry[1]
+            if width == 1 and entry[1] in ("byte", "shortint"):
+                return entry[0], entry[1]
+            return None
+        if kind == "far":
+            name = _far_param_name(ctx, value)
+            if name is None:
+                return None
+            slot = next((x for x in ctx.slots
+                         if x.offset == value and x.is_var), None)
+            if slot is None or slot.typename not in (
+                    "Word", "Integer", "Byte", "ShortInt"):
+                return None
+            want = {"Word": "word", "Integer": "integer",
+                    "Byte": "byte",
+                    "ShortInt": "shortint"}[slot.typename]
+            if width == 2 and want not in ("word", "integer"):
+                return None
+            if width == 1 and want not in ("byte", "shortint"):
+                return None
+            return name, want
+        return None
+
+    def attempt_random_arith(pos):
+        first = instructions[pos]
+        # `G := Random(N)[ tail]` with a word tail and a word
+        # sink (probe RNDAR battery: A01-A07/A12/C08/M01-M04;
+        # A04/A05/A14 rev-sub `C - Random(N)` folds in here):
+        # limit head (or the reversed-sub head), inc/dec/add/
+        # sub-imm/add/sub-mem/shl/shr/mul on the ax result, then
+        # a global/frame store. A Random feeding a trunc through
+        # `xor dx, dx` is the conversion's numerator (probe
+        # RNDAR Q01), never a word tail: the zeroing opens
+        # int_to_real, so a bare `push ax` head (a computed
+        # limit already in ax, probe RNDLIM L1) or a zeroing
+        # tail start declines here. A weak shape like
+        # random_call: failures fall through.
+        if first.reloc or first.raw == b"\x50" \
+                or first.raw == b"\x31\xd2":
+            return "next"
+        try:
+            got = random_rev_sub(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        lkind = limit = addend = rev_len = None
+        left = None
+        if got is not None:
+            lkind, limit, subtr, op, rev_len = got
+            if subtr[0] == "imm":
+                left = str(subtr[1])
+            else:
+                entry = ctx.variables.get(subtr[1])
+                if entry is None or entry[1] not in (
+                        "word", "integer"):
+                    return "next"
+                left = _var_text(ctx, subtr[1], entry)
+            base = _random_limit_text(lkind, limit)
+            if base is None:
+                return "next"
+            base = f"{left} {op} {base}"
+            mid = _walk_stop(instructions, pos, rev_len)
+            if mid is None:
+                return "next"
+            head_len = rev_len
+        else:
+            try:
+                got = _random_head(instructions, pos, ctx.helpers)
+            except Exception:
+                got = None
+            if got is None:
+                return "next"
+            lkind, limit, doublings, computed, addend, callee, head_len = got
+            if doublings or callee != ("helper", "random_limit"):
+                return "next"
+            base = _random_limit_text(lkind, limit, addend,
+                                      computed)
+            if base is None:
+                return "next"
+            mid = _walk_stop(instructions, pos, head_len)
+            if mid is None:
+                return "next"
+        # A stashed combine owns its own tail (game 13ED
+        # `.523`): `xor dx, dx` plus `mov cx, ax ; mov bx, dx`
+        # open the long combine, so the word tail stops before
+        # them. A bare zeroing opens a conversion (probe RNDLIM
+        # L1, RNDAR Q01: `xor dx, dx ; call int_to_real`), so a
+        # word tail never starts there: the rev-sub head always
+        # stops before the zeroing, and other heads only pass a
+        # stash-shaped stop.
+        stop_at = None
+        if left is not None:
+            if mid < len(instructions) \
+                    and instructions[mid].raw == b"\x31\xd2":
+                stop_at = mid
+        elif mid + 2 < len(instructions) \
+                and instructions[mid].raw == b"\x31\xd2" \
+                and instructions[mid + 1].raw == b"\x8b\xc8" \
+                and instructions[mid + 2].raw == b"\x8b\xda":
+            stop_at = mid
+        try:
+            tail = random_arith_tail(instructions, mid,
+                                     stop_at=stop_at,
+                                     no_zero=left is not None)
+        except Exception:
+            tail = None
+        if tail is None:
+            return "next"
+        ops, tail_len = tail
+        if not ops:
+            # A bare conversion zeroing is not an arithmetic
+            # op: without a real tail op the head is either a
+            # rev-sub needing its subtract (checked above) or a
+            # fed numerator the trunc rows own (probe RNDAR
+            # Q01: `xor dx, dx` opens int_to_real).
+            return "next"
+        if left is not None and not ops:
+            # The rev-sub head needs a real tail: a bare
+            # conversion zeroing is not an arithmetic op.
+            return "next"
+        end = _walk_stop(instructions, mid, tail_len)
+        if end is None:
+            return "next"
+        try:
+            sink = random_word_sink(instructions, end)
+        except Exception:
+            sink = None
+        if sink is None or sink[0] == "push":
+            return "next"
+        named = _random_sink_text(sink)
+        if named is None:
+            return "next"
+        target, dest_kind = named
+        tail_text = _random_tail_text(ops, dest_kind)
+        if tail_text is None:
+            return "next"
+        byte_length = head_len + tail_len + sink[3]
+        statement = f"  {target} := {base}{tail_text};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_random_divmod(pos):
+        first = instructions[pos]
+        # `G := Random(N)[ + C] div|mod K|V` (probe RNDAR
+        # M05/M06): the head, `xor dx, dx`, the div, `xchg dx,
+        # ax` for `mod`, then a global/frame store. Weak like
+        # the other Random rows.
+        try:
+            got = random_divmod(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        lkind, limit, addend, form, divisor, div_len = got
+        end = _walk_stop(instructions, pos, div_len)
+        if end is None:
+            return "next"
+        try:
+            sink = random_word_sink(instructions, end)
+        except Exception:
+            sink = None
+        if sink is None or sink[0] == "push":
+            return "next"
+        base = _random_limit_text(lkind, limit, addend)
+        if base is None:
+            return "next"
+        if divisor[0] == "imm":
+            dtext = str(divisor[1])
+        else:
+            entry = ctx.variables.get(divisor[1])
+            if entry is None or entry[1] not in ("word", "integer"):
+                return "next"
+            dtext = _var_text(ctx, divisor[1], entry)
+        named = _random_sink_text(sink)
+        if named is None:
+            return "next"
+        target, _ = named
+        statement = f"  {target} := {base} {form} {dtext};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = take(pos, div_len + sink[3])
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_random_two(pos):
+        first = instructions[pos]
+        # `G := H2 OP H1` for two Random calls evaluated
+        # right-first (probe RNDAR A08/A09/M08/M09): the first
+        # head with its addend, `push ax`, the second head with
+        # its addend, `pop dx`, then add/sub/mul. The first
+        # head in bytes is the RIGHT source operand. A weak
+        # shape like random_add: failures fall through.
+        try:
+            got = random_two_call(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        (k1, v1, a1), (k2, v2, a2), op, byte_length = got
+        right = _random_limit_text(k1, v1, a1)
+        left = _random_limit_text(k2, v2, a2)
+        if right is None or left is None:
+            return "next"
+        end = _walk_stop(instructions, pos, byte_length)
+        if end is None:
+            return "next"
+        try:
+            sink = random_word_sink(instructions, end)
+        except Exception:
+            sink = None
+        if sink is None or sink[0] == "push":
+            return "next"
+        named = _random_sink_text(sink)
+        if named is None:
+            return "next"
+        target, _ = named
+        symbol = {"add": "+", "sub": "-", "mul": "*"}[op]
+        statement = f"  {target} := {left} {symbol} {right};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = take(pos, byte_length + sink[3])
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_random_long_rsub(pos):
+        first = instructions[pos]
+        # `X := Random(N) - X` (probe RNDAR A15): a widened
+        # Integer minuend spilled across the call, the head,
+        # the pops, `sub ax, cx ; sbb dx, bx`, then the low-word
+        # store to the same global. Weak like the other rows.
+        try:
+            got = random_long_rsub(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        lkind, limit, minuend, rsub_len = got
+        base = _random_limit_text(lkind, limit)
+        if base is None:
+            return "next"
+        entry = ctx.variables.get(minuend)
+        if entry is None or entry[1] != "integer":
+            return "next"
+        name = _var_text(ctx, minuend, entry)
+        end = _walk_stop(instructions, pos, rsub_len)
+        if end is None:
+            return "next"
+        try:
+            sink = random_word_sink(instructions, end)
+        except Exception:
+            sink = None
+        if sink is None or sink != ("global", minuend, 2, 3):
+            return "next"
+        statement = f"  {name} := {base} - {name};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = take(pos, rsub_len + 3)
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_random_long_combine(pos):
+        first = instructions[pos]
+        # `D := M [- C] +/- <Random expr>` long (probe RNDAR
+        # A10/A11, game 13ED `.523/.902/.1018/.1937`): the head
+        # with its addend stashed, a widened global/param side
+        # with an optional `- C`, the add/sub combine, then a
+        # global word or far var-word store. Weak like the
+        # other Random rows.
+        try:
+            got = random_long_combine(instructions, pos,
+                                      ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        lkind, limit, addend, minuend, sub_const, is_add, \
+            comb_len = got
+        base = _random_limit_text(lkind, limit, addend)
+        if base is None:
+            return "next"
+        if minuend[0] == "mem":
+            side = ctx.variables.get(minuend[1])
+            if side is None or side[1] not in ("word", "integer"):
+                return "next"
+            side_text = _var_text(ctx, minuend[1], side)
+        else:
+            got_param = _value_param(ctx, minuend[1])
+            if got_param is None or got_param[1].size != 2:
+                return "next"
+            side_text = got_param[0]
+        if sub_const is not None:
+            # `(M - C) - Random(N)`: the parentheses keep the
+            # game `.902`-form byte-exact under Pascal's
+            # left-associative `-` (probe RNDAR G02).
+            side_text = f"({side_text} - {sub_const})"
+        end = _walk_stop(instructions, pos, comb_len)
+        if end is None:
+            return "next"
+        try:
+            sink = random_word_sink(instructions, end)
+        except Exception:
+            sink = None
+        if sink is None or sink[0] not in ("global", "far"):
+            return "next"
+        named = _random_sink_text(sink)
+        if named is None:
+            return "next"
+        target, _ = named
+        symbol = "+" if is_add else "-"
+        # The addend stays inside the Random group: the bytes
+        # stash Random(N) + C, and `D := D - Random(N) + C`
+        # would combine C after (probe RNDAR G01/G03).
+        if addend:
+            base = f"({base})"
+        # A Word side stashed 32-bit recompiles word-short (`mov
+        # dx, ax`, probe rndw_probe.py W1): the source spells the
+        # widening through Integer() (W2/W4/W5: the cast widens
+        # the minuend with cwd exactly like the game).
+        # source spells the widening through Integer()
+        # (probe rndw_probe.py W2/W4/W5: the cast widens the
+        # minuend with cwd exactly like the game).
+        side_kind = None
+        if minuend[0] == "mem":
+            side_kind = (ctx.variables.get(minuend[1]) or (None, None))[1]
+        elif minuend[0] == "param":
+            got_side = _value_param(ctx, minuend[1])
+            side_kind = got_side[1].typename.lower() \
+                if got_side is not None else None
+        if side_kind == "word":
+            side_text = f"Integer({side_text})"
+        statement = f"  {target} := {side_text} {symbol} {base};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = take(pos, comb_len + sink[3])
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_random_index(pos):
+        first = instructions[pos]
+        # `G := Tbl[Random(N)]` / `Tbl[Random(N)] := G` word-table
+        # accesses (probe RNDAR B05/B06/B08): the head, `mov di,
+        # ax`, the scaled index use, then a global word load or
+        # store. The table must name a swept word-table layout
+        # at the used base (see sweep_data_tables); counters use
+        # the shared spelling. Weak like the other Random rows.
+        try:
+            got = _random_head(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        lkind, limit, doublings, computed, addend, callee, head_len = got
+        if doublings or computed or callee != ("helper", "random_limit"):
+            return "next"
+        base = _random_limit_text(lkind, limit, addend)
+        if base is None:
+            return "next"
+        mid = _walk_stop(instructions, pos, head_len)
+        if mid is None:
+            return "next"
+        try:
+            use = random_index_use(instructions, mid)
+        except Exception:
+            use = None
+        if use is None:
+            return "next"
+        form, basis, factor, use_len = use
+        end = _walk_stop(instructions, mid, use_len)
+        if end is None:
+            return "next"
+        layout = ctx.table_layouts.get(basis)
+        if layout is None or layout[1] != factor:
+            return "next"
+        if layout[2] == "word":
+            elem_ok = True
+        elif layout[2] == "byte" and form == "bytetab":
+            elem_ok = True
+        else:
+            elem_ok = False
+        if not elem_ok:
+            return "next"
+        variable = ctx.variables.get(basis)
+        if variable is None or variable[1] != "table":
+            return "next"
+        acc = f"{ctx.prefix}{variable[0]}[{base}]"
+        if form in ("wordtab", "bytetab"):
+            try:
+                sink = random_word_sink(instructions, end)
+            except Exception:
+                sink = None
+            if sink is None or sink[0] == "push":
+                return "next"
+            named = _random_sink_text(sink)
+            if named is None:
+                return "next"
+            target, _ = named
+            statement = f"  {target} := {acc};"
+            stop = take(pos, head_len + use_len + sink[3])
+            if stop is None:
+                return "next"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end,
+                                       [statement])
+            return ("commit", stop)
+        if end >= len(instructions):
+            return "next"
+        store = instructions[end]
+        if store.reloc or store.mnemonic != "mov" \
+                or len(store.raw) != 3 or store.raw[:1] != b"\xa1":
+            return "next"
+        entry = ctx.variables.get(int.from_bytes(store.raw[1:3],
+                                                 "little"))
+        if entry is None or entry[1] not in ("word", "integer"):
+            return "next"
+        value = _var_text(ctx, int.from_bytes(store.raw[1:3],
+                                              "little"), entry)
+        statement = f"  {acc} := {value};"
+        stop = take(pos, head_len + use_len + len(store.raw))
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_random_cond(pos):
+        first = instructions[pos]
+        # `if Random(N)[ + C] <rel> K then` (probe RNDAR C01):
+        # the head with its addend, `cmp ax, imm16`, and the
+        # skip jump. The condition renders through the shared
+        # then-if path; signedness follows the destination the
+        # row would store to (Word cells read unsigned, probe
+        # COND1/COND2). Weak like the other if rows.
+        try:
+            got = random_cond_cmp(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        lkind, limit, addend, const, head_len = got
+        base = _random_limit_text(lkind, limit, addend)
+        if base is None:
+            return "next"
+        end = _walk_stop(instructions, pos, head_len)
+        if end is None or end >= len(instructions):
+            return "next"
+        jump = instructions[end]
+        if jump.reloc or jump.branch_target is None \
+                or len(jump.raw) != 2:
+            return "next"
+        entry = JCC_SKIP.get(jump.mnemonic or "")
+        if entry is None:
+            return "next"
+        rel, signed = entry
+        if signed == "s":
+            return "next"
+        cond = f"{base} {rel} {const}"
+        got_tuple = ("mem", 0, 0, True, 2, jump.mnemonic,
+                     jump.branch_target, head_len + 2)
+        stop = commit_cond(got_tuple, pos, f"  if {cond} then")
+        if stop is None:
+            return "next"
         return ("commit", stop)
 
     def attempt_random_sub(pos):
@@ -6481,6 +7144,98 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [text])
         return ("commit", stop)
 
+    def attempt_random_call_arg(pos):
+        first = instructions[pos]
+        # `Name(Random(N)[ + C])` (probe RNDAR C04/C05/C07, game
+        # 0D57:5411 `Delay(Random(9))`): a Random head with its
+        # addend pushed straight as a call argument. The
+        # consecutive-push check below owns the argument: the
+        # Random head feeds it, so the check starts behind the
+        # head. Far callees resolve through entries/sigs like
+        # the trivial row; near callees need a recovered
+        # single-word slot (probe RNDAR C04-C06). Weak like the
+        # other Random rows.
+        try:
+            got = random_call_push(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        lkind, limit, addend, push_len = got
+        call_at = _walk_stop(instructions, pos, push_len)
+        if call_at is None or call_at >= len(instructions):
+            return "next"
+        call = instructions[call_at]
+        base = _random_limit_text(lkind, limit, addend)
+        if base is None:
+            return "next"
+        name = None
+        if call.mnemonic == "lcall" and call.far_call is not None \
+                and call_at + 1 <= len(instructions):
+            seg, off = call.far_call
+            # The Random head supplies the whole pushed word, so
+            # the callee resolves on the transfer alone (the
+            # trivial row's setup grammar cannot see through a
+            # computed argument).
+            hit_entries = ctx.entries.get(seg, {})
+            name = hit_entries.get(off)
+            if name is not None:
+                sig = ctx.sigs.get(seg, {}).get(off)
+                if sig is not None and (
+                        sig.nargs != 1 or sig.arg_bytes not in
+                        (None, 2)):
+                    name = None
+            if name is None:
+                return "next"
+            back = pos - 1
+            while back >= 0 and instructions[back].mnemonic == "push" \
+                    and back not in consumed:
+                back -= 1
+            if back != pos - 1:
+                return "next"
+            statement = f"  {name}({base});"
+            stop = take(pos, push_len + len(call.raw))
+            if stop is None:
+                return "next"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (
+                instructions[stop - 1].end, [statement])
+            return ("commit", stop)
+        if call.mnemonic == "call" and not call.reloc \
+                and call.raw[:1] == b"\xE8" \
+                and len(call.raw) == 3 \
+                and call.branch_target is not None:
+            target = call.branch_target
+            slots = ctx.params.get(target)
+            result = ctx.results.get(target)
+            observed = ctx.entries.get(ctx.paragraph, {})
+            if slots is None or result is not None:
+                return "next"
+            if target not in observed \
+                    and target >= ctx.body_start - 3:
+                return "next"
+            declarable = [slot for slot in slots
+                          if not getattr(slot, "is_link", False)
+                          and not getattr(slot, "is_result", False)]
+            if len(declarable) != 1 or declarable[0].size != 2 \
+                    or declarable[0].typename not in ("Word", "Integer"):
+                return "next"
+            back = pos - 1
+            while back >= 0 and instructions[back].mnemonic == "push" \
+                    and back not in consumed:
+                back -= 1
+            if back != pos - 1:
+                return "next"
+            statement = f"  P{target:04X}({base});"
+            stop = take(pos, push_len + len(call.raw))
+            if stop is None:
+                return "next"
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (
+                instructions[stop - 1].end, [statement])
+            return ("commit", stop)
+        return "next"
+
     def attempt_long_arith(pos):
         first = instructions[pos]
         hit = long_arith_assign(instructions, pos)
@@ -6944,7 +7699,38 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         first = instructions[pos]
         hit = word_const_assign(first)
         if hit is None:
-            return "next"
+            # `RandSeed := Random(N)` (game 0D57:48B9/4A93):
+            # the call zero-extended and stored over the
+            # System.RandSeed view halves, lo first.
+            try:
+                seed = random_seed_store(instructions, pos,
+                                         ctx.helpers)
+            except Exception:
+                seed = None
+            if seed is None:
+                return "next"
+            off, lkind, limit, addend, seed_len = seed
+            base_text = _random_limit_text(lkind, limit, addend)
+            if base_text is None:
+                return "next"
+            low = ctx.variables.get(off)
+            high = ctx.variables.get(off + 2)
+            if low is None or high is None \
+                    or not low[0].endswith("[0]") \
+                    or not high[0].endswith("[1]") \
+                    or low[0][:-3] != high[0][:-3] \
+                    or low[1] not in ("word", "integer") \
+                    or high[1] != low[1]:
+                return "next"
+            base = _var_text(ctx, off, low)[:-3]
+            stop = take(pos, seed_len)
+            if stop is None:
+                return "next"
+            found.flats[first.addr] = (
+                instructions[stop - 1].end,
+                [f"  LongInt({base}) := {base_text};"])
+            consumed.update(range(pos, stop))
+            return ("commit", stop)
         offset, value = hit
         pair = long_const_assign(instructions, pos)
         low = ctx.variables.get(offset)
@@ -7883,12 +8669,36 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # build/tmp/reacomp3.py: byte, word and LongInt destinations
         # store al, ax and dx:ax; the add/adc and sub/sbb pairs are
         # the LongInt increment/decrement the compiler keeps).
+        # A Random call result also feeds the trunc directly (the
+        # `random_feed_trunc` head names the numerator where
+        # `_real_int_leaf` has no widening to read).
         first = instructions[pos]
-        for text, mid, _ in _real_parses(ctx, instructions, pos):
-            if mid >= len(instructions) \
-                    or _real_helper(ctx, instructions[mid]) != "real_trunc":
+        fed = None
+        try:
+            fed = random_feed_trunc(instructions, pos, ctx.helpers)
+        except Exception:
+            fed = None
+        fed_text = None
+        if fed is not None:
+            fed_text = _fed_numer_text(ctx, fed[0], fed[1], fed[2])
+            if fed_text is None:
+                fed = None
+        fed_end = pos + fed[3] if fed is not None else -1
+        parses = _real_parses(ctx, instructions, pos)
+        if fed is not None:
+            # The fed head opens a word call, not a Real
+            # expression, so it never parses from `pos`
+            # (probe randfeed_probe.py F1): the fed numerator
+            # only parses from its own end at the conversion.
+            parses = [(fed_text, fed_end, 0)]
+        for text, mid, trprec in parses:
+            _ = trprec
+            if mid >= len(instructions):
                 continue
-            stop = mid + 1
+            if _real_helper(ctx, instructions[mid]) == "real_trunc":
+                stop = mid + 1
+            else:
+                continue
             delta = ""
             if stop + 2 <= len(instructions):
                 a, b = instructions[stop], instructions[stop + 1]
@@ -7930,12 +8740,32 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # result moves to cx:bx, the left side loads into dx:ax,
         # the two combine with add/adc or sub/sbb, an optional
         # constant follows, and the store widens by destination.
+        # A Random call result also feeds the trunc directly (see
+        # `attempt_real_trunc_store`).
         first = instructions[pos]
-        for text, mid, _ in _real_parses(ctx, instructions, pos):
-            if mid >= len(instructions) \
-                    or _real_helper(ctx, instructions[mid]) != "real_trunc":
+        fed = None
+        try:
+            fed = random_feed_trunc(instructions, pos, ctx.helpers)
+        except Exception:
+            fed = None
+        fed_text = None
+        if fed is not None:
+            fed_text = _fed_numer_text(ctx, fed[0], fed[1], fed[2])
+            if fed_text is None:
+                fed = None
+        fed_end = pos + fed[3] if fed is not None else -1
+        parses = _real_parses(ctx, instructions, pos)
+        if fed is not None:
+            # Like the store row: the fed numerator only parses
+            # from its own end at the conversion.
+            parses = [(fed_text, fed_end, 0)]
+        for text, mid, _ in parses:
+            if mid >= len(instructions):
                 continue
-            stop = mid + 1
+            if _real_helper(ctx, instructions[mid]) == "real_trunc":
+                stop = mid + 1
+            else:
+                continue
             if stop + 2 > len(instructions) \
                     or instructions[stop].raw not in (b"\x8b\xc8",
                                                       b"\x89\xc1") \
@@ -8016,6 +8846,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # (probe probes/py/real_probe.py). The compiler calls the
         # block-34 wrappers directly, so this row is also what pulls
         # blocks 33/34 into the stock System subset.
+        # The source slot may be value or var (a var Integer
+        # reads through the same load; the store decides the
+        # destination kind, probe RNDAR G01).
         first = instructions[pos]
         if pos + 10 > len(instructions):
             return "next"
@@ -8052,6 +8885,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if store.reloc or store.raw != b"\x26\x89\x05":
             return "next"
         source = _value_param(ctx, src_depth)
+        if source is None:
+            var_slot = next((slot for slot in ctx.slots
+                             if slot.offset == src_depth
+                             and slot.is_var and not slot.is_link
+                             and not slot.is_result), None)
+            if var_slot is None or var_slot.size != 2:
+                return "next"
+            from .reconstruct import param_slot_name as _psn
+            source = (_psn(next(
+                index for index, slot in enumerate(ctx.slots)
+                if slot.offset == src_depth)), var_slot)
         destination = _far_param_name(ctx, dst_depth)
         dst_slot = next((slot for slot in ctx.slots
                          if slot.offset == dst_depth and slot.is_var), None)
@@ -8135,6 +8979,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("random_frame", attempt_random_frame),
         ("random_add", attempt_random_add),
         ("random_sub", attempt_random_sub),
+        ("random_arith", attempt_random_arith),
+        ("random_divmod", attempt_random_divmod),
+        ("random_two", attempt_random_two),
+        ("random_long_rsub", attempt_random_long_rsub),
+        ("random_long_combine", attempt_random_long_combine),
+        ("random_index", attempt_random_index),
+        ("random_cond", attempt_random_cond),
         ("long_sub_call", attempt_long_sub_call),
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
@@ -8155,6 +9006,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("if_else_near", attempt_if_else_near),
         ("bare_goto", attempt_bare_goto),
         ("trivial", attempt_trivial),
+        ("random_call_arg", attempt_random_call_arg),
         ("long_arith", attempt_long_arith),
         ("word_zero", attempt_word_zero),
         ("word_arith", attempt_word_arith),
@@ -11255,10 +12107,14 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     # store through bare `[bp-N]` operands). Width-2 slots
     # upgrade to Integer on a signed jump over a word
     # compare, exactly like the main model's integer rule -
-    # anything else stays Word. Depth N width w covers
-    # depths N-w+1..N; string regions win overlaps (a
-    # length-byte access at a string base stays the
-    # string's), and depths inside the temp area stay pad.
+    # anything else stays Word. A `push [bp-N]` word operand
+    # is a load exactly like `mov` (probe RNDAR P2 in
+    # probes/py/randar_probe.py: a value-parameter limit
+    # rides the same slot a later store names): it evidences
+    # a width-2 cell even with no other access. Depth N
+    # width w covers depths N-w+1..N; string regions win
+    # overlaps (a length-byte access at a string base stays
+    # the string's), and depths inside the temp area stay pad.
     widths: Dict[int, int] = {}
     for ins in body:
         if ins.mnemonic == "lea":

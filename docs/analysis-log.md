@@ -10270,3 +10270,32 @@ and (25, 0) throughout and are omitted.
   413 -> 410 (main 241 -> 240, 0D57 73 -> 71); the uncatalogued
   `?0116` family is gone, leaving one named `halt` call in the
   A803 span.
+- Nop-padded Random combines are post-compile patches 2026-10-27.
+  Probe rndnop_probe.py (N1..N4) pins that `B := B +/- Random(15)`
+  lowers to `mov dx, ax ; mov al, [B] ; xor ah, ah ; add|sub ax,
+  dx ; mov [B], al` and `X := X +/- Random(15)` (X Integer) to
+  the stashed long combine with `add|sub ax, cx ; adc|sbb
+  dx, bx`. The game holds `90 90` (0D57:4857, a 2-byte hole)
+  and `90 90 90 90` (0D57:49EF, a 4-byte hole) exactly where
+  those combines sit, with the surrounding bytes otherwise
+  identical to the N1/N3 probes. TPC never emits `nop` (no
+  probe in the battery has ever shown one), so these two spans
+  cannot be re-emitted from any Pascal source: they keep raw
+  BASM, and no row may match across the holes.
+- Random arithmetic chains 2026-10-27. Probes randar_probe.py
+  (RNDAR R/A/M/B/C/T/S/G, 57 cases), randfeed_probe.py (F1..F3),
+  rndlim_probe.py (L1..L4), rndnop_probe.py (N1..N4),
+  rndreal_probe.py (Q01..Q04), rndw_probe.py (W1..W6) and
+  rndseed_probe.py (D1/D2) pin every reasonable Random position:
+  `_random_head` factors the shared call prefix (imm/mem/
+  varpush/byte/cbwbyte/frame/local/regax limits, one shl
+  doubling or add-computed limit, signature-wide transfer,
+  inc/add addend); the tails cover word arithmetic, div/mod,
+  two-call, reversed-sub, long combines, call pushes, indexed
+  uses, conditions and RandSeed stores. Rows render them in
+  units and the main body (rev-sub folded into the arith row;
+  two-call keeps right-first order: the bytes-first head is
+  the right operand). Nop-padded combines stay raw (post-
+  compile patches). OTCHLAN main 2856/5838, 0D57 +3 (Delay/
+  RandSeed x2), 13ED +5 long combines, all segments exact;
+  BOMBKI 5.6s, OTCHLAN 13.0s smoke; full suite 544 passed.
