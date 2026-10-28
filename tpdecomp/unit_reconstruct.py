@@ -3083,6 +3083,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # never opens and the emit gate would fail the span).
         end_pos = by_addr.get(target, len(instructions))
         if any(instructions[mid].branch_target is not None
+               and instructions[mid].mnemonic != "call"
                and instructions[mid].branch_target <= first.addr
                for mid in range(stop, end_pos)):
             return "next"
@@ -5248,6 +5249,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             source = _ptr_table_text(ctx, src)
             if source is None:
                 return "next"
+        elif src_kind == "table":
+            source = _table_source_text(ctx, src)
+            if source is None:
+                return "next"
         elif src_kind == "ptr":
             source = _far_string_param(ctx, src)
             if source is None:
@@ -5273,7 +5278,25 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 return "next"
             dest = _far_string_param(ctx, dst, var_only=True)
             if dest is None:
-                return "next"
+                # The span's own string-function result: the
+                # hidden result pointer at its slot (the
+                # `F := X` assignback). Procedures are named
+                # P{offset}, so the enclosing span start names
+                # the result like callers do.
+                if ctx.funct != "string":
+                    return "next"
+                span = max((s for s in ctx.spans
+                            if s <= first.addr), default=None)
+                if span is None:
+                    return "next"
+                for slot in ctx.slots:
+                    if slot.offset == dst \
+                            and getattr(slot, "is_result", False) \
+                            and slot.typename == "string":
+                        break
+                else:
+                    return "next"
+                dest = f"P{span:04X}"
         else:
             resolved = _frame_string(dst)
             if resolved is None:

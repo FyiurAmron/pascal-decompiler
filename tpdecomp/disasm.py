@@ -1405,7 +1405,16 @@ def lea_str_assign(insns: List[Insn], index: int,
                 # arm (`Tab[I]^.Name := local`).
                 push = ptr_table_push_arm(insns, pos)
                 if push is None:
-                    return None
+                    # A scaled table element is a far source
+                    # arm (`L := Tab[I]`); the table layout
+                    # and counter name resolve at the row.
+                    table = str_table_arm(insns[pos:], 0)
+                    if table is None:
+                        return None
+                    part, armlen = table
+                    arms.append(("table", part))
+                    pos += armlen
+                    continue
                 part, field, armlen = push
                 arms.append(("ptable",
                              ("ptable",) + part[1:] + (field,)))

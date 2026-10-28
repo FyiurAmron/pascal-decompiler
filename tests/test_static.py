@@ -6828,6 +6828,8 @@ def test_str_pair_rows(otchlan_bundle):
     assert "  if G3048[L514]^.F0000 = A1 then begin" in unit
     assert "  if A0 = L772 then begin" in unit
     assert "  until G2E3A = L516;" in unit
+    assert "  if (L272 = ';') and (L282 = L794) then begin" in unit
+    assert "  P6912 := L256;" in unit
     unit = otchlan_bundle["TPD13ED.PAS"]
     assert "  until L514 = L770;" in unit
     assert "  until L768 = A1;" in unit

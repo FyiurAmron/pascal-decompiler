@@ -10558,3 +10558,41 @@ and (25, 0) throughout and are omitted.
   every segment of both artifacts (split-units, per-owner
   and ledger gates green). Smoke: OTCHLAN --only-main 15.7s,
   BOMBKI 6.5s.
+- Pair rung guard exempts calls 2026-10-28. The str_pair
+  loop-rung guard (`branch_target <= header`) fired on near
+  CALLS (which carry branch targets but return), stranding
+  0D57:P3234's `if (L272 = ';') and (L282 = L794) then`
+  (the P1F34 calls at 0x332A/0x3343 target 0x1F34). Exempting
+  calls - the shared `loop_ok` convention - converts it
+  (fused into the enclosing and-chain by the post pass).
+  str_eq 24 -> 23 census-wide (0D57 7 -> 6). OTCHLAN 0D57
+  metrics improve; all linked segments exact, BOMBKI
+  unchanged, byte-perfect. Fast suite green.
+- Table-source frame assigns 2026-10-28. `lea_str_assign`
+  takes a scaled table arm as the source
+  (`L1280 := G457B[...]`-style sites in 17C6:P1AD0 resolve
+  through the carved layouts), and the row renders them via
+  `_table_source_text`. Converts 17C6's table-assign sites.
+  The 0D57:P0C13/P0FC7 sites decline on the missing stride-104
+  layout (the immediate-first-mul sweep blindness) and P6912's
+  var-param dest on the result slot (below).
+- Own string-function result assigns 2026-10-28. A `lea`
+  source copied into the hidden result pointer (`les di,
+  [bp+8]` in 0D57:P6912: `Str(A1, L256)` then the assignback)
+  renders as the procedure's own `F := X` (P-name from the
+  enclosing span start, gated on the string-result slot and
+  `funct`). Converts `P6912 := L256`. All linked segments
+  exact; fast suite green.
+- P22FD pair: loop-blocked, not row-blocked 2026-10-28. The
+  0x236F pair (`G3048[L782]^.F0000 = A2`) matches, resolves
+  both sides, and passes every row gate, but commits the
+  goto-tail (`if ... then goto L2393`) which the forward-goto
+  fixup drops (0x2393 never becomes a start - it opens a
+  numeric compare). A fixup fallback to a plain cond was tried
+  and reverted: the jne-target body (0x238C) is a loop-back
+  test (`cmp; jne L236B`), so the plain rendering inverts the
+  semantics (transfer inside the then-block, loop test
+  unconditional). The site waits on loop machinery (section 2:
+  unit-gotoif/loop conversion), like the P4468 call-result
+  pair (dead end, probe callcmp_probe.py) and the P6877
+  char-temp pair (call-result-operand threading rule).

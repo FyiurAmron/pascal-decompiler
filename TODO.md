@@ -49,17 +49,15 @@ Behavior should be documented in: `docs/implemented-features.md`.
   (OTCHLAN main 217 of 368 across the four source units) must
   become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
-  by helper in `docs/analysis-log.md` (2026-10-27, str_eq
-  and str_insert 2026-10-28): str_insert 36, str_eq 24,
-  int_to_real 19,
-  str_append 29, real_trunc 17,
-  text_write_str 21, str_of_long 19, text_readln 17, str_copy_fn 16,
-  real_mul 16, text_writeln 15, str_copy 14, text_read_str 12,
-  real_div 12, random_limit 11, text_write_long 8, str_of_char 7,
-  text_write_char 5, str_delete 4, val_core 4, text_read_int 4,
+  by helper in `docs/analysis-log.md` (2026-10-28): str_insert 33,
+  str_eq 23, int_to_real 19, str_append 28, real_trunc 17,
+  text_write_str 21, str_of_long 19, text_readln 17, str_copy_fn 11,
+  real_mul 11, text_writeln 15, str_copy 13, text_read_str 12,
+  real_div 11, random_limit 4, text_write_long 8, str_of_char 6,
+  text_write_char 5, str_delete 3, val_core 4, text_read_int 4,
   ?0530 3, upcase 2, halt 1, plus singletons (?04ED, ?0898,
   ?10E6, file_assign, file_open_reset, text_write_close)
-  (339 total: main 236, 0D57 59, 13ED 29, 17C6 15, 0CFB 0;
+  (329 total: main 236, 0D57 49, 13ED 29, 17C6 15, 0CFB 0;
   io_check 34, counted after its opener). The four
   file helpers leave the census
   except three unchecked `{$I-}` opens. Three structural blockers

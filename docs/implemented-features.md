@@ -2983,7 +2983,12 @@ the arm as kind `ptr`, `_far_string_param` resolves the name
 from the span's recovered slots, and the chain/assignment rows
 use it for sources and destinations: `A2 := A1`, `A0 := A1`,
 `A1 := A0`. A `var string` destination requires the open-string
-maxlen 0xFF; a sized slot would need a named type alias.
+maxlen 0xFF; a sized slot would need a named type alias. The
+span's own string-function result assigns the same way through
+its hidden result pointer: `P6912 := L256` names the procedure
+through its enclosing span start, gated on the string-result
+slot. A scaled table element also opens an assignment source
+(`L1280 := G457B[...]` through the carved layouts).
 
 ## String expressions as call arguments (TP 7.0)
 
