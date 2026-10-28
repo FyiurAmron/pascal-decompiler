@@ -2878,7 +2878,12 @@ its span's literal compares (the game's four source units drop
 can then merge a pair rung with a numeric neighbour. A pair whose
 body jumps back before its header is a rung of an enclosing loop,
 not an `if`, and stays asm so the span keeps its real structure
-and its temps land.
+and its temps land. A far body threads taken-to-body (`je` to
+the body plus a near transfer to the join, probe strpairfar_probe.py
+SF2/SF4), which inverts the jump reading: the row flips to a
+then-block with the taken polarity (like the literal rows' far-then
+flip), so `if T[I].F = D then` keeps `=` over the far body instead
+of misreading the `je` as `<>`.
 
 ## Frame-local Random stores (TP 7.0)
 

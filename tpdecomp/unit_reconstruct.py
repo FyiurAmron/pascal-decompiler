@@ -3109,6 +3109,33 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 statement = (
                     f"  if {left} {text} {right} then {tail}")
                 if len(statement) <= _STATEMENT_CAP:
+                    flipped = None
+                    if gtarget != ctx.body_end:
+                        # Guard-to-then flip, like the literal
+                        # string row (probe STRFAR in
+                        # probes/py/thenfar_probe.py, pair probe
+                        # SF2/SF4 in
+                        # probes/py/strpairfar_probe.py): a
+                        # two-variable guard with an E9
+                        # transfer past 122 and a
+                        # straight-line block is the far-then
+                        # it regenerates; the taken-to-body
+                        # jump inverts the source polarity.
+                        jmp = instructions[total - 1]
+                        taken_rel = "=" if text == "<>" else "<>"
+                        header = (f"  if {left} {taken_rel} "
+                                  f"{right} then")
+                        if jmp.raw[:1] == b"\xe9" \
+                                and gtarget - jmp.addr > 122 \
+                                and len(header) <= _STATEMENT_CAP \
+                                and far_then_body_ok(
+                                    first.addr, jmp.end, gtarget):
+                            flipped = header
+                    if flipped is not None:
+                        consumed.update(range(pos, total))
+                        found.conds[first.addr] = (
+                            gtarget, flipped, jmp.end)
+                        return ("commit", total)
                     consumed.update(range(pos, total))
                     found.gotos[first.addr] = (
                         gtarget, statement, jmp.end)

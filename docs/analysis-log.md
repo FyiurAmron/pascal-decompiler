@@ -10474,3 +10474,31 @@ and (25, 0) throughout and are omitted.
   census-wide (2 game-main, awaiting the main-side chain
   rows). Fast suite 438 passed; slow link ledgers 0 diffs
   on every segment of both artifacts.
+- Far-then two-variable string compares 2026-10-28. Probe
+  strpairfar_probe.py (SF1..SF6) pins TPC's far lowering for
+  `if A = B then <far body>`: taken-to-body (`je` to the body
+  plus a near `jmp` to the join, SF2/SF4), which inverts the
+  near reading (`jne` spells `=` only for the skip form,
+  SF1). The 17C6:P1570 pairs (`if G46D0[L770].F0006 = A1
+  then`, scaled mul arm plus frame temp) and their 1681/174D
+  siblings went unconverted because the pair row read the
+  taken `je` as `<>` and the goto tail stranded the range in
+  the forward-goto fixup (the join never becomes a start).
+  The row now flips far guards to then-blocks with the taken
+  polarity (same shape, gate and threshold as the literal
+  rows' far-then flip). The SF5/SF6 bracket puts the near/far
+  switch between ~100 and ~140 body bytes, inside the
+  literal rows' 122 gate. Converts 12 sites (17C6 7, 13ED 3,
+  0D57 1 counted, plus 1 restructuring): str_eq 39 -> 27
+  census-wide (main 19 -> 18, 0D57 10 -> 9, 13ED 3 -> 0, 17C6
+  7 -> 0; raw bundle calls 355 -> 343). One old pin
+  restructures: 17C6's `if G46D0[L1281].F0006 = L2328 then
+  goto L21B9` fuses into the and-chain `if
+  (G46D0[L1281].F0006 <> L2328) and (G46D0[L1281].F0006 = A0)
+  then begin`. OTCHLAN main 2857/5818 -> 2864/5802, 0D57
+  2074/3289 -> 2080/3256, 13ED 858/1744 -> 889/1419 (3 conds
+  plus the unlocked span), 17C6 880/1193 -> 890/1097;
+  BOMBKI unchanged 2238/551, byte-perfect. Fast suite 438
+  passed; slow link ledgers 0 diffs on every segment of both
+  artifacts (split-units, per-owner and ledger gates green).
+  Smoke: OTCHLAN --only-main 13.4s, BOMBKI 7.1s.
