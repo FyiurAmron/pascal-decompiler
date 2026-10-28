@@ -28,8 +28,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
   deeper), 0399 (the scan converts it, the splice cost still
   declines), 13E0 (run owned elsewhere), and BOMBKI 073C/36F4.
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 41 sites
-  left (the pre-entry shell now owns 3 of the former 44). `Copy` chains read
+- Finish the `str_insert` (0A84h bounded-copy) family: 39 sites
+  left (0D57:P5A97's `Copy(A1, L516, Length(A0))` converted
+  with its enclosing byte-limit `for`, the main PREFIX_02
+  `Copy(A0, 8, Length(A0))`, and the 0D57:P47F5 and 17C6:P0004
+  byte-`for` heads; probe forbyte_probe.py FBB/FBL/FBD).
+  `Copy` chains read
   folded table elements
   (`L514 := Copy(G1270[L257].F0000, 1, 4)`), and `lea`/`les`
   arms render frame, global and far-parameter pairs

@@ -3936,7 +3936,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 else:
                     src_text = _str_src_text(src[0], src[1])
                 idx_text = _index_text(idx[0], idx[1])
-                cnt_text = _index_text(cnt[0], cnt[1])
+                cnt_text = _index_text(cnt[0], cnt[1], length_ok=True)
                 if src_text is None or idx_text is None \
                         or cnt_text is None:
                     return "next"
@@ -4105,7 +4105,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                         rendered.append(src_text)
                     else:
                         idx_text = _index_text(idx[0], idx[1])
-                        cnt_text = _index_text(cnt[0], cnt[1])
+                        cnt_text = _index_text(cnt[0], cnt[1], length_ok=True)
                         if idx_text is None or cnt_text is None:
                             return "next"
                         rendered.append(
@@ -4246,7 +4246,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 else:
                     src_text = _str_src_text(src[0], src[1])
                 idx_text = _index_text(idx[0], idx[1])
-                cnt_text = _index_text(cnt[0], cnt[1])
+                cnt_text = _index_text(cnt[0], cnt[1], length_ok=True)
                 if src_text is None or idx_text is None \
                         or cnt_text is None:
                     return "next"
@@ -7527,6 +7527,190 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         disp = int.from_bytes(ins.raw[2:size], "little", signed=True)
         return -disp if disp < 0 else None
 
+    def attempt_for_byte(pos):
+        # `for I := A to/downto B do BODY` over a frame-local Byte
+        # counter (probes FBB/FBL/FBD/FBC in
+        # probes/py/forbyte_probe.py): the byte-wide twin of the
+        # word skeleton above. `to` evaluates B into a 1-byte
+        # compiler temp, then
+        #   mov al, B ; mov [bp-L], al ; mov al, A ;
+        #   cmp al, [bp-L] ; j<past> END ;
+        #   mov [bp-I], al ; jmp T ; L: inc/dec byte [bp-I] ; T:
+        #   BODY ; mov al, [bp-I] ; cmp al, [bp-L] ;
+        #   jne L (to) or cmp byte [bp-I], A ; jne L (downto,
+        #   whose counter starts at the limit, so no limit temp
+        #   is stored). `ja`/`jb` past-tests (unsigned: Byte is
+        #   never signed). The limit loads here are Length(S)
+        #   (`mov al, S` with no widening) and a global byte.
+        # The limit slot is 2-aligned like the word row's (see
+        # convert_span's frame books), so the recorded ldepth is
+        # the store disp + 1 (the slot end); downto stores no
+        # limit and records None, staying out of the books.
+        if not ctx.allow_for:
+            return "next"
+        n = len(instructions)
+        cur = pos
+        load = instructions[cur]
+        limit = None
+        ldepth = None
+        if load.reloc or load.raw[:1] != b"\x8A" \
+                or len(load.raw) not in (3, 4):
+            return "next"
+        modrm = load.raw[1]
+        if modrm & 0xC7 in (0x46, 0x86):
+            lboff = int.from_bytes(load.raw[2:], "little",
+                                   signed=True)
+            if lboff >= 0:
+                return "next"
+            resolved = _frame_string(-lboff)
+            if resolved is None:
+                return "next"
+            limit = f"Length({resolved[1]})"
+            cur += 1
+        elif len(load.raw) == 3 and load.raw[:1] == b"\xA0":
+            var = ctx.variables.get(
+                int.from_bytes(load.raw[1:3], "little"))
+            if var is None or var[1] != "byte":
+                return "next"
+            limit = f"{ctx.prefix}{var[0]}"
+            cur += 1
+        else:
+            return "next"
+        past = {"ja": "to", "jb": "downto"}
+        direction = None
+        start_val = None
+        if cur + 7 <= n:
+            store = instructions[cur]
+            sdepth = frame_disp(store, 0x88, 0)
+            start_ins = instructions[cur + 1]
+            cmp = instructions[cur + 2]
+            jcc = instructions[cur + 3]
+            if sdepth is not None and not start_ins.reloc \
+                    and start_ins.raw[:1] == b"\xB0" \
+                    and len(start_ins.raw) == 2 \
+                    and frame_disp(cmp, 0x3A, 0) == sdepth \
+                    and not jcc.reloc and len(jcc.raw) == 2 \
+                    and jcc.branch_target is not None \
+                    and jcc.mnemonic in past:
+                # `to`: the limit lands in a 1-byte compiler
+                # temp first, then the start imm is tested.
+                ldepth = sdepth + 1
+                start_val = start_ins.raw[1]
+                direction = past[jcc.mnemonic]
+                if direction != "to":
+                    direction = None
+                else:
+                    end = jcc.branch_target
+                    cur += 4
+        if direction is None and cur + 5 <= n:
+            cmp = instructions[cur]
+            jcc = instructions[cur + 1]
+            if not cmp.reloc and cmp.raw[:1] == b"\x3C" \
+                    and len(cmp.raw) == 2 \
+                    and not jcc.reloc and len(jcc.raw) == 2 \
+                    and jcc.branch_target is not None \
+                    and jcc.mnemonic in past:
+                # Downto compares the limit against the start
+                # imm with no limit store (probe FBD): the
+                # counter starts at the limit.
+                start_val = cmp.raw[1]
+                direction = past[jcc.mnemonic]
+                if direction != "downto":
+                    direction = None
+                else:
+                    end = jcc.branch_target
+                    cur += 2
+        if direction is None:
+            return "next"
+        if cur + 3 > n:
+            return "next"
+        init, skip, step = instructions[cur:cur + 3]
+        idepth = frame_disp(init, 0x88, 0)
+        op = 0 if direction == "to" else 1
+        if idepth is None \
+                or (ldepth is not None and idepth == ldepth - 1) \
+                or frame_disp(step, 0xFE, op) != idepth \
+                or skip.reloc or skip.raw[:1] != b"\xEB" \
+                or len(skip.raw) != 2 or skip.branch_target != step.end:
+            return "next"
+        loop_top = step.addr
+        body_start = step.end
+        head_stop = cur + 3
+        end_pos = by_addr.get(end)
+        if end_pos is None or end_pos < head_stop + 2:
+            return "next"
+        last = instructions[end_pos - 1]
+        if last.mnemonic != "jne" or len(last.raw) != 2 \
+                or last.branch_target != loop_top:
+            return "next"
+        if direction == "to":
+            if end_pos < head_stop + 3:
+                return "next"
+            tail_pos = end_pos - 3
+            reload, tcmp = instructions[tail_pos:tail_pos + 2]
+            if frame_disp(reload, 0x8A, 0) != idepth \
+                    or frame_disp(tcmp, 0x3A, 0) != ldepth - 1:
+                return "next"
+        else:
+            tail_pos = end_pos - 2
+            tcmp = instructions[tail_pos]
+            if tcmp.reloc or tcmp.raw[:1] != b"\x80" \
+                    or len(tcmp.raw) not in (4, 5):
+                return "next"
+            modrm = tcmp.raw[1]
+            if (modrm >> 3) & 7 != 7 \
+                    or modrm & 0xC7 not in (0x7E, 0xBE):
+                return "next"
+            size = 4 if modrm & 0xC0 == 0x40 else 5
+            if len(tcmp.raw) != size:
+                return "next"
+            disp = int.from_bytes(tcmp.raw[2:size - 1], "little",
+                                  signed=True)
+            if disp != -idepth or tcmp.raw[size - 1] != start_val:
+                return "next"
+        tail_start = instructions[tail_pos].addr
+        if any(k in consumed for k in range(pos, head_stop)) \
+                or any(k in consumed for k in range(tail_pos, end_pos)):
+            return "next"
+        # Only the loop's own edges reach the head and tail; the
+        # body jumps nowhere but inside itself, to its own end
+        # (the tail, a natural statement end), past the loop
+        # (`Break`), or to the procedure exit; nothing outside
+        # jumps into the body.
+        head_addrs = {instructions[k].addr for k in range(pos, head_stop)}
+        tail_addrs = {instructions[k].addr
+                      for k in range(tail_pos, end_pos)}
+        own = head_addrs | tail_addrs
+        for target, origins in jumpers.items():
+            for origin in origins:
+                if target in own and target != pos and origin not in own:
+                    if not (target == tail_start
+                            and body_start <= origin < tail_start):
+                        return "next"
+                if body_start < target < tail_start \
+                        and not body_start <= origin < tail_start:
+                    return "next"
+        for k in range(head_stop, tail_pos):
+            ins = instructions[k]
+            target = ins.branch_target
+            if target is None or ins.mnemonic in ("call", "lcall"):
+                continue
+            if not (body_start <= target <= tail_start
+                    or target == end or target == ctx.body_end):
+                return "next"
+        counter = ctx.frame_locals.get(idepth)
+        if counter is None or counter[1] != "byte":
+            return "next"
+        header = (f"  for {counter[0]} := {start_val} "
+                  f"{direction} {limit} do")
+        if len(header) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, head_stop))
+        consumed.update(range(tail_pos, end_pos))
+        found.fors[load.addr] = (body_start, tail_start, end, header,
+                                 idepth, False, ldepth)
+        return ("commit", head_stop)
+
     def attempt_for_global(pos):
         # `for V := A to/downto B do BODY` over a global counter
         # with a constant limit (probes PGLOB/PGBYT/PGDWN/PGBDY in
@@ -9049,6 +9233,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     # lone ifs) fall through to later rows instead of failing.
     table = [
         ("for_local", attempt_for_local),
+        ("for_byte", attempt_for_byte),
         ("for_global", attempt_for_global),
         ("write", attempt_write),
         ("new", attempt_new),

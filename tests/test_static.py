@@ -14295,6 +14295,22 @@ def test_unit_local_for_loops_keep_their_limit_temp(otchlan_bundle):
     assert "    for L772 := 1 to Length(G14DA) do" in text
 
 
+def test_unit_byte_for_loops_keep_their_limit_temp(otchlan_bundle):
+    """Frame-local Byte-counter loops over Length(S) render as `for`.
+
+    The byte-wide twin of the word skeleton above (probes
+    FBB/FBL/FBD in probes/py/forbyte_probe.py): the limit is a
+    1-byte compiler temp (`mov al, S` with no widening), the
+    past-test is unsigned (`ja`/`jb`), and the limit slot is
+    2-aligned like the word row's, so the same frame books
+    apply. OTCHLAN 0D57:P5A97 counts its Copy index with one.
+    """
+    text = otchlan_bundle["TPD0D57.PAS"]
+    assert "  for L516 := 1 to Length(A1) do begin" in text
+    assert "  L516: Byte;" in text
+    assert "    L772 := Copy(A1, L516, Length(A0));" in text
+
+
 def test_predicted_link_order_follows_the_uses_dfs():
     """TPC links units in reverse DFS post-order of the uses graph.
 

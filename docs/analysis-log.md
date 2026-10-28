@@ -10352,3 +10352,37 @@ and (25, 0) throughout and are omitted.
   plus the naming check). Bundle output verified
   byte-identical on both artifacts against the pre-change
   build (per-file compare); fast suite 436 passed.
+- Frame-local Byte-counter `for` loops 2026-10-28. Probe
+  forbyte_probe.py (FBB/FBL/FBD/FBC/FBW) banks the byte-wide
+  twin of the word skeleton the unit `for_local` row owns:
+  `to` evaluates the limit into a 1-byte compiler temp
+  (`mov al, B` with no widening; FBL), then `mov [bp-L],
+  al ; mov al, A ; cmp al, [bp-L] ; ja END ; mov [bp-I],
+  al ; jmp T ; L: inc byte [bp-I] ; T: BODY ; mov al,
+  [bp-I] ; cmp al, [bp-L] ; jne L`. `downto` compares the
+  limit against the start imm with no limit store and counts
+  down (`cmp al, 1 ; jb END`, counter := limit, tail `cmp
+  byte [bp-I], A ; jne L`; FBD). A constant limit takes a
+  shorter temp-less skeleton (FBC, unhandled). The new
+  `for_byte` row records the limit slot end (store disp +
+  1, 2-aligned like the word row) so convert_span's frame
+  books apply unchanged; downto records no limit and stays
+  out of the books. The same commit lets chain Copy counts
+  spell a byte at a named string's base as its Length
+  (`_index_text` length_ok for counts only; the Delete row
+  already had it for both operands): `Copy(A1, L516,
+  Length(A0))` in 0D57:P5A97 converts once the enclosing
+  byte-limit `for` reserves the limit slot first (the
+  2026-10-27 P5A97 note), plus `Copy(A0, 8, Length(A0))` in
+  the main PREFIX_02 and a second byte-`for` in 0D57:P47F5
+  and one in 17C6:P0004 (`L770 := Copy(A0, 1, L257)` keeps
+  its head). The word-loop heads in the same spans
+  commit with their early-exit bodies staying raw asm (loop
+  bodies escaping their outers are the parked section-2
+  item). OTCHLAN main 2856/5838 -> 2857/5818, 0D57
+  2070/3362 -> 2074/3289, 17C6 880/1231 -> 879/1216, 13ED
+  and 0CFB unchanged; all linked segments 0 masked diffs
+  (main 0, 0CFB 0, 0D57 0, 13ED 0, 17C6 0, 1BAE 0);
+  BOMBKI unchanged 2238/551, byte-perfect. Raw 0A84 bundle
+  calls 41 -> 39. Fast suite 436 passed; slow link
+  ledger gate 0 diffs everywhere.
