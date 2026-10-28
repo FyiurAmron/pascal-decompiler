@@ -4465,6 +4465,9 @@ def test_unit_string_chain_game_sites():
     # temp (probe C1 in probes/py/concatchain_probe.py), so it
     # renders with the spelling matching the temp geometry.
     assert "  L266 := Concat(L266, A0[L278]);" in text
+    # Table-source and table-dest assigns resolve through the
+    # carved layouts (17C6's message and record tables).
+    assert "  G457B[L257] := L770;" in bundle["TPD17C6.PAS"]
     # 13ED's 40-element record table declares naturally 1-based
     # at ds:31EA (the code's own element numbering), so indexed
     # arms use the index unchanged.

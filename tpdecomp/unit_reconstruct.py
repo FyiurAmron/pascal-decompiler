@@ -5272,6 +5272,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             dest = _ptr_table_text(ctx, dst, maxlen)
             if dest is None:
                 return "next"
+        elif dst_kind == "table":
+            # A scaled table element as destination
+            # (`G457B[I] := L`): the bounded copy's maxlen
+            # names the element capacity, like the
+            # indexed-assign row.
+            dest = _table_source_text(ctx, dst, maxlen)
+            if dest is None:
+                return "next"
         elif dst_kind == "ptr":
             # A far `var string` parameter is an open string.
             if maxlen != 0xFF:
@@ -12271,6 +12279,14 @@ def sweep_frame_caps(instructions: Sequence[Insn],
             got = None
         if got is not None:
             dst_kind, dst, maxlen, _ = got
+            note(dst_kind, dst, maxlen)
+            continue
+        try:
+            assign = lea_str_assign(instructions, pos, helpers)
+        except Exception:
+            assign = None
+        if assign is not None:
+            _, _, dst_kind, dst, maxlen, _ = assign
             note(dst_kind, dst, maxlen)
             continue
         try:

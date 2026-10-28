@@ -10596,3 +10596,16 @@ and (25, 0) throughout and are omitted.
   unit-gotoif/loop conversion), like the P4468 call-result
   pair (dead end, probe callcmp_probe.py) and the P6877
   char-temp pair (call-result-operand threading rule).
+- Table-source and table-dest assigns 2026-10-28. Probes
+  immfirst_probe.py (I1/I2) and addadj_probe.py (A1) pin two
+  missing index spellings: the immediate-first word product
+  (`mov ax, K ; mul word [I]`) and the pre-add adjust
+  (`add ax, imm16`, large adds; small ones take `inc` steps
+  like copyadj). The sweep and `str_table_arm` take both.
+  `lea_str_assign` takes a table arm on either side and the
+  row renders both directions: `L := Tab[I]` sources resolve
+  through the carved layouts, `Tab[I] := L` dests check the
+  maxlen against the element capacity (like indexed-assign).
+  Converts 17C6's table-assign sites. The 0D57 0x167A sites
+  decline on the missing stride-104 layout (record/table
+  inference from the new uses is future work).

@@ -14,35 +14,34 @@ Behavior should be documented in: `docs/implemented-features.md`.
   out of `reconstruct_linked_unit`, give main procedures the frame
   model and the soft-abort retry, then retire the main-only rows one
   by one against the per-segment metrics.
-- Convert the 0A84 copy-core assignments that have no plain
-  frame/global pair (near-shell bodies whose frames are not modeled
-  yet; 0D57:P5A97's `Copy(A1, L516, Length(A0))` also waits on
-  converting the enclosing byte-limit `for`, whose 2-byte limit
-  temp TPC must reserve before the string temp or the frame loses
-  two bytes).
+- Convert the unspliced pre-entry shells that own raw 0A84 sites
+  (PREFIX_03 at 0399h, PREFIX_1E/1F/22/23/26 shells, and the five
+  body-chunk sites near lines 8422-8849): their frames are not
+  modeled yet, so the unit rows never run there. Blocked on the
+  item above.
 - Convert OTCHLAN 0399 (a Boolean function: its teardown reloads
-  AL after 0/1 stores, so no procedure wrapper can take it; its
-  chains wait on the str_insert destination capacities), 13E0
-  (run owned elsewhere), and BOMBKI 073C (run owned elsewhere)
-  and 36F4 (dualmov direction-bit moves plus the cost gate).
+  AL after 0/1 stores, so no procedure wrapper can take it),
+  13E0 (run owned elsewhere), and BOMBKI 073C (run owned
+  elsewhere) and 36F4 (dualmov direction-bit moves plus the
+  cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 38 sites
-  left (the AD1/AD2 double-inc index adjuster converts
-  17C6:P0004's `Copy(A0, Length(L770) + 2, Length(A0))`;
-  probe copyadj_probe.py). 0D57:P5A97's `Copy(A1, L516,
-  with its enclosing byte-limit `for`, the main PREFIX_02
-  `Copy(A0, 8, Length(A0))`, and the 0D57:P47F5 and 17C6:P0004
-  byte-`for` heads; probe forbyte_probe.py FBB/FBL/FBD).
-  `Copy` chains read
-  folded table elements
-  (`L514 := Copy(G1270[L257].F0000, 1, 4)`), and `lea`/`les`
-  arms render frame, global and far-parameter pairs
-  (`A2 := A1`, `A0 := A1`, `A1 := A0`). The chain tails and
-  8 unshaped sites wait on the near-shell frame partitions and
-  their destination capacities; the plain pairs are
-  frame->global, frame->ptr, 2 main-body literal->global (the
-  literal pool lives in the body), and 1 frame->frame
-  array-element copy (`L332 := L65E[L2]`).
+- Finish the `str_insert` (0A84h bounded-copy) family: 28 sites
+  left (probe immfirst_probe.py, addadj_probe.py for the new
+  index spellings in `str_table_arm` and `sweep_table_uses`).
+  - Table-element sources read through the carved layouts;
+    the 0D57 0x167A sites decline on the missing stride-104
+    layout (record/table inference from the new uses is
+    future work).
+  - Main PREFIX_04/09 sites read folded frame-array elements
+    (`lea di, [bp+di-D]`): blocked on a frame-array source
+    arm in `lea_str_assign` plus row rendering (matcher
+    `frame_array_arm` already matches; probe framearray_probe.py
+    pins the shape).
+  - The chain tails and unshaped sites wait on the near-shell
+    frame partitions and their destination capacities; the
+    plain pairs are frame->global, frame->ptr, 2 main-body
+    literal->global (the literal pool lives in the body), and
+    1 frame->frame array-element copy (`L332 := L65E[L2]`).
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle

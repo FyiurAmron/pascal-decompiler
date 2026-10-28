@@ -2213,6 +2213,14 @@ def str_table_arm(insns: List[Insn], index: int
             and len(insns[pos].raw) == 3 and not insns[pos].reloc:
         adjust = -int.from_bytes(insns[pos].raw[1:3], "little")
         pos += 1
+    elif pos < total and insns[pos].raw[:1] == b"\x05" \
+            and len(insns[pos].raw) == 3 and not insns[pos].reloc:
+        # Pre-add adjust (`T[I + C]`, probe A1 in
+        # probes/py/addadj_probe.py): small adds take `inc`
+        # steps like the copyadj family, larger ones the imm
+        # form here.
+        adjust = int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 1
     if pos + 4 > total:
         return None
     mov_dx, mul, mov_di, add = insns[pos:pos + 4]
@@ -2815,6 +2823,35 @@ def _scaled_index(instructions: Sequence[Insn], pos: int,
     if pos >= n:
         return None
     first = instructions[pos]
+    # Immediate-first word product: TPC spells a Word
+    # counter's stride multiply as `mov ax, K ; mul word
+    # [I]` instead of loading the counter into AX first
+    # (probe I1/I2 in probes/py/immfirst_probe.py).
+    if first.mnemonic == "mov" and not first.reloc \
+            and first.raw[:1] == b"\xb8" and len(first.raw) == 3 \
+            and pos + 3 <= n:
+        mul, mov_di = instructions[pos + 1:pos + 3]
+        counter = None
+        if mul.raw[:2] == b"\xf7\xa6" and len(mul.raw) == 4 \
+                and not mul.reloc:
+            disp = int.from_bytes(mul.raw[2:4], "little",
+                                  signed=True)
+            if disp < 0 and scope != "main":
+                counter = (scope, "local", -disp)
+        elif mul.raw[:2] == b"\xf7\x26" and len(mul.raw) == 4 \
+                and not mul.reloc:
+            counter = (scope, "global",
+                       int.from_bytes(mul.raw[2:4], "little"))
+        elif mul.raw[:2] == b"\xf7\x66" and len(mul.raw) == 3 \
+                and not mul.reloc:
+            disp = int.from_bytes(mul.raw[2:3], "little",
+                                  signed=True)
+            if disp < 0 and scope != "main":
+                counter = (scope, "local", -disp)
+        if counter is not None and not mov_di.reloc \
+                and mov_di.raw == b"\x8b\xf8":
+            return counter, int.from_bytes(first.raw[1:3],
+                                           "little"), pos + 3
     counter = _word_index_load(first, scope)
     cursor = pos + 1
     if counter is None:

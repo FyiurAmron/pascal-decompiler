@@ -1164,11 +1164,14 @@ Loop bounds count 0-based table elements (scope-tagged
 counters, equality compares only - relational jumps stay
 out; 1-based arrays fold the base instead, probe B1 in
 probes/py/arraybase_probe.py), scaled-index uses
-(`mov al ; xor ; mov dx,K ; mul ; mov di,ax`, or the
+(`mov al ; xor ; mov dx,K ; mul ; mov di,ax`, the
+immediate-first product `mov ax,K ; mul word [I]`, or the
 shl/word-counter forms `mov di,MEM ; shl di,1` and
 `mov si,di ; shl di,1 ; add di,si`, plus an optional
-explicit base; probes W3/W4/W5 in
-probes/py/tableidx_probe.py) carry element evidence from
+explicit base and an optional pre-add adjust; probes W3/W4/W5
+in probes/py/tableidx_probe.py, I1/I2 in
+probes/py/immfirst_probe.py and A1 in
+probes/py/addadj_probe.py) carry element evidence from
 their consumers (Insert maxlen names string capacity,
 `[di+d]` its width, `les` a pointer), and exact tiling
 declares `array[0..N] of ...` (read-only string elements
