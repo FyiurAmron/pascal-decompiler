@@ -10386,3 +10386,29 @@ and (25, 0) throughout and are omitted.
   BOMBKI unchanged 2238/551, byte-perfect. Raw 0A84 bundle
   calls 41 -> 39. Fast suite 436 passed; slow link
   ledger gate 0 diffs everywhere.
+- P47F5 frame-array call: proven dead end 2026-10-28. The two
+  raw main calls pass 81-byte actuals to `var A2: string`
+  (PREFIX_04's `L86: string[80]` at [bp-0x56] and the
+  `L65E[L2]` elements of `array[1..14] of string[80]`;
+  PREFIX_22's [bp-0x92]/[bp-0x4A] temps ride unspliced spans
+  and decline with them). The prescribed fix - a named
+  capacity type shared by the element and the parameter
+  (probe varstr_probe.py VS5/VS7) - cannot cover the other
+  call sites sharing the callee: P5C57 passes its frame
+  local `L516`, P5C57/P5EBF pass the global `G2E3A`, the
+  P1A17-area loop passes its frame string `L774`, and 13ED
+  passes its frame strings `L1280`/`L1536`, all open
+  256-byte strings. TPC demands exact type identity for
+  `var` string parameters: VS1 (sized actual to open var),
+  VS3 (open actual to named var) and VS5 (anonymous sized
+  to named var) all mismatch against real TPC 7.01, only
+  VS7 (same named type both sides) compiles. And the
+  256-byte side cannot move: P5C57's frame tiles exactly
+  (sub sp 0x206, one value-param temp 0x100, decls
+  L258(2)+Pad1(2)+L516(256)+L518(2) = 0x106, zero slack),
+  so retyping `L516` to an 81-byte type changes the frame
+  and every access. No single `var` parameter spelling
+  accepts 81-byte actuals at some sites and 256-byte
+  actuals at others; the two main calls (and the PREFIX_22
+  temp calls with their spans) stay raw BASM. TODO item
+  removed.

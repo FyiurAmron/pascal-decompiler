@@ -20,10 +20,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
   converting the enclosing byte-limit `for`, whose 2-byte limit
   temp TPC must reserve before the string temp or the frame loses
   two bytes).
-- Convert the frame array P47F5 call once a capacity-typed `var
-  string` parameter has a declaration spelling (a named type shared
-  by the array element and the parameter; probe varstr_probe.py
-  VS5/VS7).
 - Convert OTCHLAN 013A (a chain temp the original placed one level
   deeper), 0399 (the scan converts it, the splice cost still
   declines), 13E0 (run owned elsewhere), and BOMBKI 073C/36F4.
