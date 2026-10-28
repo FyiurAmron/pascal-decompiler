@@ -6145,51 +6145,15 @@ def test_word_arith_shapes(bombki_analysis):
 def test_chunk_word_arith_assigns(bombki_bundle):
     """Pre-entry word arithmetic: chunk statements over ARTOP shapes.
 
-    The chunk family reads the shared word_arith_assign site map
-    (test_word_arith_shapes maps the shapes) and renders
-    `G := G +/- N` and `G := A +/- B`: constants sign by the
-    destination kind (the unit emitter's attempt_word_arith rule),
-    variable addends must share the source's kind (mixed pairs
-    widen under TPC, probe ARTOP3), and both ends must be modeled
-    word/Integer variables. Jump targets inside the shape, plain
-    pieces and lines past 120 columns keep the arms as data (the
-    shared _qualify_shape_sites gates). BOMBKI anchors: the
-    top-of-code counter, an inc/dec pair spelling, and a
-    unit-variable addend.
+    The shared word_arith_assign shape (test_word_arith_shapes
+    maps the shapes) renders `G := G +/- N` and `G := A +/- B`
+    through the unit renderer's word_arith row: constants sign
+    by the destination kind, variable addends must share the
+    source's kind (mixed pairs widen under TPC, probe ARTOP3),
+    and both ends must be modeled word/Integer variables.
+    BOMBKI anchors: the top-of-code counter, an inc/dec pair
+    spelling, and a unit-variable addend.
     """
-    from tpdecomp.reconstruct import _qualify_chunk_arith_sites
-    var_names = {0x52: ("G0052", "integer"),
-                 0x54: ("G0054", "word"),
-                 0x56: ("G0056", "word")}
-    got = _qualify_chunk_arith_sites(
-        {0x100: (0x52, 0x52, "+", 0x8000, True, 9)}, var_names,
-        set(), [(0, 0x10000)], set())
-    assert [line for lines, _, _ in got.values() for line in lines] \
-        == ["  G0052 := G0052 + -32768;"]
-    got = _qualify_chunk_arith_sites(
-        {0x100: (0x54, 0x54, "+", 0x8000, True, 9)}, var_names,
-        set(), [(0, 0x10000)], set())
-    assert [line for lines, _, _ in got.values() for line in lines] \
-        == ["  G0054 := G0054 + 32768;"]
-    same = {0x100: (0x56, 0x54, "+", 0x56, False, 10)}
-    got = _qualify_chunk_arith_sites(same, var_names,
-                                     set(), [(0, 0x10000)], set())
-    assert [line for lines, _, _ in got.values() for line in lines] \
-        == ["  G0056 := G0054 + G0056;"]
-    # Mixed kinds widen (ARTOP3), unknown ends and interior
-    # jump targets are not safe, plain pieces keep their arms.
-    assert _qualify_chunk_arith_sites(
-        {0x100: (0x52, 0x52, "+", 0x56, False, 10)}, var_names,
-        set(), [(0, 0x10000)], set()) == {}
-    assert _qualify_chunk_arith_sites(
-        {0x100: (0x52, 0x99, "+", 1, True, 7)}, var_names,
-        set(), [(0, 0x10000)], set()) == {}
-    assert _qualify_chunk_arith_sites(
-        {0x100: (0x52, 0x52, "+", 1, True, 7)}, var_names,
-        {0x102}, [(0, 0x10000)], set()) == {}
-    assert _qualify_chunk_arith_sites(
-        {0x100: (0x52, 0x52, "+", 1, True, 7)}, var_names,
-        set(), [(0x100, 0x110)], {0x100}) == {}
     main = bombki_bundle["BOMBKI.PAS"]
     assert "G0062 := G0062 + 4;" in main
     assert "G01C8 := G01C8 + G018C;" in main
@@ -6199,64 +6163,20 @@ def test_chunk_word_arith_assigns(bombki_bundle):
 def test_chunk_trivial_shapes(bombki_bundle):
     """Pre-entry constant, zero, copy and LongInt shapes: statements.
 
-    The merged chunk family renders one statement per site:
-    `G := N` over word_const_assign (probe wordasg; the value
-    signs by the destination kind exactly as the body arm),
+    The unit renderer renders one statement per site
+    (word_const, byte_const, word_zero, word_copy and
+    long_arith rows): `G := N` over word_const_assign (probe
+    wordasg; the value signs by the destination kind),
     `Bxxxx[i] := N` over byte_const_assign (probe BYTEMATRIX;
     modeled byte cells only), `G := 0` over word_zero_assign
     (probe ARTOP), `A := B` over word_copy (probe WC), and
     `L := 0` / `L +/- C` / `L + V` over long_arith_assign
     (probes ARTOP/ARTOP2; the variable addend must share the
-    extension kind the shape used). All arms keep the shared
-    label/span gates and decline plain pieces; joined LongInt
-    cells never render as halves. BOMBKI anchors: the coin
-    counter bump, the startup constant run (byte cell
-    included), a copy, and the monster-death zero stores.
+    extension kind the shape used). Joined LongInt cells never
+    render as halves. BOMBKI anchors: the coin counter bump,
+    the startup constant run (byte cell included), a copy, and
+    the monster-death zero stores.
     """
-    from tpdecomp.reconstruct import (
-        _qualify_chunk_byte_const_sites, _qualify_chunk_longarith_sites,
-        _qualify_chunk_word_copy_sites,
-        _qualify_chunk_word_zero_sites)
-
-    def rendered(got):
-        return [line for lines, _, _ in got.values() for line in lines]
-
-    var_names = {0x52: ("G0052", "integer"),
-                 0x54: ("G0054", "word"),
-                 0x1A4: ("G01A4", "longint"),
-                 0x25C: ("B024C[16]", "shortint"),
-                 0x60: ("S0060", "string")}
-    spans = [(0, 0x10000)]
-    # (Word constants render in the unit renderer's word_const row.)
-    assert rendered(_qualify_chunk_byte_const_sites(
-        {0x100: (0x25C, 1, 5)}, var_names, set(), spans, set())) \
-        == ["  B024C[16] := 1;"]
-    assert _qualify_chunk_byte_const_sites(
-        {0x100: (0x60, 1, 5)}, var_names, set(), spans, set()) == {}
-    assert rendered(_qualify_chunk_word_zero_sites(
-        {0x100: (0x54, 5)}, var_names, set(), spans, set())) \
-        == ["  G0054 := 0;"]
-    assert _qualify_chunk_word_zero_sites(
-        {0x100: (0x1A4, 5)}, var_names, set(), spans, set()) == {}
-    assert rendered(_qualify_chunk_word_copy_sites(
-        {0x100: (0x52, 0x54, 6)}, var_names, set(), spans, set())) \
-        == ["  G0052 := G0054;"]
-    assert _qualify_chunk_word_copy_sites(
-        {0x100: (0x1A4, 0x54, 6)}, var_names, set(), spans, set()) == {}
-    assert rendered(_qualify_chunk_longarith_sites(
-        {0x100: (0x1A4, 0x1A4, "=", None, True, None, 8)}, var_names,
-        set(), spans, set())) == ["  G01A4 := 0;"]
-    assert rendered(_qualify_chunk_longarith_sites(
-        {0x101: (0x1A4, 0x1A4, "-", 480, True, None, 20)}, var_names,
-        set(), spans, set())) == ["  G01A4 := G01A4 - 480;"]
-    assert rendered(_qualify_chunk_longarith_sites(
-        {0x102: (0x1A4, 0x54, "+", None, False, "word", 19)}, var_names,
-        set(), spans, set())) == ["  G01A4 := G01A4 + G0054;"]
-    assert _qualify_chunk_longarith_sites(
-        {0x103: (0x1A4, 0x52, "+", None, False, "word", 19)}, var_names,
-        set(), spans, set()) == {}
-    assert _qualify_chunk_word_zero_sites(
-        {0x100: (0x54, 5)}, var_names, {0x102}, spans, set()) == {}
     main = bombki_bundle["BOMBKI.PAS"]
     assert "G021A := G021A + 30;" in main
     assert "G021A := G021A + G019E;" in main
@@ -10339,27 +10259,24 @@ def test_chunk_multi_write_family(bombki_bundle, bombki_analysis):
 def test_chunk_funcall_shapes(otchlan_bundle):
     """Unit function calls in expressions convert in chunks.
 
-    Item 4 over shared call-slot grammars: plain
-    `W := F(N) + C` over random_call (constant,
-    pushed-variable and inc/add-adjusted limits all
-    banked), long `L := L - F(N)` over
-    long_sub_call_assign, each with a recovered
+    Shared call-slot grammars: plain `W := F(N) + C` over
+    random_call (constant, pushed-variable and
+    inc/add-adjusted limits all banked), long `L := L - F(N)`
+    over long_sub_call_assign, each with a recovered
     Word-function callee taking one pushed word (probes
     SIGCALL/SIGCALL2 in probes/py/sigcall_probe.py,
     probes/py/sigcall2_probe.py - user far callees lower
     the identical surroundings; only the transfer
-    differs). Helper callees stay on the helper rows;
-    procedures, unknown signatures and other arities
-    decline. Game anchors: eight P66A7 expression sites
-    plus the 30E2 long-sub grammar hit (its pair waits on
-    carving).
+    differs). The unit renderer's call-result rows render
+    them; helper callees stay on the helper rows. Game
+    anchors: eight P66A7 expression sites plus the 30E2
+    long-sub grammar hit (its pair waits on carving).
     """
     from tpdecomp.disasm import disassemble, long_sub_call_assign, \
         random_call
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
-    from tpdecomp.reconstruct import _pre_entry_segments, \
-        _qualify_chunk_unitcall_sites, analyse
+    from tpdecomp.reconstruct import _pre_entry_segments, analyse
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     mz = parse_mz(data)
     art, split, system_seg, _, pre_relocs = analyse(data)
@@ -10374,29 +10291,12 @@ def test_chunk_funcall_shapes(otchlan_bundle):
                                     "Word", 1)}
     spans = [(0, 0x10000)]
     call = bytes.fromhex("9a a7 66 57 0d")
-    # Plain helper and unit forms share the grammar; only
-    # the qualifier dispatches by callee.
+    # Plain helper and unit forms share the grammar; the unit
+    # renderer's call-result rows dispatch by callee.
     helper = list(disassemble(
         bytes.fromhex("b8 02 00 50") + call
         + bytes.fromhex("05 10 00 a3 88 58"), 0, set()))
     assert random_call(helper, 0, helpers) is not None
-    assert _qualify_chunk_unitcall_sites(
-        {0x100: random_call(helper, 0, helpers)}, var_names,
-        entries, {}, set(), spans, set()) == {}
-    got = _qualify_chunk_unitcall_sites(
-        {0x100: random_call(helper, 0, helpers)}, var_names,
-        entries, recovered, set(), spans, set())
-    assert [line for lines, _, _ in got.values()
-            for line in lines] == [
-        "  G5888 := P66A7(2) + 16;"]
-    varlim = list(disassemble(
-        bytes.fromhex("ff 36 9e 58") + call
-        + bytes.fromhex("a3 88 58"), 0, set()))
-    got = _qualify_chunk_unitcall_sites(
-        {0x100: random_call(varlim, 0, helpers)}, var_names,
-        entries, recovered, set(), spans, set())
-    assert [line for lines, _, _ in got.values()
-            for line in lines] == ["  G5888 := P66A7(G589E);"]
     # Long-sub grammar pins (probe SIGCALL/SIGCALL2).
     ashape = list(disassemble(
         bytes.fromhex("b8 64 00 50") + call
@@ -10511,18 +10411,16 @@ def test_long_const_carve_join(otchlan_bundle):
 def test_chunk_read_family(bombki_bundle, bombki_analysis):
     """Pre-entry Read/ReadLn converts in chunks and plain pieces.
 
-    Item 4 over the shared read shapes: `ReadLn(Text, s)`
-    (probes RD/RD1), closer-form `Read(Text, s)` and bare
-    `ReadLn(file)` (probe RDBARE banks both lowerings). A
-    site converts when its file names a Text variable, its
-    string (if any) names a string variable at maxlen 0xFF,
-    no jump lands inside, and the shape sits within one
-    procedure span. Plain pieces keep the plain path (the
-    bare site lives in span 36F4h); only chunk sites land
-    in chunk_reads. The demand ratchet pins the totals.
+    The shared read shapes (probes RD/RD1, closer-form
+    `Read(Text, s)`, bare `ReadLn(file)` in probe RDBARE):
+    `ReadLn(Text, s)` sites convert when the file names a Text
+    variable and the string names a string variable at maxlen
+    0xFF. The closer-form Read and the bare ReadLn (0x3832)
+    render through the unit renderer's rows (read_str,
+    readln). The demand ratchet pins the totals.
     """
     from tpdecomp.reconstruct import _pre_entry_segments, \
-        _procedure_spans, _qualify_chunk_readln_sites, \
+        _procedure_spans, \
         _var_items, _var_name_map, _byte_cell_names, \
         _readln_sites, _readstr_sites, _bareread_sites
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -10534,24 +10432,6 @@ def test_chunk_read_family(bombki_bundle, bombki_analysis):
     rs = _readstr_sites(split.pre_entry, pre_relocs, helpers)
     br = _bareread_sites(split.pre_entry, pre_relocs, helpers)
     assert len(rl) == 19 and len(rs) == 1 and len(br) == 1
-    var_names = _var_name_map(_var_items(data, split, pre_relocs), None)
-    for off, entry in _byte_cell_names(
-            _var_items(data, split, pre_relocs), "").items():
-        var_names.setdefault(off, entry)
-    text_names = {o: n for o, (n, k) in var_names.items() if k == "text"}
-    string_names = {o: n for o, (n, k) in var_names.items()
-                    if k == "string"}
-    spans = _procedure_spans(split.pre_entry)
-    targets = {i.branch_target for i in split.body
-               if i.branch_target is not None}
-    _, _, pre_insns = _pre_entry_segments(split.pre_entry, pre_relocs)
-    for insns in pre_insns.values():
-        for i in insns:
-            if i.branch_target is not None:
-                targets.add(i.branch_target)
-    qreadln = _qualify_chunk_readln_sites(
-        rl, text_names, string_names, targets, spans)
-    assert len(qreadln) == 19 and set(qreadln) == set(rl)
     # The closer-form Read and the bare ReadLn (0x3832) render
     # through the unit renderer's rows (read_str, readln).
     main = bombki_bundle["BOMBKI.PAS"]

@@ -10310,3 +10310,45 @@ and (25, 0) throughout and are omitted.
   compile patches). OTCHLAN main 2856/5838, 0D57 +3 (Delay/
   RandSeed x2), 13ED +5 long combines, all segments exact;
   BOMBKI 5.6s, OTCHLAN 13.0s smoke; full suite 544 passed.
+- Retired dead chunk qualifier rows 2026-10-28. A
+  disable-and-compare sweep over the 17 pre-entry qualifier
+  maps (throwaway script, not committed) zeroed each map in
+  turn and rebuilt both bundles: 10 leave every emitted file
+  byte-identical on both artifacts
+  (`_qualify_chunk_or_sites`, `_qualify_chunk_repeat_sites`,
+  `_qualify_chunk_arith_sites`,
+  `_qualify_chunk_longarith_sites`,
+  `_qualify_chunk_byte_const_sites`,
+  `_qualify_chunk_word_zero_sites`,
+  `_qualify_chunk_word_copy_sites`,
+  `_qualify_chunk_readln_sites`,
+  `_qualify_chunk_unitcall_sites`, `_qualify_or_ands_sites`).
+  They still convert sites (69+84 arith, 55 byte-const, 19
+  BOMBKI readln, 8 OTCHLAN unitcall among them), but every
+  converted site sits inside a span the unit-renderer splice
+  takes through `_splice_cost`, so the default-route lines
+  they produced never reach the output. The 10 qualifier
+  functions, their 8 now-orphaned site producers
+  (`_arith_sites`, `_long_arith_sites`, `_byte_const_sites`,
+  `_word_zero_sites`, `_word_copy_sites`, `_or_cond_sites`,
+  `_repeat_or_sites`, `_or_ands_sites`) plus the dead
+  `_unit_callee_name` helper, their qualifier-block code,
+  their `_pre_entry_items` params and emission arms are
+  deleted; the shared recognizers (`word_arith_assign`,
+  `long_arith_assign`, `byte_const_assign`,
+  `word_zero_assign`, `word_copy`, `or_ands_chain`,
+  `or_ands_text`, `readln_call`, `random_call`,
+  `expr_store_assign`) stay - the unit renderer and the
+  main body scan still use them. The 7 keeps genuinely own
+  output: cond/write/writeln/lsubrand qualifiers own the
+  default-route literal-run pooling (zeroing any of them
+  flips BOMBKI's TPD1C71 segment stock-vs-source and its
+  main uses-clause through the dead-statement pool), and
+  expr/num_conds/assign qualifiers convert sites the splice
+  does not cover. Tests: the four qualifier-pinning tests
+  now pin the surviving path (bundle anchors unchanged,
+  synthetic qualifier cases dropped; the slow dosbox gate
+  counts the same readln rule via `_qualify_shape_sites`
+  plus the naming check). Bundle output verified
+  byte-identical on both artifacts against the pre-change
+  build (per-file compare); fast suite 436 passed.

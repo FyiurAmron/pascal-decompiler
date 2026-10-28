@@ -976,6 +976,17 @@ trivial_call, goto/or/repeat recognizers, _label_decl,
 and the position-major `_drive_scan` loop (units drive
 26 shape rows through it, main 9 scan rows). Main
 far-calls to unit entries spell Pascal (92 sites).
+Ten retired pre-entry chunk qualifier rows (or,
+repeat, arith, longarith, byte-const, word-zero,
+word-copy, readln, unitcall, or_ands: zeroing any of
+them leaves both artifacts' bundles byte-identical,
+since the unit-renderer splice covers every converted
+site) keep no code behind; the remaining main-only
+rows serve the still-unspliced spans (OTCHLAN 013A,
+0399, 13E0 class; BOMBKI 073C/36F4) and literal-run
+ownership in the default route (chunk cond/write/
+writeln/lsubrand qualifiers decide the dead-statement
+pooling there).
 Permanently backend-specific: Error-124 splitter plus
 far-goto feedback (main), span/procedure layout plus
 literal runs (units), chunk pinning with gaps, records,
@@ -1727,12 +1738,16 @@ Game BOMBKI converts one site; demand 159 to 158.
 
 ## Chunk and plain Read/ReadLn (TP 7.0)
 
-`ReadLn(Text, s)` converts in chunks (not just plain
-pieces), closer-form `Read(Text, s)` parses through a
+`ReadLn(Text, s)` sites convert when the file names a Text
+variable and the string names a string variable at maxlen
+0xFF, closer-form `Read(Text, s)` parses through a
 dedicated recognizer, and bare `ReadLn(file)` renders
 paren-less in its plain span (probes RD/RD1/RDBARE).
 Game BOMBKI converts seven statements; demand 158 to
-141 (read helpers all zero).
+141 (read helpers all zero). The old pre-entry chunk
+qualifier for the `ReadLn(Text, s)` arm is retired: the
+unit renderer's rows cover every converted site, so
+zeroing it changes neither artifact's output.
 
 ## Integer-divide Write values (TP 7.0)
 
@@ -2020,9 +2035,11 @@ pushed word renders as `F(N)` inside assignments:
 `L := L - F(N)` (LongInt pair). Probes SIGCALL and
 SIGCALL2 bank all members byte-exact with user
 callees; recovered interfaces flow from unit builds
-into interface synthesis (stock first) and chunk
-qualifiers. Game OTCHLAN converts nine P66A7 sites;
-the rest wait on frame/index models.
+into interface synthesis (stock first) and the unit
+renderer's call-result rows. Game OTCHLAN converts nine
+P66A7 sites; the rest wait on frame/index models. The old
+pre-entry chunk qualifier for the `W := F(N) + C` arm is
+retired: zeroing it changes neither artifact's output.
 
 ## Byte cells in the shared record (TP 7.0)
 
@@ -2227,27 +2244,28 @@ BYTECMP pin the signed-jump and cast equivalences.
 
 ## Pre-entry word arithmetic (TP 7.0)
 
-The chunk families take `G := G +/- N;` and `G := A +/- B;`
-over the units' `word_arith_assign` shapes (`mov ax, [src]`
-plus add/sub immediate, inc/dec pair, or same-shape variable
-addend, then `mov [dst], ax`): `_arith_sites` scans the
-pre-entry groups and `_qualify_chunk_arith_sites` renders one
-statement per site, both ends modeled word/Integer variables,
-constants signed by the destination kind (the unit
-`attempt_word_arith` rule), variable addends same-kind
-(mixed pairs widen, probe ARTOP3), line fits 120 columns, no
-jump inside the shape, one non-plain span (shared
-`_qualify_shape_sites` gates). BOMBKI has 110 raw pre-entry
-shapes and 69 convert - the `B024C[9] < 0` body's counter
-included; statements recompile to the same bytes (probe
-ARTOP), so the diff ledger is unchanged (23411) while the
-render loses 269 asm lines (2080 -> 1811) as converted pieces
-also qualify as plain.
+`G := G +/- N;` and `G := A +/- B;` over the
+`word_arith_assign` shapes (`mov ax, [src]` plus add/sub
+immediate, inc/dec pair, or same-shape variable addend,
+then `mov [dst], ax`): the unit renderer's `word_arith`
+row renders one statement per site, both ends modeled
+word/Integer variables, constants signed by the
+destination kind (probe ARTOP), variable addends
+same-kind (mixed pairs widen, probe ARTOP3). BOMBKI has
+110 raw pre-entry shapes and 69 convert - the `B024C[9]
+< 0` body's counter included; statements recompile to the
+same bytes, so the diff ledger is unchanged (23411)
+while the render loses 269 asm lines (2080 -> 1811) as
+converted pieces also qualify as plain. The old
+pre-entry chunk qualifier for this family is retired:
+zeroing it changes neither artifact's output, since the
+unit-renderer splice covers every converted site.
 
 ## Trivial pre-entry shapes (TP 7.0)
 
-The remaining trivial spellings convert in the main's chunks
-through one merged family, every arm probe-backed: `G := N`
+The remaining trivial spellings convert in the main's
+procedures through the unit renderer, every arm
+probe-backed: `G := N`
 over word_const_assign (probe wordasg; the value signs by the
 destination kind like the body arm, joined LongInt cells
 decline), `Bxxxx[i] := N` over byte_const_assign (probe
@@ -2256,10 +2274,13 @@ supplies the names), `G := 0` over word_zero_assign (probe
 ARTOP), `A := B` over word_copy (probe WC), and `L := 0` /
 `L +/- C` / `L + V` over long_arith_assign (probes
 ARTOP/ARTOP2, a variable addend sharing the shape's extension
-kind). Map priority keeps LongInt zeros whole. BOMBKI converts
+kind). The multi-op expression arm stays a pre-entry chunk
+row. BOMBKI converts
 its startup constant run (the byte cell included), coin-counter
 bumps, copies and monster-death zero stores with the diff
-ledger unchanged.
+ledger unchanged. The old merged chunk family for these arms
+is retired: zeroing it changes neither artifact's output,
+since the unit-renderer splice covers every converted site.
 
 One structural guard rides along: a statement makes its piece
 a `begin...end` procedure, and an `assembler;` piece must not
@@ -2550,13 +2571,12 @@ artifact's two-byte pairs. disasm gained `byte_arith_test` (the
 computed guards `B + N` and `B + N + B`) and `or_ands_chain`
 (linear guard walk of `num_cond`/`byte_arith_test` tests,
 per-guard true/false classification, disjunct segmentation,
-body/end/length); `_or_ands_sites` keeps only the earliest start
-per body/end pair, because every later guard re-detects as a
-shorter valid chain whose missing conjuncts would compile a
-different guard run, and `_qualify_or_ands_sites` renders the
-multi-line header plus body in the chunk path (newlines inside
-the statement are irrelevant to the compiler, so each line stays
-within the listing width). The same walk covers the mixed
+body/end/length); the unit renderer's `or_ands` row renders the
+multi-line header plus body through `or_ands_text` (newlines
+inside the statement are irrelevant to the compiler, so each
+line stays within the listing width). The old pre-entry chunk
+qualifier for this shape is retired: zeroing it changes
+neither artifact's output. The same walk covers the mixed
 far/near `and` head - a join past short range from the first guard
 only (`cmp ; jcc +3 ; jmp JOIN` followed by direct rungs) - when a
 guard's false edge moved through a transfer, which is the one shape

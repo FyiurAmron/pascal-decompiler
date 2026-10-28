@@ -26,7 +26,6 @@ from tpdecomp.reconstruct import (
     _lsubrand_sites,
     _pre_entry_listing, _pre_entry_segments, _procedure_spans,
     _qualify_chunk_assign_sites,
-    _qualify_chunk_readln_sites,
     _qualify_chunk_write_stmts,
     _qualify_file_sites, _qualify_shape_sites,
     _qualify_plain_lsubrand_sites, _qualify_shape_sites,
@@ -1521,11 +1520,16 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     bareread_sites = _bareread_sites(split.pre_entry, pre_relocs, helpers)
     gate_string_names = {o: n for o, (n, k) in var_names.items()
                          if k == "string"}
+    # Former chunk_readlns: the old chunk qualifier is retired
+    # (unit-renderer convergence), so the gate counts the same
+    # rule directly - shared span/jump gates plus the file and
+    # string naming - over the site map.
     chunk_readlns = {
-        addr: site for addr, site in _qualify_chunk_readln_sites(
-            read_sites, text_names, gate_string_names,
-            file_targets, file_spans).items()
-        if not in_plain_span(addr)}
+        addr: site for addr, site in _qualify_shape_sites(
+            read_sites, file_targets, file_spans).items()
+        if not in_plain_span(addr)
+        and site[0] in text_names
+        and site[1] in gate_string_names and site[2] == 0xFF}
     # The closer-form Read and the bare ReadLn render through the
     # unit renderer now (its read_str/readln rows); the gate
     # counts their sites with the same rules.

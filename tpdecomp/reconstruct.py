@@ -47,7 +47,7 @@ from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
                      shortenable_jump,
                      str_const_assign, str_eq_cmp, sweep_until,
                      trivial_arg_text,
-                     word_arith_assign, word_const_assign, word_copy,
+                     word_arith_assign, word_const_assign,
                      word_zero_assign,
                      writeln_call,
                      write_mixed_call, write_stmt)
@@ -909,29 +909,6 @@ def _lsubcall_sites(data: bytes, relocs: Set[int],
     return sites
 
 
-def _arith_sites(data: bytes, relocs: Set[int]
-                 ) -> Dict[int, Tuple[int, int, str, int, bool, int]]:
-    """Word arithmetic-assign sites of a pre-entry.
-
-    Returns `sites` mapping a site's first address to its
-    disasm.word_arith_assign tuple `(dst, src, op, arg, is_imm,
-    length)` (`mov ax, [src]` plus add/sub imm, inc/dec pair, or
-    same-shape variable addend, then `mov [dst], ax`). The
-    qualifier gates on modeled word/Integer ends; the shape is
-    what plain Pascal `W := A +/- C` emits (probe ARTOP), so a
-    converted statement recompiles to the same bytes.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int, str, int, bool, int]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = word_arith_assign(group, n)
-            if got is None:
-                continue
-            sites[group[n].addr] = got
-    return sites
-
-
 def upcase_text(entry: Optional[Tuple[str, str]]) -> Optional[str]:
     """Statement for `X := UpCase(X)` over a named byte cell, else None.
 
@@ -947,81 +924,6 @@ def upcase_text(entry: Optional[Tuple[str, str]]) -> Optional[str]:
         return f"  {name} := UpCase({name});"
     cast = "Byte" if entry[1] == "byte" else "ShortInt"
     return f"  {entry[0]} := {cast}(UpCase(Char({entry[0]})));"
-
-
-def _byte_const_sites(data: bytes, relocs: Set[int]
-                      ) -> Dict[int, Tuple[int, int, int]]:
-    """Byte constant-store sites of a pre-entry: (offset, value, length).
-
-    The disasm.byte_const_assign shape (probe BYTEMATRIX in
-    probes/py/bytematrix_probe.py): `B[i] := N` compiles to the
-    C6 06 store. The value is the raw unsigned byte.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int, int]] = {}
-    for _, group in sorted(insns.items()):
-        for ins in group:
-            got = byte_const_assign(ins)
-            if got is not None:
-                sites[ins.addr] = (got[0], got[1], len(ins.raw))
-    return sites
-
-
-def _word_zero_sites(data: bytes, relocs: Set[int]
-                     ) -> Dict[int, Tuple[int, int]]:
-    """`W := 0` sites of a pre-entry: (offset, byte length).
-
-    The disasm.word_zero_assign pair (probe ARTOP in
-    probes/py/artop_probe.py). A LongInt zero opens with the
-    same pair, so the caller claims the long arm first.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = word_zero_assign(group, n)
-            if got is not None:
-                sites[group[n].addr] = got
-    return sites
-
-
-def _word_copy_sites(data: bytes, relocs: Set[int]
-                     ) -> Dict[int, Tuple[int, int, int]]:
-    """`A := B` sites of a pre-entry: (dst, src, byte length).
-
-    The disasm.word_copy pair (probe WC in
-    probes/py/wordcopy_goto_probe.py): `mov ax, [src]` plus
-    `mov [dst], ax`.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int, int]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = word_copy(group, n)
-            if got is not None:
-                sites[group[n].addr] = got
-    return sites
-
-
-def _long_arith_sites(data: bytes, relocs: Set[int]
-                      ) -> Dict[int, Tuple[int, int, str, Optional[int],
-                                             bool, Optional[str], int]]:
-    """LongInt arithmetic sites of a pre-entry.
-
-    The disasm.long_arith_assign shapes (probes ARTOP/ARTOP2 in
-    probes/py/artop_probe.py): `L := 0`, `L := L +/- C` and
-    `L := L + V` with the addend extension the shape used. The
-    caller checks the destination and addend kinds.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int, str, Optional[int],
-                           bool, Optional[str], int]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = long_arith_assign(group, n)
-            if got is not None:
-                sites[group[n].addr] = got
-    return sites
 
 
 def _expr_sites(data: bytes, relocs: Set[int]) -> Dict[int, Tuple]:
@@ -1276,67 +1178,6 @@ def _owned_cond_literals(chunk_conds: Dict[int, Tuple[str, int, int]],
     return owned
 
 
-def _or_cond_sites(data: bytes, relocs: Set[int],
-                   helpers: Dict[int, HelperShape]
-                   ) -> Dict[int, Tuple[List[Tuple[int, int]], int, int, int]]:
-    """String-equality `or` chains of a pre-entry (see disasm.or_chain).
-
-    A later rung of a chain also starts a valid shorter chain, so
-    only the earliest start per (then-part, join) pair is kept: that
-    is the head whose rungs the compiler actually threaded.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    best: Dict[Tuple[int, int], Tuple[int, tuple]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = or_chain(group, n, helpers)
-            if got is None:
-                continue
-            key = (got[1], got[2])
-            addr = group[n].addr
-            if key not in best or addr < best[key][0]:
-                best[key] = (addr, got)
-    return {addr: got for addr, got in best.values()}
-
-
-def _qualify_chunk_or_sites(
-        sites: Dict[int, Tuple[List[Tuple[int, int]], int, int, int]],
-        string_names: Dict[int, str], literals: Dict[int, bytes],
-        targets: Set[int], spans: list
-        ) -> Dict[int, Tuple[List[str], int, int, int]]:
-    """String `or` chains safe to render as one `if` in chunks.
-
-    `if (S = 'a') or (S = 'b') or (S = 'c') then BODY` lowers to
-    `je BODY` for every disjunct but the last and `jne END` for the
-    last (probe SOC3 in probes/py/strorchain_probe.py). Rendered one
-    compare at a time instead, the nested blocks close past BODY and
-    TPC retargets the early jumps. A chain converts when every
-    disjunct names a string variable and a known record, no jump but
-    the chain's own lands inside it, the chain and its body sit in
-    one procedure span, and the folded header fits TPC's 127-column
-    limit. Returns {addr: (folded header lines, byte length,
-    then-part, join)}.
-    """
-    from .unit_reconstruct import _fold_call
-    qualified: Dict[int, Tuple[List[str], int, int, int]] = {}
-    for addr, (disjuncts, head, join, length) in sites.items():
-        if any(addr < t < addr + length for t in targets):
-            continue
-        if not any(s0 <= addr and join < s1 for s0, s1 in spans):
-            continue
-        parts = []
-        for var_off, literal in disjuncts:
-            if var_off not in string_names or literal not in literals:
-                break
-            parts.append(f"({string_names[var_off]} = "
-                         f"{_pas_string_literal(literals[literal])})")
-        else:
-            folded = _fold_call("  if ", parts, " then", " or")
-            if not any(len(line) > 127 for line in folded):
-                qualified[addr] = (folded, length, head, join)
-    return qualified
-
-
 def _or_rungs(pre_insns, addr: int, length: int) -> Set[int]:
     """Start addresses of an `or` chain's string compares (8 insns each)."""
     for insns in pre_insns.values():
@@ -1352,98 +1193,6 @@ def _or_rungs(pre_insns, addr: int, length: int) -> Set[int]:
                 k += 1
             return starts
     return set()
-
-
-def _repeat_or_sites(data: bytes, relocs: Set[int],
-                     helpers: Dict[int, HelperShape]
-                     ) -> Dict[int, Tuple[List[Tuple[int, int]], int, int]]:
-    """String `repeat ... until (S = 'a') or ...` exits of a pre-entry.
-
-    `until (S = 'a') or (S = 'b')` lowers to `je EXIT` for every
-    disjunct but the last and `jne TOP` (backward) for the last, EXIT
-    being the end of the chain (probes SRP2/SRP3 in
-    probes/py/strrepeat_probe.py; a single `until S = 'a'` is a lone
-    `jne TOP`, SRP1). Returns {chain start: (disjuncts as (var,
-    literal), loop top, byte length)}; only the earliest start of a
-    run is a chain head.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[List[Tuple[int, int]], int, int]] = {}
-    for _, group in sorted(insns.items()):
-        n = 0
-        while n < len(group):
-            pos, rungs, early, length = n, [], [], 0
-            found = None
-            while pos + 8 <= len(group):
-                got = str_eq_cmp(group, pos, helpers)
-                if got is None:
-                    break
-                var_off, literal, target, nbytes, cond = got
-                rungs.append((var_off, literal))
-                length += nbytes
-                if cond == "<>":
-                    early.append(target)
-                    pos += 8
-                    continue
-                chain_end = group[pos].addr + nbytes
-                if target < group[n].addr and all(
-                        t == chain_end for t in early):
-                    found = (rungs, target, length)
-                break
-            if found is not None:
-                sites[group[n].addr] = found
-                n = pos + 8
-            else:
-                n += 1
-    return sites
-
-
-def _qualify_chunk_repeat_sites(
-        sites: Dict[int, Tuple[List[Tuple[int, int]], int, int]],
-        string_names: Dict[int, str], literals: Dict[int, bytes],
-        jumps: Dict[int, Set[int]], spans: list
-        ) -> Dict[int, Tuple[str, int, int]]:
-    """String repeat-until exits safe to render as `repeat ... until`.
-
-    The loop must sit in one procedure span, every rung must name a
-    string variable and a known record, and no jump may cross the loop
-    boundary either way (`jumps` maps each target to its jumpers):
-    TPC's `repeat` closes exactly at the chain, so a body that leaves
-    the loop or an outside jump into it would have no spelling. Only
-    the chain's own jumps may land inside the chain. Returns
-    {chain start: (until line, byte length, loop top)}.
-    """
-    qualified: Dict[int, Tuple[str, int, int]] = {}
-    for addr, (rungs, top, length) in sites.items():
-        end = addr + length
-        if not any(s0 <= top and end <= s1 for s0, s1 in spans):
-            continue
-        parts = []
-        for var_off, literal in rungs:
-            if var_off not in string_names or literal not in literals:
-                break
-            parts.append(f"({string_names[var_off]} = "
-                         f"{_pas_string_literal(literals[literal])})")
-        else:
-            crossing = False
-            for target, origins in jumps.items():
-                for origin in origins:
-                    inside_t = top < target < end
-                    inside_o = top <= origin < end
-                    if addr <= origin < end:
-                        # The chain's own rungs: to the exit or the top.
-                        continue
-                    if inside_t != inside_o or (
-                            addr < target < end):
-                        crossing = True
-                        break
-                if crossing:
-                    break
-            line = "  until " + (" or ".join(parts) if len(parts) > 1
-                                 else parts[0][1:-1]) + ";"
-            if not crossing and len(line) <= 127:
-                qualified[addr] = (line, length, top)
-    return qualified
 
 
 def _qualify_chunk_cond_sites(
@@ -1639,38 +1388,12 @@ def _arith_guard_text(got: Tuple, role: str,
     return f"{prefix}{wentry[0]} {_REL_FLIP[rel]} {expr}"
 
 
-def _or_ands_sites(data: bytes, relocs: Set[int],
-                   helpers: Optional[Dict[int, HelperShape]] = None
-                   ) -> Dict[int, Tuple]:
-    """Or-of-ands compound-if chains of a pre-entry (see disasm).
-
-    Every later guard of a run also starts a valid shorter chain
-    (its first disjunct drops the earlier conjuncts), so only the
-    earliest start per body/end pair is kept: that is the head
-    whose exits the ladder actually threads, and rendering any
-    interior tail would compile a different guard run.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    best: Dict[Tuple[int, int], Tuple[int, Tuple]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = or_ands_chain(group, n, helpers)
-            if got is None:
-                continue
-            key = (got[1], got[2])
-            addr = group[n].addr
-            if key not in best or addr < best[key][0]:
-                best[key] = (addr, got)
-    return {addr: got for addr, got in best.values()}
-
-
 def or_ands_text(site: Tuple, var_names: Dict[int, Tuple[str, str]],
                  literals: Optional[Dict[int, bytes]] = None,
                  prefix: str = "") -> Optional[List[str]]:
     """Condition lines (`if ...`, `  or ...`, `... then`) for one
     or_ands_chain hit, else None when a guard has no name or a
-    line runs past the listing width. Shared by the main rows
-    (_qualify_or_ands_sites) and the unit renderer.
+    line runs past the listing width. Shared by the unit renderer.
     """
     disjuncts = site[0]
     parts: List[str] = []
@@ -1726,250 +1449,6 @@ def or_ands_text(site: Tuple, var_names: Dict[int, Tuple[str, str]],
             return None
         cond_lines.append(line)
     return cond_lines
-
-
-def _qualify_or_ands_sites(
-        sites: Dict[int, Tuple],
-        var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list, plain: Set[int],
-        literals: Optional[Dict[int, bytes]] = None
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, int, int]]:
-    """Or-of-ands chains safe to convert in chunks.
-
-    Item 4 over the shared or_ands_chain shape (command
-    dispatch vision: docs/visions/vision_872e_dispatch.md; probes OR1-OR4, plus
-    the mixed far/near `and` of MX1/MX2 in
-    probes/py/vn_mxchain_probe.py): every guard and both edges must
-    render from the named cells/words within one span, the chain's
-    interior may only be targeted by the chain itself, and every
-    condition line fits the listing width. Only chunk addresses land
-    here.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, int, int]] = {}
-    for addr, site in sites.items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        disjuncts, body, end, length = site
-        if all(kind == "str" for run in disjuncts
-               for kind, _, _, _ in run) \
-                and all(len(run) == 1 for run in disjuncts):
-            continue                # a plain string `or`: chunk_ors
-        if sum(len(run) for run in disjuncts) == 1 \
-                and disjuncts[0][0][0] == "str":
-            continue                # a lone string compare: its own row
-        span_ok = any(s0 <= addr and end <= s1 for s0, s1 in spans)
-        if not span_ok:
-            continue
-        internal = set()
-        for run in disjuncts:
-            for kind, got, _role, _length in run:
-                if kind == "num":
-                    _form, _a, _b, _imm, _w, jcc, target, _l = got
-                elif kind == "str":
-                    target = got[2]
-                else:
-                    jcc = got[4]
-                    target = got[5]
-                internal.add(target)
-        interior = {t for t in targets if addr < t < body}
-        if not interior <= internal:
-            continue
-        cond_lines = or_ands_text(site, var_names, literals)
-        if cond_lines is None:
-            continue
-        qualified[addr] = (tuple(cond_lines), body, end, length)
-    return qualified
-
-
-def _qualify_chunk_arith_sites(
-        sites: Dict[int, Tuple[int, int, str, int, bool, int]],
-        var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list,
-        plain: Set[int]
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """Word arithmetic assigns safe to convert in chunks.
-
-    Item 4: `G := G +/- N` and `G := A +/- B` over the shared
-    word_arith_assign shape (probe ARTOP in
-    probes/py/artop_probe.py banks both spellings and the
-    inc/dec pair for 1/2): both ends must name word/Integer
-    variables, a constant renders signed by the destination
-    kind, and a variable addend must share the source's kind
-    (mixed pairs widen to 32 bits, probe ARTOP3). Only chunk
-    addresses land here (plain pieces keep their arms, like
-    chunk_writes): no jump may land inside the shape, the
-    shape sits within one span, and the line fits 120 columns.
-    Returns {addr: ((statement,), byte length, ())}.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, site in _qualify_shape_sites(
-            sites, targets, spans).items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        dst, src, op, arg, is_imm, length = site
-        entry = var_names.get(dst)
-        sentry = var_names.get(src)
-        if entry is None or entry[1] not in ("word", "integer") \
-                or sentry is None \
-                or sentry[1] not in ("word", "integer"):
-            continue
-        if is_imm:
-            value = arg
-            if entry[1] == "integer" and value >= 0x8000:
-                value -= 0x10000
-            rhs = f"{sentry[0]} {op} {value}"
-        else:
-            aentry = var_names.get(arg)
-            if aentry is None or aentry[1] not in ("word", "integer") \
-                    or aentry[1] != sentry[1]:
-                continue
-            rhs = f"{sentry[0]} {op} {aentry[0]}"
-        statement = f"  {entry[0]} := {rhs};"
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
-    return qualified
-
-
-def _qualify_chunk_longarith_sites(
-        sites: Dict[int, Tuple[int, int, str, Optional[int], bool,
-                               Optional[str], int]],
-        var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list,
-        plain: Set[int]
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """LongInt arithmetic safe to convert in chunks.
-
-    Item 4: `L := 0`, `L := L +/- C` and `L := L + V` over the
-    shared long_arith_assign shape (probes ARTOP/ARTOP2). The
-    destination must name a joined LongInt and a variable addend
-    must share the extension kind the shape used (`sext`: word
-    for the xor-widened form, integer for cwd) - other kinds
-    widen differently and stay bytes. Only chunk addresses land
-    here; the label/span gates are the shared ones.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, site in _qualify_shape_sites(
-            sites, targets, spans).items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        lo, src, op, arg, is_imm, sext, length = site
-        entry = var_names.get(lo)
-        if entry is None or entry[1] != "longint":
-            continue
-        if op == "=":
-            statement = f"  {entry[0]} := 0;"
-        elif is_imm and arg is not None:
-            statement = f"  {entry[0]} := {entry[0]} {op} {arg};"
-        elif not is_imm:
-            ventry = var_names.get(src)
-            if ventry is None or ventry[1] != (sext or ""):
-                continue
-            statement = f"  {entry[0]} := {entry[0]} + {ventry[0]};"
-        else:
-            continue
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
-    return qualified
-
-
-def _qualify_chunk_byte_const_sites(
-        sites: Dict[int, Tuple[int, int, int]],
-        var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list,
-        plain: Set[int]
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """Byte constant stores safe to convert in chunks.
-
-    Item 4: the C6 06 store (probe BYTEMATRIX), rendered
-    `Bxxxx[i] := N` like the body arm: the destination must be a
-    modeled byte cell (`_byte_cell_names` names array members,
-    kind byte or shortint). Values render raw, mirroring the
-    body arm. Only chunk addresses land here.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, site in _qualify_shape_sites(
-            sites, targets, spans).items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        offset, value, length = site
-        entry = var_names.get(offset)
-        if entry is None or entry[1] not in ("byte", "shortint"):
-            continue
-        statement = f"  {entry[0]} := {value};"
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
-    return qualified
-
-
-def _qualify_chunk_word_zero_sites(
-        sites: Dict[int, Tuple[int, int]],
-        var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list,
-        plain: Set[int]
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """Zero stores safe to convert in chunks.
-
-    Item 4: the xor/store pair (probe ARTOP), rendered `G := 0`
-    for modeled word/Integer destinations. LongInt cells decline:
-    a joined pair's zero converts whole through the long arm, so
-    a lone half never renders. Only chunk addresses land here.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, site in _qualify_shape_sites(
-            sites, targets, spans).items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        offset, length = site
-        entry = var_names.get(offset)
-        if entry is None or entry[1] not in ("word", "integer"):
-            continue
-        statement = f"  {entry[0]} := 0;"
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
-    return qualified
-
-
-def _qualify_chunk_word_copy_sites(
-        sites: Dict[int, Tuple[int, int, int]],
-        var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list,
-        plain: Set[int]
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """Word copies safe to convert in chunks.
-
-    Item 4: the load/store pair (probe WC), rendered `A := B`;
-    both ends must name word/Integer variables (the probe banks
-    Word and Integer pairs alike) and the lengths are fixed, so
-    only the position gates apply. Only chunk addresses land
-    here.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, site in _qualify_shape_sites(
-            sites, targets, spans).items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        dst, src, length = site
-        dentry = var_names.get(dst)
-        sentry = var_names.get(src)
-        if dentry is None or dentry[1] not in ("word", "integer") \
-                or sentry is None \
-                or sentry[1] not in ("word", "integer"):
-            continue
-        statement = f"  {dentry[0]} := {sentry[0]};"
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
-    return qualified
 
 
 def _qualify_chunk_expr_sites(
@@ -2155,37 +1634,6 @@ def _qualify_chunk_num_conds(
     return qualified
 
 
-def _qualify_chunk_readln_sites(
-        sites: Dict[int, Tuple[int, int, int, int]],
-        text_names: Dict[int, str], string_names: Dict[int, str],
-        targets: Set[int], spans: list
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """ReadLn(Text, string) sites safe to convert in chunks.
-
-    Item 4: the chunk analogue of the body readln arm over
-    the shared readln_call shape (probes RD/RD1 in
-    probes/py/read_probe.py). A site converts when its file
-    names a Text variable, its string names a string
-    variable at maxlen 0xFF, no jump lands inside the
-    shape, and the shape sits within one procedure span.
-    Plain pieces keep the plain path, so callers filter to
-    chunk addresses (like chunk_writes).
-    Returns {addr: ((statement,), byte length, ())}.
-    """
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, (file_off, str_off, maxlen, length) in \
-            _qualify_shape_sites(sites, targets, spans).items():
-        if maxlen != 0xFF or file_off not in text_names \
-                or str_off not in string_names:
-            continue
-        statement = (f"  ReadLn({_file_argument(text_names[file_off], file_off)}"
-                     f"{string_names[str_off]});")
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
-    return qualified
-
-
 def _qualify_chunk_assign_sites(
         sites: Dict[int, Tuple[int, int, int, int]],
         literals: Dict[int, bytes],
@@ -2295,81 +1743,6 @@ def _qualify_plain_lsubrand_sites(
         if len(statement) > 120:
             continue
         qualified[addr] = ((statement,), length, ())
-    return qualified
-
-
-def _unit_callee_name(unit_entries, recovered, callee):
-    """(name, kind) for a unit function callee, else None.
-
-    Shared by the call-in-expression qualifiers below: the
-    callee must be a far call into a unit_entries-named
-    procedure whose recovered interface (probe FUNCRES)
-    declares a Word function taking exactly one pushed
-    word. Helpers stay on their own rows; manual and near
-    transfers, procedures, and unknown signatures decline.
-    `kind` is "unit" (project-internal fixup move).
-    """
-    if not isinstance(callee, tuple) or len(callee) != 3 \
-            or callee[0] != "far":
-        return None
-    seg, off = callee[1], callee[2]
-    name = (unit_entries.get(seg) or {}).get(off)
-    if name is None:
-        return None
-    rec = recovered.get((seg, off))
-    if rec is None or rec[2] != "Word" or rec[3] != 1:
-        return None
-    return name, "unit"
-
-
-def _qualify_chunk_unitcall_sites(
-        sites: Dict[int, Tuple],
-        var_names: Dict[int, Tuple[str, str]],
-        unit_entries: Dict[int, Dict[int, str]],
-        recovered: Dict[Tuple[int, int], Tuple],
-        targets: Set[int], spans: list,
-        plain: Set[int]
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """Unit function calls in plain assignments, in chunks.
-
-    Item 4: the chunk analogue of random_call over the
-    shared grammar (constant, pushed-variable and
-    inc/add-adjusted limits all banked): `W := F(N) + C`
-    with a recovered Word-function callee (probes SIGCALL/
-    SIGCALL2 in probes/py/sigcall_probe.py,
-    probes/py/sigcall2_probe.py - user far callees lower
-    the identical surroundings). Helpers stay on the
-    helper rows; only chunk addresses land here.
-    Returns {addr: ((statement,), byte length, (kind,))}.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, site in _qualify_shape_sites(
-            sites, targets, spans).items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        (var_off, limit, is_var, addend, callee, length) = site
-        named = _unit_callee_name(unit_entries, recovered, callee)
-        if named is None:
-            continue
-        name, kind = named
-        dentry = var_names.get(var_off)
-        if dentry is None or dentry[1] not in ("word", "integer"):
-            continue
-        if is_var:
-            lentry = var_names.get(limit)
-            if lentry is None or lentry[1] not in ("word",
-                                                   "integer"):
-                continue
-            limit_text = lentry[0]
-        else:
-            limit_text = str(limit)
-        plus = f" + {addend}" if addend else ""
-        statement = (f"  {dentry[0]} := {name}({limit_text})"
-                     f"{plus};")
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, (kind,))
     return qualified
 
 
@@ -4589,15 +3962,9 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_stmts: Optional[Dict[int, Tuple[str, int, tuple]]] = None,
                      chunk_conds: Optional[Dict[int, Tuple[str, int, int]]] = None,
                      chunk_nums: Optional[Dict[int, Tuple[str, str, int, int]]] = None,
-                     chunk_reads: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_assigns: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      plain_lsubrands: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
-                     chunk_funcalls: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
-                     chunk_ariths: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_shapes: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
-                     or_ands: Optional[Dict[int, Tuple[Tuple[str, ...], int, int, int]]] = None,
-                     chunk_ors: Optional[Dict[int, Tuple[List[str], int, int, int]]] = None,
-                     chunk_repeats: Optional[Dict[int, Tuple[str, int, int]]] = None,
                      exits: Optional[Dict[int, Tuple[int, int]]] = None
                      ) -> List[_Line]:
     """Format pre-entry bytes as metric-bearing _Line records (compilable BASM).
@@ -4679,10 +4046,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     cond_targets = {target for _, _, target in (chunk_conds or {}).values()}
     cond_targets |= {target for _, _, _, target, _ in
                      (chunk_nums or {}).values()}
-
-    repeat_tops = {top: addr for addr, (_, _, top)
-                   in (chunk_repeats or {}).items()}
-    repeat_open: set = set()
 
     def put_label(pos: int) -> None:
         if pos in placed and pos not in placed_done:
@@ -4769,11 +4132,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             """
             usable = in_plain or nested
             i = insns[idx]
-            if i.addr in repeat_tops and i.addr not in repeat_open:
-                # A pure marker: whatever starts here emits after it.
-                repeat_open.add(i.addr)
-                lines.append(_Line("  repeat", stmt=True,
-                                   refs=(repeat_tops[i.addr],)))
             if i.addr in cond_targets and i.addr not in cond_labeled:
                 # A converted chunk goto's target gains its Pascal
                 # label definition here, ahead of whatever line
@@ -4874,81 +4232,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    nbytes=len(i.raw), stmt=True,
                                    span=(i.addr, i.end)))
                 return idx + 1
-            oa = or_ands.get(i.addr) if or_ands else None
-            if oa is not None and fits(oa[2]):
-                # Or-of-ands compound if (872Eh vision, probes OR1-OR4):
-                # the guard run renders as one multi-line condition; the
-                # compiler regenerates the disjunct threading, so the
-                # two-byte `je BODY` edges fall out by themselves.
-                cond_lines, body, end, length = oa
-                first = True
-                for text in cond_lines:
-                    lines.append(_Line("  " + text, nbytes=length if first
-                                       else 0, stmt=True,
-                                       span=(i.addr, body) if first else None,
-                                       cont=not first))
-                    first = False
-                lines.append(_Line("  begin", stmt=True))
-                sub = idx
-                total = 0
-                while sub < len(insns) and total < length:
-                    total += len(insns[sub].raw)
-                    sub += 1
-                if total != length or sub >= len(insns):
-                    return idx + 1
-                sub = emit_body(sub, end)
-                lines.append(_Line("  end;", stmt=True))
-                return sub
-            wrep = chunk_repeats.get(i.addr) if chunk_repeats else None
-            if wrep is not None:
-                # String repeat-until exits (see
-                # _qualify_chunk_repeat_sites): the chain is the
-                # `until` line, paired with the `repeat` marker at the
-                # loop top through its def.
-                line, length, _ = wrep
-                sub, total = idx, 0
-                while sub < len(insns) and total < length:
-                    total += len(insns[sub].raw)
-                    sub += 1
-                if total == length:
-                    lines.append(_Line(line, nbytes=length, stmt=True,
-                                       span=(i.addr, i.addr + length),
-                                       defs=(i.addr,)))
-                    return sub
-            wor = chunk_ors.get(i.addr) if chunk_ors else None
-            if wor is not None and fits(wor[3]):
-                # String `or` chains in chunks: one `if (..) or (..)
-                # then` header over the whole chain, so every early
-                # rung keeps its jump to the then-part (see
-                # _qualify_chunk_or_sites). The body must run from
-                # the then-part to the join without a procedure end.
-                # Ahead of the single-compare arms: a chain nested in
-                # a committed body would otherwise open as one.
-                folded, length, head, join = wor
-                sub, total = idx, 0
-                while sub < len(insns) and total < length:
-                    total += len(insns[sub].raw)
-                    sub += 1
-                end = sub
-                procedural = total == length and end < len(insns) \
-                    and insns[end].addr == head
-                while procedural and end < len(insns) \
-                        and insns[end].addr < join:
-                    if insns[end].mnemonic in ("ret", "retf", "lret",
-                                               "iret"):
-                        procedural = False
-                    end += 1
-                if procedural and end < len(insns) \
-                        and insns[end].addr == join:
-                    lines.append(_Line(folded[0], nbytes=length,
-                                       stmt=True,
-                                       span=(i.addr, i.addr + length)))
-                    lines.extend(_Line(line, cont=True)
-                                 for line in folded[1:])
-                    lines.append(_Line("  begin", stmt=True))
-                    sub = emit_body(sub, join)
-                    lines.append(_Line("  end;", stmt=True))
-                    return sub
             csite = conds.get(i.addr) if usable else None
             if csite is not None and csite[0] in string_names \
                     and csite[1] in literals \
@@ -5050,20 +4333,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     advance += 1
                 if total == length:
                     return advance
-            rstmt = chunk_reads.get(i.addr) if chunk_reads else None
-            if rstmt is not None:
-                # Chunk ReadLn(Text, string) (item 4): the
-                # statement pre-rendered at qualify time, same
-                # advance pattern as chunk writes above.
-                statements, length, _ = rstmt
-                lines.append(_Line(statements[0], nbytes=length, stmt=True,
-                                   span=(i.addr, i.addr + length)))
-                advance, total = idx, 0
-                while advance < len(insns) and total < length:
-                    total += len(insns[advance].raw)
-                    advance += 1
-                if total == length:
-                    return advance
             astmt = chunk_assigns.get(i.addr) if chunk_assigns else None
             if astmt is not None:
                 # Chunk string assignment (item 4): the statement
@@ -5080,44 +4349,11 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     advance += 1
                 if total == length:
                     return advance
-            fstmt = chunk_funcalls.get(i.addr) if chunk_funcalls else None
-            if fstmt is not None:
-                # Unit function calls in expressions (item 4): the
-                # statement pre-rendered at qualify time over a
-                # shared call-slot grammar with a recovered
-                # callee, same advance pattern as above.
-                statements, length, _ = fstmt
-                lines.append(_Line(statements[0], nbytes=length, stmt=True,
-                                   span=(i.addr, i.addr + length)))
-                advance, total = idx, 0
-                while advance < len(insns) and total < length:
-                    total += len(insns[advance].raw)
-                    advance += 1
-                if total == length:
-                    return advance
-            wastmt = chunk_ariths.get(i.addr) if chunk_ariths else None
-            if wastmt is not None:
-                # Word arithmetic assigns in chunks (item 4): the
-                # statement pre-rendered at qualify time over the
-                # shared word_arith_assign shape (probe ARTOP), same
-                # advance pattern as above.
-                statements, length, _ = wastmt
-                advance, total = idx, 0
-                while advance < len(insns) and total < length:
-                    total += len(insns[advance].raw)
-                    advance += 1
-                if total == length:
-                    lines.append(_Line(
-                        statements[0], nbytes=length, stmt=True,
-                        span=(i.addr, i.addr + length),
-                        shape_insns=tuple(insns[idx:advance])))
-                    return advance
             sstmt = chunk_shapes.get(i.addr) if chunk_shapes else None
             if sstmt is not None:
-                # Constant inits, zero stores, copies and LongInt
-                # arithmetic in chunks (item 4): the statement
-                # pre-rendered at qualify time over the shared
-                # shapes, same advance pattern as above.
+                # Expression statements in chunks (item 4): the
+                # statement pre-rendered at qualify time over the
+                # shared shapes, same advance pattern as above.
                 statements, length, _ = sstmt
                 advance, total = idx, 0
                 while advance < len(insns) and total < length:
@@ -6625,54 +5861,21 @@ def _asm_groups_once(data: bytes,
                 _lsubrand_sites(split.pre_entry, pre_entry_relocs,
                                 helpers),
                 var_names or {}, targets, spans, plain_spans)
-            # Unit function calls in expressions convert in
-            # chunks through shared call-slot grammars (item 4,
-            # probes SIGCALL/SIGCALL2): plain `W := F(N) + C`
-            # over random_call, long `L := L - F(N)` over
-            # long_sub_call_assign. Only recovered Word
-            # functions taking one pushed word land here.
-            chunk_funcalls = {}
-            if unit_ifaces:
-                chunk_funcalls.update(_qualify_chunk_unitcall_sites(
-                    _random_sites(split.pre_entry, pre_entry_relocs,
-                                  helpers),
-                    var_names or {}, unit_entries or {},
-                    unit_ifaces, targets, spans, plain_spans))
-            chunk_ariths = _qualify_chunk_arith_sites(
-                _arith_sites(split.pre_entry, pre_entry_relocs),
-                var_names or {}, targets, spans, plain_spans)
             # Constant inits, zero stores, copies and LongInt
-            # arithmetic in chunks (item 4, probes wordasg/
-            # BYTEMATRIX/ARTOP/WC): one merged map in priority
-            # order, the long arm first so a LongInt zero never
-            # halves. Plain pieces keep their arms.
+            # arithmetic in chunks (item 4, probe EXPR/EXPR2):
+            # the expression family renders through the shared
+            # shapes; the arith/const/zero/copy arms retired with
+            # the unit-renderer convergence (identical output on
+            # both artifacts with them zeroed). Plain pieces keep
+            # their arms.
             chunk_shapes: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
             for table in (
                     _qualify_chunk_expr_sites(
                         _expr_sites(split.pre_entry, pre_entry_relocs),
                         var_names or {}, targets, spans, plain_spans),
-                    _qualify_chunk_longarith_sites(
-                        _long_arith_sites(split.pre_entry,
-                                          pre_entry_relocs),
-                        var_names or {}, targets, spans, plain_spans),
-                    _qualify_chunk_byte_const_sites(
-                        _byte_const_sites(split.pre_entry,
-                                          pre_entry_relocs),
-                        var_names or {}, targets, spans, plain_spans),
-                    _qualify_chunk_word_zero_sites(
-                        _word_zero_sites(split.pre_entry,
-                                         pre_entry_relocs),
-                        var_names or {}, targets, spans, plain_spans),
-                    _qualify_chunk_word_copy_sites(
-                        _word_copy_sites(split.pre_entry,
-                                         pre_entry_relocs),
-                        var_names or {}, targets, spans, plain_spans),
             ):
                 for addr, hit in table.items():
                     chunk_shapes.setdefault(addr, hit)
-            or_ands = _qualify_or_ands_sites(
-                _or_ands_sites(split.pre_entry, pre_entry_relocs, helpers),
-                var_names or {}, targets, spans, plain_spans, literals)
             # Early-exit spellings: the regenerated epilogues are the
             # plain pieces' `pop bp; ret` (see _mark_plain) and the
             # main block's peeled glue, so exit-targeted jumps read
@@ -6707,18 +5910,6 @@ def _asm_groups_once(data: bytes,
             for lit in _owned_chunk_literals(
                     chunk_write_stmts, pre_insns, hoisted, write_hoisted):
                 write_hoisted.add(lit)
-            # Chunk ReadLn(Text, string) converts through the
-            # shared readln_call shape (item 4, probes RD/RD1);
-            # plain pieces keep the plain path, so only chunk
-            # sites land here, like above. (The closer-form Read
-            # and the LongInt reads render in the unit renderer.)
-            chunk_reads: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-            chunk_reads.update({
-                addr: site for addr, site in _qualify_chunk_readln_sites(
-                    readln_sites, text_names, string_names,
-                    targets, spans).items()
-                if not any(s0 <= addr < s1
-                           for s0, s1 in plain_ranges)})
             # Chunk string assignment converts through the shared
             # str_const_assign shape (item 4, probes ASGSTR/MIXU;
             # the same bytes the plain path reads as `S := 'lit'`
@@ -6770,19 +5961,15 @@ def _asm_groups_once(data: bytes,
             # An or-of-ands with string guards takes over its rungs
             # the same way: every string rung must already have
             # qualified as a single compare (literal ownership).
-            or_ands = {
-                addr: site for addr, site in or_ands.items()
-                if all(rung in chunk_conds or rung not in cond_sites
-                       for rung in _or_rungs(pre_insns, addr, site[3]))}
+            # The chunk or_ands arm retired with the unit-renderer
+            # convergence (identical output on both artifacts with
+            # it zeroed).
             # String `or` chains take over their rungs' single
             # compares only when every rung already qualified as one
-            # (so the literal hoisting above stays exact).
-            chunk_ors = {
-                addr: site for addr, site in _qualify_chunk_or_sites(
-                    _or_cond_sites(split.pre_entry, pre_entry_relocs,
-                                   helpers),
-                    string_names, literals, targets, spans).items()
-                if _or_rungs(pre_insns, addr, site[1]) <= set(chunk_conds)}
+            # (so the literal hoisting above stays exact). The
+            # chunk or/repeat arms retired with the unit-renderer
+            # convergence (identical output on both artifacts
+            # with them zeroed); rung gating stays on chunk_conds.
             jumps: Dict[int, Set[int]] = {}
             for group in pre_insns.values():
                 for insn in group:
@@ -6790,12 +5977,6 @@ def _asm_groups_once(data: bytes,
                             and insn.mnemonic != "call":
                         jumps.setdefault(insn.branch_target,
                                          set()).add(insn.addr)
-            chunk_repeats = {
-                addr: site for addr, site in _qualify_chunk_repeat_sites(
-                    _repeat_or_sites(split.pre_entry, pre_entry_relocs,
-                                     helpers),
-                    string_names, literals, jumps, spans).items()
-                if _or_rungs(pre_insns, addr, site[1]) <= set(chunk_conds)}
             # Trivial far calls convert in pre-entry pieces too
             # (the plain families never included one): bare and
             # single-argument calls to signature-backed unit
@@ -6855,14 +6036,11 @@ def _asm_groups_once(data: bytes,
             arrays=arrays,
             trivial=trivial_pre_sites,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
-            chunk_conds=chunk_conds, chunk_ors=chunk_ors,
-            chunk_repeats=chunk_repeats,
+            chunk_conds=chunk_conds,
             chunk_nums=chunk_num_conds,
-            chunk_reads=chunk_reads, chunk_assigns=chunk_assigns,
+            chunk_assigns=chunk_assigns,
             plain_lsubrands=plain_lsubrands,
-            chunk_funcalls=chunk_funcalls,
-            chunk_ariths=chunk_ariths,
-            chunk_shapes=chunk_shapes, or_ands=or_ands,
+            chunk_shapes=chunk_shapes,
             exits=exits)
     pre_items = _unshape_asm_only_span_stmts(
         pre_items, split.pre_entry, labels, system_seg, far_names,
@@ -6895,15 +6073,11 @@ def _asm_groups_once(data: bytes,
         chunk_writes=chunk_writes,
         trivial=trivial_pre_sites,
         chunk_stmts=chunk_write_stmts,
-        chunk_conds=chunk_conds, chunk_ors=chunk_ors,
-        chunk_repeats=chunk_repeats,
+        chunk_conds=chunk_conds,
         chunk_nums=chunk_num_conds,
-        chunk_reads=chunk_reads,
         chunk_assigns=chunk_assigns,
         plain_lsubrands=plain_lsubrands,
-        chunk_funcalls=chunk_funcalls,
-        chunk_ariths=chunk_ariths,
-        chunk_shapes=chunk_shapes, or_ands=or_ands,
+        chunk_shapes=chunk_shapes,
         exits=exits) \
         if split.pre_entry else []
     pre_fresh = _unshape_asm_only_span_stmts(
