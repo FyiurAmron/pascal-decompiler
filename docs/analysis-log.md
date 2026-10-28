@@ -10516,3 +10516,13 @@ and (25, 0) throughout and are omitted.
   OTCHLAN main 2864/5802 -> 2866/5793, 0D57 2080/3256 ->
   2081/3234; BOMBKI unchanged. Fast suite 438 passed; slow
   split-units, per-owner and ledger gates green.
+- Call-result compare operands: proven dead end 2026-10-28. The
+  two 0D57:P4468 sites compare a frame temp against P6912's
+  result with the result pointer left on the stack (`lea; lea;
+  push A0; push cs; call P6912; call str_eq`), no temp
+  assignback. Probe callcmp_probe.py (K1/K2/K7/K9) falsifies
+  every reasonable source form against real TPC 7.0: `if
+  S = F(X)`, reversed, `while F(X) = S`, and nested calls all
+  assign the result into a frame temp before comparing. No
+  Pascal source produces the game shape, so both sites stay raw
+  BASM.
