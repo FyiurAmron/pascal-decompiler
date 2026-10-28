@@ -2815,6 +2815,18 @@ compiler's workspace and the original frame agree byte-for-byte;
 without the retry a tail `Copy` rebuilt its result at bp-318h
 where the source had bp-218h.
 
+A Char operand materialized through str_of_char opens a chain
+head the rows spell from the operand alone (probe CS1..CS7 in
+probes/py/charassign_probe.py): a frame byte reads as its
+string's 1-based element (`L266 := A0[1]`), an indexed byte as
+`S[I]`, any other named byte as `Chr(B)`. Held back: a bare
+`call str_append` threading a definer's temp (game 0D57:63F9
+C-chain, probe W2 in probes/py/appendthread_probe.py) and the
+temp-carried call-argument expression (game shape B, probe Q2
+in probes/py/tempexpr_probe.py) have no landing placement
+rule yet (see docs/analysis-log.md 2026-10-28), so the rows
+stay out and both sites keep their raw bytes.
+
 Dropping an unnamed local is only safe while no later converted
 `for` needs the compiler's 2-byte loop-limit slot above the string
 workspace. In 0D57:P5A97 the original reserves that slot before

@@ -3857,6 +3857,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if core == "copyfn":
                 src, idx, cnt = inputs
                 parts = [("copyfn", src, idx, cnt)]
+            elif core == "char":
+                parts = [("char",) + inputs]
             elif inputs[0][0] in ("table", "ptable"):
                 parts = [inputs[0]]
             else:
@@ -3927,7 +3929,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         rendered: List[str] = []
         for part in parts:
-            if part[0] == "copyfn":
+            if part[0] == "char":
+                _, space, ident, adjust = part
+                if space == "indexed":
+                    text = _char_src_text(space, ident,
+                                          index=adjust)
+                else:
+                    text = _char_src_text(space, ident)
+                if text is None:
+                    return "next"
+                rendered.append(text)
+            elif part[0] == "copyfn":
                 _, src, idx, cnt = part
                 if src[0] == "table":
                     src_text = _table_source_text(ctx, src)
@@ -4091,6 +4103,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                         src = inputs[0]
                     elif core == "copyfn":
                         src, idx, cnt = inputs
+                    elif core == "char":
+                        _, space, ident, adjust = inputs
+                        if space == "indexed":
+                            ctext = _char_src_text(space, ident,
+                                                   index=adjust)
+                        else:
+                            ctext = _char_src_text(space, ident)
+                        if ctext is None:
+                            return "next"
+                        rendered.append(ctext)
+                        continue
                     else:
                         return "next"
                     if src[0] == "table":
@@ -4231,7 +4254,21 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             dest = resolved[1]
         rendered: List[str] = []
         for part in parts:
-            if part[0] == "copyfn":
+            if part[0] == "char":
+                # A Char materialized through str_of_char: the
+                # chain spells the assignment from the char
+                # operand alone (probe CS1..CS7 in
+                # probes/py/charassign_probe.py).
+                _, space, ident, adjust = part
+                if space == "indexed":
+                    text = _char_src_text(space, ident,
+                                          index=adjust)
+                else:
+                    text = _char_src_text(space, ident)
+                if text is None:
+                    return "next"
+                rendered.append(text)
+            elif part[0] == "copyfn":
                 _, src, idx, cnt = part
                 if src[0] == "table":
                     # A scaled string-table element as the
@@ -4960,6 +4997,57 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         entry = ctx.frame_locals.get(depth)
         if entry is not None and entry[1] == "string":
             return "local", entry[0]
+        return None
+
+    def _char_src_text(space: str, ident: int, adjust: int = 0,
+                         index: Optional[int] = None
+                         ) -> Optional[str]:
+        # Char-operand spelling for the str_of_char definer (see
+        # str_expr_def): a byte inside a string reads as its
+        # 1-based element (`mov al, [bp-0FFh]` over A0's temp is
+        # `A0[1]`, probe CS1; indexed `mov al, [bp+di-N]` over a
+        # frame index spells `S[I]`, probe CS6/CS7), any other
+        # named byte as `Chr(B)` (probe CS4: a bare Byte does
+        # not convert to Char).
+        if space == "indexed":
+            base, idepth = ident, index
+            if idepth is None:
+                return None
+            ientry = ctx.frame_locals.get(idepth)
+            if ientry is None or ientry[1] not in ("byte", "shortint",
+                                                   "word", "integer"):
+                return None
+            for b, name in ctx.param_temps.items():
+                if b == base:
+                    return f"{name}[{ientry[0]}]"
+            for b, (name, kind) in ctx.frame_locals.items():
+                if kind == "string" and b == base:
+                    return f"{name}[{ientry[0]}]"
+            return None
+        if space == "local":
+            best = None
+            for base, name in ctx.param_temps.items():
+                k = base - ident
+                if 1 <= k <= 255 and (best is None or k < best[0]):
+                    best = (k, f"{name}[{k}]")
+            for base, (name, kind) in ctx.frame_locals.items():
+                if kind != "string":
+                    continue
+                cap = ctx.frame_caps.get(base, 0xFF)
+                k = base - ident
+                if 1 <= k <= cap and (best is None or k < best[0]):
+                    best = (k, f"{name}[{k}]")
+            if best is not None:
+                return best[1]
+            entry = ctx.frame_locals.get(ident)
+            if entry is not None and entry[1] in ("byte", "shortint"):
+                return f"Chr({entry[0]})"
+            return None
+        var = ctx.variables.get(ident)
+        if var is None:
+            return None
+        if var[1] in ("byte", "shortint"):
+            return f"Chr({ctx.prefix}{var[0]})"
         return None
 
     def _str_src_text(kind: str, val: int) -> Optional[str]:
@@ -12276,17 +12364,22 @@ def _string_chain_levels(parts: Sequence[Tuple]) -> int:
     temporary below the declared area (probes CHAIN/COPY in
     probes/py/frm_probe.py): every string-function result keeps
     its own buffer, and the accumulator needs one more unless
-    the chain starts with a function result - that buffer is
-    reused, so `F + S` and `F + 'x'` take one level while
-    `S + F` and `S + F + 'x'` take two. A plain copy (one
-    non-call part) needs none.
+    the chain starts with a call-family operand - that buffer
+    is the accumulator's own, so `F + S` and `c + S` take one
+    level (probe O1/O2 in probes/py/headchain_probe.py)
+    while `S + F` and `S + c` take two (probe L2 in
+    probes/py/chainlevel_probe.py). A plain copy (one
+    non-call part) needs none; a Char materialization (probe
+    CS1..CS7 in probes/py/charassign_probe.py) banks its temp
+    like a call result.
     """
     calls = sum(1 for part in parts
-                if part and part[0] in ("call", "callsrc", "copyfn"))
+                if part and part[0] in ("call", "callsrc", "copyfn",
+                                        "char"))
     if not calls and len(parts) <= 1:
         return 0
     extra = 0 if parts and parts[0][0] in ("call", "callsrc",
-                                           "copyfn") else 1
+                                           "copyfn", "char") else 1
     return calls + extra
 
 

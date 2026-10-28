@@ -10445,3 +10445,32 @@ and (25, 0) throughout and are omitted.
   byte-perfect. Raw bundle 0A84 calls 39 -> 38. Fast suite
   437 passed (new pin included); slow link ledger gate 0
   diffs everywhere.
+- Char-materialized string chains 2026-10-28. Probes
+  charassign_probe.py (CS1..CS7), chartemp_probe.py,
+  charland_probe.py (D1/D2), chainlevel_probe.py (L1/L2),
+  headchain_probe.py (O1/O2), copyindex_probe.py (X1) and
+  paramword_probe.py (P1/P2) pin the str_of_char family:
+  `mov al, X ; [xor ah, ah ;] push ax` (frame byte,
+  frame string element through an index register, or
+  global byte) plus the char core defines a chain head
+  the rows spell as `S[k]` or `Chr(B)`; the head
+  call-family operand reuses the accumulator's own buffer
+  while `S + c` takes two.
+  OTCHLAN 0D57:P63F9 converts three sites
+  (`L266 := A0[1]`, `L276 := A0[2]`,
+  `L276 := Copy(A0, L278, 10)`). Held back with
+  probe-backed blockers: the 0D57:63F9 C-chain
+  (`L266 := L266 + A0[L278]`, probe W2 in
+  probes/py/appendthread_probe.py) rebuilds with the
+  accumulator temps swapped (game bottom 0x318 vs 0x218;
+  link diffs at 64F3/6504), and the temp-carried call-arg
+  expression (game shape B, probe Q2 in
+  probes/py/tempexpr_probe.py) has no placement rule that
+  lands - both rows stay out until the accumulator-bottom
+  rule is pinned. The analyzed P3F97 site threads named
+  locals through scratch slots (Copy into 0x618, assignback
+  from 0x61E), which no caller may name. Raw bundle 0A84
+  calls 33 -> 3 in 0D57 (OTCHLAN total); 0B86 calls 7 -> 4
+  census-wide (2 game-main, awaiting the main-side chain
+  rows). Fast suite 438 passed; slow link ledgers 0 diffs
+  on every segment of both artifacts.

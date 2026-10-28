@@ -1848,6 +1848,80 @@ def delete_call(insns: List[Insn], index: int,
             count_kind, count_value, length)
 
 
+def str_char_operand(insns: List[Insn], index: int
+                     ) -> Optional[Tuple[Tuple[str, int, int], int]]:
+    """((space, ident, adjust) char source, insn count) or None.
+
+    Item 6 statement catalog. The `mov al, X ; [xor ah, ah ;]
+    push ax` prefix of the str_of_char definer (probe CS1..CS7
+    in probes/py/charassign_probe.py): a frame byte (`mov al,
+    [bp-N]`, disp8 or disp16), a frame string element through
+    an index register (`mov di, [bp-I] ; mov al, [bp+di-N]`),
+    or a global byte (`mov al, [X]`), with the widening
+    optional on the temp path. The row spells elements as
+    `S[k]` and plain bytes as `Chr(B)`. Any relocated
+    instruction stays bytes.
+    """
+    if index >= len(insns):
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov":
+        return None
+    if first.raw[:1] == b"\x8B" and len(first.raw) in (3, 4) \
+            and first.raw[1] & 0xC7 in (0x46, 0x86) \
+            and index + 1 < len(insns):
+        # Indexed string element (`mov DI, [bp-I] ; mov al,
+        # [bp+di-N]`, probe CS6/CS7): DI alone loads the
+        # index (any address register does - the game form
+        # uses DI), whose depth rides the operand, resolved
+        # at the row.
+        idepth = int.from_bytes(first.raw[2:], "little",
+                                signed=True)
+        if idepth < 0:
+            second = insns[index + 1]
+            if not second.reloc and second.raw[:1] == b"\x8A" \
+                    and len(second.raw) == 4 \
+                    and second.raw[1] == 0x83:
+                base = int.from_bytes(second.raw[2:], "little",
+                                      signed=True)
+                if base < 0:
+                    operand: Tuple[str, int, int] = (
+                        "indexed", -base, -idepth)
+                    pos = index + 2
+                    if pos < len(insns) and not insns[pos].reloc \
+                            and insns[pos].raw == b"\x30\xe4":
+                        pos += 1
+                    if pos < len(insns) and not insns[pos].reloc \
+                            and insns[pos].raw == b"\x50":
+                        return operand, pos + 1 - index
+        return None
+    if first.raw[:1] == b"\x8A" and len(first.raw) in (3, 4):
+        modrm = first.raw[1]
+        if modrm & 0xC7 in (0x46, 0x86):
+            disp = int.from_bytes(first.raw[2:], "little",
+                                  signed=True)
+            if disp >= 0:
+                return None
+            operand = ("local", -disp, 0)
+            pos = index + 1
+        else:
+            return None
+    elif first.raw[:1] == b"\xA0" and len(first.raw) == 3 \
+            and not first.reloc:
+        operand = ("global", int.from_bytes(first.raw[1:3],
+                                            "little"), 0)
+        pos = index + 1
+    else:
+        return None
+    if pos < len(insns) and not insns[pos].reloc \
+            and insns[pos].raw == b"\x30\xe4":
+        pos += 1
+    if pos >= len(insns) or insns[pos].reloc \
+            or insns[pos].raw != b"\x50":
+        return None
+    return operand, pos + 1 - index
+
+
 def str_expr_def(insns: List[Insn], index: int,
                  helpers: Dict[int, HelperShape]
                  ) -> Optional[Tuple[str, int, Tuple, int]]:
@@ -1888,7 +1962,32 @@ def str_expr_def(insns: List[Insn], index: int,
         else:
             push = ptr_table_push_arm(insns, pos)
             if push is None:
-                return None
+                # A Char operand materialized through str_of_char
+                # (probe CS1..CS7 in probes/py/charassign_probe.py):
+                # `mov al, X ; [xor ah, ah ;] push ax` (or the
+                # indexed `mov di, [bp-I] ; mov al, [bp+di-N]`
+                # form) plus the char core - the operand is a
+                # frame/global byte or string element (no
+                # widening on the temp path). Any relocated
+                # instruction stays bytes.
+                chit = str_char_operand(insns, pos)
+                if chit is None:
+                    return None
+                (kind, ident, adjust), used = chit
+                pos += used
+                if pos >= len(insns):
+                    return None
+                call = insns[pos]
+                if call.mnemonic != "lcall" \
+                        or call.far_call is None:
+                    return None
+                found = helpers.get(call.far_call[1])
+                if found is None or found.name != "str_of_char":
+                    return None
+                pos += 1
+                length = sum(len(ins.raw)
+                             for ins in insns[index:pos])
+                return "char", temp, (kind, ident, adjust), length
             part, field, arm = push
             src = ("ptable",) + part[1:] + (field,)
             pos += arm
@@ -2472,6 +2571,7 @@ def str_expr_chain(insns: List[Insn], index: int,
     unclosed chain stays bytes (the order gate would strand
     its literals otherwise). Parts list the rendered inputs
     in order: ("src", kind, val), ("copyfn", src, idx, cnt),
+    ("char", space, ident, adjust),
     ("callsrc", target, args), and ("table", space, id, adjust,
     factor, base) tuples.
     """
@@ -2488,6 +2588,8 @@ def str_expr_chain(insns: List[Insn], index: int,
     if core == "copyfn":
         src, idx, cnt = inputs
         parts: list = [("copyfn", src, idx, cnt)]
+    elif core == "char":
+        parts = [("char",) + inputs]
     elif inputs[0][0] in ("table", "ptable"):
         parts = [inputs[0]]
     else:
