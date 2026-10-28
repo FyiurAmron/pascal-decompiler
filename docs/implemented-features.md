@@ -3007,6 +3007,20 @@ its recovered value parameter, `L282: string[24]`, its `Val`,
 `Delete`, `TPD0D57.P4E87(...)` and `TPD_CODE_PREFIX_00/01` calls,
 and the main's `const A0` shim and dead-statement note go.
 
+## Threaded char-append chains (TP 7.0)
+
+A chain can thread a char operand through its own scratch
+temp: the char definer plus a bare `str_append` with no source
+arm of its own (probe C1 in probes/py/concatchain_probe.py).
+The operator spelling selects the temp order: `D := D + S[K]`
+places the definer DEEPER than the operand (V1 0x30A over
+0x20A), while `D := Concat(D, S[K])` places it SHALLOWER (C1
+0x20A under 0x30A). The row matches the threaded shape and
+renders `Concat` when the operand temp sits deeper than the
+chain temp (the 0D57:P63F9 order), gated on the exact level
+depth against the frame size; the `+` order stays raw. The
+operand temp banks one workspace level below the accumulator.
+
 ## Probe archive
 
 - The archived compiler probes under `probes/py/` pass a full

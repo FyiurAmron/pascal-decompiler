@@ -10460,20 +10460,15 @@ and (25, 0) throughout and are omitted.
   (`L266 := A0[1]`, `L276 := A0[2]`,
   `L276 := Copy(A0, L278, 10)`). Held back with
   probe-backed blockers: the 0D57:63F9 C-chain
-  (`L266 := L266 + A0[L278]`, probe W2 in
-  probes/py/appendthread_probe.py) rebuilds with the
-  accumulator temps swapped (game bottom 0x318 vs 0x218;
-  link diffs at 64F3/6504), and the temp-carried call-arg
-  expression (game shape B, probe Q2 in
-  probes/py/tempexpr_probe.py) has no placement rule that
-  lands - both rows stay out until the accumulator-bottom
-  rule is pinned. The analyzed P3F97 site threads named
-  locals through scratch slots (Copy into 0x618, assignback
-  from 0x61E), which no caller may name. Raw bundle 0A84
-  calls 33 -> 3 in 0D57 (OTCHLAN total); 0B86 calls 7 -> 4
-  census-wide (2 game-main, awaiting the main-side chain
-  rows). Fast suite 438 passed; slow link ledgers 0 diffs
-  on every segment of both artifacts.
+  (`L266 := L266 + A0[L278]`) has no TPC-produced source
+  form (see the threaded-append dead end below), and the
+  temp-carried call-arg expression (game shape B, probe Q2
+  in probes/py/tempexpr_probe.py) has no placement rule that
+  lands - that row stays out until its placement rule lands.
+  (The C-chain's own dead end - copy-definer temp order has
+  no TPC source - is recorded below.) The analyzed P3F97 site
+  threads named locals through scratch slots (Copy into 0x618,
+  assignback from 0x61E), which no caller may name.
 - Far-then two-variable string compares 2026-10-28. Probe
   strpairfar_probe.py (SF1..SF6) pins TPC's far lowering for
   `if A = B then <far body>`: taken-to-body (`je` to the body
@@ -10526,3 +10521,40 @@ and (25, 0) throughout and are omitted.
   assign the result into a frame temp before comparing. No
   Pascal source produces the game shape, so both sites stay raw
   BASM.
+- Threaded char-append chains: proven dead end 2026-10-28. The
+  0D57:P63F9 C-chain (copy definer into 0x218, char into
+  0x318, bare append, tail) rebuilds with the accumulator
+  temps swapped (game definer 0x218 vs rebuilt 0x318; link
+  diffs at 64F3/6504). Falsification battery against real TPC
+  7.0 (7.01 for the base shape): `D := D + S[K]` with a sized
+  dest always lowers through the concat definer with the
+  accumulator fresh-below and the operand reusing the top dead
+  level (V1, G1, G2, F1, L1, N1, O1, O2, Q1, C1, W1, W2,
+  probes accbot_probe.py B1/B2, sizedchain, srctest, ctxflip,
+  opensrc, fullctx, emptyassign, localidx, concatchain) -
+  never through the plain-copy definer with the game's
+  reused-top placement, regardless of preceding char assigns,
+  open-string copies, for-loops, Val calls, `D := ''` clears,
+  local vs param indices, open vs sized sources, explicit
+  `Concat`, or full game-prefix context. No probed source form
+  reproduces the game's copy-definer temps, so the row was
+  withdrawn and the site stays raw BASM: 0 diffs on every
+  segment of both artifacts.
+- Threaded char-append chains via `Concat` 2026-10-28. Probe
+  concatchain_probe.py (V1/C1) separates the operator
+  spelling: `D := D + S[K]` places the chain definer DEEPER
+  than the operand (accumulator fresh-below, V1 0x30A over
+  0x20A), while `D := Concat(D, S[K])` places it SHALLOWER
+  (accumulator reusing the top dead level, C1 0x20A under
+  0x30A) - the game 0D57:P63F9 order (definer 0x218,
+  operand 0x318). The row matches the threaded shape (char
+  definer plus bare append) and renders `Concat` when the
+  operand temp sits deeper than the chain temp, gated on the
+  exact level depth against the frame size; the `+` order
+  (operand above) stays raw. Converts the C-chain
+  (`L266 := Concat(L266, A0[L278])`). OTCHLAN 0D57 2081/3234
+  -> 2084/3171; str_insert 37 -> 36, raw bundle calls 340 ->
+  339. Fast suite 438 passed; slow link ledgers 0 diffs on
+  every segment of both artifacts (split-units, per-owner
+  and ledger gates green). Smoke: OTCHLAN --only-main 15.7s,
+  BOMBKI 6.5s.

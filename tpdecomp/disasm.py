@@ -2455,6 +2455,54 @@ def str_expr_append(insns: List[Insn], index: int,
     return part, length
 
 
+def str_expr_threaded_append(insns: List[Insn], index: int,
+                             helpers: Dict[int, HelperShape]
+                             ) -> Optional[Tuple[Tuple, int, int]]:
+    """(char part, operand temp, byte length) for a threaded append.
+
+    Item 6 statement catalog. A char definer plus a bare
+    append core (probe C1 in probes/py/concatchain_probe.py):
+    `D := Concat(D, S[K])` compiles the char operand into its
+    own scratch temp, then a bare `call str_append` consumes
+    the pending stack slots with no source arm of its own -
+
+        lea di, [bp-D] ; push ss ; push di (operand temp)
+        <char operand> ; call far str_of_char
+        call far str_append (bare)
+
+    The destination is the chain's open temp, implicit (the
+    caller threads it from its own definer). Returns the
+    char part, the operand temp depth, and the byte length.
+    Any relocated instruction stays bytes.
+    """
+    got = str_chain_arm(insns, index)
+    if got is None or got[0] != "lea":
+        return None
+    _, temp, armlen = got
+    pos = index + 3
+    chit = str_char_operand(insns[pos:], 0)
+    if chit is None:
+        return None
+    (kind, ident, adjust), used = chit
+    pos += used
+    if pos + 1 >= len(insns):
+        return None
+    char_call, append = insns[pos:pos + 2]
+    if char_call.mnemonic != "lcall" or char_call.far_call is None:
+        return None
+    found = helpers.get(char_call.far_call[1])
+    if found is None or found.name != "str_of_char":
+        return None
+    if append.mnemonic != "lcall" or append.far_call is None:
+        return None
+    found = helpers.get(append.far_call[1])
+    if found is None or found.name != "str_append":
+        return None
+    pos += 2
+    length = sum(len(ins.raw) for ins in insns[index:pos])
+    return ("char", kind, ident, adjust), temp, length
+
+
 def str_expr_append_calldef(
         insns: List[Insn], index: int, span_starts: Set[int],
         ret_plus: Dict[int, int], helpers: Dict[int, HelperShape],
@@ -2599,6 +2647,18 @@ def str_expr_chain(insns: List[Insn], index: int,
             got = str_expr_append(insns, pos, helpers)
         except Exception:
             got = None
+        if got is None:
+            try:
+                tgot = str_expr_threaded_append(insns, pos, helpers)
+            except Exception:
+                tgot = None
+            if tgot is not None:
+                part, _temp, alen = tgot
+                pos = _adv_chain(insns, pos, alen)
+                if pos is None:
+                    return None
+                parts.append(("threaded",) + part + (_temp,))
+                continue
         if got is None and span_starts is not None and ret_plus:
             try:
                 cgot = str_expr_append_calldef(

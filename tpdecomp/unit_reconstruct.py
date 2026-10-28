@@ -65,7 +65,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       _scaled_index,
                       str_table_arm, str_table_eq_cmp,
                       str_eq_cmp, str_expr_append, str_expr_calldef,
-                      str_expr_chain,
+                      str_expr_chain, str_expr_threaded_append,
                       str_expr_def, str_expr_append_calldef, str_expr_tail,
                       str_chain_arg_call, str_num_call, str_pair_cmp,
                       frame_array_arm,
@@ -710,6 +710,10 @@ class _SpanCtx:
     # need (see _string_chain_levels): TPC allocates one
     # 0x100-byte temp per level below the declared frame, so
     # the declared area shrinks by that many levels.
+    sub_sp: int = 0
+    # the span's own frame size (`sub sp, N` immediate): the
+    # threaded-append row lands its operand temp relative to
+    # it (probe C1 in probes/py/concatchain_probe.py).
 
 
 @dataclass
@@ -4281,7 +4285,23 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             dest = resolved[1]
         rendered: List[str] = []
         for part in parts:
-            if part[0] == "char":
+            if part[0] == "threaded":
+                # A char operand carried in its own scratch
+                # temp plus a bare append (probe C1 in
+                # probes/py/concatchain_probe.py): the chain
+                # reads the char operand like a plain `+`
+                # part; the spelling (`+` vs `Concat`) rides
+                # the temp geometry (see the commit below).
+                _, _, space, ident, adjust, _temp = part
+                if space == "indexed":
+                    text = _char_src_text(space, ident,
+                                          index=adjust)
+                else:
+                    text = _char_src_text(space, ident)
+                if text is None:
+                    return "next"
+                rendered.append(text)
+            elif part[0] == "char":
                 # A Char materialized through str_of_char: the
                 # chain spells the assignment from the char
                 # operand alone (probe CS1..CS7 in
@@ -4373,13 +4393,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # (probes STA/STF in probes/py/strtemp_probe.py; both
         # spellings are otherwise byte-identical), so a call result
         # deeper than the chain temp spells the chain as Concat.
+        # The same holds for a threaded char operand (probe C1
+        # in probes/py/concatchain_probe.py): `+` puts the
+        # accumulator fresh-below the operand, `Concat` reuses
+        # the top dead level for it - so the spelling rides the
+        # observed temp geometry.
         deeper = False
         for part in parts:
             if part[0] == "callsrc" and part[2]:
                 arm = lea_str_arm(instructions, part[2][0][2])
                 if arm is not None and arm[0] > temp:
                     deeper = True
+        threaded_concat = any(part[0] == "threaded" and part[5] > temp
+                              for part in parts)
         if deeper and len(rendered) > 1:
+            expr = f"Concat({', '.join(rendered)})"
+        elif threaded_concat:
             expr = f"Concat({', '.join(rendered)})"
         statement = f"  {dest} := {expr};"
         if len(statement) > _STATEMENT_CAP:
@@ -4389,10 +4418,28 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         if not ctx.allow_temps:
             return "next"
+        level = _string_chain_levels(parts)
+        for part in parts:
+            if part[0] != "threaded":
+                continue
+            # The operand temp must be scratch and land exactly
+            # one level below the accumulator (probe C1 in
+            # probes/py/concatchain_probe.py): the `+`
+            # spelling puts the operand above instead, which
+            # no proven game site shows yet - those stay raw.
+            _, _, _, _, _, otemp = part
+            if otemp <= temp:
+                return "next"
+            if not _temp_scratch_free(otemp, stop) \
+                    and not _temp_dead_slot(otemp, pos, stop):
+                return "next"
+            if otemp != ctx.sub_sp - 256 * (level - 2) - 2 \
+                    and otemp != ctx.sub_sp - 256 * (level - 2):
+                return "next"
+            ctx.chain_temps.append((otemp, level - 1))
         consumed.update(range(pos, stop))
-        ctx.frame_ws[0] = max(ctx.frame_ws[0],
-                              _string_chain_levels(parts))
-        ctx.chain_temps.append((temp, _string_chain_levels(parts)))
+        ctx.frame_ws[0] = max(ctx.frame_ws[0], level)
+        ctx.chain_temps.append((temp, level))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
         return ("commit", stop)
@@ -12448,7 +12495,7 @@ def _string_chain_levels(parts: Sequence[Tuple]) -> int:
     """
     calls = sum(1 for part in parts
                 if part and part[0] in ("call", "callsrc", "copyfn",
-                                        "char"))
+                                        "char", "threaded"))
     if not calls and len(parts) <= 1:
         return 0
     extra = 0 if parts and parts[0][0] in ("call", "callsrc",
@@ -13037,6 +13084,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     ctx = make_ctx(locals_map, frame_caps, body_start, body_end, slots)
     ctx.allow_temps = allow_temps
     ctx.funct = funct
+    ctx.sub_sp = sub_sp
     shapes = _span_shapes(instructions, ctx)
     if shapes is not None and _frame_fors(shapes):
         # A `for` limit is a compiler temp at the frame bottom,

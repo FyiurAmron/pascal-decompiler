@@ -4461,6 +4461,10 @@ def test_unit_string_chain_game_sites():
     # The measured standard pair renders implicitly.
     assert ("WriteLn('[', "
             "P6779(L260, 1)") in text
+    # The 63F9 C-chain threads a char through its own scratch
+    # temp (probe C1 in probes/py/concatchain_probe.py), so it
+    # renders with the spelling matching the temp geometry.
+    assert "  L266 := Concat(L266, A0[L278]);" in text
     # 13ED's 40-element record table declares naturally 1-based
     # at ds:31EA (the code's own element numbering), so indexed
     # arms use the index unchanged.
