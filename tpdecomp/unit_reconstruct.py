@@ -4770,8 +4770,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_str_pair_repeat(pos):
         # A two-variable string compare closing a repeat loop
-        # (`until A = B`), see disasm.str_pair_cmp. Weak like
-        # the other repeat exits.
+        # (`until A = B`), see disasm.str_pair_cmp. A far body
+        # exits taken-to-exit (`je` to the exit plus a near
+        # `jmp` back to the top, probe U2/U4 in
+        # probes/py/strpairrep_probe.py), which inverts the
+        # near reading like the far-then flip - the row flips
+        # to the taken polarity. Weak like the other repeat
+        # exits.
         first = instructions[pos]
         try:
             got = str_pair_cmp(instructions, pos, ctx.helpers)
@@ -4780,7 +4785,50 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if got is None:
             return "next"
         (akind, aval), (bkind, bval), target, byte_length, text = got
-        if target >= first.addr:
+        if target < first.addr:
+            left = _str_side_text(akind, aval)
+            if left is None:
+                return "next"
+            right = _str_side_text(bkind, bval)
+            if right is None:
+                return "next"
+            stop = take(pos, byte_length)
+            if stop is None:
+                return "next"
+            statement = f"  until {left} {text} {right};"
+            if len(statement) > _STATEMENT_CAP:
+                return "next"
+            if not loop_ok(target, pos, instructions[stop - 1].end):
+                return "next"
+            consumed.update(range(pos, stop))
+            found.repeats[first.addr] = (
+                target, instructions[stop - 1].end, statement)
+            return ("commit", stop)
+        if target != ctx.body_end and target not in by_addr:
+            return "next"
+        # Far exit: the jump lands forward at the exit while a
+        # near transfer behind it returns to the top. The
+        # taken edge is the exit, so the polarity flips from
+        # the jump reading.
+        fstop = take(pos, byte_length)
+        if fstop is None or fstop >= len(instructions):
+            return "next"
+        jmp = instructions[fstop]
+        top = jmp.branch_target \
+            if jmp.mnemonic == "jmp" and not jmp.reloc else None
+        total = take(pos, byte_length + len(jmp.raw)) \
+            if top is not None else None
+        fok = total is not None and top in by_addr and top < first.addr
+        if fok and top is not None:
+            disp = top - jmp.end
+            if jmp.raw[:1] == b"\xEB":
+                fok = abs(disp) <= 127
+            else:
+                fok = abs(disp) > 127
+        if not fok or top is None:
+            return "next"
+        taken = [instructions[k].addr for k in range(pos, total)]
+        if any(addr in jumpers for addr in taken[1:]):
             return "next"
         left = _str_side_text(akind, aval)
         if left is None:
@@ -4788,18 +4836,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         right = _str_side_text(bkind, bval)
         if right is None:
             return "next"
-        stop = take(pos, byte_length)
-        if stop is None:
-            return "next"
-        statement = f"  until {left} {text} {right};"
+        taken_rel = "=" if text == "<>" else "<>"
+        statement = f"  until {left} {taken_rel} {right};"
         if len(statement) > _STATEMENT_CAP:
             return "next"
-        if not loop_ok(target, pos, instructions[stop - 1].end):
+        if not loop_ok(top, pos, instructions[total - 1].end):
             return "next"
-        consumed.update(range(pos, stop))
+        consumed.update(range(pos, total))
         found.repeats[first.addr] = (
-            target, instructions[stop - 1].end, statement)
-        return ("commit", stop)
+            top, instructions[total - 1].end, statement)
+        return ("commit", total)
 
     def attempt_bytefed_if(pos):
         first = instructions[pos]

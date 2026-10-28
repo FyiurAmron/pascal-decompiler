@@ -2883,7 +2883,13 @@ the body plus a near transfer to the join, probe strpairfar_probe.py
 SF2/SF4), which inverts the jump reading: the row flips to a
 then-block with the taken polarity (like the literal rows' far-then
 flip), so `if T[I].F = D then` keeps `=` over the far body instead
-of misreading the `je` as `<>`.
+of misreading the `je` as `<>`. The same inversion closes repeat
+loops with far bodies: `repeat B until A = B` exits taken-to-exit
+(`je` to the exit plus a near `jmp` back to the top, probe
+strpairrep_probe.py U2/U4), so the repeat row renders `until`
+with the taken polarity there too (the 0D57:P148B/P180C read
+loops and one main pre-entry loop convert through the shared
+row).
 
 ## Frame-local Random stores (TP 7.0)
 

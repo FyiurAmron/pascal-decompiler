@@ -10502,3 +10502,17 @@ and (25, 0) throughout and are omitted.
   passed; slow link ledgers 0 diffs on every segment of both
   artifacts (split-units, per-owner and ledger gates green).
   Smoke: OTCHLAN --only-main 13.4s, BOMBKI 7.1s.
+- Far-until two-variable string compares 2026-10-28. Probe
+  strpairrep_probe.py (U1..U4) pins TPC's far repeat exit for
+  `repeat B until A = B`: taken-to-exit (`je` to the exit plus
+  a near `jmp` back to the loop top, U2/U4), the same inversion
+  as the far-then. The pair repeat row only took the backward
+  target, so the 0D57:P148B/P180C read loops (`test; je
+  exit-fwd; jmp top-back`) stayed asm; the row now flips far
+  exits to `until` with the taken polarity, gated on the loop
+  books like the near form. Converts 3 sites (0D57 2, main
+  pre-entry 1 via the shared row: `until L1290 = L1034`).
+  str_eq 27 -> 24 census-wide (0D57 9 -> 7, main 18 -> 17).
+  OTCHLAN main 2864/5802 -> 2866/5793, 0D57 2080/3256 ->
+  2081/3234; BOMBKI unchanged. Fast suite 438 passed; slow
+  split-units, per-owner and ledger gates green.
