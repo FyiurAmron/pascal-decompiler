@@ -26,12 +26,15 @@ Behavior should be documented in: `docs/implemented-features.md`.
   cost gate).
 - Retire the remaining main-only rows as each procedure moves.
 - Finish the `str_insert` (0A84h bounded-copy) family: 28 sites
-  left (probe immfirst_probe.py, addadj_probe.py for the new
-  index spellings in `str_table_arm` and `sweep_table_uses`).
-  - Table-element sources read through the carved layouts;
-    the 0D57 0x167A sites decline on the missing stride-104
-    layout (record/table inference from the new uses is
-    future work).
+  left (2 in 0D57:P0C13/P0FC7, 26 in main PREFIX_03/04/09/1E/
+  1F/22/23/26 shells and body chunks; probe immfirst_probe.py,
+  addadj_probe.py for the index spellings already in
+  `str_table_arm` and `sweep_table_uses`).
+  - 0D57:P0C13/P0FC7 read a scaled table element into a frame
+    local (`L224/L412 := TAB[L106/L62A]`): blocked on the
+    stride-104 layout at 0x167A (record/table inference from
+    the immediate-first-mul uses; folded `[di+0x16DF]` word
+    consumer exists, element evidence pending).
   - Main PREFIX_04/09 sites read folded frame-array elements
     (`lea di, [bp+di-D]`): blocked on a frame-array source
     arm in `lea_str_assign` plus row rendering (matcher
@@ -45,18 +48,17 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle
-  (OTCHLAN main 217 of 368 across the four source units) must
-  become the Pascal statements TPC lowers to them; the stock
+  must become the Pascal statements TPC lowers to them; the stock
   System already comes out byte-identical to the game's. Census
-  by helper in `docs/analysis-log.md` (2026-10-28): str_insert 33,
+  by helper in `docs/analysis-log.md` (2026-10-28): str_insert 28,
   str_eq 23, int_to_real 19, str_append 28, real_trunc 17,
   text_write_str 21, str_of_long 19, text_readln 17, str_copy_fn 11,
   real_mul 11, text_writeln 15, str_copy 13, text_read_str 12,
-  real_div 11, random_limit 4, text_write_long 8, str_of_char 6,
+  real_div 11, random_limit 4, text_write_long 8, str_of_char 4,
   text_write_char 5, str_delete 3, val_core 4, text_read_int 4,
   ?0530 3, upcase 2, halt 1, plus singletons (?04ED, ?0898,
-  ?10E6, file_assign, file_open_reset, text_write_close)
-  (329 total: main 236, 0D57 49, 13ED 29, 17C6 15, 0CFB 0;
+  ?10E6, file_assign, text_write_close, one extra file_open_reset)
+  (324 total: main 235, 0D57 48, 13ED 29, 17C6 12, 0CFB 0;
   io_check 34, counted after its opener). The four
   file helpers leave the census
   except three unchecked `{$I-}` opens. Three structural blockers
@@ -84,27 +86,40 @@ Behavior should be documented in: `docs/implemented-features.md`.
   (common order for sequential comparisons: low-to-high)
 - Add a `slow` ratchet test: per-segment size delta and masked diffs
   may only go down.
+- Finish the `str_eq` (0B5Bh) family: 23 sites left (6 in
+  0D57, 17 in main PREFIX_03/07/08/22/23/24/25/26 shells).
+  Unit sites and their owners:
+  - P22FD: pair commits a goto-tail the forward-goto fixup
+    strands (target 0x2393 never converts). Blocked on loop
+    machinery (section 2: the jne-target body is a loop-back
+    test; a plain-cond fallback was tried and reverted for
+    inverting semantics).
+  - P4468 x2: call-result operand with no temp assignback.
+    Proven dead end (probe callcmp_probe.py).
+  - P5C57/P5EBF: global at 0x2F3A modeled as a byte gap.
+    Blocked on the var model (string claim with byte
+    references inside; strelem Probe family).
+  - P6877: char materialized into a temp, then compared.
+    Blocked on the call-result-operand threading rule.
+  - Main sites ride unspliced shells or need the main-side
+    chain rows (section 2).
 - Close the whole-image diff and gate on raw equality.
 
 ### 2. Source coverage
 
-- Implement `str_eq`-family hoisting in `_plain_spans`.
-- Implement the 30E2 Insert row.
-- Implement 016E carving and byte pairs.
-- Implement global word-carve rows for 016E, 55D9 and 5DDE.
+- Retire main-only `_plain_spans` rows as procedures move to the
+  unit renderer (str_eq hoisting, numeric/LongInt ifs, record
+  hoisting already exist unit-side).
+- Implement the converted-lines report.
+- Implement unit-gotoif machinery, a byte kind for byte chains, and
+  computed-compare support to convert loops escaping their outers
+  (unblocks the P22FD pair and the repeat-guard sites).
 - Add a caller-locals row for Boolean call-condition bodies whose
   transfers pass the join.
 - Add a caller-side near-call row for unit-side params, 2+-push sites
   and ret-N callers.
-- Find a reproducing source form for threaded dests without a pushed
-  src (5DDE).
 - Convert the remaining 4CBD TextColor sites.
 - Implement main-decoder call-with-arguments rendering.
-- Implement the converted-lines report.
-- Implement the plain-piece record/hoist machinery.
-- Convert the plain-piece numeric/LongInt if sites.
-- Implement unit-gotoif machinery, a byte kind for byte chains, and
-  computed-compare support to convert loops escaping their outers.
 
 ### 3. Polish
 
