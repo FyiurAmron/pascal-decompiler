@@ -10412,3 +10412,19 @@ and (25, 0) throughout and are omitted.
   actuals at others; the two main calls (and the PREFIX_22
   temp calls with their spans) stay raw BASM. TODO item
   removed.
+- Splice more whole-shell spans via dropped-frame entries
+  2026-10-28. The splice looked pieces up by exact span start
+  (`entries.get`), but the default route drops a span's
+  regenerable head frame (`55 89 E5`), so the piece's first
+  spanned line sits up to three bytes past the span start and
+  the lookup missed (OTCHLAN 0399 at 039Ch, BOMBKI 36F4 at
+  36F7 and eight more shells). The splice now falls back to
+  the piece starting there and records the entry so calls,
+  starts and the P-call resolution see it through the span
+  entry; the boundary, overlap, header, cost and metric gates
+  still vet every candidate. BOMBKI splices 8 -> 17 of 19
+  (adds 39BE 3E8E 4ADD 4F53 51C3 548A 571E 5923 68BC),
+  byte-perfect; OTCHLAN unchanged at 37 applied (0399 stays
+  filtered as a cut span without a shell, 13E0/073C stay
+  rejected on run ownership). Link ledgers 0 diffs on every
+  segment of both artifacts; fast suite green.

@@ -1655,15 +1655,20 @@ def test_pre_entry_splice_applies_boundary_relaxed_spans(
     5B37 against run start 5A8D), so an exact-ownership check
     declined them.  Rejecting only a piece that starts before
     its run lets both through alongside the zero-record 1C2A
-    and 43A5.  All four link byte-safe through the bundle
-    gate (diffs 34342 -> 34066, match 0.7297 -> 0.7311);
+    and 43A5.  Whole-shell spans whose head frame the default
+    route dropped (55 89 E5) resolve through the piece starting
+    up to three bytes past the span entry, so 39BE 3E8E 4ADD
+    4F53 51C3 548A 571E 5923 and 68BC splice too.  All link
+    byte-safe through the bundle gate (BOMBKI byte-perfect);
     this pins the applied set, the gate pins the bytes."""
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     # The convergence ratchet (_splice_cost) admits a span only
     # when the unit renderer leaves no more raw System calls or BASM
     # than the default route's lines.
     assert _splice_applied(data, bombki_analysis) == {
-        0x16EF, 0x1C2A, 0x2396, 0x2BA1, 0x43A5, 0x5C36, 0x7D80, 0x872E}
+        0x16EF, 0x1C2A, 0x2396, 0x2BA1, 0x39BE, 0x3E8E, 0x43A5,
+        0x4ADD, 0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36,
+        0x68BC, 0x7D80, 0x872E}
 
 
 def test_writeln_call_shape_recognised(bombki_analysis):

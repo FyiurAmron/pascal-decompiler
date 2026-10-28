@@ -20,9 +20,11 @@ Behavior should be documented in: `docs/implemented-features.md`.
   converting the enclosing byte-limit `for`, whose 2-byte limit
   temp TPC must reserve before the string temp or the frame loses
   two bytes).
-- Convert OTCHLAN 013A (a chain temp the original placed one level
-  deeper), 0399 (the scan converts it, the splice cost still
-  declines), 13E0 (run owned elsewhere), and BOMBKI 073C/36F4.
+- Convert OTCHLAN 0399 (a Boolean function: its teardown reloads
+  AL after 0/1 stores, so no procedure wrapper can take it; its
+  chains wait on the str_insert destination capacities), 13E0
+  (run owned elsewhere), and BOMBKI 073C (run owned elsewhere)
+  and 36F4 (dualmov direction-bit moves plus the cost gate).
 - Retire the remaining main-only rows as each procedure moves.
 - Finish the `str_insert` (0A84h bounded-copy) family: 39 sites
   left (0D57:P5A97's `Copy(A1, L516, Length(A0))` converted

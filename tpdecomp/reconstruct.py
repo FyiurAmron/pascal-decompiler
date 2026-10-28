@@ -9989,6 +9989,25 @@ def _splice_pre_entry_unit_spans(
     located_starts = {start for start, _ in located}
     for candidate in spans:
         index = entries.get(candidate.start)
+        if index is None:
+            # The default route drops a span's regenerable head
+            # frame (`55 89 E5`), so the piece's first spanned
+            # line can sit up to three bytes past the span start
+            # and the entry map misses it. Fall back to the piece
+            # starting there; the boundary and overlap gates below
+            # still vet it, and the entry is recorded so calls,
+            # starts and the P-call resolution below see the
+            # piece through its span entry like the mapped ones.
+            for i, group in enumerate(groups):
+                bounds = [line.span for line in group
+                          if line.span is not None]
+                if not bounds:
+                    continue
+                head = min(start for start, _ in bounds)
+                if candidate.start <= head <= candidate.start + 3:
+                    index = i
+                    entries[candidate.start] = i
+                    break
         if index is None or not 0 <= index < len(groups):
             continue
         group = groups[index]
