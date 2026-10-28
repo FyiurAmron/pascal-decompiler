@@ -10428,3 +10428,20 @@ and (25, 0) throughout and are omitted.
   filtered as a cut span without a shell, 13E0/073C stay
   rejected on run ownership). Link ledgers 0 diffs on every
   segment of both artifacts; fast suite green.
+- Adjusted Copy index/count steps 2026-10-28. Probe
+  copyadj_probe.py (AD1..AD6) banks TPC's small-constant
+  adjustment lowering on the widened byte path: `Length(T) +
+  2` compiles to `inc ax ; inc ax` (two 1-byte steps, not
+  `add ax, imm16`), likewise `dec ax` twice for -2, while +3
+  and word bases take the imm form. The shared
+  `word_push_arg` adjust arm now accumulates repeated
+  inc/dec steps (one shape only - an imm form after steps
+  would double-count). Game 17C6:P0004's `Copy(A0,
+  Length(L770) + 2, Length(A0))` converts (its index arm had
+  declined the whole chain); the destination resolves
+  through its named string with matching capacity. 17C6
+  879/1231 -> 880/1193, all linked segments 0 masked diffs
+  on both artifacts; BOMBKI unchanged 2238/551,
+  byte-perfect. Raw bundle 0A84 calls 39 -> 38. Fast suite
+  437 passed (new pin included); slow link ledger gate 0
+  diffs everywhere.

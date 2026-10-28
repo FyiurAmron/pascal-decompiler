@@ -1752,13 +1752,26 @@ def word_push_arg(insns: List[Insn], index: int
                 return None
             pos += 1
         adjust = 0
-        if pos < len(insns):
+        # TPC emits repeated single-byte `inc`/`dec` for small
+        # constant adjustments on the widened byte path (probe
+        # AD1/AD2 in probes/py/copyadj_probe.py: `Length(T)+2`
+        # lowers to `inc ax ; inc ax`, each 1 byte against 3 for
+        # `add ax, imm16`); a lone imm add/sub covers the rest.
+        # An imm form after inc/dec steps would double-count, so
+        # only one shape applies.
+        while pos < len(insns):
             nxt = insns[pos]
-            if not nxt.reloc and nxt.raw == b"\x48":
-                adjust, pos = -1, pos + 1
-            elif not nxt.reloc and nxt.raw == b"\x40":
-                adjust, pos = 1, pos + 1
-            elif not nxt.reloc and nxt.raw[:1] == b"\x05" \
+            if nxt.reloc:
+                break
+            if nxt.raw == b"\x48":
+                adjust, pos = adjust - 1, pos + 1
+            elif nxt.raw == b"\x40":
+                adjust, pos = adjust + 1, pos + 1
+            else:
+                break
+        if adjust == 0 and pos < len(insns):
+            nxt = insns[pos]
+            if not nxt.reloc and nxt.raw[:1] == b"\x05" \
                     and len(nxt.raw) == 3:
                 adjust = int.from_bytes(nxt.raw[1:3], "little")
                 pos += 1

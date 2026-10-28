@@ -14300,6 +14300,20 @@ def test_unit_local_for_loops_keep_their_limit_temp(otchlan_bundle):
     assert "    for L772 := 1 to Length(G14DA) do" in text
 
 
+def test_unit_copy_adjusted_length_index(otchlan_bundle):
+    """Copies over `Length(S) + N` render with the adjustment.
+
+    TPC emits repeated single-byte `inc`/`dec` for small constant
+    adjustments on the widened byte path (probes AD1/AD2 in
+    probes/py/copyadj_probe.py: `Length(T) + 2` lowers to
+    `inc ax ; inc ax`), which the shared index/count arm banks
+    alongside the single-step and imm forms. Game 17C6:P0004
+    copies from `Length(L770) + 2`.
+    """
+    text = otchlan_bundle["TPD17C6.PAS"]
+    assert "  L514 := Copy(A0, Length(L770) + 2, Length(A0));" in text
+
+
 def test_unit_byte_for_loops_keep_their_limit_temp(otchlan_bundle):
     """Frame-local Byte-counter loops over Length(S) render as `for`.
 

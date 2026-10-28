@@ -3935,7 +3935,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     src_text = _ptr_table_text(ctx, src)
                 else:
                     src_text = _str_src_text(src[0], src[1])
-                idx_text = _index_text(idx[0], idx[1])
+                idx_text = _index_text(idx[0], idx[1], length_ok=True)
                 cnt_text = _index_text(cnt[0], cnt[1], length_ok=True)
                 if src_text is None or idx_text is None \
                         or cnt_text is None:
@@ -4104,7 +4104,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     if core == "copy":
                         rendered.append(src_text)
                     else:
-                        idx_text = _index_text(idx[0], idx[1])
+                        idx_text = _index_text(idx[0], idx[1], length_ok=True)
                         cnt_text = _index_text(cnt[0], cnt[1], length_ok=True)
                         if idx_text is None or cnt_text is None:
                             return "next"
@@ -4245,7 +4245,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     src_text = _ptr_table_text(ctx, src)
                 else:
                     src_text = _str_src_text(src[0], src[1])
-                idx_text = _index_text(idx[0], idx[1])
+                idx_text = _index_text(idx[0], idx[1], length_ok=True)
                 cnt_text = _index_text(cnt[0], cnt[1], length_ok=True)
                 if src_text is None or idx_text is None \
                         or cnt_text is None:

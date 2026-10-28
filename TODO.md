@@ -26,8 +26,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
   (run owned elsewhere), and BOMBKI 073C (run owned elsewhere)
   and 36F4 (dualmov direction-bit moves plus the cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 39 sites
-  left (0D57:P5A97's `Copy(A1, L516, Length(A0))` converted
+- Finish the `str_insert` (0A84h bounded-copy) family: 38 sites
+  left (the AD1/AD2 double-inc index adjuster converts
+  17C6:P0004's `Copy(A0, Length(L770) + 2, Length(A0))`;
+  probe copyadj_probe.py). 0D57:P5A97's `Copy(A1, L516,
   with its enclosing byte-limit `for`, the main PREFIX_02
   `Copy(A0, 8, Length(A0))`, and the 0D57:P47F5 and 17C6:P0004
   byte-`for` heads; probe forbyte_probe.py FBB/FBL/FBD).
