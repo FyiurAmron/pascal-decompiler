@@ -1426,9 +1426,12 @@ def lea_str_assign(insns: List[Insn], index: int,
                     # arm (`Tab[I]^.Name := local`).
                     push = ptr_table_push_arm(insns, pos)
                     if push is None:
-                        # A scaled table element is a far source
-                        # arm (`L := Tab[I]`); the table layout
-                        # and counter name resolve at the row.
+                        # A scaled table element is a far arm
+                        # (`L := Tab[I]` source,
+                        # `Tab[I] := L` dest); the table layout
+                        # and counter name resolve at the row
+                        # (probe tablesrc_probe.py: the dest-first
+                        # TPC order puts the element second).
                         table = str_table_arm(insns[pos:], 0)
                         if table is None:
                             return None
@@ -1440,7 +1443,8 @@ def lea_str_assign(insns: List[Insn], index: int,
                     arms.append(("ptable",
                                  ("ptable",) + part[1:] + (field,)))
                     pos += armlen
-    if all(kind not in ("lea", "ptr") for kind, _ in arms):
+    if all(kind not in ("lea", "ptr", "farray", "table")
+           for kind, _ in arms):
         return None
     if pos + 3 > len(insns):
         return None
@@ -1458,13 +1462,9 @@ def lea_str_assign(insns: List[Insn], index: int,
     length = sum(len(ins.raw) for ins in insns[index:pos + 2]) \
         + len(call.raw)
     (src_kind, src), (dst_kind, dst) = arms
-    if all(kind not in ("lea", "ptr") for kind, _ in arms):
-        # All-near shapes belong to str_const_assign (and a
-        # future var-to-var row, probe T2 in
-        # probes/py/strstmt_probe.py). A frame-array element
-        # is frame-tier (probe farraydst_probe.py).
-        if all(kind != "farray" for kind, _ in arms):
-            return None
+    # All-near shapes belong to str_const_assign (and a future
+    # var-to-var row, probe T2 in probes/py/strstmt_probe.py);
+    # the arm gate above already requires a frame-tier side.
     return src_kind, src, dst_kind, dst, maxlen, length
 
 
@@ -2781,6 +2781,16 @@ def sweep_table_bounds(instructions: Sequence[Insn], scope: object = None
                                                        "little"))
             value = first.raw[4]
         elif len(first.raw) == 5 and first.raw[:2] == b"\x80\xbe":
+            disp = int.from_bytes(first.raw[2:4], "little",
+                                  signed=True)
+            if disp < 0 and scope != "main":
+                counter = (scope, "local", -disp)
+            value = first.raw[4]
+        elif len(first.raw) == 5 and first.raw[:2] == b"\x83\xbe":
+            # Deep-frame word bound with a small constant
+            # (`cmp word [bp-N], B`, the disp16 form; the
+            # game 0D57:P0C13/P0FC7 loops test `I <= 30`
+            # as `cmp; jne` against 0x1E).
             disp = int.from_bytes(first.raw[2:4], "little",
                                   signed=True)
             if disp < 0 and scope != "main":

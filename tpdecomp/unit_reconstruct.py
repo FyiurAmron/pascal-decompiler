@@ -11662,6 +11662,17 @@ def sweep_record_tables(
                     shape = helpers.get(call.far_call[1])
                     if shape is not None \
                             and shape.name == "str_insert":
+                        # The table arm is the LAST arm (dest):
+                        # its element takes the maxlen (probe
+                        # tablesrc dest order). The table arm
+                        # FIRST (source, probe tablesrc_probe.py
+                        # S1: `D := Tab[I].Name`) leaves the
+                        # dest arm, maxlen, and call after its
+                        # own pushes: match that tail too and
+                        # read the source element's capacity
+                        # from the record tiling (capacity None
+                        # here; the word/byte consumers size the
+                        # sibling fields).
                         capacity = int.from_bytes(mov.raw[1:3],
                                                   "little")
                         found.append((base, "string", capacity))
@@ -11673,6 +11684,35 @@ def sweep_record_tables(
                     if shape is not None \
                             and shape.name == "text_write_str":
                         found.append((base, "string", factor - 1))
+                else:
+                    # A table-element source (probe
+                    # tablesrc_probe.py S1): `push ds ; push di`
+                    # close the source arm, then the dest arm,
+                    # the maxlen, and the copy call follow. The
+                    # six-wide tail holds only five of those;
+                    # read two further for the maxlen push (the
+                    # row verifies the call). The maxlen is the
+                    # dest's, so the element stays capacity None
+                    # for tiling.
+                    wide = body[end:end + 8]
+                    rest = wide[2:]
+                    if len(rest) >= 6 and rest[0].mnemonic == "lea" \
+                            and not rest[0].reloc \
+                            and rest[1].raw == b"\x16" \
+                            and not rest[1].reloc \
+                            and rest[2].raw == b"\x57" \
+                            and not rest[2].reloc \
+                            and rest[3].raw[:1] == b"\xb8" \
+                            and len(rest[3].raw) == 3 \
+                            and not rest[3].reloc \
+                            and rest[4].raw == b"\x50" \
+                            and not rest[4].reloc \
+                            and rest[5].mnemonic == "lcall" \
+                            and rest[5].far_call is not None:
+                        shape = helpers.get(rest[5].far_call[1])
+                        if shape is not None \
+                                and shape.name == "str_insert":
+                            found.append((base, "string", None))
             return found
         for ins in tail:
             if ins.reloc:
@@ -11830,7 +11870,19 @@ def sweep_record_tables(
                         elems = {(kind, cap) for kind, cap in elems
                                  if kind == "string"}
                     if len(elems) != 1:
-                        return None
+                        # A capacity-None source anchor duplicates
+                        # an explicit-capacity dest anchor for the
+                        # same element (probe tablesrc_probe.py:
+                        # the S1 source use and the dest-order
+                        # use): keep the explicit capacity.
+                        strcaps = {cap for kind, cap in elems
+                                   if kind == "string"
+                                   and cap is not None}
+                        if {kind for kind, _ in elems} == {"string"} \
+                                and len(strcaps) == 1:
+                            elems = {("string", next(iter(strcaps)))}
+                        else:
+                            return None
                     kind, capacity = next(iter(elems))
                     addr = actual + off
                     if kind == "byte":
@@ -11848,6 +11900,23 @@ def sweep_record_tables(
                                 capacity = direct_strings[addr]
                                 direct_hits += 1
                             elif capacity == factor - 1:
+                                return None
+                        # A capacity-None string (a table-element
+                        # source arm evidences the element but
+                        # not its maxlen, probe tablesrc_probe.py
+                        # S1) sizes by contiguity: the tiling
+                        # check below already forces fields
+                        # back-to-back, so the string runs to
+                        # the next field's offset (the game
+                        # 0x167A record: string to the word at
+                        # +101, capacity 100).
+                        if capacity is None and not shifted:
+                            later = [a2 - base for a2, _ in cells
+                                     if a2 - base > off]
+                            if not later:
+                                return None
+                            capacity = min(later) - off - 1
+                            if capacity is None or capacity < 0:
                                 return None
                         if capacity is None:
                             return None
@@ -11878,6 +11947,40 @@ def sweep_record_tables(
                 if shifted and direct_hits == 0:
                     return None
                 return sized
+
+            # The 1-based (shifted) tile first: a folded source
+            # array tiles at the code address too, and the
+            # unshifted layout can cover a genuine scalar or
+            # string cell (the game 0x167A record sits inside
+            # the open string G15DA, whose claim the element
+            # uses never defeat). The shifted tile's direct
+            # evidence gates keep it strict; fall back to the
+            # code-address tile only when it declines.
+            actual = base + factor
+            count = max(bound_vals)
+            if count > 0:
+                shifted_sized = tile(actual, True)
+            else:
+                shifted_sized = None
+            if shifted_sized is not None:
+                folded = {folded_table(actual, off, factor)
+                          for off, kind, _ in shifted_sized
+                          if kind == "string"}
+                folded.discard(None)
+                extent = count * factor
+                superseded = {(fb, fb + tables[fb][0] * factor)
+                              for fb in folded if fb is not None}
+                if not any(base2 < actual + extent and actual < end2
+                           for base2, end2 in spans
+                           if (base2, end2) not in superseded):
+                    for fb in folded:
+                        del tables[fb]
+                    spans[:] = [span for span in spans
+                                if span not in superseded]
+                    spans.append((actual, actual + extent))
+                    layouts[actual] = RecordLayout(
+                        count, factor, tuple(shifted_sized), 1)
+                    continue
 
             sized = tile(base, False)
             if sized is not None:

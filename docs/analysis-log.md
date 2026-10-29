@@ -10621,3 +10621,24 @@ and (25, 0) throughout and are omitted.
   `L332 := L65E[L2]` site (a plain pair whose core carries the
   element source). OTCHLAN main 0A84 26 -> 25; all linked
   segments exact, fast suite green.
+- Stride-104 record at 0x167A 2026-10-29. Probe
+  tablesrc_probe.py S1 pins `D := Tab[I].Name`: the table arm
+  first (game source-first order; TPC 7.01 evaluates Copy
+  args first and puts the dest arm first, so `lea_str_assign`
+  takes the table arm on either side and both gate checks
+  admit it). The 0D57:P0C13/P0FC7 `83 BE` disp16 small-const
+  bound (`cmp word [bp-N], 0x1E`, the 1..30 loop test) was
+  missing from both bound sweeps, starving the anchor of its
+  count; the source-first copy tail (`push ds ; push di`,
+  dest arm, maxlen, `str_insert` call) was missing from the
+  record anchors, starving the string element of capacity.
+  The string sizes 100 by contiguity (the tiling already
+  forces back-to-back fields), and the 1-based shifted tile
+  now runs before the code-address tile (whose base sits
+  inside the genuine open string G15DA and carves nothing).
+  Declares `array[1..30] of T16E2` (string[100], word, byte);
+  both sites render `L548/L1042 := G16E2[L262/L1578].F0000`.
+  The same reorder plus a same-element capacity merge moves
+  the 0x46C1 record to its 1-based base (0x46D0, count 210)
+  and the 0x58CA record to 0x58CE (count 8); all linked
+  segments exact, fast suite green.

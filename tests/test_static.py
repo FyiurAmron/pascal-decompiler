@@ -14733,3 +14733,58 @@ def test_frame_array_copy_source_renders_element(otchlan_bundle):
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "  L332 := L65E[L2];" in main
+
+
+def test_table_element_source_assign_shape():
+    """A scaled table element feeds a bounded copy's source arm.
+
+    `lea_str_assign` takes the table arm plus its `push ds ;
+    push di` as a far source arm in either order (probe
+    tablesrc_probe.py S1: `D := Tab[I].Name` lowers dest-first
+    under TPC 7.01; the game 0D57 0x167A sites read source
+    first). The row names the element through the carved
+    record.
+    """
+    from tpdecomp.disasm import Insn, lea_str_assign, str_table_arm
+    from tpdecomp.helpers import HelperShape
+    helpers = {0xA84: HelperShape("str_insert", 10, False, "")}
+    arm = [Insn(0x1B, bytes.fromhex("8dbefefd"), "lea",
+                "di, [bp - 0x202]"),
+           Insn(0x1F, b"\x16", "push", "ss"),
+           Insn(0x20, b"\x57", "push", "di"),
+           Insn(0x21, bytes.fromhex("b86800"), "mov", "ax, 0x68"),
+           Insn(0x24, bytes.fromhex("f7a6fefe"), "mul",
+                "word ptr [bp - 0x102]"),
+           Insn(0x28, bytes.fromhex("8bf8"), "mov", "di, ax"),
+           Insn(0x2A, bytes.fromhex("81c7e8ff"), "add",
+                "di, 0xffe8"),
+           Insn(0x2E, b"\x1e", "push", "ds"),
+           Insn(0x2F, b"\x57", "push", "di")]
+    assert str_table_arm(arm[3:], 0)[0][1:] == ("local", 258, 0, 104,
+                                                0xFFE8)
+    tail = [Insn(0x30, bytes.fromhex("b8ff00"), "mov", "ax, 0xff"),
+            Insn(0x33, b"\x50", "push", "ax"),
+            Insn(0x34, bytes.fromhex("9a840aae1b"), "lcall",
+                 "0x1bae, 0xa84", reloc=True, far_call=(0x1BAE, 0xA84))]
+    got = lea_str_assign(arm + tail, 0, helpers)
+    assert got is not None
+    assert got[0] == "lea" and got[2] == "table"
+    assert got[4] == 0xFF
+
+
+def test_stride104_record_declares_and_converts(otchlan_bundle):
+    """The game 0D57 stride-104 table declares as a 1-based record.
+
+    The 0x167A uses (source-first bounded copies) anchor a
+    capacity-None string element; the folded word/byte
+    consumers size the siblings, the string sizes by
+    contiguity (capacity 100), and the 1-based shifted tile
+    wins over the code-address tile (whose base sits inside
+    the open string G15DA). Both raw sites convert to
+    `L := G16E2[L].F0000` (probe tablesrc_probe.py).
+    """
+    unit = otchlan_bundle["TPD0D57.PAS"]
+    assert "  T16E2 = record\n    F0000: string[100];\n" in unit
+    assert "  G16E2: array[1..30] of T16E2; { ds:16E2h }" in unit
+    assert "  L548 := G16E2[L262].F0000;" in unit
+    assert "  L1042 := G16E2[L1578].F0000;" in unit

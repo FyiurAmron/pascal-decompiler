@@ -25,16 +25,20 @@ Behavior should be documented in: `docs/implemented-features.md`.
   elsewhere) and 36F4 (dualmov direction-bit moves plus the
   cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 28 sites
-  left (2 in 0D57:P0C13/P0FC7, 26 in main PREFIX_03/04/09/1E/
-  1F/22/23/26 shells and body chunks; probe immfirst_probe.py,
-  addadj_probe.py for the index spellings already in
-  `str_table_arm` and `sweep_table_uses`).
-  - 0D57:P0C13/P0FC7 read a scaled table element into a frame
-    local (`L224/L412 := TAB[L106/L62A]`): blocked on the
-    stride-104 layout at 0x167A (record/table inference from
-    the immediate-first-mul uses; folded `[di+0x16DF]` word
-    consumer exists, element evidence pending).
+- Finish the `str_insert` (0A84h bounded-copy) family: 25 sites
+  left (0 in 0D57, 25 in main PREFIX_03/04/09/1E/1F/22/23/26
+  shells and body chunks; probes immfirst_probe.py,
+  addadj_probe.py, tablesrc_probe.py for the index and source
+  spellings in `str_table_arm`, `sweep_table_uses` and
+  `lea_str_assign`).
+  - 0D57:P0C13/P0FC7 converted: the stride-104 table at 0x167A
+    declares as the 1-based `array[1..30] of T16E2` (string
+    element anchored capacity-None by the source-first copy
+    arm, sized 100 by contiguity against the folded word/byte
+    consumers; shifted tile preferred over the code-address
+    tile inside G15DA; `83 BE` disp16 small-const bound added
+    to both bound sweeps). Sites render
+    `L548/L1042 := G16E2[L262/L1578].F0000`.
   - Main PREFIX_04/09 sites read folded frame-array elements
     (`lea di, [bp+di-D]`): converted via a frame-array source
     arm in `lea_str_assign` plus row rendering (matcher

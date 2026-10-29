@@ -563,8 +563,11 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
     assert "function P6877(A0: string; A1: string): Word;" in src
     # The carved block keeps the original measured offsets even
     # though the linked code still waits on System helper layout.
-    assert "G16E2: string[100]; { ds:16E2h }" in src
-    assert "G174A: string[100]; { ds:174Ah }" in src
+    assert "G16E2: array[1..30] of T16E2; { ds:16E2h }" in src
+    # 174Ah sits one element into the table
+    # (16E2h + 104 = 174Ah: element 2), so no scalar
+    # shadows it.
+    assert "G174A: string[100]; { ds:174Ah }" not in src
     assert "G5870: Word; { ds:5870h }" in src
     assert ("G00C4: array[0..1] of Integer absolute "
             "System.RandSeed;") in src

@@ -3000,7 +3000,14 @@ span's own string-function result assigns the same way through
 its hidden result pointer: `P6912 := L256` names the procedure
 through its enclosing span start, gated on the string-result
 slot. A scaled table element also opens an assignment source
-(`L1280 := G457B[...]` through the carved layouts).
+(`L1280 := G457B[...]` through the carved layouts) or closes
+one (`L := Tab[I]` with the table arm first, probe
+tablesrc_probe.py S1: TPC evaluates `Copy` arguments first and
+puts the dest arm first, so `lea_str_assign` takes the table
+arm on either side). A 1-based record array whose element is
+named through a folded field access declares at its actual
+base (the 0D57 stride-104 `array[1..30] of T16E2`, probe
+tablesrc).
 
 ## String expressions as call arguments (TP 7.0)
 
