@@ -14327,6 +14327,20 @@ def test_unit_copy_adjusted_length_index(otchlan_bundle):
     assert "  L514 := Copy(A0, Length(L770) + 2, Length(A0));" in text
 
 
+def test_main_looptop_copy_chain(otchlan_bundle):
+    """Copy chains at a repeat-body top render despite the back edge.
+
+    A loop-back edge landing on the chain's first byte opens the
+    chain like a then-entry does (probes R1/R2 in
+    probes/py/looptop_probe.py pin the definer plus assignback
+    staying adjacent at loop top with the `until` targeting the
+    definer). OTCHLAN PREFIX_1F repeats
+    `L512 := Copy(A0, Length(A0), 1)` first.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "    L512 := Copy(A0, Length(A0), 1);" in text
+
+
 def test_unit_byte_for_loops_keep_their_limit_temp(otchlan_bundle):
     """Frame-local Byte-counter loops over Length(S) render as `for`.
 

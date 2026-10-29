@@ -10714,3 +10714,16 @@ and (25, 0) throughout and are omitted.
   shell + 3 body); one extra Val site converts in TPD17C6
   (Delete+Val pair mirroring the pinned one, pin 3 -> 4).
   Slow OTCHLAN/BOMBKI link gates green; fast suite green.
+- Loop-top Copy chain 2026-10-29 (vision
+  vision_chainlooptop.md). PREFIX_1F repeats
+  `L512 := Copy(A0, Length(A0), 1)` first, so the `until`
+  back edge lands on the chain definer; the row declined
+  every edge from at/after the chain end. Probes R1/R2 in
+  probes/py/looptop_probe.py show TPC keeps definer plus
+  assignback adjacent at loop top with the back edge
+  targeting the definer (R3/R4 pin the unaffected
+  geometries). The row now admits an outside edge landing
+  on the chain start, like a then-entry; edges into the
+  middle stay raw. Raw bundle 0A84 census 18 -> 17;
+  slow OTCHLAN/BOMBKI link gates green; fast suite green
+  (new pin test_main_looptop_copy_chain).

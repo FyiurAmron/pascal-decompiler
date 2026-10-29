@@ -4242,11 +4242,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for mid in range(pos, stop):
             for origin in jumpers.get(instructions[mid].addr, []):
                 opos = by_addr.get(origin)
-                if opos is None or opos >= stop:
+                if opos is None:
+                    return "next"
+                if opos >= stop and mid > pos:
                     return "next"
                 # Outside entries may only open the chain
-                # (a then-block body) - never
-                # its middle, which has no source position.
+                # (a then-block body, or a loop-back edge to
+                # its start - probe R1 in
+                # probes/py/looptop_probe.py) - never its
+                # middle, which has no source position.
                 if opos < pos and mid > pos:
                     return "next"
         if dst_kind == "mov":

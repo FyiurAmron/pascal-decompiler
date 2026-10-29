@@ -25,8 +25,8 @@ Behavior should be documented in: `docs/implemented-features.md`.
   elsewhere) and 36F4 (dualmov direction-bit moves plus the
   cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 18 sites
-  left (0 in 0D57, 15 in main PREFIX_03/04/09/1F/22/26
+- Finish the `str_insert` (0A84h bounded-copy) family: 17 sites
+  left (0 in 0D57, 14 in main PREFIX_03/04/09/22/26
   shells plus 3 main-body literal arms; probes
   immfirst_probe.py, addadj_probe.py,
   tablesrc_probe.py for the index and source spellings in
@@ -54,6 +54,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
     Delete dests and Copy sources, naming L256 (PREFIX_23)
     and L2816 (PREFIX_26). Converts `G46D0[45].F0006 := L256`
     and `G00DC := L2816` (20 -> 18 main sites).
+  - PREFIX_1F loop-top chain converted (vision
+    vision_chainlooptop.md, probes R1/R2 in
+    probes/py/looptop_probe.py): the chain row admits a
+    loop-back edge landing on the chain's first byte, like a
+    then-entry. Converts `L512 := Copy(A0, Length(A0), 1)`
+    (18 -> 17 main sites).
   - The 3 main-body sites (8787, 8812, 8835) name the record
     pool ahead of the main code (vision vision_mainpool.md):
     all 59 main-block `mov di, imm ; push cs` namers point at
