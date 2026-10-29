@@ -10837,3 +10837,29 @@ and (25, 0) throughout and are omitted.
   link gates green. Smoke: BOMBKI --only-main 7.3s
   (baseline 7.4s), OTCHLAN --only-main 14.4s (baseline
   15.9s), no slowdown.
+- Shell-wrapped bounded field assign 2026-10-29 (vision
+  vision_shellassign.md, probes D8-D13 in
+  probes/py/shellassign_probe.py). The 0x2D6 stride-112 code
+  addresses evidence `array[1..20] of T0346` (string[10] at
+  +0, string[100] at +11): D8/D9 pin the 0-based direct dest
+  caps, D10-D12 pin the wrapper pushing field caps (D11
+  matches the game `mov ax, 0xa` at 0xC381), D13 pins the
+  1-based control. The shell frames recompute base plus
+  index times stride with shell-private counters, so the
+  record sweep takes shell anchors only from explicit-base
+  call tails, never from scaled reads (a reassigned index
+  stales the scale: the 0x46C5 stride-15 read under a
+  stride-4 scale) or absolute touches (scalar logic gating
+  the 58CA shift); a use's own loop bound wins for its
+  counter (shell 2625 reuses local 292 across 20/210/2000
+  loops, shell 43011 reuses 2824 across 20/200 loops); the
+  factor-1 whole-element cap loses to a measured field cap
+  in the same cell; and a 0-based carve straddled by an
+  evidenced scalar (G027C) refolds to base + stride with
+  lower bound 1 (fold_straddled_records), declaring
+  `G0346: array[1..20] of T0346` with the filler shrunk to
+  `F031C: array[0..41] of Byte`. Converts ten `G0346[...]`
+  D rows (raw 0A84 census 8 -> 5); four shell loop headers
+  fuse to `until`, exposing four entry gotos (91 -> 95).
+  Suite 446 passed; OTCHLAN/BOMBKI link gates green.
+  Smoke: BOMBKI --only-main 7.2s (baseline 7.4s).

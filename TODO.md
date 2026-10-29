@@ -23,9 +23,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
   (run owned elsewhere) and 36F4 (dualmov direction-bit moves
   plus the cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 8 sites
-  left (0 in 0D57, 1 in main PREFIX_22 plus 7 in main PREFIX_26
-  (was 10: PREFIX_03 pair converted with the function shell);
+- Finish the `str_insert` (0A84h bounded-copy) family: 5 sites
+  left (0 in 0D57, 1 in main PREFIX_22 plus 4 in main PREFIX_26
+  (was 10: PREFIX_03 pair converted with the function shell,
+  then the 0346 alias-table D rows);
   probes
   immfirst_probe.py, addadj_probe.py,
   tablesrc_probe.py for the index and source spellings in
@@ -134,6 +135,23 @@ Behavior should be documented in: `docs/implemented-features.md`.
     `G02EA := Str(G02F6)`, the `G01B0 := G02E2 + G02E6 +
     G02EA + G02F2 + ';'` mega-chain (plain-copy definer),
     and `G0142 := Copy(A0, L2844 + 1, Length(A0))`.
+  - The 0346 alias table carves as 1-based `array[1..20] of
+    T0346` (string[10] at +0, string[100] at +11, stride 112;
+    vision vision_shellassign.md, probes D8-D13 in
+    probes/py/shellassign_probe.py): pre-entry shells wrap
+    the bounded field assigns with shell-private counters,
+    so the record sweep takes shell anchors only from
+    explicit-base call tails (str_insert dests,
+    whole-element Writes), never from scaled reads or
+    absolute touches; a use's own loop bound wins for its
+    counter over the per-counter maximum; the factor-1
+    whole-element cap loses to a measured field cap in the
+    same cell; and a 0-based carve straddled by an
+    evidenced scalar (G027C) refolds to base + stride with
+    lower bound 1 (fold_straddled_records). Converts ten
+    `G0346[...]` D rows (reads, field assigns, a Copy tail;
+    8 -> 5 main sites). Shell counted-loop headers fuse to
+    `until`, exposing four entry gotos (91 -> 95).
     Raw bundle 0A84 census 25 -> 20 (3 body sites stay raw).
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so

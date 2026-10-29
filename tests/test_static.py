@@ -9217,7 +9217,12 @@ def test_no_bare_gotos_in_reconstruction(
     # (the 0x46C7 phantom overlap vetoed it), converting
     # 0A41's WriteStr loop entry into `goto L0F69` ahead of
     # the `WriteLn(L256, G457B[L292])` row.
-    assert count(otchlan_text) == 92
+    # The 0346 alias-table carve converts the D rows inside four
+    # shell counted loops (vision_shellassign.md, probes D8-D13 in
+    # probes/py/shellassign_probe.py), whose headers fuse to
+    # `until` while their entry jumps stay bare gotos
+    # (L0FDF/LA9C5/LAA18/LC4BA).
+    assert count(otchlan_text) == 96
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -10808,9 +10813,10 @@ def test_otchlan_host_declares_the_unowned_gap(otchlan_bundle):
     """The host declares the gap no unit owns.
 
     The host record must tile the original layout, so the filler
-    at ds:031Ch..0C06h (8EAh bytes) stays declared: no
-    application unit references it and no measured library block
-    covers it (`_system_data_range` measures the System block).
+    at ds:031Ch..0346h (2Ah bytes) stays declared ahead of the
+    carved 0346 alias table: no application unit references it
+    and no measured library block covers it
+    (`_system_data_range` measures the System block).
     The stock System's code embeds message strings, and a linear
     decode of the bytes `00 2e 0d 0a` inside one of them reads as
     `add byte ptr [0xa0d], ch` - a reference into that gap. The
@@ -10821,7 +10827,8 @@ def test_otchlan_host_declares_the_unowned_gap(otchlan_bundle):
     the gap keep their named offsets.
     """
     host = otchlan_bundle["TPD0D57.PAS"]
-    assert "  F031C: array[0..2281] of Byte;" in host
+    assert "  F031C: array[0..41] of Byte;" in host
+    assert "  G0346: array[1..20] of T0346; { ds:0346h }" in host
     assert "  B0C06: ShortInt;" in host
 
 

@@ -11427,11 +11427,11 @@ def _table_scopes_counts(
     """Scoped bodies plus max loop bound per scope-tagged counter.
 
     Shared by the unanimous-table and record-table sweeps
-    (see sweep_data_tables, sweep_record_tables): unit spans
-    plus the main body, 0-based maximum wins per counter,
-    link gates arbitrating exactness. Only the table sweep
-    passes pre-entry spans (the record sweep keeps its
-    current bodies).
+    (see sweep_data_tables, sweep_record_tables): unit spans,
+    the main body, and the main pre-entry procedure spans
+    (each its own scope, so shell frame locals evidence
+    tables), 0-based maximum wins per counter, link gates
+    arbitrating exactness.
     """
     scoped: List[Tuple[object, Sequence["Insn"]]] = _scoped_bodies(
         data, paragraphs, main_insns, pre_entry, pre_relocs)
@@ -11923,6 +11923,77 @@ def low_data_unit_source(
     return "\n".join(lines)
 
 
+def _cell_bounds(cell: Dict[str, object]) -> List[int]:
+    """Effective loop bounds of one record-sweep cell.
+
+    Item 6 statement catalog. Anchors carry the bound of
+    the loop enclosing their use when the loop test sits
+    right after it (see _loop_bound_after), else the
+    per-counter maximum. A fallback from a counter that
+    already has an immediate in the same cell sizes an
+    unrelated loop reusing that counter, so the immediate
+    wins for that counter; other counters keep the
+    maximum.
+    """
+    immediate = cell.get("immediate") or []
+    owned = set()
+    vals = []
+    for item in immediate:  # type: ignore[union-attrs]
+        counter, bound = item
+        owned.add(counter)
+        vals.append(bound)
+    for item in cell.get("bounds", []):  # type: ignore[union-attrs]
+        if isinstance(item, tuple):
+            counter, bound = item
+            if counter in owned:
+                continue
+            vals.append(bound)
+        else:
+            vals.append(item)
+    return vals
+
+
+def fold_straddled_records(
+        records: Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]],
+        items: Sequence[Tuple[str, int, int]]
+        ) -> Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]:
+    """Reposition 0-based record layouts straddled by evidenced cells.
+
+    Item 6 statement catalog. A 1-based source array folds one
+    stride out of every code address (probes/py/arrlo1_probe.py):
+    when the sweep carves the code address instead (no direct
+    field access confirms the shift), the layout can land
+    inside an independently evidenced scalar cell (the 0x2D6
+    code base inside the G027C string), which the overlay
+    cannot trim and no declaration can spell. An evidenced
+    non-filler cell straddling a 0-based layout's base marks
+    such a fold: reposition at base + stride with lower
+    bound 1 and one fewer element (the bound sizes 1-based
+    counts), provided the folded base is itself clean of
+    straddlers. A layout whose folded base is also straddled
+    cannot declare either way, so it drops and its rows stay
+    dormant. Returns the rewritten mapping.
+    """
+    trim = {"filler", "bytes", "shbytes"}
+    out = {}
+    for base, layout in records.items():
+        count, stride, fields = layout
+        if _layout_lo(layout) != 0 or count <= 1 or not stride:
+            out[base] = layout
+            continue
+        if not any(off < base < off + size and kind not in trim
+                   for kind, off, size in items):
+            out[base] = layout
+            continue
+        actual = base + stride
+        if count - 1 <= 0 or any(
+                off < actual < off + size and kind not in trim
+                for kind, off, size in items):
+            continue
+        out[actual] = RecordLayout(count - 1, stride, fields, 1)
+    return out
+
+
 class RecordLayout(tuple):
     """(count, stride, fields) of a carved record table plus its lower bound.
 
@@ -11949,7 +12020,9 @@ def _layout_lo(layout: object) -> int:
 def sweep_record_tables(
         data: bytes, paragraphs: Sequence[int],
         main_insns: Sequence["Insn"],
-        tables: Dict[int, Tuple[int, int, str, Optional[int]]]
+        tables: Dict[int, Tuple[int, int, str, Optional[int]]],
+        pre_entry: bytes = b"",
+        pre_relocs: FrozenSet[int] = frozenset()
         ) -> Dict[int, Tuple[int, int,
                              Tuple[Tuple[int, str, Optional[int]], ...]]]:
     """Record-table layouts from clustered index uses.
@@ -11970,10 +12043,20 @@ def sweep_record_tables(
     the folded cluster does not tile but direct field
     accesses confirm the next stride's base, the layout
     shifts there, uses the maximum bound as the count, and
-    supersedes the folded string table it contains.
-    Single-anchor clusters stay with the
-    unanimous path. Rows decline without a layout instead
-    of guessing shapes.
+    supersedes the folded string table it contains. When
+    no direct access confirms the shift but the code-base
+    tile is blocked solely by overlap while the shifted
+    tile is free (every string anchor explicit-capacity),
+    the shift is unambiguous and the layout shifts
+    anyway. Pre-entry shells evidence shapes only through
+    their explicit-base call tails (str_insert dests,
+    whole-element Writes); their scaled reads replicate
+    callee loops with shell-private counters and stale
+    scales, and their absolute touches are shell-private
+    logic, so neither widens clusters nor gates tiles.
+    Single-anchor clusters stay with the unanimous path.
+    Rows decline without a layout instead of guessing
+    shapes.
     Returns base -> (count, stride, ((off, kind, capacity),
     ...)) with fields in offset order.
     """
@@ -11988,7 +12071,8 @@ def sweep_record_tables(
         return {}
     helpers = shape_offsets(
         mz.image[system_seg * 16:bounds[system_seg] * 16])
-    scoped, counts = _table_scopes_counts(data, paragraphs, main_insns)
+    scoped, counts = _table_scopes_counts(data, paragraphs, main_insns,
+                                           pre_entry, pre_relocs)
     fields: Dict[Tuple[int, int],
                  Dict[str, object]] = {}
 
@@ -12077,25 +12161,43 @@ def sweep_record_tables(
         return found
 
     for scope, body in scoped:
+        pre = isinstance(scope, tuple) and scope[:1] == ("pre",)
         for counter, factor, base, end in sweep_table_uses(
                 body, scope):
             if factor <= 0:
+                continue
+            if pre and base is None:
+                # A pre-entry shell replicates its callee's
+                # loops with shell-private counters, and a
+                # reassigned index can stale the scale (the
+                # 0x46C5 stride-15 read under a stride-4
+                # scale); only the shell's explicit-base call
+                # tails (str_insert dests, whole-element
+                # Writes) evidence record shapes. Main and
+                # unit bodies keep both anchor streams.
                 continue
             for disp, kind, capacity in anchors(
                     counter, factor, base, end, body):
                 key = (factor, disp)
                 cell = fields.setdefault(
-                    key, {"elems": set(), "bounds": []})
+                    key, {"elems": set(), "bounds": [],
+                          "immediate": []})
                 cell["elems"].add((kind, capacity))  # type: ignore[union-attrs]
                 bound = _loop_bound_after(body, end, counter, scope)
-                if bound is None and counter in counts:
-                    bound = counts[counter]
                 if bound is not None:
-                    cell["bounds"].append(bound)  # type: ignore[union-attrs]
+                    cell["immediate"].append((counter, bound))  # type: ignore[union-attrs]
+                elif counter in counts:
+                    cell["bounds"].append((counter, counts[counter]))  # type: ignore[union-attrs]
     direct_bytes: Set[int] = set()
     direct_words: Set[int] = set()
     direct_strings: Dict[int, int] = {}
-    for _, body in scoped:
+    for scope, body in scoped:
+        if isinstance(scope, tuple) and scope[:1] == ("pre",):
+            # Shell absolute touches are shell-private logic
+            # (scalar globals and flags at table addresses),
+            # not table indexing: only main and unit bodies
+            # gate shifted tiles and single-anchor folds.
+            continue
         for pos, ins in enumerate(body):
             if ins.reloc:
                 continue
@@ -12163,7 +12265,7 @@ def sweep_record_tables(
             disp = group[0]
             cell = fields[(factor, disp)]
             if set(cell["elems"]) != {("string", factor - 1)} \
-                    or not cell["bounds"]:
+                    or not _cell_bounds(cell):
                 continue
             actual = disp + factor
             if direct_strings.get(actual) != factor - 1:
@@ -12172,7 +12274,7 @@ def sweep_record_tables(
             if table is None or table[1] != factor \
                     or table[2] != "string":
                 continue
-            count = max(cell["bounds"])
+            count = max(_cell_bounds(cell))
             if count <= 0:
                 continue
             own = (disp, disp + table[0] * factor)
@@ -12202,11 +12304,23 @@ def sweep_record_tables(
             base = cluster[0]
             cells = [(anchor, fields[(factor, anchor)])
                      for anchor in cluster]
-            if any(not cell["bounds"] for _, cell in cells):
+            # A use's own loop test sizes its table: a
+            # fallback from a counter that already observes
+            # its enclosing loop's bound in the same cell is
+            # an unrelated loop reusing that counter (one
+            # shell frame local drives several loops with
+            # different bounds over different tables - the
+            # 0x346 D-var table's bound-20 loops share their
+            # counters with bound-200/2000 loops elsewhere),
+            # so the enclosing loop's bound wins for that
+            # counter. Other counters keep the maximum.
+            if any(not _cell_bounds(cell) for _, cell in cells):
                 continue
-            bound_vals = [b for _, cell in cells for b in cell["bounds"]]
+            bound_vals = [b for _, cell in cells
+                          for b in _cell_bounds(cell)]
 
-            def tile(actual: int, shifted: bool
+            def tile(actual: int, shifted: bool,
+                     need_direct: bool = True
                      ) -> Optional[List[Tuple[int, str, Optional[int]]]]:
                 offsets: List[Tuple[int, str, Optional[int]]] = []
                 direct_hits = 0
@@ -12221,11 +12335,30 @@ def sweep_record_tables(
                         # an explicit-capacity dest anchor for the
                         # same element (probe tablesrc_probe.py:
                         # the S1 source use and the dest-order
-                        # use): keep the explicit capacity.
+                        # use): keep the explicit capacity. A
+                        # capacity-None byte anchor at a string
+                        # anchor is the string's own length
+                        # byte: absorb it. A factor-1 capacity
+                        # (the whole-element Write default) loses
+                        # to a measured maxlen cap in the same
+                        # cell or a sibling anchor (see the D-var
+                        # table at 0x346: `Write` whole reads
+                        # beside `str_insert` dest caps).
                         strcaps = {cap for kind, cap in elems
                                    if kind == "string"
                                    and cap is not None}
-                        if {kind for kind, _ in elems} == {"string"} \
+                        if strcaps and (factor - 1) in strcaps \
+                                and (len(strcaps) > 1 or any(
+                                    kind == "string" and cap is not None
+                                    for anchor2, cell2 in cells
+                                    if anchor2 != anchor
+                                    for kind, cap in cell2["elems"])):
+                            strcaps.discard(factor - 1)
+                        if {kind for kind, cap in elems
+                                if cap is not None} <= {"string", "byte"} \
+                                and len(strcaps) == 1:
+                            elems = {("string", next(iter(strcaps)))}
+                        elif {kind for kind, _ in elems} == {"string"} \
                                 and len(strcaps) == 1:
                             elems = {("string", next(iter(strcaps)))}
                         else:
@@ -12291,7 +12424,7 @@ def sweep_record_tables(
                     sized.append((off, kind, capacity))
                 if cursor != factor:
                     return None
-                if shifted and direct_hits == 0:
+                if shifted and need_direct and direct_hits == 0:
                     return None
                 return sized
 
@@ -12309,6 +12442,19 @@ def sweep_record_tables(
                 shifted_sized = tile(actual, True)
             else:
                 shifted_sized = None
+            if shifted_sized is None and count > 0:
+                # Unambiguous folded placement (see the
+                # docstring): the code-base tile is sound
+                # but overlaps an existing span while the
+                # shifted tile is free. The shifted tile
+                # rejects capacity-None strings itself, so
+                # every string field stays explicit.
+                if tile(base, False) is not None and any(
+                        other < base + (count + 1) * factor
+                        and base < other_end
+                        for other, other_end in spans):
+                    shifted_sized = tile(actual, True,
+                                         need_direct=False)
             if shifted_sized is not None:
                 folded = {folded_table(actual, off, factor)
                           for off, kind, _ in shifted_sized

@@ -27,6 +27,7 @@ from .stockunits import (PatchedUnit, identify_stock_unit,
                          whole_code_hits, window_entry_names)
 from .unit_reconstruct import (UnitSource, code_val_evidence,
                                low_data_unit_source,
+                               fold_straddled_records,
                                reconstruct_linked_unit,
                                refine_global_items, scrub_var_evidence,
                                sweep_absolute_tables, sweep_absolute_vars,
@@ -2230,7 +2231,19 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             list(main_split.body), main_split.pre_entry, main_relocs)
         record_layouts = sweep_record_tables(
             data, [para for para in ordered if para not in cycled],
-            list(main_split.body), table_layouts)
+            list(main_split.body), table_layouts,
+            main_split.pre_entry, main_relocs)
+        # A 1-based array carved at its folded code address
+        # lands inside an evidenced scalar cell and cannot
+        # declare; reposition such layouts at their folded
+        # base before anything consumes their extents (see
+        # fold_straddled_records). Graded by the current
+        # evidence (the byte scrub runs later, so this stays
+        # fail-safe toward folding, never misdeclaring).
+        refined_early = refine_global_items(
+            global_items, merged, word_cells) or list(global_items)
+        record_layouts = fold_straddled_records(record_layouts,
+                                                refined_early)
         file_offsets = sweep_file_offsets(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body))
