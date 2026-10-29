@@ -31,7 +31,7 @@ from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
                      long_arith_assign, long_const_assign, long_div_assign,
                      long_random_assign, long_sub_call_assign,
                      long_sub_random_assign,
-                     expr_store_assign,
+                     expr_store_assign, lea_str_assign,
                      num_cond, or_chain, random_add_call, random_call,
                      random_divmod, random_long_combine,
                      random_long_rsub, random_rev_sub,
@@ -45,7 +45,8 @@ from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
                      repeat_cond_end, repeat_exit_text,
                      reset_rewrite_call, reset_rewrite_unchecked,
                      shortenable_jump,
-                     str_const_assign, str_eq_cmp, sweep_until,
+                     str_const_assign, str_eq_cmp, str_expr_tail,
+                     str_num_call, sweep_until,
                      trivial_arg_text,
                      word_arith_assign, word_const_assign,
                      word_zero_assign,
@@ -11137,10 +11138,12 @@ def _string_caps(data: bytes, streams: Sequence[Sequence[Insn]]
                  ) -> Dict[int, int]:
     """String maxlen per data offset from bounded copies and ReadLns.
 
-    The maxlen word of `S := ...` (str_const_assign) and of
-    `ReadLn(f, S)` (readln_call) is the destination's declared
-    capacity (0xFF for `string`). Two capacities for one offset
-    drop it. Empty without a System segment to fingerprint.
+    The maxlen word of `S := ...` (str_const_assign,
+    lea_str_assign, str_expr_tail) and of `Str(v, s)`
+    (str_num_call) and `ReadLn(f, S)` (readln_call) is the
+    destination's declared capacity (0xFF for `string`).
+    Two capacities for one offset drop it. Empty without
+    a System segment to fingerprint.
     """
     from .helpers import shape_offsets
     art, _, system_seg, _, _ = analyse(data)
@@ -11168,6 +11171,34 @@ def _string_caps(data: bytes, streams: Sequence[Sequence[Insn]]
                         got = (hit[1], hit[2])
             except Exception:
                 got = None
+            if got is None:
+                # Any bounded-copy destination's maxlen is its
+                # declared capacity whatever the source kind
+                # (mirrors sweep_frame_caps, which does the
+                # same for lea dests): two-arm pairs, tails,
+                # and Str dests. Only near (mov) dests name
+                # data offsets; frame depths stay out so they
+                # cannot collide with the data segment.
+                try:
+                    hit = lea_str_assign(code, pos, helpers)
+                    if hit is not None and hit[2] == "mov":
+                        got = (hit[3], hit[4])
+                except Exception:
+                    got = None
+            if got is None:
+                try:
+                    hit = str_expr_tail(code, pos, helpers)
+                    if hit is not None and hit[0] == "mov":
+                        got = (hit[1], hit[2])
+                except Exception:
+                    got = None
+            if got is None:
+                try:
+                    hit = str_num_call(code, pos, helpers)
+                    if hit is not None and hit[1][0] == "mov":
+                        got = (hit[1][1], hit[2])
+                except Exception:
+                    got = None
             if got is None:
                 continue
             off, cap = got

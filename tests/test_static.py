@@ -5090,9 +5090,12 @@ def test_packed_pushes_withdraw_instead_of_failing_model(otchlan_analysis):
     _, split, _, _, pre_relocs = otchlan_analysis
     items = _var_items(data, split, pre_relocs)
     assert items is not None
-    # 173 since element accesses no longer withdraw string claims
-    # (see _element_refs): 00DCh/0142h/0C38h/0D38h are strings.
-    assert len(items) == 173
+    # 180 since bounded-copy maxlens carve sized strings: the
+    # 02E2h/02E6h/02EAh/02F2h string[3] cells plus the 100-cap
+    # shrinks of 0142h/01B0h (was 173; see _element_refs for
+    # the element-access rule): 00DCh/0142h/0C38h/0D38h stay
+    # strings.
+    assert len(items) == 180
     model = {off: kind for kind, off, _ in items}
     assert model[0x00DC] == "string" and model[0x0142] == "string"
     assert model[0x0C38] == "string" and model[0x0D38] == "string"

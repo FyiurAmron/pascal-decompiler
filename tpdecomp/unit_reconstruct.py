@@ -10831,7 +10831,10 @@ def sweep_string_capacities(
     body and its pre-entry procedure spans for Insert-assign
     shapes with a near `mov di`
     destination (probes ASGSTR/MIXU in
-    probes/py/strassign_probe.py) and ReadLn shapes with
+    probes/py/strassign_probe.py), assign tails and Str
+    dests (see str_expr_tail, str_num_call - TPC selects the
+    helper from the destination's type, so any source kind
+    evidences the same capacity), and ReadLn shapes with
     one (probes RD/RD1 in probes/py/read_probe.py): the copy's maxlen is the
     destination's declared capacity (0xFF for open strings),
     compiler-airtight like any evidence kind. Two capacities
@@ -10899,6 +10902,38 @@ def sweep_string_capacities(
             if assign is not None:
                 var_off, _, maxlen, _ = assign
                 note(var_off, maxlen)
+                continue
+            # Any bounded-copy destination's maxlen is its
+            # declared capacity whatever the source kind
+            # (mirrors sweep_frame_caps, which does the same
+            # for lea dests): two-arm pairs, tails, and Str
+            # dests. Only near (mov) dests name data offsets.
+            try:
+                pair = lea_str_assign(body, pos, helpers)
+            except Exception:
+                pair = None
+            if pair is not None:
+                _, _, dst_kind, dst, maxlen, _ = pair
+                if dst_kind == "mov":
+                    note(dst, maxlen)
+                continue
+            try:
+                tail = str_expr_tail(body, pos, helpers)
+            except Exception:
+                tail = None
+            if tail is not None:
+                dst_kind, dst, maxlen, _ = tail
+                if dst_kind == "mov":
+                    note(dst, maxlen)
+                continue
+            try:
+                called = str_num_call(body, pos, helpers)
+            except Exception:
+                called = None
+            if called is not None:
+                _, (dest_kind, dest_val), maxlen, _ = called
+                if dest_kind == "mov":
+                    note(dest_val, maxlen)
                 continue
             try:
                 read = readln_call(body, pos, helpers)

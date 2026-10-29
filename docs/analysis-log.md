@@ -10642,3 +10642,59 @@ and (25, 0) throughout and are omitted.
   the 0x46C1 record to its 1-based base (0x46D0, count 210)
   and the 0x58CA record to 0x58CE (count 8); all linked
   segments exact, fast suite green.
+- Codegen emits the dualmov and long-imm forms 2026-10-29. Probe
+  codegenidx_probe.py (CI1..CI7, compiled with 7.01 and 7.0)
+  closes the dualmov open question on the codegen side: `S :=
+  Tab[B]` with a stride-71 table compiles to `mov al, [B] ;
+  xor ah, ah ; mov dx, 47h ; mul dx ; 8B F8 mov di, ax ;
+  81 C7 add di, base` (CI1, the exact game 658/716 skeleton),
+  the frame-array twin to `lea di, [bp+di-D]` (CI4, the game
+  575 skeleton), and stride-3 indexing to `8B F7 mov si, di ;
+  shl di, 1 ; add di, si` (CI5, the game 1270/5848 skeleton).
+  Only the assembler is direction-bit-clean (dualmov_probe);
+  codegen uses 8B F8 / 8B F7 and always the long 81 C7 form
+  (even CI1's 0x50 base, which fits imm8). The matchers
+  (`str_table_arm`, `sweep_table_uses`, `indexed_str_assign`)
+  already accept these forms, so the remaining computed-source
+  sites are blocked on table ownership and chain rows, not on
+  encodings. The 0x1229 arms resolve through the declared
+  1-based G1270 layout (base == rec_base - stride) wherever a
+  row asks; the indexed row fires in 17C6
+  (`G457B[L257] := 'tst';`).
+- Main-block literal pool survey 2026-10-29 (vision
+  vision_mainpool.md). Every `mov di, imm ; push cs` arm in
+  the main block names the out-of-line pool: 59 namers, all
+  pointing at 0xC6DC-0xC925, none at the head table. The
+  records sit ahead of the main code ([0xC6DC, 0xC942); the
+  A803 span ends exactly at 0xC6DC, and a linear sweep there
+  disassembles as data, not code). Probes CI1-CI8 pin the
+  tested stock behavior only: all three arm forms pool at the
+  head on 7.01 and 7.0, bare and realistic contexts. The
+  three main-body 0A84 sites (8787, 8812, 8835) stay as
+  emitted, byte-exact. Still open: a compilable spelling
+  that emits a pool reference; perturb the surrounding-context
+  and declaration-form axes next.
+- Bounded-copy maxlens carve destinations 2026-10-29 (vision
+  vision_1eareacode.md). The PREFIX_1E area-code lookup's
+  sources already resolved (`TPDLOW.Low.K0000[G02FA]` etc.
+  through the merged low tables) while its destinations
+  (0x2E2/0x2E6/0x2EA/0x2F2, maxlen 3) and the G01B0/G0142
+  tails stayed raw: both capacity sweeps only learned from
+  literal assigns and ReadLns, though the maxlen is the
+  declared capacity by construction for every bounded copy
+  (the project's own carve principle). Extended
+  sweep_string_capacities and _string_caps with
+  lea_str_assign / str_expr_tail / str_num_call mov dests
+  (mirroring sweep_frame_caps; lea dests excluded so frame
+  depths cannot collide with data offsets). This carves
+  G02E2/G02E6/G02EA/G02F2 string[3] and shrinks G0142/G01B0
+  to string[100], converting `G02E2 := ...K0000[G02FA]`,
+  `G02E6 := ...K002E[G02FC]`, `G02F2 := ...K005B[G0300]`,
+  `G02EA := Str(G02F6)`, the `G01B0 := G02E2 + G02E6 + G02EA
+  + G02F2 + ';'` mega-chain (plain-copy definer), and
+  `G0142 := Copy(A0, L2844 + 1, Length(A0))`. Raw bundle
+  0A84 census 25 -> 20 (17 shell + 3 body). Link ledgers 0
+  diffs on both trees; slow OTCHLAN/BOMBKI link gates green;
+  fast suite green (one pin 173 -> 180, all accounted).
+  Smoke: BOMBKI --only-main 7.5s (was 5.8s; the extra
+  matcher passes cost time).

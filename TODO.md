@@ -25,12 +25,14 @@ Behavior should be documented in: `docs/implemented-features.md`.
   elsewhere) and 36F4 (dualmov direction-bit moves plus the
   cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 25 sites
-  left (0 in 0D57, 25 in main PREFIX_03/04/09/1E/1F/22/23/26
-  shells and body chunks; probes immfirst_probe.py,
-  addadj_probe.py, tablesrc_probe.py for the index and source
-  spellings in `str_table_arm`, `sweep_table_uses` and
-  `lea_str_assign`).
+- Finish the `str_insert` (0A84h bounded-copy) family: 20 sites
+  left (0 in 0D57, 17 in main PREFIX_03/04/09/1F/22/23/26
+  shells plus 3 main-body literal arms; probes
+  immfirst_probe.py, addadj_probe.py,
+  tablesrc_probe.py for the index and source spellings in
+  `str_table_arm`, `sweep_table_uses` and `lea_str_assign`;
+  codegenidx_probe.py pins codegen's 8B F8 / 8B F7 / long-imm
+  81 C7 forms, which the matchers already accept).
   - 0D57:P0C13/P0FC7 converted: the stride-104 table at 0x167A
     declares as the 1-based `array[1..30] of T16E2` (string
     element anchored capacity-None by the source-first copy
@@ -46,9 +48,28 @@ Behavior should be documented in: `docs/implemented-features.md`.
     PREFIX_04 `L332 := L65E[L2]` site, 26 -> 25 main sites).
   - The chain tails and unshaped sites wait on the near-shell
     frame partitions and their destination capacities; the
-    plain pairs are frame->global, frame->ptr, 2 main-body
-    literal->global (the literal pool lives in the body), and
-    1 frame->frame array-element copy (`L332 := L65E[L2]`).
+    plain pairs stay raw on unnamed call-arg temps (7366
+    `[bp-0B00h]`, 6553 `[bp-100h]`).
+  - The 3 main-body sites (8787, 8812, 8835) name the record
+    pool ahead of the main code (vision vision_mainpool.md):
+    all 59 main-block `mov di, imm ; push cs` namers point at
+    0xC6DC-0xC925, none at the head table, while probes
+    CI1-CI8 so far emit only head pooling on stock 7.0/7.01.
+    Open work: perturb the untested axes (surrounding context,
+    declaration forms) until a compilable spelling emits a
+    pool reference.
+  - PREFIX_1E area-code lookup converted (vision
+    vision_1eareacode.md): the capacity sweeps now note every
+    bounded-copy maxlen (lea_str_assign / str_expr_tail /
+    str_num_call mov dests, mirroring sweep_frame_caps),
+    carving G02E2/G02E6/G02EA/G02F2 string[3] plus the
+    100-cap shrinks of G0142/G01B0. Converts `G02E2 :=
+    TPDLOW.Low.K0000[G02FA]`, `G02E6 := ...
+    K002E[G02FC]`, `G02F2 := ... K005B[G0300]`,
+    `G02EA := Str(G02F6)`, the `G01B0 := G02E2 + G02E6 +
+    G02EA + G02F2 + ';'` mega-chain (plain-copy definer),
+    and `G0142 := Copy(A0, L2844 + 1, Length(A0))`.
+    Raw bundle 0A84 census 25 -> 20 (3 body sites stay raw).
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle
