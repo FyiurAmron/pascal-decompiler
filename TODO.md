@@ -25,8 +25,8 @@ Behavior should be documented in: `docs/implemented-features.md`.
   elsewhere) and 36F4 (dualmov direction-bit moves plus the
   cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 17 sites
-  left (0 in 0D57, 14 in main PREFIX_03/04/09/22/26
+- Finish the `str_insert` (0A84h bounded-copy) family: 15 sites
+  left (0 in 0D57, 12 in main PREFIX_03/04/09/22/26
   shells plus 3 main-body literal arms; probes
   immfirst_probe.py, addadj_probe.py,
   tablesrc_probe.py for the index and source spellings in
@@ -54,6 +54,19 @@ Behavior should be documented in: `docs/implemented-features.md`.
     Delete dests and Copy sources, naming L256 (PREFIX_23)
     and L2816 (PREFIX_26). Converts `G46D0[45].F0006 := L256`
     and `G00DC := L2816` (20 -> 18 main sites).
+  - PREFIX_04 659/717 twins converted (vision
+    vision_chainthreaded.md, probes T1-T4 in
+    probes/py/threadcopy_probe.py): a `str_copy`-opened chain
+    with a Copy result threaded through a bare append; the
+    temp geometry spells Concat like a threaded char operand.
+    The Copy takes a scaled frame-array source (`_indexed_
+    length_arg`, `str_expr_def` farray arm) with the count
+    read at the element's own length byte. Converts
+    `G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L692[L3],
+    3, Length(L692[L3])))` and the `L65E[L2]` twin (17 -> 15
+    main sites). The 576 site is a plain Copy chain with a
+    frame-array tail dest (no `str_expr_tail` farray arm
+    yet).
   - PREFIX_1F loop-top chain converted (vision
     vision_chainlooptop.md, probes R1/R2 in
     probes/py/looptop_probe.py): the chain row admits a

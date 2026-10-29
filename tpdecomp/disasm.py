@@ -1708,6 +1708,83 @@ def str_chain_arm(insns: List[Insn], index: int
     return None
 
 
+def _indexed_length_arg(insns, index):
+    """(kind, value, byte length, insn count) or None.
+
+    A frame-array element length byte, pushed as a Copy
+    index/count word (probes T3/T4 in
+    probes/py/threadcopy_probe.py): `mov al, [bp-I] ;
+    xor ah, ah ; mov dx, S ; mul dx ; mov di, ax ;
+    mov al, [bp+di-D] ; xor ah, ah ; push ax` (byte
+    counter with widening, or the word-counter form
+    without it). The scale repeats the element's own
+    address arm, so the count reads the length byte at
+    the element base; the row spells it as that element's
+    Length. Any relocated setup stays bytes.
+    """
+    pos = index
+    counter = None
+    load = insns[pos] if pos < len(insns) else None
+    if load is not None and load.mnemonic == "mov" and not load.reloc:
+        if load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
+            disp = int.from_bytes(load.raw[2:3], "little", signed=True)
+            if disp < 0:
+                counter = ("local", -disp)
+        elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
+            disp = int.from_bytes(load.raw[2:4], "little", signed=True)
+            if disp < 0:
+                counter = ("local", -disp)
+        elif load.raw[:2] == b"\x8b\x46" and len(load.raw) == 3:
+            disp = int.from_bytes(load.raw[2:3], "little", signed=True)
+            if disp < 0:
+                counter = ("local", -disp)
+        elif load.raw[:2] == b"\x8b\x86" and len(load.raw) == 4:
+            disp = int.from_bytes(load.raw[2:4], "little", signed=True)
+            if disp < 0:
+                counter = ("local", -disp)
+    if counter is not None:
+        pos += 1
+        if load.raw[0] == 0x8A:
+            if pos >= len(insns) or insns[pos].reloc \
+                    or insns[pos].raw != b"\x30\xe4":
+                counter = None
+            else:
+                pos += 1
+    if counter is not None:
+        if pos + 3 > len(insns):
+            return None
+        stride_at, mul, mov_di = insns[pos:pos + 3]
+        if stride_at.reloc or len(stride_at.raw) != 3 \
+                or stride_at.raw[:1] not in (b"\xba", b"\xb9"):
+            return None
+        mul_op = b"\xf7\xe2" if stride_at.raw[0] == 0xBA else b"\xf7\xe1"
+        if mul.reloc or mul.raw != mul_op:
+            return None
+        if mov_di.reloc or mov_di.raw != b"\x8b\xf8":
+            return None
+        stride = int.from_bytes(stride_at.raw[1:3], "little")
+        if stride < 3:
+            return None
+        pos += 3
+        if pos + 3 > len(insns):
+            return None
+        eload, widen, push = insns[pos:pos + 3]
+        if eload.reloc or eload.mnemonic != "mov" \
+                or eload.raw[:1] != b"\x8a" or len(eload.raw) != 4 \
+                or eload.raw[1] != 0x83:
+            return None
+        folded = -int.from_bytes(eload.raw[2:4], "little", signed=True)
+        if folded <= 0:
+            return None
+        if widen.reloc or widen.raw != b"\x30\xe4" \
+                or push.reloc or push.raw != b"\x50":
+            return None
+        length = sum(len(ins.raw) for ins in insns[index:pos + 3])
+        return ("adj", ("farray", (folded, stride, counter), 0,
+                        "byte"), length, pos + 3 - index)
+    return None
+
+
 def word_push_arg(insns: List[Insn], index: int
                   ) -> Optional[Tuple[str, int, int]]:
     """(kind, value, byte length, insn count) for one pushed word.
@@ -1752,6 +1829,16 @@ def word_push_arg(insns: List[Insn], index: int
             and insns[index + 1].raw == b"\x50" \
             and not insns[index + 1].reloc:
         return ("mov", int.from_bytes(first.raw[1:3], "little"), 6, 2)
+    # A frame-array element length byte reads before the plain
+    # cell below: the plain cell would consume the counter
+    # load and decline at the missing push (see
+    # _indexed_length_arg).
+    try:
+        got = _indexed_length_arg(insns, index)
+    except Exception:
+        got = None
+    if got is not None:
+        return got
     # A byte or word cell with an optional adjustment, pushed as
     # the Copy index/count: `mov al, [bp-N] ; xor ah, ah
     # [; inc/dec ax | add/sub ax, C] ; push ax`, and the word
@@ -1817,7 +1904,6 @@ def word_push_arg(insns: List[Insn], index: int
         length = sum(len(ins.raw) for ins in insns[index:pos + 1])
         return ("adj", (space, ident, adjust, kind), length,
                 pos + 1 - index)
-    return None
 
 
 def delete_call(insns: List[Insn], index: int,
@@ -1992,8 +2078,29 @@ def str_expr_def(insns: List[Insn], index: int,
             pos += arm
             table_src = True
         else:
-            push = ptr_table_push_arm(insns, pos)
-            if push is None:
+            # A scaled frame string-array element source
+            # (probes T3/T4 in probes/py/threadcopy_probe.py):
+            # the element address plus `push ss ; push di`.
+            # The row names it through the carved array.
+            try:
+                element = frame_array_arm(insns, pos)
+            except Exception:
+                element = None
+            if element is not None:
+                folded, stride, counter, arm_len = element
+                if pos + arm_len + 2 > len(insns):
+                    return None
+                push_ss, push_di = insns[pos + arm_len:
+                                        pos + arm_len + 2]
+                if push_ss.reloc or push_ss.raw != b"\x16" \
+                        or push_di.reloc or push_di.raw != b"\x57":
+                    return None
+                src = ("farray", (folded, stride, counter))
+                pos += arm_len + 2
+                table_src = False
+            else:
+                push = ptr_table_push_arm(insns, pos)
+            if element is None and push is None:
                 # A Char operand materialized through str_of_char
                 # (probe CS1..CS7 in probes/py/charassign_probe.py):
                 # `mov al, X ; [xor ah, ah ;] push ax` (or the
@@ -2020,10 +2127,11 @@ def str_expr_def(insns: List[Insn], index: int,
                 length = sum(len(ins.raw)
                              for ins in insns[index:pos])
                 return "char", temp, (kind, ident, adjust), length
-            part, field, arm = push
-            src = ("ptable",) + part[1:] + (field,)
-            pos += arm
-            table_src = True
+            if element is None:
+                part, field, arm = push
+                src = ("ptable",) + part[1:] + (field,)
+                pos += arm
+                table_src = True
     if pos >= len(insns):
         return None
     call = None
@@ -2543,6 +2651,49 @@ def str_expr_threaded_append(insns: List[Insn], index: int,
     return ("char", kind, ident, adjust), temp, length
 
 
+def str_expr_threaded_copyfn(insns: List[Insn], index: int,
+                             helpers: Dict[int, HelperShape]
+                             ) -> Optional[Tuple[Tuple, int, int]]:
+    """(inputs, operand temp, byte length) for a threaded Copy.
+
+    Item 6 statement catalog. A Copy function result used as
+    one operand inside an open chain (probes T1-T4 in
+    probes/py/threadcopy_probe.py): a copyfn definer into its
+    own scratch temp (see str_expr_def) plus a bare append
+    core, with no source arm of its own -
+
+        lea di, [bp-D] ; push ss ; push di (operand temp)
+        <src arm> <index> <count> ; call far str_copy_fn
+        call far str_append (bare)
+
+    The destination is the chain's open temp, implicit (the
+    caller threads it from its own definer). The source arm
+    takes every copyfn-definer shape, including the scaled
+    frame-array element; the count takes the shared
+    index/count words, including the element length byte.
+    Returns the copyfn inputs, the operand temp depth, and
+    the byte length. Any relocated instruction stays bytes.
+    """
+    try:
+        got = str_expr_def(insns, index, helpers)
+    except Exception:
+        return None
+    if got is None or got[0] != "copyfn":
+        return None
+    _, temp, inputs, deflen = got
+    pos = _adv_chain(insns, index, deflen)
+    if pos is None or pos >= len(insns):
+        return None
+    append = insns[pos]
+    if append.mnemonic != "lcall" or append.far_call is None:
+        return None
+    found = helpers.get(append.far_call[1])
+    if found is None or found.name != "str_append":
+        return None
+    length = deflen + len(append.raw)
+    return inputs, temp, length
+
+
 def str_expr_append_calldef(
         insns: List[Insn], index: int, span_starts: Set[int],
         ret_plus: Dict[int, int], helpers: Dict[int, HelperShape],
@@ -2660,8 +2811,10 @@ def str_expr_chain(insns: List[Insn], index: int,
     its literals otherwise). Parts list the rendered inputs
     in order: ("src", kind, val), ("copyfn", src, idx, cnt),
     ("char", space, ident, adjust),
-    ("callsrc", target, args), and ("table", space, id, adjust,
-    factor, base) tuples.
+    ("callsrc", target, args), ("tcopyfn", src, idx, cnt, temp),
+    and ("table", space, id, adjust, factor, base) tuples.
+    A threaded Copy operand (see str_expr_threaded_copyfn)
+    rides along like the threaded char one.
     """
     try:
         got = str_expr_def(insns, index, helpers)
@@ -2698,6 +2851,18 @@ def str_expr_chain(insns: List[Insn], index: int,
                 if pos is None:
                     return None
                 parts.append(("threaded",) + part + (_temp,))
+                continue
+            try:
+                tgot = str_expr_threaded_copyfn(insns, pos,
+                                                helpers)
+            except Exception:
+                tgot = None
+            if tgot is not None:
+                (src, idx, cnt), _temp, alen = tgot
+                pos = _adv_chain(insns, pos, alen)
+                if pos is None:
+                    return None
+                parts.append(("tcopyfn", src, idx, cnt, _temp))
                 continue
         if got is None and span_starts is not None and ret_plus:
             try:

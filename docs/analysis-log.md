@@ -10727,3 +10727,21 @@ and (25, 0) throughout and are omitted.
   middle stay raw. Raw bundle 0A84 census 18 -> 17;
   slow OTCHLAN/BOMBKI link gates green; fast suite green
   (new pin test_main_looptop_copy_chain).
+- Threaded Copy chain 2026-10-29 (vision
+  vision_chainthreaded.md). PREFIX_04 659/717 lower
+  `G := G + Copy(FElem, 3, Length(FElem))` as a `str_copy`-
+  opened chain with the Copy result threaded through a bare
+  append; probes T1-T4 in probes/py/threadcopy_probe.py pin
+  the definer, the copyfn-into-temp, the bare append, and
+  the assignback on stock 7.0 and 7.01 (7.0 core epilogues
+  match the game: `str_copy` keeps its dest slot with
+  `retf 4`, so the game's explicit accumulator temp is the
+  same protocol, not a new core). New `_indexed_length_arg`
+  reads the count at the element's own length byte,
+  `str_expr_def` takes the scaled frame-array source, and
+  `str_expr_threaded_copyfn` plus the `tcopyfn` row part
+  render `Copy(...)` with Concat spelling per the threaded
+  temp geometry. Converts both twins (raw bundle 0A84 census
+  17 -> 15); slow OTCHLAN/BOMBKI link gates green; fast
+  suite green (new pin test_main_threaded_copy_chain).
+  Smoke: BOMBKI --only-main 7.4s.

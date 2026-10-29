@@ -1,0 +1,113 @@
+"""Threaded Copy-operand chain codegen (TP 7.01).
+
+Context: OTCHLAN PREFIX_04 659/717 twins lower
+`G := G + Copy(FElem, 3, Length(FElem))` as a `str_copy`-opened
+chain whose second operand is a Copy-function result threaded
+through a bare append (vision_chainthreaded.md): the Copy
+writes its own scratch temp, the bare append consumes the
+result pointer, the assignback closes the accumulator. The
+count rides the source element's own length byte.
+Cases (globals; A: local array[1..14] of string[8]):
+  T1  D := S + Copy(F, 3, Length(F)) (open strings)
+  T2  D := S + Copy(F, 3, 5) (constant-count control)
+  T3  D := S + Copy(A[I], 3, Length(A[I])) (frame-array source)
+  T4  GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I])) (the 659 shape)
+  T5  D := Copy(A[I], 3, Length(A[I])) alone (576-family control)
+For each build prints the core calls plus the raw bytes from
+the chain opener through the assignback.
+Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/threadcopy_probe.py
+"""
+import sys
+sys.path.insert(0, "tests")
+from tpdecomp import dosbox
+from tpdecomp.mz import parse_mz, main_segment
+from tpdecomp.disasm import disassemble
+from tpdecomp.helpers import shape_offsets
+
+TEMPLATE = """program %s;
+%s
+begin
+  %s
+end.
+"""
+
+PREFIX = """var D, S, F: string;
+var GA: array[1..5] of string[70]; GI: Byte;
+procedure P;
+var A: array[1..14] of string[8]; I: Byte;
+begin
+  %s
+end;
+"""
+
+CASES = {
+    "T1": "D := S + Copy(F, 3, Length(F));",
+    "T2": "D := S + Copy(F, 3, 5);",
+    "T3": "D := S + Copy(A[I], 3, Length(A[I]));",
+    "T4": "GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I]));",
+    "T5": "D := Copy(A[I], 3, Length(A[I]));",
+}
+
+MAIN = "  S := 'abcdefgh'; F := 'xy'; GI := 3; P;"
+
+
+def show(name, exe):
+    mz = parse_mz(exe)
+    lo, hi = main_segment(mz)
+    seg = bytes(mz.image[lo:hi])
+    body = list(disassemble(seg, 0, set()))
+    calls = [i for i in body if i.far_call is not None]
+    system_seg = max({i.far_call[0] for i in calls},
+                     key=lambda seg_: sum(1 for i in calls
+                                          if i.far_call[0] == seg_))
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        bytes(mz.image[system_seg * 16:bounds[system_seg] * 16]))
+    kinds = []
+    for n, ins in enumerate(body):
+        if ins.mnemonic != "lcall" or ins.far_call is None:
+            continue
+        shape = helpers.get(ins.far_call[1])
+        kinds.append((ins.addr, shape.name if shape else "?"))
+    print(name, "cores:", [(hex(a), k) for a, k in kinds
+                           if k.startswith(("str_", "concat"))])
+    # raw window: from first str_copy through the str_insert tail
+    first = next((n for n, ins in enumerate(body)
+                  if ins.mnemonic == "lcall" and ins.far_call is not None
+                  and getattr(helpers.get(ins.far_call[1]), "name", "")
+                  == "str_copy"), None)
+    last = next((n for n in range(len(body) - 1, -1, -1)
+                 if body[n].mnemonic == "lcall"
+                 and body[n].far_call is not None
+                 and getattr(helpers.get(body[n].far_call[1]), "name", "")
+                 == "str_insert"), None)
+    if first is None or last is None:
+        print(name, "NO CHAIN FOUND")
+        return
+    # back up to the opener temp arm (up to 3 insns before)
+    first = max(0, first - 3)
+    for ins in body[first:last + 1]:
+        extra = ""
+        if ins.mnemonic == "lcall" and ins.far_call is not None:
+            shape = helpers.get(ins.far_call[1])
+            extra = " << " + (shape.name if shape else "?")
+        print(name, hex(ins.addr), ins.mnemonic,
+              (ins.op_str or ""), ins.raw.hex(), extra)
+    print(name, "------")
+
+
+if __name__ == "__main__":
+    srcs = {}
+    for name, stmt in CASES.items():
+        srcs[name] = TEMPLATE % (name, PREFIX % stmt, MAIN)
+    out = dosbox.compile_all("7.01", srcs)
+    good = True
+    for name in CASES:
+        if name + ".EXE" not in out:
+            log = out.get(name + ".LOG", b"").decode("latin1").strip()
+            lines = log.splitlines()
+            print(name, "FAILED:", lines[-3:] if lines else "?")
+            good = False
+            continue
+        show(name, out[name + ".EXE"])
+    sys.exit(0 if good else 1)

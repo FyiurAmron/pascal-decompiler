@@ -14341,6 +14341,24 @@ def test_main_looptop_copy_chain(otchlan_bundle):
     assert "    L512 := Copy(A0, Length(A0), 1);" in text
 
 
+def test_main_threaded_copy_chain(otchlan_bundle):
+    """Copy operands threaded through a bare append render as Concat.
+
+    A `str_copy`-opened chain whose second operand is a Copy
+    result in its own scratch temp (probes T1-T4 in
+    probes/py/threadcopy_probe.py pin the definer, the
+    copyfn-into-temp, the bare append, and the assignback):
+    the temp geometry spells Concat like a threaded char
+    operand. OTCHLAN PREFIX_04 rebuilds two table elements
+    this way, one over a stride-9 frame array.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("  G1270[L1].F0000 := Concat(G1270[L1].F0000, "
+            "Copy(L692[L3], 3, Length(L692[L3])));" in text)
+    assert ("  G1270[L1].F0000 := Concat(G1270[L1].F0000, "
+            "Copy(L65E[L2], 2, Length(L65E[L2])));" in text)
+
+
 def test_unit_byte_for_loops_keep_their_limit_temp(otchlan_bundle):
     """Frame-local Byte-counter loops over Length(S) render as `for`.
 

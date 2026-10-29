@@ -3656,7 +3656,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return entry[0]
         if kind == "adj":
             space, ident, adjust, cell = val
-            if space == "local":
+            if space == "farray":
+                # An element length byte at a scaled frame-array
+                # address spells that element's Length (probes
+                # T3/T4 in probes/py/threadcopy_probe.py) - only
+                # as a Copy count with length_ok, mirroring the
+                # plain Length spelling below.
+                if not length_ok or cell != "byte":
+                    return None
+                elem = _frame_array_element(ctx, *ident)
+                if elem is None:
+                    return None
+                name = f"Length({elem})"
+            elif space == "local":
                 entry = ctx.frame_locals.get(ident)
                 if entry is None or entry[1] != cell:
                     if not length_ok or cell != "byte":
@@ -4332,6 +4344,32 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     # part, not a (kind, value) arm: its value
                     # is the whole field tuple.
                     src_text = _ptr_table_text(ctx, src)
+                elif src[0] == "farray":
+                    # A scaled frame string-array element
+                    # (probe T3 in probes/py/threadcopy_probe.py).
+                    src_text = _frame_array_element(ctx, *src[1])
+                else:
+                    src_text = _str_src_text(src[0], src[1])
+                idx_text = _index_text(idx[0], idx[1], length_ok=True)
+                cnt_text = _index_text(cnt[0], cnt[1], length_ok=True)
+                if src_text is None or idx_text is None \
+                        or cnt_text is None:
+                    return "next"
+                rendered.append(
+                    f"Copy({src_text}, {idx_text}, {cnt_text})")
+            elif part[0] == "tcopyfn":
+                # A Copy result threaded through a bare append
+                # (probe T4 in probes/py/threadcopy_probe.py):
+                # renders exactly like the defining Copy, while
+                # the operand temp rides the geometry checks
+                # below like a threaded char operand.
+                _, src, idx, cnt, _temp = part
+                if src[0] == "table":
+                    src_text = _table_source_text(ctx, src)
+                elif src[0] == "ptable":
+                    src_text = _ptr_table_text(ctx, src)
+                elif src[0] == "farray":
+                    src_text = _frame_array_element(ctx, *src[1])
                 else:
                     src_text = _str_src_text(src[0], src[1])
                 idx_text = _index_text(idx[0], idx[1], length_ok=True)
@@ -4411,9 +4449,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     deeper = True
         threaded_concat = any(part[0] == "threaded" and part[5] > temp
                               for part in parts)
+        tcopy_concat = any(part[0] == "tcopyfn" and part[4] > temp
+                           for part in parts)
         if deeper and len(rendered) > 1:
             expr = f"Concat({', '.join(rendered)})"
-        elif threaded_concat:
+        elif threaded_concat or tcopy_concat:
             expr = f"Concat({', '.join(rendered)})"
         statement = f"  {dest} := {expr};"
         if len(statement) > _STATEMENT_CAP:
@@ -4433,6 +4473,24 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             # spelling puts the operand above instead, which
             # no proven game site shows yet - those stay raw.
             _, _, _, _, _, otemp = part
+            if otemp <= temp:
+                return "next"
+            if not _temp_scratch_free(otemp, stop) \
+                    and not _temp_dead_slot(otemp, pos, stop):
+                return "next"
+            if otemp != ctx.sub_sp - 256 * (level - 2) - 2 \
+                    and otemp != ctx.sub_sp - 256 * (level - 2):
+                return "next"
+            ctx.chain_temps.append((otemp, level - 1))
+        for part in parts:
+            if part[0] != "tcopyfn":
+                continue
+            # A threaded Copy operand lands exactly like a
+            # threaded char one (probes T1-T4 in
+            # probes/py/threadcopy_probe.py): scratch, one
+            # level below the accumulator, spelling Concat
+            # when deeper than it.
+            _, _, _, _, otemp = part
             if otemp <= temp:
                 return "next"
             if not _temp_scratch_free(otemp, stop) \
@@ -12707,7 +12765,8 @@ def _string_chain_levels(parts: Sequence[Tuple]) -> int:
     """
     calls = sum(1 for part in parts
                 if part and part[0] in ("call", "callsrc", "copyfn",
-                                        "char", "threaded"))
+                                        "char", "threaded",
+                                        "tcopyfn"))
     if not calls and len(parts) <= 1:
         return 0
     extra = 0 if parts and parts[0][0] in ("call", "callsrc",
