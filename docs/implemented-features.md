@@ -1315,6 +1315,15 @@ OTCHLAN renders `TPD_CODE_PREFIX_03(L65E[L2])`,
 `TPD0D57.TPDR0D57(L65E[L2])`; a `var string` slot still
 declines a sized element (probe varstr_probe.py).
 
+## Frame string-array elements as bounded-copy sources (TP 7.0)
+
+`lea_str_assign` takes the same `frame_array_arm` plus
+its `push ss ; push di` as a far source arm (`farray`,
+probe farraydst_probe.py), and the row names it through
+the carved array via `_frame_array_element`. OTCHLAN
+renders `L332 := L65E[L2]` (a plain pair whose
+`str_insert` core carries the element source).
+
 ## Frame-string evidence (TP 7.0)
 
 Open-string candidacy takes an FF-maxlen bounded copy

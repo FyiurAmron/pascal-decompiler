@@ -10609,3 +10609,15 @@ and (25, 0) throughout and are omitted.
   Converts 17C6's table-assign sites. The 0D57 0x167A sites
   decline on the missing stride-104 layout (record/table
   inference from the new uses is future work).
+- Frame-array bounded-copy source 2026-10-29. Probe
+  farraydst_probe.py (FA1) pins `Copy(A[I], S, 8)`: the element
+  arm (`frame_array_arm`: index load, widen, stride, mul,
+  `mov di, ax`, folded lea) plus `push ss ; push di` feeds the
+  `str_insert` call after the `str_copy_fn` temp takes the Copy
+  arguments. `lea_str_assign` takes the element as a far source
+  arm (`farray`, proven by the probe) and the row names it
+  through the carved array via `_frame_array_element` (like the
+  call-arg row). Converts the game PREFIX_04
+  `L332 := L65E[L2]` site (a plain pair whose core carries the
+  element source). OTCHLAN main 0A84 26 -> 25; all linked
+  segments exact, fast suite green.

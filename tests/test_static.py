@@ -14683,3 +14683,53 @@ def test_otchlan_main_names_linked_low_tables(otchlan_bundle):
     assert "TPDLOW" in uses.removeprefix("uses ").rstrip(";").split(", ")
     assert "TPDLOW.Low.K0000[" in text
     assert "TPDLOW.Low.K005B[" in text
+
+
+def test_lea_str_assign_frame_array_source():
+    """A scaled frame-array element feeds a bounded copy's source arm.
+
+    `lea_str_assign` takes a `frame_array_arm` plus its
+    `push ss ; push di` as a far arm (probe farraydst_probe.py:
+    `Copy(A[I], ...)` lowers the element arm like the
+    ReadLn/Write shapes). The game PREFIX_04 site converts
+    `L332 := L65E[L2]` (a plain pair whose str_insert core
+    carries the element source).
+    """
+    from tpdecomp.disasm import Insn, frame_array_arm, lea_str_assign
+    from tpdecomp.helpers import HelperShape
+    helpers = {0xA84: HelperShape("str_insert", 10, False, "")}
+    arm = [Insn(0x5D2, bytes.fromhex("8a46fe"), "mov",
+                "al, byte ptr [bp - 2]"),
+           Insn(0x5D5, b"\x30\xe4", "xor", "ah, ah"),
+           Insn(0x5D6, bytes.fromhex("ba5100"), "mov", "dx, 0x51"),
+           Insn(0x5D9, bytes.fromhex("f7e2"), "mul", "dx"),
+           Insn(0x5DB, bytes.fromhex("8bf8"), "mov", "di, ax"),
+           Insn(0x5DD, bytes.fromhex("8dbb51f9"), "lea",
+                "di, [bp + di - 0x6af]"),
+           Insn(0x5E1, b"\x16", "push", "ss"),
+           Insn(0x5E2, b"\x57", "push", "di")]
+    assert frame_array_arm(arm, 0) == (0x6AF, 0x51, ("local", 2), 6)
+    dest = [Insn(0x5E3, bytes.fromhex("8dbeccfe"), "lea",
+                 "di, [bp - 0x134]"),
+            Insn(0x5E7, b"\x16", "push", "ss"),
+            Insn(0x5E8, b"\x57", "push", "di")]
+    tail = [Insn(0x5E9, bytes.fromhex("b85000"), "mov", "ax, 0x50"),
+            Insn(0x5EC, b"\x50", "push", "ax"),
+            Insn(0x5ED, bytes.fromhex("9a840aae1b"), "lcall",
+                 "0x1bae, 0xa84", reloc=True, far_call=(0x1BAE, 0xA84))]
+    got = lea_str_assign(arm + dest + tail, 0, helpers)
+    assert got is not None
+    assert got[0] == "farray" and got[2] == "lea"
+    assert got[4] == 0x50
+
+
+def test_frame_array_copy_source_renders_element(otchlan_bundle):
+    """The game PREFIX_04 bounded copy renders its element source.
+
+    The `str_insert` core at main line 575 carries the folded
+    `L65E[L2]` source; the row names it through the carved
+    array, so the committed statement reads
+    `L332 := L65E[L2]` (probe farraydst_probe.py).
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  L332 := L65E[L2];" in main

@@ -36,10 +36,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
     the immediate-first-mul uses; folded `[di+0x16DF]` word
     consumer exists, element evidence pending).
   - Main PREFIX_04/09 sites read folded frame-array elements
-    (`lea di, [bp+di-D]`): blocked on a frame-array source
+    (`lea di, [bp+di-D]`): converted via a frame-array source
     arm in `lea_str_assign` plus row rendering (matcher
-    `frame_array_arm` already matches; probe framearray_probe.py
-    pins the shape).
+    `frame_array_arm`, probe farraydst_probe.py; converts the
+    PREFIX_04 `L332 := L65E[L2]` site, 26 -> 25 main sites).
   - The chain tails and unshaped sites wait on the near-shell
     frame partitions and their destination capacities; the
     plain pairs are frame->global, frame->ptr, 2 main-body

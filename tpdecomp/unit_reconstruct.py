@@ -5257,6 +5257,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             source = _far_string_param(ctx, src)
             if source is None:
                 return "next"
+        elif src_kind == "farray":
+            # A scaled frame-array element source (probe
+            # farraydst_probe.py): name it through the carved
+            # array like the call-arg row does.
+            folded, stride, counter = src
+            source = _frame_array_element(ctx, folded, stride,
+                                          counter)
+            if source is None:
+                return "next"
         else:
             resolved = _frame_string(src)
             if resolved is None:

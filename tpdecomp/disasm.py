@@ -1388,37 +1388,58 @@ def lea_str_assign(insns: List[Insn], index: int,
             if got is not None:
                 arms.append(("lea", got[0]))
                 pos += 3
-            elif first.mnemonic == "les" and not first.reloc \
-                    and first.raw[:2] == b"\xc4\x7e" \
-                    and len(first.raw) == 3 \
-                    and second.raw == b"\x06" and not second.reloc \
-                    and third.raw == b"\x57" and not third.reloc:
-                # A far `var string` parameter arm.
-                depth = int.from_bytes(first.raw[2:3], "little",
-                                       signed=True)
-                if depth <= 0:
-                    return None
-                arms.append(("ptr", depth))
-                pos += 3
             else:
-                # A pointer table field is a far destination
-                # arm (`Tab[I]^.Name := local`).
-                push = ptr_table_push_arm(insns, pos)
-                if push is None:
-                    # A scaled table element is a far source
-                    # arm (`L := Tab[I]`); the table layout
-                    # and counter name resolve at the row.
-                    table = str_table_arm(insns[pos:], 0)
-                    if table is None:
+                # A scaled frame string-array element is a far
+                # arm (`A[I] := ...`, probe farraydst_probe.py):
+                # the element address plus `push ss ; push di`.
+                try:
+                    element = frame_array_arm(insns, pos)
+                except Exception:
+                    element = None
+                if element is not None:
+                    folded, stride, counter, arm_len = element
+                    arms.append(("farray",
+                                 (folded, stride, counter)))
+                    pos += arm_len
+                    if pos + 2 > len(insns):
                         return None
-                    part, armlen = table
-                    arms.append(("table", part))
+                    push_ss, push_di = insns[pos:pos + 2]
+                    if push_ss.reloc or push_ss.raw != b"\x16" \
+                            or push_di.reloc \
+                            or push_di.raw != b"\x57":
+                        return None
+                    pos += 2
+                elif first.mnemonic == "les" and not first.reloc \
+                        and first.raw[:2] == b"\xc4\x7e" \
+                        and len(first.raw) == 3 \
+                        and second.raw == b"\x06" and not second.reloc \
+                        and third.raw == b"\x57" and not third.reloc:
+                    # A far `var string` parameter arm.
+                    depth = int.from_bytes(first.raw[2:3], "little",
+                                           signed=True)
+                    if depth <= 0:
+                        return None
+                    arms.append(("ptr", depth))
+                    pos += 3
+                else:
+                    # A pointer table field is a far destination
+                    # arm (`Tab[I]^.Name := local`).
+                    push = ptr_table_push_arm(insns, pos)
+                    if push is None:
+                        # A scaled table element is a far source
+                        # arm (`L := Tab[I]`); the table layout
+                        # and counter name resolve at the row.
+                        table = str_table_arm(insns[pos:], 0)
+                        if table is None:
+                            return None
+                        part, armlen = table
+                        arms.append(("table", part))
+                        pos += armlen
+                        continue
+                    part, field, armlen = push
+                    arms.append(("ptable",
+                                 ("ptable",) + part[1:] + (field,)))
                     pos += armlen
-                    continue
-                part, field, armlen = push
-                arms.append(("ptable",
-                             ("ptable",) + part[1:] + (field,)))
-                pos += armlen
     if all(kind not in ("lea", "ptr") for kind, _ in arms):
         return None
     if pos + 3 > len(insns):
@@ -1440,8 +1461,10 @@ def lea_str_assign(insns: List[Insn], index: int,
     if all(kind not in ("lea", "ptr") for kind, _ in arms):
         # All-near shapes belong to str_const_assign (and a
         # future var-to-var row, probe T2 in
-        # probes/py/strstmt_probe.py).
-        return None
+        # probes/py/strstmt_probe.py). A frame-array element
+        # is frame-tier (probe farraydst_probe.py).
+        if all(kind != "farray" for kind, _ in arms):
+            return None
     return src_kind, src, dst_kind, dst, maxlen, length
 
 
