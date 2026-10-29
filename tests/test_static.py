@@ -6946,7 +6946,7 @@ def test_frame_array_elements_as_call_args(otchlan_bundle):
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "  TPD_CODE_PREFIX_03(L65E[L2]);" in main
     assert "  TPD_CODE_PREFIX_02(L65E[L2]);" in main
-    assert "  TPD0D57.TPDR0D57(L65E[L2]);" in main
+    assert "  TPD0D57.P65FA(L65E[L2]);" in main
 
 
 def test_folded_string_table_rows(otchlan_bundle):
@@ -9378,7 +9378,9 @@ def test_val_rows_convert_unit_sites(otchlan_bundle):
     The four decoded units carry 45 Val sites; 42 render as Pascal
     and the three whose source is an unnamed temp stay raw.
     The main's pre-entry shell TPD_CODE_PREFIX_02 adds its own Val
-    once the shell splices (see test_str_chain_arg_call_rows).
+    once the shell splices (see test_str_chain_arg_call_rows);
+    the converted PREFIX_03 function shell adds a tenth Val
+    (Val(L280, L282, G02F8)).
     The code variables are carved out of filler gaps by the Val
     evidence (see code_val_evidence), so the host block declares
     them next to their neighbours without moving any byte.
@@ -9390,7 +9392,7 @@ def test_val_rows_convert_unit_sites(otchlan_bundle):
     assert otchlan_bundle["TPD13ED.PAS"].count("Val(") == 4
     assert "1299h" not in otchlan_bundle["TPD13ED.PAS"]
     assert otchlan_bundle["TPD17C6.PAS"].count("Val(") == 4
-    assert main.count("Val(") == 9
+    assert main.count("Val(") == 10
     assert "G2D38: Integer; { ds:2D38h }" in host
     assert "G3740: Integer; { ds:3740h }" in host
     assert "G4578: Integer; { ds:4578h }" in host
@@ -13221,9 +13223,9 @@ def test_splice_records_param_headers():
     """The splice returns headers for parameterized spans.
 
     A sized candidate with recovered slots splices and
-    records its `(params)` text keyed by span start; a
-    candidate with no recovered slots still declines, so
-    zero-parameter wrappers never feed `[bp+N]`.
+    records its `(params)` text plus result type keyed by
+    span start; a candidate with no recovered slots still
+    declines, so zero-parameter wrappers never feed `[bp+N]`.
     """
     from tpdecomp.reconstruct import ParamSlot, _Line, _splice_pre_entry_unit_spans
     from tpdecomp.unit_reconstruct import PreEntrySpan
@@ -13241,7 +13243,7 @@ def test_splice_records_param_headers():
     applied, headers, bases = _splice_pre_entry_unit_spans(
         data, groups, {0: 0}, [candidate])
     assert applied == {0}
-    assert headers == {0: "(A0: Word)"}
+    assert headers == {0: ("(A0: Word)", None)}
     assert bases == {0: 0}
     groups = [[_Line("{ head }")] + body]
     applied, headers, bases = _splice_pre_entry_unit_spans(
@@ -14251,13 +14253,18 @@ def test_unfused_numeric_twins_stay_asm(otchlan_bundle):
 def test_every_recovered_ret_n_span_owns_its_header(otchlan_bundle):
     """All 21 recovered `ret N` spans of the OTCHLAN main cut.
 
-    A jump to a span's `pop bp` (40B0's `jle 4856`) needs no
-    exclusion: the dropped raw `5D` leaves its label on TPC's own.
+    Twenty stay procedures; PREFIX_03 converts as a Boolean
+    function (see test_one_sided_boolean_result_declares_function),
+    so its header spells `function`. A jump to a span's
+    `pop bp` (40B0's `jle 4856`) needs no exclusion: the
+    dropped raw `5D` leaves its label on TPC's own.
     """
     import re
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert len(re.findall(r"^procedure TPD_CODE_PREFIX_[0-9A-F]{2}\(",
-                          text, re.M)) == 21
+                          text, re.M)) == 20
+    assert len(re.findall(r"^function TPD_CODE_PREFIX_[0-9A-F]{2}\(",
+                          text, re.M)) == 1
 
 
 def test_string_or_chains_render_as_one_if(otchlan_bundle):
@@ -14338,10 +14345,13 @@ def test_one_sided_boolean_result_declares_function(otchlan_bundle):
     TPC lays the result word above the value-string copy either way
     (probe FRBT in probes/py/funcreload_probe.py), so OTCHLAN
     0D57:6710 (`if L <> 0 then F := True`) copies its string to
-    [bp-102h], not [bp-100h].
+    [bp-102h], not [bp-100h]. The converted main call makes
+    6710 the least-referenced entry, so the segment-base alias
+    (see _alias_unit_base_publics) renames it to TPDR0D57; the
+    Boolean function header rides the alias.
     """
     text = otchlan_bundle["TPD0D57.PAS"]
-    assert "function P6710(A0: string): Boolean;" in text
+    assert "function TPDR0D57(A0: string): Boolean;" in text
 
 
 def test_unit_local_for_loops_keep_their_limit_temp(otchlan_bundle):

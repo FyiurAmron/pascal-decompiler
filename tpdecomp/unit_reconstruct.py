@@ -183,8 +183,13 @@ class PreEntrySpan:
                                 # this module needs no runtime import
     # Whole-shell conversion (see scan_pre_entry_spans): TPC rebuilds
     # the frame from the header and the declared locals, so `lines`
-    # hold the body only. (needs StackCheck, header text, var decls).
-    shell: Optional[Tuple[bool, str, Tuple[Tuple[str, str, int], ...]]] = None
+    # hold the body only. (needs StackCheck, header text, var
+    # decls, result type or None). A scalar function shell
+    # regenerates its teardown reload from the header alone
+    # (probe F1 in probes/py/funcshell_probe.py); result stores
+    # pool as BASM until a result row names them.
+    shell: Optional[Tuple[bool, str, Tuple[Tuple[str, str, int], ...],
+                           Optional[str]]] = None
 
 
 @dataclass(frozen=True)
@@ -10490,7 +10495,8 @@ def scan_pre_entry_spans(
                 # converted statement needs (OTCHLAN 013A:
                 # `G15DA := G15DA + L282` at bp-21Eh rebuilds at
                 # bp-31Eh), the shell stays in its raw wrapper.
-                if not isinstance(conv, str) and conv.funct is None \
+                if not isinstance(conv, str) \
+                        and conv.funct in (None, "Word", "Boolean") \
                         and _chain_temps_land(conv.ctx, sub_sp):
                     out.append(PreEntrySpan(
                         start, end, run_start, tuple(run),
@@ -10498,7 +10504,7 @@ def scan_pre_entry_spans(
                         tuple(sorted(conv.pascal_labels.items())),
                         False, bool(frame.params), shell_slots,
                         (needs, param_decl_text(shell_slots),
-                         tuple(conv.var_decls))))
+                         tuple(conv.var_decls), conv.funct)))
                     continue
         # The one per-span path physical units use (convert_span),
         # inside the main wrapper's raw frame: the frame books see

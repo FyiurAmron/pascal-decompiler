@@ -10802,3 +10802,38 @@ and (25, 0) throughout and are omitted.
   overlap-veto the honest 0x457B string table (11, 31).
   The restored 0A41 WriteStr loop adds `goto L0F69`
   (gotos 91 -> 92); units at 0; BOMBKI still byte-perfect.
+- PREFIX_03 function shell 2026-10-29 (vision
+  vision_funcshell.md, probes F1-F5 in
+  probes/py/funcshell_probe.py). The 0399 shell converts but
+  reports funct Boolean (probed 0/1-store plus `mov al,
+  [bp-1]` teardown idiom), which the whole-shell gate
+  declined. The shell partition already named everything
+  needed (value-string temp 256 bytes, result word above it,
+  `L280: string[20]`, `L282: Word`, hidden Copy level at the
+  frame bottom); only the `conv.funct is None` gate and the
+  hardcoded `procedure` header blocked it. F1 compiles the
+  hypothesized `function F(A0: string): Boolean` with a
+  string[20] plus Word local and reproduces the game frame
+  byte for byte (`sub sp, 21Ah`, value-temp copy loop to
+  [bp-102h], `mov byte [bp-1], 0/1` stores, `mov al,
+  [bp-1]` teardown, `ret 4`); F2-F5 perturb procedure vs
+  function, const vs value param, Word result, and no
+  locals (0x218/0x118/0x21A/0x202), pinning the frame math.
+  Whole-shell conversion now takes scalar function shells:
+  funct rides the shell tuple into a `function ...: Boolean`
+  / `: Word` header, TPC regenerates the teardown reload
+  from the header, and result stores pool as BASM until a
+  result row names them. Converts both 0399
+  `L280 := Copy(...)` tails (raw 0A84 census 10 -> 8).
+  The converted `TPD0D57.P6710(L280)` call moves the
+  segment-base alias from 65FA to 6710 (least-referenced
+  entry wins the tie; caller rewrites to the alias), so
+  five pins follow the move: the Boolean header now reads
+  `function TPDR0D57(A0: string): Boolean;`, the header
+  census counts 20 procedures plus 1 function, the frame
+  array call reads `TPD0D57.P65FA(L65E[L2]);`, the splice
+  headers record `(decl, funct)` tuples, and the main Val
+  count rises 9 -> 10. Suite 446 passed; OTCHLAN/BOMBKI
+  link gates green. Smoke: BOMBKI --only-main 7.3s
+  (baseline 7.4s), OTCHLAN --only-main 14.4s (baseline
+  15.9s), no slowdown.

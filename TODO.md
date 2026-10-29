@@ -15,19 +15,18 @@ Behavior should be documented in: `docs/implemented-features.md`.
   model and the soft-abort retry, then retire the main-only rows one
   by one against the per-segment metrics.
 - Convert the unspliced pre-entry shells that own raw 0A84 sites
-  (PREFIX_03 at 0399h, PREFIX_1E/1F/22/23/26 shells, and the five
+  (PREFIX_1E/1F/22/23/26 shells, and the five
   body-chunk sites near lines 8422-8849): their frames are not
   modeled yet, so the unit rows never run there. Blocked on the
   item above.
-- Convert OTCHLAN 0399 (a Boolean function: its teardown reloads
-  AL after 0/1 stores, so no procedure wrapper can take it),
-  13E0 (run owned elsewhere), and BOMBKI 073C (run owned
-  elsewhere) and 36F4 (dualmov direction-bit moves plus the
-  cost gate).
+- Convert OTCHLAN 13E0 (run owned elsewhere), and BOMBKI 073C
+  (run owned elsewhere) and 36F4 (dualmov direction-bit moves
+  plus the cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 10 sites
-  left (0 in 0D57, 7 in main PREFIX_03/22/26
-  shells plus 3 main-body literal arms; probes
+- Finish the `str_insert` (0A84h bounded-copy) family: 8 sites
+  left (0 in 0D57, 1 in main PREFIX_22 plus 7 in main PREFIX_26
+  (was 10: PREFIX_03 pair converted with the function shell);
+  probes
   immfirst_probe.py, addadj_probe.py,
   tablesrc_probe.py for the index and source spellings in
   `str_table_arm`, `sweep_table_uses` and `lea_str_assign`;
@@ -102,6 +101,20 @@ Behavior should be documented in: `docs/implemented-features.md`.
     loop-back edge landing on the chain's first byte, like a
     then-entry. Converts `L512 := Copy(A0, Length(A0), 1)`
     (18 -> 17 main sites).
+  - PREFIX_03 function shell converted (vision
+    vision_funcshell.md, probes F1-F5 in
+    probes/py/funcshell_probe.py): whole-shell conversion
+    now takes scalar function shells (`function ...: Boolean`
+    / `: Word`), with the result type riding the shell tuple
+    into the `function` header; TPC regenerates the teardown
+    reload from the header while result stores pool as BASM.
+    F1 reproduces the 0399 frame byte for byte (`sub sp,
+    21Ah`, value-temp copy to [bp-102h], result word above it,
+    hidden Copy level at the frame bottom, `ret 4`). Converts
+    both `L280 := Copy(...)` tails (10 -> 8 main sites). The
+    converted `TPD0D57.P6710(L280)` call moves the
+    segment-base alias from 65FA to 6710 (least-referenced
+    entry; callers rewrite to the alias).
   - The 3 main-body sites (8787, 8812, 8835) name the record
     pool ahead of the main code (vision vision_mainpool.md):
     all 59 main-block `mov di, imm ; push cs` namers point at

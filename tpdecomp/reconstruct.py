@@ -6086,7 +6086,7 @@ def _asm_groups_once(data: bytes,
         plain_spans, code_units, unit_entries) if split.pre_entry else []
     pre_param_ends: FrozenSet[int] = frozenset()
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
-    pre_headers: Dict[int, str] = {}
+    pre_headers: Dict[int, Tuple[str, Optional[str]]] = {}
     pre_bases: Dict[int, int] = {}
     # The main program's procedures render through the unit renderer
     # (scan_pre_entry_spans, _splice_pre_entry_unit_spans) wherever it
@@ -6212,8 +6212,8 @@ def _asm_groups_once(data: bytes,
         if min(lows) != start:
             uncut.add(start)
         else:
-            pre_headers[start] = param_decl_text(
-                pre_recovered[start][0], True)
+            pre_headers[start] = (param_decl_text(
+                pre_recovered[start][0], True), None)
     if uncut:
         raise _UncutParam(uncut)
     # The body is built after the pieces so its calls to a piece's
@@ -9952,7 +9952,8 @@ def _splice_cost_le(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
 def _splice_pre_entry_unit_spans(
         data: bytes, groups: List[List[_Line]], entries: Dict[int, int],
         spans, cut_starts: FrozenSet[int] = frozenset(),
-        ) -> Tuple[Set[int], Dict[int, str], Dict[int, int]]:
+        ) -> Tuple[Set[int], Dict[int, Tuple[str, Optional[str]]],
+                       Dict[int, int]]:
     """Replace eligible raw near-span bodies with unit-backend output.
 
     `spans` comes from ``unit_reconstruct.scan_pre_entry_spans``.  The
@@ -9965,10 +9966,11 @@ def _splice_pre_entry_unit_spans(
     the established pre-entry path untouched.
 
     Returns (applied, headers, bases): `applied` the spliced span
-    starts, `headers` span start -> `(params)` declaration text
-    for spliced parameterized spans (see param_decl_text),
-    whose wrapper procedure carries the recovered parameters
-    so TPC regenerates the callee-cleaned epilogue, and
+    starts, `headers` span start -> (`(params)` declaration
+    text, result type or None; see param_decl_text) for
+    spliced parameterized spans, whose wrapper procedure
+    carries the recovered parameters so TPC regenerates the
+    callee-cleaned epilogue, and
     `bases` piece index -> span start for spliced pieces
     (their const run drops from the lines and pools ahead of
     the code, so the procedure enters on the span itself; see
@@ -9984,7 +9986,7 @@ def _splice_pre_entry_unit_spans(
         if not located or start >= located[-1][1]:
             located.append((start, end))
     applied: Set[int] = set()
-    headers: Dict[int, str] = {}
+    headers: Dict[int, Tuple[str, Optional[str]]] = {}
     bases: Dict[int, int] = {}
     backup: Dict[int, List[_Line]] = {}
     located_starts = {start for start, _ in located}
@@ -10023,7 +10025,7 @@ def _splice_pre_entry_unit_spans(
             # the header and the declarations (probes in
             # probes/py/nearframe_probe.py). The piece must hold
             # this span and its run, nothing else.
-            needs, decl, var_decls = candidate.shell
+            needs, decl, var_decls, funct = candidate.shell
             if lo < candidate.run_start or hi > candidate.end \
                     or hi < candidate.end - 3 \
                     or any(start != candidate.start
@@ -10058,7 +10060,7 @@ def _splice_pre_entry_unit_spans(
             groups[index][:] = replacement
             applied.add(candidate.start)
             if decl:
-                headers[candidate.start] = decl
+                headers[candidate.start] = (decl, funct)
             bases[index] = candidate.start
             continue
         # The wrapper must own this literal run and this one
@@ -10223,7 +10225,7 @@ def _splice_pre_entry_unit_spans(
         groups[index][:] = replacement
         applied.add(candidate.start)
         if decl:
-            headers[candidate.start] = decl
+            headers[candidate.start] = (decl, None)
         bases[index] = candidate.start
     by_start = {c.start: c for c in spans}
     for start in list(applied):
@@ -12083,8 +12085,13 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             if needs != state:
                 out.append("{$S+}" if needs else "{$S-}")
                 state = needs
-            decl = header_of.get(index, "")
-            out.append(f"procedure TPD_CODE_PREFIX_{index:02X}{decl};")
+            decl, funct = header_of.get(index, ("", None))
+            if funct in ("Word", "Boolean"):
+                out.append(f"function TPD_CODE_PREFIX_{index:02X}"
+                           f"{decl}: {funct};")
+            else:
+                out.append(
+                    f"procedure TPD_CODE_PREFIX_{index:02X}{decl};")
             if frame is not None and frame[1]:
                 out.append("var")
                 out.extend(f"  {name}: {type_text};"
