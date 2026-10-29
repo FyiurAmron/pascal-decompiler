@@ -9329,8 +9329,8 @@ def test_real_trunc_write_rows(otchlan_bundle):
 def test_val_rows_convert_unit_sites(otchlan_bundle):
     """Val statements replace the raw Val core calls (probe val_probe).
 
-    The four decoded units carry 45 Val sites; 40 render as Pascal
-    and the five whose source is a compiler query temp stay raw.
+    The four decoded units carry 45 Val sites; 42 render as Pascal
+    and the three whose source is an unnamed temp stay raw.
     The main's pre-entry shell TPD_CODE_PREFIX_02 adds its own Val
     once the shell splices (see test_str_chain_arg_call_rows).
     The code variables are carved out of filler gaps by the Val
@@ -9343,7 +9343,7 @@ def test_val_rows_convert_unit_sites(otchlan_bundle):
     assert host.count("1299h") == 1
     assert otchlan_bundle["TPD13ED.PAS"].count("Val(") == 4
     assert "1299h" not in otchlan_bundle["TPD13ED.PAS"]
-    assert otchlan_bundle["TPD17C6.PAS"].count("Val(") == 3
+    assert otchlan_bundle["TPD17C6.PAS"].count("Val(") == 4
     assert main.count("Val(") == 9
     assert "G2D38: Integer; { ds:2D38h }" in host
     assert "G3740: Integer; { ds:3740h }" in host

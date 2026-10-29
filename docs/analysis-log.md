@@ -10698,3 +10698,19 @@ and (25, 0) throughout and are omitted.
   fast suite green (one pin 173 -> 180, all accounted).
   Smoke: BOMBKI --only-main 7.5s (was 5.8s; the extra
   matcher passes cost time).
+- String-operand frame temps name sources 2026-10-29 (vision
+  vision_srctemps.md). The two plain bounded pairs stayed raw
+  on unnamed frame-temp sources: PREFIX_23 6418 ([bp-100h]
+  -> ds:0x496A, maxlen 8) and PREFIX_26 7210 ([bp-0B00h]
+  -> ds:0xDC, maxlen 0x64). The chain matcher already
+  matched, the dests resolved, but _str_src_text declined
+  the unnamed sources. Extended sweep_string_op_depths with
+  the same exact-kind rationale: lea depths pushed as
+  bounded-copy sources (lea_str_assign), Delete dests
+  (delete_call) and Copy sources (str_expr_def copy/copyfn)
+  hold strings. This names L256 (PREFIX_23) and L2816
+  (PREFIX_26), converting `G46D0[45].F0006 := L256` and
+  `G00DC := L2816`. Raw bundle 0A84 census 20 -> 18 (15
+  shell + 3 body); one extra Val site converts in TPD17C6
+  (Delete+Val pair mirroring the pinned one, pin 3 -> 4).
+  Slow OTCHLAN/BOMBKI link gates green; fast suite green.

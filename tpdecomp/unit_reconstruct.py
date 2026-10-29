@@ -12568,14 +12568,16 @@ def sweep_string_op_depths(instructions: Sequence[Insn],
     """Frame depths used as string operands.
 
     Item 6 statement catalog. `lea` depths compared
-    through str_eq (see str_eq_cmp local sides) or written
-    through Write string groups (see write_stmt) hold
-    strings - the helper only accepts string operands, so
-    the kind is exact like any evidence kind. Capacities
-    still come only from maxlen sites; the partition
-    declares these open when their 256-byte region is
-    clean, and rows decline without a declaration instead
-    of guessing an owner.
+    through str_eq (see str_eq_cmp local sides), written
+    through Write string groups (see write_stmt), pushed as
+    bounded-copy sources (see lea_str_assign), deleted
+    through Delete (see delete_call), or copied through
+    Copy (see str_expr_def) hold strings - the helper only
+    accepts string operands, so the kind is exact like any
+    evidence kind. Capacities still come only from maxlen
+    sites; the partition declares these open when their
+    256-byte region is clean, and rows decline without a
+    declaration instead of guessing an owner.
     """
     depths: Set[int] = set()
     for pos in range(len(instructions)):
@@ -12585,6 +12587,26 @@ def sweep_string_op_depths(instructions: Sequence[Insn],
             cond = None
         if cond is not None:
             depths.add(cond[0])
+        try:
+            pair = lea_str_assign(instructions, pos, helpers)
+        except Exception:
+            pair = None
+        if pair is not None and pair[0] == "lea":
+            depths.add(pair[1])
+        try:
+            delete = delete_call(instructions, pos, helpers)
+        except Exception:
+            delete = None
+        if delete is not None and delete[0] == "lea":
+            depths.add(delete[1])
+        try:
+            opened = str_expr_def(instructions, pos, helpers)
+        except Exception:
+            opened = None
+        if opened is not None and opened[0] in ("copy", "copyfn"):
+            src = opened[2][0]
+            if src[0] == "lea":
+                depths.add(src[1])
         try:
             written = write_stmt(instructions, pos, helpers)
         except Exception:

@@ -25,8 +25,8 @@ Behavior should be documented in: `docs/implemented-features.md`.
   elsewhere) and 36F4 (dualmov direction-bit moves plus the
   cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 20 sites
-  left (0 in 0D57, 17 in main PREFIX_03/04/09/1F/22/23/26
+- Finish the `str_insert` (0A84h bounded-copy) family: 18 sites
+  left (0 in 0D57, 15 in main PREFIX_03/04/09/1F/22/26
   shells plus 3 main-body literal arms; probes
   immfirst_probe.py, addadj_probe.py,
   tablesrc_probe.py for the index and source spellings in
@@ -47,9 +47,13 @@ Behavior should be documented in: `docs/implemented-features.md`.
     `frame_array_arm`, probe farraydst_probe.py; converts the
     PREFIX_04 `L332 := L65E[L2]` site, 26 -> 25 main sites).
   - The chain tails and unshaped sites wait on the near-shell
-    frame partitions and their destination capacities; the
-    plain pairs stay raw on unnamed call-arg temps (7366
-    `[bp-0B00h]`, 6553 `[bp-100h]`).
+    frame partitions and their destination capacities; plain
+    pairs convert once their frame-temp sources evidence
+    strings (vision vision_srctemps.md): sweep_string_op_depths
+    now notes `lea` depths pushed as bounded-copy sources,
+    Delete dests and Copy sources, naming L256 (PREFIX_23)
+    and L2816 (PREFIX_26). Converts `G46D0[45].F0006 := L256`
+    and `G00DC := L2816` (20 -> 18 main sites).
   - The 3 main-body sites (8787, 8812, 8835) name the record
     pool ahead of the main code (vision vision_mainpool.md):
     all 59 main-block `mov di, imm ; push cs` namers point at
