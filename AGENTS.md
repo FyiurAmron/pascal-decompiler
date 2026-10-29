@@ -57,12 +57,12 @@ instead, except when reproducing a direct quotation verbatim.
   the artifact, and leave everything else open. This has been
   asked repeatedly; keep it in mind for logs, docs and replies.
 
-- A "proven dead end", "cannot be reproduced by TPC" or "unconvertible"
-  verdict requires a falsification attempt against the real compiler: the
-  smallest program that should produce the pattern, compiled with TPC and
-  compared byte-for-byte. Inference from convention, memory or other
-  compilers is not proof. State the premise being relied on and show the
-  compile that tests it.
+- Claims like "proven dead end", "cannot be reproduced by TPC",
+  "was created using another toolchain" or "unconvertible" are wrong by
+  definition. The possible combination space is endless, so those phrases
+  only showcase the agent's failure to apply relevant skills and proper
+  understanding. You can't prove a negative: you can prove your probes don't
+  match the idiom. You can't prove no probe that would work exist.
 
 - Never set a command timeout above 600 s (600000 ms) without the human's
   explicit approval; ask first.
