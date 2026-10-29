@@ -14359,6 +14359,20 @@ def test_main_threaded_copy_chain(otchlan_bundle):
             "Copy(L65E[L2], 2, Length(L65E[L2])));" in text)
 
 
+def test_main_farray_tail_copy_chain(otchlan_bundle):
+    """Copy chains closing into frame-array elements render plainly.
+
+    A copyfn definer plus a scaled frame-array tail arm, the
+    element address plus `push ss ; push di` with the element
+    capacity (stride minus one) as maxlen (probes F1-F4 in
+    probes/py/farraytail_probe.py pin the definer through
+    the assignback on stock 7.01). OTCHLAN PREFIX_04 assigns
+    one element this way.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  L692[L4] := Copy(L332, 1, L3 - 1);" in text
+
+
 def test_unit_byte_for_loops_keep_their_limit_temp(otchlan_bundle):
     """Frame-local Byte-counter loops over Length(S) render as `for`.
 

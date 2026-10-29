@@ -4282,6 +4282,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             dest = _table_source_text(ctx, dst, maxlen)
             if dest is None:
                 return "next"
+        elif dst_kind == "farray":
+            # A scaled frame string-array element as
+            # destination (probes F1-F4 in
+            # probes/py/farraytail_probe.py): the bounded
+            # copy's maxlen is the element capacity, stride
+            # minus one, like the frame-array Read rows.
+            folded, stride, counter = dst
+            if maxlen != stride - 1:
+                return "next"
+            dest = _frame_array_element(ctx, folded, stride,
+                                        counter)
+            if dest is None:
+                return "next"
         elif dst_kind == "ptable":
             dest = _ptr_table_text(ctx, dst, maxlen)
             if dest is None:

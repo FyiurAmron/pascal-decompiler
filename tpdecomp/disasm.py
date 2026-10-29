@@ -2746,6 +2746,7 @@ def str_expr_tail(insns: List[Insn], index: int,
     """
     arm = str_chain_arm(insns, index)
     table = None
+    element = None
     if arm is not None:
         kind, val, _ = arm
         pos = index + 3
@@ -2758,12 +2759,34 @@ def str_expr_tail(insns: List[Insn], index: int,
             kind, val = "table", part
             pos = index + armlen
         else:
-            push = ptr_table_push_arm(insns, index)
-            if push is None:
-                return None
-            got, field, armlen = push
-            kind, val = "ptable", ("ptable",) + got[1:] + (field,)
-            pos = index + armlen
+            # A scaled frame string-array element can close
+            # the chain (probes F1-F4 in
+            # probes/py/farraytail_probe.py): the element
+            # address plus `push ss ; push di`. The row names
+            # it through the carved array with the element
+            # capacity (stride minus one) as maxlen.
+            try:
+                element = frame_array_arm(insns, index)
+            except Exception:
+                element = None
+            if element is not None:
+                folded, stride, counter, arm_len = element
+                if index + arm_len + 2 > len(insns):
+                    return None
+                push_ss, push_di = insns[index + arm_len:
+                                         index + arm_len + 2]
+                if push_ss.reloc or push_ss.raw != b"\x16" \
+                        or push_di.reloc or push_di.raw != b"\x57":
+                    return None
+                kind, val = "farray", (folded, stride, counter)
+                pos = index + arm_len + 2
+            else:
+                push = ptr_table_push_arm(insns, index)
+                if push is None:
+                    return None
+                got, field, armlen = push
+                kind, val = "ptable", ("ptable",) + got[1:] + (field,)
+                pos = index + armlen
     if pos + 2 >= len(insns):
         return None
     mov_ax, push_ax, call = insns[pos:pos + 3]

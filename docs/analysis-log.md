@@ -10745,3 +10745,18 @@ and (25, 0) throughout and are omitted.
   17 -> 15); slow OTCHLAN/BOMBKI link gates green; fast
   suite green (new pin test_main_threaded_copy_chain).
   Smoke: BOMBKI --only-main 7.4s.
+- Frame-array tail chain 2026-10-29 (vision
+  vision_chainfarraytail.md). PREFIX_04 576 lowers
+  `L692[L4] := Copy(L332, 1, L3 - 1)` as a plain copyfn
+  chain closing into a scaled frame element; probes F1-F4
+  in probes/py/farraytail_probe.py pin the definer through
+  the assignback on stock 7.01 (F1 mirrors the 576 shape,
+  F4 the word-counter scaling, F5 the no-definer pair
+  boundary). `str_expr_tail` takes the frame-array arm
+  (element address plus `push ss ; push di`) and the row
+  names the element through the carved array, requiring
+  maxlen == stride - 1 like the frame-array Read rows.
+  Raw bundle 0A84 census 15 -> 14; slow OTCHLAN/BOMBKI link
+  gates green; fast suite green (new pin
+  test_main_farray_tail_copy_chain).
+  Smoke: BOMBKI --only-main 7.4s.
