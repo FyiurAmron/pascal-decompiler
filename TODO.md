@@ -24,9 +24,16 @@ Behavior should be documented in: `docs/implemented-features.md`.
   plus the cost gate).
 - Retire the remaining main-only rows as each procedure moves.
 - Finish the `str_insert` (0A84h bounded-copy) family: 5 sites
-  left (0 in 0D57, 1 in main PREFIX_22 plus 4 in main PREFIX_26
-  (was 10: PREFIX_03 pair converted with the function shell,
-  then the 0346 alias-table D rows);
+  left (0 in 0D57, 1 E-threaded in main PREFIX_22 plus 4 in main
+  PREFIX_26 (was 10: PREFIX_03 pair converted with the function
+  shell, then the 0346 alias-table D rows); the E vision and
+  probe battery are done (vision_threadedappend.md, probes
+  E1-E13 green) but the E row waits on frame-temp naming
+  ([bp-4Ah]/[bp-192h] undeclared) and the elided-accumulator-copy
+  open axis; the 7728 Copy-computed row waits on temp naming
+  ([bp-100h]) and computed-operand rows; the three const
+  pockets wait on C6xx mid-record pool naming (mainpool open
+  work, none of 0xC6DC/0xC6E1/0xC6E8 in any dead pool);
   probes
   immfirst_probe.py, addadj_probe.py,
   tablesrc_probe.py for the index and source spellings in

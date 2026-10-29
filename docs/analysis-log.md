@@ -10863,3 +10863,21 @@ and (25, 0) throughout and are omitted.
   fuse to `until`, exposing four entry gotos (91 -> 95).
   Suite 446 passed; OTCHLAN/BOMBKI link gates green.
   Smoke: BOMBKI --only-main 7.2s (baseline 7.4s).
+- Threaded append with bounded assignback 2026-10-29 (vision
+  vision_threadedappend.md, probes E1-E13 in
+  probes/py/threadappend_probe.py). E1-E5 pin the concat
+  lowering (copy opens, append threads, insert closes at
+  the dest cap: 0x46 for string[70]) in both 7.0 and 7.01;
+  E6-E10 pin multi-statement shapes; E11-E12 pin var
+  assigns; E13 falsifies nesting as the explicit-temp
+  source. The game 5925 chain (explicit-temp full copy,
+  bare append, bounded assignback) matches no stock
+  spelling: single statements open scratch implicit, multi
+  statements repeat full setups. The elided-accumulator-copy
+  axis stays open (unreproduced, not falsified); the E row
+  additionally waits on frame-temp naming ([bp-4Ah] and
+  [bp-192h] undeclared in PREFIX_22, though 0x900D pools
+  as 'txkarcz'). The 7728 Copy-computed site waits on temp
+  naming ([bp-100h]) and computed-operand rows; the three
+  const pockets wait on C6xx mid-record pool naming (none
+  of 0xC6DC/0xC6E1/0xC6E8 in any dead pool).
