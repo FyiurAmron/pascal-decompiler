@@ -10760,3 +10760,45 @@ and (25, 0) throughout and are omitted.
   gates green; fast suite green (new pin
   test_main_farray_tail_copy_chain).
   Smoke: BOMBKI --only-main 7.4s.
+- PREFIX_09 Str-fed append chains 2026-10-29 (vision
+  vision_strtablechain.md for the reads, vision
+  vision_strtablefill.md for the fill). Each of the four
+  shells converts a runtime-filled word-table element
+  through `Str(Integer(W[I]), D)` (probes W1-W5 pin the
+  explicit cast: with a Word decl only `Integer()` emits
+  the game `cdq` shape) and appends the temp between
+  table elements and a literal. The fill
+  (`for I := 1 to 700 do W[I] := I` at pre-entry 0x7f44,
+  probes F1-F6) evidences `G3F82: array[0..700] of Word`:
+  pre-entry procedure spans scope the table sweep, new
+  `81 7E`/`83 BE` deep-frame bound arms size the fill
+  (700) and the 5-bound string loop, a counted
+  self-fill store names a folded base (other stores stay
+  out, keeping the G3048 pointer table unanimous), and
+  same-stride anchors inside one stride window decline so
+  record fields and junk neither carve as tables nor veto
+  honest ones.
+  The pre-entry bridge names declaring bundle tables
+  bare for main rows. Converts the four
+  `Str(Integer(G3F82[L80]), L10);` plus the `L60`
+  append chains. Raw bundle 0A84 census 14 -> 10; slow
+  OTCHLAN/BOMBKI link gates green; fast suite green (no
+  new pin: existing record/pointer/goto pins cover the
+  sweep changes).
+  Smoke: BOMBKI --only-main 7.4s, OTCHLAN --only-main
+  15.6s (baseline 15.9s, no slowdown).
+- PREFIX_09 Str-fed append chains 2026-10-29. The indexed
+  Str row starts its match at the index setup (`mov di,
+  [bp-X]; shl di, 1`), which the row regenerates: matching
+  at the value load orphans the pair in BASM and the link
+  emits it twice (+20 bytes over the four PREFIX_09 sites;
+  test_str_num_call_indexed_table_element pins the span).
+  The table sweep is tiered: unit/main-body uses carve and
+  veto, pre-entry uses only nominate (carve without
+  overlap, never veto). Shell loops fold 1-based
+  record-field accesses into phantom anchors (OTCHLAN
+  0x46C7 names field F0006 of the 0x46D0 records), and an
+  un-tiered pre-entry scope let that 3KB phantom
+  overlap-veto the honest 0x457B string table (11, 31).
+  The restored 0A41 WriteStr loop adds `goto L0F69`
+  (gotos 91 -> 92); units at 0; BOMBKI still byte-perfect.

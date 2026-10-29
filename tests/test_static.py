@@ -2935,6 +2935,48 @@ def test_str_num_call_shapes():
         "mem", True, "global", 0x5C, 2)
 
 
+def test_str_num_call_indexed_table_element():
+    """Indexed word-table Str matches from its index setup.
+
+    OTCHLAN PREFIX_09 feeds `Str(Integer(G3F82[L80]),
+    L10)` from `mov di, [bp-X] ; shl di, 1 ;
+    mov ax, [di + BASE]` plus `cdq` (probe W5 in
+    probes/py/strtable_probe.py). The row regenerates
+    the setup, so the match starts there: matching at
+    the load orphans the pair in BASM and the link
+    emits it twice (+20 bytes over the four game
+    sites). Only the signed (`cdq`) form converts.
+    """
+    from tpdecomp.disasm import Insn, str_num_call
+    helpers = {0x663: HelperShape("str_of_long", 12, True, "")}
+    call = [Insn(99, b"\x9a\x63\x06\x05\x00", "lcall", "x",
+                 reloc=True, far_call=(6, 0x663))]
+    shape = [Insn(0, bytes.fromhex("8b7eb0"), "mov",
+                  "di, word ptr [bp - 0x50]"),
+             Insn(3, bytes.fromhex("d1e7"), "shl", "di, 1"),
+             Insn(5, bytes.fromhex("8b85823f"), "mov",
+                  "ax, word ptr [di + 0x3f82]"),
+             Insn(9, b"\x99", "cdq", ""),
+             Insn(10, b"\x52", "push", "dx"),
+             Insn(11, b"\x50", "push", "ax"),
+             Insn(12, bytes.fromhex("31c0"), "xor", "ax, ax"),
+             Insn(14, b"\x50", "push", "ax"),
+             Insn(15, bytes.fromhex("8d7ef6"), "lea",
+                  "di, [bp - 0x0a]"),
+             Insn(18, b"\x16", "push", "ss"),
+             Insn(19, b"\x57", "push", "di"),
+             Insn(20, bytes.fromhex("b80800"), "mov", "ax, 8"),
+             Insn(23, b"\x50", "push", "ax")] + call
+    got = str_num_call(shape, 0, helpers)
+    assert got is not None
+    assert got[0] == ("indexed", True, 0x3F82, 0x50)
+    assert got[1] == ("lea", 0x0A) and got[2] == 8
+    assert got[3] == sum(len(ins.raw) for ins in shape)
+    unsigned = list(shape)
+    unsigned[3] = Insn(9, bytes.fromhex("31d2"), "xor", "dx, dx")
+    assert str_num_call(unsigned, 0, helpers) is None
+
+
 def test_str_num_call_matches_game_sites():
     """Game 17C6 Str sites match (15D4 word-local, 2F8B cbw)."""
     from tpdecomp.disasm import disassemble, str_num_call
@@ -9171,7 +9213,11 @@ def test_no_bare_gotos_in_reconstruction(
     # converts a pair inside the 0B08 loop, splitting its asm block
     # at LBBEB (one more bare goto); `_chain_temps_land` keeps the
     # span spliced instead of falling back to raw asm.
-    assert count(otchlan_text) == 91
+    # The tiered table sweep restores the 0x457B string table
+    # (the 0x46C7 phantom overlap vetoed it), converting
+    # 0A41's WriteStr loop entry into `goto L0F69` ahead of
+    # the `WriteLn(L256, G457B[L292])` row.
+    assert count(otchlan_text) == 92
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -14371,6 +14417,28 @@ def test_main_farray_tail_copy_chain(otchlan_bundle):
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert "  L692[L4] := Copy(L332, 1, L3 - 1);" in text
+
+
+def test_main_strtable_append_chain(otchlan_bundle):
+    """Str-fed append chains over a runtime-filled word table.
+
+    Each PREFIX_09 shell converts a scaled word-table
+    element through `Str(Integer(W[I]), D)` (probes W1-W5
+    in probes/py/strtable_probe.py pin the explicit cast:
+    only `Integer()` regenerates the `cdq` sign extend)
+    and appends the temp between table elements and a
+    literal; the fill loop (probes F1-F6 in
+    probes/py/strtablefill_probe.py) evidences the
+    `array[0..700] of Word` decl the bridge names for
+    main rows.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  Str(Integer(G3F82[L80]), L10);" in text
+    assert ("  L60 := TPDLOW.Low.K0000[L76] + "
+            "TPDLOW.Low.K002E[L78] + L10 + "
+            "TPDLOW.Low.K005B[L82] + ';';" in text)
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "G3F82: array[0..700] of Word;" in host
 
 
 def test_unit_byte_for_loops_keep_their_limit_temp(otchlan_bundle):

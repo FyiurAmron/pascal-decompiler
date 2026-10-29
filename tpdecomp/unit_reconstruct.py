@@ -4658,7 +4658,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # maxlen, and the fingerprinted call. Values spell a
         # LongInt global pair or a zero/sign-extended word
         # (Word through `xor`, Integer through `cdq`) or
-        # byte (through `cbw`) global or frame local;
+        # byte (through `cbw`) global or frame local, or
+        # an indexed word-table element through `cdq`
+        # (rendered `Integer(<elem>)`, see str_num_call);
         # destinations check capacities like assigns, and
         # anything else pools to BASM instead of failing.
         try:
@@ -4678,6 +4680,23 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if var is not None and var[1] == "longint" \
                     and hi == lo + 2:
                 value_text = f"{ctx.prefix}{var[0]}"
+        elif value[0] == "indexed":
+            # An indexed word-table element widened for
+            # `Str` (see str_num_call): with a word-table
+            # decl only `Integer(<elem>)` regenerates the
+            # sign extend (probe W5 in
+            # probes/py/strtable_probe.py).
+            _, signed, base, slot = value
+            layout = ctx.table_layouts.get(base)
+            var = ctx.variables.get(base)
+            entry = ctx.frame_locals.get(slot)
+            if signed and layout is not None and layout[1] == 2 \
+                    and layout[2] == "word" and var is not None \
+                    and var[1] == "table" and entry is not None \
+                    and entry[1] in ("byte", "word", "integer"):
+                name = var[0] if base in ctx.local_tables \
+                    else f"{ctx.prefix}{var[0]}"
+                value_text = f"Integer({name}[{entry[0]}])"
         else:
             _, signed, space, ident, size = value
             want = "integer" if signed else ("byte" if size == 1
@@ -10125,6 +10144,30 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
             if line.text not in dead_defs], live
 
 
+def _table_layout_declares(layout: Tuple[int, int, str, Optional[int]]
+                           ) -> bool:
+    """Whether a carved table layout emits a declaration.
+
+    Item 6 statement catalog. Mirrors the table branch of
+    the declaration rule (see _global_record): sized
+    strings need capacity + 1 == stride, words need
+    stride 2, pointers stride 4; byte tables always
+    declare. The pre-entry bridge (see
+    scan_pre_entry_spans) names only declaring tables,
+    so a row can never spell an undeclared global.
+    """
+    _, stride, elem, capacity = layout
+    if elem == "string":
+        return capacity is not None and capacity + 1 == stride
+    if elem == "byte":
+        return True
+    if elem == "word":
+        return stride == 2
+    if elem == "pointer":
+        return stride == 4
+    return False
+
+
 def _previous_span_end(start: int,
                        spans: Sequence[Tuple[int, int]]) -> int:
     """End offset of the span preceding the one starting at `start`."""
@@ -10368,12 +10411,27 @@ def scan_pre_entry_spans(
 
         span_variables = variables
         span_tables = table_layouts or {}
+        if table_layouts:
+            # Bundle-carved tables the main block does not
+            # own: the declaration lives in a unit
+            # interface, reached bare through the main uses
+            # clause (like any other unit-hosted global).
+            # Only declaring layouts lend a name (see
+            # _table_layout_declares); anything else stays
+            # out so no row spells an undeclared global.
+            declared = {base: (f"G{base:04X}", "table")
+                        for base, layout in table_layouts.items()
+                        if base not in variables
+                        and _table_layout_declares(layout)}
+            if declared:
+                span_variables = dict(span_variables)
+                span_variables.update(declared)
         if low_tables:
             # Linked typed constants below the var block (see
             # sweep_absolute_tables): the shared unit declares
             # them as K views, and the main names them through
             # TPDLOW exactly like a demoted guest does.
-            span_variables = dict(variables)
+            span_variables = dict(span_variables)
             span_tables = dict(span_tables)
             for low_base, low_layout in low_tables.items():
                 low_name = f"K{low_base:04X}" if low_unit is None \
@@ -11326,25 +11384,38 @@ def _carve_pointer_cells(        items: Sequence[Tuple[str, int, int]],
 
 def _scoped_bodies(
         data: bytes, paragraphs: Sequence[int],
-        main_insns: Sequence["Insn"]
+        main_insns: Sequence["Insn"],
+        pre_entry: bytes = b"",
+        pre_relocs: FrozenSet[int] = frozenset()
         ) -> List[Tuple[object, Sequence["Insn"]]]:
     """Scoped bodies: unit spans plus the main body.
 
     Shared by the data sweeps (see _table_scopes_counts,
     sweep_file_offsets): scope tags the span so
     same-numbered frame locals in different frames never
-    merge (frameless main contributes no locals).
+    merge (frameless main contributes no locals). The
+    table sweep additionally passes the main pre-entry
+    bytes: each procedure span becomes its own scope, so
+    shell frame locals (a runtime-filled table's fill
+    loop, pre-entry readers) evidence tables the bare
+    main body never sees.
     """
     scoped: List[Tuple[object, Sequence["Insn"]]] = [("main", main_insns)]
     for paragraph in paragraphs:
         for start, _, ins in _unit_span_bodies(data, paragraph):
             scoped.append(((paragraph, start), ins))
+    for start, end in _procedure_spans(pre_entry):
+        scoped.append((("pre", start), disassemble(
+            pre_entry[start:end], start,
+            {o for o in pre_relocs if start <= o < end})))
     return scoped
 
 
 def _table_scopes_counts(
         data: bytes, paragraphs: Sequence[int],
-        main_insns: Sequence["Insn"]
+        main_insns: Sequence["Insn"],
+        pre_entry: bytes = b"",
+        pre_relocs: FrozenSet[int] = frozenset()
         ) -> Tuple[List[Tuple[object, Sequence["Insn"]]],
                    Dict[Tuple[object, str, int], int]]:
     """Scoped bodies plus max loop bound per scope-tagged counter.
@@ -11352,10 +11423,12 @@ def _table_scopes_counts(
     Shared by the unanimous-table and record-table sweeps
     (see sweep_data_tables, sweep_record_tables): unit spans
     plus the main body, 0-based maximum wins per counter,
-    link gates arbitrating exactness.
+    link gates arbitrating exactness. Only the table sweep
+    passes pre-entry spans (the record sweep keeps its
+    current bodies).
     """
     scoped: List[Tuple[object, Sequence["Insn"]]] = _scoped_bodies(
-        data, paragraphs, main_insns)
+        data, paragraphs, main_insns, pre_entry, pre_relocs)
     counts: Dict[Tuple[object, str, int], int] = {}
     for scope, body in scoped:
         for counter, bound in sweep_table_bounds(
@@ -11367,22 +11440,33 @@ def _table_scopes_counts(
 
 def sweep_data_tables(
         data: bytes, paragraphs: Sequence[int],
-        main_insns: Sequence["Insn"]
+        main_insns: Sequence["Insn"],
+        pre_entry: bytes = b"",
+        pre_relocs: FrozenSet[int] = frozenset()
         ) -> Dict[int, Tuple[int, int, str, Optional[int]]]:
     """Data-table layouts from index bounds and uses.
 
     Item 6 statement catalog. Sweeps unit spans plus the
-    main body: loop bounds per counter (see
-    sweep_table_bounds, 0-based maximum wins) and scaled
-    index uses (see sweep_table_uses) with element
-    evidence from their consumers (an assign maxlen names
-    string capacity, a `[di+d]` access its width, a `les`
-    a pointer). A table needs an explicit base, a bound
-    counter, and unanimous element evidence; same-base
-    factor conflicts, overlapping extents, and element
-    sizes disagreeing with the stride decline it. Rows
-    decline without a layout instead of guessing sizes.
-    Returns base -> (count, stride, elem kind, capacity).
+    main body plus the main pre-entry procedure spans:
+    loop bounds per counter (see sweep_table_bounds,
+    0-based maximum wins) and scaled index uses (see
+    sweep_table_uses) with element evidence from their
+    consumers (an assign maxlen names string capacity, a
+    folded self-fill store its width, a `les` a pointer).
+    A table needs an explicit base, a bound counter, and
+    unanimous element evidence; same-base factor
+    conflicts, overlapping extents, and element sizes
+    disagreeing with the stride decline it. Rows decline
+    without a layout instead of guessing sizes. Unit and
+    main-body uses are full citizens: they carve and
+    their extents veto overlaps. Pre-entry uses only
+    nominate: a pre-entry-only cell carves when it
+    overlaps no full span, and never vetoes one. Shell
+    loops fold 1-based record-field accesses into
+    phantom anchors (OTCHLAN 0x46C7 names field F0006
+    of the 0x46D0 records, not a table), so their
+    evidence must not kill honest tables. Returns
+    base -> (count, stride, elem kind, capacity).
     """
     from .reconstruct import analyse
 
@@ -11395,7 +11479,8 @@ def sweep_data_tables(
         return {}
     helpers = shape_offsets(
         mz.image[system_seg * 16:bounds[system_seg] * 16])
-    scoped, counts = _table_scopes_counts(data, paragraphs, main_insns)
+    scoped, counts = _table_scopes_counts(
+        data, paragraphs, main_insns, pre_entry, pre_relocs)
     raw: Dict[Tuple[int, int],
               Dict[str, object]] = {}
 
@@ -11441,6 +11526,114 @@ def sweep_data_tables(
             return ("pointer", None)
         return None
 
+    def folded_base(end: int, body: Sequence["Insn"],
+                      factor: int) -> Optional[int]:
+        # The displacement a folded `[di + D]` store
+        # names, else None. Only a counted self-fill
+        # counts, where the stored register was loaded
+        # from the same frame counter slot immediately
+        # before the index chain (probe F1 in
+        # probes/py/strtablefill_probe.py) - a far-pointer
+        # store (dx:ax from a call, the G3048 shape) names
+        # no word table. Folded loads never name a base
+        # here: reads ride the layout the fill's store
+        # evidences, while record fields keep their own
+        # anchors in the record sweep.
+        if end >= len(body):
+            return None
+        head = body[end]
+        if head.mnemonic != "mov" or head.reloc \
+                or len(head.raw) != 4 \
+                or head.raw[0] not in (0x88, 0x89) \
+                or head.raw[1] & 0xC7 != 0x85:
+            return None
+        base = int.from_bytes(head.raw[2:4], "little")
+        pos = end - 1
+        shifts = 0
+        while pos >= 0 and not body[pos].reloc \
+                and body[pos].raw == b"\xd1\xe7":
+            shifts += 1
+            pos -= 1
+        if shifts < 1 or 2 ** shifts != factor or pos < 1:
+            return None
+        index = body[pos]
+        if index.reloc or index.raw[:2] != b"\x8b\x7e" \
+                or len(index.raw) != 3:
+            return None
+        slot = -int.from_bytes(index.raw[2:3], "little",
+                               signed=True)
+        if slot <= 0:
+            return None
+        value = body[pos - 1]
+        want = 0x8b if head.raw[0] == 0x89 else 0x8a
+        if value.reloc or value.raw[:1] != bytes([want]) \
+                or len(value.raw) not in (3, 4) \
+                or (value.raw[1] >> 3) & 7 != (head.raw[1] >> 3) & 7:
+            return None
+        if len(value.raw) == 3:
+            if value.raw[1] & 0xC7 != 0x46:
+                return None
+            vslot = -int.from_bytes(value.raw[2:3], "little",
+                                    signed=True)
+        else:
+            if value.raw[1] & 0xC7 != 0x86:
+                return None
+            vslot = -int.from_bytes(value.raw[2:4], "little",
+                                    signed=True)
+        if vslot != slot or vslot <= 0:
+            return None
+        return base
+
+    def anchor_of(base: Optional[int], end: int,
+                  body: Sequence["Insn"],
+                  factor: int) -> Optional[int]:
+        # The anchor one scaled use names: an explicit ADD
+        # base, a far-pointer LES displacement, or a
+        # folded `[di + D]` consumer displacement. Mirrors
+        # the base resolution in the sweep loop below, so
+        # the cluster test sees the same anchors.
+        if base is None and end < len(body):
+            les = body[end]
+            if les.mnemonic == "les" and not les.reloc \
+                    and len(les.raw) in (3, 4) \
+                    and les.raw[:1] == b"\xc4" \
+                    and les.raw[1] in (0x3D, 0x7D, 0xBD):
+                if len(les.raw) == 4:
+                    return int.from_bytes(les.raw[2:4], "little")
+                return les.raw[2]
+        if base is None:
+            return folded_base(end, body, factor)
+        return base
+
+    # Anchor clustering: one (counter, factor) naming two
+    # anchors closer than a stride is a record cluster (or
+    # junk), not two tables - the record sweep owns
+    # multi-anchor clusters while single-anchor clusters
+    # stay with this unanimous path (see
+    # sweep_record_tables). Bound evidence from a
+    # clustered counter sizes no table, so a record-shaped
+    # span (one loop variable over several nearby bases)
+    # can neither carve nor veto honest tables. Same base
+    # twice is one anchor, not a window; far-apart
+    # same-stride anchors under one counter never cluster.
+    anchors: Dict[Tuple[object, int], Set[int]] = {}
+    for scope, body in scoped:
+        for counter, factor, base, end in sweep_table_uses(
+                body, scope):
+            if factor <= 0:
+                continue
+            anchor = anchor_of(base, end, body, factor)
+            if anchor is None:
+                continue
+            anchors.setdefault((counter, factor),
+                               set()).add(anchor)
+    clustered = set()
+    for (counter, factor), bases in anchors.items():
+        ordered = sorted(bases)
+        if any(near - far < factor
+               for far, near in zip(ordered, ordered[1:])):
+            clustered.add((counter, factor))
+
     for scope, body in scoped:
         for counter, factor, base, end in sweep_table_uses(
                 body, scope):
@@ -11461,6 +11654,18 @@ def sweep_data_tables(
                     else:
                         base = les.raw[2]
                     explicit_pointer = True
+            if base is None:
+                # A folded `[di + D]` self-fill store names
+                # its own base: the scale feeds a direct
+                # access with no ADD (see folded_base,
+                # probe F1 in
+                # probes/py/strtablefill_probe.py), for
+                # tables the record clustering cannot take
+                # (single-anchor clusters stay with the
+                # unanimous path). Pointer tables keep
+                # their LES path above, and elem() below
+                # re-checks the same access for unanimity.
+                base = folded_base(end, body, factor)
             if base is None or factor <= 0:
                 continue
             entry = ("pointer", None) if explicit_pointer \
@@ -11474,17 +11679,22 @@ def sweep_data_tables(
                 # through the same spelling below.
                 entry = ("string", factor - 1)
             key = (base, factor)
-            cell = raw.setdefault(key, {"elems": set(), "bounds": []})
+            cell = raw.setdefault(
+                key, {"elems": set(), "bounds": [], "full": False})
             cell["elems"].add(entry)  # type: ignore[union-attrs]
+            if not (isinstance(scope, tuple) and scope[0] == "pre"):
+                cell["full"] = True
             bound = _loop_bound_after(body, end, counter, scope)
             if bound is None and counter in counts:
                 bound = counts[counter]
-            if bound is not None:
+            if bound is not None and (counter, factor) not in clustered:
                 cell["bounds"].append(bound)  # type: ignore[union-attrs]
     layouts: Dict[int, Tuple[int, int, str, Optional[int]]] = {}
     spans = sorted((base, base + (max(cell["bounds"]) + 1) * factor)  # type: ignore[operator]
                     for (base, factor), cell in raw.items()
-                    if cell["bounds"] and len(cell["elems"]) == 1)
+                    if cell["bounds"] and len(cell["elems"]) == 1
+                    and cell["full"])
+    accepted = list(spans)
     for base, factor in sorted(raw, key=lambda key: key[0]):
         cell = raw[(base, factor)]
         if not cell["bounds"] or len(cell["elems"]) != 1:
@@ -11495,11 +11705,17 @@ def sweep_data_tables(
         # A pointer table owns pointer-sized cells, not the pointee
         # storage; a folded record-field base can numerically overlap
         # its phantom string extent, so pointer tables skip
-        # that veto.
+        # that veto. Nominated (pre-entry-only) cells check
+        # the accepted extents while full cells check the
+        # full spans: a nomination overlaps no honest table,
+        # and overlapping nominations decline in base order.
+        pool = spans if cell["full"] else accepted
         if kind != "pointer" and any(
                 other < base + extent and base < other_end
-                for other, other_end in spans if other != base):
+                for other, other_end in pool if other != base):
             continue
+        if not cell["full"]:
+            accepted.append((base, base + extent))
         layouts[base] = (count, factor, kind, capacity)
     return layouts
 
@@ -11542,6 +11758,14 @@ def _loop_bound_after(body: Sequence["Insn"], end: int,
             found = (scope, "global",
                      int.from_bytes(first.raw[2:4], "little"))
             value = first.raw[4]
+        elif len(first.raw) == 5 and first.raw[:2] == b"\x83\xbe":
+            # Deep-frame word bound with a small constant
+            # (`cmp word [bp-N], B`, the disp16/imm8 form;
+            # probe F6 in probes/py/strtablefill_probe.py).
+            disp = int.from_bytes(first.raw[2:4], "little", signed=True)
+            if disp < 0 and scope != "main":
+                found = (scope, "local", -disp)
+            value = first.raw[4]
         elif len(first.raw) == 5 and first.raw[:2] == b"\x80\xbe":
             disp = int.from_bytes(first.raw[2:4], "little", signed=True)
             if disp < 0 and scope != "main":
@@ -11554,6 +11778,13 @@ def _loop_bound_after(body: Sequence["Insn"], end: int,
             else:
                 continue
             value = int.from_bytes(first.raw[4:6], "little")
+        elif len(first.raw) == 5 and first.raw[:2] == b"\x81\x7e":
+            disp = int.from_bytes(first.raw[2:3], "little", signed=True)
+            if disp < 0 and scope != "main":
+                found = (scope, "local", -disp)
+            else:
+                continue
+            value = int.from_bytes(first.raw[3:5], "little")
         elif len(first.raw) == 6 and first.raw[:2] == b"\x81\x3e":
             found = (scope, "global",
                      int.from_bytes(first.raw[2:4], "little"))

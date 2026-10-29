@@ -2227,7 +2227,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             list(main_split.body), main_split.pre_entry, main_relocs)
         table_layouts = sweep_data_tables(
             data, [para for para in ordered if para not in cycled],
-            list(main_split.body))
+            list(main_split.body), main_split.pre_entry, main_relocs)
         record_layouts = sweep_record_tables(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body), table_layouts)
@@ -2252,13 +2252,18 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 
         # Linked low tables (below the first named global) become
         # one shared typed constant instead of per-unit absolute
-        # views. TPC puts typed constants at ds:0002h; the record
-        # fields are one-based so the compiler folds the base back
-        # into the displacement (see low_data_unit_source). The
-        # legacy host-lump model needs it as much as the per-owner
-        # carve: without it a guest's low-table access can only be
-        # spelled as a local absolute view, which addresses the
-        # guest's own data segment instead of the shared one.
+        # views. TPC puts typed constants at ds:0002h and all
+        # units share the one data segment (probes V/G in
+        # probes/py/lowaddr_probe.py); guests can only `uses`
+        # units, never the main program, so tables read by
+        # unit-span code must live in a unit (see
+        # low_data_unit_source, forced 1-based by
+        # probes/py/lowtwin_probe.py: only lo=1 with field at
+        # base + stride - 2 emits the game bases). A local
+        # `absolute $0000:$off` view cannot spell a DGROUP
+        # address at all: TPC loads physical segment zero for it
+        # (probe case A). The legacy host-lump model needs it as
+        # much as the per-owner carve.
         if var_carve is None or not var_carve.legacy:
             low_limit = min(
                 (off for kind, off, size in refined_items

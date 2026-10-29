@@ -25,8 +25,8 @@ Behavior should be documented in: `docs/implemented-features.md`.
   elsewhere) and 36F4 (dualmov direction-bit moves plus the
   cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 14 sites
-  left (0 in 0D57, 11 in main PREFIX_03/09/22/26
+- Finish the `str_insert` (0A84h bounded-copy) family: 10 sites
+  left (0 in 0D57, 7 in main PREFIX_03/22/26
   shells plus 3 main-body literal arms; probes
   immfirst_probe.py, addadj_probe.py,
   tablesrc_probe.py for the index and source spellings in
@@ -73,6 +73,28 @@ Behavior should be documented in: `docs/implemented-features.md`.
     `push ss ; push di`) with the element capacity (stride
     minus one) as maxlen. Converts
     `L692[L4] := Copy(L332, 1, L3 - 1)` (15 -> 14 main
+    sites).
+  - PREFIX_09 4-site append-chain cluster converted (vision
+    vision_strtablechain.md for the reads, vision
+    vision_strtablefill.md for the fill; probes W1-W5 in
+    probes/py/strtable_probe.py, F1-F6 in
+    probes/py/strtablefill_probe.py): the four shells read
+    a runtime-filled word table through `Str(Integer(
+    W[I]), D)` (explicit cast - with a Word decl only the
+    cast regenerates the `cdq` sign extend), then append
+    the temp between table elements and a literal. The
+    fill (`for I := 1 to 700 do W[I] := I`) evidences the
+    `array[0..700] of Word` decl: pre-entry procedure
+    spans now scope the table sweep, the `81 7E`/`83 BE`
+    deep-frame bound arms size the fill and the 5-bound
+    string loop, a counted self-fill store names a folded
+    base (other stores stay out, so the G3048 pointer
+    table keeps unanimity), same-stride anchors inside one
+    stride window decline (record fields and junk can
+    neither carve nor veto), and the pre-entry bridge
+    names declaring bundle tables bare for main rows.
+    Converts the four `Str(Integer(G3F82[L80]), L10);` and
+    `L60 := ... + L10 + ...` chains (14 -> 10 main
     sites).
   - PREFIX_1F loop-top chain converted (vision
     vision_chainlooptop.md, probes R1/R2 in

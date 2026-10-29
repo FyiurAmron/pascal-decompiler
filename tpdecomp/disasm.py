@@ -2992,6 +2992,19 @@ def sweep_table_bounds(instructions: Sequence[Insn], scope: object = None
             else:
                 continue
             value = int.from_bytes(first.raw[4:6], "little")
+        elif len(first.raw) == 5 and first.raw[:2] == b"\x81\x7e":
+            # Deep-frame word bound with a large constant
+            # (`cmp word [bp-N], B`, the disp8/imm16 form;
+            # the game 0x7f44 fill loop tests `I <= 700` as
+            # `cmp; jne` - probe F1 in
+            # probes/py/strtablefill_probe.py).
+            disp = int.from_bytes(first.raw[2:3], "little",
+                                  signed=True)
+            if disp < 0 and scope != "main":
+                counter = (scope, "local", -disp)
+            else:
+                continue
+            value = int.from_bytes(first.raw[3:5], "little")
         elif len(first.raw) == 6 and first.raw[:2] == b"\x81\x3e":
             counter = (scope, "global", int.from_bytes(first.raw[2:4],
                                                        "little"))
@@ -3270,6 +3283,8 @@ def str_num_call(insns: List[Insn], index: int,
 
         push word [HI] ; push word [LO]               (LongInt global)
         | mov ax, MEM ; cdq|xor dx,dx ; push dx ; push ax
+        | mov di, [bp-X] ; shl di, 1 ; mov ax, [di+BASE] ; cdq ;
+          push dx ; push ax                           (indexed word table)
         xor ax, ax ; push ax                          (width 0)
         <dest arm>                                    (mov/lea, see str_chain_arm)
         mov ax, maxlen ; push ax
@@ -3279,12 +3294,17 @@ def str_num_call(insns: List[Insn], index: int,
     mem form zero/sign-extends one word (`xor dx, dx` for
     Word counters, `cdq` for Integers - probe S2) or
     one byte (`mov al` plus `cbw`), then pushes
-    dx:ax. Only the default width converts; relocated
-    setups stay bytes. Value returns ("long", hi, lo) or
-    ("mem", signed, space, id, size) with space in
-    {"global", "local", "param"} and size in {1, 2}; dest returns
-    the str_chain_arm (kind, val) with kind in {"mov",
-    "lea"} - kinds and capacities resolve at the row.
+    dx:ax. An indexed word-table element (probe W5
+    in probes/py/strtable_probe.py) widens the same
+    way; the match starts at the index setup since the
+    row regenerates it. Only the default width
+    converts; relocated setups stay bytes. Value returns
+    ("long", hi, lo), ("mem", signed, space, id, size)
+    with space in {"global", "local", "param"} and size
+    in {1, 2}, or ("indexed", signed, base, slot) for
+    the table element; dest returns the str_chain_arm
+    (kind, val) with kind in {"mov", "lea"} - kinds and
+    capacities resolve at the row.
     """
     pos = index
     total = len(insns)
@@ -3327,6 +3347,33 @@ def str_num_call(insns: List[Insn], index: int,
             if space is not None:
                 value = ("mem", False, space, ident, 1)
                 pos += 5
+    if value is None and pos + 6 <= total:
+        setup_lo, setup_shl, load, conv, push_dx, push_ax = \
+            insns[pos:pos + 6]
+        # An indexed word-table element: `mov di, [bp-X] ;
+        # shl di, 1 ; mov ax, [di + BASE]` feeding cdq
+        # (probe W5 in probes/py/strtable_probe.py). The
+        # match starts at the index setup: the row
+        # regenerates it, so leaving it out duplicates the
+        # two instructions in the link (OTCHLAN PREFIX_09:
+        # +20 bytes over four sites).
+        if setup_lo.raw[:2] == b"\x8b\x7e" \
+                and len(setup_lo.raw) == 3 \
+                and not setup_lo.reloc \
+                and setup_shl.raw == b"\xd1\xe7" \
+                and not setup_shl.reloc \
+                and load.raw[:2] == b"\x8b\x85" \
+                and len(load.raw) == 4 and not load.reloc \
+                and conv.raw == b"\x99" and not conv.reloc \
+                and push_dx.raw == b"\x52" and not push_dx.reloc \
+                and push_ax.raw == b"\x50" and not push_ax.reloc:
+            disp = int.from_bytes(setup_lo.raw[2:3],
+                                  "little", signed=True)
+            if disp < 0:
+                value = ("indexed", True,
+                         int.from_bytes(load.raw[2:4], "little"),
+                         -disp)
+                pos += 6
     if value is None and pos + 4 <= total:
         load, conv, push_dx, push_ax = insns[pos:pos + 4]
         if load.mnemonic == "mov" and not load.reloc \
