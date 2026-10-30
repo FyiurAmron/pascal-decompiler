@@ -6796,15 +6796,15 @@ def test_file_call_rows(otchlan_bundle):
     TPD_CODE_PREFIX_06 (main) assigns its local Text from a local
     string and rewrites/closes it (probe FILELOCAL); TPD0D57 binds
     its book file from a value-string parameter and opens it in the
-    same shapes. PREFIX_04's pair keeps BASM (parked: the frame
-    partition is conversion-fed and needs the parked Copy rows).
+    same shapes. PREFIX_04's pair converts (the threaded
+    un-park converts the whole procedure).
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "  Assign(L256, L272);" in main
     assert "  Rewrite(L256);" in main
     assert "  Close(L256);" in main
-    assert "  Assign(L1942, 'book.dat');" not in main
-    assert "  Reset(L1942);" not in main
+    assert "  Assign(L1942, 'book.dat');" in main
+    assert "  Reset(L1942);" in main
     assert "  if False then Write('book.dat');" in main
     unit = otchlan_bundle["TPD0D57.PAS"]
     assert "  Assign(L768, A1);" in unit
@@ -6819,14 +6819,13 @@ def test_delete_statement_rows(otchlan_bundle):
     Probe insertdelete_probe.py pins the helper (game 0C12h):
     one far destination arm plus the index and count words, then
     the core. The game deletes from frame strings, globals and
-    `var string` slots; the row renders all three. PREFIX_04's
-    L332 pair keeps BASM (parked: the frame partition needs
-    the parked Copy rows).
+    `var string` slots; the row renders all three, including
+    PREFIX_04's L332 pair (threaded un-park).
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
-    assert "  Delete(L332, 1, 1);" not in main
-    assert "  Delete(L332, 1, L3);" not in main
-    assert "lea di, [bp - 14Ch]" in main
+    assert "  Delete(L332, 1, 1);" in main
+    assert "  Delete(L332, 1, L3);" in main
+    assert "lea di, [bp - 14Ch]" not in main
     assert "    Delete(A0, L513, 1);" in main
     # The last-character idiom spells the index as the
     # destination's own length byte.
@@ -6870,9 +6869,8 @@ def test_str_pair_rows(otchlan_bundle):
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "  if L514 = A0 then G1270[L257].F0000 := '****';" in main
-    # PREFIX_04's pair keeps BASM (parked: the frame partition
-    # needs the parked Copy rows).
-    assert "  until L86 = G1270[L1].F0000;" not in main
+    # PREFIX_04's pair converts (threaded un-park).
+    assert "  until L86 = G1270[L1].F0000;" in main
     assert "add di, 1229h" in main
     assert "  until L1290 = L1034;" in main
     assert ("  if (B16DA <> 0) and (L2560 <> G01B0) then begin"
@@ -6934,15 +6932,14 @@ def test_frame_array_read_rows(otchlan_bundle):
     string[80], stride 81) and builds `L692` (array[1..4] of
     string[8], stride 9); probe framearray_probe.py pins the
     scaled element lowering. The partition derives each array
-    from the pad the element base sits in. Parked: the
-    partition needs the parked Copy rows, so the proc keeps
-    BASM and the arrays stay undeclared.
+    from the pad the element base sits in (threaded un-park
+    converts the proc, declaring both arrays).
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
-    assert "  ReadLn(L1942, L65E[L2]);" not in main
-    assert "  L65E: array[1..14] of string[80];" not in main
-    assert "  L692: array[1..4] of string[8];" not in main
-    assert "lea di, [bp - 796h]" in main
+    assert "  ReadLn(L1942, L65E[L2]);" in main
+    assert "  L65E: array[1..14] of string[80];" in main
+    assert "  L692: array[1..4] of string[8];" in main
+    assert "lea di, [bp - 796h]" not in main
 
 
 def test_frame_array_elements_as_call_args(otchlan_bundle):
@@ -6952,14 +6949,13 @@ def test_frame_array_elements_as_call_args(otchlan_bundle):
     `push ss ; push di` and `_param_arg_text` names the element
     through the declared array. The game passes `L65E[L2]` to the
     main's own procedures and to the unit routine (probe
-    framearray_probe.py pins the element lowering). Parked:
-    the partition needs the parked Copy rows, so the
-    element arms keep BASM.
+    framearray_probe.py pins the element lowering; threaded
+    un-park converts the arms).
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
-    assert "  TPD_CODE_PREFIX_03(L65E[L2]);" not in main
-    assert "  TPD_CODE_PREFIX_02(L65E[L2]);" not in main
-    assert "  TPD0D57.P65FA(L65E[L2]);" not in main
+    assert "  TPD_CODE_PREFIX_03(L65E[L2]);" in main
+    assert "  TPD_CODE_PREFIX_02(L65E[L2]);" in main
+    assert "  TPD0D57.P65FA(L65E[L2]);" in main
     assert "bp + di - 665h" in main
 
 
@@ -6981,13 +6977,13 @@ def test_folded_string_table_rows(otchlan_bundle):
     # the element store (the frame temp holds parameter A0).
     assert ("  if L514 = A0 then G1270[L257].F0000 := '****';"
             in main)
-    # PREFIX_04's guard and element Copy keep BASM (parked:
-    # the frame partition needs the parked Copy rows).
-    assert "  if G1270[L1].F0000 = '****' then goto L090D;" not in main
+    # PREFIX_04's guard and element Copy convert (threaded
+    # un-park).
+    assert "  if G1270[L1].F0000 = '****' then goto L090D;" in main
     assert "  WriteLn(L256, G1270[L292].F0000);" in main
     # A Copy chain reads the folded element (the copy core's
     # source is a scaled table arm, see attempt_expr_chain).
-    assert "\n  L514 := Copy(G1270[L257].F0000, 1, 4);" not in main
+    assert "L514 := Copy(G1270[L257].F0000, 1, 4);" in main
     assert "add di, 1229h" in main
 
 
@@ -9239,10 +9235,11 @@ def test_no_bare_gotos_in_reconstruction(
     # probes/py/shellassign_probe.py), whose headers fuse to
     # `until` while their entry jumps stay bare gotos
     # (L0FDF/LA9C5/LAA18/LC4BA).
-    # The threaded/farray-tail park keeps PREFIX_04 BASM (the
-    # partition needs the parked rows), dropping its 4 gotos.
+    # The threaded un-park converts PREFIX_04, whose entry
+    # jumps stay bare gotos (L053F/L05B7/two L090D).
+    # The farray-tail park keeps site 576 BASM.
     # The bound-temp for-row fuses PREFIX_1F's `goto L8A70`.
-    assert count(otchlan_text) == 91
+    assert count(otchlan_text) == 95
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -14426,40 +14423,39 @@ def test_main_looptop_copy_chain(otchlan_bundle):
     assert "    L512 := Copy(A0, Length(A0), 1);" in text
 
 
-def test_main_threaded_copy_chain_stays_basm(otchlan_bundle):
-    """Threaded Copy chains stay bytes (parked row).
+def test_main_threaded_copy_chain(otchlan_bundle):
+    """Threaded Copy chains render as Concat rows.
 
     A `str_copy`-opened chain whose second operand is a Copy
-    result in its own scratch temp keeps BASM: the game
-    pools the operand temp across the chain while every
-    probed spelling reopens scratch (probes T5-T13 in
-    probes/py/threadcopy_probe.py merge on every spelling
-    tried). Until the true spelling reproduces the sharing,
-    PREFIX_04 keeps the copyfn/append bytes and no Concat
-    row.
+    result in its own scratch temp renders Concat: the
+    operand temp sits deeper than the accumulator, which is
+    the Concat lowering (probe T6 in
+    probes/py/threadcopy_probe.py), while plus mirrors the
+    slots (probe T4); twin-sequential probes (T22) reuse
+    both slots exactly like the game. OTCHLAN PREFIX_04
+    sites 659/717 append Copy slices of the frame arrays.
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert ("  G1270[L1].F0000 := Concat(G1270[L1].F0000, "
-            "Copy(L692[L3], 3, Length(L692[L3])));" not in text)
+            "Copy(L692[L3], 3, Length(L692[L3])));" in text)
     assert ("  G1270[L1].F0000 := Concat(G1270[L1].F0000, "
-            "Copy(L65E[L2], 2, Length(L65E[L2])));" not in text)
-    assert "lea di, [bp + di - 69Bh]" in text
+            "Copy(L65E[L2], 2, Length(L65E[L2])));" in text)
 
 
-def test_main_farray_tail_copy_chain_stays_basm(otchlan_bundle):
-    """Farray-tail Copy chains stay bytes (parked row).
+def test_main_farray_tail_copy_chain(otchlan_bundle):
+    """Farray-tail Copy chains render the element assignback.
 
     A copyfn definer plus a scaled frame-array tail arm
-    keeps BASM: the game lowers the definer temp at a slot
-    no probed spelling reproduces (probes F1-F5 in
+    renders the plain Copy row (vision_chainfarraytail.md
+    hypothesizes exactly this source; probes F1-F5 in
     probes/py/farraytail_probe.py pin the definer-through-
-    assignback shape only, not the slot; OTCHLAN PREFIX_04
-    site 576). Until the true spelling reproduces the slot,
-    the site keeps the definer/tail bytes and no Pascal row.
+    assignback shape; OTCHLAN PREFIX_04 site 576). The slot
+    is TPC's allocation detail and the link gate proves the
+    recompiled bytes match.
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
-    assert "  L692[L4] := Copy(L332, 1, L3 - 1);" not in text
-    assert "lea di, [bp - 898h]" in text
+    assert "  L692[L4] := Copy(L332, 1, L3 - 1);" in text
+    assert "lea di, [bp - 898h]" not in text
 
 
 def test_main_strtable_append_chain(otchlan_bundle):
@@ -14907,13 +14903,12 @@ def test_frame_array_copy_source_renders_element(otchlan_bundle):
     The `str_insert` core at main line 575 carries the folded
     `L65E[L2]` source; the row names it through the carved
     array, so the committed statement reads
-    `L332 := L65E[L2]` (probe farraydst_probe.py). Parked:
-    the partition needs the parked Copy rows, so the site
-    keeps BASM.
+    `L332 := L65E[L2]` (probe farraydst_probe.py; threaded
+    un-park converts the site).
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
-    assert "  L332 := L65E[L2];" not in main
-    assert "lea di, [bp - 14Ch]" in main
+    assert "  L332 := L65E[L2];" in main
+    assert "lea di, [bp - 14Ch]" not in main
 
 
 def test_table_element_source_assign_shape():

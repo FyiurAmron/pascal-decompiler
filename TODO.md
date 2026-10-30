@@ -30,12 +30,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
   farray/temp arms match bytes whether or not their chain
   converts; harvest that evidence for the partition so
   parks stay surgical.
-- Finish the `str_insert` (0A84h bounded-copy) family: 8 sites
+- Finish the `str_insert` (0A84h bounded-copy) family: 5 sites
   left (0 in 0D57, 1 E-threaded in main PREFIX_22 plus 4 in main
-  PREFIX_26, plus 3 parked (threaded twins, farray 576);
-  was 5 after the PREFIX_03 pair and the 0346 D rows
+  PREFIX_26; was 5 after the PREFIX_03 pair and the 0346 D rows
   converted, back to 9 with the parks, to 8 with the
-  loop-top un-park); the E vision and
+  loop-top un-park, to 5 with the threaded/farray un-park);
+  the E vision and
   probe battery are done (vision_threadedappend.md, probes
   E1-E13 green) but the E row waits on frame-temp naming
   ([bp-4Ah]/[bp-192h] undeclared) and the elided-accumulator-copy
@@ -80,10 +80,13 @@ Behavior should be documented in: `docs/implemented-features.md`.
     read at the element's own length byte. Converts
     `G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L692[L3],
     3, Length(L692[L3])))` and the `L65E[L2]` twin (17 -> 15
-    main sites). Parked 2026-10-30: probes T5-T13 merge
-    without the game's pool sharing, so the tcopyfn hook
-    is off and the twins keep BASM; the pooling spelling
-    stays open work.
+    main sites). Parked 2026-10-30 over the temp geometry,
+    un-parked the same day: the operand temp sits deeper
+    than the accumulator, which is the Concat lowering
+    (probe T6; plus mirrors the slots, probe T4), and
+    twin-sequential probes (T22) reuse both slots exactly
+    like the game. One-expression (T24/T25) and named-local
+    (N1-N3) spellings probed and rejected on bytes/order.
   - PREFIX_04 576 converted (vision
     vision_chainfarraytail.md, probes F1-F4 in
     probes/py/farraytail_probe.py): a plain Copy chain
@@ -92,9 +95,11 @@ Behavior should be documented in: `docs/implemented-features.md`.
     `push ss ; push di`) with the element capacity (stride
     minus one) as maxlen. Converts
     `L692[L4] := Copy(L332, 1, L3 - 1)` (15 -> 14 main
-    sites). Parked 2026-10-30 with the threaded rows: the
-    576 definer slot is unreproduced (F1-F5 pin shape
-    only); the slot spelling stays open work.
+    sites). Parked 2026-10-30 with the threaded rows,
+    un-parked the same day: the vision hypothesizes exactly
+    this source, F1-F5 pin the shape, and the link gate
+    proves the recompiled bytes match (the slot is TPC's
+    allocation detail, not a spelling axis).
   - PREFIX_09 4-site append-chain cluster converted (vision
     vision_strtablechain.md for the reads, vision
     vision_strtablefill.md for the fill; probes W1-W5 in

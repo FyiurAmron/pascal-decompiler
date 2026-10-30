@@ -17,6 +17,22 @@ Cases (globals; A: local array[1..14] of string[8]):
       (self-append Concat spelling vs T4's plus)
   T7  D := Concat(S, Copy(F, 3, Length(F))) (non-self Concat
       vs T1's plus)
+  T8  T4 under a goto loop head (context control)
+  T9  T6 under a goto loop head (context control)
+  T10 twin plus-adds under a goto loop (twin control)
+  T11 record-field acc plus-add (single)
+  T12 record-field acc Concat-add (single)
+  T13 T1 under repeat plus trailing T4 (retention control)
+  T14 twin plus-adds with for-loop carrier
+  T15 twin plus-adds with goto-loop carrier
+  T16 ReadLn alone (retention baseline)
+  T17 ReadLn plus trailing T4
+  T18 repeat/ReadLn plus trailing T4
+  T19 twin plus-adds in repeat plus trailing twin
+  T22 twin record-field plus-adds (pools both slots)
+  T23 Copy-assign plus trailing record-field plus-add
+  T24/T25 one-expression twin adds (deepen, rejected)
+  T26 global-string threading (frame drops one temp)
 For each build prints the frame size, the core calls plus
 the raw bytes from the chain opener through the assignback.
 Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/threadcopy_probe.py
@@ -42,6 +58,7 @@ var GT: array[1..5] of TRec;
 procedure P;
 var A: array[1..14] of string[8]; I: Byte;
 var L1, L2: Byte;
+var TF: Text;
 label L08F2;
 begin
   %s
@@ -49,6 +66,17 @@ end;
 """
 
 CASES = {
+    "T26": 'S := Copy(A[I], 3, Length(A[I]));\n  GT[GI].F0000 := GT[GI].F0000 + S;\n  S := Copy(A[I], 2, Length(A[I]));\n  GT[GI].F0000 := GT[GI].F0000 + S;',
+    "T24": 'GT[GI].F0000 := GT[GI].F0000 + Copy(A[I], 3, Length(A[I])) + Copy(A[I], 2, Length(A[I]));',
+    "T25": 'GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I])) + Copy(A[I], 2, Length(A[I]));',
+    "T22": 'GT[GI].F0000 := GT[GI].F0000 + Copy(A[I], 3, Length(A[I]));\n  GT[GI].F0000 := GT[GI].F0000 + Copy(A[I], 2, Length(A[I]));',
+    "T23": 'GT[GI].F0000 := Copy(A[I], 3, Length(A[I]));\n  GT[GI].F0000 := GT[GI].F0000 + Copy(A[I], 2, Length(A[I]));',
+    "T16": "ReadLn(TF, S);",
+    "T17": "ReadLn(TF, S);\n  GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I]));",
+    "T18": "repeat\n    ReadLn(TF, S);\n  until S = '';\n  GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I]));",
+    "T19": "repeat\n    GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I]));\n    L1 := L1 + 1;\n  until L1 = 5;\n  GA[GI] := GA[GI] + Copy(A[I], 2, Length(A[I]));",
+    "T14": "L1 := 1;\n  for L1 := 1 to 5 do begin\n    GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I]));\n  end;\n  GA[GI] := GA[GI] + Copy(A[I], 2, Length(A[I]));",
+    "T15": "L1 := 1;\n  goto L08F2;\n  L08F2:\n  GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I]));\n  L1 := L1 + 1;\n  if L1 <> 5 then goto L08F2;\n  GA[GI] := GA[GI] + Copy(A[I], 2, Length(A[I]));",
     "T10": "L1 := 1;\n  goto L08F2;\n  L08F2:\n  GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I]));\n  GA[GI] := GA[GI] + Copy(A[I], 2, Length(A[I]));\n  L1 := L1 + 1;",
     "T11": "GT[GI].F0000 := GT[GI].F0000 + Copy(A[I], 3, Length(A[I]));",
     "T12": "GT[GI].F0000 := Concat(GT[GI].F0000, Copy(A[I], 3, Length(A[I])));",

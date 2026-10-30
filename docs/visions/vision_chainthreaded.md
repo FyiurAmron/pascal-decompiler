@@ -13,4 +13,6 @@ The count rides the source element's own length byte at its
 scaled address.
 
 Deviation: table, counter, and local names and number
-bases; the Copy index; capacities from maxlens.
+bases; the Copy index; capacities from maxlens. Operator:
+Concat, not plus - the operand temp sits deeper than the
+accumulator (probe T6); plus mirrors the slots (probe T4).

@@ -10940,3 +10940,20 @@ and (25, 0) throughout and are omitted.
   loop-top chain converts at -0x302. Fast suite 448 green
   (gotos 92 -> 91); OTCHLAN/BOMBKI link gates green at 0
   diffs. BOMBKI --only-main 7.6s, no slowdown.
+- Threaded/farray rows un-parked 2026-10-30. The 659/717
+  twin geometry (operand temp deeper than the accumulator)
+  is the Concat lowering (probe T6: acc -0x282, operand
+  -0x382); plus mirrors the slots (probe T4: acc -0x382,
+  operand -0x282). Twin-sequential record-field probes
+  (T22) reuse both slots exactly like the game. Rejected
+  on bytes: one-expression twins (T24/T25 deepen to frame
+  1154); for/goto carriers (T14/T15) and ReadLn/repeat
+  retention (T16-T19) pool in plus-order, not the game's
+  Concat order; named-local threading (N1) pools but
+  evaluates Copy-first while the game opens the accumulator
+  first. The tcopyfn hook returns with the
+  T6/T22 citation; site 576 renders the farray vision's
+  hypothesized source as-written with the link gate proving
+  the bytes. PREFIX_04 converts whole (8 tests flip from
+  parked BASM pins to converted rows; gotos 91 -> 95 from
+  its entry jumps). Fast suite 448 green, 0 link diffs.
