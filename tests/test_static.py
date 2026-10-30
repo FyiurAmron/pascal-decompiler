@@ -14964,3 +14964,32 @@ def test_stride104_record_declares_and_converts(otchlan_bundle):
     assert "  G16E2: array[1..30] of T16E2; { ds:16E2h }" in unit
     assert "  L548 := G16E2[L262].F0000;" in unit
     assert "  L1042 := G16E2[L1578].F0000;" in unit
+
+
+def test_pair_compare_sides_evidence_frame_strings():
+    """Two-variable compares evidence their local sides.
+
+    `sweep_string_op_depths` harvests `str_pair_cmp` lea
+    sides exactly like `str_eq_cmp` literal sides (game
+    PREFIX_22 0x910b: `[bp-4Ah]` against `[bp-92h]`
+    through str_eq): compared locals hold strings, so the
+    partition can declare them.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import sweep_string_op_depths
+    helpers = {0xB5B: HelperShape("str_eq", 10, False, "")}
+    body = [Insn(0x00, bytes.fromhex("8d7eb6"), "lea",
+                 "di, [bp - 0x4a]"),
+            Insn(0x03, b"\x16", "push", "ss"),
+            Insn(0x04, b"\x57", "push", "di"),
+            Insn(0x05, bytes.fromhex("8dbe6eff"), "lea",
+                 "di, [bp - 0x92]"),
+            Insn(0x09, b"\x16", "push", "ss"),
+            Insn(0x0A, b"\x57", "push", "di"),
+            Insn(0x0B, bytes.fromhex("9a5b0bae1b"), "lcall",
+                 "0x1bae, 0xb5b", reloc=True,
+                 far_call=(0x1BAE, 0xB5B)),
+            Insn(0x10, bytes.fromhex("7503"), "jne", "0x15",
+                 branch_target=0x15)]
+    assert sweep_string_op_depths(body, helpers) == {74, 146}

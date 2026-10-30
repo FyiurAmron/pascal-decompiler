@@ -37,9 +37,17 @@ Behavior should be documented in: `docs/implemented-features.md`.
   loop-top un-park, to 5 with the threaded/farray un-park);
   the E vision and
   probe battery are done (vision_threadedappend.md, probes
-  E1-E13 green) but the E row waits on frame-temp naming
-  ([bp-4Ah]/[bp-192h] undeclared) and the elided-accumulator-copy
-  open axis; the 7728 Copy-computed row waits on temp naming
+  E1-E13 green; E8's full bytes match the game exactly -
+  the "implicit scratch" verdict was a 3-insn window
+  artifact, the opener is explicit). Pair-compare sides
+  now evidence the sweep (str_pair_cmp lea sides join
+  str_eq_cmp), which declares L74: string[70] and converts
+  the E chain in the whole-shell attempt - but the splice
+  vetoes on _chain_temps_land (temp 402 needs ws=2, the
+  bottom level holds the unconverted -0x292 P5EBF arg
+  temp). Next: convert the P5EBF temp-arg chains at 0x904C
+  so ws=2 and the E row lands; the
+  7728 Copy-computed row waits on temp naming
   ([bp-100h]) and computed-operand rows; the three const
   pockets wait on C6xx mid-record pool naming (mainpool open
   work, none of 0xC6DC/0xC6E1/0xC6E8 in any dead pool);

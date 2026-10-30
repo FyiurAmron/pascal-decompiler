@@ -14,15 +14,21 @@ Cases (D open, D70: string[70], S open):
   E3  D70 := 'txkarcz' + D70 (the 5925 shape, expect 0x46)
   E4  D70 := S + D70 (var source, sized, expect 0x46)
   E5  D := S + W (distinct dest control, expect 0xFF)
+  E14 E8 plus a preceding string statement (neighbor)
+  E15 E8 plus a trailing string statement (neighbor)
+  E16 E8 with a Copy call appended (in-expression call)
+  E17 F70 := Concat('txkarcz', F70) (Concat spelling)
 Each main performs setup assigns plus the one statement;
 bodies print whole with core names, and every maxlen
 triple must be 0xFF or the destination capacity (E9/E10
 additionally allow 0xC8 for the T200 setup assigns).
-E13 nests the concat; none of E1-E13 reproduces the game
-elided-accumulator-copy shape (explicit-temp opening):
-single-statement concats open their scratch implicit in
-both 7.0 and 7.01, and multi-statement chains repeat the
-full setup. The elision axis stays open.
+E13 nests the concat. E8's full bytes match the game
+exactly (the earlier "implicit scratch" verdict was a
+3-insn window artifact: the opener lea sits 4-6 back);
+multi-statement chains repeat the full setup, so the
+game shape is the single statement. E14-E17 perturb
+neighbors, in-expression calls, and Concat: all keep
+the E8 shape.
 Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/threadappend_probe.py
 """
 import sys
@@ -70,6 +76,14 @@ CASES = {
             "  S := 'abcdefgh'; W := 'xy'; P;"),
     "E12": ("  D := S;",
             "  S := 'abcdefgh'; W := 'xy'; P;"),
+    "E14": ("  T := S; F70 := 'txkarcz' + F70;",
+           "  S := 'abcdefgh'; W := 'xy'; P;"),
+    "E15": ("  F70 := 'txkarcz' + F70; T := S;",
+           "  S := 'abcdefgh'; W := 'xy'; P;"),
+    "E16": ("  F70 := 'txkarcz' + F70 + Copy(S, 1, 2);",
+           "  S := 'abcdefgh'; W := 'xy'; P;"),
+    "E17": ("  F70 := Concat('txkarcz', F70);",
+           "  S := 'abcdefgh'; W := 'xy'; P;"),
     "E13": ("  D70 := (S + W) + D70;",
             "  S := 'abcdefgh'; W := 'xy'; P;"),
 }
@@ -78,7 +92,8 @@ EXPECTED_MAXLEN = {"E1": 0xFF, "E2": 0xFF, "E3": 0x46,
                    "E4": 0x46, "E5": 0xFF, "E6": 0x46,
                    "E7": 0x46, "E8": 0x46, "E9": 0x46,
                    "E10": 0x46, "E11": 0x46, "E12": 0xFF,
-                   "E13": 0x46}
+                   "E13": 0x46, "E14": 0x46, "E15": 0x46,
+                   "E16": 0x46, "E17": 0x46}
 
 
 def show(name, exe):

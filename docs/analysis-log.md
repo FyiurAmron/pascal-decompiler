@@ -10957,3 +10957,26 @@ and (25, 0) throughout and are omitted.
   the bytes. PREFIX_04 converts whole (8 tests flip from
   parked BASM pins to converted rows; gotos 91 -> 95 from
   its entry jumps). Fast suite 448 green, 0 link diffs.
+- E-site spelling resolved 2026-10-30. E8's full procedure
+  bytes show the opener IS explicit (`lea [bp-0x312]` 4-6
+  insns above the copy): the "implicit scratch" verdict was
+  a 3-insn show-window artifact, and E8
+  (`F70 := 'txkarcz' + F70`) matches the game 5925 site
+  exactly (explicit temp, literal source, bare append,
+  0x46-capped insert). The 3-statement vision is replaced
+  by the single concat; E14-E17 (neighbors, Copy in the
+  expression, Concat spelling) all keep the E8 shape. The
+  E row now waits only on frame-temp naming ([bp-4Ah]/
+  [bp-192h] undeclared in PREFIX_22).
+- Pair-compare sweep evidence 2026-10-30.
+  `sweep_string_op_depths` harvests `str_pair_cmp` lea
+  sides (game PREFIX_22 0x910b/0x914b compare [bp-4Ah]
+  against a local and a global, shapes `str_eq_cmp`
+  declines): the whole-shell attempt then declares
+  L74: string[70] and converts the E chain (temp 402).
+  Output-latent so far: the splice vetoes on
+  `_chain_temps_land` (402 needs ws=2; the bottom level
+  holds the unconverted -0x292 temp feeding the P5EBF
+  call at 0x904C). Pinned by direct test
+  `test_pair_compare_sides_evidence_frame_strings`
+  (green/red proven across the change).

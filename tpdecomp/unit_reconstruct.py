@@ -13087,7 +13087,8 @@ def sweep_string_op_depths(instructions: Sequence[Insn],
     """Frame depths used as string operands.
 
     Item 6 statement catalog. `lea` depths compared
-    through str_eq (see str_eq_cmp local sides), written
+    through str_eq (see str_eq_cmp local sides and
+    str_pair_cmp two-variable sides), written
     through Write string groups (see write_stmt), pushed as
     bounded-copy sources (see lea_str_assign), deleted
     through Delete (see delete_call), or copied through
@@ -13106,6 +13107,14 @@ def sweep_string_op_depths(instructions: Sequence[Insn],
             cond = None
         if cond is not None:
             depths.add(cond[0])
+        try:
+            pair = str_pair_cmp(instructions, pos, helpers)
+        except Exception:
+            pair = None
+        if pair is not None:
+            for side in pair[:2]:
+                if side[0] == "lea":
+                    depths.add(side[1])
         try:
             pair = lea_str_assign(instructions, pos, helpers)
         except Exception:
