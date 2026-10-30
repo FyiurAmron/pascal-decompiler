@@ -439,13 +439,13 @@ def test_otchlan_bundle_links_split_units():
                         parse_map(rebuilt["OTCHLAN.MAP"].decode("latin1")))
     main_row = next(row for row in rows
                     if row.filename == "OTCHLAN.PAS")
-    # The main segment links with 9 reloc-masked diffs
-    # (loop-top, threaded and farray-tail Copy temp geometry
-    # still open). The indexed Str row consumes its index
-    # setup (matching at the load orphans the pair and
-    # doubles it per site); the pin guards the span as well
-    # as the count.
-    assert main_row.content_diffs == 9
+    # The main segment links byte-identical (loop-top and
+    # threaded Copy rows parked; the farray-tail residue
+    # went with them). The indexed Str row consumes its
+    # index setup (matching at the load orphans the pair
+    # and doubles it per site); the pin guards the span as
+    # well as the count.
+    assert main_row.content_diffs == 0
     # Recovered Word-function interface plus its call sites:
     # ten P66A7 expression statements in the main block
     # (nine plain assigns plus the long-sub, whose pair

@@ -2875,18 +2875,13 @@ def str_expr_chain(insns: List[Insn], index: int,
                     return None
                 parts.append(("threaded",) + part + (_temp,))
                 continue
-            try:
-                tgot = str_expr_threaded_copyfn(insns, pos,
-                                                helpers)
-            except Exception:
-                tgot = None
-            if tgot is not None:
-                (src, idx, cnt), _temp, alen = tgot
-                pos = _adv_chain(insns, pos, alen)
-                if pos is None:
-                    return None
-                parts.append(("tcopyfn", src, idx, cnt, _temp))
-                continue
+            # Threaded Copy operands stay bytes (parked: the
+            # game pools their temps across the chain while
+            # every probed spelling reopens scratch (probes
+            # T5-T13 in probes/py/threadcopy_probe.py all
+            # merge). str_expr_threaded_copyfn stays for the
+            # probes; the chain hook is off until the true
+            # spelling reproduces the sharing.
         if got is None and span_starts is not None and ret_plus:
             try:
                 cgot = str_expr_append_calldef(

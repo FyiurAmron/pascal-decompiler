@@ -13,8 +13,12 @@ Cases (globals; A: local array[1..14] of string[8]):
   T3  D := S + Copy(A[I], 3, Length(A[I])) (frame-array source)
   T4  GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I])) (the 659 shape)
   T5  D := Copy(A[I], 3, Length(A[I])) alone (576-family control)
-For each build prints the core calls plus the raw bytes from
-the chain opener through the assignback.
+  T6  GA[GI] := Concat(GA[GI], Copy(A[I], 3, Length(A[I])))
+      (self-append Concat spelling vs T4's plus)
+  T7  D := Concat(S, Copy(F, 3, Length(F))) (non-self Concat
+      vs T1's plus)
+For each build prints the frame size, the core calls plus
+the raw bytes from the chain opener through the assignback.
 Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/threadcopy_probe.py
 """
 import sys
@@ -31,21 +35,33 @@ begin
 end.
 """
 
-PREFIX = """var D, S, F: string;
+PREFIX = """type TRec = record F0000: string[70]; end;
+var D, S, F: string;
 var GA: array[1..5] of string[70]; GI: Byte;
+var GT: array[1..5] of TRec;
 procedure P;
 var A: array[1..14] of string[8]; I: Byte;
+var L1, L2: Byte;
+label L08F2;
 begin
   %s
 end;
 """
 
 CASES = {
+    "T10": "L1 := 1;\n  goto L08F2;\n  L08F2:\n  GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I]));\n  GA[GI] := GA[GI] + Copy(A[I], 2, Length(A[I]));\n  L1 := L1 + 1;",
+    "T11": "GT[GI].F0000 := GT[GI].F0000 + Copy(A[I], 3, Length(A[I]));",
+    "T12": "GT[GI].F0000 := Concat(GT[GI].F0000, Copy(A[I], 3, Length(A[I])));",
+    "T13": "L1 := 1;\n  repeat\n  D := S + Copy(F, 1, 2);\n  L1 := L1 + 1;\n  until L1 = 5;\n  GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I]));",
+    "T8": "L1 := 1; goto L08F2; L08F2: GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I])); L1 := L1 + 1;",
+    "T9": "L1 := 1; goto L08F2; L08F2: GA[GI] := Concat(GA[GI], Copy(A[I], 3, Length(A[I]))); L1 := L1 + 1;",
     "T1": "D := S + Copy(F, 3, Length(F));",
     "T2": "D := S + Copy(F, 3, 5);",
     "T3": "D := S + Copy(A[I], 3, Length(A[I]));",
     "T4": "GA[GI] := GA[GI] + Copy(A[I], 3, Length(A[I]));",
     "T5": "D := Copy(A[I], 3, Length(A[I]));",
+    "T6": "GA[GI] := Concat(GA[GI], Copy(A[I], 3, Length(A[I])));",
+    "T7": "D := Concat(S, Copy(F, 3, Length(F)));",
 }
 
 MAIN = "  S := 'abcdefgh'; F := 'xy'; GI := 3; P;"
@@ -56,6 +72,12 @@ def show(name, exe):
     lo, hi = main_segment(mz)
     seg = bytes(mz.image[lo:hi])
     body = list(disassemble(seg, 0, set()))
+    for n, ins in enumerate(body):
+        if ins.raw == b"\x55" and n + 3 < len(body) \
+                and body[n + 1].raw == b"\x89\xe5" \
+                and body[n + 2].raw[:1] == b"\xb8":
+            print(name, "frame",
+                  int.from_bytes(body[n + 2].raw[1:3], "little"))
     calls = [i for i in body if i.far_call is not None]
     system_seg = max({i.far_call[0] for i in calls},
                      key=lambda seg_: sum(1 for i in calls

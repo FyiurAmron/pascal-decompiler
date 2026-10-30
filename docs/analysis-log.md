@@ -10881,3 +10881,38 @@ and (25, 0) throughout and are omitted.
   naming ([bp-100h]) and computed-operand rows; the three
   const pockets wait on C6xx mid-record pool naming (none
   of 0xC6DC/0xC6E1/0xC6E8 in any dead pool).
+- PREFIX_09 fix folded 2026-10-30. The Str setup-consume
+  plus tiered-sweep fix is amended into the converting
+  commit (5656746 -> 364c425): the folded commit links
+  main at 9 diffs with units at 0 (was 37529), fast
+  suite 447 green. The three replays verify pristine
+  (5c1eb17, bb51703, b51d647: 447 green each; HEAD
+  linkpin holds at 9). Loop-top (R5-R22) and threaded
+  (T5-T13) probe batteries stay in the worktree with
+  their temp geometry unreproduced; reverts pending.
+- Parked loop-top Copy row 2026-10-30. The row takes temp
+  -772 for text whose original lowers at -770 (OTCHLAN
+  0x89da); probes R5-R22 merge on every spelling tried,
+  so the chain stays BASM and the test pins the bytes.
+  Main row 9 -> 8 diffs.
+- Parked threaded plus farray-tail Copy rows 2026-10-30.
+  The tcopyfn chain hook is off: the game pools threaded
+  operand temps across the chain while every probed
+  spelling reopens scratch (probes T5-T13 merge), and the
+  576 farray-tail definer slot is unreproduced (the F1-F5
+  battery pins shape only, not the slot). The twins, 576,
+  and the loop-top row account for all 9 main diffs; the
+  ledger is back at 0 with units at 0. Collateral: the
+  frame partition is conversion-fed, so PREFIX_04 keeps
+  BASM for the whole proc (main 2868 -> 2800 Pascal
+  lines); the conversions return with the rows. The three
+  temp-slot spellings stay open work, not dead ends.
+- Per-owner pin fixed 2026-10-30. The stride-104 carve left
+  the per-owner 13ED gate red (G16E2 pins the pre-carve
+  `string[100]` shape): the table decl is genuine unit-local
+  evidence, so the pin follows it (`array[1..30] of T16E2`,
+  with 174Ah pinned absent as element 2) and amends into
+  the carving commit (67b0ee4 -> 26f0d87, 10-commit replay
+  conflict-free). Proven red/green across the window
+  (fails at 67b0ee4, passes at its parent and with the pin
+  at the fold and at HEAD); the suite's last red is green.

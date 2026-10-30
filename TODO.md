@@ -23,10 +23,18 @@ Behavior should be documented in: `docs/implemented-features.md`.
   (run owned elsewhere) and 36F4 (dualmov direction-bit moves
   plus the cost gate).
 - Retire the remaining main-only rows as each procedure moves.
-- Finish the `str_insert` (0A84h bounded-copy) family: 5 sites
+- Feed the frame partition from parse-level evidence, not
+  conversions: parking the threaded Copy rows un-converts
+  all of PREFIX_04 (its decls vanish with the chain
+  evidence), dragging 8 innocent conversions to BASM. The
+  farray/temp arms match bytes whether or not their chain
+  converts; harvest that evidence for the partition so
+  parks stay surgical.
+- Finish the `str_insert` (0A84h bounded-copy) family: 9 sites
   left (0 in 0D57, 1 E-threaded in main PREFIX_22 plus 4 in main
-  PREFIX_26 (was 10: PREFIX_03 pair converted with the function
-  shell, then the 0346 alias-table D rows); the E vision and
+  PREFIX_26, plus 4 parked (loop-top 0x89da, threaded twins,
+  farray 576); was 5 after the PREFIX_03 pair and the 0346
+  D rows converted, back to 9 with the parks); the E vision and
   probe battery are done (vision_threadedappend.md, probes
   E1-E13 green) but the E row waits on frame-temp naming
   ([bp-4Ah]/[bp-192h] undeclared) and the elided-accumulator-copy
@@ -71,7 +79,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
     read at the element's own length byte. Converts
     `G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L692[L3],
     3, Length(L692[L3])))` and the `L65E[L2]` twin (17 -> 15
-    main sites).
+    main sites). Parked 2026-10-30: probes T5-T13 merge
+    without the game's pool sharing, so the tcopyfn hook
+    is off and the twins keep BASM; the pooling spelling
+    stays open work.
   - PREFIX_04 576 converted (vision
     vision_chainfarraytail.md, probes F1-F4 in
     probes/py/farraytail_probe.py): a plain Copy chain
@@ -80,7 +91,9 @@ Behavior should be documented in: `docs/implemented-features.md`.
     `push ss ; push di`) with the element capacity (stride
     minus one) as maxlen. Converts
     `L692[L4] := Copy(L332, 1, L3 - 1)` (15 -> 14 main
-    sites).
+    sites). Parked 2026-10-30 with the threaded rows: the
+    576 definer slot is unreproduced (F1-F5 pin shape
+    only); the slot spelling stays open work.
   - PREFIX_09 4-site append-chain cluster converted (vision
     vision_strtablechain.md for the reads, vision
     vision_strtablefill.md for the fill; probes W1-W5 in
@@ -102,13 +115,21 @@ Behavior should be documented in: `docs/implemented-features.md`.
     names declaring bundle tables bare for main rows.
     Converts the four `Str(Integer(G3F82[L80]), L10);` and
     `L60 := ... + L10 + ...` chains (14 -> 10 main
-    sites).
+    sites). The indexed Str row matches from the index
+    setup (the row regenerates it; matching at the load
+    doubles it per site), and the table sweep is tiered
+    (pre-entry nominates only, never vetoes), restoring
+    the 0x457B string table; folded into the converting
+    commit, main ledger back at 9 diffs.
   - PREFIX_1F loop-top chain converted (vision
     vision_chainlooptop.md, probes R1/R2 in
     probes/py/looptop_probe.py): the chain row admits a
     loop-back edge landing on the chain's first byte, like a
     then-entry. Converts `L512 := Copy(A0, Length(A0), 1)`
-    (18 -> 17 main sites).
+    (18 -> 17 main sites). Parked 2026-10-30: probes
+    R5-R22 merge on temp -772 against the game -770
+    (OTCHLAN 0x89da), so the chain stays BASM; the slot
+    spelling stays open work.
   - PREFIX_03 function shell converted (vision
     vision_funcshell.md, probes F1-F5 in
     probes/py/funcshell_probe.py): whole-shell conversion
