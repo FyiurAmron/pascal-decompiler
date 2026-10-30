@@ -12073,6 +12073,9 @@ class RecordLayout(tuple):
         self.lo = lo
         return self
 
+    def __getnewargs__(self) -> tuple:
+        return self[0], self[1], self[2]
+
 
 def _layout_lo(layout: object) -> int:
     return getattr(layout, "lo", 0)

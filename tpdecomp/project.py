@@ -1491,6 +1491,69 @@ def main_program_file(name: str) -> str:
     return _pascal_ident(name).upper() + ".PAS"
 
 
+def _unit_jobs_count() -> int:
+    raw = os.environ.get("TPDECOMP_JOBS", "")
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return os.cpu_count() or 1
+
+
+def _make_name_prefix(segments, code_units, visible, paragraph):
+    """The per-owner name qualifier for one unit's references."""
+
+    def name_prefix(off: int) -> str:
+        for lo, hi, owner_para in segments:
+            if not lo <= off < hi:
+                continue
+            if owner_para == paragraph:
+                return ""
+            owner = code_units[owner_para][0]
+            return "" if owner in visible else f"{owner}."
+        return ""
+
+    return name_prefix
+
+
+def _linked_unit_job(job):
+    """One reconstruct_linked_unit call, worker-side.
+
+    The name_prefix closure cannot cross a process boundary,
+    so jobs carry its parts and the worker rebuilds it.
+    """
+    paragraph, args, kwargs = job
+    parts = kwargs.pop("_prefix_parts", None)
+    if parts is not None:
+        segments, visible = parts
+        kwargs["name_prefix"] = _make_name_prefix(
+            segments, args[4], visible, paragraph)
+    return paragraph, reconstruct_linked_unit(*args, **kwargs)
+
+
+def _run_unit_jobs(jobs) -> Dict[int, Optional[UnitSource]]:
+    """Run linked-unit jobs, in-process or over a worker pool.
+
+    Results key by paragraph; callers merge in their own
+    order, so the outcome never depends on scheduling.
+    """
+    count = _unit_jobs_count()
+    if count <= 1 or len(jobs) < 2:
+        return dict(_linked_unit_job(job) for job in jobs)
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+    try:
+        with ProcessPoolExecutor(
+                max_workers=min(count, len(jobs)),
+                mp_context=get_context("fork")) as pool:
+            return dict(pool.map(_linked_unit_job, jobs))
+    except OSError:
+        # The environment refuses worker processes; the
+        # serial pass computes the identical result.
+        return dict(_linked_unit_job(job) for job in jobs)
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
@@ -2455,17 +2518,21 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # still returns a UnitSource whose signatures carry every
         # converted span's recovered slots, which census mode
         # never assembles (it returns None on any failure).
+        harvest_jobs = [
+            (paragraph,
+             (data, paragraph, code_units[paragraph][0], [],
+              code_units, unit_entries, refined_items),
+             dict(sigs=seg_sigs, skip_vars=unit_skip_vars,
+                  pointer_layouts=pointer_layouts,
+                  string_caps=string_caps,
+                  table_layouts=table_layouts,
+                  record_layouts=record_layouts,
+                  file_offsets=file_offsets,
+                  partial=True))
+            for paragraph in ordered]
+        harvested = _run_unit_jobs(harvest_jobs)
         for paragraph in ordered:
-            _harvest_ifaces(paragraph, reconstruct_linked_unit(
-                data, paragraph, code_units[paragraph][0], [],
-                code_units, unit_entries, refined_items,
-                sigs=seg_sigs, skip_vars=unit_skip_vars,
-                pointer_layouts=pointer_layouts,
-                string_caps=string_caps,
-                table_layouts=table_layouts,
-                record_layouts=record_layouts,
-                file_offsets=file_offsets,
-                partial=True))
+            _harvest_ifaces(paragraph, harvested[paragraph])
         if var_carve is not None and not var_carve.legacy:
             # Per-owner blocks add only the uses edges their
             # references need (validated acyclic by the carve);
