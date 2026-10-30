@@ -10996,3 +10996,16 @@ and (25, 0) throughout and are omitted.
   cost is the attempt soup (_drive_scan x ~100 rows per
   position) plus per-span sweeps; the next lever is
   row-group prefiltering or span parallelism.
+- Parallel decompile 2026-10-30. Unit harvest, unit
+  decode, and main pre-entry span conversions run over a
+  fork worker pool (tpdecomp/parallel.py, TPDECOMP_JOBS
+  pins the count, 1 = serial; serial fallback where the
+  environment refuses workers). Jobs are pure functions
+  of picklable inputs and merge in paragraph/span order,
+  so output is scheduling-independent (bundle bytes
+  identical, TPDECOMP_JOBS=1 parity identical). The
+  census drive and the legacy host-edge walk stay
+  serial. RecordLayout needed __getnewargs__ to cross
+  the process boundary. Wall (decompile only, medians):
+  OTCHLAN --only-main 14.4s -> 8.5s, BOMBKI 8.4s -> 4.7s;
+  full suite 481s -> 314s, 558 green.
