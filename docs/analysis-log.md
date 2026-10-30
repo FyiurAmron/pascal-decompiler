@@ -10980,3 +10980,19 @@ and (25, 0) throughout and are omitted.
   call at 0x904C). Pinned by direct test
   `test_pair_compare_sides_evidence_frame_strings`
   (green/red proven across the change).
+- Decompile perf pass 2026-10-30. Baselines (decompile
+  only): OTCHLAN --only-main 14.4s, BOMBKI --only-main
+  8.4s. After: 11.7s / 5.5s (bundle output byte-identical
+  throughout; fast suite itself 135s -> 82s). Wins:
+  sweep_until one-pass decode (245k single-insn Capstone
+  calls collapsed), detail-off disassembly with raw
+  branch displacements (differentially equal on 9089
+  branches, detail fallback kept for exotic lengths),
+  first-byte fast rejects in lea_str_assign / str_expr_def
+  / str_operand_arm / str_eq_cmp / write_stmt /
+  text_file_arm (the 0xB8 stride-first opener is required;
+  bundle identity caught its absence), _bp_operands memo,
+  single-pass word counters in the alias pass. Remaining
+  cost is the attempt soup (_drive_scan x ~100 rows per
+  position) plus per-span sweeps; the next lever is
+  row-group prefiltering or span parallelism.
