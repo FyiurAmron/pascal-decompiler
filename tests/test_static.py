@@ -394,6 +394,21 @@ def test_dots_shift_hue_thirty_degrees():
     assert dots[12] == dots[0]
 
 
+def test_color_verbose_paints_whole_subject():
+    """Multi-word subjects paint cyan whole; indent survives."""
+    from tpdecomp.cli import (_STEP_HUE_INDEX, _color_verbose,
+                              _hue_text)
+    cyan = lambda text: _hue_text(text, _STEP_HUE_INDEX)
+    line = _color_verbose("[   5.4s] var carve: main block")
+    assert cyan("var carve:") in line
+    assert "var carve:" not in line.replace(cyan("var carve:"), "")
+    sub = _color_verbose("[   0.9s]   var model: sweeping layouts")
+    assert cyan("var model:") in sub
+    assert "]\x1b[0m   \x1b[" in sub
+    # A bare group lead (subject alone) paints too.
+    assert cyan("groups:") in _color_verbose("[   5.7s] groups:")
+
+
 def test_banner_rainbows_brand_and_whitens_filename():
     """Banner spreads the brand across the hue wheel, filename white."""
     from tpdecomp.cli import _rainbow_text, _white
@@ -482,20 +497,36 @@ def test_reconstruct_progress_lists_phases():
     majors = [p for p in phases if not p.startswith(" ")]
     assert [p.split(":")[0] for p in majors] == [
         "analyse", "groups", "var", "emit"]
-    # The long silent stretch (main-segment disassembly) announces
-    # itself as a sub-phase, never a major.
-    assert "  analyse: disassembling main code segment" in phases
+    # Lead-first grouping: each group opens flush with its subject,
+    # its details follow indented two spaces under the same subject,
+    # and no group reopens once another subject intervenes.
+    lead = None
+    for line in phases:
+        subject = line.strip().split(":")[0]
+        if line.startswith(" "):
+            assert subject == lead
+        else:
+            lead = subject
+    # The long silent stretch (main-segment disassembly) is the
+    # analyse lead itself, announced once; its counts are a detail.
+    assert phases[0] == "analyse: disassembling main code segment"
+    assert phases.count("analyse: disassembling main code segment") == 1
+    assert any(p.startswith("  analyse: ") and "pre-entry bytes" in p
+               for p in phases)
+    assert "groups:" in phases
+    assert any(p.startswith("  groups: ") and "statements" in p
+               for p in phases)
 
 
 def test_analyse_progress_is_opt_in(capsys):
-    """analyse() stays silent by default; progress is one minor line."""
+    """analyse() stays silent by default; progress is one lead line."""
     from tpdecomp.reconstruct import analyse
     data = fx("tp70", "HELLO.EXE")
     analyse(data)
     assert capsys.readouterr().err == ""
     phases = []
     analyse(data, phases.append)
-    assert phases == ["  analyse: disassembling main code segment"]
+    assert phases == ["analyse: disassembling main code segment"]
 
 
 def test_disassemble_memoizes_shared_objects():
@@ -9144,6 +9175,17 @@ def test_bundle_progress_callback_reports_kinds(bombki_bundle):
     assert any(line.startswith("bundle: ") for line in seen)
     assert "unit" in next(line for line in seen
                            if line.startswith("bundle: "))
+    # Lead-first grouping across the whole bundle run: every
+    # indented detail sits under a flush lead with the same
+    # subject, and the main-segment announce happens once.
+    lead = None
+    for line in seen:
+        subject = line.strip().split(":")[0]
+        if line.startswith(" "):
+            assert subject == lead
+        else:
+            lead = subject
+    assert seen.count("analyse: disassembling main code segment") == 1
 
 
 def test_no_bare_gotos_in_reconstruction(

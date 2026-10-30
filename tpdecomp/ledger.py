@@ -390,7 +390,8 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
 
 
 def link_ledger_with_image(
-        data: bytes, bundle: Dict[str, Union[str, bytes]]
+        data: bytes, bundle: Dict[str, Union[str, bytes]],
+        progress: Optional[Callable[[str], None]] = None
         ) -> Tuple[Optional[List[LedgerRow]], Optional[str], Optional[str],
                    Dict[str, Union[str, bytes]], Optional[bytes]]:
     """link_ledger plus the linked EXE image (None when no link)."""
@@ -410,6 +411,9 @@ def link_ledger_with_image(
     if not stems:
         return (None, version, "link produced no EXE", bundle, None)
     objects = workdir_files(bundle, version)
+    if progress is not None:
+        progress(f"ledger: compiling {len(sources)} sources "
+                 f"(TPC {version}, minting patched TPUs)")
     try:
         out = compile_make(version, sources, stems[0],
                            objects=objects, timeout=600)
@@ -440,5 +444,7 @@ def link_ledger_with_image(
         if tpu_name in out:
             tpus[tpu_name] = out[tpu_name]
     applied = apply_minted_tpus(bundle, tpus)
+    if progress is not None:
+        progress("  ledger: linked, computing diffs")
     return (build_ledger(data, applied, exe, parse_map(mmap)), version, None,
             applied, exe)

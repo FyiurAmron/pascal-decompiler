@@ -1578,6 +1578,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     annotated as never decoded. A selected, probe-verified procedure may
     instead be reconstructed as Pascal and BASM.
     """
+    def note(message: str) -> None:
+        if progress is not None:
+            progress(message)
+
     artifact = detect(data)
     if artifact.kind != "exe":
         raise ValueError("project bundles are currently supported for EXE inputs")
@@ -1683,6 +1687,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # zero: GetTime at 0036h). Patched bodies match nothing whole-block
     # (see scan_stock_windows for per-procedure naming) and keep
     # P-numbers; a name claimed by two units stays anonymous as well.
+    note("segments: scanning stock windows")
     code_hits = whole_code_hits(data, [p for p in code_units])
     proposed: Dict[int, Dict[int, str]] = {}
     for paragraph in code_units:
@@ -1756,6 +1761,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # while its spans have no link effect (see scan_stock_windows
     # and stock patch entries): demoting would silently revert
     # the patch to stock bytes.
+    note(f"  segments: {len(code_units)} code units")
+    note("entries: deriving unit entries")
     inits = unit_init_entries(data)
     provisional: List[int] = []
     for paragraph in code_units:
@@ -2061,6 +2068,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # the historical host-lump shape runs instead. Guests
     # reference the shared vars qualified and gain a uses edge to
     # the host.
+    note(f"  entries: {sum(len(v) for v in unit_entries.values())} "
+         "unit entries")
+    note("analyse: disassembling segments")
     _, main_split, system_seg, _, main_relocs = analyse(data)
     # Unit spans reference the shared cells too: hand their code
     # to the model so cell kinds (cast minimization) and run
@@ -2088,8 +2098,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         for s, e in unit.spans:
             unit_code.extend(disassemble(seg[s:e], s,
                                          {o for o in rel if s <= o < e}))
+    note(f"  analyse: {len(main_split.body)} body insns, "
+         f"{len(unit_code)} unit insns")
+    note("var model: sweeping data segment")
     global_items = _var_items(data, main_split, main_relocs,
                               kind_code=unit_code)
+    if global_items:
+        note(f"  var model: {len(global_items)} items")
     # Per-owner links carve the low typed constants into TPDLOW.
     # System's data block sits between them and the first unit
     # block, so its cells must not be owned by a source unit:
@@ -2313,6 +2328,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # names a cell the record has not claimed, and the record's
         # own extents win (the carve would otherwise split a string
         # and lose it).
+        note("  var model: sweeping layouts")
         pointer_layouts = sweep_pointer_fields(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body))
@@ -2518,6 +2534,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # still returns a UnitSource whose signatures carry every
         # converted span's recovered slots, which census mode
         # never assembles (it returns None on any failure).
+        note("units: harvesting interfaces")
         harvest_jobs = [
             (paragraph,
              (data, paragraph, code_units[paragraph][0], [],
@@ -2579,6 +2596,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # them over the pool and merge in paragraph order. The
         # census drive (in-place span census) and the legacy
         # host-edge walk stay serial - both mutate loop state.
+        note("  units: decoding")
         decode_parallel = census is None and var_carve is not None
         emissions: Dict[int, Optional[UnitSource]] = {}
         preps: Dict[int, tuple] = {}
@@ -2733,6 +2751,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 extra_publics[paragraph].pop(entry_name, None)
             for entry_name in source_extras(paragraph).values():
                 extra_publics[paragraph].pop(entry_name, None)
+        note(f"  units: decoded {len(decoded_units)} of "
+             f"{len(ordered)}")
         missing_hosts = ()
         if carve_probe and var_carve is not None:
             missing_hosts = tuple(
@@ -3101,11 +3121,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         code_units, segment_relocations, allow_rewrite=True)
     unit_sources, main_source, reordered = _fix_link_order(
         unit_sources, main_source, code_units, demoted)
-    if progress is not None and reordered:
-        progress("link order: uses reordered to the original paragraphs")
-    if progress is not None:
+    if progress is not None and (reordered or aliases):
+        progress("link order: uses reordered to the original "
+                 "paragraphs" if reordered else
+                 "link order: aliasing unit base publics")
         for paragraph, old_name, new_name in aliases:
-            progress(f"unit base: {code_units[paragraph][0]}.{old_name} "
+            progress(f"  link order: "
+                     f"{code_units[paragraph][0]}.{old_name} "
                      f"-> {new_name}")
     files: Dict[str, Union[str, bytes]] = {
         **unit_sources,

@@ -85,23 +85,36 @@ def _dim(text: str) -> str:
 _NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
 
 
-def _color_verbose(line: str) -> str:
-    """Paint a verbose phase line: gray `[time]`, cyan step, yellow numbers.
+def _paint_subject(subject: str) -> str:
+    """`subject:` in step cyan, the whole subject (spaces included)."""
+    return _hue_text(subject, _STEP_HUE_INDEX)
 
-    Unconditional - the caller gates on _color_enabled. Numbers
+
+def _color_verbose(line: str) -> str:
+    """Paint a verbose phase line: gray `[time]`, cyan subject, yellow numbers.
+
+    Unconditional - the caller gates on _color_enabled. The
+    subject is everything up to the first colon, so multi-word
+    subjects paint whole; the indent before it (none for a group
+    lead, two spaces for a detail) stays verbatim. Numbers
     match as standalone decimals only, so hex words and dotted
     names never fragment.
     """
-    match = re.match(r"^(\[.*?\])(\s*)(\S+:)?(.*)$", line)
+    match = re.match(r"^(\[[^\]]*\])(.*)$", line)
     if match is None:
         return line
-    stamp, gap, step, rest = match.groups()
-    out = _dim(stamp) + gap
-    if step:
-        out += _hue_text(step, _STEP_HUE_INDEX)
+    stamp, rest = match.groups()
+    message = rest.lstrip(" ")
+    indent = rest[:len(rest) - len(message)]
+    subject, colon, detail = message.partition(":")
+    out = _dim(stamp) + indent
+    if colon:
+        out += _paint_subject(subject + ":")
+    else:
+        detail = subject
     out += _NUMBER.sub(
         lambda m: f"{_hue_esc(_NUMBER_HUE_INDEX)}{m.group(0)}{_RESET}",
-        rest)
+        detail)
     return out
 
 
@@ -618,7 +631,7 @@ def main(argv=None) -> int:
             files = reconstruct_bundle(data, a.input, far_names=symbols,
                                        progress=log, census=unit_census)
             if a.verbose:
-                log("stock patches: scanning for patched units")
+                log("  bundle: scanning for patched units")
             # Prompt waiting never counts toward elapsed time.
             start += _offer_stock_patches(
                 data, True if a.yes else False if a.no else None)
@@ -626,10 +639,12 @@ def main(argv=None) -> int:
                 rows, version, note = None, None, None
                 linked_exe = None
             else:
-                if a.verbose:
-                    log("ledger: linking bundle (minting patched TPUs)")
                 (rows, version, note, files,
-                 linked_exe) = link_ledger_with_image(data, files)
+                 linked_exe) = link_ledger_with_image(
+                     data, files, progress=log)
+                if rows is not None:
+                    diffs = sum(row.content_diffs or 0 for row in rows)
+                    log(f"  ledger: {len(rows)} files, {diffs} diffs")
                 # `files` now carries minted patched TPUs with
                 # their wrappers underscored (see
                 # project.apply_minted_tpus): the TPU is the

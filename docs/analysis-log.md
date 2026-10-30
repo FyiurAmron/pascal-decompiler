@@ -11009,3 +11009,23 @@ and (25, 0) throughout and are omitted.
   the process boundary. Wall (decompile only, medians):
   OTCHLAN --only-main 14.4s -> 8.5s, BOMBKI 8.4s -> 4.7s;
   full suite 481s -> 314s, 558 green.
+- Verbose log regrouped lead-first 2026-10-30. Every
+  subject group opens flush (the lead announces the work)
+  and its counts/details follow indented two spaces under
+  the same subject; previously groups announced indented
+  and summarised flush, `var model` reopened after its
+  summary, reconstruct minors (`items`/`split`/
+  `pre-entry unit`/`pieces`) had no lead, `unit base`
+  details sat flush, and `analyse: disassembling main
+  code segment` printed twice (reconstruct and
+  _asm_groups_once both passed progress into analyse;
+  the retry path now re-analyses silently). Orphans are
+  `groups:` details under a bare lead emitted once by
+  reconstruct(); `unit base` aliases are `link order`
+  details; stock-patch scanning is a `bundle` detail;
+  the ledger compile line leads its group. Output
+  unchanged: OTCHLAN bundle byte-identical across the
+  change, ledger 0 diffs, fast suite 450 green. Pinned
+  by the grouping invariant in
+  test_reconstruct_progress_lists_phases and
+  test_bundle_progress_callback_reports_kinds.

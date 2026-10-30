@@ -181,8 +181,8 @@ def _analyse_uncached(data: bytes,
     used = max(len(seg.rstrip(b"\x00")), max((r + 2 for r in relocs), default=0))
     if progress is not None:
         # The main-segment disassembly is the long silent stretch;
-        # announce it (space-prefixed: a sub-phase, not a major one).
-        progress("  analyse: disassembling main code segment")
+        # it leads the analyse group (flush, before the work).
+        progress("analyse: disassembling main code segment")
     insns = disassemble(bytes(seg[mz.ip:used]), mz.ip, relocs)
     split = split_main(insns, PROFILES[art.version])
     split.pre_entry = bytes(seg[:mz.ip])
@@ -4987,7 +4987,8 @@ def _split_statements(items: List[_Line],
         now = time.monotonic()
         if progress is not None and now - tick[0] >= 1.0:
             tick[0] = now
-            progress(f"  split: {len(items)} lines, pass {passes[0]}{detail}")
+            progress(f"  groups: split {len(items)} lines, "
+                     f"pass {passes[0]}{detail}")
 
     def emit_db(idx: int) -> None:
         items[idx:idx + 1] = _data_fallback(
@@ -5736,7 +5737,9 @@ def _asm_groups_once(data: bytes,
     if art.kind != "exe" or art.version not in PROFILES \
             or PROFILES[art.version].dialect != "asm":
         return [], [], {}
-    _, split, system_seg, labels, pre_entry_relocs = analyse(data, progress)
+    # Silent re-analyse: reconstruct() already led the analyse
+    # group, and retry attempts here must not announce it again.
+    _, split, system_seg, labels, pre_entry_relocs = _analyse_uncached(data)
     if not (split.pre_entry or split.body):
         return [], [], {}
     # Labels are local to an asm statement (across statements TPC reports
@@ -6056,7 +6059,8 @@ def _asm_groups_once(data: bytes,
         pre_items, split.pre_entry, labels, system_seg, far_names,
         plain_spans, code_units, unit_entries)
     if progress is not None:
-        progress(f"  items: {len(pre_items)} pre-entry, {len(body_items)} body")
+        progress(f"  groups: {len(pre_items)} pre-entry items, "
+                 f"{len(body_items)} body")
     groups = _split_statements(pre_items + body_items, progress,
                                _BLOCK_EXTRA)
     if len(groups) <= 1:
@@ -6174,7 +6178,7 @@ def _asm_groups_once(data: bytes,
         if applied:
             _mark_plain(split.pre_entry, pre_groups, plain_spans)
         if progress is not None:
-            progress(f"  pre-entry unit: {len(applied)} of "
+            progress(f"  groups: pre-entry unit {len(applied)} of "
                      f"{len(scan.entries)} hinted spans "
                      f"({len(scan.spans)} converted)")
     # Each cut span must have landed alone in its piece (a size split
@@ -6247,7 +6251,7 @@ def _asm_groups_once(data: bytes,
         trailing = _pool_trailing_records(
             split.pre_entry, pre_groups, string_var)
     if progress is not None:
-        progress(f"  pieces: {len(pre_groups)} span pieces, "
+        progress(f"  groups: {len(pre_groups)} span pieces, "
                  f"{len(body_fresh)} body lines")
     body_groups = [g for g in _split_statements(
         (trailing or []) + body_fresh, progress, _BLOCK_EXTRA,
@@ -11732,7 +11736,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     art, split, system_seg, _, pre_relocs = analyse(data, progress)
     prof = PROFILES[art.version]
     if progress is not None:
-        progress(f"analyse: {len(split.pre_entry)} pre-entry bytes, "
+        progress(f"  analyse: {len(split.pre_entry)} pre-entry bytes, "
                  f"{len(split.body)} body insns")
     # The statement split (Error 124) is known before anything is written out.
     pre_groups: List[List[_Line]] = []
@@ -11830,6 +11834,10 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                             f"{prefix}G{base:04X}[{index + lo}]"
                             f".F{field_off:04X}", kind)
         offsets = far_names.offsets if far_names else None
+        if progress is not None:
+            # Group lead: _asm_groups details (items, splits,
+            # pieces) follow indented under this subject.
+            progress("groups:")
         pre_groups, body_groups, pre_headers = _asm_groups(
             data, code_units, offsets,
             var_names, progress,
@@ -11848,7 +11856,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         if progress is not None:
             stmts = sum(1 for group in pre_groups + body_groups
                         for line in group if line.stmt)
-            progress(f"groups: {len(pre_groups)} pre-entry, "
+            progress(f"  groups: {len(pre_groups)} pre-entry, "
                      f"{len(body_groups)} body, {stmts} statements")
         # Without a host unit (a library reconstruct() call, or a
         # bundle with no carved host) the main declares the
