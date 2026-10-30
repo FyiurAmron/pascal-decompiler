@@ -1,11 +1,13 @@
 """Probe 7.01 low-table typed constants (DS-relative form).
 
-TPC places typed constants at ds:0002h. A one-based array field
-starts one stride past the code-observed base, so the compiler
-folds the lower bound back into the displacement: the linked code
-still addresses base 0000h/002Eh/005Bh with no ES override. A
-packed variant record overlays the differing string widths on one
-byte image. The probe builds the unit from OTCHLAN's low bytes,
+TPC places typed constants at ds:0002h. TPC emits a
+string-array read as I*stride + (F - lo*stride + 2) with no
+dec, so each 1-based field sits at offset base + stride - 2
+(see probes/py/lowtwin_probe.py, forced since lo=0 would put
+K0000 at offset -2): the linked code still addresses base
+0000h/002Eh/005Bh with no ES override. A packed variant
+record overlays the differing string widths on one byte
+image. The probe builds the unit from OTCHLAN's low bytes,
 links it, and checks the data placement and the three base folds.
 
 Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/lowunit_probe.py
