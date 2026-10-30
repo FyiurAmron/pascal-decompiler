@@ -4259,16 +4259,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for mid in range(pos, stop):
             for origin in jumpers.get(instructions[mid].addr, []):
                 opos = by_addr.get(origin)
-                if opos is None or opos >= stop:
+                if opos is None:
+                    return "next"
+                if opos >= stop and mid > pos:
                     return "next"
                 # Outside entries may only open the chain
-                # (a then-block body) - never its middle,
-                # which has no source position. Loop-back
-                # edges to the chain start stay bytes too
-                # (parked: the loop-top row takes a temp
-                # slot 2 below TPC's for the same text
-                # (OTCHLAN 0x89da); probes R5-R22 in
-                # probes/py/looptop_probe.py all merge).
+                # (a then-block body, or a loop-back edge to
+                # its start - probes R1/R2 pin the geometry,
+                # R33-R35 the temp slot against the for-bound
+                # temp below) - never its middle, which has
+                # no source position.
                 if opos < pos and mid > pos:
                     return "next"
         if dst_kind == "mov":
@@ -7888,8 +7888,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         #   jne L (to) or cmp byte [bp-I], A ; jne L (downto,
         #   whose counter starts at the limit, so no limit temp
         #   is stored). `ja`/`jb` past-tests (unsigned: Byte is
-        #   never signed). The limit loads here are Length(S)
-        #   (`mov al, S` with no widening) and a global byte.
+        #   never signed), plus the far `jbe INIT ; jmp END`
+        #   past-test and the far `je END ; jmp L` tail around
+        #   long bodies (probe R33 in
+        #   probes/py/looptop_probe.py). The limit loads here
+        #   are Length(S)
+        #   (`mov al, S` with no widening), Length(var param)
+        #   (`les di, [bp+P] ; mov al, es:[di]`, probe R33 in
+        #   probes/py/looptop_probe.py), and a global byte.
         # The limit slot is 2-aligned like the word row's (see
         # convert_span's frame books), so the recorded ldepth is
         # the store disp + 1 (the slot end); downto stores no
@@ -7901,29 +7907,48 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         load = instructions[cur]
         limit = None
         ldepth = None
-        if load.reloc or load.raw[:1] != b"\x8A" \
+        if not load.reloc and load.mnemonic == "les" and cur + 1 < n \
+                and len(load.raw) in (3, 4):
+            modrm = load.raw[1]
+            size = 3 if modrm & 0xC0 == 0x40 else 4
+            moval = instructions[cur + 1]
+            if (modrm >> 3) & 7 != 7 \
+                    or modrm & 0xC7 not in (0x46, 0x86) \
+                    or len(load.raw) != size \
+                    or moval.reloc or moval.raw != b"\x26\x8a\x05":
+                return "next"
+            disp = int.from_bytes(load.raw[2:size], "little",
+                                  signed=True)
+            pname = _far_string_param(ctx, disp) if disp > 0 else None
+            if pname is None:
+                return "next"
+            limit = f"Length({pname})"
+            cur += 2
+        elif load.reloc or load.raw[:1] != b"\x8A" \
                 or len(load.raw) not in (3, 4):
             return "next"
-        modrm = load.raw[1]
-        if modrm & 0xC7 in (0x46, 0x86):
-            lboff = int.from_bytes(load.raw[2:], "little",
-                                   signed=True)
-            if lboff >= 0:
-                return "next"
-            resolved = _frame_string(-lboff)
-            if resolved is None:
-                return "next"
-            limit = f"Length({resolved[1]})"
-            cur += 1
-        elif len(load.raw) == 3 and load.raw[:1] == b"\xA0":
-            var = ctx.variables.get(
-                int.from_bytes(load.raw[1:3], "little"))
-            if var is None or var[1] != "byte":
-                return "next"
-            limit = f"{ctx.prefix}{var[0]}"
-            cur += 1
         else:
-            return "next"
+            modrm = load.raw[1]
+        if limit is None:
+            if modrm & 0xC7 in (0x46, 0x86):
+                lboff = int.from_bytes(load.raw[2:], "little",
+                                       signed=True)
+                if lboff >= 0:
+                    return "next"
+                resolved = _frame_string(-lboff)
+                if resolved is None:
+                    return "next"
+                limit = f"Length({resolved[1]})"
+                cur += 1
+            elif len(load.raw) == 3 and load.raw[:1] == b"\xA0":
+                var = ctx.variables.get(
+                    int.from_bytes(load.raw[1:3], "little"))
+                if var is None or var[1] != "byte":
+                    return "next"
+                limit = f"{ctx.prefix}{var[0]}"
+                cur += 1
+            else:
+                return "next"
         past = {"ja": "to", "jb": "downto"}
         direction = None
         start_val = None
@@ -7950,6 +7975,32 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 else:
                     end = jcc.branch_target
                     cur += 4
+        if direction is None and cur + 8 <= n:
+            store = instructions[cur]
+            sdepth = frame_disp(store, 0x88, 0)
+            start_ins = instructions[cur + 1]
+            cmp = instructions[cur + 2]
+            jcc = instructions[cur + 3]
+            far = instructions[cur + 4]
+            if sdepth is not None and not start_ins.reloc \
+                    and start_ins.raw[:1] == b"\xB0" \
+                    and len(start_ins.raw) == 2 \
+                    and frame_disp(cmp, 0x3A, 0) == sdepth \
+                    and not jcc.reloc and len(jcc.raw) == 2 \
+                    and jcc.branch_target is not None \
+                    and jcc.mnemonic == "jbe" \
+                    and not far.reloc and far.mnemonic == "jmp" \
+                    and far.raw[:1] == b"\xE9" \
+                    and far.branch_target is not None \
+                    and jcc.branch_target == far.end:
+                # `to` with the far past-test (probe R33 in
+                # probes/py/looptop_probe.py): `jbe INIT ;
+                # jmp END` around a long body.
+                ldepth = sdepth + 1
+                start_val = start_ins.raw[1]
+                direction = "to"
+                end = far.branch_target
+                cur += 5
         if direction is None and cur + 5 <= n:
             cmp = instructions[cur]
             jcc = instructions[cur + 1]
@@ -7988,13 +8039,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if end_pos is None or end_pos < head_stop + 2:
             return "next"
         last = instructions[end_pos - 1]
-        if last.mnemonic != "jne" or len(last.raw) != 2 \
-                or last.branch_target != loop_top:
+        if last.mnemonic == "jmp" and last.raw[:1] == b"\xe9" \
+                and not last.reloc and last.branch_target == loop_top \
+                and end_pos >= head_stop + 4:
+            back = instructions[end_pos - 2]
+            if back.mnemonic != "je" or len(back.raw) != 2 \
+                    or back.branch_target != last.end:
+                return "next"
+            tail_pos = end_pos - 4
+        elif last.mnemonic == "jne" and len(last.raw) == 2 \
+                and last.branch_target == loop_top:
+            tail_pos = end_pos - 3
+        else:
             return "next"
         if direction == "to":
-            if end_pos < head_stop + 3:
+            if tail_pos < head_stop:
                 return "next"
-            tail_pos = end_pos - 3
             reload, tcmp = instructions[tail_pos:tail_pos + 2]
             if frame_disp(reload, 0x8A, 0) != idepth \
                     or frame_disp(tcmp, 0x3A, 0) != ldepth - 1:

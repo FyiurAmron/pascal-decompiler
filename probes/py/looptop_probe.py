@@ -10,6 +10,36 @@ Cases (A0: value string param; L512: string local):
   R2  repeat chain-first, constant index (control)
   R3  repeat chain-second (back edge lands before the chain)
   R4  while chain-first (loop-top test geometry)
+  R5  goto tail, 3 byte decls
+  R6  goto tail, 2 byte decls
+  R7  byte index in the loop chain
+  R8  Length index in the second chain
+  R9  and-chain plus flag assigns in the tail
+  R10 Ord(A0[0]) index spelling
+  R11 extra string decl
+  R12 extra Word decl
+  R13 full 1F replica, 4 byte decls
+  R14 Pascal bound-test tail instead of the les block
+  R17 1000-line comment pad (line-number axis)
+  R18 inline() instead of the asm inc
+  R20 {$V-} full replica
+  R21 {$R+} full replica
+  R23 full replica, 2 byte decls
+  R24 R6 plus the trailing strip asm
+  R25 chain-only loop body (no Delete)
+  R26 R23 plus a trailing Delete(A1, 1, 1)
+  R27 renamed proc, params, locals, labels
+  R28 three-statement loop body
+  R29 R26 without the nop stub
+  R30 odd named frame (3 bytes, no pad)
+  R31 odd named frame via string[10]
+  R32 odd named frame via byte array
+  R33 full tail as for L513 := 1 to Length(A1) (the shape)
+  R34 minimal: chain outside plus chain in for
+  R35 chain only inside for (control)
+R33-R35 reproduce the game split (frame 772, -0x302/-0x304):
+the for-bound temp sits live over the body. All other cases
+share one temp slot between both chains.
 For each build prints every loop edge plus the raw bytes from
 each Copy-fn definer through its assignback.
 Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/looptop_probe.py
@@ -30,6 +60,384 @@ end.
 PREFIX = "var S, T: string;\n"
 
 CASES = {
+    "R26": """procedure P(A0: string; var A1: string);
+var
+  L512: string;
+  L513: Byte;
+  L514: Byte;
+label L8A70, L8B10;
+begin
+{ code-referenced Pascal short string at 899Ch }
+{ code at 899Eh..8B56h }
+  A0 := A1;
+  repeat
+    L512 := Copy(A0, Length(A0), 1);
+    if L512 = ' ' then Delete(A0, Length(A0), 1);
+  until L512 <> ' ';
+  A1 := A0;
+  asm
+    les di, [bp + 4]
+    mov al, byte ptr es:[di]
+    mov byte ptr [bp - 203h], al
+    mov al, 1
+    cmp al, byte ptr [bp - 203h]
+    jbe @L8A66
+    jmp L8B10
+    @L8A66:
+    mov byte ptr [bp - 201h], al
+  end;
+  goto L8A70;
+  asm
+    inc byte ptr [bp - 201h]
+  end;
+  L8A70:
+  L512 := Copy(A0, L513, 1);
+  if (L514 <> 0) and (L512 = ' ') then begin
+    Delete(A0, L513, 1);
+    asm
+      mov al, byte ptr [bp - 201h]
+      xor ah, ah
+      dec ax
+      mov byte ptr [bp - 201h], al
+    end;
+  end;
+  if L512 = ' ' then L514 := 1;
+  if L512 <> ' ' then L514 := 0;
+  asm
+    mov al, byte ptr [bp - 201h]
+    cmp al, byte ptr [bp - 203h]
+    je L8B10
+    jmp L8A70
+  end;
+  L8B10:
+  A1 := A0;
+  asm
+    les di, [bp + 4]
+    cmp byte ptr es:[di], 0
+    jbe @L8B50
+    @L8B2D:
+    les di, [bp + 4]
+    cmp byte ptr es:[di + 1], 20h
+    jne @L8B46
+    nop
+    @L8B46:
+    les di, [bp + 4]
+    cmp byte ptr es:[di + 1], 20h
+    je @L8B2D
+    @L8B50:
+  end;
+  Delete(A1, 1, 1);
+end;""",
+
+
+    "R27": """procedure P(S: string; var T: string);
+var X: string; Y, Z: Byte;
+label La, Lb;
+begin
+  S := T;
+  repeat
+    X := Copy(S, Length(S), 1);
+    if X = ' ' then Delete(S, Length(S), 1);
+  until X <> ' ';
+  T := S;
+  Y := 1;
+  goto La;
+  La:
+  X := Copy(S, Y, 1);
+  if X = ' ' then Z := 1;
+  Lb:
+end;""",
+    "R28": """procedure P(A0: string; var A1: string);
+var L512: string; L513, L514: Byte;
+label L8A70, L8B10;
+begin
+  A0 := A1;
+  repeat
+    L512 := Copy(A0, Length(A0), 1);
+    if L512 = ' ' then Delete(A0, Length(A0), 1);
+    L514 := 0;
+  until L512 <> ' ';
+  A1 := A0;
+  L513 := 1;
+  goto L8A70;
+  L8A70:
+  L512 := Copy(A0, L513, 1);
+  if L512 = ' ' then L514 := 1;
+  L8B10:
+end;""",
+    "R30": """procedure P(A0: string; var A1: string);
+var L512: string; L513, L514, L515: Byte;
+label L8A70, L8B10;
+begin
+  A0 := A1;
+  repeat
+    L512 := Copy(A0, Length(A0), 1);
+    if L512 = ' ' then Delete(A0, Length(A0), 1);
+  until L512 <> ' ';
+  A1 := A0;
+  L513 := 1;
+  goto L8A70;
+  L8A70:
+  L512 := Copy(A0, L513, 1);
+  if L512 = ' ' then L514 := 1;
+  L8B10:
+end;""",
+    "R31": """procedure P(A0: string; var A1: string);
+var L512: string; L513, L514: Byte; S10: string[10];
+label L8A70, L8B10;
+begin
+  A0 := A1;
+  repeat
+    L512 := Copy(A0, Length(A0), 1);
+    if L512 = ' ' then Delete(A0, Length(A0), 1);
+  until L512 <> ' ';
+  A1 := A0;
+  L513 := 1;
+  goto L8A70;
+  L8A70:
+  L512 := Copy(A0, L513, 1);
+  if L512 = ' ' then L514 := 1;
+  L8B10:
+end;""",
+    "R32": """procedure P(A0: string; var A1: string);
+var L512: string; L513, L514: Byte; A3: array[1..3] of Byte;
+label L8A70, L8B10;
+begin
+  A0 := A1;
+  repeat
+    L512 := Copy(A0, Length(A0), 1);
+    if L512 = ' ' then Delete(A0, Length(A0), 1);
+  until L512 <> ' ';
+  A1 := A0;
+  L513 := 1;
+  goto L8A70;
+  L8A70:
+  L512 := Copy(A0, L513, 1);
+  if L512 = ' ' then L514 := 1;
+  L8B10:
+end;""",
+    "R29": """procedure P(A0: string; var A1: string);
+var
+  L512: string;
+  L513: Byte;
+  L514: Byte;
+label L8A70, L8B10;
+begin
+{ code-referenced Pascal short string at 899Ch }
+{ code at 899Eh..8B56h }
+  A0 := A1;
+  repeat
+    L512 := Copy(A0, Length(A0), 1);
+    if L512 = ' ' then Delete(A0, Length(A0), 1);
+  until L512 <> ' ';
+  A1 := A0;
+  asm
+    les di, [bp + 4]
+    mov al, byte ptr es:[di]
+    mov byte ptr [bp - 203h], al
+    mov al, 1
+    cmp al, byte ptr [bp - 203h]
+    jbe @L8A66
+    jmp L8B10
+    @L8A66:
+    mov byte ptr [bp - 201h], al
+  end;
+  goto L8A70;
+  asm
+    inc byte ptr [bp - 201h]
+  end;
+  L8A70:
+  L512 := Copy(A0, L513, 1);
+  if (L514 <> 0) and (L512 = ' ') then begin
+    Delete(A0, L513, 1);
+    asm
+      mov al, byte ptr [bp - 201h]
+      xor ah, ah
+      dec ax
+      mov byte ptr [bp - 201h], al
+    end;
+  end;
+  if L512 = ' ' then L514 := 1;
+  if L512 <> ' ' then L514 := 0;
+  asm
+    mov al, byte ptr [bp - 201h]
+    cmp al, byte ptr [bp - 203h]
+    je L8B10
+    jmp L8A70
+  end;
+  L8B10:
+  A1 := A0;
+  asm
+    les di, [bp + 4]
+    cmp byte ptr es:[di], 0
+    jbe @L8B50
+    @L8B2D:
+    les di, [bp + 4]
+    cmp byte ptr es:[di + 1], 20h
+    jne @L8B46
+    @L8B46:
+    les di, [bp + 4]
+    cmp byte ptr es:[di + 1], 20h
+    je @L8B2D
+    @L8B50:
+  end;
+  Delete(A1, 1, 1);
+end;""",
+    "R33": """procedure P(A0: string; var A1: string);
+var L512: string; L513, L514: Byte;
+label L8A70, L8B10;
+begin
+  A0 := A1;
+  repeat
+    L512 := Copy(A0, Length(A0), 1);
+    if L512 = ' ' then Delete(A0, Length(A0), 1);
+  until L512 <> ' ';
+  A1 := A0;
+  for L513 := 1 to Length(A1) do begin
+    L512 := Copy(A0, L513, 1);
+    if (L514 <> 0) and (L512 = ' ') then begin
+      Delete(A0, L513, 1);
+      L513 := L513 - 1;
+    end;
+    if L512 = ' ' then L514 := 1;
+    if L512 <> ' ' then L514 := 0;
+  end;
+end;""",
+    "R34": """procedure P(A0: string; var A1: string);
+var L512: string; L513, L514: Byte;
+begin
+  A0 := A1;
+  L512 := Copy(A0, Length(A0), 1);
+  A1 := A0;
+  for L513 := 1 to Length(A1) do begin
+    L512 := Copy(A0, L513, 1);
+  end;
+end;""",
+    "R35": """procedure P(A0: string; var A1: string);
+var L512: string; L513, L514: Byte;
+begin
+  A0 := A1;
+  for L513 := 1 to Length(A1) do begin
+    L512 := Copy(A0, L513, 1);
+  end;
+end;""",
+    "R23": """procedure P(A0: string; var A1: string);
+var
+  L512: string;
+  L513: Byte;
+  L514: Byte;
+label L8A70, L8B10;
+begin
+{ code-referenced Pascal short string at 899Ch }
+{ code at 899Eh..8B56h }
+  A0 := A1;
+  repeat
+    L512 := Copy(A0, Length(A0), 1);
+    if L512 = ' ' then Delete(A0, Length(A0), 1);
+  until L512 <> ' ';
+  A1 := A0;
+  asm
+    les di, [bp + 4]
+    mov al, byte ptr es:[di]
+    mov byte ptr [bp - 203h], al
+    mov al, 1
+    cmp al, byte ptr [bp - 203h]
+    jbe @L8A66
+    jmp L8B10
+    @L8A66:
+    mov byte ptr [bp - 201h], al
+  end;
+  goto L8A70;
+  asm
+    inc byte ptr [bp - 201h]
+  end;
+  L8A70:
+  L512 := Copy(A0, L513, 1);
+  if (L514 <> 0) and (L512 = ' ') then begin
+    Delete(A0, L513, 1);
+    asm
+      mov al, byte ptr [bp - 201h]
+      xor ah, ah
+      dec ax
+      mov byte ptr [bp - 201h], al
+    end;
+  end;
+  if L512 = ' ' then L514 := 1;
+  if L512 <> ' ' then L514 := 0;
+  asm
+    mov al, byte ptr [bp - 201h]
+    cmp al, byte ptr [bp - 203h]
+    je L8B10
+    jmp L8A70
+  end;
+  L8B10:
+  A1 := A0;
+  asm
+    les di, [bp + 4]
+    cmp byte ptr es:[di], 0
+    jbe @L8B50
+    @L8B2D:
+    les di, [bp + 4]
+    cmp byte ptr es:[di + 1], 20h
+    jne @L8B46
+    nop
+    @L8B46:
+    les di, [bp + 4]
+    cmp byte ptr es:[di + 1], 20h
+    je @L8B2D
+    @L8B50:
+  end;
+end;
+""",
+    "R24": """procedure P(A0: string; var A1: string);
+var L512: string; L513, L514: Byte;
+label L8A70, L8B10;
+begin
+  A0 := A1;
+  repeat
+    L512 := Copy(A0, Length(A0), 1);
+    if L512 = ' ' then Delete(A0, Length(A0), 1);
+  until L512 <> ' ';
+  A1 := A0;
+  L513 := 1;
+  goto L8A70;
+  L8A70:
+  L512 := Copy(A0, L513, 1);
+  if L512 = ' ' then L514 := 1;
+  L8B10:
+  A1 := A0;
+  asm
+    les di, [bp + 4]
+    cmp byte ptr es:[di], 0
+    jbe @L8B50
+    @L8B2D:
+    les di, [bp + 4]
+    cmp byte ptr es:[di + 1], 20h
+    jne @L8B46
+    nop
+    @L8B46:
+    les di, [bp + 4]
+    cmp byte ptr es:[di + 1], 20h
+    je @L8B2D
+    @L8B50:
+  end;
+end;""",
+    "R25": """procedure P(A0: string; var A1: string);
+var L512: string; L513, L514: Byte;
+label L8A70, L8B10;
+begin
+  A0 := A1;
+  repeat
+    L512 := Copy(A0, Length(A0), 1);
+  until L512 <> ' ';
+  A1 := A0;
+  L513 := 1;
+  goto L8A70;
+  L8A70:
+  L512 := Copy(A0, L513, 1);
+  if L512 = ' ' then L514 := 1;
+  L8B10:
+end;""",
     "R20": """{$V-}
 procedure P(A0: string; var A1: string);
 var

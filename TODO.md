@@ -30,11 +30,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
   farray/temp arms match bytes whether or not their chain
   converts; harvest that evidence for the partition so
   parks stay surgical.
-- Finish the `str_insert` (0A84h bounded-copy) family: 9 sites
+- Finish the `str_insert` (0A84h bounded-copy) family: 8 sites
   left (0 in 0D57, 1 E-threaded in main PREFIX_22 plus 4 in main
-  PREFIX_26, plus 4 parked (loop-top 0x89da, threaded twins,
-  farray 576); was 5 after the PREFIX_03 pair and the 0346
-  D rows converted, back to 9 with the parks); the E vision and
+  PREFIX_26, plus 3 parked (threaded twins, farray 576);
+  was 5 after the PREFIX_03 pair and the 0346 D rows
+  converted, back to 9 with the parks, to 8 with the
+  loop-top un-park); the E vision and
   probe battery are done (vision_threadedappend.md, probes
   E1-E13 green) but the E row waits on frame-temp naming
   ([bp-4Ah]/[bp-192h] undeclared) and the elided-accumulator-copy
@@ -126,10 +127,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
     probes/py/looptop_probe.py): the chain row admits a
     loop-back edge landing on the chain's first byte, like a
     then-entry. Converts `L512 := Copy(A0, Length(A0), 1)`
-    (18 -> 17 main sites). Parked 2026-10-30: probes
-    R5-R22 merge on temp -772 against the game -770
-    (OTCHLAN 0x89da), so the chain stays BASM; the slot
-    spelling stays open work.
+    (18 -> 17 main sites). Un-parked 2026-10-30 via the
+    bound-temp for-row (les-bound plus far past-test/tail
+    in attempt_for_byte, probes R33-R35): the trim drops
+    L515/Pad1 and the chain keeps -0x302 at 0 link diffs.
   - PREFIX_03 function shell converted (vision
     vision_funcshell.md, probes F1-F5 in
     probes/py/funcshell_probe.py): whole-shell conversion

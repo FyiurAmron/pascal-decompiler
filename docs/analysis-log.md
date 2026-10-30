@@ -10916,3 +10916,27 @@ and (25, 0) throughout and are omitted.
   conflict-free). Proven red/green across the window
   (fails at 67b0ee4, passes at its parent and with the pin
   at the fold and at HEAD); the suite's last red is green.
+- Loop-top slot mechanism found 2026-10-30. The game lowers
+  two chains at -0x302 (loop-top) and -0x304 (L8A70 tail)
+  with frame 772, which no shared-temp spelling reproduces
+  (25 cases merge: version, directives, decls, index, loop
+  kind, body, tail, gotos, lines, inline, asm, names,
+  Delete, back-edge, stack check). The L8A70 tail is
+  `for L513 := 1 to Length(A1)`: the les/jbe/counter/inc/
+  end-test bytes match TPC's for-lowering exactly, and the
+  2-byte bound temp sits live over the body, shifting the
+  in-for chain down while the pre-for chain keeps -0x302.
+  Probes R33 (full tail as for), R34 (minimal pair) and R35
+  (in-for control) reproduce 772/-0x302/-0x304 exactly.
+  [bp-0x203] is the bound temp, so the partition's L515/
+  Pad1 go once the bound-temp for-row lands; the loop-top
+  row then returns un-parked.
+- Loop-top row un-parked 2026-10-30. attempt_for_byte takes
+  the les-bound (`les di, [bp+P]; mov al, es:[di]` over a
+  string param), the far `jbe INIT ; jmp END` past-test and
+  the far `je END ; jmp L` tail (probes R33-R35): PREFIX_1F
+  renders `for L513 := 1 to Length(A1)`, the existing trim
+  drops L515/Pad1 ([bp-0x203] is the bound temp), and the
+  loop-top chain converts at -0x302. Fast suite 448 green
+  (gotos 92 -> 91); OTCHLAN/BOMBKI link gates green at 0
+  diffs. BOMBKI --only-main 7.6s, no slowdown.

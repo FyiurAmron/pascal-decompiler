@@ -9241,7 +9241,8 @@ def test_no_bare_gotos_in_reconstruction(
     # (L0FDF/LA9C5/LAA18/LC4BA).
     # The threaded/farray-tail park keeps PREFIX_04 BASM (the
     # partition needs the parked rows), dropping its 4 gotos.
-    assert count(otchlan_text) == 92
+    # The bound-temp for-row fuses PREFIX_1F's `goto L8A70`.
+    assert count(otchlan_text) == 91
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -14409,21 +14410,20 @@ def test_unit_copy_adjusted_length_index(otchlan_bundle):
     assert "  L514 := Copy(A0, Length(L770) + 2, Length(A0));" in text
 
 
-def test_main_looptop_copy_chain_stays_basm(otchlan_bundle):
-    """Loop-top Copy chains stay bytes (parked row).
+def test_main_looptop_copy_chain(otchlan_bundle):
+    """Copy chains at a repeat-body top render despite the back edge.
 
-    A loop-back edge landing on the chain's first byte keeps
-    the chain BASM: the row takes temp -772 for text whose
-    original lowers at -770 (OTCHLAN 0x89da), and probes
-    R5-R22 in probes/py/looptop_probe.py merge on every
-    spelling tried (index kind, decls, liveness, version,
-    directives, line numbers, inline). Until the true
-    spelling reproduces the slot, PREFIX_1F keeps the
-    lea/push/Copy/assignback bytes and no Pascal row.
+    A loop-back edge landing on the chain's first byte opens the
+    chain like a then-entry does (probes R1/R2 in
+    probes/py/looptop_probe.py pin the definer plus assignback
+    staying adjacent at loop top with the `until` targeting the
+    definer). The temp slot follows from the `for` below
+    (probes R33-R35: the bound temp sits live over the L8A70
+    body, so this pre-for chain keeps -0x302). OTCHLAN
+    PREFIX_1F repeats `L512 := Copy(A0, Length(A0), 1)` first.
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
-    assert "    L512 := Copy(A0, Length(A0), 1);" not in text
-    assert "lea di, [bp - 302h]" in text
+    assert "    L512 := Copy(A0, Length(A0), 1);" in text
 
 
 def test_main_threaded_copy_chain_stays_basm(otchlan_bundle):
@@ -14498,6 +14498,24 @@ def test_unit_byte_for_loops_keep_their_limit_temp(otchlan_bundle):
     assert "  for L516 := 1 to Length(A1) do begin" in text
     assert "  L516: Byte;" in text
     assert "    L772 := Copy(A1, L516, Length(A0));" in text
+
+
+def test_main_byte_for_loop_over_param_length_borrows_temp(otchlan_bundle):
+    """A Byte-counter loop over Length(var param) fuses to `for`.
+
+    PREFIX_1F's L8A70 tail counts `for L513 := 1 to
+    Length(A1)` (probes R33-R35 in
+    probes/py/looptop_probe.py): the les-bound lands in the
+    2-byte limit temp, the past-test is the `jbe` plus far
+    jump form, and the tail is the far `je` plus jump-back
+    form. The bound temp ([bp-0x203]) is not a named local,
+    so the loop-top chain above it keeps the game's -0x302
+    slot once un-parked.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  for L513 := 1 to Length(A1) do begin" in text
+    assert "  L515: Byte;" not in text
+    assert "  goto L8A70;" not in text
 
 
 def test_predicted_link_order_follows_the_uses_dfs():
