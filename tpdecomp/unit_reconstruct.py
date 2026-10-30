@@ -77,6 +77,7 @@ from .helpers import shape_offsets
 from .mz import parse_mz
 from .reconstruct import STANDARD_FILES, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context, ParamSlot
 from .reindent import plan as reindent_plan
+from .parallel import run_jobs
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 
 if TYPE_CHECKING:
@@ -10245,6 +10246,106 @@ def _previous_span_end(start: int,
     return previous
 
 
+_SCAN_SHARED: dict = {}
+
+
+def _init_scan_shared(spec: dict) -> None:
+    global _SCAN_SHARED
+    _SCAN_SHARED = spec
+
+
+def _scan_ctx_factory(span_variables, span_tables, run_records,
+                      run_order):
+    shared = _SCAN_SHARED
+
+    def make_ctx(locals_map, frame_caps, b_start, b_end, b_slots):
+        return _SpanCtx(
+            helpers=shared["helpers"], variables=span_variables,
+            prefix="", record_text=run_records, run_order=run_order,
+            run_ranges=shared["run_ranges"],
+            spans=shared["all_starts"],
+            entries=shared["entry_maps"],
+            own_entries=shared["entry_maps"],
+            code_units=shared["code_units"],
+            system_seg=shared["system_seg"],
+            paragraph=shared["pseudo_para"],
+            body_start=b_start, body_end=b_end,
+            sigs=shared["sigs"], arrays=shared["arrays"],
+            params=shared["param_map"], slots=b_slots,
+            frame_locals=locals_map, frame_caps=frame_caps,
+            far_arity=shared["far_arity"],
+            far_funcs=shared["far_funcs"],
+            string_caps=shared["string_caps"],
+            table_layouts=span_tables,
+            pointer_layouts=shared["pointer_layouts"],
+            record_layouts=shared["record_layouts"],
+            cross_bytes=shared["crossed_bytes"],
+            cross_slots=shared["cross_slots"],
+            cross_names=shared["cross_names"],
+            cross_results=shared["cross_results"],
+            local_tables=shared["local_tables"])
+
+    return make_ctx
+
+
+def _scan_span_job(job):
+    """One pre-entry span conversion, worker-side.
+
+    Mirrors the scan's whole-shell-then-raw order and
+    returns a reduced outcome the parent folds into the
+    span list in located order.
+    """
+    (start, full, instructions, body_start, body_end, slots,
+     shell, recovered_slots, per_span) = job
+    shared = _SCAN_SHARED
+    make_ctx = _scan_ctx_factory(*per_span)
+    helpers = shared["helpers"]
+    all_starts = shared["all_starts"]
+    callee_rets = shared["callee_rets"]
+    code_units = shared["code_units"]
+    pseudo_para = shared["pseudo_para"]
+    if shell is not None:
+        check_end, sub_end, epi_start, check_off, sub_sp, ret, _ = \
+            shell
+        kept = [i for i in full if sub_end <= i.addr < epi_start]
+        frame = frame_of(kept)
+        shell_slots = None
+        if frame.params or ret:
+            if recovered_slots is not None:
+                shell_slots = recovered_slots
+        else:
+            shell_slots = ()
+        if kept and shell_slots is not None:
+            conv = convert_span(
+                kept, shell_slots, sub_sp, kept[0].addr,
+                kept[-1].end, helpers, all_starts, callee_rets,
+                code_units, pseudo_para, make_ctx)
+            if not isinstance(conv, str) \
+                    and conv.funct in (None, "Word", "Boolean") \
+                    and _chain_temps_land(conv.ctx, sub_sp):
+                return (start, "shell", conv.source_ids,
+                        sorted(conv.pascal_labels.items()),
+                        conv.var_decls, conv.funct,
+                        bool(frame.params), check_off is not None,
+                        shell_slots)
+    temps = frame_temp_bytes(slots)
+    if temps is None:
+        return start, "reject", "unit-scan-declined"
+    conv = convert_span(
+        instructions, slots, temps, body_start, body_end, helpers,
+        all_starts, callee_rets, code_units, pseudo_para, make_ctx)
+    if isinstance(conv, str):
+        return (start, "reject",
+                "unit-scan-declined" if conv == "shapes"
+                else "unit-" + conv)
+    shapes = conv.shapes
+    if not (shapes.flats or shapes.conds or shapes.ors
+            or shapes.repeats or shapes.gotos or shapes.fors):
+        return start, "reject", "no-native-shape"
+    return (start, "raw", conv.source_ids,
+            sorted(conv.pascal_labels.items()))
+
+
 def scan_pre_entry_spans(
         pre_entry: bytes, relocs: Set[int], helpers: dict,
         variables: Dict[int, Tuple[str, str]],
@@ -10378,6 +10479,8 @@ def scan_pre_entry_spans(
                   if shell is not None and shell[3] is not None}
     shell_check = next(iter(check_offs)) if len(check_offs) == 1 else None
     out: List[PreEntrySpan] = []
+    pendings: List[tuple] = []
+    jobs: List[tuple] = []
     rejected: List[Tuple[int, str]] = []
     previous = 0
     for start, end in located:
@@ -10507,92 +10610,52 @@ def scan_pre_entry_spans(
                     low_base, (low_layout[0], low_layout[1],
                                "string", low_layout[1] - 1))
 
-        def make_ctx(locals_map, frame_caps, b_start, b_end, b_slots,
-                     _run=tuple(run), _records=run_records):
-            return _SpanCtx(
-                helpers, span_variables, "", _records, _run,
-                tuple(run_ranges), all_starts, entry_maps, entry_maps,
-                code_units or {}, system_seg, pseudo_para, b_start, b_end,
-                sigs or {}, arrays, param_map, b_slots,
-                frame_locals=locals_map, frame_caps=frame_caps,
-                far_arity=far_arity, far_funcs=far_funcs,
-                string_caps=string_caps or {},
-                table_layouts=span_tables,
-                pointer_layouts=pointer_layouts or {},
-                record_layouts=record_layouts or {},
-                cross_bytes=crossed_bytes,
-                cross_slots=cross_slots,
-                cross_names=cross_names,
-                cross_results=cross_results,
-                local_tables=frozenset(low_tables or ()))
-
-        # Whole shell first: the body alone converts, with its
-        # declared locals and parameters, and TPC rebuilds the
-        # frame, check, `sub sp`, value-string copies and
-        # epilogue (probes in probes/py/nearframe_probe.py).
         shell = shells.get(start)
-        if shell is not None and (shell[3] is None
-                                  or shell[3] == shell_check):
-            check_end, sub_end, epi_start, check_off, sub_sp, ret, _ = shell
-            needs = check_off is not None
-            kept = [i for i in full if sub_end <= i.addr < epi_start]
-            frame = frame_of(kept)
-            shell_slots = None
-            if frame.params or ret:
-                if start in recovered:
-                    shell_slots = recovered[start][0]
-            else:
-                shell_slots = ()
-            if kept and shell_slots is not None:
-                conv = convert_span(
-                    kept, shell_slots, sub_sp, kept[0].addr, kept[-1].end,
-                    helpers, all_starts, callee_rets, code_units or {},
-                    pseudo_para, make_ctx)
-                # A string workspace (frame_ws) sizes the frame right
-                # only when the converted chains' temps land where
-                # TPC puts them: the first level sits 256 bytes above
-                # the frame bottom per level the source needs. Where
-                # the original body used a deeper level than any
-                # converted statement needs (OTCHLAN 013A:
-                # `G15DA := G15DA + L282` at bp-21Eh rebuilds at
-                # bp-31Eh), the shell stays in its raw wrapper.
-                if not isinstance(conv, str) \
-                        and conv.funct in (None, "Word", "Boolean") \
-                        and _chain_temps_land(conv.ctx, sub_sp):
-                    out.append(PreEntrySpan(
-                        start, end, run_start, tuple(run),
-                        tuple(conv.source_ids),
-                        tuple(sorted(conv.pascal_labels.items())),
-                        False, bool(frame.params), shell_slots,
-                        (needs, param_decl_text(shell_slots),
-                         tuple(conv.var_decls), conv.funct)))
-                    continue
-        # The one per-span path physical units use (convert_span),
-        # inside the main wrapper's raw frame: the frame books see
-        # no locals, so the declared area is exactly the parameter
-        # temps.
-        temps = frame_temp_bytes(slots)
-        if temps is None:
-            rejected.append((start, "unit-scan-declined"))
-            continue
-        conv = convert_span(
-            instructions, slots, temps, body_start, body_end, helpers,
-            all_starts, callee_rets, code_units or {},
-            pseudo_para, make_ctx)
-        if isinstance(conv, str):
-            rejected.append((start, "unit-scan-declined"
-                             if conv == "shapes" else "unit-" + conv))
-            continue
-        shapes = conv.shapes
-        if not (shapes.flats or shapes.conds or shapes.ors
-                or shapes.repeats or shapes.gotos or shapes.fors):
-            rejected.append((start, "no-native-shape"))
-            continue
-        lines, labels = conv.source_ids, conv.pascal_labels
-        out.append(PreEntrySpan(start, end, run_start,
-                                 tuple(run), tuple(lines),
-                                 tuple(sorted(labels.items())),
-                                 sized, params, slots))
+        if shell is not None and not (shell[3] is None
+                                      or shell[3] == shell_check):
+            shell = None
+        jobs.append((start, full, instructions, body_start,
+                     body_end, slots, shell,
+                     recovered[start][0] if start in recovered
+                     else None,
+                     (span_variables, span_tables, run_records,
+                      tuple(run))))
+        pendings.append((start, end, run_start, tuple(run), sized,
+                         params, slots))
+    shared = dict(
+        helpers=helpers, run_ranges=tuple(run_ranges),
+        all_starts=all_starts, entry_maps=entry_maps,
+        code_units=code_units or {}, system_seg=system_seg,
+        pseudo_para=pseudo_para, sigs=sigs or {}, arrays=arrays,
+        param_map=param_map, far_arity=far_arity,
+        far_funcs=far_funcs, string_caps=string_caps or {},
+        pointer_layouts=pointer_layouts or {},
+        record_layouts=record_layouts or {},
+        crossed_bytes=crossed_bytes, cross_slots=cross_slots,
+        cross_names=cross_names, cross_results=cross_results,
+        local_tables=frozenset(low_tables or ()),
+        callee_rets=callee_rets)
+    _init_scan_shared(shared)
+    outcomes = {outcome[0]: outcome for outcome in run_jobs(
+        _scan_span_job, jobs, initializer=_init_scan_shared,
+        initargs=(shared,))}
+    for start, end, run_start, run, sized, params, slots in pendings:
+        outcome = outcomes[start]
+        if outcome[1] == "reject":
+            rejected.append((start, outcome[2]))
+        elif outcome[1] == "shell":
+            (_, _, lines, labels, var_decls, funct, has_params,
+             needs, shell_slots) = outcome
+            out.append(PreEntrySpan(
+                start, end, run_start, run, tuple(lines),
+                tuple(labels), False, has_params, shell_slots,
+                (needs, param_decl_text(shell_slots),
+                 tuple(var_decls), funct)))
+        else:
+            _, _, lines, labels = outcome
+            out.append(PreEntrySpan(start, end, run_start, run,
+                                     tuple(lines), tuple(labels),
+                                     sized, params, slots))
     return PreEntryScan(tuple(sorted(entries)), tuple(out), tuple(rejected))
 
 
