@@ -262,6 +262,18 @@ _SHAPES_MASKED = [
 ]
 
 
+_SHAPES_BY_FINGERPRINT = {
+    fingerprint: HelperShape(name, pops, framed, note)
+    for fingerprint, name, pops, framed, note in _SHAPES}
+_SHAPES_MASKED_PREPARED = tuple(
+    (bytes(b & m for b, m in zip(bytes.fromhex(fingerprint),
+                                  bytes.fromhex(mask))),
+     bytes.fromhex(mask),
+     HelperShape(name, pops, framed, note))
+    for fingerprint, mask, name, pops, framed, note in _SHAPES_MASKED)
+
+
+@lru_cache(maxsize=8192)
 def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
     """Shape at `offset` of a System code image, or None.
 
@@ -269,10 +281,9 @@ def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
     whatever follows; identity only needs them stable, which
     the fixture cross-check covers.
     """
-    window = code[offset:offset + 16].hex()
-    for fingerprint, name, pops, framed, note in _SHAPES:
-        if window == fingerprint:
-            return HelperShape(name, pops, framed, note)
+    shape = _SHAPES_BY_FINGERPRINT.get(code[offset:offset + 16].hex())
+    if shape is not None:
+        return shape
     # Inner-core helpers: entry must be a near call (the unstable
     # word), followed by the stable core. The guard keeps a mid-body
     # occurrence of the core from claiming an entry.
@@ -282,13 +293,9 @@ def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
             if core == fingerprint:
                 return HelperShape(name, pops, framed, note)
     window_bytes = code[offset:offset + 16]
-    for fingerprint, mask, name, pops, framed, note in _SHAPES_MASKED:
-        mask_bytes = bytes.fromhex(mask)
-        masked = bytes(b & m for b, m in zip(window_bytes, mask_bytes))
-        wanted = bytes(b & m for b, m in
-                       zip(bytes.fromhex(fingerprint), mask_bytes))
-        if masked == wanted:
-            return HelperShape(name, pops, framed, note)
+    for wanted, mask_bytes, shape in _SHAPES_MASKED_PREPARED:
+        if bytes(b & m for b, m in zip(window_bytes, mask_bytes))                 == wanted:
+            return shape
     return None
 
 
