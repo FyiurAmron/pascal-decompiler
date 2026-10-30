@@ -2549,6 +2549,15 @@ class ParamSlot:
 
 
 def _bp_operands(ins: Insn) -> List[Tuple[int, int]]:
+    """(offset, access width) for each plain `[bp +/- n]` operand."""
+    if "[bp" not in ins.op_str:
+        return []
+    return list(_bp_operands_cached(ins.mnemonic, ins.op_str))
+
+
+@lru_cache(maxsize=8192)
+def _bp_operands_cached(mnemonic: str, op_str: str
+                        ) -> Tuple[Tuple[int, int], ...]:
     """(offset, access width) for each plain `[bp +/- n]` operand.
 
     The width comes from an explicit `byte/word/dword ptr`, else
@@ -2559,7 +2568,7 @@ def _bp_operands(ins: Insn) -> List[Tuple[int, int]]:
     only the bracketed side counts; the register only sizes).
     """
     found: List[Tuple[int, int]] = []
-    for piece in ins.op_str.split(","):
+    for piece in op_str.split(","):
         match = _BP_OPERAND.search(piece)
         if not match:
             continue
@@ -2578,15 +2587,15 @@ def _bp_operands(ins: Insn) -> List[Tuple[int, int]]:
             width = 1
         elif "dword ptr" in piece:
             width = 4
-        elif ins.mnemonic in ("lds", "les", "lss", "lfs", "lgs"):
+        elif mnemonic in ("lds", "les", "lss", "lfs", "lgs"):
             width = 4               # far pointer load
         elif "word ptr" not in piece:
-            regs = _BP_SIZE_REG.findall(ins.op_str)
+            regs = _BP_SIZE_REG.findall(op_str)
             if any(r[1] in "lhb" for r in regs) \
                     and not any(r[1] in "xpsi" for r in regs):
                 width = 1
         found.append((off, width))
-    return found
+    return tuple(found)
 
 
 def _loads_frame_ptr(insns: List[Insn], off: int) -> List[int]:

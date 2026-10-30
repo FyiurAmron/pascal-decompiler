@@ -60,6 +60,9 @@ def disassemble(code: bytes, base: int, reloc_offsets: Set[int]) -> List[Insn]:
 
 _MD = Cs(CS_ARCH_X86, CS_MODE_16)
 _MD.detail = True
+_MD_FAST = Cs(CS_ARCH_X86, CS_MODE_16)
+_MD_NORM = Cs(CS_ARCH_X86, CS_MODE_16)
+_MD_NORM.skipdata = True
 # One pass per buffer: invalid bytes come back as id-0 data
 # records and decoding continues, exactly like the old
 # per-position retry (one db byte, then retry at pos + 1).
@@ -78,7 +81,7 @@ _BRANCH_FIRST = frozenset(
 @lru_cache(maxsize=512)
 def _disassemble_cached(code: bytes, base: int,
                         relocs: frozenset) -> Tuple[Insn, ...]:
-    md = _MD
+    md = _MD_NORM
     out: List[Insn] = []
     for i in md.disasm(code, base):
         if i.id == 0:
@@ -94,15 +97,18 @@ def _disassemble_cached(code: bytes, base: int,
         first = raw[0]
         is_branch = first in _BRANCH_FIRST or 0x70 <= first <= 0x7F
         if is_branch:
-            is_branch = i.group(CS_GRP_JUMP) or i.group(CS_GRP_CALL) \
-                or i.group(CS_GRP_BRANCH_RELATIVE)
-        if is_branch and raw[0] in (0x9A, 0xEA):          # far call / far jmp
-            off, seg = int.from_bytes(raw[1:3], "little"), int.from_bytes(raw[3:5], "little")
-            ins.far_call = (seg, off)
-        elif is_branch and i.operands and i.operands[0].type == X86_OP_IMM:
-            # Capstone keeps 32-bit/sign-extended targets; a 16-bit near branch
-            # wraps within the segment (e.g. 0FFFFEEB0h is really 0EEB0h).
-            ins.branch_target = i.operands[0].imm & 0xFFFF
+            detail = next(_MD.disasm(raw, i.address, count=1), None)
+            is_branch = detail is not None and (
+                detail.group(CS_GRP_JUMP) or detail.group(CS_GRP_CALL)
+                or detail.group(CS_GRP_BRANCH_RELATIVE))
+            if is_branch and raw[0] in (0x9A, 0xEA):      # far call / far jmp
+                off, seg = int.from_bytes(raw[1:3], "little"), int.from_bytes(raw[3:5], "little")
+                ins.far_call = (seg, off)
+            elif is_branch and detail.operands \
+                    and detail.operands[0].type == X86_OP_IMM:
+                # Capstone keeps 32-bit/sign-extended targets; a 16-bit near branch
+                # wraps within the segment (e.g. 0FFFFEEB0h is really 0EEB0h).
+                ins.branch_target = detail.operands[0].imm & 0xFFFF
         out.append(ins)
     return tuple(out)
 
@@ -117,19 +123,11 @@ def sweep_until(code: bytes, base: int, is_match) -> Optional[int]:
     the matching instruction is returned. Returns None if decoding fails (or
     the buffer runs out) before a match.
     """
-    md = Cs(CS_ARCH_X86, CS_MODE_16)
-    view = memoryview(code)
-    pos = 0
     prev = None
-    while pos < len(view):
-        got = list(md.disasm(view[pos:], base + pos, count=1))
-        if not got:
-            return None
-        ins = got[0]
+    for ins in _MD_FAST.disasm(code, base):
         if is_match(prev, ins):
             return ins.address + len(ins.bytes)
         prev = f"{ins.mnemonic} {ins.op_str}".strip()
-        pos += len(ins.bytes)
     return None
 
 
@@ -1362,6 +1360,14 @@ def lea_str_assign(insns: List[Insn], index: int,
     copy helper matches by fingerprint.
     """
     if index >= len(insns):
+        return None
+    head = insns[index]
+    # First-arm openers: BF (mov di), 8D (lea), C4 (les),
+    # counter loads (8A/8B/A0/A1), B8 (immediate-first
+    # stride product, see str_table_arm).
+    if head.reloc or not head.raw \
+            or head.raw[0] not in (0xBF, 0x8D, 0xC4, 0x8A, 0xA0,
+                                   0x8B, 0xA1, 0xB8):
         return None
     arms = []
     pos = index

@@ -1088,6 +1088,22 @@ def _alias_unit_base_publics(
     texts["__main__"] = _code_only_text(main_source)
     raw = dict(unit_sources)
     raw["__main__"] = main_source
+
+    word_re = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*")
+    ident_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+    def word_counts(mapping):
+        out = {}
+        for key, value in mapping.items():
+            counts = {}
+            for word in word_re.findall(value):
+                key2 = word.lower()
+                counts[key2] = counts.get(key2, 0) + 1
+            out[key] = counts
+        return out
+
+    text_counts = word_counts(texts)
+    raw_counts = word_counts(raw)
     aliases: List[Tuple[int, str, str]] = []
     for paragraph, emission in sorted(decoded_units.items()):
         unit_name, symbol = code_units[paragraph]
@@ -1109,6 +1125,9 @@ def _alias_unit_base_publics(
         for name in dict.fromkeys(unit_entries.get(paragraph, {}).values()):
             if name == symbol or name in (c[1] for c in candidates):
                 continue
+            ident = ident_re.match(name) is not None
+            if ident and not raw_counts[filename].get(name.lower()):
+                continue
             if not re.search(
                     rf"\b(?:procedure|function)\s+{re.escape(name)}\b",
                     source, re.IGNORECASE):
@@ -1118,11 +1137,17 @@ def _alias_unit_base_publics(
             for other, text in texts.items():
                 if other == filename:
                     continue
-                total = len(re.findall(rf"\b{re.escape(name)}\b", text,
-                                       re.IGNORECASE))
-                literal += len(re.findall(
-                    rf"\b{re.escape(name)}\b", raw[other],
-                    re.IGNORECASE)) - total
+                if ident:
+                    total = text_counts[other].get(name.lower(), 0)
+                    literal += raw_counts[other].get(
+                        name.lower(), 0) - total
+                else:
+                    total = len(re.findall(
+                        rf"\b{re.escape(name)}\b", text,
+                        re.IGNORECASE))
+                    literal += len(re.findall(
+                        rf"\b{re.escape(name)}\b", raw[other],
+                        re.IGNORECASE)) - total
                 if not total:
                     continue
                 q = len(re.findall(
@@ -1136,10 +1161,15 @@ def _alias_unit_base_publics(
                 refs += q
             if refs < 0:
                 continue
-            own_raw = len(re.findall(rf"\b{re.escape(name)}\b", source,
-                                     re.IGNORECASE))
-            own_code = len(re.findall(rf"\b{re.escape(name)}\b",
-                                      texts[filename], re.IGNORECASE))
+            if ident:
+                own_raw = raw_counts[filename].get(name.lower(), 0)
+                own_code = text_counts[filename].get(name.lower(), 0)
+            else:
+                own_raw = len(re.findall(
+                    rf"\b{re.escape(name)}\b", source, re.IGNORECASE))
+                own_code = len(re.findall(
+                    rf"\b{re.escape(name)}\b", texts[filename],
+                    re.IGNORECASE))
             if own_raw != own_code:
                 continue
             candidates.append((refs, literal, name))
