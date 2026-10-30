@@ -2542,6 +2542,77 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             # code dependencies.
             for source, target in var_carve.edges:
                 dependencies.setdefault(source, set()).add(target)
+
+        def _decode_prep(paragraph: int):
+            deps = list(dict.fromkeys(
+                demoted.get(target, code_units[target][0])
+                for target in sorted(dependencies[paragraph])))
+            ideps: List[str] = []
+            impl = impl_partners.get(paragraph, set())
+            if impl:
+                # Split cycle member: implementation partners
+                # resolve lazily, the rest stays interface.
+                ideps = list(dict.fromkeys(
+                    demoted.get(target, code_units[target][0])
+                    for target in sorted(dependencies[paragraph])
+                    if target not in impl))
+                deps = list(dict.fromkeys(
+                    demoted.get(target, code_units[target][0])
+                    for target in sorted(impl)))
+            if host_name is not None and host_para != paragraph \
+                    and host_name not in deps:
+                deps = deps + [host_name]
+            if low_unit_source is not None \
+                    and low_tables_by_para.get(paragraph):
+                deps = list(dict.fromkeys(deps + [low_unit_name]))
+            prefix_parts = None
+            if var_carve is not None and not var_carve.legacy:
+                visible = set(deps) | set(ideps)
+                visible.add(code_units[paragraph][0])
+                prefix_parts = (var_carve.segments, visible)
+            sys_cells, sys_lines = _system_aliases(
+                system_items, system_range,
+                unit_data_refs(data, paragraph))
+            return deps, ideps, prefix_parts, sys_cells, sys_lines
+
+        # Decodes are independent once the harvest is in: run
+        # them over the pool and merge in paragraph order. The
+        # census drive (in-place span census) and the legacy
+        # host-edge walk stay serial - both mutate loop state.
+        decode_parallel = census is None and var_carve is not None
+        emissions: Dict[int, Optional[UnitSource]] = {}
+        preps: Dict[int, tuple] = {}
+        if decode_parallel:
+            jobs = []
+            for paragraph in ordered:
+                if paragraph in merged_members:
+                    continue
+                prep = _decode_prep(paragraph)
+                preps[paragraph] = prep
+                deps, ideps, prefix_parts, sys_cells, sys_lines = prep
+                jobs.append((paragraph, (
+                    data, paragraph, code_units[paragraph][0], deps,
+                    code_units, unit_entries, refined_items), dict(
+                        globals_host=None if prefix_parts is not None
+                        else host_name,
+                        _prefix_parts=prefix_parts, sigs=seg_sigs,
+                        skip_vars=unit_skip_vars,
+                        interface_deps=ideps,
+                        pointer_layouts=pointer_layouts,
+                        string_caps=string_caps,
+                        table_layouts=table_layouts,
+                        record_layouts=record_layouts,
+                        file_offsets=file_offsets,
+                        cross_ifaces=dict(recovered_ifaces),
+                        fields_range=_fields_range(paragraph),
+                        dep_paras=frozenset(
+                            dependencies.get(paragraph, ())),
+                        low_unit=low_unit_name
+                        if low_tables_by_para.get(paragraph) else None,
+                        extra_entries=source_extras(paragraph) or None,
+                        absolute_cells=sys_cells or None,
+                        absolute_lines=sys_lines)))
+            emissions = _run_unit_jobs(jobs)
         for paragraph in ordered:
             # Members of a merged group stay OMF-backed too:
             # decoding half a unit would orphan the other
@@ -2580,65 +2651,38 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         fields_range=_fields_range(paragraph),
                         dep_paras=frozenset(dependencies.get(paragraph, ()))))
                 continue
-            deps = list(dict.fromkeys(
-                demoted.get(target, code_units[target][0])
-                for target in sorted(dependencies[paragraph])))
-            ideps: List[str] = []
-            impl = impl_partners.get(paragraph, set())
-            if impl:
-                # Split cycle member: implementation partners
-                # resolve lazily, the rest stays interface.
-                ideps = list(dict.fromkeys(
-                    demoted.get(target, code_units[target][0])
-                    for target in sorted(dependencies[paragraph])
-                    if target not in impl))
-                deps = list(dict.fromkeys(
-                    demoted.get(target, code_units[target][0])
-                    for target in sorted(impl)))
-            if host_name is not None and host_para != paragraph \
-                    and host_name not in deps:
-                deps = deps + [host_name]
-            if low_unit_source is not None \
-                    and low_tables_by_para.get(paragraph):
-                deps = list(dict.fromkeys(deps + [low_unit_name]))
-            name_prefix: Optional[Callable[[int], str]] = None
-            if var_carve is not None and not var_carve.legacy:
-                visible = set(deps) | set(ideps)
-                visible.add(code_units[paragraph][0])
-
-                def name_prefix(off: int, _paragraph: int = paragraph,
-                                _visible: Set[str] = visible
-                                ) -> str:
-                    for lo, hi, owner_para in var_carve.segments:
-                        if not lo <= off < hi:
-                            continue
-                        if owner_para == _paragraph:
-                            return ""
-                        owner = code_units[owner_para][0]
-                        return "" if owner in _visible else f"{owner}."
-                    return ""
-            hits: Optional[list] = [] if census is not None else None
-            sys_cells, sys_lines = _system_aliases(
-                system_items, system_range,
-                unit_data_refs(data, paragraph))
-            emission = reconstruct_linked_unit(
-                data, paragraph, code_units[paragraph][0], deps,
-                code_units, unit_entries, refined_items,
-                globals_host=None if name_prefix is not None else host_name,
-                name_prefix=name_prefix, sigs=seg_sigs,
-                skip_vars=unit_skip_vars, interface_deps=ideps,
-                pointer_layouts=pointer_layouts,
-                string_caps=string_caps, table_layouts=table_layouts,
-                record_layouts=record_layouts,
-                file_offsets=file_offsets,
-                span_census=hits, cross_ifaces=recovered_ifaces,
-                fields_range=_fields_range(paragraph),
-                dep_paras=frozenset(dependencies.get(paragraph, ())),
-                low_unit=low_unit_name
-                if low_tables_by_para.get(paragraph) else None,
-                extra_entries=source_extras(paragraph) or None,
-                absolute_cells=sys_cells or None,
-                absolute_lines=sys_lines)
+            hits: Optional[list] = None
+            if decode_parallel:
+                deps, ideps, prefix_parts, sys_cells, sys_lines = \
+                    preps[paragraph]
+                emission = emissions[paragraph]
+            else:
+                deps, ideps, prefix_parts, sys_cells, sys_lines = \
+                    _decode_prep(paragraph)
+                hits = [] if census is not None else None
+                emission = reconstruct_linked_unit(
+                    data, paragraph, code_units[paragraph][0], deps,
+                    code_units, unit_entries, refined_items,
+                    globals_host=None if prefix_parts is not None
+                    else host_name,
+                    name_prefix=_make_name_prefix(
+                        prefix_parts[0], code_units, prefix_parts[1],
+                        paragraph) if prefix_parts is not None else None,
+                    sigs=seg_sigs,
+                    skip_vars=unit_skip_vars, interface_deps=ideps,
+                    pointer_layouts=pointer_layouts,
+                    string_caps=string_caps,
+                    table_layouts=table_layouts,
+                    record_layouts=record_layouts,
+                    file_offsets=file_offsets,
+                    span_census=hits, cross_ifaces=recovered_ifaces,
+                    fields_range=_fields_range(paragraph),
+                    dep_paras=frozenset(dependencies.get(paragraph, ())),
+                    low_unit=low_unit_name
+                    if low_tables_by_para.get(paragraph) else None,
+                    extra_entries=source_extras(paragraph) or None,
+                    absolute_cells=sys_cells or None,
+                    absolute_lines=sys_lines)
             if census is not None:
                 _record_census(census, code_units[paragraph][0],
                                data, paragraph, hits or [])
