@@ -97,18 +97,32 @@ def _disassemble_cached(code: bytes, base: int,
         first = raw[0]
         is_branch = first in _BRANCH_FIRST or 0x70 <= first <= 0x7F
         if is_branch:
-            detail = next(_MD.disasm(raw, i.address, count=1), None)
-            is_branch = detail is not None and (
-                detail.group(CS_GRP_JUMP) or detail.group(CS_GRP_CALL)
-                or detail.group(CS_GRP_BRANCH_RELATIVE))
-            if is_branch and raw[0] in (0x9A, 0xEA):      # far call / far jmp
+            # Canonical 16-bit branch encodings resolve from the
+            # raw displacement (differentially equal to the
+            # detail decode on both corpus binaries); any
+            # other length falls back to the detail pass.
+            if first in (0x9A, 0xEA) and len(raw) == 5:
                 off, seg = int.from_bytes(raw[1:3], "little"), int.from_bytes(raw[3:5], "little")
                 ins.far_call = (seg, off)
-            elif is_branch and detail.operands \
-                    and detail.operands[0].type == X86_OP_IMM:
-                # Capstone keeps 32-bit/sign-extended targets; a 16-bit near branch
-                # wraps within the segment (e.g. 0FFFFEEB0h is really 0EEB0h).
-                ins.branch_target = detail.operands[0].imm & 0xFFFF
+            elif first in (0xE8, 0xE9) and len(raw) == 3:
+                disp = int.from_bytes(raw[1:3], "little", signed=True)
+                ins.branch_target = (i.address + 3 + disp) & 0xFFFF
+            elif (first == 0xEB or 0x70 <= first <= 0x7F
+                    or 0xE0 <= first <= 0xE3) and len(raw) == 2:
+                disp = int.from_bytes(raw[1:2], "little", signed=True)
+                ins.branch_target = (i.address + 2 + disp) & 0xFFFF
+            else:
+                detail = next(_MD.disasm(raw, i.address, count=1), None)
+                if detail is not None and (
+                        detail.group(CS_GRP_JUMP)
+                        or detail.group(CS_GRP_CALL)
+                        or detail.group(CS_GRP_BRANCH_RELATIVE)):
+                    if raw[0] in (0x9A, 0xEA):    # far call / far jmp
+                        off, seg = int.from_bytes(raw[1:3], "little"), int.from_bytes(raw[3:5], "little")
+                        ins.far_call = (seg, off)
+                    elif detail.operands \
+                            and detail.operands[0].type == X86_OP_IMM:
+                        ins.branch_target = detail.operands[0].imm & 0xFFFF
         out.append(ins)
     return tuple(out)
 
@@ -1309,6 +1323,13 @@ def param_copy_prologue(insns: List[Insn], index: int
     return tuple(copies), length
 
 
+# First bytes that can open a string address arm: BF (mov
+# di), 8D (lea), C4 (les), counter loads (8A/8B/A0/A1),
+# B8 (immediate-first stride product, see str_table_arm).
+_STR_ARM_FIRST = (0xBF, 0x8D, 0xC4, 0x8A, 0x8B, 0xA0,
+                  0xA1, 0xB8)
+
+
 def lea_str_arm(insns: List[Insn], index: int
                   ) -> Optional[Tuple[int, int]]:
     """(frame depth, byte length) for a local string address arm.
@@ -1362,12 +1383,8 @@ def lea_str_assign(insns: List[Insn], index: int,
     if index >= len(insns):
         return None
     head = insns[index]
-    # First-arm openers: BF (mov di), 8D (lea), C4 (les),
-    # counter loads (8A/8B/A0/A1), B8 (immediate-first
-    # stride product, see str_table_arm).
     if head.reloc or not head.raw \
-            or head.raw[0] not in (0xBF, 0x8D, 0xC4, 0x8A, 0xA0,
-                                   0x8B, 0xA1, 0xB8):
+            or head.raw[0] not in _STR_ARM_FIRST:
         return None
     arms = []
     pos = index
@@ -1606,6 +1623,11 @@ def str_operand_arm(insns: List[Insn], index: int
     pair matcher advances by. Literals decline - the literal rows
     own those compares.
     """
+    if index < len(insns):
+        head = insns[index]
+        if head.reloc or not head.raw \
+                or head.raw[0] not in _STR_ARM_FIRST:
+            return None
     arm = str_chain_arm(insns, index)
     if arm is not None:
         kind, value, _ = arm
@@ -2066,6 +2088,8 @@ def str_expr_def(insns: List[Insn], index: int,
     depths resolve at the row. Any relocated instruction
     stays bytes.
     """
+    if index >= len(insns) or insns[index].raw[:1] != b"\x8d":
+        return None
     got = str_chain_arm(insns, index)
     if got is None or got[0] != "lea":
         return None
@@ -3550,6 +3574,10 @@ def str_eq_cmp(insns: List[Insn], index: int,
     polarity (`=` vs `<>`) each jump encodes is probe-proven (EQB):
     `jne` means `=`, `je` means `<>`.
     """
+    if index < len(insns):
+        first_byte = insns[index].raw[:1]
+        if first_byte != (b"\x8d" if local else b"\xbf"):
+            return None
     # Each entry is (mnemonic, opcode prefix, exact encoded length).
     if local:
         want = (("lea", b"\x8d", 0), ("push", b"\x16", 1),
@@ -7837,6 +7865,9 @@ def text_file_arm(insns: List[Insn], index: int
     rows resolve against the declared frame Text (see
     _render_write and the read rows). Any relocation declines.
     """
+    if index < len(insns) \
+            and insns[index].raw[:1] not in (b"\xbf", b"\x8d"):
+        return None
     if index + 3 > len(insns):
         return None
     first, push_seg, push_di = insns[index:index + 3]
@@ -9304,6 +9335,9 @@ def write_stmt(insns: List[Insn], index: int,
     additively. Unrecognized computed longs keep the opaque
     long* form, which identifies but does not convert.
     """
+    if index < len(insns) \
+            and insns[index].raw[:1] not in (b"\xbf", b"\x8d"):
+        return None
     if index + 3 > len(insns):
         return None
     setup = insns[index:index + 3]
