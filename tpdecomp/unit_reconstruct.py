@@ -14155,6 +14155,62 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         if not clean:
             continue
         sized.append((lo, hi, size))
+    shallow = sorted(((op_depths or set()) & used)
+                     - sized_at - ff_len)
+    bounds = set(shallow)
+    for depth in shallow:
+        # Use-only shallow strings: an equality-helper side
+        # with a far lea at an even depth below the
+        # open-string floor. Length stores stay out (a C6
+        # byte init plus an address-taking call arg would
+        # carve every passed byte), and so do call args
+        # (every var-param address qualifies there,
+        # including PREFIX_0A's L2) - only the helper
+        # contract names strings exactly. TPC
+        # aligns every string's length byte even, padding
+        # before the string when the running total is odd
+        # (probes V1/P2 in
+        # probes/py/strframepair_probe.py: B[70] and B[71]
+        # both land B-len on 146, the pad absorbing the
+        # difference - so the carve fills down to the
+        # previous placed region or candidate, maximal, and
+        # joins `sized` for emission and byte eviction. No
+        # bounded copy sizes it, so the rows see no
+        # capacity. Odd, deep, single-byte, out-of-frame
+        # and unclean candidates decline.
+        if depth % 2 or depth >= 256:
+            continue
+        lo = depth
+        while lo - 1 >= temps + 1:
+            prev = lo - 1
+            if prev in bounds:
+                break
+            if any(lo2 <= prev <= hi2 for lo2, hi2, _ in sized):
+                break
+            if any(lo2 <= prev <= hi2
+                   for lo2, hi2 in ((d - 255, d) for d in kept)):
+                break
+            if any(lo2 <= prev <= hi2
+                   for lo2, hi2, kind in scalar_regions
+                   if kind != "byte"):
+                break
+            lo = prev
+        size = depth - lo + 1
+        if size < 2 or depth > temps + total:
+            continue
+        clean = True
+        for ins in body:
+            for off, width in _bp_operands(ins):
+                if width < 2 or ins.mnemonic == "lea":
+                    continue
+                if -depth <= off < -depth + size:
+                    clean = False
+                    break
+            if not clean:
+                break
+        if not clean:
+            continue
+        sized.append((lo, depth, size))
     for lo, hi, _ in sized:
         scalar_regions = [(a, b, kind) for a, b, kind in scalar_regions
                           if kind != "byte" or b < lo or a > hi]

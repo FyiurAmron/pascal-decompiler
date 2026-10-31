@@ -11200,3 +11200,22 @@ and (25, 0) throughout and are omitted.
   second operand (depth 146, inside Pad2 - unmodeled) whose
   global twin (`until L74 = G0142`) converts. The main
   str-until path resolves globals but not frame depths.
+- Frame-pair str_eq unit lands 2026-10-31 (vision
+  vision_streqframepair.md; shallow use-only carve in
+  tpdecomp/unit_reconstruct.py, probes in
+  probes/py/strframepair_probe.py). V1 reproduces the
+  0x9100 bytes exactly (lea depths 74/146, jne-back d1)
+  under 7.01 and 7.0; P2 pins TPC's even length-byte rule
+  (B[70]+pad and B[71] land identical depths, so the carve
+  fills maximal) and falsifies open and swapped layouts;
+  M1-M4 pin the {$V-} the game itself carries (sized to
+  open var-string is Error 26 under strict checking, and
+  P47F5's A2 is open by its 0xFF maxlen yet takes sized
+  actuals). The partition carves L146: string[71] from
+  compare-only evidence (length stores and call args stay
+  out - they would carve PREFIX_0A's L2 byte), and the
+  pre-existing rows render the P47F5 fill call plus
+  `repeat ReadLn(G2D3A, L74) until L74 = L146`. Raw main
+  0B5B census 11 -> 10 (PREFIX_07 x2, PREFIX_08 x5,
+  PREFIX_24/25/26). Link gates hold 0 diffs on OTCHLAN,
+  BOMBKI byte-perfect.

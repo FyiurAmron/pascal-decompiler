@@ -6836,7 +6836,7 @@ def test_file_call_rows(otchlan_bundle):
     assert "  Close(L256);" in main
     assert "  Assign(L1942, 'book.dat');" in main
     assert "  Reset(L1942);" in main
-    assert "  if False then Write('book.dat');" in main
+    assert "  Assign(G2D3A, 'book.dat');" in main
     unit = otchlan_bundle["TPD0D57.PAS"]
     assert "  Assign(L768, A1);" in unit
     assert "  Assign(G2D3A, A2);" in unit
@@ -15266,3 +15266,73 @@ def test_pair_compare_sides_evidence_frame_strings():
             Insn(0x10, bytes.fromhex("7503"), "jne", "0x15",
                  branch_target=0x15)]
     assert sweep_string_op_depths(body, helpers) == {74, 146}
+
+
+def test_partition_carves_use_only_shallow_string():
+    """Use-only shallow strings carve to the boundary
+    (vision_streqframepair.md).
+
+    PREFIX_22's depth 146 has str_eq compare evidence but no
+    bounded copy (P47F5 fills it through its var-param; probes
+    V1/P2 in probes/py/strframepair_probe.py), so the partition
+    carves L146: string[71] down to L74 (maximal fill - B[70]
+    and B[71] land the same depths).
+    """
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.unit_reconstruct import (
+        _partition_frame_locals, sweep_frame_caps,
+        sweep_string_op_depths)
+    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    art, split, system_seg, labels, pre = analyse(data)
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    body = disassemble(bytes(split.pre_entry[0x9029:0x9289]), 0x9029,
+                       {r for r in pre if 0x9029 <= r < 0x9289})
+    caps = sweep_frame_caps(body, helpers)
+    assert caps == {74: 70}
+    op = sweep_string_op_depths(body, helpers)
+    assert op == {74, 146}
+    decls, locals_map = _partition_frame_locals(
+        body, 0x292, 0, caps=caps, op_depths=op)
+    assert ("L146", "string[71]", 72) in decls
+    assert locals_map[146] == ("L146", "string")
+
+
+def test_partition_leaves_arg_only_byte_uncarved():
+    """Bytes with only call-arg evidence stay bytes.
+
+    A C6-initialized byte passed by address (PREFIX_0A's L2)
+    is a compare candidate for nothing: without str_eq side
+    evidence the shallow carve declines and the byte keeps
+    its scalar declaration.
+    """
+    from tpdecomp.unit_reconstruct import _partition_frame_locals
+    body = [Insn(0x00, bytes.fromhex("c646fe00"), "mov",
+                 "byte ptr [bp - 0x2], 0x0"),
+            Insn(0x04, bytes.fromhex("8d7efe"), "lea",
+                 "di, [bp - 0x2]"),
+            Insn(0x07, b"\x16", "push", "ss"),
+            Insn(0x08, b"\x57", "push", "di")]
+    decls, locals_map = _partition_frame_locals(
+        body, 4, 0, op_depths=set(), arg_depths={2})
+    assert ("L2", "Byte", 1) in decls
+    assert locals_map[2] == ("L2", "byte")
+    assert all(kind != "string" for _, kind in locals_map.values())
+
+
+def test_main_framepair_streq_converts_loop(otchlan_bundle):
+    """Frame-frame str_eq converts its loop (vision_streqframepair.md).
+
+    PREFIX_22's 0x9100 site compares L74 against the
+    var-param-filled L146 (probes V1/P2 in
+    probes/py/strframepair_probe.py), so the rows render the
+    fill call and the repeat (10 raw 0B5B remain main-wide).
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  L146: string[71];" in main
+    assert "  TPD0D57.P47F5(True, G01B0 + 'zarcie', L146);" in main
+    assert "  until L74 = L146;" in main
+    assert main.count("call TPDR1BAE + 0B5Bh") == 10
