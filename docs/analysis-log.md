@@ -11145,3 +11145,23 @@ and (25, 0) throughout and are omitted.
   0B5B census 2 -> 1 (P22FD). The callres row now reports
   its level too (it freeloaded on sibling trims). Link gates
   hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.
+- P22FD str_eq mechanism verified 2026-10-31 (no code change;
+  stays behind section 2 per TODO). The pair fingerprint
+  matches and both sides resolve
+  (`G3048[L782]^.F0000 = A2`), the row commits the goto-tail,
+  and the forward-goto fixup deletes it because 0x2393 never
+  converts (a param-cond with a FAR else; only near-else
+  exists unit-side). The true shape is a while-and search
+  loop (`while (T[K] <> S) and (K <> 100) do Inc(K)`); no
+  while rows exist, so the loop machinery owns it. A
+  far-else-plus-goto would convert the bytes but strand a
+  bare goto the pin exists to prevent.
+- Val char-source unit lands 2026-10-31 (vision
+  vision_valcharelem.md; val_call arm plus row in
+  tpdecomp/disasm.py, tpdecomp/unit_reconstruct.py). V1
+  reproduces the `Val(A0[I], V, Code)` shape, V2 the local
+  variant, H1 the linked helpers (str_of_char, val_core).
+  The row renders `Val(A0[L278], L280, G2D38)` and reports
+  one workspace level. Last raw val_core site converts
+  (family done). Link gates hold 0 diffs on OTCHLAN,
+  BOMBKI byte-perfect.

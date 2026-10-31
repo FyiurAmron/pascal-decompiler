@@ -9566,8 +9566,8 @@ def test_real_trunc_write_rows(otchlan_bundle):
 def test_val_rows_convert_unit_sites(otchlan_bundle):
     """Val statements replace the raw Val core calls (probe val_probe).
 
-    The four decoded units carry 45 Val sites; 42 render as Pascal
-    and the three whose source is an unnamed temp stay raw.
+    The bundle carries 45 Val sites (34 in the decoded units,
+    11 in the main); all render as Pascal, none stays raw.
     The main's pre-entry shell TPD_CODE_PREFIX_02 adds its own Val
     once the shell splices (see test_str_chain_arg_call_rows);
     the converted PREFIX_03 function shell adds a tenth Val
@@ -9579,8 +9579,8 @@ def test_val_rows_convert_unit_sites(otchlan_bundle):
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
     host = otchlan_bundle["TPD0D57.PAS"]
-    assert host.count("Val(") == 25
-    assert host.count("1299h") == 1
+    assert host.count("Val(") == 26
+    assert "1299h" not in host
     assert otchlan_bundle["TPD13ED.PAS"].count("Val(") == 4
     assert "1299h" not in otchlan_bundle["TPD13ED.PAS"]
     assert otchlan_bundle["TPD17C6.PAS"].count("Val(") == 4
@@ -14382,6 +14382,19 @@ def test_0d57_charelem_streq_threads_char(otchlan_bundle):
     assert "if A1[L516] = A0 then begin" in host
     assert "for L516 := 1 to Length(A1) do begin" in host
     assert host.count("call TPDR1BAE + 0B5Bh") == 1
+
+
+def test_0d57_val_char_source_materializes(otchlan_bundle):
+    """Val over a char element materializes it (vision_valcharelem.md).
+
+    The site Vals A0[L278] with the str_of_char result threaded
+    into the core (probes V1/H1 in probes/py/valchar_probe.py),
+    so the row renders it with the local value and the global
+    code (no raw 1299h remains unit-wide).
+    """
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "Val(A0[L278], L280, G2D38);" in host
+    assert host.count("call TPDR1BAE + 1299h") == 0
 
 
 def _procedure_holding(text, marker):

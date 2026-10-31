@@ -7357,7 +7357,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # `Val(S, V, Code)`: the compiler passes the source and
         # the code variable to the Val core, then stores the
         # returned value itself (probe VAL in
-        # probes/py/val_probe.py).
+        # probes/py/val_probe.py). A char source materializes
+        # through its own operand temp first (probes V1/V2 in
+        # probes/py/valchar_probe.py) and reports one workspace
+        # level like a char chain.
         first = instructions[pos]
         try:
             hit = val_call(instructions, pos, ctx.helpers)
@@ -7369,12 +7372,29 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         stop = take(pos, byte_length)
         if stop is None:
             return "abort"
-        source = _str_src_text(src[0], src[1])
+        temp = None
+        part = None
+        if src[0] == "char":
+            _, temp, space, ident, adjust = src
+            part = ("char", space, ident, adjust)
+            if space == "indexed":
+                source = _char_src_text(space, ident,
+                                        index=adjust)
+            else:
+                source = _char_src_text(space, ident)
+        else:
+            source = _str_src_text(src[0], src[1])
         if source is None:
             # An unnameable source temp pools as BASM: the
             # bytes stay exact and the rest of the span still
             # converts (the shape is weak, like the assign rows).
             return "next"
+        if temp is not None:
+            if not _temp_scratch_free(temp, stop) \
+                    and not _temp_dead_slot(temp, pos, stop):
+                return "next"
+            if not ctx.allow_temps:
+                return "next"
         if dest[0] in ("fword", "fbyte", "flong"):
             name = _far_param_name(ctx, dest[1])
             slot = next((s for s in ctx.slots if s.offset == dest[1]
@@ -7412,6 +7432,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         statement = f"  Val({source}, {name}, {code_name});"
         if len(statement) > _STATEMENT_CAP:
             return "next"
+        if temp is not None and part is not None:
+            level = _string_chain_levels([part])
+            ctx.frame_ws[0] = max(ctx.frame_ws[0], level)
+            ctx.chain_temps.append((temp, level))
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])

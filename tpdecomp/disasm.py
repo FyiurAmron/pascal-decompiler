@@ -8433,7 +8433,7 @@ def _val_store(insns: List[Insn], index: int
 def val_call(insns: List[Insn], index: int,
              helpers: Dict[int, HelperShape]
              ) -> Optional[Tuple[Tuple[str, int], Tuple[str, int],
-                                Tuple[str, int], int]]:
+                                Tuple, int]]:
     """(value, code, source, byte length) for `Val(S, V, Code)`.
 
     Item 4 statement catalog. The compiler passes only the source
@@ -8447,9 +8447,16 @@ def val_call(insns: List[Insn], index: int,
     The source arm is a literal, a data-segment string, or a
     frame string (see str_chain_arm); the code arm is a
     data-segment or frame word variable (see text_file_arm); the
-    value store is parsed by _val_store. Every instruction must
-    be reloc-free: converted sites substitute the core exactly
-    like every other helper call.
+    value store is parsed by _val_store. A char source
+    materializes through its own operand temp first (probes
+    V1/V2 in probes/py/valchar_probe.py):
+
+        lea di, [bp-D] ; push ss ; push di (operand temp)
+        <char operand> ; call far str_of_char
+
+    and returns ("char", temp, space, ident, adjust). Every
+    instruction must be reloc-free: converted sites substitute
+    the core exactly like every other helper call.
     """
     src = str_chain_arm(insns, index)
     if src is None:
@@ -8462,7 +8469,25 @@ def val_call(insns: List[Insn], index: int,
         pos += 1
     if taken != src_len:
         return None
+    source: Tuple = (src_kind, src_val)
     code_arm = text_file_arm(insns, pos)
+    if code_arm is None and src_kind == "lea":
+        chit = str_char_operand(insns[pos:], 0)
+        if chit is not None:
+            (space, ident, adjust), used = chit
+            cpos = pos + used
+            if cpos < len(insns):
+                char_call = insns[cpos]
+                if char_call.mnemonic == "lcall" \
+                        and char_call.far_call is not None:
+                    found = helpers.get(char_call.far_call[1])
+                    if found is not None \
+                            and found.name == "str_of_char":
+                        source = ("char", src_val, space, ident,
+                                  adjust)
+                        code_arm = text_file_arm(insns, cpos + 1)
+                        if code_arm is not None:
+                            pos = cpos + 1
     if code_arm is None:
         return None
     code_off, code_len = code_arm
@@ -8482,7 +8507,7 @@ def val_call(insns: List[Insn], index: int,
     length = sum(len(ins.raw) for ins in insns[index:call_at + 1])
     length += sum(len(ins.raw) for ins in used)
     return value, ("global" if code_off >= 0 else "local",
-                   abs(code_off)), (src_kind, src_val), length
+                   abs(code_off)), source, length
 
 
 def close_call(insns: List[Insn], index: int,
