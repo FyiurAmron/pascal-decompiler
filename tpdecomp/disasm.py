@@ -1966,6 +1966,103 @@ def _indexed_length_arg(insns, index):
     return None
 
 
+def _word_push_cell(insns: List[Insn], index: int
+                    ) -> Optional[Tuple[str, int, str]]:
+    """(space, ident, kind) for a word-push cell load, else None.
+
+    One `mov` loading a frame-local or global byte/word
+    cell: the shared opener of plain, adjusted and
+    differenced Copy index/count operands.
+    """
+    if index >= len(insns):
+        return None
+    first = insns[index]
+    if first.mnemonic != "mov" or first.reloc:
+        return None
+    for prefix, size, kind in ((b"\x8a\x46", 3, "byte"),
+                               (b"\x8a\x86", 4, "byte"),
+                               (b"\x8b\x46", 3, "word"),
+                               (b"\x8b\x86", 4, "word")):
+        if first.raw[:2] == prefix and len(first.raw) == size:
+            disp = int.from_bytes(first.raw[2:], "little",
+                                  signed=True)
+            if disp < 0:
+                return ("local", -disp, kind)
+            return None
+    if first.raw[:1] == b"\xa0" and len(first.raw) == 3:
+        return ("global", int.from_bytes(first.raw[1:3], "little"),
+                "byte")
+    if first.raw[:1] == b"\xa1" and len(first.raw) == 3:
+        return ("global", int.from_bytes(first.raw[1:3], "little"),
+                "word")
+    return None
+
+
+def _word_push_adjust(insns: List[Insn], pos: int
+                      ) -> Optional[Tuple[int, int, int]]:
+    """(imm, steps, pos) for a cell adjustment run, else None.
+
+    TPC emits repeated single-byte `inc`/`dec` for small
+    constant adjustments on the widened byte path (probe
+    AD1/AD2 in probes/py/copyadj_probe.py: `Length(T)+2`
+    lowers to `inc ax ; inc ax`, each 1 byte against 3 for
+    `add ax, imm16`); a lone imm add/sub covers the rest.
+    Each source adjustment lowers separately without
+    folding (probe copycomputed_probe.py K1/K2/K6: an imm
+    add first, then the inc/dec run), so both may fire in
+    that order.
+    """
+    imm = 0
+    steps = 0
+    if pos < len(insns):
+        nxt = insns[pos]
+        if not nxt.reloc and nxt.raw[:1] == b"\x05" \
+                and len(nxt.raw) == 3:
+            imm = int.from_bytes(nxt.raw[1:3], "little")
+            pos += 1
+        elif not nxt.reloc and nxt.raw[:1] == b"\x2d" \
+                and len(nxt.raw) == 3:
+            imm = -int.from_bytes(nxt.raw[1:3], "little")
+            pos += 1
+    while pos < len(insns):
+        nxt = insns[pos]
+        if nxt.reloc:
+            break
+        if nxt.raw == b"\x48":
+            steps, pos = steps - 1, pos + 1
+        elif nxt.raw == b"\x40":
+            steps, pos = steps + 1, pos + 1
+        else:
+            break
+    return imm, steps, pos
+
+
+def _word_push_diff(insns: List[Insn], pos: int
+                    ) -> Optional[Tuple[Tuple, int]]:
+    """((minuend space, ident, kind, imm, steps), pos) else None.
+
+    The minuend half of a two-cell difference (probe
+    copycomputed_probe.py K1): a cell load with the shared
+    adjustment grammar, without its own push (the caller
+    takes `sub ax, dx ; push ax`).
+    """
+    mcell = _word_push_cell(insns, pos)
+    if mcell is None:
+        return None
+    mspace, mident, mkind = mcell
+    pos += 1
+    if mkind == "byte":
+        if pos >= len(insns) or insns[pos].raw != b"\x30\xe4" \
+                or insns[pos].reloc:
+            return None
+        pos += 1
+    got = _word_push_adjust(insns, pos)
+    if got is None:
+        return None
+    mimm, msteps, pos = got
+    return (mspace, mident, mkind, mimm, msteps), pos
+
+
 def word_push_arg(insns: List[Insn], index: int
                   ) -> Optional[Tuple[str, int, int]]:
     """(kind, value, byte length, insn count) for one pushed word.
@@ -1973,8 +2070,12 @@ def word_push_arg(insns: List[Insn], index: int
     Item 6 statement catalog. `mov ax, N ; push ax`
     (immediate), `push word [bp-N]` (frame local), or
     `push [w]` / `mov ax, [w] ; push ax` (global) - the
-    index/count operands of Copy. Any relocated
-    instruction stays bytes.
+    index/count operands of Copy. A loaded cell takes one
+    immediate add/sub and then an inc/dec run ("adj2" when
+    both fire - probe copycomputed_probe.py K1/K2/K6), and
+    a minuend cell minus a dx-staged subtrahend cell
+    spells a two-cell difference ("sub2", same probe). Any
+    relocated instruction stays bytes.
     """
     if index >= len(insns):
         return None
@@ -2022,27 +2123,10 @@ def word_push_arg(insns: List[Insn], index: int
         return got
     # A byte or word cell with an optional adjustment, pushed as
     # the Copy index/count: `mov al, [bp-N] ; xor ah, ah
-    # [; inc/dec ax | add/sub ax, C] ; push ax`, and the word
-    # forms without the widening. TPC lowers `Copy(S, 1,
+    # [; add/sub ax, C] [; inc/dec ax ...] ; push ax`, and the
+    # word forms without the widening. TPC lowers `Copy(S, 1,
     # Length(S) - 1)` this way.
-    cell = None
-    if first.mnemonic == "mov" and not first.reloc:
-        for prefix, size, kind in ((b"\x8a\x46", 3, "byte"),
-                                   (b"\x8a\x86", 4, "byte"),
-                                   (b"\x8b\x46", 3, "word"),
-                                   (b"\x8b\x86", 4, "word")):
-            if first.raw[:2] == prefix and len(first.raw) == size:
-                disp = int.from_bytes(first.raw[2:], "little", signed=True)
-                if disp < 0:
-                    cell = ("local", -disp, kind)
-                break
-        else:
-            if first.raw[:1] == b"\xa0" and len(first.raw) == 3:
-                cell = ("global", int.from_bytes(first.raw[1:3], "little"),
-                        "byte")
-            elif first.raw[:1] == b"\xa1" and len(first.raw) == 3:
-                cell = ("global", int.from_bytes(first.raw[1:3], "little"),
-                        "word")
+    cell = _word_push_cell(insns, index)
     if cell is not None:
         space, ident, kind = cell
         pos = index + 1
@@ -2051,39 +2135,45 @@ def word_push_arg(insns: List[Insn], index: int
                     or insns[pos].reloc:
                 return None
             pos += 1
-        adjust = 0
-        # TPC emits repeated single-byte `inc`/`dec` for small
-        # constant adjustments on the widened byte path (probe
-        # AD1/AD2 in probes/py/copyadj_probe.py: `Length(T)+2`
-        # lowers to `inc ax ; inc ax`, each 1 byte against 3 for
-        # `add ax, imm16`); a lone imm add/sub covers the rest.
-        # An imm form after inc/dec steps would double-count, so
-        # only one shape applies.
-        while pos < len(insns):
-            nxt = insns[pos]
-            if nxt.reloc:
-                break
-            if nxt.raw == b"\x48":
-                adjust, pos = adjust - 1, pos + 1
-            elif nxt.raw == b"\x40":
-                adjust, pos = adjust + 1, pos + 1
+        # A dx-staged subtrahend cell first spells a two-cell
+        # difference (probe copycomputed_probe.py K1): the
+        # subtrahend length stages into dx, then the minuend
+        # with its own adjustment, `sub ax, dx`, push.
+        if kind == "byte" and pos < len(insns) \
+                and insns[pos].raw == b"\x8b\xd0" \
+                and not insns[pos].reloc:
+            got = _word_push_diff(insns, pos + 1)
+            if got is None:
+                return None
+            (mspace, mident, mkind, mimm, msteps), stop = got
+            if mimm != 0 and msteps != 0:
+                minu = ("adj2", (mspace, mident, mimm, msteps,
+                                 mkind))
             else:
-                break
-        if adjust == 0 and pos < len(insns):
-            nxt = insns[pos]
-            if not nxt.reloc and nxt.raw[:1] == b"\x05" \
-                    and len(nxt.raw) == 3:
-                adjust = int.from_bytes(nxt.raw[1:3], "little")
-                pos += 1
-            elif not nxt.reloc and nxt.raw[:1] == b"\x2d" \
-                    and len(nxt.raw) == 3:
-                adjust = -int.from_bytes(nxt.raw[1:3], "little")
-                pos += 1
+                minu = ("adj", (mspace, mident, mimm + msteps,
+                                mkind))
+            if stop + 1 >= len(insns):
+                return None
+            sub, push = insns[stop], insns[stop + 1]
+            if sub.raw != b"\x2b\xc2" or sub.reloc \
+                    or push.raw != b"\x50" or push.reloc:
+                return None
+            stop += 2
+            length = sum(len(i.raw) for i in insns[index:stop])
+            return ("sub2", (minu, (space, ident)), length,
+                    stop - index)
+        got = _word_push_adjust(insns, pos)
+        if got is None:
+            return None
+        imm, steps, pos = got
         if pos >= len(insns) or insns[pos].raw != b"\x50" \
                 or insns[pos].reloc:
             return None
         length = sum(len(ins.raw) for ins in insns[index:pos + 1])
-        return ("adj", (space, ident, adjust, kind), length,
+        if imm != 0 and steps != 0:
+            return ("adj2", (space, ident, imm, steps, kind),
+                    length, pos + 1 - index)
+        return ("adj", (space, ident, imm + steps, kind), length,
                 pos + 1 - index)
 
 

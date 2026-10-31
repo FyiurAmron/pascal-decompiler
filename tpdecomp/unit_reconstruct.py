@@ -3679,9 +3679,35 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # `length_ok`, a byte loaded at a named string's
         # base spells that string's Length (the Delete
         # family; a chain row must not use it, see the
-        # workspace note).
+        # workspace note). A combined imm-plus-steps
+        # adjustment nests Succ/Pred around the imm form
+        # (probe copycomputed_probe.py K1: each source
+        # adjustment lowers separately), and a two-cell
+        # difference spells minuend minus subtrahend
+        # (same probe: the subtrahend stages into dx).
         if kind == "imm":
             return str(val)
+        if kind == "adj2":
+            space, ident, imm, steps, cell = val
+            base = _index_text("adj", (space, ident, imm, cell),
+                               length_ok=length_ok)
+            if base is None:
+                return None
+            if steps > 0:
+                return "Succ(" * steps + base + ")" * steps
+            if steps < 0:
+                return "Pred(" * -steps + base + ")" * -steps
+            return base
+        if kind == "sub2":
+            minu, (sspace, sident) = val
+            minuend = _index_text(minu[0], minu[1],
+                                  length_ok=length_ok)
+            subtrahend = _index_text(
+                "adj", (sspace, sident, 0, "byte"),
+                length_ok=length_ok)
+            if minuend is None or subtrahend is None:
+                return None
+            return f"{minuend} - {subtrahend}"
         if kind == "local":
             entry = ctx.frame_locals.get(val)
             if entry is None or entry[1] not in ("word", "integer"):
@@ -4184,7 +4210,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     elif core == "copyfn":
                         src, idx, cnt = inputs
                     elif core == "char":
-                        _, space, ident, adjust = inputs
+                        space, ident, adjust = inputs
                         if space == "indexed":
                             ctext = _char_src_text(space, ident,
                                                    index=adjust)
@@ -4315,7 +4341,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                         elif core == "copyfn":
                             src, idx, cnt = inputs
                         elif core == "char":
-                            _, space, ident, adjust = inputs
+                            space, ident, adjust = inputs
                             if space == "indexed":
                                 ctext = _char_src_text(space, ident,
                                                        index=adjust)
@@ -8079,7 +8105,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         #   are Length(S)
         #   (`mov al, S` with no widening), Length(var param)
         #   (`les di, [bp+P] ; mov al, es:[di]`, probe R33 in
-        #   probes/py/looptop_probe.py), and a global byte.
+        #   probes/py/looptop_probe.py), a global byte,
+        #   Length(global string) (`mov al, [G]`), and
+        #   Length(table field) (`mov ax, K ; mul word [J] ;
+        #   mov di, ax ; mov al, [di + D]`).
         # The limit slot is 2-aligned like the word row's (see
         # convert_span's frame books), so the recorded ldepth is
         # the store disp + 1 (the slot end); downto stores no
@@ -8091,8 +8120,48 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         load = instructions[cur]
         limit = None
         ldepth = None
-        if not load.reloc and load.mnemonic == "les" and cur + 1 < n \
-                and len(load.raw) in (3, 4):
+        if cur + 4 <= n and not load.reloc \
+                and load.mnemonic == "mov" \
+                and load.raw[:1] == b"\xB8" \
+                and len(load.raw) == 3:
+            # `for I := 1 to Length(TBL[J].F)`: a MUL-form
+            # table bound reads the field length straight
+            # into the limit store (`mov ax, K ; mul word
+            # [J] ; mov di, ax ; mov al, [di + D]`).
+            mul, mov_di, moval = instructions[cur + 1:cur + 4]
+            space = None
+            ident = 0
+            if mul.raw[:2] == b"\xf7\xa6" and len(mul.raw) == 4 \
+                    and not mul.reloc:
+                disp = int.from_bytes(mul.raw[2:4], "little",
+                                      signed=True)
+                if disp < 0:
+                    space, ident = "local", -disp
+            elif mul.raw[:2] == b"\xf7\x26" and len(mul.raw) == 4 \
+                    and not mul.reloc:
+                space, ident = "global", int.from_bytes(
+                    mul.raw[2:4], "little")
+            elif mul.raw[:2] == b"\xf7\x66" and len(mul.raw) == 3 \
+                    and not mul.reloc:
+                disp = int.from_bytes(mul.raw[2:3], "little",
+                                      signed=True)
+                if disp < 0:
+                    space, ident = "local", -disp
+            factor = int.from_bytes(load.raw[1:3], "little")
+            field = None
+            if space is not None and not mov_di.reloc \
+                    and mov_di.raw == b"\x8b\xf8" \
+                    and not moval.reloc and len(moval.raw) == 4 \
+                    and moval.raw[:2] == b"\x8a\x85":
+                base = int.from_bytes(moval.raw[2:4], "little")
+                field = _table_source_text(
+                    ctx, ("table", space, ident, 0, factor, base))
+            if field is None:
+                return "next"
+            limit = f"Length({field})"
+            cur += 4
+        elif not load.reloc and load.mnemonic == "les" \
+                and cur + 1 < n and len(load.raw) in (3, 4):
             modrm = load.raw[1]
             size = 3 if modrm & 0xC0 == 0x40 else 4
             moval = instructions[cur + 1]
@@ -8108,13 +8177,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 return "next"
             limit = f"Length({pname})"
             cur += 2
-        elif load.reloc or load.raw[:1] != b"\x8A" \
-                or len(load.raw) not in (3, 4):
+        elif load.reloc or len(load.raw) not in (3, 4) \
+                or load.raw[:1] not in (b"\x8A", b"\xA0"):
             return "next"
         else:
             modrm = load.raw[1]
         if limit is None:
-            if modrm & 0xC7 in (0x46, 0x86):
+            if load.raw[:1] == b"\x8A" \
+                    and modrm & 0xC7 in (0x46, 0x86):
                 lboff = int.from_bytes(load.raw[2:], "little",
                                        signed=True)
                 if lboff >= 0:
@@ -8127,9 +8197,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             elif len(load.raw) == 3 and load.raw[:1] == b"\xA0":
                 var = ctx.variables.get(
                     int.from_bytes(load.raw[1:3], "little"))
-                if var is None or var[1] != "byte":
+                if var is None:
                     return "next"
-                limit = f"{ctx.prefix}{var[0]}"
+                if var[1] == "byte":
+                    limit = f"{ctx.prefix}{var[0]}"
+                elif var[1] == "string" \
+                        or var[1].startswith("string["):
+                    limit = f"Length({ctx.prefix}{var[0]})"
+                else:
+                    return "next"
                 cur += 1
             else:
                 return "next"
@@ -8220,7 +8296,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         body_start = step.end
         head_stop = cur + 3
         end_pos = by_addr.get(end)
-        if end_pos is None or end_pos < head_stop + 2:
+        if end_pos is None:
+            # The exit is the procedure end itself (no
+            # instruction starts there): the tail runs to
+            # the last instruction, like the global row.
+            if end != ctx.body_end:
+                return "next"
+            end_pos = n
+        if end_pos < head_stop + 2:
             return "next"
         last = instructions[end_pos - 1]
         if last.mnemonic == "jmp" and last.raw[:1] == b"\xe9" \
@@ -8266,16 +8349,20 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         # Only the loop's own edges reach the head and tail; the
         # body jumps nowhere but inside itself, to its own end
-        # (the tail, a natural statement end), past the loop
-        # (`Break`), or to the procedure exit; nothing outside
-        # jumps into the body.
+        # (the tail, a natural statement end), at or past the
+        # loop (`Break`, early `goto` out), or to the procedure
+        # exit; nothing outside jumps into the body. Outside
+        # edges may land on the head start itself: an enclosing
+        # `if' ladder enters the loop through an explicit
+        # conditional jump there.
         head_addrs = {instructions[k].addr for k in range(pos, head_stop)}
         tail_addrs = {instructions[k].addr
                       for k in range(tail_pos, end_pos)}
         own = head_addrs | tail_addrs
         for target, origins in jumpers.items():
             for origin in origins:
-                if target in own and target != pos and origin not in own:
+                if target in own and target != load.addr \
+                        and origin not in own:
                     if not (target == tail_start
                             and body_start <= origin < tail_start):
                         return "next"
@@ -8288,7 +8375,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if target is None or ins.mnemonic in ("call", "lcall"):
                 continue
             if not (body_start <= target <= tail_start
-                    or target == end or target == ctx.body_end):
+                    or target == end or target == ctx.body_end
+                    or target >= end):
                 return "next"
         counter = ctx.frame_locals.get(idepth)
         if counter is None or counter[1] != "byte":

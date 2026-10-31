@@ -11051,3 +11051,30 @@ and (25, 0) throughout and are omitted.
   more P5EBF plain sites convert and Val grows 10 -> 11;
   raw main 0A84 census 5 -> 4. Link gates hold 0 diffs
   on OTCHLAN, BOMBKI byte-perfect.
+- K site lands via Copy-computed row 2026-10-31
+  (vision vision_copycomputed.md; probes
+  probes/py/copycomputed_probe.py,
+  probes/py/tempslot_probe.py,
+  probes/py/tempsplit_probe.py,
+  probes/py/tempsize_probe.py,
+  probes/py/forbound_probe.py). The PREFIX_26 7728 Copy
+  takes two computed args, and the new row lands
+  `L1024 := Copy(A0, Succ(Succ(Length(L768) + 6)),
+  Length(A0) - 6 - Length(L768))`. The bound-temp
+  for-row grows Length(global), MUL-form table-field,
+  and exit-at-procedure-end arms (attempt_for_byte),
+  fusing the LAA18/LC227/LC32C main loops and all four
+  P4468 loops in TPD0D57. Temp model measured on TPC
+  7.01: the for bound snapshots into a hidden word temp
+  that shields body temps first-fit below it, so fusing
+  three of four P4468 loops left the manual one's temps
+  2 bytes shallow (loop 4 exits at the procedure end,
+  which the row now accepts). Raw main 0A84 census
+  4 -> 3 (const pockets left); bare gotos 95 -> 93.
+  Link gates hold 0 diffs on OTCHLAN, BOMBKI
+  byte-perfect. Methodology note: a TP701_DIR override
+  at a missing path silently drops 7.01 from the ledger
+  toolchain walk (compiler_dir needs TPC.EXE there), so
+  the link falls back to 7.0, whose temp layout differs;
+  gate and probe runs use the vendored tree with no
+  override.

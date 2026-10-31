@@ -9403,7 +9403,12 @@ def test_no_bare_gotos_in_reconstruction(
     # jumps stay bare gotos (L053F/L05B7/two L090D).
     # The farray-tail park keeps site 576 BASM.
     # The bound-temp for-row fuses PREFIX_1F's `goto L8A70`.
-    assert count(otchlan_text) == 95
+    # The Length(global/table) for bounds fuse the
+    # LAA18/LC227/LC32C loop entries (three gotos); the
+    # Copy-computed row converts the C3CD K site, whose new
+    # Pascal label turns the loop's early-exit jump into
+    # `goto LC3CD` (one back).
+    assert count(otchlan_text) == 93
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
