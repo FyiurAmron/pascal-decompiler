@@ -11184,3 +11184,10 @@ and (25, 0) throughout and are omitted.
   unit-wide: the word-park store at base 0x3732, which
   overlaps live scalars and has no carved host. Link gates
   hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.
+- Helper identifications 2026-10-31 (read-only disassembly,
+  no code change). ?04ED is io_result (`xor ax,ax; xchg
+  [InOutRes],ax; retf`, beside io_check at 04F4); its call
+  plus `or ax,ax` check belongs to the unchecked-`{$I-}`
+  opens. ?10E6 is no-arg Random (real [0,1)); its two 13ED
+  sites spell `Trunc(Random * K) + N` and need the float
+  chain rows.
