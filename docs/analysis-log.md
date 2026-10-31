@@ -11191,3 +11191,12 @@ and (25, 0) throughout and are omitted.
   opens. ?10E6 is no-arg Random (real [0,1)); its two 13ED
   sites spell `Trunc(Random * K) + N` and need the float
   chain rows.
+- Main str_eq triage 2026-10-31 (no code change). The 808
+  cluster sits in PREFIX_08 (run owned elsewhere, pool
+  scaffolding already landed). 746/765 are pair-with-table
+  searches needing main-side pair rows (section 2). 5871
+  is a repeat with a mid-loop escape (section 2). 5644 is
+  the narrow lead: `until L74 = <frame>` with a frame-string
+  second operand (depth 146, inside Pad2 - unmodeled) whose
+  global twin (`until L74 = G0142`) converts. The main
+  str-until path resolves globals but not frame depths.
