@@ -50,8 +50,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
   and sized `var string` actuals (a sized element cannot satisfy
   an open `var string` slot; probe varstr_probe.py). Route the
   0x1270 table's main-body chunk uses through the body route.
-- Add a `slow` ratchet test: per-segment size delta and masked diffs
-  may only go down.
 - Finish the `str_eq` (0B5Bh) family: 23 sites left (6 in
   0D57, 17 in main PREFIX_03/07/08/22/23/24/25/26 shells).
   Unit sites and their owners:

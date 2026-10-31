@@ -11102,3 +11102,10 @@ and (25, 0) throughout and are omitted.
   integer `and`/`or` pairs 4 each), so the rendered
   unsorted ladder is the source order and any sorted
   render differs. Item removed from TODO.
+- Slow link ratchet lands 2026-10-31
+  (test_link_ratchet_only_improves in tests/test_dosbox.py).
+  Links both game bundles with 7.01 and pins every linked
+  row's size delta and masked diffs at current best (all
+  zero); a row that stops linking fails too. Doc-only and
+  link-only rows stay out. Sensitivity shown by a -1 cap
+  failing on demand.

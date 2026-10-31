@@ -2847,3 +2847,53 @@ def test_param_recovery_matches_declared_signatures():
         flat = [(p.offset, p.size, p.is_var, p.typename,
                  p.capacity, p.is_link, p.is_result) for p in got]
         assert flat == want, (name, flat, reason)
+
+
+# Per-segment link ratchet caps: (size-delta cap, masked-diffs
+# cap). Every linked row sits at zero; the caps pin current best
+# and may only go down (tighten a cap when its row improves,
+# never loosen one). Doc-only (TPDLOW) and link-only (System)
+# rows stay out; a row that stops linking fails.
+_LINK_RATCHET = {
+    ("OTCHLAN.EXE", "Crt.TPU"): (0, 0),
+    ("OTCHLAN.EXE", "OTCHLAN.PAS"): (0, 0),
+    ("OTCHLAN.EXE", "TPD0CFB.PAS"): (0, 0),
+    ("OTCHLAN.EXE", "TPD0D57.PAS"): (0, 0),
+    ("OTCHLAN.EXE", "TPD13ED.PAS"): (0, 0),
+    ("OTCHLAN.EXE", "TPD17C6.PAS"): (0, 0),
+    ("OTCHLAN.EXE", "TPD1BAE.PAS"): (0, 0),
+    ("OTCHLAN.EXE", "_TPD1B44.PAS"): (0, 0),
+    ("BOMBKI.EXE", "BOMBKI.PAS"): (0, 0),
+    ("BOMBKI.EXE", "TPD0F5D.PAS"): (0, 0),
+    ("BOMBKI.EXE", "TPD129D.PAS"): (0, 0),
+    ("BOMBKI.EXE", "TPD1BC4.PAS"): (0, 0),
+    ("BOMBKI.EXE", "_TPD1C0F.PAS"): (0, 0),
+}
+
+
+def test_link_ratchet_only_improves():
+    """Per-segment size delta and masked diffs may only go down."""
+    _require_toolchain("7.01")
+    from tpdecomp.ledger import link_ledger_with_image
+    seen = set()
+    for game in ("OTCHLAN.EXE", "BOMBKI.EXE"):
+        data = (Path(__file__).parent / game).read_bytes()
+        bundle = reconstruct_bundle(data, game)
+        rows, version, note, files, exe = link_ledger_with_image(
+            data, bundle)
+        assert version == "7.01"
+        assert exe is not None, note
+        by_name = {row.filename: row for row in rows}
+        for (g, filename), (size_cap, diff_cap) in _LINK_RATCHET.items():
+            if g != game:
+                continue
+            assert filename in by_name, filename
+            row = by_name[filename]
+            assert row.linked_size is not None, filename
+            assert row.orig_size is not None, filename
+            delta = abs(row.orig_size - row.linked_size)
+            assert delta <= size_cap, (filename, delta)
+            assert (row.content_diffs or 0) <= diff_cap, (
+                filename, row.content_diffs)
+            seen.add((g, filename))
+    assert seen == set(_LINK_RATCHET)
