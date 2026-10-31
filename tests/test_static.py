@@ -14341,6 +14341,21 @@ def test_otchlan_pocket_literal_assigns_convert(otchlan_text):
     assert "call TPDR1BAE + 0A84h" not in otchlan_text
 
 
+def test_0d57_varvar_streq_claims_operand(otchlan_bundle):
+    """str_eq var-var operands claim strings (vision_streqvarvar.md).
+
+    The P5C57/P5EBF compares read ds:0x2F3A against the known
+    G2E3A; str_eq operands are strings by helper contract
+    (probe SP1 in probes/py/strpair_probe.py), so the sweep
+    claims G2F3A and the repeat row fuses both guards (four
+    raw 0B5B remain unit-wide: P22FD, P4468 x2, P6877).
+    """
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "G2F3A: string;" in host
+    assert host.count("  until G2E3A = G2F3A;") == 2
+    assert host.count("call TPDR1BAE + 0B5Bh") == 4
+
+
 def _procedure_holding(text, marker):
     """The `procedure ... end;` block of a bundle render holding `marker`."""
     at = text.index(marker)

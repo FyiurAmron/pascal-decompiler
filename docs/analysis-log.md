@@ -11109,3 +11109,13 @@ and (25, 0) throughout and are omitted.
   zero); a row that stops linking fails too. Doc-only and
   link-only rows stay out. Sensitivity shown by a -1 cap
   failing on demand.
+- str_eq var-var unit lands 2026-10-31 (vision
+  vision_streqvarvar.md; _streq_var_operands sweep in
+  tpdecomp/reconstruct.py). P5C57/P5EBF read ds:0x2F3A
+  against the known G2E3A; operands of str_eq are strings
+  by helper contract (SP1 in probes/py/strpair_probe.py),
+  so the sweep claims G2F3A and the owned repeat row fuses
+  both guards (`until G2E3A = G2F3A`, far form compiles to
+  `je`-then-`jmp`). Raw 0D57 0B5B census 6 -> 4; the pair
+  row stays untouched. Link gates hold 0 diffs on OTCHLAN,
+  BOMBKI byte-perfect.

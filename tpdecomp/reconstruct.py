@@ -46,7 +46,7 @@ from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
                      reset_rewrite_call, reset_rewrite_unchecked,
                      shortenable_jump,
                      str_const_assign, str_eq_cmp, str_expr_tail,
-                     str_num_call, sweep_until,
+                     str_num_call, str_pair_cmp, sweep_until,
                      trivial_arg_text,
                      word_arith_assign, word_const_assign,
                      word_zero_assign,
@@ -11316,6 +11316,45 @@ def _string_caps(data: bytes, streams: Sequence[Sequence[Insn]]
     return {off: cap for off, cap in caps.items() if off not in bad}
 
 
+def _streq_var_operands(data: bytes, streams: Sequence[Sequence[Insn]]
+                        ) -> Set[int]:
+    """Data offsets pushed as str_eq compare operands.
+
+    Both arms of a fingerprinted str_eq var-var compare are
+    strings by helper contract (probe SP1 in
+    probes/py/strpair_probe.py); the near (mov) sides name
+    data offsets and join the bounded short-string evidence
+    (see _var_layout). Frame depths and table arms stay out:
+    the frame and layout models own those. Empty without a
+    System segment to fingerprint.
+    """
+    from .helpers import shape_offsets
+    art, _, system_seg, _, _ = analyse(data)
+    if system_seg is None:
+        return set()
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return set()
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    found: Set[int] = set()
+    for code in streams:
+        code = list(code)
+        for pos in range(len(code)):
+            try:
+                got = str_pair_cmp(code, pos, helpers)
+            except Exception:
+                got = None
+            if got is None:
+                continue
+            (akind, aval), (bkind, bval), _, _, _ = got
+            for kind, val in ((akind, aval), (bkind, bval)):
+                if kind == "mov":
+                    found.add(val)
+    return found
+
+
 def _var_items(data: bytes, split: Split,
                pre_relocs: Set[int],
                kind_code: Sequence[Insn] = ()):
@@ -11372,7 +11411,8 @@ def _var_items(data: bytes, split: Split,
     return _var_layout(base, data_size, word_refs,
                        byte_refs, push_offs, longints,
                        strings, word_cells,
-                       _shortstring_cmps(code, sites),
+                       _shortstring_cmps(code, sites)
+                       | _streq_var_operands(data, streams),
                        short_cells, unit_bytes,
                        elements=_element_refs(streams),
                        caps=_string_caps(data, streams),
