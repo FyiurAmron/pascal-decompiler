@@ -69,6 +69,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_expr_def, str_expr_append_calldef, str_expr_tail,
                       str_chain_arg_call, str_mixed_arg_call,
                       str_num_call, str_pair_cmp, str_callres_cmp,
+                      str_charelem_cmp,
                       frame_array_arm,
                       sweep_table_bounds, sweep_table_uses,
                       val_call,
@@ -3192,9 +3193,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # probes/py/callres_probe.py). The callee needs a
         # string result slot and its true arguments render
         # like _calldef_chain; the parked arm resolves like
-        # the pair row. Plain block form only (no goto tail):
-        # the game sites fall through to their bodies. Weak:
-        # failures fall through.
+        # the pair row. The hidden temp reports one workspace
+        # level like a call chain. Plain block form only (no
+        # goto tail): the game sites fall through to their
+        # bodies. Weak: failures fall through.
         first = instructions[pos]
         if not ret_plus:
             return "next"
@@ -3206,7 +3208,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             got = None
         if got is None:
             return "next"
-        (akind, aval), target, args, call_pos, join, \
+        (akind, aval), temp, target, args, call_pos, join, \
             byte_length, text = got
         left = _str_side_text(akind, aval)
         if left is None:
@@ -3260,10 +3262,76 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                and instructions[mid].branch_target <= first.addr
                for mid in range(stop, end_pos)):
             return "next"
+        if not _temp_scratch_free(temp, stop) \
+                and not _temp_dead_slot(temp, pos, stop):
+            return "next"
+        if not ctx.allow_temps:
+            return "next"
         statement = f"  if {left} {text} {right} then"
         if len(statement) > _STATEMENT_CAP:
             return "abort"
+        level = _string_chain_levels([("call", target,
+                                       tuple(texts))])
         consumed.update(range(pos, stop))
+        ctx.frame_ws[0] = max(ctx.frame_ws[0], level)
+        ctx.chain_temps.append((temp, level))
+        found.conds[first.addr] = (join, statement, header_stop)
+        return ("commit", stop)
+
+    def attempt_str_charelem(pos):
+        # `if ELEM = S then` with a char operand threaded
+        # through str_of_char into the compare (see
+        # disasm.str_charelem_cmp; probes C2/C6 in
+        # probes/py/charelem_probe.py). The element renders
+        # like the chain rows, the parked arm like the pair
+        # row. The operand temp reports one workspace level
+        # so the trailing pad trims. Plain block form only.
+        # Weak: failures fall through.
+        first = instructions[pos]
+        try:
+            got = str_charelem_cmp(instructions, pos, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        temp, (ckind, cbase, cidx), (akind, aval), join, \
+            byte_length, text = got
+        if ckind == "indexed":
+            left = _char_src_text(ckind, cbase, index=cidx)
+        else:
+            left = _char_src_text(ckind, cbase)
+        if left is None:
+            return "next"
+        right = _str_side_text(akind, aval)
+        if right is None:
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        header_stop = instructions[stop - 1].end
+        if join <= header_stop:
+            return "next"
+        if join != ctx.body_end and join not in by_addr:
+            return "next"
+        end_pos = by_addr.get(join, len(instructions))
+        if any(instructions[mid].branch_target is not None
+               and instructions[mid].mnemonic != "call"
+               and instructions[mid].branch_target <= first.addr
+               for mid in range(stop, end_pos)):
+            return "next"
+        if not _temp_scratch_free(temp, stop) \
+                and not _temp_dead_slot(temp, pos, stop):
+            return "next"
+        if not ctx.allow_temps:
+            return "next"
+        statement = f"  if {left} {text} {right} then"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        level = _string_chain_levels([("char", ckind, cbase,
+                                       cidx)])
+        consumed.update(range(pos, stop))
+        ctx.frame_ws[0] = max(ctx.frame_ws[0], level)
+        ctx.chain_temps.append((temp, level))
         found.conds[first.addr] = (join, statement, header_stop)
         return ("commit", stop)
 
@@ -10018,6 +10086,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_eq_table", attempt_str_eq_table),
         ("str_pair", attempt_str_pair),
         ("str_callres", attempt_str_callres),
+        ("str_charelem", attempt_str_charelem),
         ("ptr_empty", attempt_ptr_empty),
         ("bool_call_if", attempt_bool_call_if),
         ("bool_call_or", attempt_bool_call_or),

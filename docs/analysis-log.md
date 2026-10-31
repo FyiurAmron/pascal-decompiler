@@ -11132,3 +11132,16 @@ and (25, 0) throughout and are omitted.
   Both sites fuse into `and` guards. Raw 0D57 0B5B census
   4 -> 2 (P22FD, P6877). Link gates hold 0 diffs on
   OTCHLAN, BOMBKI byte-perfect.
+- str_eq char-element unit lands 2026-10-31 (vision
+  vision_streqcharelem.md; str_charelem_cmp fingerprint plus
+  row in tpdecomp/disasm.py, tpdecomp/unit_reconstruct.py).
+  C6 pins the full 155-byte P6877 body (indexed param second,
+  counter first, `Count := Count + 1`, no N var) with only
+  the three linked-call fixups differing; C2 isolates the
+  compare, C3 the parked-first helper variant, H1 the linked
+  helpers. The row threads str_of_char into str_eq (split
+  order) and reports one workspace level so the trailing pad
+  trims; the for loop cascades into conversion. Raw 0D57
+  0B5B census 2 -> 1 (P22FD). The callres row now reports
+  its level too (it freeloaded on sibling trims). Link gates
+  hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.

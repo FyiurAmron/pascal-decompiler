@@ -1851,9 +1851,9 @@ def str_callres_cmp(insns: List[Insn], index: int,
                     ret_plus: Dict[int, int],
                     helpers: Dict[int, HelperShape],
                     paragraph: Optional[int] = None
-                    ) -> Optional[Tuple[Tuple, int, list, int, int, int,
-                                        str]]:
-    """(left, target, args, call pos, jump target, length, cond).
+                    ) -> Optional[Tuple[Tuple, int, int, list, int, int,
+                                        int, str]]:
+    """(left, temp, target, args, call pos, jump target, length, cond).
 
     A parked string address compared against a string-function
     call result through the equality helper, then a bare
@@ -1871,7 +1871,8 @@ def str_callres_cmp(insns: List[Insn], index: int,
     explicit args pop), so the parked arm and the call result
     are the helper's two operands. `jne` spells `=` and `je`
     spells `<>` (the same reading as str_pair_cmp). The call
-    position locates the argument pushes for the row. Any
+    position locates the argument pushes for the row; the
+    hidden-temp depth feeds the frame workspace. Any
     relocated instruction stays bytes.
     """
     left = str_operand_arm(insns, index)
@@ -1885,7 +1886,7 @@ def str_callres_cmp(insns: List[Insn], index: int,
         calldef = None
     if calldef is None:
         return None
-    _, target, args, deflen = calldef
+    temp, target, args, deflen = calldef
     pos = _adv_chain(insns, call_pos, deflen)
     if pos is None or pos + 2 > len(insns):
         return None
@@ -1900,7 +1901,71 @@ def str_callres_cmp(insns: List[Insn], index: int,
         return None
     text = "=" if jump.mnemonic == "jne" else "<>"
     length = sum(len(ins.raw) for ins in insns[index:pos + 2])
-    return ((left[0], left[1]), target, args, call_pos,
+    return ((left[0], left[1]), temp, target, args, call_pos,
+            jump.branch_target, length, text)
+
+
+def str_charelem_cmp(insns: List[Insn], index: int,
+                     helpers: Dict[int, HelperShape]
+                     ) -> Optional[Tuple[int, Tuple, Tuple, int, int,
+                                         str]]:
+    """(operand temp, char operand, right, jump target, length, condition).
+
+    A char operand materialized through str_of_char compared
+    against a following string address, then a bare je/jne
+    (`if A1[I] = A0`; probes C2/C6 in
+    probes/py/charelem_probe.py):
+
+        lea di, [bp-D] ; push ss ; push di (operand temp)
+        <char operand>              (see str_char_operand)
+        call far str_of_char
+        <arm>                       (see str_operand_arm)
+        call far string equality
+        je/jne target
+
+    Split order only: the str_of_char result pointer stays on
+    the stack across the second arm (the parked-first helper
+    variant of probe C3 has no game site). `jne` spells `=`
+    and `je` spells `<>` (the same reading as str_pair_cmp).
+    The operand-temp depth feeds the frame workspace. Any
+    relocated instruction stays bytes.
+    """
+    arm = str_chain_arm(insns, index)
+    if arm is None or arm[0] != "lea":
+        return None
+    _, temp, _ = arm
+    pos = index + 3
+    chit = str_char_operand(insns[pos:], 0)
+    if chit is None:
+        return None
+    (kind, ident, adjust), used = chit
+    pos += used
+    if pos >= len(insns):
+        return None
+    char_call = insns[pos]
+    if char_call.mnemonic != "lcall" or char_call.far_call is None:
+        return None
+    found = helpers.get(char_call.far_call[1])
+    if found is None or found.name != "str_of_char":
+        return None
+    right = str_operand_arm(insns, pos + 1)
+    if right is None:
+        return None
+    cpos = pos + 1 + right[2]
+    if cpos + 2 > len(insns):
+        return None
+    call, jump = insns[cpos], insns[cpos + 1]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_eq":
+        return None
+    if jump.reloc or jump.mnemonic not in ("je", "jne") \
+            or len(jump.raw) != 2 or jump.branch_target is None:
+        return None
+    text = "=" if jump.mnemonic == "jne" else "<>"
+    length = sum(len(ins.raw) for ins in insns[index:cpos + 2])
+    return (temp, (kind, ident, adjust), (right[0], right[1]),
             jump.branch_target, length, text)
 
 

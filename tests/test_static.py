@@ -14347,13 +14347,13 @@ def test_0d57_varvar_streq_claims_operand(otchlan_bundle):
     The P5C57/P5EBF compares read ds:0x2F3A against the known
     G2E3A; str_eq operands are strings by helper contract
     (probe SP1 in probes/py/strpair_probe.py), so the sweep
-    claims G2F3A and the repeat row fuses both guards (two
-    raw 0B5B remain unit-wide: P22FD, P6877).
+    claims G2F3A and the repeat row fuses both guards (one
+    raw 0B5B remains unit-wide: P22FD).
     """
     host = otchlan_bundle["TPD0D57.PAS"]
     assert "G2F3A: string;" in host
     assert host.count("  until G2E3A = G2F3A;") == 2
-    assert host.count("call TPDR1BAE + 0B5Bh") == 2
+    assert host.count("call TPDR1BAE + 0B5Bh") == 1
 
 
 def test_0d57_callres_streq_threads_result(otchlan_bundle):
@@ -14362,12 +14362,26 @@ def test_0d57_callres_streq_threads_result(otchlan_bundle):
     The P4468 sites compare L84 against P6912(A2) with the
     result pointer left on the stack (probes N1/K1 in
     probes/py/callres_probe.py), so the row renders both
-    fused guards (two raw 0B5B remain unit-wide: P22FD,
-    P6877).
+    fused guards (one raw 0B5B remains unit-wide: P22FD).
     """
     host = otchlan_bundle["TPD0D57.PAS"]
     assert host.count("if (L92 = ';') and (L84 = P6912(A2)) then begin") == 2
-    assert host.count("call TPDR1BAE + 0B5Bh") == 2
+    assert host.count("call TPDR1BAE + 0B5Bh") == 1
+
+
+def test_0d57_charelem_streq_threads_char(otchlan_bundle):
+    """str_eq char-element operands thread direct (vision_streqcharelem.md).
+
+    The P6877 site compares A1[L516] against A0 with the
+    str_of_char result pointer left on the stack (probes
+    C2/C6 in probes/py/charelem_probe.py), so the row renders
+    the guard inside the converted for loop (one raw 0B5B
+    remains unit-wide: P22FD).
+    """
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "if A1[L516] = A0 then begin" in host
+    assert "for L516 := 1 to Length(A1) do begin" in host
+    assert host.count("call TPDR1BAE + 0B5Bh") == 1
 
 
 def _procedure_holding(text, marker):
