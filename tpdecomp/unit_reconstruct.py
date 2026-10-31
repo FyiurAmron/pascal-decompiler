@@ -51,7 +51,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       randomize_call,
                       read_int_call,
                       readln_call, readln_local_call, reset_rewrite_call,
-                      readln_frame_array_call,
+                      readln_frame_array_call, readln_farparam_call,
                       read_str_call, read_str_local_call, long_div_assign,
                       read_frame_array_call,
                       or_ands_chain,
@@ -7172,7 +7172,39 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 except Exception:
                     elem = None
                 if elem is None:
-                    return "next"
+                    try:
+                        far = readln_farparam_call(
+                            instructions, pos, ctx.helpers)
+                    except Exception:
+                        far = None
+                    if far is None:
+                        return "next"
+                    file_off, depth, maxlen, byte_length = far
+                    stop = take(pos, byte_length)
+                    file_name = _text_file_name(ctx, file_off)
+                    name = _far_string_param(ctx, depth,
+                                             var_only=True)
+                    slot = next((s for s in ctx.slots
+                                 if s.offset == depth and s.is_var
+                                 and s.typename == "string"
+                                 and not s.is_link
+                                 and not s.is_result), None)
+                    cap = slot.capacity \
+                        if slot is not None \
+                        and slot.capacity is not None else 0xFF
+                    if stop is None or file_name is None \
+                            or name is None or slot is None \
+                            or cap != maxlen:
+                        return "abort"
+                    statement = (
+                        f"  ReadLn({_file_argument(file_name, file_off)}"
+                        f"{name});")
+                    if len(statement) > _STATEMENT_CAP:
+                        return "abort"
+                    consumed.update(range(pos, stop))
+                    found.flats[first.addr] = (
+                        instructions[stop - 1].end, [statement])
+                    return ("commit", stop)
                 file_off, folded, stride, counter, maxlen, byte_length = elem
                 stop = take(pos, byte_length)
                 file_name = _text_file_name(ctx, file_off)

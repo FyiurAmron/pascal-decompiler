@@ -9322,6 +9322,62 @@ def read_str_local_call(insns: List[Insn], index: int,
         ("text_read_str", "text_write_close", "io_check"))
 
 
+def readln_farparam_call(insns: List[Insn], index: int,
+                         helpers: Dict[int, HelperShape]
+                         ) -> Optional[Tuple[int, int, int, int]]:
+    """(file offset, depth, maxlen, byte length) for ReadLn(f, var).
+
+    Item 4 statement catalog. The `ReadLn(Text, s)` shape
+    with a far `var string` parameter destination (probe R1
+    in probes/py/readfar_probe.py): a file setup, a `les`
+    dest arm (`les di, [bp+N] ; push es ; push di`), a
+    maxlen (0xFF open), and the read triple. The positive
+    depth resolves at the row, which requires a var string
+    slot (a value string reads into its frame copy
+    instead).
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, skip = file_arm
+    if index + skip + 5 + 3 > len(insns):
+        return None
+    arm = insns[index + skip:index + skip + 3]
+    les, push_es, push_di = arm
+    if les.mnemonic != "les" or les.reloc or len(les.raw) not in (3, 4) \
+            or les.raw[:1] != b"\xc4":
+        return None
+    modrm = les.raw[1]
+    if modrm & 0xC7 not in (0x46, 0x86):
+        return None
+    reg = (modrm >> 3) & 7
+    if reg not in (3, 6, 7) or push_es.raw != b"\x06" \
+            or push_es.reloc or push_di.raw != bytes((0x50 + reg,)) \
+            or push_di.reloc:
+        return None
+    depth = int.from_bytes(les.raw[2:], "little", signed=True)
+    if depth <= 0:
+        return None
+    rest = insns[index + skip + 3:index + skip + 5]
+    mov_ax, push_ax = rest
+    if mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+            or mov_ax.reloc or push_ax.raw != b"\x50" \
+            or push_ax.reloc:
+        return None
+    names = ("text_read_str", "text_readln", "io_check")
+    calls = insns[index + skip + 5:index + skip + 5 + len(names)]
+    for ins, name in zip(calls, names):
+        if ins.far_call is None or ins.mnemonic != "lcall":
+            return None
+        found = helpers.get(ins.far_call[1])
+        if found is None or found.name != name:
+            return None
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in
+                 insns[index:index + skip + 5 + len(names)])
+    return file_off, depth, maxlen, length
+
+
 def _width_at(insns: List[Insn], pos: int, total: int
               ) -> Optional[Tuple[int, int]]:
     """(field width, next position) for a Write value group, else None.

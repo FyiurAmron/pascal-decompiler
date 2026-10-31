@@ -11165,3 +11165,12 @@ and (25, 0) throughout and are omitted.
   one workspace level. Last raw val_core site converts
   (family done). Link gates hold 0 diffs on OTCHLAN,
   BOMBKI byte-perfect.
+- ReadLn far-param unit lands 2026-10-31 (vision
+  vision_readfarparam.md; readln_farparam_call plus row in
+  tpdecomp/disasm.py, tpdecomp/unit_reconstruct.py). R1
+  reproduces the `ReadLn(F, A3)` les-arm shape, R2 the Read
+  twin, H1 the linked triple. The row renders
+  `ReadLn(G2B32, A3)` through a var-only slot check. Two raw
+  text_read_str sites remain unit-wide, both db-poisoned
+  (non-canonical index transfer, shortened immediate).
+  Link gates hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.

@@ -14397,6 +14397,19 @@ def test_0d57_val_char_source_materializes(otchlan_bundle):
     assert host.count("call TPDR1BAE + 1299h") == 0
 
 
+def test_0d57_readln_farparam_dest(otchlan_bundle):
+    """ReadLn into a var param reads through it (vision_readfarparam.md).
+
+    The P1F34 site reads into A3 with the caller pointer armed
+    by les (probes R1/H1 in probes/py/readfar_probe.py), so the
+    row renders it with the file and the param (two raw 0929h
+    remain unit-wide, both non-canonical-byte poisoned).
+    """
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "ReadLn(G2B32, A3);" in host
+    assert host.count("call TPDR1BAE + 0929h") == 2
+
+
 def _procedure_holding(text, marker):
     """The `procedure ... end;` block of a bundle render holding `marker`."""
     at = text.index(marker)
