@@ -50,19 +50,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
   and sized `var string` actuals (a sized element cannot satisfy
   an open `var string` slot; probe varstr_probe.py). Route the
   0x1270 table's main-body chunk uses through the body route.
-- Heuristic: in a chain of < <= > >= comparisons or-ed or and-ed, sort them
-  so that the > >= are grouped first and < <= are grouped last, assuming
-  the same left-hand argument, e.g. instead of (current)
-```
-  if (A0 < A1 * 0.01) and (A0 > 0) then A2 := 'muska ';
-  if (A0 < A1 * 0.02) and (A0 >= A1 * 0.01) then A2 := 'zahacza o ';
-```
-  emit
-```
-  if (A0 > 0) and (A0 < A1 * 0.01) then A2 := 'muska ';
-  if (A0 >= A1 * 0.01) and (A0 < A1 * 0.02) then A2 := 'zahacza o ';
-```
-  (common order for sequential comparisons: low-to-high)
 - Add a `slow` ratchet test: per-segment size delta and masked diffs
   may only go down.
 - Finish the `str_eq` (0B5Bh) family: 23 sites left (6 in

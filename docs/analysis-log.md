@@ -11094,3 +11094,11 @@ and (25, 0) throughout and are omitted.
   `G1270[1].F0000 := '0001;1'`, `G0216 := 'miasto.are'`
   (raw main 0A84 census 3 -> 0, bundle-wide 0). Link
   gates hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.
+- Conjunct-sorting heuristic falsified 2026-10-31 (probes
+  PA-PF in probes/py/condorder_probe.py). Sorting
+  same-operand `and`/`or` conjuncts (`>`/`>=` first)
+  provably breaks byte-identity: TPC evaluates operands
+  strictly in source order (float `and` pair 48 diffs,
+  integer `and`/`or` pairs 4 each), so the rendered
+  unsorted ladder is the source order and any sorted
+  render differs. Item removed from TODO.
