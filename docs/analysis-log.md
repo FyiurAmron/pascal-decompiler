@@ -11119,3 +11119,16 @@ and (25, 0) throughout and are omitted.
   `je`-then-`jmp`). Raw 0D57 0B5B census 6 -> 4; the pair
   row stays untouched. Link gates hold 0 diffs on OTCHLAN,
   BOMBKI byte-perfect.
+- str_eq call-result unit lands 2026-10-31 (vision
+  vision_streqcallres.md; str_callres_cmp fingerprint plus
+  row in tpdecomp/disasm.py, tpdecomp/unit_reconstruct.py).
+  The old callcmp "dead end" was refuted on its own axis:
+  program, far F, `if S = F(X)`, 7.0 emits the bare thread
+  (K1 in probes/py/callres_probe.py; its detector required
+  an lcall/lcall adjacency the shape never has). N1
+  reproduces the P4468 sites shape-identical (parked arm,
+  hidden temp, args, push-cs near call, str_eq, jne); N2
+  pins far a non-axis, N3 splits operands across the call.
+  Both sites fuse into `and` guards. Raw 0D57 0B5B census
+  4 -> 2 (P22FD, P6877). Link gates hold 0 diffs on
+  OTCHLAN, BOMBKI byte-perfect.

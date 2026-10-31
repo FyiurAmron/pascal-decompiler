@@ -50,15 +50,13 @@ Behavior should be documented in: `docs/implemented-features.md`.
   and sized `var string` actuals (a sized element cannot satisfy
   an open `var string` slot; probe varstr_probe.py). Route the
   0x1270 table's main-body chunk uses through the body route.
-- Finish the `str_eq` (0B5Bh) family: 21 sites left (4 in
+- Finish the `str_eq` (0B5Bh) family: 19 sites left (2 in
   0D57, 17 in main PREFIX_03/07/08/22/23/24/25/26 shells).
   Unit sites and their owners:
   - P22FD: pair commits a goto-tail the forward-goto fixup
     strands (target 0x2393 never converts). Blocked on loop
     machinery (section 2: the jne-target body is a loop-back
     test).
-  - P4468 x2: call-result operand with no temp assignback
-    (probe callcmp_probe.py).
   - P6877: char materialized into a temp, then compared.
     Blocked on the call-result-operand threading rule.
   - Main sites ride unspliced shells or need the main-side

@@ -68,7 +68,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_expr_chain, str_expr_threaded_append,
                       str_expr_def, str_expr_append_calldef, str_expr_tail,
                       str_chain_arg_call, str_mixed_arg_call,
-                      str_num_call, str_pair_cmp,
+                      str_num_call, str_pair_cmp, str_callres_cmp,
                       frame_array_arm,
                       sweep_table_bounds, sweep_table_uses,
                       val_call,
@@ -3183,6 +3183,88 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "abort"
         consumed.update(range(pos, stop))
         found.conds[first.addr] = (target, statement, header_stop)
+        return ("commit", stop)
+
+    def attempt_str_callres(pos):
+        # `if S = F(args) then` with the call result threaded
+        # straight into the compare (see
+        # disasm.str_callres_cmp; probes N1/K1 in
+        # probes/py/callres_probe.py). The callee needs a
+        # string result slot and its true arguments render
+        # like _calldef_chain; the parked arm resolves like
+        # the pair row. Plain block form only (no goto tail):
+        # the game sites fall through to their bodies. Weak:
+        # failures fall through.
+        first = instructions[pos]
+        if not ret_plus:
+            return "next"
+        try:
+            got = str_callres_cmp(instructions, pos, span_set,
+                                  ret_plus, ctx.helpers,
+                                  ctx.paragraph)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        (akind, aval), target, args, call_pos, join, \
+            byte_length, text = got
+        left = _str_side_text(akind, aval)
+        if left is None:
+            return "next"
+        slots = ctx.params.get(target)
+        if slots is None:
+            return "next"
+        result = next((s for s in slots if s.is_result), None)
+        if result is None or result.typename != "string":
+            return "next"
+        declarable = [s for s in slots
+                      if not s.is_link and not s.is_result]
+        if len(args) - 1 != len(declarable):
+            return "next"
+        texts = []
+        cursor = call_pos + 3
+        for slot, (kind, pushes, _) in zip(declarable, args[1:]):
+            if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
+                    or (slot.size in (4, 6)
+                        and (kind, pushes) not in (("far", 2),
+                                                   ("long", 2))):
+                return "next"
+            arg = _param_arg_text(instructions, cursor, slot,
+                                  ctx.variables, ctx.record_text,
+                                  ctx.prefix, found.order,
+                                  ctx.frame_locals, ctx.slots,
+                                  ctx.table_layouts,
+                                  ctx.frame_caps, ctx.string_caps,
+                                  sink=ctx.vrelax)
+            if arg is None:
+                return "next"
+            texts.append(arg)
+            if kind == "word":
+                cursor += 2 \
+                    if instructions[cursor].mnemonic == "mov" \
+                    else 1
+            else:
+                cursor += 3
+        right = f"P{target:04X}({', '.join(texts)})"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        header_stop = instructions[stop - 1].end
+        if join <= header_stop:
+            return "next"
+        if join != ctx.body_end and join not in by_addr:
+            return "next"
+        end_pos = by_addr.get(join, len(instructions))
+        if any(instructions[mid].branch_target is not None
+               and instructions[mid].mnemonic != "call"
+               and instructions[mid].branch_target <= first.addr
+               for mid in range(stop, end_pos)):
+            return "next"
+        statement = f"  if {left} {text} {right} then"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.conds[first.addr] = (join, statement, header_stop)
         return ("commit", stop)
 
     def attempt_ptr_empty(pos):
@@ -9935,6 +10017,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_eq_local", attempt_str_eq_local),
         ("str_eq_table", attempt_str_eq_table),
         ("str_pair", attempt_str_pair),
+        ("str_callres", attempt_str_callres),
         ("ptr_empty", attempt_ptr_empty),
         ("bool_call_if", attempt_bool_call_if),
         ("bool_call_or", attempt_bool_call_or),

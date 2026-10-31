@@ -1,4 +1,9 @@
-"""Call-result operands to string compares (dead end, game 0D57:P4468).
+"""Call-result operands to string compares (game 0D57:P4468).
+
+Superseded by probes/py/callres_probe.py: its "dead end" verdict
+below was refuted on the probe's own axis (program, far F,
+`if S = F(X)`, 7.0 emits the bare thread; the detector here
+requires an lcall/lcall adjacency the game shape never has).
 
 Context: 0D57:P4468 compares a frame temp against a string
 function's result with the result pointer left on the stack

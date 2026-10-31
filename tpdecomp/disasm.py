@@ -1846,6 +1846,64 @@ def str_pair_cmp(insns: List[Insn], index: int,
             jump.branch_target, length, text)
 
 
+def str_callres_cmp(insns: List[Insn], index: int,
+                    span_starts: Set[int],
+                    ret_plus: Dict[int, int],
+                    helpers: Dict[int, HelperShape],
+                    paragraph: Optional[int] = None
+                    ) -> Optional[Tuple[Tuple, int, list, int, int, int,
+                                        str]]:
+    """(left, target, args, call pos, jump target, length, cond).
+
+    A parked string address compared against a string-function
+    call result through the equality helper, then a bare
+    je/jne (`if S = F(X)`; probes N1/K1 in
+    probes/py/callres_probe.py):
+
+        <arm>                      (see str_operand_arm)
+        lea di, [bp-D] ; push ss ; push di (hidden result temp)
+        <arg pushes> [push cs for manual-far]
+        call target
+        call far string equality
+        je/jne target
+
+    The call leaves its result pointer on the stack (only the
+    explicit args pop), so the parked arm and the call result
+    are the helper's two operands. `jne` spells `=` and `je`
+    spells `<>` (the same reading as str_pair_cmp). The call
+    position locates the argument pushes for the row. Any
+    relocated instruction stays bytes.
+    """
+    left = str_operand_arm(insns, index)
+    if left is None:
+        return None
+    call_pos = index + left[2]
+    try:
+        calldef = str_expr_calldef(insns, call_pos, span_starts,
+                                   ret_plus, helpers, paragraph)
+    except Exception:
+        calldef = None
+    if calldef is None:
+        return None
+    _, target, args, deflen = calldef
+    pos = _adv_chain(insns, call_pos, deflen)
+    if pos is None or pos + 2 > len(insns):
+        return None
+    call, jump = insns[pos], insns[pos + 1]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "str_eq":
+        return None
+    if jump.reloc or jump.mnemonic not in ("je", "jne") \
+            or len(jump.raw) != 2 or jump.branch_target is None:
+        return None
+    text = "=" if jump.mnemonic == "jne" else "<>"
+    length = sum(len(ins.raw) for ins in insns[index:pos + 2])
+    return ((left[0], left[1]), target, args, call_pos,
+            jump.branch_target, length, text)
+
+
 def str_chain_arm(insns: List[Insn], index: int
                   ) -> Optional[Tuple[str, int, int]]:
     """(kind, value, byte length) for one string address arm.
