@@ -6031,7 +6031,9 @@ def _asm_groups_once(data: bytes,
                              goto_skip=goto_skip,
                              writes=body_write_sites,
                              pre_insns=pre_insns,
-                             cond_drops=body_cond_drops)
+                             cond_drops=body_cond_drops,
+                             string_caps=string_caps,
+                             record_layouts=record_layouts)
     if split.pre_entry:
         pre_items = _pre_entry_items(
             split.pre_entry, code_offsets=pre_entry_relocs,
@@ -6251,7 +6253,9 @@ def _asm_groups_once(data: bytes,
                              headered=frozenset(headered)
                              | frozenset(index for start, index
                                          in pre_spliced.items()
-                                         if start in pre_headers))
+                                         if start in pre_headers),
+                             string_caps=string_caps,
+                             record_layouts=record_layouts)
     _convert_cross_chunk(pre_groups + [body_fresh], pre_bases, starts,
                          pre_spliced)
     trailing = None
@@ -8007,6 +8011,10 @@ def _body_items(split: Split, labels: Dict[int, str],
                 pre_insns: Optional[Dict[int, List[Insn]]] = None,
                 cond_drops: Optional[Set[int]] = None,
                 headered: FrozenSet[int] = frozenset(),
+                string_caps: Optional[Dict[int, int]] = None,
+                record_layouts: Optional[Dict[int, Tuple[
+                    int, int, Tuple[Tuple[int, str, Optional[int]],
+                                     ...]]]] = None,
                 ) -> List[_Line]:
     """Main-block lines: labels, data fallbacks, instructions, and statements.
 
@@ -9114,11 +9122,15 @@ def _body_items(split: Split, labels: Dict[int, str],
             if got is None or n + 9 > len(split.body):
                 continue
             var_off, literal, maxlen, length = got
-            if maxlen != 0xFF:
-                # A non-FF maxlen is a sized destination (its
-                # capacity needs modeling) or an Insert through
-                # another core (probe MAXLEN) - either way not
-                # `S := 'lit'`, so the site stays BASM.
+            if maxlen != 0xFF and (string_caps or {}).get(var_off) \
+                    != maxlen:
+                # Only capacity-evidenced sized destinations
+                # convert (see sweep_string_capacities, probes
+                # PP1-PP3 in probes/py/poolplace_probe.py):
+                # anything else is a sized destination without
+                # a model or an Insert through another core
+                # (probe MAXLEN) - either way not `S := 'lit'`,
+                # so the site stays BASM.
                 continue
             taken = [split.body[k].addr for k in range(n, n + 9)]
             cost = sum(len(split.body[k].raw) for k in range(n, n + 9))
@@ -9134,6 +9146,80 @@ def _body_items(split: Split, labels: Dict[int, str],
                 string_names[var_off],
                 _pas_string_literal(literals[literal]),
                 length)
+            consumed.update(taken)
+        # Table-destined literal assigns (`Tab[I].F := 'lit'`):
+        # the lit arm plus a scaled table-dest arm through the
+        # shared matcher, rendered against the carved record
+        # layout with maxlen == field capacity (probes PP1-PP3
+        # in probes/py/poolplace_probe.py; the unit row mirrors
+        # this through _table_source_text). Only global
+        # counters resolve here; the main block has no frame.
+        for n in range(len(split.body)):
+            first = split.body[n].addr
+            if first in consumed:
+                continue
+            try:
+                hit = lea_str_assign(split.body, n, helpers or {})
+            except Exception:
+                hit = None
+            if hit is None:
+                continue
+            src_kind, src, dst_kind, dst, maxlen, length = hit
+            if src_kind != "lit" or dst_kind != "table":
+                continue
+            _, space, ident, adjust, factor, base = dst
+            if space != "global" or adjust:
+                continue
+            counter = (var_names or {}).get(ident)
+            if counter is None \
+                    or counter[1] not in ("byte", "word", "integer",
+                                          "shortint"):
+                continue
+            index_text = counter[0]
+            if counter[1] == "shortint":
+                # An explicitly unsigned read over a signed-byte
+                # counter (probe PP4 in
+                # probes/py/poolplace_probe.py): Byte()
+                # reproduces the game's `xor ah, ah` widening
+                # where a bare ShortInt index would emit `cbw`.
+                index_text = f"Byte({counter[0]})"
+            dest = None
+            for rec_base, layout in (record_layouts or {}).items():
+                _, stride, fields = layout
+                if stride != factor:
+                    continue
+                stem = (var_names or {}).get(rec_base, (None,))[0]
+                if stem is None \
+                        or not stem.split("[", 1)[0].endswith(
+                            f"G{rec_base:04X}"):
+                    continue
+                stem = stem.split("[", 1)[0]
+                for off, kind, cap in fields:
+                    if kind != "string" or cap != maxlen:
+                        continue
+                    if base == rec_base + off - stride \
+                            and getattr(layout, "lo", 0) == 1:
+                        dest = f"{stem}[{index_text}].F{off:04X}"
+                    elif base == rec_base + off \
+                            and getattr(layout, "lo", 0) == 0:
+                        dest = f"{stem}[{index_text}].F{off:04X}"
+            if dest is None:
+                continue
+            stop, total = n, 0
+            while stop < len(split.body) and total < length:
+                total += len(split.body[stop].raw)
+                stop += 1
+            if total != length:
+                continue
+            taken = [split.body[k].addr for k in range(n, stop)]
+            if any(addr in consumed for addr in taken) \
+                    or any(addr in labels for addr in taken[1:]):
+                continue
+            if src not in (literals or {}) \
+                    or src in (hoisted or set()):
+                continue
+            strassign_sites[first] = (
+                dest, _pas_string_literal(literals[src]), length)
             consumed.update(taken)
     # Repeat loops (see repeat_bool_end/repeat_cond_end): a body run
     # from a loop top to an exit test that jumps back. R2 tests a

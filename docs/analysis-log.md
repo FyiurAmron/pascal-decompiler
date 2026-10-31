@@ -11078,3 +11078,19 @@ and (25, 0) throughout and are omitted.
   the link falls back to 7.0, whose temp layout differs;
   gate and probe runs use the vendored tree with no
   override.
+- Const pockets land, str_insert family done 2026-10-31
+  (vision vision_mainpool.md; probes PP1-PP4 in
+  probes/py/poolplace_probe.py). The pool sits ahead of the
+  main entry, so its address follows prior code size (pool
+  0x1C -> 0x441 as filler grows; game entry 0xC92E, pool
+  0xC6DC-0xC925) - placement was program shape, never a
+  spelling mystery. PP3 pins the three dest shapes (global
+  string[100] takes maxlen 0x64, record-field table
+  elements 0x46), PP4 the ShortInt-counter Byte() cast.
+  The main-body row now accepts maxlen == capacity for
+  direct dests (string_caps, mirroring the unit row) plus
+  a scaled table-dest arm against the carved record
+  layout. Converts `G1270[Byte(B00DA)].F0000 := '****'`,
+  `G1270[1].F0000 := '0001;1'`, `G0216 := 'miasto.are'`
+  (raw main 0A84 census 3 -> 0, bundle-wide 0). Link
+  gates hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.

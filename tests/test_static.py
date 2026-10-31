@@ -14322,6 +14322,25 @@ def test_otchlan_counted_loops_render_as_for(otchlan_text):
                           r"do begin$", otchlan_text, re.M)) == 7
 
 
+def test_otchlan_pocket_literal_assigns_convert(otchlan_text):
+    """Sized-dest `S := 'literal'` pockets convert
+    (vision_mainpool.md).
+
+    The three main-block bounded-copy sites with pool-literal
+    sources take maxlen == declared capacity (probes PP1-PP4
+    in probes/py/poolplace_probe.py): the 0x46 pair targets
+    the string[70] T1270 field (computed and constant
+    index), the 0x64 site the string[100] G0216 (ten
+    already Pascal; the pocket makes eleven). The computed
+    index reads Byte() over the ShortInt B00DA (PP4). No raw
+    0A84 site remains in the main render.
+    """
+    assert "G1270[Byte(B00DA)].F0000 := '****';" in otchlan_text
+    assert "G1270[1].F0000 := '0001;1';" in otchlan_text
+    assert otchlan_text.count("G0216 := 'miasto.are';") == 11
+    assert "call TPDR1BAE + 0A84h" not in otchlan_text
+
+
 def _procedure_holding(text, marker):
     """The `procedure ... end;` block of a bundle render holding `marker`."""
     at = text.index(marker)

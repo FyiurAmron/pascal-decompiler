@@ -27,10 +27,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
   conversions: the farray/temp arms match bytes whether or not
   their chain converts, so harvest that evidence for the
   partition and parks stay surgical.
-- Finish the `str_insert` (0A84h bounded-copy) family: 3 sites
-  left (0 in 0D57, 3 const pockets in main). The pockets wait
-  on C6xx mid-record pool naming (mainpool open work, none of
-  0xC6DC/0xC6E1/0xC6E8 in any dead pool).
 - Stop linking the extracted System (TPD1BAE), then demote it:
   convert every raw `call TPDR1BAE + off` site into the Pascal
   statements TPC lowers to them (Source cannot name a System
