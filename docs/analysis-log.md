@@ -11219,3 +11219,18 @@ and (25, 0) throughout and are omitted.
   0B5B census 11 -> 10 (PREFIX_07 x2, PREFIX_08 x5,
   PREFIX_24/25/26). Link gates hold 0 diffs on OTCHLAN,
   BOMBKI byte-perfect.
+- P22FD parked 2026-10-31 (agent found no reproducing
+  source form; vision vision_whileand.md; matrix in
+  probes/py/whileand_probe.py, exits 0 with both checks
+  holding). V1 as-written (far P, `K := 1; while
+  (T[K]^.F0000 <> A2) and (K <> 100) do Inc(K)`) lowers
+  test-first under 7.01 and 7.0; the game shows body-first
+  entry-jump with C1 jne-forward plus jmp-exit. 18 further
+  spellings covered: W2 polarity, V1B trailing code, S1/S2
+  single-cond, R1 repeat-or (body-first, entryless), G1-G5
+  goto mixes (entry present, C1 threads je), N1 sequential,
+  N2 compound body, N5 nested in if, N6 while-or, N7 three
+  rungs, N8 nested whiles, BPLUS ($B+ materializes), XORW.
+  Out: none of the 19 reproduces the game shape, so no row
+  was written and the site stays BASM. Reopen when a
+  reproducing spelling is found.

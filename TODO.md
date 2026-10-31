@@ -53,10 +53,14 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Finish the `str_eq` (0B5Bh) family: 11 sites left (1 in
   0D57, 10 in main PREFIX_07/08/24/25/26 shells).
   Unit sites and their owners:
-  - P22FD: pair commits a goto-tail the forward-goto fixup
-    strands (target 0x2393 never converts). Blocked on loop
-    machinery (section 2: the jne-target body is a loop-back
-    test).
+  - P22FD: parked (agent found no reproducing source
+    form), stays BASM. 19 spellings probed in
+    probes/py/whileand_probe.py (loops, gotos, polarities,
+    rungs, bodies, contexts, directives, both toolchains);
+    none reproduces the 0x2369 entry jump plus C1 jne+jmp
+    shape, so no row was written and the pair's goto-tail
+    stays dropped. Reopen when a reproducing spelling is
+    found.
   - Main sites ride unspliced shells or need the main-side
     chain rows (section 2).
 - Close the whole-image diff and gate on raw equality.
@@ -69,7 +73,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Implement the converted-lines report.
 - Implement unit-gotoif machinery, a byte kind for byte chains, and
   computed-compare support to convert loops escaping their outers
-  (unblocks the P22FD pair and the repeat-guard sites).
+  (unblocks the repeat-guard sites; P22FD stays parked, see above).
 - Add a caller-locals row for Boolean call-condition bodies whose
   transfers pass the join.
 - Add a caller-side near-call row for unit-side params, 2+-push sites
