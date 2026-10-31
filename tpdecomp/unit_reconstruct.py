@@ -49,7 +49,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_two_call, random_word_sink,
                       random_arith_tail, random_call_push,
                       randomize_call,
-                      read_int_call,
+                      read_int_call, read_int_tablecell_call,
                       readln_call, readln_local_call, reset_rewrite_call,
                       readln_frame_array_call, readln_farparam_call,
                       read_str_call, read_str_local_call, long_div_assign,
@@ -7385,6 +7385,45 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def attempt_read_int_tablecell(pos):
+        # `Read(F, T[I].B)` / `ReadLn(F, T[I].B)`: the value
+        # parks in cl while ax builds the mul index, then
+        # stores into the record byte cell (see
+        # disasm.read_int_tablecell_call; probes T1/T3 in
+        # probes/py/readcell_probe.py). The dest resolves like
+        # a Write-side table field; the park is register-only,
+        # so no frame workspace is reported. Weak: failures
+        # fall through.
+        first = instructions[pos]
+        try:
+            hit = read_int_tablecell_call(instructions, pos,
+                                          ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        file_off, part, terminator, byte_length = hit
+        stop = take(pos, byte_length)
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None:
+            return "abort"
+        _, space, ident, adjust, factor, base = part
+        dest = _table_field_text(
+            ctx, ("tablefield", space, ident, adjust, factor,
+                  0, base, 1, False))
+        if dest is None:
+            return "next"
+        name = "ReadLn" if terminator else "Read"
+        statement = (f"  {name}("
+                     f"{_file_argument(file_name, file_off)}"
+                     f"{dest});")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_val(pos):
         # `Val(S, V, Code)`: the compiler passes the source and
         # the code variable to the Val core, then stores the
@@ -10193,6 +10232,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("long_sub_call", attempt_long_sub_call),
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
+        ("read_int_tablecell", attempt_read_int_tablecell),
         ("val", attempt_val),
         ("read_str", attempt_read_str),
         ("read_str_local", attempt_read_str_local),

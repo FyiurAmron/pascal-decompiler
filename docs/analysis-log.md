@@ -11174,3 +11174,13 @@ and (25, 0) throughout and are omitted.
   text_read_str sites remain unit-wide, both db-poisoned
   (non-canonical index transfer, shortened immediate).
   Link gates hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.
+- Read-into-table-cell unit lands 2026-10-31 (vision
+  vision_readtablecell.md; read_int_tablecell_call plus row
+  in tpdecomp/disasm.py, tpdecomp/unit_reconstruct.py). T1
+  reproduces the `Read(F, T[I].B)` $8A park shape, T3 the
+  Pos twin, H1 the linked triple; T2 pins the word-park
+  twin. The row renders `ReadLn(L514, G31EA[L257].F0001)`
+  through the carved record. One raw text_read_int remains
+  unit-wide: the word-park store at base 0x3732, which
+  overlaps live scalars and has no carved host. Link gates
+  hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.

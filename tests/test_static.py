@@ -14410,6 +14410,20 @@ def test_0d57_readln_farparam_dest(otchlan_bundle):
     assert host.count("call TPDR1BAE + 0929h") == 2
 
 
+def test_13ed_readln_tablecell_byte(otchlan_bundle):
+    """ReadLn into a table byte cell parks across (vision_readtablecell.md).
+
+    The P3082 site reads into G31EA[L257].F0001 with the value
+    parked in cl across the mul index (probes T1/H1 in
+    probes/py/readcell_probe.py), so the row renders it with
+    the file and the cell (one raw 0990h remains unit-wide:
+    the word-park twin at an uncarved base).
+    """
+    host = otchlan_bundle["TPD13ED.PAS"]
+    assert "ReadLn(L514, G31EA[L257].F0001);" in host
+    assert host.count("call TPDR1BAE + 0990h") == 1
+
+
 def _procedure_holding(text, marker):
     """The `procedure ... end;` block of a bundle render holding `marker`."""
     at = text.index(marker)

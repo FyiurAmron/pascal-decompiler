@@ -8347,6 +8347,108 @@ def read_int_call(insns: List[Insn], index: int,
     return file_off, dest, terminator, sum(len(ins.raw) for ins in used)
 
 
+def read_int_tablecell_call(insns: List[Insn], index: int,
+                            helpers: Dict[int, HelperShape]
+                            ) -> Optional[Tuple[int, Tuple, bool, int]]:
+    """(file offset, table part, terminator, byte length).
+
+    A `Read`/`ReadLn` of one Integer into a scaled record byte
+    cell (probes T1/T3 in probes/py/readcell_probe.py):
+
+        <file arm>
+        call far text_read_int
+        mov cl, al                          ($8A $C8 park)
+        mov al, [counter] ; xor ah, ah      (byte counter)
+        mov dx, imm16 ; mul dx              (stride)
+        mov di, ax                          ($8B $F8)
+        mov [di + disp], cl                 (byte cell store)
+        call far ReadLn terminator or Write closer
+        call far io_check
+
+    The value parks in cl while ax builds the mul index (the
+    park encoding is probe-pinned: TPC codegen emits $8A
+    here). The part mirrors str_table_arm ("table", space,
+    ident, adjust, factor, base) with the store displacement
+    as the folded base; no index adjust occurs. Both
+    terminator closers share the parse; the word-park twin
+    (probe T2) is a different store shape and stays out.
+    Any relocated instruction stays bytes.
+    """
+    setup_len = 0
+    setup: List[Insn] = []
+    file_off: Optional[int] = None
+    arm = text_file_arm(insns, index)
+    if arm is not None:
+        file_off, setup_len = arm
+        setup = insns[index:index + setup_len]
+    if file_off is None:
+        return None
+    pos = index + setup_len
+    if pos + 10 > len(insns):
+        return None
+    call, park = insns[pos], insns[pos + 1]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "text_read_int":
+        return None
+    if park.raw != b"\x8a\xc8" or park.reloc:
+        return None
+    load, widen = insns[pos + 2], insns[pos + 3]
+    space = None
+    ident = 0
+    if load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4 \
+            and not load.reloc:
+        disp = int.from_bytes(load.raw[2:4], "little", signed=True)
+        if disp < 0:
+            space, ident = "local", -disp
+    elif load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3 \
+            and not load.reloc:
+        disp = int.from_bytes(load.raw[2:3], "little", signed=True)
+        if disp < 0:
+            space, ident = "local", -disp
+    elif load.raw[:1] == b"\xa0" and len(load.raw) == 3 \
+            and not load.reloc:
+        space, ident = "global", int.from_bytes(load.raw[1:3],
+                                                "little")
+    if space is None or widen.raw != b"\x30\xe4" or widen.reloc:
+        return None
+    mov_dx, mul, mov_di = insns[pos + 4:pos + 7]
+    if mov_dx.raw[:1] != b"\xba" or len(mov_dx.raw) != 3 \
+            or mov_dx.reloc or mul.raw != b"\xf7\xe2" or mul.reloc \
+            or mov_di.raw != b"\x8b\xf8" or mov_di.reloc:
+        return None
+    factor = int.from_bytes(mov_dx.raw[1:3], "little")
+    if factor == 0:
+        return None
+    store = insns[pos + 7]
+    if store.mnemonic != "mov" or store.reloc \
+            or store.raw[:1] != b"\x88" or len(store.raw) not in (3, 4):
+        return None
+    modrm = store.raw[1]
+    want = 0x85 if len(store.raw) == 4 else 0x45
+    if modrm & 0xC7 != want or (modrm >> 3) & 7 != 1:
+        return None
+    base = int.from_bytes(store.raw[2:], "little", signed=True)
+    closer, check = insns[pos + 8], insns[pos + 9]
+    if closer.far_call is None or closer.mnemonic != "lcall" \
+            or check.far_call is None or check.mnemonic != "lcall":
+        return None
+    middle = helpers.get(closer.far_call[1])
+    last = helpers.get(check.far_call[1])
+    if middle is None or last is None or last.name != "io_check":
+        return None
+    if middle.name == "text_write_close":
+        terminator = False
+    elif middle.name == "text_readln":
+        terminator = True
+    else:
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:pos + 10])
+    return file_off, ("table", space, ident, 0, factor, base), \
+        terminator, length
+
+
 def _val_store(insns: List[Insn], index: int
                ) -> Optional[Tuple[Tuple[str, int], List[Insn]]]:
     """(value descriptor, store instructions) for one Val result.
