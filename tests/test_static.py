@@ -1216,7 +1216,7 @@ def test_large_executable_chunk_procedures_fit_metric(name):
                "OTCHLAN.EXE":
                    "procedure TPD_CODE_PREFIX_00(const A0: string);"}
     assert headers[name] in text
-    pre, body, _ = _asm_groups(data)
+    pre, body, _, _ = _asm_groups(data)
     assert pre
     for group in pre + body:
         assert _group_metric(group) < 32700
@@ -1245,7 +1245,7 @@ def test_body_calls_cover_pieces_and_begin_calls_the_rest(name, markers,
     only calls the pieces nothing else reaches.
     """
     data = (Path(__file__).parent / name).read_bytes()
-    pre, body, _ = _asm_groups(data)
+    pre, body, _, _ = _asm_groups(data)
     called = {line.call_to for group in body for line in group
               if line.call_to is not None}
     # pieces are entered by their own code only: a marker there
@@ -1634,7 +1634,7 @@ def _splice_applied(data, analysis):
     saved = os.environ.get("TPDECOMP_MAIN_PROCS_AS_UNITS")
     os.environ["TPDECOMP_MAIN_PROCS_AS_UNITS"] = "0"
     try:
-        pre_groups, _, _ = _asm_groups(
+        pre_groups, _, _, _ = _asm_groups(
             data, code_units, None, var_names, None, None, None,
             _byte_arrays(var_items, ""))
     finally:
@@ -6944,6 +6944,128 @@ def test_str_chain_arg_call_rows(otchlan_bundle):
             "  L282: string[24];") in main
 
 
+def test_str_mixed_arg_call_matches_threaded_plains():
+    """Chain temps beside plain pushes validate against ret N.
+
+    The PREFIX_22 P5EBF shape (probe chainargmixed_probe.py
+    M1): two copy/append chains thread their temps, three
+    plain far pushes follow inline, and the call's ret covers
+    all five arguments. All-chain runs stay with
+    str_chain_arg_call; a ret mismatch declines.
+    """
+    from tpdecomp.disasm import (Insn, str_chain_arg_call,
+                                 str_mixed_arg_call)
+    from tpdecomp.helpers import HelperShape
+    helpers = {0xA6A: HelperShape("str_copy", 4, False, ""),
+               0xAE9: HelperShape("str_append", 4, False, "")}
+    key = (0xD57 << 16) | 0x5EBF
+    raw = [("8dbe00ff", "lea", "di, [bp - 0x100]", {}),
+           ("16", "push", "ss", {}),
+           ("57", "push", "di", {}),
+           ("bfd88f", "mov", "di, 0x8fd8", {}),
+           ("0e", "push", "cs", {}),
+           ("57", "push", "di", {}),
+           ("9a6a0aae1b", "lcall", "0x1bae, 0xa6a",
+            {"reloc": True, "far_call": (0x1BAE, 0xA6A)}),
+           ("bfb001", "mov", "di, 0x1b0", {}),
+           ("1e", "push", "ds", {}),
+           ("57", "push", "di", {}),
+           ("9ae90aae1b", "lcall", "0x1bae, 0xae9",
+            {"reloc": True, "far_call": (0x1BAE, 0xAE9)}),
+           ("8dbe00fe", "lea", "di, [bp - 0x200]", {}),
+           ("16", "push", "ss", {}),
+           ("57", "push", "di", {}),
+           ("bfe08f", "mov", "di, 0x8fe0", {}),
+           ("0e", "push", "cs", {}),
+           ("57", "push", "di", {}),
+           ("9a6a0aae1b", "lcall", "0x1bae, 0xa6a",
+            {"reloc": True, "far_call": (0x1BAE, 0xA6A)}),
+           ("bfb001", "mov", "di, 0x1b0", {}),
+           ("1e", "push", "ds", {}),
+           ("57", "push", "di", {}),
+           ("9ae90aae1b", "lcall", "0x1bae, 0xae9",
+            {"reloc": True, "far_call": (0x1BAE, 0xAE9)}),
+           ("bf4201", "mov", "di, 0x142", {}),
+           ("1e", "push", "ds", {}),
+           ("57", "push", "di", {}),
+           ("bf4201", "mov", "di, 0x142", {}),
+           ("1e", "push", "ds", {}),
+           ("57", "push", "di", {}),
+           ("8d7efd", "lea", "di, [bp - 3]", {}),
+           ("16", "push", "ss", {}),
+           ("57", "push", "di", {}),
+           ("9abf5e570d", "lcall", "0xd57, 0x5ebf",
+            {"reloc": True, "far_call": (0xD57, 0x5EBF)})]
+    body, addr = [], 0
+    for hx, mn, op, kw in raw:
+        code = bytes.fromhex(hx)
+        body.append(Insn(addr, code, mn, op, **kw))
+        addr += len(code)
+    hit = str_mixed_arg_call(body, 0, set(), {}, helpers,
+                             cross_bytes={key: 20})
+    assert hit is not None
+    target, items, _ = hit
+    assert target == key
+    assert [item[0] for item in items] == [
+        "chain", "chain", "plain", "plain", "plain"]
+    assert [item[1] for item in items[:2]] == [0x100, 0x200]
+    assert str_mixed_arg_call(body, 0, set(), {}, helpers,
+                              cross_bytes={key: 16}) is None
+    chains = body[:22] + body[-1:]
+    assert str_mixed_arg_call(chains, 0, set(), {}, helpers,
+                              cross_bytes={key: 8}) is None
+    assert str_chain_arg_call(chains, 0, set(), {}, helpers,
+                              cross_bytes={key: 8}) is not None
+
+
+def test_param_arg_text_records_var_string_relaxation():
+    """A sized actual names for an open var slot only with a sink.
+
+    G0142 (string[100]) into `var s: string` compiles only
+    under `{$V-}` (probe varstrrelax_probe.py V1/V3): with a
+    sink the name renders and the relaxation is recorded;
+    without one the site stays BASM, and an unevidenced
+    capacity still declines.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _param_arg_text
+    body = [Insn(0, bytes.fromhex("bf4201"), "mov", "di, 0x142"),
+            Insn(3, b"\x1e", "push", "ds"),
+            Insn(4, b"\x57", "push", "di")]
+    slot = ParamSlot(0xA, 4, True, "string", None)
+    names = {0x142: ("G0142", "string")}
+    assert _param_arg_text(body, 0, slot, names, {}, "",
+                           []) is None
+    assert _param_arg_text(body, 0, slot, names, {}, "", [],
+                           {}, (), None, None, {}) is None
+    sink = []
+    assert _param_arg_text(body, 0, slot, names, {}, "", [],
+                           {}, (), None, None, {0x142: 100},
+                           sink=sink) == "G0142"
+    assert sink == [True]
+
+
+def test_str_mixed_arg_call_rows(otchlan_bundle, bombki_bundle):
+    """Concat expressions beside plain args; `{$V-}` recorded.
+
+    PREFIX_22's `P5EBF('zarcie:' + G01B0, 'zarcie::' +
+    G01B0, G0142, G0142, L3)` (probe chainargmixed_probe.py
+    M1): two threaded chain temps then three plain pushes.
+    A3 takes the sized G0142 into an open var slot, so the
+    program carries `{$V-}` (probe varstrrelax_probe.py);
+    the call banks ws=2 and the E row lands
+    (`L74 := 'txkarcz' + L74`). BOMBKI converts nothing
+    relaxed, so it carries no directive.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "{$V-}" in main
+    assert ("  TPD0D57.P5EBF('zarcie:' + G01B0, "
+            "'zarcie::' + G01B0, G0142, G0142, L3);") in main
+    assert "  L74 := 'txkarcz' + L74;" in main
+    assert "{$V-}" not in bombki_bundle["BOMBKI.PAS"]
+
+
 def test_ptr_table_copy_source_rows(otchlan_bundle):
     """A pointer-table field can open a Copy chain.
 
@@ -9444,7 +9566,8 @@ def test_val_rows_convert_unit_sites(otchlan_bundle):
     The main's pre-entry shell TPD_CODE_PREFIX_02 adds its own Val
     once the shell splices (see test_str_chain_arg_call_rows);
     the converted PREFIX_03 function shell adds a tenth Val
-    (Val(L280, L282, G02F8)).
+    (Val(L280, L282, G02F8)); the spliced PREFIX_22 shell adds
+    an eleventh (Val(L74, L2, G02F8)).
     The code variables are carved out of filler gaps by the Val
     evidence (see code_val_evidence), so the host block declares
     them next to their neighbours without moving any byte.
@@ -9456,7 +9579,8 @@ def test_val_rows_convert_unit_sites(otchlan_bundle):
     assert otchlan_bundle["TPD13ED.PAS"].count("Val(") == 4
     assert "1299h" not in otchlan_bundle["TPD13ED.PAS"]
     assert otchlan_bundle["TPD17C6.PAS"].count("Val(") == 4
-    assert main.count("Val(") == 10
+    assert main.count("Val(") == 11
+    assert "  Val(L74, L2, G02F8);" in main
     assert "G2D38: Integer; { ds:2D38h }" in host
     assert "G3740: Integer; { ds:3740h }" in host
     assert "G4578: Integer; { ds:4578h }" in host

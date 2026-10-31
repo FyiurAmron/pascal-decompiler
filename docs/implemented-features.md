@@ -3031,6 +3031,39 @@ its recovered value parameter, `L282: string[24]`, its `Val`,
 `Delete`, `TPD0D57.P4E87(...)` and `TPD_CODE_PREFIX_00/01` calls,
 and the main's `const A0` shim and dead-statement note go.
 
+## Mixed chain/plain call arguments (TP 7.0)
+
+Chain expressions can sit beside plain arguments of one
+call: PREFIX_22 passes `'zarcie:' + G01B0` and `'zarcie::'
++ G01B0` plus three plain pushes to `TPD0D57.P5EBF`, and
+`True`, `G01B0 + 'zarcie'` plus a var local to
+`TPD0D57.P47F5`. Probes M1-M8 in
+probes/py/chainargmixed_probe.py pin the lowering in 7.0
+and 7.01: each chain evaluates into its own temp whose
+pointer stays on the stack, plain arguments push inline
+in declaration order, and ret N covers every argument
+(an expression into a `var` parameter is Error 20).
+`str_mixed_arg_call` parses the interleave (at least one
+of each kind; all-chain runs stay with
+`str_chain_arg_call`) and the row renders chains from
+their parts and plains through `_param_arg_text`,
+banking one workspace level per chain.
+
+## Var-string relaxation `{$V-}` (TP 7.0)
+
+A sized actual for an open `var string` slot compiles
+only under `{$V-}` (probes V1-V4 in
+probes/py/varstrrelax_probe.py accept it with
+byte-identical calls; varstr_probe.py VS1 rejects it
+under V+ on both toolchains). `_param_arg_text` names
+such actuals and records the relaxation per span; the
+span flag folds through the worker outcomes into the
+splice, and the main program carries `{$V-}` when any
+spliced span needed it. The directive changes no bytes.
+PREFIX_22's P5EBF call passes the string[100] G0142 to
+an open var slot, which is what lets the call - and
+with ws=2 the E row - convert.
+
 ## Threaded char-append chains (TP 7.0)
 
 A chain can thread a char operand through its own scratch

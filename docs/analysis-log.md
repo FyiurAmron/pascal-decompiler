@@ -11029,3 +11029,25 @@ and (25, 0) throughout and are omitted.
   by the grouping invariant in
   test_reconstruct_progress_lists_phases and
   test_bundle_progress_callback_reports_kinds.
+- E row landed via mixed chain-arg call 2026-10-31
+  (vision vision_chainargmixed.md, probes M1-M8 in
+  probes/py/chainargmixed_probe.py). The PREFIX_22 P5EBF
+  call takes two concat temps threaded on the stack plus
+  three plain pushes (ret 20 covers all five): M1/M2
+  reproduce both game sites as-written in 7.0 and 7.01,
+  M3-M6 keep the shape across interleaves, and an
+  expression into a var parameter is Error 20. The new
+  str_mixed_arg_call row converts the call and banks
+  ws=2, so the splice takes the shell and `L74 :=
+  'txkarcz' + L74` lands. A3 takes the sized G0142 into
+  an open var slot, which VS1 forbids under V+ on both
+  toolchains while C1-C4 (probes/py/copytailmax_probe.py)
+  confirm the Copy-tail maxlen is the dest capacity - so
+  the game built with `{$V-}` (probes V1-V4 in
+  probes/py/varstrrelax_probe.py accept it with
+  byte-identical calls). _param_arg_text records the
+  relaxation per span and the program carries `{$V-}`
+  (evidence-driven: BOMBKI carries none). Bonus: five
+  more P5EBF plain sites convert and Val grows 10 -> 11;
+  raw main 0A84 census 5 -> 4. Link gates hold 0 diffs
+  on OTCHLAN, BOMBKI byte-perfect.

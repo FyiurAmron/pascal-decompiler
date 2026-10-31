@@ -1567,6 +1567,159 @@ def str_chain_arg_call(insns: List[Insn], index: int,
     return target, args, length
 
 
+def str_mixed_arg_call(insns: List[Insn], index: int,
+                       span_starts: Set[int],
+                       ret_bytes: Dict[int, int],
+                       helpers: Dict[int, HelperShape],
+                       paragraph: Optional[int] = None,
+                       cross_bytes: Optional[Dict[int, int]] = None
+                       ) -> Optional[Tuple[int, List[Tuple], int]]:
+    """(target, items, byte length) for mixed chain/plain call args.
+
+    String expressions beside plain arguments of one call
+    (probe chainargmixed_probe.py M1-M8 pins the lowering):
+    each chain evaluates into its own temp whose far pointer
+    stays on the stack, and plain arguments push inline in
+    declaration order -
+
+        <definer 'zarcie:' + G>     (first parameter, level 1)
+        <definer 'zarcie::' + G>    (second parameter, level 2)
+        mov di, H ; push ds ; push di
+        mov di, H ; push ds ; push di
+        lea di, [bp-3] ; push ss ; push di
+        lcall callee                (ret covers every argument)
+
+    `items` lists ("chain", temp, parts) and ("plain", kind,
+    pushes, start) in byte (declaration) order, with at
+    least one of each (all-chain shapes stay with
+    str_chain_arg_call, all-plain ones with call_with_args).
+    Plain steps mirror call_with_args' renderable shapes
+    (far, word, table, frame, long); the pushed total is
+    four bytes per chain plus the plain bytes, which must
+    equal the callee's `ret N`. The call itself is an
+    `lcall` with a resolved far target or a bare near
+    `call`. Any relocated setup stays bytes.
+    """
+    total = len(insns)
+    items: List[Tuple] = []
+    pushed = 0
+    pos = index
+    while pos < total:
+        hit = str_expr_def(insns, pos, helpers)
+        if hit is not None:
+            core, temp, inputs, deflen = hit
+            parts: list = [("def", core, inputs)]
+            pos = _adv_chain(insns, pos, deflen)
+            if pos is None:
+                return None
+            while True:
+                add = str_expr_append(insns, pos, helpers)
+                if add is None:
+                    break
+                parts.append(add[0])
+                pos = _adv_chain(insns, pos, add[1])
+                if pos is None:
+                    return None
+            items.append(("chain", temp, parts))
+            pushed += 4
+            continue
+        ins = insns[pos]
+        if ins.reloc:
+            break
+        # Scaled frame string-array element, then its far arm.
+        frame_arm = frame_array_arm(insns, pos)
+        if frame_arm is not None and pos + frame_arm[3] + 2 <= total:
+            seg, off = insns[pos + frame_arm[3]:pos + frame_arm[3] + 2]
+            if seg.raw == b"\x16" and not seg.reloc \
+                    and off.raw == b"\x57" and not off.reloc:
+                items.append(("plain", "frame", 2, pos))
+                pushed += 4
+                pos += frame_arm[3] + 2
+                continue
+        table = str_table_arm(insns, pos)
+        if table is not None:
+            _, arm = table
+            items.append(("plain", "table", 2, pos))
+            pushed += 4
+            pos += arm
+            continue
+        # LongInt arg: word load, `cwd`, both halves pushed.
+        if pos + 3 < total:
+            setup, ext, hi, lo = insns[pos:pos + 4]
+            if setup.mnemonic == "mov" and not setup.reloc \
+                    and setup.text.startswith("mov ax, ") \
+                    and ext.raw == b"\x99" and not ext.reloc \
+                    and hi.raw == b"\x52" and not hi.reloc \
+                    and lo.raw == b"\x50" and not lo.reloc:
+                items.append(("plain", "long", 2, pos))
+                pushed += 4
+                pos += 4
+                continue
+        # Far-pointer arg: setup + push seg + push off.
+        if pos + 2 < total:
+            setup, seg, off = insns[pos], insns[pos + 1], insns[pos + 2]
+            if setup.mnemonic in ("mov", "lea", "les", "lds") \
+                    and not setup.reloc \
+                    and seg.mnemonic == "push" and not seg.reloc \
+                    and re.fullmatch(r"push (ds|ss|cs|es)",
+                                     seg.text) \
+                    and off.mnemonic == "push" and not off.reloc \
+                    and re.fullmatch(r"push (di|si|bx)", off.text):
+                items.append(("plain", "far", 2, pos))
+                pushed += 4
+                pos += 3
+                continue
+        # Word arg: setup mov + push reg.
+        if pos + 1 < total:
+            setup, push = insns[pos], insns[pos + 1]
+            if setup.mnemonic == "mov" and not setup.reloc \
+                    and push.mnemonic == "push" and not push.reloc \
+                    and push.raw in (b"\x50", b"\x53", b"\x51",
+                                     b"\x52", b"\x56", b"\x57"):
+                items.append(("plain", "word", 1, pos))
+                pushed += 2
+                pos += 2
+                continue
+        # Word arg: self-contained push mem.
+        if ins.mnemonic == "push" and not ins.reloc \
+                and ((ins.raw[:2] == b"\xff\x36"
+                      and len(ins.raw) == 4)
+                     or (len(ins.raw) in (3, 4)
+                         and ins.raw[:1] == b"\xff"
+                         and (ins.raw[1] >> 3) & 7 == 6
+                         and ins.raw[1] & 0xC7 in (0x46, 0x86)
+                         and (len(ins.raw) == 4
+                              or (ins.raw[1] & 0xC0) == 0x40))):
+            items.append(("plain", "word", 1, pos))
+            pushed += 2
+            pos += 1
+            continue
+        break
+    kinds = {item[0] for item in items}
+    if kinds != {"chain", "plain"} or pos >= total:
+        return None
+    call = insns[pos]
+    if call.mnemonic == "lcall" and call.far_call is not None \
+            and len(call.raw) == 5:
+        seg, off = call.far_call
+        target = (seg << 16) | off
+        want = (cross_bytes or {}).get(target)
+        stop = pos + 1
+    elif call.mnemonic == "call" and call.raw[:1] == b"\xE8" \
+            and len(call.raw) == 3 and not call.reloc:
+        target = call.branch_target
+        if target is None or target not in span_starts:
+            return None
+        want = ret_bytes.get(target)
+        stop = pos + 1
+    else:
+        return None
+    if want is None or want != pushed:
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:stop])
+    return target, items, length
+
+
 def str_table_eq_cmp(insns: List[Insn], index: int,
                      helpers: Dict[int, HelperShape]
                      ) -> Optional[Tuple[Tuple, int, int, int, str]]:

@@ -5654,8 +5654,8 @@ def _asm_groups(data: bytes,
                 low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
                 low_unit: Optional[str] = None,
                 ) -> Tuple[List[List[_Line]], List[List[_Line]],
-                           Dict[int, str]]:
-    """(pre-entry chunk groups, body groups, param headers).
+                           Dict[int, str], bool]:
+    """(pre-entry chunk groups, body groups, param headers, needs V-).
 
     Empty when there is no code; a single combined body group when
     everything fits into one statement part (the common case) -
@@ -5666,6 +5666,9 @@ def _asm_groups(data: bytes,
     offsets to (Pascal name, kind) for statement conversion; without
     it the body keeps the assembler spelling of every store.
     Sub-phase lines (two-space indent) go to `progress` when given.
+    The fourth element tells whether a spliced span passes a
+    sized actual to an open `var string` slot (see
+    _SpanCtx.vrelax): the file then needs `{$V-}` to compile.
 
     Converted far jumps pin the split (see _BlockedByFarGoto):
     the body is rebuilt with the pinning heads left as assembler
@@ -5723,7 +5726,7 @@ def _asm_groups_once(data: bytes,
                      low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
                      low_unit: Optional[str] = None,
                     ) -> Tuple[List[List[_Line]], List[List[_Line]],
-                               Dict[int, str]]:
+                               Dict[int, str], bool]:
     """One _asm_groups attempt; `goto_skip` leaves heads as bytes.
     `no_cut` names recovered `ret N` span starts that stay joined to
     their neighbours (see _UncutParam).
@@ -5731,17 +5734,19 @@ def _asm_groups_once(data: bytes,
     The third element maps spliced parameterized span starts to
     their `(params)` declaration text (see
     _splice_pre_entry_unit_spans); empty off the experimental
-    bridge.
+    bridge. The fourth tells whether a spliced span passes a
+    sized actual to an open `var string` slot: the file then
+    needs `{$V-}` to compile (see _SpanCtx.vrelax).
     """
     art = detect(data)
     if art.kind != "exe" or art.version not in PROFILES \
             or PROFILES[art.version].dialect != "asm":
-        return [], [], {}
+        return [], [], {}, False
     # Silent re-analyse: reconstruct() already led the analyse
     # group, and retry attempts here must not announce it again.
     _, split, system_seg, labels, pre_entry_relocs = _analyse_uncached(data)
     if not (split.pre_entry or split.body):
-        return [], [], {}
+        return [], [], {}, False
     # Labels are local to an asm statement (across statements TPC reports
     # Error 82), so the splitter either keeps both sides of a reference
     # together or re-enters the instruction as data.
@@ -6064,7 +6069,7 @@ def _asm_groups_once(data: bytes,
     groups = _split_statements(pre_items + body_items, progress,
                                _BLOCK_EXTRA)
     if len(groups) <= 1:
-        return [], groups, {}
+        return [], groups, {}, False
     # Multi-part output: rebuild fresh (the probe split above may
     # have re-emitted crossing references as data) and split the
     # pre-entry into span procedures plus body groups.
@@ -6143,6 +6148,7 @@ def _asm_groups_once(data: bytes,
     entries, starts = _piece_entries(pre_groups)
     _mark_plain(split.pre_entry, pre_groups, plain_spans)
     pre_spliced: Dict[int, int] = {}
+    needs_vrelax = False
     if gated:
         # Experimental pseudo-unit route (the pre-entry scan API pins
         # the scan; gated by env var until the trial-link verdict).
@@ -6170,6 +6176,8 @@ def _asm_groups_once(data: bytes,
             cut_starts)
         pre_spliced = {start: entries[start] for start in applied
                        if start in entries}
+        needs_vrelax = any(span.needs_vrelax for span in scan.spans
+                           if span.start in applied)
         # A spliced piece's literal run pools ahead of its code (the
         # unit statements name it), so the procedure enters on the
         # span itself: calls fold their offset from there.
@@ -6293,7 +6301,7 @@ def _asm_groups_once(data: bytes,
         _fuse_then_begin(part)
         _rewrite_exits(part, exits)
         _drop_dead_plabels(part)
-    return pre_final, body_groups, pre_headers
+    return pre_final, body_groups, pre_headers, needs_vrelax
 _FOR_INIT_RE = re.compile(r"^\s*([A-Za-z_][\w.]*) := (-?\d+);$")
 _FOR_TEST_RE = re.compile(
     r"^\s*if ([A-Za-z_][\w.]*) <> (-?\d+) then goto (L[0-9A-F]{4});$")
@@ -11741,6 +11749,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     # The statement split (Error 124) is known before anything is written out.
     pre_groups: List[List[_Line]] = []
     body_groups: List[List[_Line]] = []
+    needs_vrelax = False
     var_section: Optional[str] = None
     var_emit_items: Optional[List[Tuple[str, int, int]]] = None
     var_names: Optional[Dict[int, Tuple[str, str]]] = None
@@ -11838,7 +11847,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             # Group lead: _asm_groups details (items, splits,
             # pieces) follow indented under this subject.
             progress("groups:")
-        pre_groups, body_groups, pre_headers = _asm_groups(
+        pre_groups, body_groups, pre_headers, needs_vrelax = _asm_groups(
             data, code_units, offsets,
             var_names, progress,
             unit_entries, sigs,
@@ -11892,6 +11901,12 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             elif body_groups:
                 out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
     out.append(f"program {_pascal_ident(name)};")
+    if needs_vrelax:
+        # A spliced span passes a sized actual to an open `var
+        # string` slot: only `{$V-}` compiles it (probe
+        # varstrrelax_probe.py), and the directive changes no
+        # bytes (V3/V4 call bytes identical).
+        out.append("{$V-}")
     if code_units:
         # TPC links units in reverse uses order (probe V1: reversed
         # uses link at the original paragraphs), so list them in

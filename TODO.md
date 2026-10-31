@@ -30,23 +30,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
   farray/temp arms match bytes whether or not their chain
   converts; harvest that evidence for the partition so
   parks stay surgical.
-- Finish the `str_insert` (0A84h bounded-copy) family: 5 sites
-  left (0 in 0D57, 1 E-threaded in main PREFIX_22 plus 4 in main
-  PREFIX_26; was 5 after the PREFIX_03 pair and the 0346 D rows
-  converted, back to 9 with the parks, to 8 with the
-  loop-top un-park, to 5 with the threaded/farray un-park);
-  the E vision and
-  probe battery are done (vision_threadedappend.md, probes
-  E1-E13 green; E8's full bytes match the game exactly -
-  the "implicit scratch" verdict was a 3-insn window
-  artifact, the opener is explicit). Pair-compare sides
-  now evidence the sweep (str_pair_cmp lea sides join
-  str_eq_cmp), which declares L74: string[70] and converts
-  the E chain in the whole-shell attempt - but the splice
-  vetoes on _chain_temps_land (temp 402 needs ws=2, the
-  bottom level holds the unconverted -0x292 P5EBF arg
-  temp). Next: convert the P5EBF temp-arg chains at 0x904C
-  so ws=2 and the E row lands; the
+- Finish the `str_insert` (0A84h bounded-copy) family: 4 sites
+  left (0 in 0D57, 4 in main PREFIX_26; was 5 after the
+  PREFIX_03 pair and the 0346 D rows converted, back to 9
+  with the parks, to 8 with the loop-top un-park, to 5
+  with the threaded/farray un-park, to 4 with the E
+  landing). Next: the
   7728 Copy-computed row waits on temp naming
   ([bp-100h]) and computed-operand rows; the three const
   pockets wait on C6xx mid-record pool naming (mainpool open
@@ -195,6 +184,22 @@ Behavior should be documented in: `docs/implemented-features.md`.
     8 -> 5 main sites). Shell counted-loop headers fuse to
     `until`, exposing four entry gotos (91 -> 95).
     Raw bundle 0A84 census 25 -> 20 (3 body sites stay raw).
+  - PREFIX_22 E site converted (vision
+    vision_chainargmixed.md, probes M1-M8 in
+    probes/py/chainargmixed_probe.py, V1-V4 in
+    probes/py/varstrrelax_probe.py, C1-C4 in
+    probes/py/copytailmax_probe.py): the P5EBF call takes
+    two threaded concat temps plus three plain pushes
+    (ret 20 covers all five args), so the mixed chain-arg
+    row converts it and banks ws=2, and the E chain lands
+    as `L74 := 'txkarcz' + L74`. A3 takes the sized G0142
+    into an open var slot, which only `{$V-}` compiles:
+    _param_arg_text records the relaxation and the program
+    carries the directive (evidence-driven, BOMBKI
+    unaffected; the directive changes no bytes). Bonus:
+    five more P5EBF plain sites convert via the relaxed
+    rule, and the Val census grows 10 -> 11 (PREFIX_22
+    Val(L74, L2, G02F8)). 5 -> 4 main sites.
 - Stop linking the extracted System (TPD1BAE), then demote it. Source
   cannot name a System helper (`probes/py/sysname_probe.py`), so
   every raw `call TPDR1BAE + off` site in the source bundle

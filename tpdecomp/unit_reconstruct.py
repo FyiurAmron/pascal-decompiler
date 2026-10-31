@@ -67,7 +67,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_eq_cmp, str_expr_append, str_expr_calldef,
                       str_expr_chain, str_expr_threaded_append,
                       str_expr_def, str_expr_append_calldef, str_expr_tail,
-                      str_chain_arg_call, str_num_call, str_pair_cmp,
+                      str_chain_arg_call, str_mixed_arg_call,
+                      str_num_call, str_pair_cmp,
                       frame_array_arm,
                       sweep_table_bounds, sweep_table_uses,
                       val_call,
@@ -191,6 +192,10 @@ class PreEntrySpan:
     # pool as BASM until a result row names them.
     shell: Optional[Tuple[bool, str, Tuple[Tuple[str, str, int], ...],
                            Optional[str]]] = None
+    needs_vrelax: bool = False
+    # a converted statement passes a sized actual to an open
+    # `var string` slot: the file needs `{$V-}` to compile
+    # (see _SpanCtx.vrelax).
 
 
 @dataclass(frozen=True)
@@ -720,6 +725,12 @@ class _SpanCtx:
     # the span's own frame size (`sub sp, N` immediate): the
     # threaded-append row lands its operand temp relative to
     # it (probe C1 in probes/py/concatchain_probe.py).
+    vrelax: List[bool] = field(default_factory=list)
+    # var-string relaxation uses (see _param_arg_text): a
+    # sized actual passed to an open `var string` slot only
+    # compiles under `{$V-}` (probe varstrrelax_probe.py),
+    # so the file emitter carries the directive when any
+    # conversion recorded one.
 
 
 @dataclass
@@ -1796,7 +1807,8 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                     instructions, start, slot, ctx.variables,
                     ctx.record_text, ctx.prefix, order,
                     ctx.frame_locals, ctx.slots, ctx.table_layouts,
-                    ctx.frame_caps, ctx.string_caps)
+                    ctx.frame_caps, ctx.string_caps,
+                    sink=ctx.vrelax)
                 if text is None:
                     return None
                 items.append(text)
@@ -1842,7 +1854,8 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     own_slots: Tuple = (),
                     table_layouts: Optional[Dict[int, Tuple]] = None,
                     frame_caps: Optional[Dict[int, int]] = None,
-                    string_caps: Optional[Dict[int, int]] = None
+                    string_caps: Optional[Dict[int, int]] = None,
+                    sink: Optional[List[bool]] = None
                     ) -> Optional[str]:
     """Pascal text for one call_with_args argument, else None.
 
@@ -1860,6 +1873,11 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
     through its carved table layout (see str_table_arm).
     Other caller-frame values (computed addresses) and
     reals decline - the call site stays BASM.
+    A sized actual for an open `var string` slot names
+    too, but only compiles under `{$V-}` (probe
+    varstrrelax_probe.py V1/V3; VS1 rejects it under V+):
+    `sink`, when given, records the relaxation for the
+    file emitter, and without one the site stays BASM.
     """
     from .reconstruct import _pas_string_literal, param_slot_name
 
@@ -2046,10 +2064,13 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     return None
                 if slot.typename == "string" \
                         and (frame_caps or {}).get(depth, 0xFF) != 0xFF:
-                    # A sized local is a distinct type: only an
-                    # open string actual compiles (probe
-                    # varstr_probe.py VS1).
-                    return None
+                    # A sized local is a distinct type: it names,
+                    # but only `{$V-}` compiles it (probe
+                    # varstrrelax_probe.py; VS1 rejects it under
+                    # V+), so the relaxation must be recorded.
+                    if sink is None:
+                        return None
+                    sink.append(True)
             elif slot.typename != "Pointer" \
                     and (entry[1] != "string"
                          or slot.typename != "string"):
@@ -2082,8 +2103,14 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     # Type identity: only an open string actual
                     # compiles against `var S: string` (probe
                     # varstr_probe.py VS1). An unevidenced
-                    # capacity stays out rather than guessing.
-                    return None
+                    # capacity stays out rather than guessing;
+                    # an evidenced sized one names under `{$V-}`
+                    # (probe varstrrelax_probe.py), recorded.
+                    if (string_caps or {}).get(value) is None:
+                        return None
+                    if sink is None:
+                        return None
+                    sink.append(True)
             elif slot.typename != "Pointer" \
                     and entry[1] not in ("string", "text"):
                 return None
@@ -3848,7 +3875,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    ctx.prefix, found.order,
                                    ctx.frame_locals, ctx.slots,
                                    ctx.table_layouts,
-                                   ctx.frame_caps, ctx.string_caps)
+                                   ctx.frame_caps, ctx.string_caps,
+                                   sink=ctx.vrelax)
             if text is None:
                 return None
             texts.append(text)
@@ -4028,7 +4056,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                         instructions, start, slot, ctx.variables,
                         ctx.record_text, ctx.prefix, found.order,
                         ctx.frame_locals, ctx.slots, ctx.table_layouts,
-                        ctx.frame_caps, ctx.string_caps)
+                        ctx.frame_caps, ctx.string_caps,
+                        sink=ctx.vrelax)
                     if text is None:
                         return "next"
                     texts.append(text)
@@ -4064,7 +4093,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 instructions, start, slot, ctx.variables,
                 ctx.record_text, ctx.prefix, found.order,
                 ctx.frame_locals, ctx.slots, ctx.table_layouts,
-                ctx.frame_caps, ctx.string_caps)
+                ctx.frame_caps, ctx.string_caps,
+                sink=ctx.vrelax)
             if text is None:
                 return "next"
             texts.append(text)
@@ -4112,7 +4142,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         except Exception:
             hit = None
         if hit is None:
-            return "next"
+            return attempt_mixed_chain_call(pos)
         target, args, byte_length = hit
         if target >= 1 << 16:
             seg, off = target >> 16, target & 0xFFFF
@@ -4218,6 +4248,158 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ctx.frame_ws[0] = max(ctx.frame_ws[0], level)
         at = 0
         for temp, parts in args:
+            at += max(1, _string_chain_levels(parts))
+            ctx.chain_temps.append((temp, at))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_mixed_chain_call(pos):
+        first = instructions[pos]
+        # String expressions beside plain arguments (probe
+        # chainargmixed_probe.py M1-M8): each chain evaluates
+        # into its own temp whose pointer stays on the stack,
+        # plain arguments push inline in declaration order,
+        # and the call's ret N covers every argument. A chain
+        # only ever feeds a value string slot (an expression
+        # cannot satisfy `var` - TPC reports Error 20).
+        try:
+            mhit = str_mixed_arg_call(instructions, pos, span_set,
+                                      ret_of, ctx.helpers,
+                                      ctx.paragraph,
+                                      cross_bytes=ctx.cross_bytes)
+        except Exception:
+            mhit = None
+        if mhit is None:
+            return "next"
+        target, items, byte_length = mhit
+        if target >= 1 << 16:
+            seg, off = target >> 16, target & 0xFFFF
+            slots = ctx.cross_slots.get((seg, off))
+            callee = ctx.cross_names.get((seg, off))
+        else:
+            slots = ctx.params.get(target)
+            callee = f"P{target:04X}"
+        if slots is None or callee is None:
+            return "next"
+        declarable = [s for s in slots
+                      if not getattr(s, "is_link", False)
+                      and not getattr(s, "is_result", False)]
+        if len(declarable) != len(items):
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        for mid in range(pos, stop):
+            for origin in jumpers.get(instructions[mid].addr, []):
+                opos = by_addr.get(origin)
+                if opos is None or (opos < pos and mid > pos):
+                    return "next"
+        texts: List[str] = []
+        level = 0
+        for item, slot in zip(items, declarable):
+            if item[0] == "chain":
+                if slot.size != 4 or slot.typename != "string" \
+                        or getattr(slot, "is_var", False):
+                    return "next"
+                _, temp, parts = item
+                if not _temp_scratch_free(temp, stop) \
+                        and not _temp_dead_slot(temp, pos, stop):
+                    return "next"
+                rendered: List[str] = []
+                for part in parts:
+                    if part[0] == "def":
+                        core, inputs = part[1], part[2]
+                        if core == "copy":
+                            src = inputs[0]
+                        elif core == "copyfn":
+                            src, idx, cnt = inputs
+                        elif core == "char":
+                            _, space, ident, adjust = inputs
+                            if space == "indexed":
+                                ctext = _char_src_text(space, ident,
+                                                       index=adjust)
+                            else:
+                                ctext = _char_src_text(space, ident)
+                            if ctext is None:
+                                return "next"
+                            rendered.append(ctext)
+                            continue
+                        else:
+                            return "next"
+                        if src[0] == "table":
+                            src_text = _table_source_text(ctx, src)
+                        elif src[0] == "ptable":
+                            src_text = _ptr_table_text(ctx, src)
+                        else:
+                            src_text = _str_src_text(src[0], src[1])
+                        if src_text is None:
+                            return "next"
+                        if core == "copy":
+                            rendered.append(src_text)
+                        else:
+                            idx_text = _index_text(idx[0], idx[1],
+                                                   length_ok=True)
+                            cnt_text = _index_text(cnt[0], cnt[1],
+                                                   length_ok=True)
+                            if idx_text is None or cnt_text is None:
+                                return "next"
+                            rendered.append(
+                                f"Copy({src_text}, {idx_text}, "
+                                f"{cnt_text})")
+                    elif part[0] == "src":
+                        text = _str_src_text(part[1], part[2])
+                        if text is None:
+                            return "next"
+                        rendered.append(text)
+                    elif part[0] == "table":
+                        text = _table_source_text(ctx, part)
+                        if text is None:
+                            return "next"
+                        rendered.append(text)
+                    elif part[0] == "ptable":
+                        text = _ptr_table_text(ctx, part)
+                        if text is None:
+                            return "next"
+                        rendered.append(text)
+                    else:
+                        return "next"
+                if not rendered:
+                    return "next"
+                expr = rendered[0]
+                for add in rendered[1:]:
+                    expr = f"{expr} + {add}"
+                texts.append(expr)
+                level += max(1, _string_chain_levels(parts))
+                continue
+            _, kind, pushes, start = item
+            if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
+                    or (slot.size in (4, 6)
+                        and (kind, pushes) not in
+                        (("far", 2), ("frame", 2), ("table", 2),
+                         ("long", 2))):
+                return "next"
+            text = _param_arg_text(
+                instructions, start, slot, ctx.variables,
+                ctx.record_text, ctx.prefix, found.order,
+                ctx.frame_locals, ctx.slots, ctx.table_layouts,
+                ctx.frame_caps, ctx.string_caps,
+                sink=ctx.vrelax)
+            if text is None:
+                return "next"
+            texts.append(text)
+        statement = f"  {callee}({', '.join(texts)});"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        if not ctx.allow_temps:
+            return "next"
+        consumed.update(range(pos, stop))
+        ctx.frame_ws[0] = max(ctx.frame_ws[0], level)
+        at = 0
+        for item in items:
+            if item[0] != "chain":
+                continue
+            _, temp, parts = item
             at += max(1, _string_chain_levels(parts))
             ctx.chain_temps.append((temp, at))
         found.flats[first.addr] = (instructions[stop - 1].end,
@@ -4423,7 +4605,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                         instructions, start, slot, ctx.variables,
                         ctx.record_text, ctx.prefix, found.order,
                         ctx.frame_locals, ctx.slots, ctx.table_layouts,
-                        ctx.frame_caps, ctx.string_caps)
+                        ctx.frame_caps, ctx.string_caps,
+                        sink=ctx.vrelax)
                     if text is None:
                         return "next"
                     texts.append(text)
@@ -8719,7 +8902,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 instructions, start, slot, ctx.variables,
                 ctx.record_text, ctx.prefix, found.order,
                 ctx.frame_locals, ctx.slots, ctx.table_layouts,
-                ctx.frame_caps, ctx.string_caps)
+                ctx.frame_caps, ctx.string_caps,
+                sink=ctx.vrelax)
             if text is None:
                 del found.order[mark:]
                 return None
@@ -9012,7 +9196,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 instructions, start, slot, ctx.variables,
                 ctx.record_text, ctx.prefix, found.order,
                 ctx.frame_locals, ctx.slots, ctx.table_layouts,
-                ctx.frame_caps, ctx.string_caps)
+                ctx.frame_caps, ctx.string_caps,
+                sink=ctx.vrelax)
             if text is None:
                 ok = False
                 break
@@ -10327,7 +10512,7 @@ def _scan_span_job(job):
                         sorted(conv.pascal_labels.items()),
                         conv.var_decls, conv.funct,
                         bool(frame.params), check_off is not None,
-                        shell_slots)
+                        shell_slots, bool(conv.ctx.vrelax))
     temps = frame_temp_bytes(slots)
     if temps is None:
         return start, "reject", "unit-scan-declined"
@@ -10343,7 +10528,8 @@ def _scan_span_job(job):
             or shapes.repeats or shapes.gotos or shapes.fors):
         return start, "reject", "no-native-shape"
     return (start, "raw", conv.source_ids,
-            sorted(conv.pascal_labels.items()))
+            sorted(conv.pascal_labels.items()),
+            bool(conv.ctx.vrelax))
 
 
 def scan_pre_entry_spans(
@@ -10645,17 +10831,18 @@ def scan_pre_entry_spans(
             rejected.append((start, outcome[2]))
         elif outcome[1] == "shell":
             (_, _, lines, labels, var_decls, funct, has_params,
-             needs, shell_slots) = outcome
+             needs, shell_slots, vrelax) = outcome
             out.append(PreEntrySpan(
                 start, end, run_start, run, tuple(lines),
                 tuple(labels), False, has_params, shell_slots,
                 (needs, param_decl_text(shell_slots),
-                 tuple(var_decls), funct)))
+                 tuple(var_decls), funct), vrelax))
         else:
-            _, _, lines, labels = outcome
+            _, _, lines, labels, vrelax = outcome
             out.append(PreEntrySpan(start, end, run_start, run,
                                      tuple(lines), tuple(labels),
-                                     sized, params, slots))
+                                     sized, params, slots,
+                                     needs_vrelax=vrelax))
     return PreEntryScan(tuple(sorted(entries)), tuple(out), tuple(rejected))
 
 
