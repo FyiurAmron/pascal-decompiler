@@ -50,8 +50,8 @@ Behavior should be documented in: `docs/implemented-features.md`.
   and sized `var string` actuals (a sized element cannot satisfy
   an open `var string` slot; probe varstr_probe.py). Route the
   0x1270 table's main-body chunk uses through the body route.
-- Finish the `str_eq` (0B5Bh) family: 9 sites left (1 in
-  0D57, 8 in main PREFIX_07/08/24/25/26 shells).
+- Finish the `str_eq` (0B5Bh) family: 8 sites left (1 in
+  0D57, 7 in main PREFIX_07/08 shells).
   Unit sites and their owners:
   - P22FD: parked (agent found no reproducing source
     form), stays BASM. 19 spellings probed in

@@ -11271,3 +11271,23 @@ and (25, 0) throughout and are omitted.
   `until (L1290 = L778) or (L1290 = L1034)` and dropping
   L9793/L9D45. Raw main 0B5B census 10 -> 8. Link gates
   hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.
+- Empty-or unit lands 2026-11-01 (vision
+  vision_streqemptyor.md; row attempt_str_empty_or in
+  tpdecomp/unit_reconstruct.py, probes in
+  probes/py/streqemptyor_probe.py). The PREFIX_26 alias
+  search is a const-limit far-body `for I := 1 to 20`
+  whose body tests `(G0346[I].F0000 = '') or
+  (G0346[I].F0000 = L2900)`: S1 as-written reproduces
+  the for skeleton, the mul-index addressing with the 8B
+  `mov di, ax`, the empty disjunct as a length-byte
+  `cmp` plus `je`, and the far for-tail under both
+  versions; S2 (then-block past 127 bytes) reproduces
+  the full `cmp; je THEN; str_eq; je THEN; E9 PAST`
+  threading under both 7.01 and 7.0. The row fuses the
+  length rung with the str_pair rung on the same field
+  over the converted for body, landing the site while
+  the for skeleton stays bytes; the `unalias` twin is a
+  single-disjunct if and stays untouched. Raw main 0B5B
+  census 8 -> 7, bare gotos 93 -> 94 (split LC2E1 head).
+  Link gates hold 0 diffs on OTCHLAN, BOMBKI
+  byte-perfect.

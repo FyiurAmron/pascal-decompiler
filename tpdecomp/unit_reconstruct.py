@@ -2693,6 +2693,89 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.ors[first.addr] = (head, target, header)
         return ("commit", stop)
 
+    def attempt_str_empty_or(pos):
+        # `if (F = '') or (F = S) then` over a scaled
+        # table/record string field (S2 in
+        # probes/py/streqemptyor_probe.py): a mul-indexed
+        # length-byte rung jumping taken (je) to the
+        # then-part, a str_pair rung on the same field
+        # jumping taken too, and a near transfer past the
+        # then-part (far then-block; near blocks thread a
+        # bare skip, unobserved). Only this threading
+        # occurs; anything else stays bytes. Weak like the
+        # other or rows; failures fall through.
+        first = instructions[pos]
+        if pos + 5 > len(instructions):
+            return "next"
+        mov, mul, todi, cmp, je = instructions[pos:pos + 5]
+        if mov.reloc or mov.raw[:1] != b"\xb8" \
+                or len(mov.raw) != 3:
+            return "next"
+        factor = int.from_bytes(mov.raw[1:3], "little")
+        if factor == 0 or mul.reloc or mul.raw[:2] != b"\xf7\xa6" \
+                or len(mul.raw) != 4:
+            return "next"
+        disp = int.from_bytes(mul.raw[2:4], "little", signed=True)
+        if disp >= 0:
+            return "next"
+        if todi.reloc or todi.raw != b"\x8b\xf8":
+            return "next"
+        if cmp.reloc or cmp.raw[:2] != b"\x80\xbd" \
+                or len(cmp.raw) != 5 or cmp.raw[4] != 0:
+            return "next"
+        base = int.from_bytes(cmp.raw[2:4], "little")
+        if je.reloc or je.raw[:1] != b"\x74" \
+                or len(je.raw) != 2 or je.branch_target is None \
+                or je.branch_target <= first.addr:
+            return "next"
+        head = je.branch_target
+        cur = pos + 5
+        try:
+            got = str_pair_cmp(instructions, cur, ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        (akind, aval), (bkind, bval), target, nbytes, text = got
+        if text != "<>" or target != head:
+            return "next"
+        if akind != "table" \
+                or aval != ("table", "local", -disp, 0,
+                            factor, base):
+            return "next"
+        nstop = take(cur, nbytes)
+        if nstop is None or nstop >= len(instructions):
+            return "next"
+        jmp = instructions[nstop]
+        if jmp.reloc or jmp.mnemonic != "jmp" \
+                or jmp.raw[:1] != b"\xe9" or len(jmp.raw) != 3 \
+                or jmp.branch_target is None \
+                or jmp.branch_target - jmp.end <= 127 \
+                or jmp.end != head:
+            return "next"
+        join = jmp.branch_target
+        field = _str_side_text(akind, aval)
+        side = _str_side_text(bkind, bval)
+        if field is None or side is None:
+            return "next"
+        parts = [f"({field} = '')", f"({field} = {side})"]
+        header = _fold_call("  if ", parts, " then", " or")
+        if any(len(line) > _STATEMENT_CAP for line in header):
+            return "next"
+        length = sum(len(instructions[k].raw)
+                     for k in range(pos, nstop + 1))
+        stop = take(pos, length)
+        if stop is None:
+            return "next"
+        taken = [instructions[k].addr for k in range(pos, stop)]
+        if any(addr in jumpers for addr in taken[1:]):
+            return "next"
+        if join != ctx.body_end and join not in by_addr:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.ors[first.addr] = (head, join, header)
+        return ("commit", stop)
+
     def attempt_num_or(pos):
         first = instructions[pos]
         try:
@@ -10262,6 +10345,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("real_trunc", attempt_real_trunc),
         ("str_repeat_or", attempt_str_repeat_or),
         ("or", attempt_or),
+        ("str_empty_or", attempt_str_empty_or),
         ("or_ands", attempt_or_ands),
         ("num_or", attempt_num_or),
         ("far_and", attempt_far_and),

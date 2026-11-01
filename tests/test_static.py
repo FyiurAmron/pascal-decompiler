@@ -9408,7 +9408,10 @@ def test_no_bare_gotos_in_reconstruction(
     # Copy-computed row converts the C3CD K site, whose new
     # Pascal label turns the loop's early-exit jump into
     # `goto LC3CD` (one back).
-    assert count(otchlan_text) == 93
+    # The empty-or row converts the C2E1 rungs inside the
+    # alias search, whose split head leaves the for-entry
+    # jump a bare goto (LC2E1).
+    assert count(otchlan_text) == 94
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -15333,13 +15336,29 @@ def test_main_framepair_streq_converts_loop(otchlan_bundle):
     PREFIX_22's 0x9100 site compares L74 against the
     var-param-filled L146 (probes V1/P2 in
     probes/py/strframepair_probe.py), so the rows render the
-    fill call and the repeat (8 raw 0B5B remain main-wide).
+    fill call and the repeat (7 raw 0B5B remain main-wide).
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "  L146: string[71];" in main
     assert "  TPD0D57.P47F5(True, G01B0 + 'zarcie', L146);" in main
     assert "  until L74 = L146;" in main
-    assert main.count("call TPDR1BAE + 0B5Bh") == 8
+    assert main.count("call TPDR1BAE + 0B5Bh") == 7
+
+
+def test_main_strempty_or_fuses_field_rungs(otchlan_bundle):
+    """Table-field empty-or fuses both disjuncts (vision_streqemptyor.md).
+
+    The PREFIX_26 alias search tests `G0346[I].F0000 = ''`
+    through the length byte, then the field against L2900,
+    with a far then-block (probe S2 in
+    probes/py/streqemptyor_probe.py), so the row renders
+    the compound header over the converted for body while
+    the const-limit for skeleton stays bytes.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("    if (G0346[L2824].F0000 = '') or "
+            "(G0346[L2824].F0000 = L2900) then begin") in main
+    assert "      cmp word ptr [bp - 0B08h], 14h" in main
 
 
 def test_main_strpair_or_until_fuses_rungs(otchlan_bundle):
