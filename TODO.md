@@ -70,6 +70,15 @@ Behavior should be documented in: `docs/implemented-features.md`.
     layout starts user data at ds:0050h, so no declaration
     places TABLE at ds:2 and no row was written. Reopen
     when main-const layout lands.
+  - PREFIX_08 808-852: parked (shape proven, span run
+    vetoed by pooler ownership), stays BASM. D1 in
+    probes/py/streqdeclits_probe.py reproduces the
+    prologue, the five `if A0 = 'lit' then A1 := N`
+    sites, and the literal pool order under both
+    toolchains; the main-side dead poolers protect the
+    0x13D0 run, so the span declines with
+    literal-run-owned-elsewhere and no row runs there.
+    Reopen when span/pooler ownership negotiates.
   - Main sites ride unspliced shells or need the main-side
     chain rows (section 2).
 - Close the whole-image diff and gate on raw equality.

@@ -11291,3 +11291,20 @@ and (25, 0) throughout and are omitted.
   census 8 -> 7, bare gotos 93 -> 94 (split LC2E1 head).
   Link gates hold 0 diffs on OTCHLAN, BOMBKI
   byte-perfect.
+- PREFIX_08 808-852 parked 2026-11-01 (shape proven,
+  span run vetoed by pooler ownership; vision
+  vision_streqdeclits.md; battery in
+  probes/py/streqdeclits_probe.py, exits 0). The proc is
+  (A0: string; var A1: Word) with five sequential
+  `if A0 = 'lit' then A1 := N` over cs literals
+  'dd;','d;',';','u;','uu;'; D1 as-written reproduces
+  the prologue copy, all five sites, the pool offsets,
+  and `ret 8` byte-identically under both 7.01 and 7.0.
+  The span locates with entries plus recovered slots,
+  but the main-side dead poolers protect the 0x13D0
+  run, so the scan declines it with
+  literal-run-owned-elsewhere: the fallback scaffolding
+  locks out the conversion that would re-pool the
+  literals natively (PREFIX_07 runs param-aware with no
+  cs literals). No row was written and the sites stay
+  BASM. Reopen when span/pooler ownership negotiates.
