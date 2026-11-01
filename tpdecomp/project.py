@@ -504,18 +504,26 @@ def _member_stock_note(data: bytes, para: int, kinds: Dict[int, str],
 def _startup_init_call(paragraph: int, inits: Dict[int, int],
                        unit_entries: Dict[int, Dict[int, str]],
                        kinds: Dict[int, str], demoted: Dict[int, str],
-                       declared: Set[str]) -> Optional[str]:
+                       declared: Set[str],
+                       patched: Set[int]) -> Optional[str]:
     """Name of the startup-called init entry, if the unit needs an init section.
 
     The original startup calls each unit's init directly; TPC
     regenerates that call only from a `begin...end.` init
     section. System-kind and demoted units are covered already
     (TPC's own System, the linked stock unit) and stay
-    init-less; an app unit whose traced init entry is a
-    declared external gains `begin <entry>; end.` so the call -
-    and the init order it anchors - survives the rebuild.
+    init-less. Only renamed-patch units gain the section here:
+    their final link is the provided patched TPU, whose own
+    init entry already names the traced offset, so the wrapper
+    section documents the call without reaching the image. A
+    verbatim PAS+OBJ app unit must not gain one: TPC compiles
+    the section into a hop routine ahead of the OBJ bytes,
+    shifting the whole segment (measured +16 bytes per unit,
+    DIGIWARR bundle), so its startup call stays unregenerated
+    until minted-TPU init repointing lands (see TODO.md).
     """
-    if kinds.get(paragraph) != "unit" or paragraph in demoted:
+    if kinds.get(paragraph) != "unit" or paragraph in demoted \
+            or paragraph not in patched:
         return None
     init_off = inits.get(paragraph)
     if init_off is None:
@@ -529,12 +537,13 @@ def _startup_init_call(paragraph: int, inits: Dict[int, int],
 def _init_tail(paragraphs: List[int], inits: Dict[int, int],
                unit_entries: Dict[int, Dict[int, str]],
                kinds: Dict[int, str], demoted: Dict[int, str],
-               extra_publics: Dict[int, Dict[str, int]]) -> str:
+               extra_publics: Dict[int, Dict[str, int]],
+               patched: Set[int]) -> str:
     """Closing `begin...end.` when a member owns the startup init call, else `end.`."""
     for paragraph in paragraphs:
         call = _startup_init_call(
             paragraph, inits, unit_entries, kinds, demoted,
-            set(extra_publics.get(paragraph, ())))
+            set(extra_publics.get(paragraph, ())), patched)
         if call is not None:
             return ("{ startup calls " + call + " as this unit's init "
                     "(see unit_init_entries): the init section makes TPC "
@@ -2958,7 +2967,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     for member in members
                     for extra in sorted(extra_publics[member]))
                 + _init_tail(members, inits, unit_entries, kinds,
-                             demoted, extra_publics)
+                             demoted, extra_publics, set(renamed_patch))
                 + "".join(
                     _audit_comment(partial_sources[member][0],
                                    *partial_sources[member][1:],
@@ -3057,7 +3066,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 + f"procedure {symbol}; external;\n"
                 + external_declarations
                 + _init_tail([start_para], inits, unit_entries, kinds,
-                             demoted, extra_publics)
+                             demoted, extra_publics, set(renamed_patch))
                 + (_audit_comment(partial_sources[start_para][0],
                                   *partial_sources[start_para][1:],
                                   parked_full=(

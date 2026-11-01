@@ -49,8 +49,9 @@ are errors naming the file.
 
 ## What it does
 * **EXE**: MZ + relocations -> main code segment -> Capstone (16-bit) -> drop compiler glue
-  (System init call, `push bp/mov bp,sp`, 7.0's stack-check pair, `[mov sp,bp] pop bp`,
-  linked-unit startup calls, `xor ax,ax / call Halt`) -> remaining code in `begin ... end.`.
+  (System init call and one linked-unit startup call per init-bearing uses-unit,
+  `push bp/mov bp,sp`, 7.0's stack-check pair, `[mov sp,bp] pop bp` or its {$G+} `leave`
+  spelling, `xor ax,ax / call Halt`) -> remaining code in `begin ... end.`.
   Pre-entry bytes are emitted at the start of the main block: TP 7.0 uses compilable `db`
   directives for data and BASM instructions (with `@Lxxxx` labels for in-range branches) for
   regions classified as code, while TP 5.5 uses `inline` byte lists. Likely Pascal
@@ -73,7 +74,7 @@ are errors naming the file.
 |---|---|---|
 | EXE detect | `Portions Copyright ... 1983,92` | heuristic: `Runtime error ` text, no Borland copyright |
 | TPU magic | `TPUQ` (BP7 family) | `TPU6` |
-| main glue | init, frame, `xor/call StackCheck` (unless `{$S-}`), `pop bp` | init, frame, no check, `mov sp,bp / pop bp` |
+| main glue | init (+ per-unit inits), frame, `xor/call StackCheck` (unless `{$S-}`), `pop bp` or `leave` ({$G+}) | init, frame, no check, `mov sp,bp / pop bp` |
 | entry record | 8 bytes | 4 bytes |
 | identifiers in symbol table | as written | UPPER-CASED (case is unrecoverable) |
 | implementation-only routines | near (`ret`) | near (`ret`) |

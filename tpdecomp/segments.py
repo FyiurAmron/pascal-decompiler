@@ -152,22 +152,20 @@ def qualify_segments(data: bytes) -> List[Segment]:
     return out
 
 
-# A unit's init body is its entry-point-0 procedure, which sits at
-# the head of the unit's code segment; the startup prologue calls
-# each unit's init in dependency order (System first). Runtime
-# startup calls (StackCheck and System helpers) live far above
-# this bound, and a whole-image scan finds no other
-# low-offset far call into any unit segment.
-_INIT_OFFSET_MAX = 0x40
-
-
 def unit_init_entries(data: bytes) -> Dict[int, int]:
     """Unit paragraph -> init offset, traced from the startup prologue.
 
-    Each far call in the startup glue naming a low-offset entry of
-    a linked segment is that unit's init call; units with no such
-    call are init-less (no init section, nothing to trace). First
-    call wins per segment: the init call precedes any other use.
+    The startup glue is System-init first, then one far call per
+    uses-unit with an initialization section, in uses order, all
+    before the main frame (probes/py/gplusframe_probe.py, cases
+    GU1/GU2/GU3/GUP). Each such pre-frame call is that unit's
+    init call - System's own offset-0 trampoline included -
+    whatever the offset: a unit's init routine is its last
+    routine in its code segment, so its offset grows with the
+    unit and no bound separates it from ordinary entries. Units
+    with no pre-frame call are init-less (no init section,
+    nothing to trace). First call wins per segment: the init
+    call precedes any other use.
     """
     from .reconstruct import analyse
 
@@ -177,11 +175,12 @@ def unit_init_entries(data: bytes) -> Dict[int, int]:
     _, split, _, _, _ = analyse(data)
     inits: Dict[int, int] = {}
     for ins in split.prologue:
+        if ins.text == "push bp" or ins.mnemonic == "enter":
+            break
         if ins.far_call is None:
             continue
         seg, off = ins.far_call
-        if off < _INIT_OFFSET_MAX:
-            inits.setdefault(seg, off)
+        inits.setdefault(seg, off)
     return inits
 
 

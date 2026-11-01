@@ -84,6 +84,29 @@ def otchlan_segments(otchlan_data):
 
 
 @pytest.fixture(scope="session")
+def digiwarr_data():
+    """Raw DIGIWARR.EXE bytes, read once per session."""
+    return (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+
+
+@pytest.fixture(scope="session")
+def digiwarr_analysis(digiwarr_data):
+    """DIGIWARR disassembly and analysis, run once per session."""
+    from tpdecomp.reconstruct import analyse
+    return analyse(digiwarr_data)
+
+
+@pytest.fixture(scope="session")
+def digiwarr_bundle(digiwarr_data):
+    """Default DIGIWARR project bundle, built once per session.
+
+    Read-only sharing: no test mutates it.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    return reconstruct_bundle(digiwarr_data, "DIGIWARR.EXE")
+
+
+@pytest.fixture(scope="session")
 def otchlan_bundle(otchlan_data):
     """Default OTCHLAN project bundle, built once per session.
 

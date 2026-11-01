@@ -100,6 +100,84 @@ def test_large_program_startup_glue_is_recognised(name):
         assert split.body[2].far_call == (0x1C0F, 0x31A)
 
 
+def test_digiwarr_startup_glue_is_recognised(digiwarr_analysis):
+    """DIGIWARR: six unit inits, no stack check, `leave` epilogue.
+
+    The first {$G+} {$S-} program in the corpus. Its startup
+    carries one far call per init-bearing uses-unit (Dos, also
+    used, has none), the frame has no StackCheck pair, and the
+    epilogue tail is the 286 `leave` spelling - all shapes the
+    G- S+ corpus programs never exercised
+    (probes/py/gplusframe_probe.py).
+    """
+    _, split, _, _, _ = digiwarr_analysis
+    assert split.matched
+    assert [i.far_call for i in split.prologue[:7]] == [
+        (0x1A34, 0), (0x1A2A, 0x2F), (0x19FF, 0x10F),
+        (0x174C, 0x29B1), (0x0C6B, 0xADFE), (0x0BB0, 0xB8F),
+        (0x176, 0xA398)]
+    assert [i.text for i in split.prologue[7:]] == ["push bp", "mov bp, sp"]
+    assert [i.text for i in split.epilogue[:2]] == ["leave", "xor ax, ax"]
+    assert split.epilogue[-1].far_call == (0x1A34, 0x116)
+    assert split.g_plus and not split.stack_check
+    assert len(split.body) == 43 and split.body[0].addr == 0x16C5
+
+
+def test_digiwarr_unit_inits_traced_at_any_offset(digiwarr_data):
+    """Init routines are each unit's last routine, at any offset.
+
+    Two of DIGIWARR's six traced inits are empty `begin end.`
+    sections at their segments' tails (0ADFEh, 0A398h): no
+    offset bound separates an init from an ordinary entry, so
+    tracing is purely structural (pre-frame startup calls).
+    """
+    from tpdecomp.segments import unit_init_entries
+    assert unit_init_entries(digiwarr_data) == {
+        0x1A34: 0, 0x1A2A: 0x2F, 0x19FF: 0x10F, 0x174C: 0x29B1,
+        0x0C6B: 0xADFE, 0x0BB0: 0xB8F, 0x176: 0xA398}
+
+
+def test_digiwarr_spans_and_enter_frames(digiwarr_analysis):
+    """{$G+} spans locate through `enter` heads and `leave` tails.
+
+    Twelve spans tile the main pre-entry between its string
+    runs; the first is `enter 82h,0`-headed, so frame_of reads
+    its locals size from the enter immediate.
+    """
+    _, split, _, _, relocs = digiwarr_analysis
+    spans = _procedure_spans(split.pre_entry)
+    assert spans == [
+        (0xD, 0x117), (0x133, 0x1A9), (0x1A9, 0x285),
+        (0x285, 0x2EB), (0x2F2, 0x5FA), (0x601, 0x7DB),
+        (0x8A3, 0xF0B), (0xF18, 0x111B), (0x1128, 0x1195),
+        (0x1195, 0x128C), (0x128C, 0x12F7), (0x160B, 0x169F)]
+    assert split.pre_entry[0xD:0x11] == b"\xc8\x82\x00\x00"
+    frame = frame_of(disassemble(split.pre_entry[0xD:0x117], 0xD,
+                                 set(relocs)))
+    assert frame.size == 0x82
+    # A push-bp head with a `leave` tail (zero-local {$G+} form).
+    tail = disassemble(split.pre_entry[0x160B:0x169F], 0x160B,
+                       set(relocs))
+    assert tail[0].text == "push bp" and tail[-2].text == "leave"
+
+
+def test_digiwarr_decompiles_with_pieces(digiwarr_bundle):
+    """DIGIWARR's main file: glue peeled, code as code, pieced.
+
+    The bundle main carries no glue warning, states the
+    recovered {$G+}/{$S-} directives, splits its pre-entry
+    spans into procedure pieces (its span-bearing pre-entry
+    takes the piece path despite fitting one statement part),
+    and classifies no code bytes as unclassified/string data.
+    """
+    text = digiwarr_bundle["DIGIWARR.PAS"]
+    assert "WARNING: compiler glue" not in text
+    assert "unclassified" not in text
+    assert "{$G+}" in text and "{$S-}" in text
+    assert "procedure TPD_CODE_PREFIX_00;" in text
+    assert "possible Pascal short string" not in text
+
+
 def test_version_specific_glue_shapes():
     # 7.0 main has a stack check unless {$S-}; 5.5 main never has one but always `mov sp,bp`.
     p70 = analyse(fx("tp70", "ASM1.EXE"))[1]

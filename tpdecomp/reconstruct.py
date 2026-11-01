@@ -55,7 +55,7 @@ from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
 from .helpers import HelperShape, shape_offsets
 from .mz import main_segment, parse_mz
 from .reindent import plan as reindent_plan
-from .segments import _INIT_OFFSET_MAX, analyse_unit
+from .segments import analyse_unit
 
 if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
@@ -66,8 +66,12 @@ if TYPE_CHECKING:
 class Profile:
     """Compiler-specific facts about the generated main block (all VERIFIED on real output).
 
-    7.0: call far Init / push bp / mov bp,sp / [xor ax,ax / call far StackCheck]
-         ... user code ... [mov sp,bp] / pop bp / xor ax,ax / call far Halt
+    7.0: call far SystemInit / one call far UnitInit per uses-unit
+         with an initialization section / push bp / mov bp,sp /
+         [xor ax,ax / call far StackCheck] ... user code ...
+         ([mov sp,bp] pop bp | leave) / xor ax,ax / call far Halt.
+         The `leave` tail is the {$G+} (286 codegen) spelling of
+         `mov sp,bp; pop bp` (probes/py/gplusframe_probe.py).
     5.5: same shape, but no stack-check pair in the main block and `mov sp,bp` always
          precedes `pop bp`; also no `asm` keyword (inline bytes only).
     """
@@ -89,6 +93,8 @@ class Split:
     epilogue: List[Insn]
     matched: bool
     pre_entry: bytes = b""
+    stack_check: bool = False   # prologue carried the xor/call StackCheck pair
+    g_plus: bool = False        # epilogue is `leave`: {$G+} 286 codegen
 
 
 def _is_far_reloc_call(i: Insn) -> bool:
@@ -100,44 +106,45 @@ def split_main(insns: List[Insn], profile: Profile) -> Split:
     n = len(insns)
     ok = n >= 4 and _is_far_reloc_call(insns[0])
     p = 1 if ok else 0
-    unit_init = None
-    if ok and p + 2 < n and _is_far_reloc_call(insns[p]) \
-            and insns[p + 1].text == "push bp" and insns[p + 2].text == "mov bp, sp":
-        unit_init = insns[p]
+    # Between the System init call and the frame sits one far call
+    # per uses-unit with an initialization section, in uses order
+    # (probes/py/gplusframe_probe.py, cases GU1/GU2/GU3/GUP:
+    # init-less units such as Dos get no call). Any run length is
+    # glue, zero included: program statements only ever appear
+    # after the frame, so pre-frame far calls cannot be user code.
+    while ok and p < n and _is_far_reloc_call(insns[p]):
         p += 1
     ok = ok and p + 1 < n and insns[p].text == "push bp" and insns[p + 1].text == "mov bp, sp"
     p += 2 if ok else 0
+    checked = False
     if ok and profile.stack_check and n >= p + 2 and insns[p].text == "xor ax, ax" and _is_far_reloc_call(insns[p + 1]):
         p += 2
-    # Some TP 7.0 programs have an extended unit-startup sequence around the
-    # frame: far System call, near helper call, then a far call back into the
-    # unit whose initializer ran before the frame was established. Only
-    # init-shaped far calls (low offsets - runtime startup lives far
-    # above this bound, same rule as unit_init_entries) count as glue:
-    # non-init calls here are program statements (a Randomize core,
-    # a span call, and a bare ReadKey), which fall through to the
-    # body converters instead of vanishing with the prologue.
-    def _init_shaped(ins: Insn) -> bool:
-        return ins.far_call is not None \
-            and ins.far_call[1] < _INIT_OFFSET_MAX
-    if ok and unit_init and p + 2 < n and _is_far_reloc_call(insns[p]) \
-            and _init_shaped(insns[p]) \
-            and insns[p + 1].mnemonic == "call" and insns[p + 1].branch_target is not None \
-            and _is_far_reloc_call(insns[p + 2]) \
-            and _init_shaped(insns[p + 2]) \
-            and insns[p + 2].far_call[0] == unit_init.far_call[0]:
-        p += 3
+        checked = True
+    # Far/near calls after the frame and check pair are program
+    # statements even when they immediately follow the glue (a
+    # leading `Randomize;` is the stock example): they stay in
+    # the body for the statement converters.
     e = n
-    if ok and n - p >= 3 and _is_far_reloc_call(insns[-1]) and insns[-2].text == "xor ax, ax" \
-            and insns[-3].text == "pop bp":
-        e = n - 3
-        if e - 1 >= p and insns[e - 1].text == "mov sp, bp":
-            e -= 1
+    g_plus = False
+    if ok and n - p >= 3 and _is_far_reloc_call(insns[-1]) \
+            and insns[-2].text == "xor ax, ax":
+        if insns[-3].text == "leave":
+            # {$G+} spelling of `mov sp,bp; pop bp` (probe above:
+            # every {$G+} main and procedure tail is `leave`).
+            e = n - 3
+            g_plus = True
+        elif insns[-3].text == "pop bp":
+            e = n - 3
+            if e - 1 >= p and insns[e - 1].text == "mov sp, bp":
+                e -= 1
+        else:
+            ok = False
     else:
         ok = False
     if not ok:
         return Split([], insns, [], False)
-    return Split(insns[:p], insns[p:e], insns[e:], True)
+    return Split(insns[:p], insns[p:e], insns[e:], True,
+                 stack_check=checked, g_plus=g_plus)
 
 
 def _pascal_ident(name: str) -> str:
@@ -2385,6 +2392,10 @@ def _db_string_items(text: bytes, max_literal: int = 64) -> List[str]:
 
 
 _PROLOGUE = b"\x55\x89\xe5"
+# `enter imm16, 0`: the {$G+} {$S-} sized-frame head. TPC always
+# emits nesting level 0, nested procedures included
+# (probes/py/gplusframe_probe.py).
+_ENTER = re.compile(rb"\xc8..\x00", re.S)
 
 
 def _frozen(offsets: Optional[Set[int]]) -> Optional[FrozenSet[int]]:
@@ -2396,27 +2407,39 @@ def _frozen(offsets: Optional[Set[int]]) -> Optional[FrozenSet[int]]:
 def _procedure_spans(data: bytes, max_span: int = 0x10000) -> List[Tuple[int, int]]:
     """Locate procedure bodies: prologue -> matching epilogue.
 
-    A span runs from a prologue (`push bp; mov bp,sp`) to its epilogue
-    (`[mov sp,bp] pop bp; ret*`), and the linear sweep in between must decode
-    without a single undecodable byte. Everything inside a located span is
-    code - including fragments the string record detector split out of the
-    middle: strings sitting between a procedure's prologue and epilogue do not
-    end the procedure, so mid-procedure gaps need no prologue of their own.
+    A span runs from a prologue to its epilogue, and the linear
+    sweep in between must decode without a single undecodable
+    byte. Head/tail spellings are TPC's per-directive frame
+    shapes (probes/py/gplusframe_probe.py, both toolchains):
+    `push bp; mov bp,sp` heads pair with `[mov sp,bp] pop bp`
+    ({$G-}) or `leave` ({$G+} zero-local and {$S+} frames);
+    `enter N,0` heads (the {$G+} {$S-} sized frame) pair with
+    `leave` only - a {$G-} tail after an `enter` byte pattern
+    is a coincidence inside other bytes, never a TPC frame.
+    Everything inside a located span is code - including
+    fragments the string record detector split out of the
+    middle: strings sitting between a procedure's prologue and
+    epilogue do not end the procedure, so mid-procedure gaps
+    need no prologue of their own.
 
     Results cache per input (pure function; callers only read
     them - see disassemble's no-mutation contract for Insn).
     """
-    spans: List[Tuple[int, int]] = []
+    heads: List[Tuple[int, int, Tuple[str, ...]]] = []
     i = data.find(_PROLOGUE)
     while i >= 0:
-        start = i + len(_PROLOGUE)
+        heads.append((i, i + len(_PROLOGUE), ("pop bp", "leave")))
+        i = data.find(_PROLOGUE, i + len(_PROLOGUE))
+    for m in _ENTER.finditer(data):
+        heads.append((m.start(), m.start() + 4, ("leave",)))
+    spans: List[Tuple[int, int]] = []
+    for i, start, tails in sorted(heads):
         end = sweep_until(
             data[start:min(len(data), i + max_span)], start,
-            lambda prev, ins: prev == "pop bp"
+            lambda prev, ins, tails=tails: prev in tails
             and ins.mnemonic in ("ret", "retn", "retf"))
         if end is not None:
             spans.append((i, end))
-        i = data.find(_PROLOGUE, start)
     return spans
 
 
@@ -2429,8 +2452,10 @@ class Frame:
     closest to bp at +4 and the first one highest; locals are allocated
     downward from bp in the same order, word slots at even offsets. `size` is
     the compiler's own local frame (the StackCheck immediate: 0 for an empty
-    frame, None when the prologue carries no check) and `param_bytes` the
-    callee-popped total read from `ret N`.
+    frame, None when the prologue carries no check - or, for an
+    `enter N,0` head, the enter immediate itself: {$G+} {$S-} frames
+    allocate their locals there and carry no check call) and
+    `param_bytes` the callee-popped total read from `ret N`.
 
     Widths come from the accesses, not from a layout table: a buffer reached
     only through `lea` reports its address width instead of its extent, and a
@@ -2510,7 +2535,12 @@ def frame_of(insns: List[Insn]) -> Frame:
         bank = params if off > 0 else slots
         bank[off] = max(bank.get(off, 0), width)
     size: Optional[int] = None
-    if len(insns) >= 4 and insns[0].text == "push bp" \
+    if insns and insns[0].mnemonic == "enter" \
+            and len(insns[0].raw) == 4 and insns[0].raw[3] == 0:
+        # `enter N,0` (probe gplusframe GPSM): locals size is
+        # the immediate; no StackCheck pair follows.
+        size = int.from_bytes(insns[0].raw[1:3], "little")
+    elif len(insns) >= 4 and insns[0].text == "push bp" \
             and insns[1].text == "mov bp, sp" \
             and insns[3].mnemonic == "lcall" and insns[3].far_call is not None:
         if insns[2].text == "xor ax, ax":
@@ -6070,8 +6100,16 @@ def _asm_groups_once(data: bytes,
                  f"{len(body_items)} body")
     groups = _split_statements(pre_items + body_items, progress,
                                _BLOCK_EXTRA)
-    if len(groups) <= 1:
+    if len(groups) <= 1 and not (split.pre_entry
+                                  and _procedure_spans(split.pre_entry)):
         return [], groups, {}, False
+    # A pre-entry holding located procedures takes the piece path
+    # even when the combined block would fit one statement part:
+    # TPC lays procedure bodies before the main block, so only
+    # piece procedures land pre-entry bytes at their original
+    # offsets - a main-block blob shifts them all by the
+    # regenerated startup glue and every baked cs offset with
+    # them. Const-only pre-entries keep the combined form.
     # Multi-part output: rebuild fresh (the probe split above may
     # have re-emitted crossing references as data) and split the
     # pre-entry into span procedures plus body groups.
@@ -12027,6 +12065,12 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             elif body_groups:
                 out.append("{ pre-entry code-segment bytes are emitted at the start of the main block }")
     out.append(f"program {_pascal_ident(name)};")
+    if split.g_plus:
+        # A recovered fact, not a policy: the original was
+        # compiled with 286 codegen (`leave` main tail, probe
+        # probes/py/gplusframe_probe.py), so TPC must regenerate
+        # its frames the same way (`enter`/`leave` heads/tails).
+        out.append("{$G+}")
     if needs_vrelax:
         # A spliced span passes a sized actual to an open `var
         # string` slot: only `{$V-}` compiles it (probe
@@ -12279,9 +12323,14 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             out.append("begin")
             out.extend(_asm_block(group, "  "))
             out.append("end;")
-        if not state:
-            out.append("{$S+}")
-            state = True
+        # The main block regenerates under the original's own
+        # stack-check state (7.0 only - 5.5 mains never carry a
+        # check): an unchecked original must not grow the pair.
+        main_state = split.stack_check \
+            if split.matched and prof.stack_check else True
+        if state != main_state:
+            out.append("{$S+}" if main_state else "{$S-}")
+            state = main_state
     elif var_section is not None:
         out.extend(var_section.splitlines())
     # The main block inlines the single body group whenever there is
@@ -12292,6 +12341,12 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         decl = _procedure_labels([body_groups[0]])
         if decl:
             out.extend(_label_decl(decl))
+    if not (pre_groups or len(body_groups) > 1) \
+            and split.matched and prof.stack_check \
+            and not split.stack_check:
+        # No piece section above carried the $S transitions:
+        # state the original's unchecked main directly.
+        out.append("{$S-}")
     out.append("begin")
     if pre_groups or len(body_groups) > 1:
         # A piece the body already calls (see _body_items) needs no

@@ -92,7 +92,29 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Convert the remaining 4CBD TextColor sites.
 - Implement main-decoder call-with-arguments rendering.
 
-### 3. Polish
+### 3. DIGIWARR (286 codegen) follow-ups
+
+- Regenerate PAS+OBJ app-unit startup init calls byte-exactly:
+  the verbatim-OBJ wrapper currently stays init-less (a
+  `begin <entry>; end.` section compiles to a hop routine
+  ahead of the OBJ bytes, measured +16 bytes per unit), so
+  DIGIWARR's rebuilt startup lacks its six init calls and the
+  main segment links 32 bytes short (134 diffs). Needs the
+  minted-TPU harvest to repoint a unit TPU's init entry at
+  the traced OBJ offset instead of a source-level section.
+- Teach the plain/splice conversion gates the {$G+} frame
+  spellings (`enter N,0` heads, `leave` tails) so G+ spans
+  convert to Pascal statements like G- spans; today they
+  decline at the exact-frame gates and stay BASM (the main
+  file already emits the recovered `{$G+}`, so regenerated
+  frames would match).
+- Spell 286 BASM forms (`enter`/`leave`/`push imm`/`imul
+  imm`) as instructions instead of `db` data when the emitted
+  file carries `{$G+}` (probe GBP in
+  `probes/py/gplusframe_probe.py`: accepted byte-identically
+  under the directive, Error 159 without).
+
+### 4. Polish
 
 - Convert the remaining near-jump sites to `jmp near ptr`. Blocker:
   the BOMBKI main has ~3 lines of Error 124 headroom and each site

@@ -356,12 +356,23 @@ def _stack_check_len(ins: List[Insn], k: int) -> int:
 
 
 def strip_frame(ins: List[Insn]) -> Tuple[List[Insn], bool, bool]:
-    """(visible, had_frame, had_stack_check). Removes `push bp/mov bp,sp[/check]` ... `[mov sp,bp] pop bp/ret`."""
+    """(visible, had_frame, had_stack_check) with the TPC frame removed.
+
+    Frame spellings per directive set (probes/py/gplusframe_probe.py):
+    `push bp/mov bp,sp[/check]` ... `[mov sp,bp] pop bp/ret*` under
+    {$G-}; `leave/ret*` tails under {$G+}, whose {$S-} sized frames
+    also open with `enter N,0` instead of the push pair (and never
+    carry a check call).
+    """
     n = len(ins)
+    if n >= 3 and ins[0].mnemonic == "enter" \
+            and _is_ret(ins[-1]) and ins[-2].text == "leave":
+        return ins[1:n - 2], True, False
     if n >= 4 and ins[0].text == "push bp" and ins[1].text == "mov bp, sp" \
-            and _is_ret(ins[-1]) and ins[-2].text == "pop bp":
+            and _is_ret(ins[-1]) and ins[-2].text in ("pop bp", "leave"):
         pro = 2 + _stack_check_len(ins, 2)
-        epi = 2 + (1 if n - 3 >= pro and ins[-3].text == "mov sp, bp" else 0)
+        epi = 2 + (1 if ins[-2].text == "pop bp" and n - 3 >= pro
+                   and ins[-3].text == "mov sp, bp" else 0)
         if pro + epi <= n:
             return ins[pro:n - epi], True, pro > 2
     return ins, False, False
@@ -505,6 +516,24 @@ def reconstruct_unit(data: bytes, name: str) -> str:
         init_items, hf, hc = body_items(t, init, True)
         saw_frame |= hf
         saw_check |= hc
+    # 286 codegen is a recovered fact of the unit's own frames
+    # (`enter` heads / `leave` tails in frame positions, probes/
+    # py/gplusframe_probe.py): without the directive TPC
+    # regenerates {$G-} frames instead. Frame positions only -
+    # a hand-written `leave` inside an asm body proves nothing.
+    framed = [b for b in (t.block_of(p) for p in t.procs) if b]
+    if init is not None:
+        framed.append(init)
+
+    def _g_plus_block(b) -> bool:
+        ins = _block_insns(t, b)
+        return bool(ins) and (ins[0].mnemonic == "enter"
+                              or (len(ins) >= 2
+                                  and ins[-2].text == "leave"
+                                  and _is_ret(ins[-1])))
+
+    if any(_g_plus_block(b) for b in framed):
+        out.append("{$G+}")
     if saw_frame and not saw_check:
         out.append("{$S-}")
     if t.version == "5.5" and any(not hf for _, _, hf in rendered):

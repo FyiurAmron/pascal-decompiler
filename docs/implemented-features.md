@@ -19,7 +19,9 @@
   relocation fixups, code, or unclassified - gaps the record detector rejected are never labeled
   as string tables, and region comments carry only the kind (the output header already states
   the bytes are pre-entry data). The code kind locates procedure spans (prologue to matching
-  epilogue with a fully decodable sweep between them) over the whole pre-entry area and marks
+  epilogue with a fully decodable sweep between them; heads are `push bp; mov bp,sp` or the
+  {$G+} {$S-} `enter N,0`, tails `[mov sp,bp] pop bp` or {$G+} `leave`) over the whole
+  pre-entry area and marks
   gaps majority-covered by a span as code, so fragments interrupted by string records are
   still covered by their enclosing procedure. This is a readability heuristic, not an
   assertion that every candidate is a string. Directives are wrapped to stay within a
@@ -56,8 +58,15 @@
 
 ## EXE startup glue
 
-- TP 7.0 startup matching handles the extended linked-unit startup sequence present in BOMBKI,
-  in addition to the standard init, frame, and stack-check patterns.
+- TP 7.0 startup matching peels the System init call, then one far call per
+  uses-unit with an initialization section (any run length, in uses order;
+  init-less units such as Dos get none), the `push bp; mov bp,sp` frame, and
+  the optional `xor ax,ax; call StackCheck` pair; the epilogue is
+  `[mov sp,bp] pop bp` or its {$G+} `leave` spelling before `xor ax,ax; call
+  Halt` (probes/py/gplusframe_probe.py, both toolchains). Calls after the
+  frame are program statements (BOMBKI's leading `Randomize;` trio), never
+  glue. The recovered directive facts - `leave` tail means {$G+}, missing
+  check pair means {$S-} - are emitted so TPC regenerates the same glue.
 
 ## Synthetic global var section
 
@@ -451,8 +460,9 @@ helpers stay blob-backed (not interface routines); the
 Randomize core is fingerprinted (`randomize`, probe RANDRKEY)
 and its bare entry call converts to `Randomize;`, while bare
 Crt calls convert by address-recovered name (`ReadKey;` at
-main start). Entry glue keeps only init-shaped far calls;
-game-shaped ones fall through to the body converters.
+main start). Pre-frame startup calls are unit inits (see EXE
+startup glue); calls after the frame, this trio included, are
+body statements for the converters.
 
 The 129Dh game unit source-emits all 33 spans as far procedures in
 segment order (30 observed entries public, 3 private spans keep `far`
@@ -580,7 +590,9 @@ without is 7.01), also automatic via shift_helper_form.
 
 ## RET-aligned pre-entry chunk procedures (TP 7.0)
 
-When the code does not fit one statement part, the
+When the code does not fit one statement part - or the
+pre-entry holds located procedure spans at all, whose bytes
+only piece procedures place at their original offsets - the
 pre-entry is partitioned at RET bytes into `assembler;`
 procedures (tpdecomp/reconstruct.py: _chunk_bounds,
 _split_chunks, _convert_cross_chunk). TPC appends a RET
@@ -606,7 +618,9 @@ procedure's frame from its prologue, epilogue and bp-relative
 operands: parameters and locals as (bp offset, access width)
 pairs in declaration order, the compiler's own frame size from
 the StackCheck immediate after `mov bp, sp` (`mov ax, N`, or
-`xor ax, ax` for an empty frame), and the callee-popped total
+`xor ax, ax` for an empty frame; an `enter N,0` head - the
+{$G+} {$S-} sized frame - carries the size as its own
+immediate instead), and the callee-popped total
 from `ret N`. The caller pushes parameters in declaration
 order, so the last declared one sits closest to bp at +4;
 locals run downward from bp, word slots at even offsets, and
@@ -672,8 +686,10 @@ depends on the installed toolchain.
 
 ## Span procedure blocks with real calls (TP 7.0)
 
-When the code does not fit one statement part, the pre-entry
-becomes one `assembler;` procedure per located span
+When the code does not fit one statement part (or the
+pre-entry holds located spans, see the chunk-procedures
+section), the pre-entry becomes one `assembler;` procedure
+per located span
 (tpdecomp/reconstruct.py: _span_pieces), in byte order, with
 the const run that precedes the span attached as `db` data at
 the block head (a Pascal `const` would need a string-value
@@ -721,9 +737,10 @@ sites plus majority-zero bytes is filler; the segment holding
 the main program's System far-call target, or a reloc-masked
 code window verified against the bundled TURBO.TPLs, is the
 System unit; the rest are user units) and traces each unit's init
-offset from the startup prologue's far calls
-(`unit_init_entries`, first low-offset call per segment;
-init-less units stay absent). `analyse_unit` ties the entry
+offset from the startup prologue's pre-frame far calls
+(`unit_init_entries`, first call per segment at whatever offset
+- an init routine is its unit's last routine; init-less units
+stay absent). `analyse_unit` ties the entry
 spec together: traced init, framed procedures from the
 main-segment span locator, and RET-aligned `_chunk_bounds`
 ranges over every non-span gap, so spans plus chunks tile the

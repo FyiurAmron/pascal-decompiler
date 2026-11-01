@@ -11341,3 +11341,58 @@ and (25, 0) throughout and are omitted.
   main-only rows retire). No row was written and the
   sites stay BASM. Reopen with unit arithmetic, read,
   and call coverage for the span.
+- DIGIWARR.EXE decompiles (2026-11-01; battery in
+  probes/py/gplusframe_probe.py, exits 0 under 7.01 and
+  7.0). It is a {$G+} {$S-} program, and three G--only
+  assumptions kept it at "compiler glue pattern not
+  recognised; whole block kept" with all pre-entry code
+  classified as bytes. (1) split_main allowed at most one
+  unit-init call before the frame; DIGIWARR has six (all
+  uses-units with init sections; Dos gets none), and its
+  epilogue is `leave` where only `[mov sp,bp] pop bp` was
+  accepted. Probe GPSM/GPSP/GMSM/GMSP pin TPC's frame
+  matrix: {$G+} tails are always `leave`, `enter N,0` heads
+  appear only under {$G+} {$S-} with nonzero locals
+  (level byte 0, nested included), {$S+} keeps the push/mov
+  head plus check pair plus `sub sp,N`, and the main block
+  head is always push/mov. (2) _procedure_spans keyed on
+  the push/pop spellings only, locating 0 of DIGIWARR's
+  main pre-entry; with `enter` heads (leave tails only)
+  and `leave` tails it locates 12 spans over 4722 of 5791
+  bytes, tiling with the string runs. OTCHLAN's 10
+  coincidental enter byte patterns stay rejected (their
+  sweeps end on `pop bp` tails). (3) unit_init_entries
+  kept only init offsets below 0x40 ("init sits at the
+  head"); probe GUP plus DIGIWARR's own targets show the
+  init routine is a unit's last routine at any offset
+  (DIGIWARR: 002Fh..0ADFEh, two of them empty `begin end.`
+  sections at segment tails), so tracing is now the
+  pre-frame startup calls structurally, System:0 included.
+  The old post-frame "extended startup" glue branch was
+  dead on its only sample (its `_init_shaped` bound rejects
+  BOMBKI's own 0C79h/031Ah targets; the trio is pinned as
+  body statements - Randomize first - by the existing
+  glue test) and is removed. Recovered `{$G+}` (leave main
+  tail) and main-block `{$S}` state are emitted so TPC
+  regenerates the same glue; frame_of reads enter
+  immediates; tpu.strip_frame strips enter/leave frames.
+  A span-bearing pre-entry now takes the piece path even
+  when it fits one statement part (a main-block blob
+  shifts every pre-entry byte by the regenerated glue):
+  DIGIWARR main ledger diffs 4933 -> 134 that way
+  (5984/5952 bytes, relocs 233/227, all eight units 0
+  diffs). The residual 134 is the six unregenerated
+  startup init calls: _init_tail's `begin <entry>; end.`
+  wrapper section, once it actually fired on a verbatim
+  PAS+OBJ app unit, compiled to a hop routine ahead of
+  the OBJ bytes (+16 bytes per unit, segment-wide diffs),
+  so it is gated to renamed-patch units (whose provided
+  TPU carries the init entry; OTCHLAN's Crt case is
+  pinned by test) and TODO section 3 tracks minted-TPU
+  init repointing plus G+ conversion gates. BOMBKI.EXE
+  and OTCHLAN.EXE `--only-main` outputs are byte-identical
+  before/after (cmp), with smoke times unchanged (BOMBKI
+  4.88s vs 4.91s, OTCHLAN 8.41s vs 8.55s this machine).
+  Static tests pin the DIGIWARR glue trace, init set,
+  span list, and piece emission (test_static.py
+  test_digiwarr_*).
