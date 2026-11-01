@@ -19,8 +19,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
   body-chunk sites near lines 8422-8849): their frames are not
   modeled yet, so the unit rows never run there. Blocked on the
   item above.
-- Convert OTCHLAN 13E0 (run owned elsewhere), and BOMBKI 073C
-  (run owned elsewhere) and 36F4 (dualmov direction-bit moves
+- Convert BOMBKI 36F4 (dualmov direction-bit moves
   plus the cost gate).
 - Retire the remaining main-only rows as each procedure moves.
 - Feed the frame partition from parse-level evidence, not
@@ -50,8 +49,8 @@ Behavior should be documented in: `docs/implemented-features.md`.
   and sized `var string` actuals (a sized element cannot satisfy
   an open `var string` slot; probe varstr_probe.py). Route the
   0x1270 table's main-body chunk uses through the body route.
-- Finish the `str_eq` (0B5Bh) family: 8 sites left (1 in
-  0D57, 7 in main PREFIX_07/08 shells).
+- Finish the `str_eq` (0B5Bh) family: 3 sites left (1 in
+  0D57, 2 in the main PREFIX_07 shell).
   Unit sites and their owners:
   - P22FD: parked (agent found no reproducing source
     form), stays BASM. 19 spellings probed in
@@ -70,15 +69,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
     layout starts user data at ds:0050h, so no declaration
     places TABLE at ds:2 and no row was written. Reopen
     when main-const layout lands.
-  - PREFIX_08 808-852: parked (shape proven, span run
-    vetoed by pooler ownership), stays BASM. D1 in
-    probes/py/streqdeclits_probe.py reproduces the
-    prologue, the five `if A0 = 'lit' then A1 := N`
-    sites, and the literal pool order under both
-    toolchains; the main-side dead poolers protect the
-    0x13D0 run, so the span declines with
-    literal-run-owned-elsewhere and no row runs there.
-    Reopen when span/pooler ownership negotiates.
   - Main sites ride unspliced shells or need the main-side
     chain rows (section 2).
 - Close the whole-image diff and gate on raw equality.

@@ -11308,3 +11308,18 @@ and (25, 0) throughout and are omitted.
   literals natively (PREFIX_07 runs param-aware with no
   cs literals). No row was written and the sites stay
   BASM. Reopen when span/pooler ownership negotiates.
+- Owned-run negotiation lands 2026-11-01 (row: post-run
+  cover acceptance in scan_pre_entry_spans,
+  tpdecomp/unit_reconstruct.py). Protected spans now run
+  despite main-side dead poolers; only whole-shell
+  outcomes whose live statements cover the run splice,
+  everything else rejects as before. OTCHLAN 13E0
+  splices whole-shell (value header, prologue dropped,
+  five `if A0 = 'lit' then A1 := N` convert per D1 in
+  probes/py/streqdeclits_probe.py, poolers and $S pair
+  vanish), reopening and landing the parked 08 cluster;
+  BOMBKI 073C splices too (one begin/end fold,
+  gate-identical). Both binaries now convert every
+  hinted span with zero ownership rejections. Raw main
+  0B5B census 7 -> 2 (parked 07 pair only). Link gates
+  hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.

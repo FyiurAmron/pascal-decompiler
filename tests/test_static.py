@@ -1022,10 +1022,10 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2238/551 since the main procedures render through the unit
-    # renderer (17 of 19 spliced, whole shells included;
+    # 2236/551 since the main procedures render through the unit
+    # renderer (18 of 19 spliced, whole shells included;
     # _splice_pre_entry_unit_spans).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2238, 551)
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2236, 551)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -1546,20 +1546,22 @@ def _pre_entry_unit_scan(data, analysis):
     # (convert_span: frame books, soft-abort retry) and spans pool
     # their literal runs through dead statements (_run_pool_lines).
     ("BOMBKI.EXE", 19,
-     [0x16EF, 0x1C2A, 0x2396, 0x2BA1, 0x36F4, 0x39BE, 0x3E8E, 0x43A5,
-      0x4ADD, 0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36, 0x68BC,
-      0x7D80, 0x872E],
-     {("literal-run-owned-elsewhere", 1)}),
+     [0x073C, 0x16EF, 0x1C2A, 0x2396, 0x2BA1, 0x36F4, 0x39BE, 0x3E8E,
+      0x43A5, 0x4ADD, 0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36,
+      0x68BC, 0x7D80, 0x872E],
+     set()),
     # Whole-shell conversion (near frames rebuilt from header and
     # locals, probes/py/nearframe_probe.py) adds the spans whose only
-    # shapes needed their locals named.
+    # shapes needed their locals named. Protected runs whose live
+    # statements cover the run re-pool it natively (OTCHLAN 13E0,
+    # BOMBKI 073C), so no span declines on ownership anymore.
     ("OTCHLAN.EXE", 39,
      [0x0005, 0x00B1, 0x013A, 0x0399, 0x04E2, 0x095B, 0x0A41, 0x130D,
-      0x14DE, 0x1AD5, 0x2440, 0x288C, 0x30E2, 0x3255, 0x35D2, 0x389D,
-      0x396E, 0x3D40, 0x3EED, 0x40B0, 0x486F, 0x4919, 0x4CBD, 0x6B23,
-      0x76D7, 0x7A33, 0x7D85, 0x7E85, 0x7F44, 0x8172, 0x899E, 0x8BBA,
-      0x8DE0, 0x9029, 0x92BA, 0x9537, 0x9B08, 0xA803],
-     {("literal-run-owned-elsewhere", 1)}),
+      0x13E0, 0x14DE, 0x1AD5, 0x2440, 0x288C, 0x30E2, 0x3255, 0x35D2,
+      0x389D, 0x396E, 0x3D40, 0x3EED, 0x40B0, 0x486F, 0x4919, 0x4CBD,
+      0x6B23, 0x76D7, 0x7A33, 0x7D85, 0x7E85, 0x7F44, 0x8172, 0x899E,
+      0x8BBA, 0x8DE0, 0x9029, 0x92BA, 0x9537, 0x9B08, 0xA803],
+     set()),
 ])
 def test_pre_entry_unit_scan_pins(name, hinted, converted,
                                   rejected, bombki_analysis,
@@ -1689,7 +1691,9 @@ def test_pre_entry_splice_applies_boundary_relaxed_spans(
     and 43A5.  Whole-shell spans whose head frame the default
     route dropped (55 89 E5) resolve through the piece starting
     up to three bytes past the span entry, so 39BE 3E8E 4ADD
-    4F53 51C3 548A 571E 5923 and 68BC splice too.  All link
+    4F53 51C3 548A 571E 5923 and 68BC splice too, and the
+    owned-run negotiation admits 073C once its live
+    statements cover the protected run.  All link
     byte-safe through the bundle gate (BOMBKI byte-perfect);
     this pins the applied set, the gate pins the bytes."""
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
@@ -1697,9 +1701,9 @@ def test_pre_entry_splice_applies_boundary_relaxed_spans(
     # when the unit renderer leaves no more raw System calls or BASM
     # than the default route's lines.
     assert _splice_applied(data, bombki_analysis) == {
-        0x16EF, 0x1C2A, 0x2396, 0x2BA1, 0x39BE, 0x3E8E, 0x43A5,
-        0x4ADD, 0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923, 0x5C36,
-        0x68BC, 0x7D80, 0x872E}
+        0x073C, 0x16EF, 0x1C2A, 0x2396, 0x2BA1, 0x39BE, 0x3E8E,
+        0x43A5, 0x4ADD, 0x4F53, 0x51C3, 0x548A, 0x571E, 0x5923,
+        0x5C36, 0x68BC, 0x7D80, 0x872E}
 
 
 def test_writeln_call_shape_recognised(bombki_analysis):
@@ -10094,7 +10098,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C71.PAS"][10] == "0"
     assert rows["_TPD1C71.PAS"][12:] == [
         "[PAS+OBJ", "==", "System", "equiv]"]
-    assert rows["BOMBKI.PAS"][:3] == ["2238", "551", "80.2"]
+    assert rows["BOMBKI.PAS"][:3] == ["2236", "551", "80.2"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     assert extra["System"][3:6] == ["-", "/", "3456"]
@@ -14509,10 +14513,15 @@ def test_recovered_ret_n_spans_cut_their_own_headered_pieces(otchlan_bundle):
     assert "push bp" not in block and "pop bp" not in block
     assert "mov ax, 304h" not in block
     thirteen = _procedure_holding(text, "{ code at 13E0h..148Eh }")
-    assert "if False then Write('dd;');" in thirteen
-    assert "if False then G00DC := ';';" in thirteen
-    assert thirteen.split("\n", 1)[0].startswith(
-        "procedure TPD_CODE_PREFIX_")
+    assert thirteen.split("\n", 1)[0] == (
+        "procedure TPD_CODE_PREFIX_08(A0: string; var A1: Word);")
+    assert "  if A0 = 'dd;' then A1 := 1;" in thirteen
+    assert "  if A0 = 'd;' then A1 := 2;" in thirteen
+    assert "  if A0 = ';' then A1 := 3;" in thirteen
+    assert "  if A0 = 'u;' then A1 := 4;" in thirteen
+    assert "  if A0 = 'uu;' then A1 := 5;" in thirteen
+    assert "if False then" not in thirteen
+    assert "call TPDR1BAE + 0B5Bh" not in thirteen
 
 
 def test_main_block_pools_its_trailing_records(otchlan_bundle):
@@ -15336,13 +15345,13 @@ def test_main_framepair_streq_converts_loop(otchlan_bundle):
     PREFIX_22's 0x9100 site compares L74 against the
     var-param-filled L146 (probes V1/P2 in
     probes/py/strframepair_probe.py), so the rows render the
-    fill call and the repeat (7 raw 0B5B remain main-wide).
+    fill call and the repeat (2 raw 0B5B remain main-wide).
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "  L146: string[71];" in main
     assert "  TPD0D57.P47F5(True, G01B0 + 'zarcie', L146);" in main
     assert "  until L74 = L146;" in main
-    assert main.count("call TPDR1BAE + 0B5Bh") == 7
+    assert main.count("call TPDR1BAE + 0B5Bh") == 2
 
 
 def test_main_strempty_or_fuses_field_rungs(otchlan_bundle):

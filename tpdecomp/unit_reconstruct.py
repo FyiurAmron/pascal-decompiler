@@ -11023,7 +11023,8 @@ def _scan_span_job(job):
                         sorted(conv.pascal_labels.items()),
                         conv.var_decls, conv.funct,
                         bool(frame.params), check_off is not None,
-                        shell_slots, bool(conv.ctx.vrelax))
+                        shell_slots, bool(conv.ctx.vrelax),
+                        tuple(conv.shapes.order))
     temps = frame_temp_bytes(slots)
     if temps is None:
         return start, "reject", "unit-scan-declined"
@@ -11040,7 +11041,7 @@ def _scan_span_job(job):
         return start, "reject", "no-native-shape"
     return (start, "raw", conv.source_ids,
             sorted(conv.pascal_labels.items()),
-            bool(conv.ctx.vrelax))
+            bool(conv.ctx.vrelax), tuple(conv.shapes.order))
 
 
 def scan_pre_entry_spans(
@@ -11221,9 +11222,13 @@ def scan_pre_entry_spans(
         if not tiled or cursor != start:
             rejected.append((start, "literal-run-not-tiled"))
             continue
-        if any(offset in protected_literals for offset in run):
-            rejected.append((start, "literal-run-owned-elsewhere"))
-            continue
+        # A protected run (main-side dead poolers own its
+        # records) still runs: the poolers are droppable
+        # scaffolding, and a whole-shell outcome whose live
+        # statements cover the run re-pools them natively
+        # (OTCHLAN 13E0, probes/py/streqdeclits_probe.py).
+        # Anything else rejects below, as before.
+        owned = any(offset in protected_literals for offset in run)
         instructions = full[2:-2]
         body_start = instructions[0].addr if instructions else full[1].end
         body_end = full[-2].addr
@@ -11318,7 +11323,7 @@ def scan_pre_entry_spans(
                      (span_variables, span_tables, run_records,
                       tuple(run))))
         pendings.append((start, end, run_start, tuple(run), sized,
-                         params, slots))
+                         params, slots, owned))
     shared = dict(
         helpers=helpers, run_ranges=tuple(run_ranges),
         all_starts=all_starts, entry_maps=entry_maps,
@@ -11336,20 +11341,24 @@ def scan_pre_entry_spans(
     outcomes = {outcome[0]: outcome for outcome in run_jobs(
         _scan_span_job, jobs, initializer=_init_scan_shared,
         initargs=(shared,))}
-    for start, end, run_start, run, sized, params, slots in pendings:
+    for start, end, run_start, run, sized, params, slots, owned \
+            in pendings:
         outcome = outcomes[start]
         if outcome[1] == "reject":
             rejected.append((start, outcome[2]))
+        elif owned and (outcome[1] != "shell"
+                        or not set(run) <= set(outcome[-1])):
+            rejected.append((start, "literal-run-owned-elsewhere"))
         elif outcome[1] == "shell":
             (_, _, lines, labels, var_decls, funct, has_params,
-             needs, shell_slots, vrelax) = outcome
+             needs, shell_slots, vrelax, _) = outcome
             out.append(PreEntrySpan(
                 start, end, run_start, run, tuple(lines),
                 tuple(labels), False, has_params, shell_slots,
                 (needs, param_decl_text(shell_slots),
                  tuple(var_decls), funct), vrelax))
         else:
-            _, _, lines, labels, vrelax = outcome
+            _, _, lines, labels, vrelax, _ = outcome
             out.append(PreEntrySpan(start, end, run_start, run,
                                      tuple(lines), tuple(labels),
                                      sized, params, slots,
