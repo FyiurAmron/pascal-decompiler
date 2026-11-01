@@ -11255,3 +11255,19 @@ and (25, 0) throughout and are omitted.
   declaration places TABLE at ds:2; no row was written
   and the sites stay BASM. Reopen when main-const layout
   lands.
+- Pair-or until unit lands 2026-11-01 (vision
+  vision_streqescape.md; row attempt_str_pair_repeat_or in
+  tpdecomp/unit_reconstruct.py, probes in
+  probes/py/streqescape_probe.py). The PREFIX_24/25
+  mid-loop `je` escapes are first disjuncts of compound
+  untils: E1 (Break) and G1 (goto) both lower to
+  skip-over-jump under 7.01 and 7.0, while O1
+  (`until (A = B) or (A = C)`) reproduces `str_eq; je
+  EXIT; str_eq; jne TOP` under both. O3 matches O1 byte
+  for byte, so TPC short-circuits by default and the row
+  emits no directive; O2 pins the $B+ complete-eval form.
+  The row fuses je-rungs with near (jne TOP) and far
+  (je EXIT plus jmp TOP) terminals, landing both twins as
+  `until (L1290 = L778) or (L1290 = L1034)` and dropping
+  L9793/L9D45. Raw main 0B5B census 10 -> 8. Link gates
+  hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.

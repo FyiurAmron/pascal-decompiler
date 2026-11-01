@@ -6903,7 +6903,7 @@ def test_str_pair_rows(otchlan_bundle):
     # PREFIX_04's pair converts (threaded un-park).
     assert "  until L86 = G1270[L1].F0000;" in main
     assert "add di, 1229h" in main
-    assert "  until L1290 = L1034;" in main
+    assert "  until (L1290 = L778) or (L1290 = L1034);" in main
     assert ("  if (B16DA <> 0) and (L2560 <> G01B0) then begin"
             in main)
     unit = otchlan_bundle["TPD0D57.PAS"]
@@ -9453,9 +9453,11 @@ def test_no_multi_test_until_in_main(
     near-form exits anywhere (9 in OTCHLAN main) test an
     unnamed byte with no var model, so they stay bytes too.
     Units keep their own multi-test `until (A) and (B)`
-    machinery. The one OTCHLAN `until` is the pre-entry string
-    `or` exit at 2FD7h (probes SRP2/SRP3 in
-    probes/py/strrepeat_probe.py, see _repeat_or_sites).
+    machinery. The OTCHLAN string `or` exits are the pre-entry
+    one at 2FD7h (probes SRP2/SRP3 in
+    probes/py/strrepeat_probe.py, see _repeat_or_sites) and
+    the PREFIX_24/25 frame pair at 9707h/9CD8h (probe O1 in
+    probes/py/streqescape_probe.py).
     """
     import re
     mains = [bombki_bundle["BOMBKI.PAS"], bombki_text, otchlan_text]
@@ -9469,7 +9471,9 @@ def test_no_multi_test_until_in_main(
               if re.match(r"^until ", line.strip())
               and not re.match(r"^until L\d+ ", line.strip())]
     assert untils == ["until (G0C36 = 'm') or (G0C36 = 'k');",
-                      "until KeyPressed;"]
+                      "until KeyPressed;",
+                      "until (L1290 = L778) or (L1290 = L1034);",
+                      "until (L1290 = L778) or (L1290 = L1034);"]
 
 
 def test_body_unit_calls_become_pascal_statements(bombki_bundle):
@@ -15329,10 +15333,25 @@ def test_main_framepair_streq_converts_loop(otchlan_bundle):
     PREFIX_22's 0x9100 site compares L74 against the
     var-param-filled L146 (probes V1/P2 in
     probes/py/strframepair_probe.py), so the rows render the
-    fill call and the repeat (10 raw 0B5B remain main-wide).
+    fill call and the repeat (8 raw 0B5B remain main-wide).
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "  L146: string[71];" in main
     assert "  TPD0D57.P47F5(True, G01B0 + 'zarcie', L146);" in main
     assert "  until L74 = L146;" in main
-    assert main.count("call TPDR1BAE + 0B5Bh") == 10
+    assert main.count("call TPDR1BAE + 0B5Bh") == 8
+
+
+def test_main_strpair_or_until_fuses_rungs(otchlan_bundle):
+    """Frame-frame or-until fuses both disjuncts (vision_streqescape.md).
+
+    The PREFIX_24/25 loops end in `until (A = B) or (A = C)`
+    with the first rung jumping taken to the exit (probe O1
+    in probes/py/streqescape_probe.py; lone Break/goto lower
+    to skip-over-jump per E1/G1), so the row renders both
+    compound untils and drops the exit labels.
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert main.count("  until (L1290 = L778) or (L1290 = L1034);") == 2
+    assert "L9793" not in main
+    assert "L9D45" not in main

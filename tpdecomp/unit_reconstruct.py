@@ -5355,6 +5355,96 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             top, instructions[total - 1].end, statement)
         return ("commit", total)
 
+    def attempt_str_pair_repeat_or(pos):
+        # `until (A = B) or (C = D)` over two-variable string
+        # compares (O1 in probes/py/streqescape_probe.py): one
+        # or more str_pair rungs jumping taken (je) to the
+        # forward exit, closed by a terminal str_pair that
+        # either jumps backward to the top (near body) or
+        # jumps taken to the exit plus a near jmp back to
+        # the top (far body). Only equality disjuncts occur;
+        # anything else stays bytes. Weak like the other
+        # repeat exits; failures fall through.
+        first = instructions[pos]
+        rungs: List[Tuple[Tuple[str, int], Tuple[str, int]]] = []
+        early: List[int] = []
+        length = 0
+        cur = pos
+        top = None
+        end = None
+        while True:
+            try:
+                got = str_pair_cmp(instructions, cur, ctx.helpers)
+            except Exception:
+                got = None
+            if got is None:
+                break
+            (akind, aval), (bkind, bval), target, nbytes, text = got
+            nstop = take(cur, nbytes)
+            if nstop is None:
+                break
+            if text == "<>" and target > first.addr:
+                rung_end = instructions[cur].addr + nbytes
+                nxt = instructions[nstop] \
+                    if nstop < len(instructions) else None
+                if nxt is not None and nxt.mnemonic == "jmp" \
+                        and not nxt.reloc \
+                        and nxt.branch_target is not None \
+                        and nxt.branch_target < first.addr \
+                        and rung_end + len(nxt.raw) == target \
+                        and rungs:
+                    top = nxt.branch_target
+                    disp = top - nxt.end
+                    if nxt.raw[:1] == b"\xEB":
+                        fok = abs(disp) <= 127
+                    else:
+                        fok = abs(disp) > 127
+                    if fok and all(t == target for t in early):
+                        rungs.append(((akind, aval), (bkind, bval)))
+                        length += nbytes + len(nxt.raw)
+                        end = target
+                    break
+                rungs.append(((akind, aval), (bkind, bval)))
+                early.append(target)
+                length += nbytes
+                cur = nstop
+                continue
+            if text == "=" and target < first.addr \
+                    and len(rungs) >= 1:
+                chain_end = instructions[cur].addr + nbytes
+                if all(t == chain_end for t in early):
+                    rungs.append(((akind, aval), (bkind, bval)))
+                    length += nbytes
+                    top = target
+                    end = chain_end
+                break
+            break
+        if top is None or end is None or len(rungs) < 2:
+            return "next"
+        stop = take(pos, length)
+        if stop is None:
+            return "next"
+        taken = [instructions[k].addr for k in range(pos, stop)]
+        if any(addr in jumpers for addr in taken[1:]):
+            return "next"
+        parts = []
+        for (akind, aval), (bkind, bval) in rungs:
+            left = _str_side_text(akind, aval)
+            right = _str_side_text(bkind, bval)
+            if left is None or right is None:
+                return "next"
+            parts.append(f"({left} = {right})")
+        header = _fold_call("  until ", parts, ";", " or")
+        if any(len(line) > _STATEMENT_CAP for line in header):
+            return "next"
+        if end != ctx.body_end and end not in by_addr:
+            return "next"
+        if not loop_ok(top, pos, end):
+            return "next"
+        consumed.update(range(pos, stop))
+        found.repeats[first.addr] = (top, end, "\n".join(header))
+        return ("commit", stop)
+
     def attempt_bytefed_if(pos):
         first = instructions[pos]
         try:
@@ -10192,6 +10282,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_repeat", attempt_str_repeat),
         ("str_eq_repeat", attempt_str_eq_repeat),
         ("str_pair_repeat", attempt_str_pair_repeat),
+        ("str_pair_repeat_or", attempt_str_pair_repeat_or),
         ("param_copy", attempt_param_copy),
         ("bytefed_if", attempt_bytefed_if),
         ("len_if", attempt_len_if),
