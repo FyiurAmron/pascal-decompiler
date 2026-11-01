@@ -61,6 +61,15 @@ Behavior should be documented in: `docs/implemented-features.md`.
     shape, so no row was written and the pair's goto-tail
     stays dropped. Reopen when a reproducing spelling is
     found.
+  - PREFIX_07 746/765: parked (shape proven, placement
+    absent from the main layout), stays BASM. T2 in
+    probes/py/strdstable_probe.py reproduces the site
+    bytes plus the ds:0..47 image under both toolchains
+    (`TABLE: array[1..23] of string[1]` typed const at
+    ds:2, for-to loop, byte counter, Val tail); the main
+    layout starts user data at ds:0050h, so no declaration
+    places TABLE at ds:2 and no row was written. Reopen
+    when main-const layout lands.
   - Main sites ride unspliced shells or need the main-side
     chain rows (section 2).
 - Close the whole-image diff and gate on raw equality.

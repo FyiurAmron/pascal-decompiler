@@ -11234,3 +11234,24 @@ and (25, 0) throughout and are omitted.
   Out: none of the 19 reproduces the game shape, so no row
   was written and the site stays BASM. Reopen when a
   reproducing spelling is found.
+- PREFIX_07 746/765 parked 2026-11-01 (shape proven,
+  placement absent from the main layout; vision
+  vision_streqdstable.md; battery in
+  probes/py/strdstable_probe.py, exits 0). The proc is a
+  near (s1, s2, s3: string; var w1, w2, w3: word) with a
+  byte counter 1..23 over a ds:2 string[1] table holding
+  the 23-letter alphabet (a..z minus q/v/x) plus a
+  Val(s3, w3, code) tail; the System:0x1299 callee is the
+  known val_core. T1 as-written (array[0..23]) reproduces
+  the body except the table addend (`add di, 2`); T2
+  (array[1..23] at ds:2) reproduces the site bytes
+  (`8B F8; D1 E7; 81 C7 0000`) plus the ds:0..47 image
+  under both 7.01 and 7.0, so the dualmov/imm16form
+  findings cover the assembler only. Layout measured:
+  ds:0 word, program consts, System data, program vars;
+  System ds refs in T2 start at 0x32 (past TABLE), and
+  the game zero-fill bounds the const region at 0xD8.
+  The main layout starts user data at ds:0050h, so no
+  declaration places TABLE at ds:2; no row was written
+  and the sites stay BASM. Reopen when main-const layout
+  lands.
