@@ -19,8 +19,11 @@ Behavior should be documented in: `docs/implemented-features.md`.
   body-chunk sites near lines 8422-8849): their frames are not
   modeled yet, so the unit rows never run there. Blocked on the
   item above.
-- Convert BOMBKI 36F4 (dualmov direction-bit moves
-  plus the cost gate).
+- Convert BOMBKI 36F4: parked (span cost gap is unit
+  arithmetic/read/call coverage; W1 in
+  probes/py/numifcopy_probe.py pins the site lowerings
+  and the dualmov/if sites already convert unit-side).
+  Reopen with the three sub-rows.
 - Retire the remaining main-only rows as each procedure moves.
 - Feed the frame partition from parse-level evidence, not
   conversions: the farray/temp arms match bytes whether or not

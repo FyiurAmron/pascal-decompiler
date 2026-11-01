@@ -11323,3 +11323,21 @@ and (25, 0) throughout and are omitted.
   hinted span with zero ownership rejections. Raw main
   0B5B census 7 -> 2 (parked 07 pair only). Link gates
   hold 0 diffs on OTCHLAN, BOMBKI byte-perfect.
+- BOMBKI 36F4 parked 2026-11-01 (site lowerings proven,
+  span cost gap lies elsewhere; vision
+  vision_numifcopy.md; battery in
+  probes/py/numifcopy_probe.py, exits 0). The three
+  sites are `if G0248 = 1 then G024A := 50`, `if
+  G0248 > 1 then G024A := 200`, and `G019C := G0664`;
+  W1 as-written reproduces the 83-form cmps, the
+  jne/jle skips, and the A1/A3 accumulator copy
+  byte-identically under both 7.01 and 7.0. The unit
+  rows already convert all three (absent from the span
+  residue); the span declines the splice on cost, unit
+  (3, 24) vs default (1, 9), over the Random
+  arithmetic, the file ReadLn, and the near P2BA1 call.
+  Main-piece rows cannot take them (numeric-if-in-piece
+  is future work; word_copy has no main caller, and
+  main-only rows retire). No row was written and the
+  sites stay BASM. Reopen with unit arithmetic, read,
+  and call coverage for the span.
