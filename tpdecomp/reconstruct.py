@@ -9863,8 +9863,11 @@ def _trim_piece(data: bytes, refs: Set[int], part: List[_Line],
     run that ends on it (a string record can cover the RET).
     A parameterized piece (see _span_pieces) ends on `ret N`
     instead: declared parameters regenerate the callee-cleaned
-    epilogue, so the original three bytes drop the same way."""
-    if end >= total or not part:
+    epilogue, so the original three bytes drop the same way.
+    The last piece (end == total) trims too: code follows it
+    in the segment (the startup glue and main block), so an
+    untrimmed RET shifts all of it by the appended byte."""
+    if end > total or not part:
         return
     if end in param_ends and data[end - 3:end - 2] == b"\xC2":
         if any(b in refs for b in (end - 3, end - 2, end - 1)):

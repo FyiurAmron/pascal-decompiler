@@ -1017,8 +1017,11 @@ def _fix_link_order(unit_sources: Dict[str, str], main_source: str,
     # order, and each gains an edge to its successor.
     wrong = [k for k, (g, w) in enumerate(zip(got, want)) if g != w]
     chain = want[wrong[0]:wrong[-1] + 1]
-    if any(n not in files for n in chain):
-        return unit_sources, main_source, False
+    # A chain member with no bundle source (a demoted stock
+    # unit like Dos) still takes its permuted slot in the
+    # program's uses clause; it just cannot gain the
+    # successor edge below - the trial prediction refuses
+    # the whole fix if the order then stays wrong.
     chain_names = {n: next(u for u in main_uses if u.lower() == n)
                    for n in chain}
     slots = [k for k, u in enumerate(main_uses) if u.lower() in chain]
@@ -1027,11 +1030,22 @@ def _fix_link_order(unit_sources: Dict[str, str], main_source: str,
         new_main[k] = chain_names[n]
     added: List[Tuple[str, str]] = []
     trial = {k: (list(v[0]), list(v[1])) for k, v in graph.items()}
+    sourced: Optional[str] = None
     for here, after in zip(chain, chain[1:]):
-        intf, impl = trial[here]
+        if here in trial:
+            sourced = here
+        elif sourced is None:
+            continue
+        # An unsourced member's successor edge slides back
+        # to the previous sourced unit: pulling the
+        # successor's visit into that unit's subtree nests
+        # the DFS post-order the same way (front insertion
+        # keeps chain order), and the trial check below
+        # still refuses the fix when it does not.
+        intf, impl = trial[sourced]
         if after not in {d.lower() for d in intf + impl}:
             impl.insert(0, chain_names[after])
-            added.append((here, after))
+            added.append((sourced, after))
     if linked(_predicted_link_order(new_main, trial)) != want:
         return unit_sources, main_source, False
     for edge in list(added):

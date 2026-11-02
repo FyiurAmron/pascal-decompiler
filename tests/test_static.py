@@ -333,6 +333,21 @@ def test_digiwarr_verbatim_wrappers_mark_init_entry(digiwarr_bundle):
         "TPD174C.PAS"]
 
 
+def test_digiwarr_link_order_is_paragraph_order(digiwarr_bundle):
+    """Units link in original paragraph order, Dos included.
+
+    TPC emits the startup init calls in reverse link order,
+    so segment order shows up byte-for-byte in the main
+    program's glue. The misplaced window contains demoted
+    Dos (no bundle source): its successor edge slides to
+    TPD19FF, the previous sourced unit.
+    """
+    assert ("uses TPD1A34, TPD0BB0, TPD0C6B, TPD174C, TPD19FF, "
+            "Dos, TPD1A2A, TPD0176;") in digiwarr_bundle["DIGIWARR.PAS"]
+    assert "uses TPD1A2A, Dos, TPD0BB0;" in digiwarr_bundle[
+        "TPD19FF.PAS"]
+
+
 def test_digiwarr_var_model_survives_odd_word_field(digiwarr_data,
                                                     digiwarr_analysis):
     """An odd-offset word access is a packed record field.
@@ -13748,6 +13763,26 @@ def test_trim_piece_drops_ret_n():
     assert len(part) == 1
 
 
+def test_trim_piece_drops_last_piece_ret():
+    """The last piece's trailing RET drops like any other.
+
+    Code follows the pre-entry in the segment (startup glue
+    plus the main block), so an untrimmed final RET shifts
+    all of it by the byte TPC appends (DIGIWARR: pre-entry
+    ends exactly on span 160Bh's `leave; ret`, and the whole
+    main tail ran one byte late).
+    """
+    from tpdecomp.reconstruct import _Line, _trim_piece
+    data = b"\x90\x90\xc9\xc3"
+    part = [_Line("    db 0C9h", nbytes=1, span=(2, 3)),
+            _Line("    ret", nbytes=1, span=(3, 4))]
+    _trim_piece(data, set(), part, 4, 4)
+    assert [ln.text for ln in part] == ["    db 0C9h"]
+    part = [_Line("    ret", nbytes=1, span=(3, 4))]
+    _trim_piece(data, {3}, part, 4, 4)
+    assert len(part) == 1
+
+
 def test_splice_records_param_headers():
     """The splice returns headers for parameterized spans.
 
@@ -15171,6 +15206,40 @@ def test_link_order_fix_reorders_only_the_misplaced_window():
     assert "implementation\nuses TPD17C6, TPD0D57, Crt;" \
         in sources["TPD13ED.PAS"]
     assert sources["TPD17C6.PAS"] == units["TPD17C6.PAS"]
+
+
+def test_link_order_fix_slides_past_stock_member():
+    """A stock member of the misplaced window needs no source.
+
+    DIGIWARR's window contains demoted Dos: it takes its
+    permuted slot in the program's uses clause, and its
+    successor edge slides back to the previous sourced unit
+    (front-inserted, so the DFS nesting matches). The trial
+    prediction still refuses the fix when the slide does
+    not reproduce paragraph order.
+    """
+    from tpdecomp.project import _fix_link_order
+    code_units = {0x100: ("TPD0100", "TPDR0100"),
+                  0x200: ("TPD0200", "TPDR0200"),
+                  0x300: ("TPD0300", "TPDR0300"),
+                  0x400: ("TPD0400", "TPDR0400")}
+    demoted = {0x300: "Dos"}
+    units = {
+        "TPD0100.PAS": "unit TPD0100;\ninterface\nprocedure PA;\n"
+                       "implementation\nuses TPD0200;\nend.\n",
+        "TPD0200.PAS": "unit TPD0200;\ninterface\nprocedure PB;\n"
+                       "implementation\nend.\n",
+        "TPD0400.PAS": "unit TPD0400;\ninterface\nprocedure PC;\n"
+                       "implementation\nuses TPD0200;\nend.\n",
+    }
+    main = ("program P;\nuses TPD0400, Dos, TPD0200, TPD0100;\n"
+            "begin\nend.\n")
+    sources, new_main, changed = _fix_link_order(
+        units, main, code_units, demoted)
+    assert changed
+    assert "uses TPD0200, Dos, TPD0400, TPD0100;" in new_main
+    assert "implementation\nuses TPD0400, Dos;\n" \
+        in sources["TPD0200.PAS"]
 
 
 def test_random_frame_call_shape():
