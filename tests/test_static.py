@@ -10654,23 +10654,31 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
     assert "System" not in rows
 
 
-def test_bundle_table_paints_clean_files_green(capsys):
-    """Zero-diff filenames go green instead of white."""
-    from tpdecomp.cli import _bundle_table, _hue_esc, _CLEAN_HUE_INDEX
+def test_bundle_table_filename_grades_cells_and_source(capsys):
+    """Filenames mirror red cells, else green only at 100% native source."""
+    from tpdecomp.cli import (_bundle_table, _hue_esc, _BLOCKED_HUE_INDEX,
+                              _CLEAN_HUE_INDEX, _NUMBER_HUE_INDEX)
     from tpdecomp.ledger import LedgerRow
     files = {
         "A.PAS": "begin\nend.\n",
         "BOMBKI.PAS": "begin\n  asm\n  end;\nend.\n",
+        "C.PAS": "begin\nend.\n",
+        "P.PAS": "begin\n  asm\n  end;\nend.\n",
     }
     rows = [LedgerRow("A.PAS", 10, 10, 0, 0, 1, 1),
-            LedgerRow("BOMBKI.PAS", 10, 12, 0, 2, 3, 3)]
+            LedgerRow("BOMBKI.PAS", 10, 12, 0, 2, 3, 3),
+            LedgerRow("C.PAS", 10, 10, 0, 1, 1, 1),
+            LedgerRow("P.PAS", 10, 10, 0, 0, 1, 1)]
     _bundle_table(files, rows, color=True)
     err = capsys.readouterr().err
     green = _hue_esc(_CLEAN_HUE_INDEX)
     assert green == "\x1b[38;2;0;255;0m"
+    red = _hue_esc(_BLOCKED_HUE_INDEX)
+    yellow = _hue_esc(_NUMBER_HUE_INDEX)
     assert f"{green}A.PAS" in err
-    assert f"{green}BOMBKI.PAS" not in err
-    assert "\x1b[97mBOMBKI.PAS" in err
+    assert f"{red}BOMBKI.PAS" in err
+    assert f"{red}C.PAS" in err
+    assert f"{yellow}P.PAS" in err
 
 
 def test_stdlib_shim_classification():
@@ -11657,8 +11665,8 @@ def test_bundle_table_blocked_spans_show_red(capsys):
     """Blocked spans cells render red (not yellow).
 
     A census gate on a unit paints its bare `23 / 49` spans
-    cell at the blocked hue; the filename keeps its color
-    (white here, green when clean-linked) and unblocked
+    cell at the blocked hue; the filename keeps its own
+    color (yellow here for PAS+OBJ wrappers) and unblocked
     cells stay yellow.
     """
     from tpdecomp.cli import _bundle_table, _hue_esc, _BLOCKED_HUE_INDEX
@@ -11683,8 +11691,7 @@ def test_bundle_table_link_colors(capsys):
     Equal linked/orig sizes read green, differing red;
     zero diffs green, nonzero red; fully held relocs green,
     dropped red. Missing link data stays yellow, like the
-    filename rule (green only on zero diffs) and the
-    native-100.0 rule.
+    filename fallback and the native-100.0 rule.
     """
     from tpdecomp.cli import (_BLOCKED_HUE_INDEX, _CLEAN_HUE_INDEX,
                               _bundle_table, _hue_esc)
@@ -11710,11 +11717,11 @@ def test_bundle_table_full_pas_goes_green(capsys):
     Fully decompiled units paint `%pas` at the clean hue; thin
     PAS+OBJ wrappers at 100.0 keep the number yellow (no code
     actually converted) and paint their filename the same neutral
-    yellow instead of the zero-diffs green/white rule. Native
-    filenames keep the ordinary rule.
+    yellow. A native 100.0 filename with no red cells reads
+    green even without a ledger row.
     """
     from tpdecomp.cli import (_CLEAN_HUE_INDEX, _NUMBER_HUE_INDEX,
-                              _bundle_table, _hue_esc, _WHITE)
+                              _bundle_table, _hue_esc)
     from tpdecomp.ledger import LedgerRow
     files = {"TPD0F5D.PAS": "unit x;\nend.\n",
              "TPD1CDD.PAS": "unit y;\nend.\n", "TPD1CDD.OBJ": b"obj"}
@@ -11727,7 +11734,29 @@ def test_bundle_table_full_pas_goes_green(capsys):
     assert f"{yellow}100.0" in err
     assert f"{yellow}TPD1CDD.PAS" in err
     assert f"{green}TPD1CDD.PAS" not in err
-    assert f"{_WHITE}TPD0F5D.PAS" in err
+    assert f"{green}TPD0F5D.PAS" in err
+
+
+def test_bundle_table_zero_asm_paints_counts_green(capsys):
+    """Zero-asm native rows paint `pas`/`asm` green too.
+
+    A fully reconstructed unit reads done in all three
+    ratio cells; partial rows and PAS+OBJ wrappers at
+    100.0 keep their counts yellow.
+    """
+    from tpdecomp.cli import (_CLEAN_HUE_INDEX, _NUMBER_HUE_INDEX,
+                              _bundle_table, _hue_esc)
+    files = {"A.PAS": "begin\nend.\n",
+             "B.PAS": "begin\n  asm\n  end;\nend.\n",
+             "C.PAS": "unit y;\nend.\n", "C.OBJ": b"obj"}
+    _bundle_table(files, [], color=True)
+    err = capsys.readouterr().err
+    green = _hue_esc(_CLEAN_HUE_INDEX)
+    yellow = _hue_esc(_NUMBER_HUE_INDEX)
+    assert f"{green}{'2'.rjust(3)}" in err
+    assert f"{green}{'0'.rjust(3)}" in err
+    assert f"{yellow}{'2'.rjust(3)}" in err
+    assert f"{yellow}{'0'.rjust(3)}" in err
 
 
 def test_bundle_decodes_second_unit(bombki_bundle):

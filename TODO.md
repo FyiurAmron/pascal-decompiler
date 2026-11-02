@@ -6,9 +6,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ## Remaining work
 
-- ledger file column recoloring: green only for 100% pas when not PAS+OBJ,
-  red on size, diffs or reloc itself being red, white if demoted/System, yellow otherwise
-
 ### 1. OTCHLAN link identity
 
 - Converge the main-procedure and unit renderers into one path

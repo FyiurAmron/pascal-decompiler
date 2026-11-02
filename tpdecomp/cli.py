@@ -167,10 +167,12 @@ def _bundle_table(files, rows, color: bool = False,
 
     Printed only once the link behind it is done, so ratios and
     ledger rows always describe the same bundle. Columns align
-    on dynamic widths (numbers right, filenames left); ordinary
-    filenames whiten and numbers yellow exactly like _report_ratio,
-    while an OBJ-backed wrapper's filename takes the neutral number
-    yellow (it has no source grading claim).
+    on dynamic widths (numbers right, filenames left); numbers
+    yellow exactly like _report_ratio. The filename grades its
+    row: red while the size, diffs, or relocs cell itself is
+    red; green only at a 100.0 Pascal share without a PAS+OBJ
+    wrapper (a thin wrapper at 100.0 converted nothing, so it
+    never reads done); yellow otherwise.
     The size column merges orig/linked sizes as `orig / linked`
     with a single space around the slash and each side
     space-padded from the left, so the slashes align
@@ -182,10 +184,10 @@ def _bundle_table(files, rows, color: bool = False,
     blocking gate parks it; files without span data
     (programs, stubs, data units) show a dash. The `%pas` cell
     reads red for any share below 100.0 (green at 100.0 for a
-    decoded file); a demoted row stays white.
-    Standard-library shim filenames grade demotion instead of
-    byte content: red while the bundle still links the stub. A
-    demoted stdlib stub and the implicit System row paint
+    decoded file); a demoted row stays white. The `pas` and
+    `asm` cells read green together at a native 100.0 that
+    is neither PAS+OBJ nor TPU (really fully reconstructed).
+    A demoted stdlib stub and the implicit System row paint
     entirely white (cells and marker): neither carries a
     grading claim. The System shim's reloc cell inverts the
     usual rule - green at x/0, red at x/non-zero - and the
@@ -299,24 +301,22 @@ def _bundle_table(files, rows, color: bool = False,
                 else cell.rjust(widths[pos])
             if pos == 0:
                 if color:
-                    row = by_row.get(cell.strip())
-                    shim = _shim_at(files, cell.strip())
-                    if shim is not None:
-                        # A kept standard-library shim still links:
-                        # red (demoted rows took the white path).
+                    name = cell.strip()
+                    row = by_row.get(name)
+                    shim = _shim_at(files, name)
+                    system_shim = shim is not None \
+                        and shim[0] == "System"
+                    if _size_is_red(row) or _diffs_is_red(row) \
+                            or _relocs_is_red(row, system_shim):
                         painted.append(_hue_text(padded,
                                                  _BLOCKED_HUE_INDEX))
-                    elif marker.startswith("[PAS+OBJ"):
-                        # An OBJ-backed wrapper carries no source
-                        # grading claim: paint its filename the
-                        # neutral number yellow, not the green/white
-                        # diff rule.
+                    elif cells[3] == "100.0" \
+                            and not marker.startswith("[PAS+OBJ"):
+                        painted.append(_hue_text(padded,
+                                                 _CLEAN_HUE_INDEX))
+                    else:
                         painted.append(_hue_text(padded,
                                                  _NUMBER_HUE_INDEX))
-                    elif row is not None and row.content_diffs == 0:
-                        painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
-                    else:
-                        painted.append(_white(padded))
                 else:
                     painted.append(padded)
                 continue
@@ -338,6 +338,15 @@ def _bundle_table(files, rows, color: bool = False,
                 # Any partial Pascal emission reads red.
                 painted.append(_hue_text(padded, _BLOCKED_HUE_INDEX))
                 continue
+            elif pos in (1, 2) and cells[2] == "0" \
+                    and cells[3] == "100.0" \
+                    and not marker.startswith("[PAS+OBJ") \
+                    and not cells[0].strip().endswith(".TPU"):
+                # Really fully reconstructed: zero asm left in
+                # native source (a PAS+OBJ wrapper or TPU row
+                # never reads done).
+                painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
+                continue
             else:
                 row = by_row.get(cells[0].strip())
                 if row is not None and pos == size_i \
@@ -346,7 +355,7 @@ def _bundle_table(files, rows, color: bool = False,
                     painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
                     continue
                 if row is not None and pos == size_i \
-                        and row.orig_size is not None:
+                        and _size_is_red(row):
                     painted.append(_hue_text(padded, _BLOCKED_HUE_INDEX))
                     continue
                 if row is not None and pos == diffs_i:
@@ -354,13 +363,15 @@ def _bundle_table(files, rows, color: bool = False,
                         painted.append(
                             _hue_text(padded, _CLEAN_HUE_INDEX))
                         continue
-                    if row.content_diffs is not None:
+                    if _diffs_is_red(row):
                         painted.append(
                             _hue_text(padded, _BLOCKED_HUE_INDEX))
                         continue
                 if row is not None and pos == relocs_i:
                     shim = _shim_at(files, cells[0].strip())
-                    if shim is not None and shim[0] == "System":
+                    system_shim = shim is not None \
+                        and shim[0] == "System"
+                    if system_shim:
                         # Inverted for the System shim: green at
                         # x/0 (the stub stays out of the link),
                         # red while the link still pulls it in.
@@ -378,7 +389,7 @@ def _bundle_table(files, rows, color: bool = False,
                         painted.append(_hue_text(padded,
                                                  _CLEAN_HUE_INDEX))
                         continue
-                    else:
+                    elif _relocs_is_red(row):
                         painted.append(_hue_text(padded,
                                                  _BLOCKED_HUE_INDEX))
                         continue
@@ -418,6 +429,34 @@ def _white_row(files, row, filename: str) -> bool:
         return True
     return (row is not None and row.orig_size is None
             and filename.lower() == "system")
+
+
+def _size_is_red(row) -> bool:
+    """Size cell paints red: orig known and links different."""
+    return (row is not None and row.orig_size is not None
+            and row.orig_size != row.linked_size)
+
+
+def _diffs_is_red(row) -> bool:
+    """Diffs cell paints red: a known nonzero count."""
+    return (row is not None and row.content_diffs is not None
+            and row.content_diffs != 0)
+
+
+def _relocs_is_red(row, system_shim: bool = False) -> bool:
+    """Relocs cell paints red: tally dropped (System inverted).
+
+    The System shim inverts the usual rule (green at x/0,
+    red while the link still pulls it in); a row with no
+    tally on either side stays neutral.
+    """
+    if row is None:
+        return False
+    if system_shim:
+        return row.new_relocs != 0
+    if row.orig_relocs is None and row.new_relocs is None:
+        return False
+    return row.orig_relocs != row.new_relocs
 
 
 def _report_byte_perfect(original: bytes, rebuilt: bytes,

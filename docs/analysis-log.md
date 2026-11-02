@@ -2398,6 +2398,31 @@ Low branch (its ledger is all-exact: 1BAE 7/7, Crt 4/4).
 Both mains byte-identical before/after, both bundle
 links green, static suite 488 passed.
 
+## 2026-11-02 - Ledger filename grades its row, not zero diffs
+
+The file column now reports row state: red while the size,
+diffs, or relocs cell itself is red; green only at a 100.0
+Pascal share without a PAS+OBJ wrapper; yellow otherwise.
+Demoted stubs and the implicit System row keep the white
+path (checked first, overriding everything). The old rule
+painted any kept stdlib shim red and any zero-diff file
+green, so a 4.6%-Pascal main with exact bytes read done;
+now BOMBKI's main reads yellow while its three fully
+converted units (0F5D, 129D, 1BC4) read green, and a thin
+PAS+OBJ wrapper at 100.0 stays yellow - it converted
+nothing. One shared `_size_is_red`/`_diffs_is_red`/
+`_relocs_is_red` predicate set drives both the filename
+and its cells (System shim inversion included), so the
+two cannot drift; the red cell branches were switched to
+the same predicates case-by-case with no behavior change.
+Pty-eyeballed on all three corpora: DIGIWARR's kept
+System shim (1A34) reads red-on-red at 7/7 relocs, its
+demoted Dos stub and System read white, minted TPU rows
+read yellow; OTCHLAN's row-less native TPDLOW reads green
+at 100.0. `--only-main` is untouched by construction
+(`_bundle_table` runs only on the bundle path) and
+BOMBKI still links byte-perfect; static suite 489 passed.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins
