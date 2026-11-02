@@ -365,6 +365,12 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                     return None
                 type_name, _ = got
                 type_name = f"^{type_name}"
+        elif kind == "pad":
+            # The ds:0050h base pad (see reconstruct's
+            # _emit_var_section twin): storage only, never
+            # named, so no statement can resolve through it.
+            name = f"P{offset:04X}"
+            type_name = "Word"
         else:
             name = f"B{offset:04X}" if kind != "filler" else f"F{offset:04X}"
             if kind in ("byte", "shortint"):
@@ -414,6 +420,11 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                     fields.append(f"  {name}: {type_name};"
                                   + note(f"{{ unreferenced gap at"
                                          f" ds:{offset:04X}h{suffix} }}"))
+            elif kind == "pad":
+                fields.append(f"  {name}: {type_name};"
+                              + note("{ pads TPC's ds:0050h base to"
+                                     " ds:0052h when no transfer"
+                                     " is visible }"))
             else:
                 fields.append(f"  {name}: {type_name};"
                               + note(f"{{ ds:{offset:04X}h }}"))
@@ -14868,6 +14879,7 @@ def reconstruct_linked_unit(
         extra_entries: Optional[Dict[int, str]] = None,
         absolute_cells: Optional[Dict[int, Tuple[str, str]]] = None,
         absolute_lines: Sequence[str] = (),
+        pad_base: bool = False,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -15069,6 +15081,16 @@ def reconstruct_linked_unit(
     else:
         block_items = carved_items
         fields_base = 0x52
+    if pad_base and fields_base == 0x52 and block_items:
+        # No emitted source in the bundle performs a live
+        # Read/Write transfer, so TPC links this block at
+        # ds:0050h, not the original ds:0052h (see
+        # reconstruct._visible_file_io): declare the pad
+        # word the main path uses so every cell keeps its
+        # measured offset. The caller makes the bundle-wide
+        # call; the name maps below stay on the 0052h base.
+        block_items = [("pad", 0x50, 2)] + list(block_items)
+        fields_base = 0x50
     block_record = _global_record(block_items, base=fields_base,
                                   skip=skip_vars,
                                   pointer_layouts=layouts,

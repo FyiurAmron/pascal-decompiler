@@ -11780,6 +11780,21 @@ def _span_insns(data: bytes, mz, paragraph: int) -> List[List[Insn]]:
     return out
 
 
+_FILE_CALL = re.compile(r"\b(read|readln|write|writeln)\s*[(;]",
+                        re.IGNORECASE)
+_DEAD_POOL = re.compile(r"^\s*if False then\b", re.IGNORECASE)
+
+
+def _file_io_stmt(text: str) -> bool:
+    """One emitted line performs a live Read/Write transfer.
+
+    The dead literal-pooling idiom (`if False then Write(...)`)
+    does not count: TPC emits no transfer for it and the base
+    stays low (probes/py/database_probe.py DBF).
+    """
+    return bool(_FILE_CALL.search(text)) and not _DEAD_POOL.match(text)
+
+
 def _visible_file_io(pre_groups: List[List[_Line]],
                       body_groups: List[List[_Line]]) -> bool:
     """Do the emitted Pascal statements transfer file data?
@@ -11788,18 +11803,37 @@ def _visible_file_io(pre_groups: List[List[_Line]],
     hidden in asm/db it uses ds:0050h, and every named variable
     resolves 2 bytes low (numeric addresses are unaffected, which
     is why the all-asm output never noticed). Only the transfer
-    statements (Read/Write) reserve the two bytes (probes in
-    build/tmp/base{,2,3}_probe.py: WriteLn to Output or a file
-    and ReadLn flip the base; Assign/Reset/Rewrite/Close/Append/
-    Erase/Rename and bare declarations do not). Native transfer
+    statements (Read/Write) reserve the two bytes
+    (probes/py/database_probe.py: a live Write/ReadLn flips the
+    base in main or in a uses-unit; Assign/Reset/Rewrite and
+    bare Text declarations do not). Native transfer
     statements make the base native, so the pad below is omitted
     when the converted calls are emitted.
     """
-    file_call = re.compile(r"\b(read|readln|write|writeln)\s*\(",
-                           re.IGNORECASE)
-    return any(file_call.search(line.text)
+    return any(_file_io_stmt(line.text)
                for group in pre_groups + body_groups
                for line in group if line.stmt)
+
+
+def visible_file_io_text(text: str) -> bool:
+    """`_visible_file_io` over one rendered source text.
+
+    BASM blocks are skipped (their lines cannot transfer);
+    everything else follows the same per-line rule.
+    """
+    in_asm = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not in_asm and re.match(r"asm\b", stripped, re.IGNORECASE):
+            in_asm = True
+            continue
+        if in_asm:
+            if stripped.lower() == "end;":
+                in_asm = False
+            continue
+        if _file_io_stmt(line):
+            return True
+    return False
 
 
 _ASM_OPEN = re.compile(r"^\s*asm\b", re.IGNORECASE)

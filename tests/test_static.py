@@ -244,6 +244,52 @@ def test_tpu_repoint_init():
     assert repoint_init(b"not a tpu", "B") is None
 
 
+def test_visible_file_io_text():
+    """Live Read/Write transfers flip the ds:0050h/0052h base.
+
+    Only a live transfer reserves TPC's two bytes
+    (probes/py/database_probe.py): Assign, bare Text
+    declarations, BASM-passed helper calls, and the dead
+    `if False then Write(...)` literal-pooling idiom do not.
+    """
+    from tpdecomp.reconstruct import visible_file_io_text
+    assert visible_file_io_text("begin\n  Write('x');\nend.\n")
+    assert visible_file_io_text("begin\n  ReadLn;\nend.\n")
+    assert not visible_file_io_text(
+        "begin\n  if False then Write('x');\nend.\n")
+    assert not visible_file_io_text(
+        "begin\n  Assign(F, 'x');\n  Rewrite(F);\nend.\n")
+    assert not visible_file_io_text(
+        "begin\n  asm\n    call Write\n  end;\nend.\n")
+
+
+def test_global_record_pad_item():
+    """The ds:0050h pad declares storage without a name entry."""
+    from tpdecomp.unit_reconstruct import _global_record
+    got = _global_record(
+        [("pad", 0x50, 2), ("word", 0x52, 2)], base=0x50)
+    assert got is not None
+    fields, names, size = got
+    assert fields[0].startswith("  P0050: Word;")
+    assert 0x50 not in names and names[0x52] == ("G0052", "word")
+    assert size == 4
+
+
+def test_digiwarr_data_base_pad(digiwarr_bundle):
+    """DIGIWARR's record host declares the ds:0050h pad word.
+
+    No emitted DIGIWARR source performs a live Read/Write
+    (stdio transfers stay BASM helper calls), so TPC would
+    link the synthetic record at ds:0050h, 2 bytes below
+    every measured cell. The owner whose block opens at
+    0052h re-renders with the pad (bundle MAP: all 221
+    name-encoded cells land on their offsets).
+    """
+    unit = digiwarr_bundle["TPD0BB0.PAS"]
+    assert "  P0050: Word;" in unit
+    assert unit.index("P0050: Word;") < unit.index("F0052:")
+
+
 def test_digiwarr_verbatim_wrappers_mark_init_entry(digiwarr_bundle):
     """Verbatim units mark their init public for TPU minting.
 

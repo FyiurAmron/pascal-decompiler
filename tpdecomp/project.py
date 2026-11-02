@@ -18,7 +18,7 @@ from .reconstruct import (_collect_ds_refs, _integer_refs, _pascal_ident,
                           _undeclared_data, _unsigned_word_refs, _var_items,
                           _verified_code, analyse, drop_padding_from_sources,
                           reconstruct, set_source_context,
-                          set_standard_files)
+                          set_standard_files, visible_file_io_text)
 from .segments import (analyse_unit, proc_name, qualify_segments,
                        unit_init_entries)
 from .stockunits import (PatchedUnit, identify_stock_unit,
@@ -3176,6 +3176,62 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         unit_sources[low_unit_name + ".PAS"] = low_unit_source
     unit_sources = {stem: _fold_long_headers(source)
                     for stem, source in unit_sources.items()}
+    # ds:0050h/0052h base pad for a unit-declared record (the
+    # main path pads its own var section the same way, see
+    # reconstruct._visible_file_io): the original program
+    # data starts at 0052h, but if no emitted source performs
+    # a live Read/Write transfer TPC links the record at
+    # 0050h and every cell lands 2 bytes low. The decision is
+    # bundle-wide, so it lands here, after every source is
+    # rendered: re-render the one owner whose block opens at
+    # 0052h with the pad word declared, and keep the result
+    # only when nothing but the pad line moved.
+    if refined_items and min(off for _, off, _ in refined_items) == 0x52 \
+            and not any(visible_file_io_text(text) for text in
+                        list(unit_sources.values()) + [main_source]):
+        owners = [para for para in decoded_units
+                  if re.search(r"(?m)^  [A-Z]0052:",
+                                unit_sources.get(
+                                    code_units[para][0] + ".PAS", ""))]
+        if len(owners) == 1:
+            para = owners[0]
+            stem = code_units[para][0] + ".PAS"
+            deps, ideps, prefix_parts, sys_cells, sys_lines = \
+                preps[para] if para in preps else _decode_prep(para)
+            padded = reconstruct_linked_unit(
+                data, para, code_units[para][0], deps,
+                code_units, unit_entries, refined_items,
+                globals_host=None if prefix_parts is not None
+                else host_name,
+                name_prefix=_make_name_prefix(
+                    prefix_parts[0], code_units, prefix_parts[1],
+                    para) if prefix_parts is not None else None,
+                sigs=seg_sigs,
+                skip_vars=unit_skip_vars, interface_deps=ideps,
+                pointer_layouts=pointer_layouts,
+                string_caps=string_caps,
+                table_layouts=table_layouts,
+                record_layouts=record_layouts,
+                file_offsets=file_offsets,
+                cross_ifaces=recovered_ifaces,
+                fields_range=_fields_range(para),
+                dep_paras=frozenset(dependencies.get(para, ())),
+                low_unit=low_unit_name
+                if low_tables_by_para.get(para) else None,
+                extra_entries=source_extras(para) or None,
+                absolute_cells=sys_cells or None,
+                absolute_lines=sys_lines,
+                pad_base=True)
+            if padded is not None:
+                new_text = _fold_long_headers(padded.source)
+                stripped = [ln for ln in new_text.splitlines()
+                            if "P0050: Word;" not in ln]
+                if stripped == unit_sources[stem].splitlines():
+                    decoded_units[para] = padded
+                    unit_sources[stem] = new_text
+                    if progress is not None:
+                        progress("  var: ds:0050h pad in "
+                                 + code_units[para][0])
     aliases, main_source = _alias_unit_base_publics(
         unit_sources, main_source, decoded_units, unit_entries,
         code_units, segment_relocations, allow_rewrite=True)
