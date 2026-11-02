@@ -2328,6 +2328,28 @@ passed, BOMBKI bundle reproduction green (it pins the
 file_assign fixture set). Smoke (this machine, JOBS=1):
 BOMBKI 4.6s, OTCHLAN 9.7s.
 
+## 2026-11-02 - DIGIWARR main and 174C byte-perfect via interrupt DS reload
+
+TPD174C's 689 diffs plus its extra reloc, and all 5 main
+diffs, were one duplicated 5-byte pair: P27F9's
+`interrupt` prologue. TPC regenerates `mov ax, seg ;
+mov ds, ax` right after `mov bp, sp` for every interrupt
+procedure - the extended interruptframe probe pins it on
+both toolchains with (HANDLER) and without (HANDLER2, no
+global references) data access - while the splitter kept
+the original's pair as BASM (`mov ax, seg G03B8`), so the
+linked handler carried it twice and everything after
+shifted +5. `_split_interrupt_span_shell` now drops a
+relocated data-paragraph `mov ax` plus `mov ds, ax` right
+after the frame setup (an unrelocated, foreign-segment, or
+non-DS pair stays; static test pins all four). Ledger (TPC
+7.01): main 5984->5984 0 diffs 233/233, TPD174C
+11056->11056 0 diffs 111/111; P23CB's clamped copy is
+consumed once and regenerates once (the 0x23EB region is
+clean). BOMBKI/OTCHLAN `--only-main` byte-identical
+before/after, static suite 487 passed, both bundle
+reproduction tests green.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

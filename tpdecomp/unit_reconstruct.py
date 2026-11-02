@@ -13773,14 +13773,20 @@ def _split_raw_span_shell(full: List[Insn], start: int, end: int
     return "assembler", full[:-1]
 
 
-def _split_interrupt_span_shell(full: List[Insn], start: int, end: int
+def _split_interrupt_span_shell(full: List[Insn], start: int, end: int,
+                                data_para: int
                                 ) -> Optional[Tuple[str, List[Insn]]]:
     """An `interrupt;` shell around an all-`asm` body, or None.
 
-    TPC regenerates the register saves, frame, restores, and `iret`
-    from the `interrupt` header itself
-    (probes/py/interruptframe_probe.py, both toolchains), so the
-    emitted body is only the operations between the shells.
+    TPC regenerates the register saves, frame, DS reload,
+    restores, and `iret` from the `interrupt` header itself
+    (probes/py/interruptframe_probe.py, both toolchains -
+    the `mov ax, seg ; mov ds, ax` pair follows `mov bp, sp`
+    even with no global references), so the emitted body is
+    only the operations between the shells. A relocated
+    `mov ax` naming the data paragraph plus `mov ds, ax`
+    right after the frame setup drops with the head;
+    anything else stays.
     """
     if len(full) < len(_INTERRUPT_SHELL_HEAD) + \
             len(_INTERRUPT_SHELL_TAIL) + 1:
@@ -13793,8 +13799,15 @@ def _split_interrupt_span_shell(full: List[Insn], start: int, end: int
         return None
     if not _contiguous_shell(full, start, end):
         return None
-    return "interrupt", full[len(_INTERRUPT_SHELL_HEAD):
-                              -len(_INTERRUPT_SHELL_TAIL)]
+    body = full[len(_INTERRUPT_SHELL_HEAD):-len(_INTERRUPT_SHELL_TAIL)]
+    if len(body) >= 3:
+        load, loadds = body[0], body[1]
+        if load.mnemonic == "mov" and load.raw[:1] == b"\xb8" \
+                and len(load.raw) == 3 and load.reloc \
+                and int.from_bytes(load.raw[1:3], "little") == data_para \
+                and loadds.raw == b"\x8e\xd8" and not loadds.reloc:
+            body = body[2:]
+    return "interrupt", body
 
 
 def _segment_data_symbol(variables: Dict[int, Tuple[str, str]]
@@ -15561,7 +15574,8 @@ def reconstruct_linked_unit(
                                  near=True)
         if shell is None:
             special = _split_raw_span_shell(full, start, end) \
-                or _split_interrupt_span_shell(full, start, end)
+                or _split_interrupt_span_shell(full, start, end,
+                                               data_para)
             if special is not None:
                 kind, body = special
                 special_shells[start] = (kind, body)

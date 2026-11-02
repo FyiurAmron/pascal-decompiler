@@ -94,13 +94,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 3. DIGIWARR (286 codegen) follow-ups
 
-- Close DIGIWARR's remaining content diffs: main has 5
-  (all `lcall 0x174c` targets shifted +5 by TPD174C's P23CB
-  clamped-prologue double-emit at 0x23EB), TPD174C is 689
-  with one extra reloc, _TPD1A11 (Dos) has 2, TPD1A34 is 2
-  relocs short. TPD0BB0 is byte-perfect (P05B9's 4th param
-  proven by the original `leave; ret 8`; P0A7C's Assign
-  mistarget fixed by the stock-corroborated 37-byte
+- Close DIGIWARR's remaining content diffs: _TPD1A11
+  (Dos) has 2, TPD1A34 is 2 relocs short. Main, TPD0BB0,
+  TPD174C, TPD19FF, TPD1A2A are byte-perfect (P27F9's
+  interrupt DS reload dropped with the shell; P05B9's 4th
+  param proven by the original `leave; ret 8`; P0A7C's
+  Assign mistarget fixed by the stock-corroborated 37-byte
   file_assign fingerprint). RTL-naming conversions still
   want a stock-offset safety gate (_SpanCtx.rtl_safe is
   plumbed but no sound static predicate sets it yet);

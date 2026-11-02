@@ -178,6 +178,63 @@ def test_digiwarr_interrupt_handler_splits_span(digiwarr_data):
     assert (0x28B0, 0x28F4) in analysis.spans
 
 
+def test_interrupt_shell_drops_regenerated_ds_reload():
+    """An interrupt shell drops TPC's DS reload with the head.
+
+    TPC regenerates `mov ax, seg ; mov ds, ax` right after
+    `mov bp, sp` for every `interrupt` procedure (probe
+    INTERRUPTFRAME, HANDLER2 has no global references), so
+    the splitter drops a relocated data-paragraph load plus
+    `mov ds, ax` there; anything else stays (an unrelocated
+    or foreign-segment load, or a non-DS store, is real
+    body code - game 174C P27F9 doubled the pair before).
+    """
+    from tpdecomp.unit_reconstruct import _split_interrupt_span_shell
+    head = [(b"\x50", "push", "ax"), (b"\x53", "push", "bx"),
+            (b"\x51", "push", "cx"), (b"\x52", "push", "dx"),
+            (b"\x56", "push", "si"), (b"\x57", "push", "di"),
+            (b"\x1e", "push", "ds"), (b"\x06", "push", "es"),
+            (b"\x55", "push", "bp"), (b"\x89\xe5", "mov", "bp, sp")]
+    tail = [(b"\xc9", "leave", ""), (b"\x07", "pop", "es"),
+            (b"\x1f", "pop", "ds"), (b"\x5f", "pop", "di"),
+            (b"\x5e", "pop", "si"), (b"\x5a", "pop", "dx"),
+            (b"\x59", "pop", "cx"), (b"\x5b", "pop", "bx"),
+            (b"\x58", "pop", "ax"), (b"\xcf", "iret", "")]
+    body = [(b"\x90", "nop", "")]
+
+    def build(pair):
+        insns = []
+        addr = 0
+        for raw, mnemonic, op_str in head + pair + body + tail:
+            insns.append(Insn(addr, raw, mnemonic, op_str))
+            addr += len(raw)
+        return insns, addr
+
+    load = [(b"\xb8\x02\x1c", "mov", "ax, 0x1c02"),
+            (b"\x8e\xd8", "mov", "ds, ax")]
+    full, end = build(load)
+    full[10].reloc = True
+    kind, kept = _split_interrupt_span_shell(full, 0, end, 0x1C02)
+    assert kind == "interrupt"
+    assert [i.text for i in kept] == ["nop"]
+    full, end = build(load)
+    kind, kept = _split_interrupt_span_shell(full, 0, end, 0x1C02)
+    assert [i.text for i in kept] == ["mov ax, 0x1c02", "mov ds, ax",
+                                      "nop"]
+    full, end = build(load)
+    full[10].reloc = True
+    kind, kept = _split_interrupt_span_shell(full, 0, end, 0x1C56)
+    assert [i.text for i in kept] == ["mov ax, 0x1c02", "mov ds, ax",
+                                      "nop"]
+    other = [(b"\xb8\x02\x1c", "mov", "ax, 0x1c02"),
+             (b"\x8e\xc0", "mov", "es, ax")]
+    full, end = build(other)
+    full[10].reloc = True
+    kind, kept = _split_interrupt_span_shell(full, 0, end, 0x1C02)
+    assert [i.text for i in kept] == ["mov ax, 0x1c02", "mov es, ax",
+                                      "nop"]
+
+
 def test_digiwarr_unit_refs_survive_degenerate_span(digiwarr_data):
     """A frameless-middle span does not blank a unit's data refs.
 
