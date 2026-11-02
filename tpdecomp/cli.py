@@ -215,6 +215,8 @@ def _bundle_table(files, rows, color: bool = False,
             reloc_o_w = max(reloc_o_w, len(_cell(row.orig_relocs)))
             reloc_n_w = max(reloc_n_w, len(_cell(row.new_relocs)))
         hit = (census or {}).get(filename)
+        if hit is None and filename.endswith(".TPU"):
+            hit = (census or {}).get(filename[:-4] + ".PAS")
         if hit is not None:
             spans_c_w = max(spans_c_w, len(str(hit[0])))
             spans_t_w = max(spans_t_w, len(str(hit[1])))
@@ -245,6 +247,10 @@ def _bundle_table(files, rows, color: bool = False,
                 reloc_cell,
             ]
         hit = census.get(filename)
+        if hit is None and filename.endswith(".TPU"):
+            # Census keys are PAS names; a minted TPU carries
+            # its wrapper's census.
+            hit = census.get(filename[:-4] + ".PAS")
         if hit is None:
             spans = "-"
         else:
@@ -447,9 +453,12 @@ def _object_marker(files, filename: str) -> str:
     """
     from .ledger import patch_tag_name, tpu_side_text
     if filename.endswith(".TPU") and isinstance(files.get(filename), bytes):
-        tag = patch_tag_name(tpu_side_text(files, filename[:-4]))
+        side = tpu_side_text(files, filename[:-4])
+        tag = patch_tag_name(side)
         if tag is not None:
             return f"[TPU == {tag} patch]"
+        if "tpdecomp init-entry:" in side:
+            return "[TPU: init]"
         return "[TPU]"
     if filename.endswith(".PAS") and filename[:-4] + ".OBJ" in files:
         name = doc_only_name(files[filename])

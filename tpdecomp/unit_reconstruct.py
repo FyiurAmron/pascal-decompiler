@@ -346,19 +346,25 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
             type_name = f"array[{lo}..{count - 1 + lo}] of {type_name}"
         elif kind == "pointer":
             # A carved far-pointer cell renders through its
-            # layout's type (see pointer_type_decl): rows
-            # decline without one, so an untyped pointer never
-            # names an access.
+            # layout's type when fields are evidenced (see
+            # pointer_type_decl). With no layout it declares
+            # as untyped `Pointer` - the same 4 even-aligned
+            # bytes (probes/py/ptrplain_probe.py, and the
+            # table fallback above) - and rows needing
+            # pointee fields decline for lack of a layout as
+            # before. Mere far-pointer evidence (refine) must
+            # not strand the whole block.
             layout = (pointer_layouts or {}).get(offset)
-            if layout is None:
-                return None
-            got = pointer_type_decl(offset, layout)
-            if got is None:
-                return None
-            type_name, _ = got
             name = f"G{offset:04X}"
             names[offset] = (name, kind)
-            type_name = f"^{type_name}"
+            if layout is None:
+                type_name = "Pointer"
+            else:
+                got = pointer_type_decl(offset, layout)
+                if got is None:
+                    return None
+                type_name, _ = got
+                type_name = f"^{type_name}"
         else:
             name = f"B{offset:04X}" if kind != "filler" else f"F{offset:04X}"
             if kind in ("byte", "shortint"):
@@ -496,7 +502,8 @@ def _raw_db(ins: Insn) -> str:
 def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
                unit_entries: Dict[int, Dict[int, str]], system_seg: Optional[int],
                pascal_labels: Optional[Dict[int, str]] = None,
-               proc_starts: Optional[FrozenSet[int]] = None
+               proc_starts: Optional[FrozenSet[int]] = None,
+               own_para: Optional[int] = None
                ) -> List[_Line]:
     """One BASM statement as identity-bearing lines.
 
@@ -554,7 +561,10 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
         if target is None or target not in proc_starts \
                 or target in rendered:
             return None
-        return f"call near ptr P{target:04X}"
+        name = unit_entries.get(own_para, {}).get(
+            target, f"P{target:04X}") if own_para is not None \
+            else f"P{target:04X}"
+        return f"call near ptr {name}"
 
     def rendered_line(ins: Insn) -> _Line:
         return _Line("    " + basm(ins, rendered, system_seg,
@@ -732,6 +742,19 @@ class _SpanCtx:
     # compiles under `{$V-}` (probe varstrrelax_probe.py),
     # so the file emitter carries the directive when any
     # conversion recorded one.
+
+    def own_name(self, target: int) -> str:
+        """Declared name of a same-unit span start.
+
+        Link-unique entry renames (project._entry_renames)
+        suffix colliding P-names per unit; the declaration
+        and every same-unit call must spell the renamed
+        form, or the call resolves to another unit's
+        same-offset entry. Unrenamed/private spans keep
+        the plain P-name the emitter declares.
+        """
+        return self.entries.get(self.paragraph, {}).get(
+            target, f"P{target:04X}")
 
 
 @dataclass
@@ -1813,7 +1836,7 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                 if text is None:
                     return None
                 items.append(text)
-            args.append(f"P{target:04X}({', '.join(items)})")
+            args.append(f"{ctx.own_name(target)}({', '.join(items)})")
         elif kind == "table":
             text = _table_source_text(ctx, group)
             if text is None:
@@ -3330,7 +3353,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     else 1
             else:
                 cursor += 3
-        right = f"P{target:04X}({', '.join(texts)})"
+        right = f"{ctx.own_name(target)}({', '.join(texts)})"
         stop = take(pos, byte_length)
         if stop is None:
             return "next"
@@ -4321,7 +4344,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                         return "next"
                     texts.append(text)
                 rendered.append(
-                    f"P{callee:04X}({', '.join(texts)})")
+                    f"{ctx.own_name(callee)}({', '.join(texts)})")
             elif part[0] == "table":
                 text = _table_source_text(ctx, part)
                 if text is None:
@@ -4357,7 +4380,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if text is None:
                 return "next"
             texts.append(text)
-        statement = f"  P{target:04X}({', '.join(texts)});"
+        statement = f"  {ctx.own_name(target)}({', '.join(texts)});"
         if len(statement) > _STATEMENT_CAP:
             return "next"
         stop_pos = _adv_chain(instructions, call_pos, call_len)
@@ -4409,7 +4432,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             callee = ctx.cross_names.get((seg, off))
         else:
             slots = ctx.params.get(target)
-            callee = f"P{target:04X}"
+            callee = ctx.own_name(target)
         if slots is None or callee is None:
             return "next"
         declarable = [s for s in slots
@@ -4538,7 +4561,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             callee = ctx.cross_names.get((seg, off))
         else:
             slots = ctx.params.get(target)
-            callee = f"P{target:04X}"
+            callee = ctx.own_name(target)
         if slots is None or callee is None:
             return "next"
         declarable = [s for s in slots
@@ -4870,11 +4893,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                         return "next"
                     texts.append(text)
                 rendered.append(
-                    f"P{target:04X}({', '.join(texts)})")
+                    f"{ctx.own_name(target)}({', '.join(texts)})")
             elif part[0] == "call":
                 _, target, texts = part
                 rendered.append(
-                    f"P{target:04X}({', '.join(texts)})")
+                    f"{ctx.own_name(target)}({', '.join(texts)})")
             elif part[0] == "table":
                 text = _table_source_text(ctx, part)
                 if text is None:
@@ -5946,7 +5969,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                         break
                 else:
                     return "next"
-                dest = f"P{span:04X}"
+                dest = ctx.own_name(span)
         else:
             resolved = _frame_string(dst)
             if resolved is None:
@@ -6213,7 +6236,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             observed = ctx.entries.get(ctx.paragraph, {})
             if target not in observed and target >= ctx.body_start - 3:
                 return "next"
-            name = f"P{target:04X}"
+            name = ctx.own_name(target)
         elif callee[0] == "far":
             seg, off = callee[1], callee[2]
             if seg == ctx.paragraph:
@@ -6222,7 +6245,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 if off not in ctx.entries.get(ctx.paragraph, {}) \
                         and off >= ctx.body_start - 3:
                     return "next"
-                name = f"P{off:04X}"
+                name = ctx.own_name(off)
             else:
                 key = (seg, off)
                 slots = ctx.cross_slots.get(key)
@@ -6332,7 +6355,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 observed = ctx.entries.get(ctx.paragraph, {})
                 if target not in observed and target >= ctx.body_start - 3:
                     return "next"
-                call_name = f"P{target:04X}"
+                call_name = ctx.own_name(target)
             elif callee[0] == "far":
                 seg, off = callee[1], callee[2]
                 if seg == ctx.paragraph:
@@ -6341,7 +6364,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     if off not in ctx.entries.get(ctx.paragraph, {}) \
                             and off >= ctx.body_start - 3:
                         return "next"
-                    call_name = f"P{off:04X}"
+                    call_name = ctx.own_name(off)
                 else:
                     key = (seg, off)
                     slots = ctx.cross_slots.get(key)
@@ -8305,7 +8328,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 back -= 1
             if back != pos - 1:
                 return "next"
-            statement = f"  P{target:04X}({base});"
+            statement = f"  {ctx.own_name(target)}({base});"
             stop = take(pos, push_len + len(call.raw))
             if stop is None:
                 return "next"
@@ -9343,7 +9366,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         observed = ctx.entries.get(ctx.paragraph, {})
         if target not in observed and target >= ctx.body_start - 3:
             return "abort"
-        statement = f"  P{target:04X};"
+        statement = f"  {ctx.own_name(target)};"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
@@ -9378,7 +9401,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             crossed = (seg, off)
         else:
             slots = ctx.params.get(target)
-            callee = f"P{target:04X}"
+            callee = ctx.own_name(target)
             result = ctx.results.get(target)
             observed = ctx.entries.get(ctx.paragraph, {})
             if slots is None or result != "Boolean" \
@@ -9681,7 +9704,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             slots = ctx.params.get(target)
             if slots is None:
                 return "next"
-            callee = f"P{target:04X}"
+            callee = ctx.own_name(target)
         declarable = [s for s in slots
                       if not s.is_link and not s.is_result]
         stop = take(pos, byte_length)
@@ -10689,7 +10712,8 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
             source_ids.extend(_asm_block(asm_run, ctx.code_units,
                                             ctx.own_entries, ctx.system_seg,
                                             pascal_labels,
-                                            frozenset(ctx.spans)))
+                                            frozenset(ctx.spans),
+                                            own_para=ctx.paragraph))
             asm_run.clear()
 
     def emit_range(lo: int, hi: int) -> bool:
@@ -11173,7 +11197,9 @@ def scan_pre_entry_spans(
         key = (seg, off)
         cross_slots[key] = tuple(callee_slots)
         crossed_bytes[(seg << 16) | off] = argwords * 2
-        cross_names[key] = f"{(code_units or {})[seg][0]}.P{off:04X}"
+        cross_names[key] = (f"{(code_units or {})[seg][0]}."
+                            + (unit_entries or {}).get(seg, {}).get(
+                                off, f"P{off:04X}"))
         if cross_result is not None:
             cross_results[key] = cross_result
     # Near shells (see _split_span_shell): the check pair drops
@@ -14971,11 +14997,12 @@ def reconstruct_linked_unit(
     if name_prefix is None or fields_range is not None:
         emitted_type_names: Set[str] = set()
         for kind, off, size in carved_items:
-            # Pointer cells carve with their layouts (see
-            # sweep_pointer_fields): a layout-less pointer fails
-            # closed here exactly as in
-            # _global_record below, so the declaration can never
-            # dangle.
+            # Layout-backed pointer cells declare their
+            # pointee types here (see sweep_pointer_fields);
+            # a layout-less cell declares as untyped
+            # `Pointer` in _global_record and needs no type
+            # lines. A present-but-undeclinable layout still
+            # fails closed.
             if kind != "pointer":
                 continue
             if fields_range is not None and not (
@@ -14983,8 +15010,9 @@ def reconstruct_linked_unit(
                     and off + size <= fields_range[1]):
                 continue
             layout = layouts.get(off)
-            got = pointer_type_decl(off, layout) \
-                if layout is not None else None
+            if layout is None:
+                continue
+            got = pointer_type_decl(off, layout)
             if got is None:
                 note_span(None, "layouts")
                 return None
@@ -15164,7 +15192,9 @@ def reconstruct_linked_unit(
             key = (seg, off)
             cross_slots[key] = tuple(callee_slots)
             cross_bytes[(seg << 16) | off] = argwords * 2
-            cross_names[key] = f"{code_units[seg][0]}.P{off:04X}"
+            cross_names[key] = (f"{code_units[seg][0]}."
+                                + unit_entries.get(seg, {}).get(
+                                    off, f"P{off:04X}"))
             if cross_result is not None:
                 cross_results[key] = cross_result
 
@@ -15175,13 +15205,12 @@ def reconstruct_linked_unit(
     headers: List[str] = []
     functs: List[Optional[str]] = []
     var_sections: List[List[Tuple[str, str, int]]] = []
-    gplus_flags: List[bool] = []
     gplus_of: Dict[int, bool] = {}
 
     def partial_fallback(procedure: str, insns: Sequence[Insn],
                          needs: bool = False,
-                         slots: Optional[Tuple[ParamSlot, ...]] = None,
-                         gplus: bool = False) -> None:
+                         slots: Optional[Tuple[ParamSlot, ...]] = None
+                         ) -> None:
         # Audit BASM body for a failed span in partial mode,
         # aligned with the success-path lists. Recovered slots
         # still name the interface (the BASM addresses stack
@@ -15189,7 +15218,7 @@ def reconstruct_linked_unit(
         # against a matching declaration.
         lines = [line.text for line in _asm_block(
             list(insns), code_units, unit_entries, system_seg,
-            proc_starts=frozenset(starts))]
+            proc_starts=frozenset(starts), own_para=paragraph)]
         procedures.append(procedure)
         headers.append(param_decl_text(slots) if slots is not None else "")
         functs.append(_result_decl_text(slots, insns)
@@ -15197,7 +15226,6 @@ def reconstruct_linked_unit(
         var_sections.append([])
         bodies.append((lines, {}))
         needs_check.append(needs)
-        gplus_flags.append(gplus)
         for start, name in entries.items():
             if name == procedure:
                 failed_starts.add(start)
@@ -15218,14 +15246,19 @@ def reconstruct_linked_unit(
             if partial:
                 partial_fallback(procedure, [])
             continue
-        shell = _split_span_shell(full, start, end, system_seg)
+        # Interface routines are far; implementation-private
+        # routines in a near-model unit ({$F-}) end in a near
+        # `ret` instead - the ret opcode makes the two shell
+        # forms disjoint, so trying both is exact.
+        shell = _split_span_shell(full, start, end, system_seg) \
+            or _split_span_shell(full, start, end, system_seg,
+                                 near=True)
         if shell is None:
             note_span(start, "shell")
             if span_census is None and not partial:
                 return None
             if partial:
-                partial_fallback(procedure, full,
-                                 gplus=gplus_of[start])
+                partial_fallback(procedure, full)
             continue
         check_end, sub_end, epi_start, check_off, sub_sp, ret, far = shell
         span_bodies.append((procedure, start, end, full, check_off,
@@ -15246,10 +15279,28 @@ def reconstruct_linked_unit(
     # frame access or a popped byte count needs it - no
     # currently-converting span does, so their path is
     # untouched and the scan stays off the hot path.
+    # {$G} is a global directive (header-adjacent only,
+    # probes/py/gplusregen_probe.py GPOS), so one setting
+    # must regenerate every converted shell in this unit.
+    # TPC originals are unanimous; a majority decides, and a
+    # span in the minority (a hand-framed assembler routine)
+    # declines below instead of regenerating wrong.
+    unit_gplus = 2 * sum(
+        1 for _, s, *_ in span_bodies if gplus_of.get(s)) \
+        >= len(span_bodies) and bool(span_bodies)
     middles: List[Tuple[str, int, int, List[Insn], bool, int, int,
                         int, int, bool]] = []
     for procedure, start, end, full, span_off, check_end, sub_end, \
             epi_start, sub_sp, ret, far in span_bodies:
+        if bool(gplus_of.get(start)) != unit_gplus:
+            note_span(start, "g-mixed")
+            if span_census is None and not partial:
+                return None
+            if partial:
+                # The BASM fallback keeps the raw shell bytes,
+                # so the mismatch survives verbatim.
+                partial_fallback(procedure, full)
+            continue
         if check is not None and span_off == check:
             cut = True
             needs = True
@@ -15273,8 +15324,7 @@ def reconstruct_linked_unit(
                 if span_census is None and not partial:
                     return None
                 if partial:
-                    partial_fallback(procedure, [], needs,
-                                     gplus=gplus_of.get(start, False))
+                    partial_fallback(procedure, [], needs)
                 continue
             body_start = body_end = sub_end
         else:
@@ -15363,8 +15413,7 @@ def reconstruct_linked_unit(
                 if span_census is None and not partial:
                     return None
                 if partial:
-                    partial_fallback(procedure, instructions, needs,
-                                     None, gplus=gplus_of.get(start, False))
+                    partial_fallback(procedure, instructions, needs, None)
                 continue
             slots = got
         else:
@@ -15418,8 +15467,7 @@ def reconstruct_linked_unit(
                 return None
             if partial:
                 partial_fallback(procedure, conv_insns(instructions, slots),
-                                 needs, slots,
-                                 gplus=gplus_of.get(start, False))
+                                 needs, slots)
             continue
         funct, var_decls, source_lines, pascal_labels = (
             conv.funct, conv.var_decls, conv.source_lines,
@@ -15431,7 +15479,6 @@ def reconstruct_linked_unit(
         var_sections.append(var_decls)
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)
-        gplus_flags.append(gplus_of.get(start, False))
 
     if partial:
         # A parked unit still publishes the recovered
@@ -15458,6 +15505,50 @@ def reconstruct_linked_unit(
         # OMF bytes, like any other failed conversion.
         return None
 
+    # The traced init span is the unit's initialization-section
+    # body, not a procedure (segments.proc_name;
+    # probes/py/initsec_probe.py: TPC frames a section
+    # `push bp; mov bp,sp ... leave; retf`, links its block
+    # last, and the main program calls it from the startup
+    # glue). Emitted as a procedure it stays unreferenced and
+    # the smart linker drops it - plus whatever only it calls.
+    # Strict gates keep the section byte-identical to the
+    # span: last span (the section block links last), no
+    # `sub sp` (a section has no local declarations to size
+    # it with), parameterless plain far return, no Pascal
+    # labels (a section takes no `label` part), and no call
+    # sites besides the main segment's startup glue.
+    init_start: Optional[int] = None
+    if not partial and analysis.init is not None \
+            and starts and analysis.init == starts[-1]:
+        cand = analysis.init
+        shell = next((b for b in span_bodies if b[1] == cand), None)
+        pos = len(starts) - 1
+        ranges = mz.relocation_segment_ranges()
+        main_para = ranges[0][0] if ranges else None
+        called = shell is None
+        for holder, off in mz.relocs:
+            site = holder * 16 + off
+            if site < 3 or mz.word(site) != paragraph:
+                continue
+            if int.from_bytes(mz.image[site - 2:site],
+                              "little") != cand:
+                continue
+            if holder == main_para and mz.image[site - 3] == 0x9A:
+                continue
+            called = True
+            break
+        if not called and any(
+                ins.branch_target == cand
+                for b in span_bodies for ins in b[3]):
+            called = True
+        if not called and shell[8] == 0 and shell[9] == 0 \
+                and shell[10] and not headers[pos] \
+                and functs[pos] is None and not var_sections[pos] \
+                and not bodies[pos][1]:
+            init_start = cand
+            sig_info.pop(cand, None)
+
     lines: List[str] = []
     if comments_enabled():
         source_name, version = source_context()
@@ -15465,6 +15556,11 @@ def reconstruct_linked_unit(
             lines.append(f"{{ tpdecomp: reconstructed from {source_name} "
                          f"(Turbo Pascal {version}) }}")
     lines.append(f"unit {unit_name};")
+    if unit_gplus:
+        # Recovered fact, header-adjacent because {$G} is a
+        # global directive (probes/py/gplusregen_probe.py
+        # GPOS): the whole unit regenerates 286 frames.
+        lines.append("{$G+}")
     lines.append("interface")
     if interface_deps:
         # Split cycle member: these partners stay visible to the
@@ -15504,6 +15600,10 @@ def reconstruct_linked_unit(
                     and ins.branch_target not in entries:
                 forward_privates.add(ins.branch_target)
     publics = set(entries) | forward_privates
+    if init_start is not None:
+        # The init body is no callable entry: entry 0 of the
+        # compiled TPU names the section instead.
+        publics.discard(init_start)
     for start, procedure, header, funct in zip(
             starts, procedures, headers, functs):
         # Interface publics are the observed entries plus any
@@ -15540,27 +15640,29 @@ def reconstruct_linked_unit(
             lines.append(
                 f"  {name}: {typename} absolute $0000:${off:04X};")
         lines.extend(absolute_lines)
-    # Stack checking is on by default and 286 codegen is off:
-    # emit transitions only for both, and no dead restore
-    # (nothing follows the last procedure).
+    # Stack checking is on by default: emit transitions only,
+    # and no dead restore (nothing follows the last procedure).
     state = True
-    gstate = False
     span_procs = list(zip(starts, procedures))
     for (start, procedure), (source_lines, pascal_labels), needs, \
-            gplus, header, funct, decls in zip(
-                span_procs, bodies, needs_check, gplus_flags,
-                headers, functs, var_sections):
+            header, funct, decls in zip(span_procs, bodies, needs_check,
+                                        headers, functs, var_sections):
         if needs != state:
             lines.append("{$S+}" if needs else "{$S-}")
             state = needs
-        if gplus != gstate:
-            lines.append("{$G+}" if gplus else "{$G-}")
-            gstate = gplus
+        if start == init_start:
+            lines.append("begin")
+            lines.extend(source_lines)
+            lines.append("end.")
+            continue
         if funct is None:
             head = f"procedure {procedure}{header};"
         else:
             head = f"function {procedure}{header}: {funct};"
-        if start in publics:
+        if start in publics or not far_of.get(start, True):
+            # Publics take their far model from the interface;
+            # a near-model private span (near `ret` shell)
+            # declares with no model word, the TPC default.
             lines.append(head)
         else:
             lines.append(head[:-1] + "; far;")
@@ -15579,7 +15681,8 @@ def reconstruct_linked_unit(
         lines.append("begin")
         lines.extend(source_lines)
         lines.append("end;")
-    lines.append("end.")
+    if init_start is None:
+        lines.append("end.")
     text, _, _ = reindent_plan("\n".join(lines) + "\n", 127)
     return UnitSource(text,
                       tuple(start for start, _ in analysis.spans),

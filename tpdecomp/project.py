@@ -519,12 +519,22 @@ def _startup_init_call(paragraph: int, inits: Dict[int, int],
     verbatim PAS+OBJ app unit must not gain one: TPC compiles
     the section into a hop routine ahead of the OBJ bytes,
     shifting the whole segment (measured +16 bytes per unit,
-    DIGIWARR bundle), so its startup call stays unregenerated
-    until minted-TPU init repointing lands (see TODO.md).
+    DIGIWARR bundle). Its wrapper instead carries an
+    init-entry marker comment and the compiled TPU gets its
+    entry 0 repointed at link time (see ledger and
+    tpu.repoint_init), regenerating the startup call with no
+    segment shift.
     """
     if kinds.get(paragraph) != "unit" or paragraph in demoted \
             or paragraph not in patched:
         return None
+    return _init_entry_name(paragraph, inits, unit_entries, declared)
+
+
+def _init_entry_name(paragraph: int, inits: Dict[int, int],
+                     unit_entries: Dict[int, Dict[int, str]],
+                     declared: Set[str]) -> Optional[str]:
+    """Declared public name at the unit's traced init offset, if any."""
     init_off = inits.get(paragraph)
     if init_off is None:
         return None
@@ -549,6 +559,17 @@ def _init_tail(paragraphs: List[int], inits: Dict[int, int],
                     "(see unit_init_entries): the init section makes TPC "
                     "regenerate that call }\n"
                     f"begin\n  {call};\nend.\n")
+    for paragraph in paragraphs:
+        if kinds.get(paragraph) != "unit" or paragraph in demoted:
+            continue
+        entry = _init_entry_name(
+            paragraph, inits, unit_entries,
+            set(extra_publics.get(paragraph, ())))
+        if entry is not None:
+            # Verbatim unit: no section (the +16 hop above);
+            # the marker tells the link ledger to repoint
+            # the compiled TPU's entry 0 at this public.
+            return f"{{ tpdecomp init-entry: {entry} }}\nend.\n"
     return "end.\n"
 
 
@@ -2853,6 +2874,37 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 segment_relocations[source_segment][site - start] = "Low"
                 data_users.add(source_segment)
 
+    # A linked OBJ's far call into a source-decoded unit must
+    # name the entry public, not just the segment base: TPC's
+    # smart linker keeps only referenced blocks of a compiled
+    # TPU, so a base-only fixup keeps the aliased base entry
+    # while the actual callee blocks drop out of the link (and
+    # the literal call offsets dangle). Mirrors the demotion
+    # repoints (_demotable_refs); data words and offsets that
+    # name no public entry keep the base symbol, which still
+    # resolves through _alias_unit_base_publics.
+    for source_segment, (start, end) in segment_bounds.items():
+        if source_segment in decoded_units \
+                or source_segment in demoted:
+            continue
+        relocs = segment_relocations[source_segment]
+        for at, symbol in list(relocs.items()):
+            if symbol is None:
+                continue
+            site = start + at
+            if site < 3 or mz.image[site - 3] not in (0x9A, 0xEA):
+                continue
+            target_para = mz.word(site)
+            if target_para not in decoded_units \
+                    or target_para == source_segment:
+                continue
+            target_off = int.from_bytes(
+                mz.image[site - 2:site], "little")
+            entry_name = unit_entries.get(
+                target_para, {}).get(target_off)
+            if entry_name is not None:
+                relocs[at] = entry_name
+
     unit_sources = {}
     objects = {}
 
@@ -3108,8 +3160,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               sigs=seg_sigs,
                               unit_ifaces=recovered_ifaces,
                               bridge_ifaces=main_ifaces,
-                              refined_items=refined_items
-                              if var_carve is not None else None,
+                              refined_items=refined_items,
                               var_carve=(var_carve.cut, var_carve.model_end,
                                          host_name)
                               if var_carve is not None else None,

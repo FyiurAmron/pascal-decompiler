@@ -94,14 +94,13 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 3. DIGIWARR (286 codegen) follow-ups
 
-- Regenerate PAS+OBJ app-unit startup init calls byte-exactly:
-  the verbatim-OBJ wrapper currently stays init-less (a
-  `begin <entry>; end.` section compiles to a hop routine
-  ahead of the OBJ bytes, measured +16 bytes per unit), so
-  DIGIWARR's rebuilt startup lacks its six init calls and the
-  main segment links 32 bytes short (134 diffs). Needs the
-  minted-TPU harvest to repoint a unit TPU's init entry at
-  the traced OBJ offset instead of a source-level section.
+- Close DIGIWARR's remaining content diffs: main is
+  size/reloc-exact but carries 137 diffs (a -2 data-offset
+  drift across the synthetic globals plus BASM byte drift);
+  TPD0BB0 links 64 bytes long (P0464 +23, P04F7 +37 span
+  growth) with 1695 diffs; TPD174C is 5 relocs short. The
+  three PAS+OBJ units still park at their first gates
+  (TPD0176 temps 93/96, TPD0C6B tiling, TPD174C entries).
 - Teach the plain/splice conversion gates the {$G+} frame
   spellings (`enter N,0` heads, `leave` tails) so G+ spans
   convert to Pascal statements like G- spans; today they

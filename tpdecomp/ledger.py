@@ -69,6 +69,12 @@ _SEGMENT_SYMBOL = re.compile(r"^TPDR[0-9A-F]{4}$")
 #: Patch tag on renamed patched units: `{ patch Crt.1 }`.
 _PATCH_TAG = re.compile(r"\{\s*patch\s+([A-Za-z_]\w*)\.(\d+)\s*\}")
 
+#: Init-entry marker on verbatim wrappers: the named public is
+#: the unit's traced init body; the compiled TPU's entry 0 is
+#: repointed at it for the main-only relink (see
+#: project._init_tail and tpu.repoint_init).
+_INIT_ENTRY_TAG = re.compile(r"\{\s*tpdecomp init-entry:\s*([A-Za-z_]\w*)\s*\}")
+
 
 def tpu_shadowed(filename: str, bundle) -> bool:
     """Whether a PAS is a TPU-shadowed side artifact.
@@ -325,9 +331,15 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
                            and isinstance(bundle[fn], bytes)):
         # Minted linked units (Crt1.TPU): the file stem names
         # the MAP segment; origin paragraph and patch tag live
-        # on the side-artifact wrapper beside it.
+        # on the side-artifact wrapper beside it. A
+        # TPDxxxx-stemmed TPU (an init-repointed verbatim
+        # unit) carries its paragraph in the stem itself.
         stem = filename[:-4]
         para = origin_paragraph(tpu_side_text(bundle, stem))
+        if para is None:
+            unit_match = _UNIT_FILE.match(stem + ".PAS")
+            if unit_match:
+                para = int(unit_match.group(1), 16)
         match = by_name.get(stem.lower())
         pair(para if para in orig_ranges else None, match, filename)
     for para in sorted(by_name.values()):
@@ -396,7 +408,7 @@ def link_ledger_with_image(
                    Dict[str, Union[str, bytes]], Optional[bytes]]:
     """link_ledger plus the linked EXE image (None when no link)."""
 
-    from .dosbox import compile_make, compiler_dir, dosbox_cmd
+    from .dosbox import compile_all, compile_make, compiler_dir, dosbox_cmd
     from .mapfile import parse_map
     from .project import apply_minted_tpus, workdir_files
     version = next((v for v in _TOOLCHAINS if compiler_dir(v) is not None),
@@ -434,6 +446,47 @@ def link_ledger_with_image(
                  if stem + ".MAP" in out), None)
     if mmap is None:
         return (None, version, "link produced no MAP", bundle, None)
+    # Minted init repointing: a verbatim unit's startup call
+    # regenerates only when its TPU's entry 0 names the
+    # traced init body (probes/py/mintinit_probe.py). Patch
+    # the just-compiled TPUs the wrappers mark, then relink
+    # the main program alone against them; a failed relink
+    # keeps the first link's image.
+    init_tpus: Dict[str, bytes] = {}
+    from .tpu import repoint_init
+    for filename, contents in bundle.items():
+        if not filename.endswith(".PAS") or not isinstance(contents, str):
+            continue
+        mark = _INIT_ENTRY_TAG.search(contents)
+        if mark is None:
+            continue
+        tpu_name = filename[:-4] + ".TPU"
+        if tpu_name not in out:
+            continue
+        patched = repoint_init(out[tpu_name], mark.group(1))
+        if patched is not None and patched != out[tpu_name]:
+            init_tpus[tpu_name] = patched
+    if init_tpus:
+        relink_objects = dict(objects)
+        for tpu_name, blob in out.items():
+            if tpu_name.endswith(".TPU"):
+                relink_objects[tpu_name.upper()] = blob
+        for tpu_name, blob in init_tpus.items():
+            relink_objects[tpu_name.upper()] = blob
+        if progress is not None:
+            progress(f"  ledger: init-repointed {len(init_tpus)} "
+                     "TPU(s), relinking main")
+        try:
+            out2 = compile_all(version, {stems[0]: sources[stems[0]]},
+                               objects=relink_objects, timeout=600)
+        except FileNotFoundError:
+            out2 = {}
+        exe2 = out2.get(stems[0] + ".EXE")
+        mmap2 = out2.get(stems[0] + ".MAP")
+        if exe2 is not None and mmap2 is not None:
+            exe, mmap = exe2, mmap2
+        else:
+            init_tpus = {}
     tpus: Dict[str, bytes] = {}
     for filename, contents in bundle.items():
         if not filename.endswith(".PAS") or not isinstance(contents, str):
@@ -443,6 +496,10 @@ def link_ledger_with_image(
         tpu_name = filename[:-4] + ".TPU"
         if tpu_name in out:
             tpus[tpu_name] = out[tpu_name]
+    # Init-repointed TPUs that actually relinked ship as the
+    # unit's artifact (wrapper to the audit side), like any
+    # minted TPU; without the relink they never enter.
+    tpus.update(init_tpus)
     applied = apply_minted_tpus(bundle, tpus)
     if progress is not None:
         progress("  ledger: linked, computing diffs")

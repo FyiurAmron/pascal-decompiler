@@ -266,6 +266,39 @@ def parse_tpu(data: bytes) -> Tpu:
     return t
 
 
+def repoint_init(data: bytes, proc_name: str) -> Optional[bytes]:
+    """TPU bytes with entry 0 naming `proc_name`'s block, or None.
+
+    Entry 0 is the unit initialisation: an init-less TPU
+    carries code_block 0xFFFF there, a genuine section the
+    (block-array byte offset, offset) pair of its block -
+    the record's first four bytes are zero either way
+    (probes/py/mintinit_probe.py). Copying a recovered
+    init body's own entry pair into entry 0 makes TPC emit
+    the startup far call and keeps the block through the
+    smart link, so a verbatim unit regenerates its startup
+    call without a source-level section shifting its
+    segment (the +16 hop `_startup_init_call` documents).
+    """
+    try:
+        tpu = parse_tpu(data)
+    except ValueError:
+        return None
+    if tpu.version != "7.0" or not tpu.entries:
+        return None
+    if tpu.entries[0].block is not None:
+        return None
+    proc = next((p for p in tpu.procs
+                 if p.name.lower() == proc_name.lower()), None)
+    if proc is None or tpu.entries[proc.entry].block is None:
+        return None
+    ep = tpu.hdr["entry_pts"]
+    src = ep + ENTRY_SIZE[tpu.version] * proc.entry
+    out = bytearray(data)
+    out[ep + 4:ep + 8] = out[src + 4:src + 8]
+    return bytes(out)
+
+
 @dataclass(frozen=True)
 class SystemSymbols:
     """Offset -> routine name for a TP 7.0 System unit, plus the

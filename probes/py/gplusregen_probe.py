@@ -143,6 +143,36 @@ def check_args(version):
     print(version, "G--only raws:", sorted(minus - plus))
 
 
+GPOS = {
+    "GUA": "{$G+}{$S-}\nunit GUA;\ninterface\nprocedure PA;\n"
+           "implementation\nprocedure PA;\nvar X, Y: Integer;\n"
+           "begin\n  X := 1; Y := X;\nend;\nend.\n",
+    "GUB": "unit GUB;\n{$G+}{$S-}\ninterface\nprocedure PB;\n"
+           "implementation\nprocedure PB;\nvar X, Y: Integer;\n"
+           "begin\n  X := 1; Y := X;\nend;\nend.\n",
+    "GUC": "unit GUC;\ninterface\nprocedure PC;\nimplementation\n"
+           "{$G+}{$S-}\nprocedure PC;\nvar X, Y: Integer;\n"
+           "begin\n  X := 1; Y := X;\nend;\nend.\n",
+    "GUD": "unit GUD;\ninterface\nprocedure PD;\nprocedure PE;\n"
+           "implementation\nprocedure PD;\nvar X, Y: Integer;\n"
+           "begin\n  X := 1; Y := X;\nend;\n{$G+}{$S-}\n"
+           "procedure PE;\nvar X, Y: Integer;\n"
+           "begin\n  X := 1; Y := X;\nend;\nend.\n",
+}
+
+
+def check_gpos(version):
+    out = dosbox.compile_all(version, GPOS, timeout=300)
+    for name, ok in (("GUA", True), ("GUB", True),
+                     ("GUC", False), ("GUD", False)):
+        got = out.get(name + ".TPU") is not None
+        log = out.get(name + ".LOG", b"").decode("latin1", "replace")
+        assert got == ok, (version, name, log[-200:])
+        if not ok:
+            assert "Error 17" in log, (version, name, log[-200:])
+    print(version, "{$G} is global: header-adjacent only")
+
+
 def check_wrap(version):
     obj = make_binary_object(MARKER, "GWU0",
                              extra_publics={"GWOBJ": 0})
@@ -175,6 +205,7 @@ def check_wrap(version):
 for v in ("7.01", "7.0"):
     check_frames(v)
     check_pads(v)
+    check_gpos(v)
     check_args(v)
     check_wrap(v)
 print("GPLUSREGEN-PROBE-OK")

@@ -11296,7 +11296,9 @@ def _element_refs(streams: Sequence[Sequence[Insn]]) -> Set[int]:
     The forms `S[i]` and `S[0]` compile to (probes SE1..SE12 in
     probes/py/strelem_probe.py): byte compares, byte loads into
     al/ax, and stores of al or an immediate - the same shapes
-    _safe_byte_refs accepts. An offset with any other access (a
+    _safe_byte_refs accepts - plus inc/dec byte, which is what
+    `Inc(S[i])`/`Dec(S[i])` compile to (probes/py/
+    streleminc_probe.py). An offset with any other access (a
     word access, arithmetic, an address push) is not one.
     """
     safe: Set[int] = set()
@@ -11310,7 +11312,7 @@ def _element_refs(streams: Sequence[Sequence[Insn]]) -> Set[int]:
                 continue
             off = int(m.group(1), 16)
             ok = "byte ptr [" in ins.text and (
-                ins.mnemonic == "cmp"
+                ins.mnemonic in ("cmp", "inc", "dec")
                 or re.fullmatch(r"mov (al|ax), byte ptr \[0x[0-9a-f]+\]",
                                 ins.text) is not None
                 or re.fullmatch(r"mov byte ptr \[0x[0-9a-f]+\], "
@@ -11958,6 +11960,13 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     var_names: Optional[Dict[int, Tuple[str, str]]] = None
     if prof.dialect == "asm":
         var_items = _var_items(data, split, pre_relocs)
+        if refined_items is not None:
+            # Bundle mode: name cells from the bundle's refined
+            # record even when the carve fell back to a single
+            # host, or main and host disagree on a cell's shape
+            # (a string claimed at 256 from main-only evidence
+            # vs string[8] from bundle capacities).
+            var_items = list(refined_items)
         cut: Optional[int] = None
         if var_carve is not None:
             # Bundle mode with the var-carve landed (see

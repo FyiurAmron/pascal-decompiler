@@ -933,6 +933,33 @@ def byte_expr_word(insns: List[Insn], index: int
     return (byte_addr, mul, word_addr, op, arg, length)
 
 
+def _const_word_push(insns: List[Insn], pos: int) -> Optional[Tuple[int, int]]:
+    """(value, instruction count) for one constant word push, else None.
+
+    A constant word argument compiles to `mov ax, imm; push
+    ax` on an 8086 target and to a single `push imm` under
+    {$G+} (imm8 sign-extended when it fits -128..127, else
+    imm16; probes/py/gpluspush_probe.py). The value returns
+    as an unsigned word either way.
+    """
+    if pos >= len(insns):
+        return None
+    ins = insns[pos]
+    if ins.reloc:
+        return None
+    if ins.raw[:1] == b"\x6A" and len(ins.raw) == 2:
+        return int.from_bytes(ins.raw[1:2], "little", signed=True) \
+            & 0xFFFF, 1
+    if ins.raw[:1] == b"\x68" and len(ins.raw) == 3:
+        return int.from_bytes(ins.raw[1:3], "little"), 1
+    if ins.raw[:1] == b"\xB8" and len(ins.raw) == 3 \
+            and pos + 1 < len(insns) \
+            and insns[pos + 1].raw == b"\x50" \
+            and not insns[pos + 1].reloc:
+        return int.from_bytes(ins.raw[1:3], "little"), 2
+    return None
+
+
 def writeln_call(insns: List[Insn], index: int,
                  helpers: Dict[int, HelperShape]
                  ) -> Optional[Tuple[int, int, int]]:
@@ -3871,10 +3898,11 @@ def str_const_assign(insns: List[Insn], index: int,
     trailing check call.
     """
     # Each entry is (mnemonic, opcode prefix, exact encoded length).
+    # The maxlen push after them spells two ways (see
+    # _const_word_push), so it parses separately.
     want = (("mov", b"\xbf", 3), ("push", b"\x0e", 1), ("push", b"\x57", 1),
-            ("mov", b"\xbf", 3), ("push", b"\x1e", 1), ("push", b"\x57", 1),
-            ("mov", b"\xb8", 3), ("push", b"\x50", 1))
-    if index + len(want) + 1 > len(insns):
+            ("mov", b"\xbf", 3), ("push", b"\x1e", 1), ("push", b"\x57", 1))
+    if index + len(want) + 2 > len(insns):
         return None
     window = insns[index:index + len(want)]
     for ins, (mnemonic, opcode, size) in zip(window, want):
@@ -3884,7 +3912,14 @@ def str_const_assign(insns: List[Insn], index: int,
         if ins.mnemonic != mnemonic or ins.reloc \
                 or not ins.raw.startswith(opcode) or len(ins.raw) != size:
             return None
-    call = insns[index + len(want)]
+    got = _const_word_push(insns, index + len(want))
+    if got is None:
+        return None
+    maxlen, used = got
+    call_at = index + len(want) + used
+    if call_at >= len(insns):
+        return None
+    call = insns[call_at]
     if call.far_call is None or call.mnemonic != "lcall":
         return None
     found = helpers.get(call.far_call[1])
@@ -3892,8 +3927,8 @@ def str_const_assign(insns: List[Insn], index: int,
         return None
     literal = int.from_bytes(window[0].raw[1:3], "little")
     variable = int.from_bytes(window[3].raw[1:3], "little")
-    maxlen = int.from_bytes(window[6].raw[1:3], "little")
-    length = sum(len(ins.raw) for ins in window) + len(call.raw)
+    length = sum(len(ins.raw) for ins in insns[index:call_at]) \
+        + len(call.raw)
     return variable, literal, maxlen, length
 
 

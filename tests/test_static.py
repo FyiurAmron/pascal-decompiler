@@ -178,6 +178,89 @@ def test_digiwarr_decompiles_with_pieces(digiwarr_bundle):
     assert "possible Pascal short string" not in text
 
 
+def test_digiwarr_init_spans_become_init_sections(digiwarr_bundle):
+    """Traced init spans emit as initialization sections.
+
+    A unit's startup-called tail span is its `begin...end.`
+    section body (probes/py/initsec_probe.py: TPC frames a
+    section exactly like these spans and calls entry 0 from
+    the program startup glue). Emitted as a procedure the
+    body is unreferenced and the smart linker drops it (in
+    TPD1A2A the segment's only span, in TPD0BB0 the span plus
+    the private body only it calls); as the section, the
+    startup call and the tail placement regenerate.
+    """
+    unit = digiwarr_bundle["TPD1A2A.PAS"]
+    assert "procedure P002F" not in unit
+    assert unit.endswith("end.\n") or "end." in unit[-8:]
+    assert "\nbegin\n" in unit
+    unit = digiwarr_bundle["TPD19FF.PAS"]
+    assert "procedure P010F" not in unit
+    assert unit.rstrip().endswith("begin\nend.")
+    unit = digiwarr_bundle["TPD0BB0.PAS"]
+    assert "procedure P0B8F" not in unit
+    assert "call near ptr P00DB" in unit
+
+
+def test_digiwarr_obj_fixups_name_decoded_entries(digiwarr_bundle):
+    """Verbatim-OBJ far calls name decoded units' entries.
+
+    A linked OBJ's segment-base fixup keeps only the aliased
+    base block of a compiled TPU alive; the callee blocks
+    drop out of the smart link. Where the call's offset word
+    names a public entry of a source-decoded unit, the OMF
+    external must name that entry instead (the demotion
+    repoint discipline of _demotable_refs).
+    """
+    blob = digiwarr_bundle["TPD0176.OBJ"]
+    for entry in (b"P0000", b"P0015", b"P0464", b"P04F7", b"P0771"):
+        assert entry in blob
+
+
+def test_tpu_repoint_init():
+    """Entry 0 of an init-less TPU repoints at a named proc.
+
+    The patch copies only the entry's (block, offset) pair -
+    the record's leading four bytes are zero for init-less
+    and genuine-section TPUs alike
+    (probes/py/mintinit_probe.py). A TPU that already has an
+    init block, an unknown proc name, and non-TPU bytes all
+    decline.
+    """
+    from pathlib import Path
+    from tpdecomp.tpu import parse_tpu, repoint_init
+    raw = (Path(__file__).parent / "fixtures" / "tp70"
+           / "UNIT2.TPU").read_bytes()
+    tpu = parse_tpu(raw)
+    assert tpu.entries[0].block is None
+    target = next(p for p in tpu.procs if p.name == "B")
+    patched = repoint_init(raw, "B")
+    assert patched is not None and len(patched) == len(raw)
+    again = parse_tpu(patched)
+    assert again.entries[0].block == again.entries[target.entry].block
+    assert again.entries[0].offset == again.entries[target.entry].offset
+    assert repoint_init(raw, "Missing") is None
+    assert repoint_init(patched, "B") is None
+    assert repoint_init(b"not a tpu", "B") is None
+
+
+def test_digiwarr_verbatim_wrappers_mark_init_entry(digiwarr_bundle):
+    """Verbatim units mark their init public for TPU minting.
+
+    A source-level init section would shift the OBJ segment
+    (+16 hop), so the wrapper carries the marker the link
+    ledger repoints the compiled TPU's entry 0 from; the
+    traced init offsets (A398h, ADFEh, 29B1h) name exactly
+    these publics.
+    """
+    assert "{ tpdecomp init-entry: PA398 }" in digiwarr_bundle[
+        "TPD0176.PAS"]
+    assert "{ tpdecomp init-entry: PADFE }" in digiwarr_bundle[
+        "TPD0C6B.PAS"]
+    assert "{ tpdecomp init-entry: P29B1 }" in digiwarr_bundle[
+        "TPD174C.PAS"]
+
+
 def test_digiwarr_var_model_survives_odd_word_field(digiwarr_data,
                                                     digiwarr_analysis):
     """An odd-offset word access is a packed record field.
@@ -200,6 +283,68 @@ def test_digiwarr_var_model_survives_odd_word_field(digiwarr_data,
     for _, off, size in items:
         covered.update(range(off, off + size))
     assert {0x4A6, 0x4A7, 0x4A8} <= covered
+
+
+def test_str_const_assign_gplus_push():
+    """`S := 'lit'` matches under the {$G+} maxlen push too.
+
+    Under {$G+} the maxlen word rides `push imm` (6Ah/68h)
+    instead of `mov ax, imm; push ax`
+    (probes/py/gpluspush_probe.py SPA/SPB); the matcher
+    must read capacity and byte length from either
+    spelling, or every string capacity in a 286-codegen
+    program is invisible to the var model.
+    """
+    from tpdecomp.disasm import str_const_assign
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x458: HelperShape("str_insert", 6, True, "")}
+    gplus = bytes.fromhex(
+        "bf0000" "0e" "57" "bf5000" "1e" "57" "6a15" "9a58040400")
+    gminus = bytes.fromhex(
+        "bf0000" "0e" "57" "bf5000" "1e" "57" "b81500" "50" "9a58040400")
+    got_plus = str_const_assign(disassemble(gplus, 0, {16}), 0, helpers)
+    got_minus = str_const_assign(disassemble(gminus, 0, {17}), 0, helpers)
+    assert got_plus == (0x50, 0, 21, 17)
+    assert got_minus == (0x50, 0, 21, 19)
+
+
+def test_element_refs_accept_inc_dec():
+    """Inc/Dec on a string element are element accesses.
+
+    `Inc(S[i])`/`Dec(S[i])` compile to inc/dec byte ptr
+    (probes/py/streleminc_probe.py), the same byte forms a
+    scalar Byte Inc uses. Inside an evidenced string claim
+    they must count as element refs, or the claim shatters
+    into scalar bytes (DIGIWARR string at ds:04C4h, its
+    chars counted from unit code) and main/host disagree
+    on the cell's shape.
+    """
+    from tpdecomp.reconstruct import _element_refs
+    inc = disassemble(b"\xfe\x06\xd0\x04", 0, set())
+    dec = disassemble(b"\xfe\x0e\xd0\x04", 0, set())
+    assert _element_refs([inc]) == {0x4D0}
+    assert _element_refs([dec]) == {0x4D0}
+
+
+def test_global_record_plain_pointer():
+    """A far-pointer cell with no field layout declares plainly.
+
+    unit_var_evidence can mark a cell `pointer` from mere
+    far-pointer use (DIGIWARR ds:03BCh) while
+    sweep_pointer_fields evidences no pointee fields. The
+    cell still tiles the var block as untyped `Pointer`
+    (probes/py/ptrplain_probe.py: same 4 even-aligned
+    bytes as a typed pointer); failing closed starved
+    every DIGIWARR unit decode at the layouts gate.
+    """
+    from tpdecomp.unit_reconstruct import _global_record
+    got = _global_record(
+        [("word", 0x52, 2), ("pointer", 0x54, 4), ("word", 0x58, 2)],
+        pointer_layouts={})
+    assert got is not None
+    fields, names, _ = got
+    assert any("G0054: Pointer;" in line for line in fields)
+    assert names[0x54] == ("G0054", "pointer")
 
 
 def test_version_specific_glue_shapes():
@@ -2343,9 +2488,13 @@ def test_global_record_sized_strings():
         base=0x200, pointer_layouts=layouts)
     assert names[0x300] == ("G0300", "pointer")
     assert "  G0300: ^T0300; { ds:0300h }" in packed
-    assert _global_record(
-        [("pointer", 0x300, 4)], base=0x300,
-        pointer_layouts={}) is None
+    # No layout: the cell declares plain `Pointer` (same 4
+    # bytes, probes/py/ptrplain_probe.py; see
+    # test_global_record_plain_pointer).
+    plain = _global_record(
+        [("pointer", 0x300, 4)], base=0x300, pointer_layouts={})
+    assert plain is not None
+    assert "  G0300: Pointer; { ds:0300h }" in plain[0]
 
 
 def test_local_cmp_cond_frame_shapes():
@@ -4105,8 +4254,8 @@ def test_param_call_names_const_arg():
     record = {0x42: b"pomoc"}
     ctx = _SpanCtx(
         {}, {}, "", record, (0x42,),
-        ((0x40, 0x50),), (0x300, 0x400), {0xD57: {0x400: {}}},
-        {0xD57: {0x400: {}}}, {}, None, 0xD57, 0x300,
+        ((0x40, 0x50),), (0x300, 0x400), {0xD57: {0x400: "P0400"}},
+        {0xD57: {0x400: "P0400"}}, {}, None, 0xD57, 0x300,
         0x30A, {}, {},
         params={0x400: (ParamSlot(6, 4, False, "string", None),)})
     shapes = _span_shapes(body, ctx)
