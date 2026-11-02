@@ -235,6 +235,33 @@ def test_interrupt_shell_drops_regenerated_ds_reload():
                                       "nop"]
 
 
+def test_collect_ds_writes_sees_destinations_only():
+    """Demoted-write ownership counts destination operands only.
+
+    A demoted library owns the bytes it writes, so the filler
+    drop unblocks there; reads (loads, compares, pushes),
+    effective-address math, frame slots, and relocated
+    operands prove nothing (game DosError at ds:0C828h).
+    """
+    from tpdecomp.reconstruct import _collect_ds_writes
+    code = [
+        Insn(0, b"\xa3\x28\xc8", "mov", "word ptr [0xc828], ax"),
+        Insn(3, b"\x01\x06\x2a\xc9", "add", "word ptr [0xc92a], ax"),
+        Insn(7, b"\xff\x06\x00\xcb", "inc", "word ptr [0xcb00]"),
+        Insn(11, b"\x8f\x06\x02\xcb", "pop", "word ptr [0xcb02]"),
+        Insn(15, b"\x8b\x06\x28\xc8", "mov", "ax, word ptr [0xc828]"),
+        Insn(19, b"\x83\x3e\x28\xc8\x00", "cmp",
+             "word ptr [0xc828], 0"),
+        Insn(24, b"\xff\x36\x28\xc8", "push", "word ptr [0xc828]"),
+        Insn(28, b"\x8d\x06\x28\xc8", "lea", "ax, [0xc828]"),
+        Insn(32, b"\x89\x46\xfe", "mov", "word ptr ss:[bp - 2], ax"),
+    ]
+    assert _collect_ds_writes(code) == {0xC828, 0xC92A, 0xCB00,
+                                        0xCB02}
+    code[0].reloc = True
+    assert _collect_ds_writes(code) == {0xC92A, 0xCB00, 0xCB02}
+
+
 def test_digiwarr_unit_refs_survive_degenerate_span(digiwarr_data):
     """A frameless-middle span does not blank a unit's data refs.
 

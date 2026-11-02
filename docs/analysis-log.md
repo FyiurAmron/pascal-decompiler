@@ -2350,6 +2350,31 @@ clean). BOMBKI/OTCHLAN `--only-main` byte-identical
 before/after, static suite 487 passed, both bundle
 reproduction tests green.
 
+## 2026-11-02 - DIGIWARR 1A11 byte-perfect via demoted-write ownership
+
+_TPD1A11's 2 diffs were a data-layout double allocation:
+stock Dos clears DosError at ds:0C828h, but 0BB0's
+258-byte filler FC828 covered ds:0C828h..0C929h, so linked
+DosError packed at ds:0C92Ah and the stock fixup missed by
+0x102. The filler survived because parked 0C6B reads
+DosError twice (`cmp word [0xc828], 0`) and any app
+reference blocks the foreign filler drop - while the carve
+never sees parked-unit refs, so nothing declared the word.
+Worse than the 2 bytes, ds:0C92Ah names a live string (V,
+length-prefixed, passed to 1A34:08D3) in the original but
+DosError+Input-head bytes in the link. New rule: a demoted
+library owns the bytes it writes
+(`_collect_ds_writes` destination operands; 1A11 writes
+only 0C828h), so those offsets never block a foreign drop
+and the unblocked spans stay skipped in per-owner mode.
+0BB0's block ends at 0C827h, Dos packs at 0C828h, V's
+absolute cites land in dead Input-buffer bytes. Ledger
+(TPC 7.01): _TPD1A11 400->400 0 diffs; every other linked
+unit still 0. No-op on BOMBKI/OTCHLAN (OTCHLAN's demoted
+Dos is the 128-byte date/time subset with no data writes):
+both mains byte-identical before/after, both bundle links
+green, static suite 488 passed.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

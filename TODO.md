@@ -6,6 +6,9 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ## Remaining work
 
+- ledger file column recoloring: green only for 100% pas when not PAS+OBJ,
+  red on size, diffs or reloc itself being red, white if demoted/System, yellow otherwise
+
 ### 1. OTCHLAN link identity
 
 - Converge the main-procedure and unit renderers into one path
@@ -94,9 +97,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 3. DIGIWARR (286 codegen) follow-ups
 
-- Close DIGIWARR's remaining content diffs: _TPD1A11
-  (Dos) has 2, TPD1A34 is 2 relocs short. Main, TPD0BB0,
-  TPD174C, TPD19FF, TPD1A2A are byte-perfect (P27F9's
+- Close DIGIWARR's remaining content diffs: TPD1A34 is
+  2 relocs short. Main, TPD0BB0, TPD174C, TPD19FF,
+  TPD1A2A, _TPD1A11 are byte-perfect (demoted-write
+  ownership drops 0BB0's filler over DosError; P27F9's
   interrupt DS reload dropped with the shell; P05B9's 4th
   param proven by the original `leave; ret 8`; P0A7C's
   Assign mistarget fixed by the stock-corroborated 37-byte

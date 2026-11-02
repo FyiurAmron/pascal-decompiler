@@ -2542,6 +2542,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         # _undeclared_data). Names keep resolving (implicit files,
         # numeric absolutes); only the host var block drops bytes.
         skip_vars: Set[int] = set()
+        unblocked: Set[int] = set()
         if system_seg is not None:
             from .helpers import shape_offsets
             bounds = dict(mz.relocation_segment_ranges())
@@ -2562,25 +2563,30 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 foreign_paras = [para for para in code_units
                                  if kinds.get(para) != "unit"
                                  or para in demoted or para in renamed]
-                skip_vars, standard_files, refined_items = \
+                skip_vars, standard_files, refined_items, unblocked = \
                     _undeclared_data(
                         data, main_split, main_relocs,
                         refined_items, app_paras,
                         foreign_paras, helpers,
-                        (system_seg, system_range))
+                        (system_seg, system_range),
+                        demoted=frozenset(demoted))
                 set_standard_files(standard_files)
         # A per-owner source declares its whole carved data block,
         # so foreign-referenced filler bytes stay in that unit's
         # `var` section. Skipping them (the shared-host model)
         # shortens the block and moves every later owner's data.
         # Standard-file Text entries still drop; TPC links those.
+        # So do filler spans a demoted write unblocked: their bytes
+        # belong to the linked library, and keeping them
+        # double-allocates (game DosError at ds:0C828h stayed at
+        # ds:0C92Ah while Dos code cleared ds:0C828h).
         unit_skip_vars = skip_vars
         if _PER_OWNER_LINK and var_carve is not None \
                 and not var_carve.legacy:
             filler = {o for kind, off, size in refined_items
                       if kind == "filler"
                       for o in range(off, off + size)}
-            unit_skip_vars = skip_vars - filler
+            unit_skip_vars = (skip_vars - filler) | unblocked
         # Recovered interfaces of every candidate unit, harvested
         # up front so cross-unit call sites in earlier paragraphs
         # see callees paragraph order would not have reached

@@ -10654,6 +10654,37 @@ def _collect_ds_refs(code: List[Insn]):
     return word_refs, byte_refs, sites
 
 
+_DS_WRITE_MEM = re.compile(
+    r"^(?:mov|add|sub|adc|sbb|and|or|xor|xchg|pop)\s+"
+    r"(?:word|byte|dword)?\s*ptr\s*\[(0x[0-9a-f]+)\]")
+_DS_WRITE_SINGLE = re.compile(
+    r"^(?:inc|dec|neg|not|shl|shr|sar|rol|ror|rcl|rcr)\s+"
+    r"(?:word|byte)?\s*ptr\s*\[(0x[0-9a-f]+)\]")
+
+
+def _collect_ds_writes(code: List[Insn]) -> Set[int]:
+    """Data offsets a code stream writes through bare operands.
+
+    Same stream rules as _collect_ds_refs (ds-relative bare
+    operands only; ss-relative slots are frame or spill), but
+    only destination-form operands count: a demoted library
+    owns the bytes it writes (game DosError at ds:0C828h,
+    written only by demoted Dos code), while reads prove
+    nothing about ownership. Relocated operands stay out.
+    """
+    writes: Set[int] = set()
+    for ins in code:
+        if ins.reloc:
+            continue
+        text = ins.text
+        if "ss:" in text:
+            continue
+        m = _DS_WRITE_MEM.match(text) or _DS_WRITE_SINGLE.match(text)
+        if m:
+            writes.add(int(m.group(1), 16))
+    return writes
+
+
 def _longint_pairs(code: List[Insn]
                    ) -> Dict[Tuple[int, int], FrozenSet[str]]:
     """Adjacent word references moving as one 32-bit value.
@@ -11677,8 +11708,10 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                      items, app_paras, foreign_paras,
                      helpers: Dict[int, HelperShape],
                      system: Optional[Tuple[int, Optional[
-                         Tuple[int, int]]]] = None
-                     ) -> Tuple[Set[int], Set[int]]:
+                         Tuple[int, int]]]] = None,
+                     demoted: FrozenSet[int] = frozenset()
+                     ) -> Tuple[Set[int], Set[int],
+                                List[Tuple[str, int, int]], Set[int]]:
     """Model offsets occupying no application DS bytes: skip from
     declarations.
 
@@ -11698,15 +11731,21 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
     order that puts each owner's bytes at these offsets). Only
     filler entries drop, whole-interval: anything application code
     references stays declared, so the layout can only lose bytes
-    neither side owns. Names stay intact (see _var_name_map);
-    callers skip text entries by offset and filler entries by
-    full-interval containment.
+    neither side owns. A demoted library owns the bytes it
+    writes (game DosError at ds:0C828h, written only by
+    demoted Dos code while a parked unit reads it): such
+    offsets never block a foreign drop. Names stay intact
+    (see _var_name_map); callers skip text entries by offset
+    and filler entries by full-interval containment.
 
-    Returns `(skip, standard, items)`: the offsets to skip, the
-    measured standard Input/Output pair (which the caller records
-    for the implicit-file rendering, see set_standard_files) and
-    the item list, whose trailing filler may split so a linked
-    library's own data suffix leaves the application record.
+    Returns `(skip, standard, items, unblocked)`: the offsets
+    to skip, the measured standard Input/Output pair (which the
+    caller records for the implicit-file rendering, see
+    set_standard_files), the item list, whose trailing filler
+    may split so a linked library's own data suffix leaves the
+    application record, and the skipped filler-span offsets a
+    demoted write unblocked (kept skipped even where fillers
+    otherwise stay).
 
     A library segment's reference counts only where that library
     actually carries data. The System unit's DGROUP block is
@@ -11761,6 +11800,7 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                 if unchecked is not None:
                     assigned.add(unchecked[0])
     foreign: Set[int] = set()
+    lib_writes: Set[int] = set()
     bounds = dict(mz.relocation_segment_ranges())
     measured = system[0] if system is not None else None
     measured_range = system[1] if system is not None else None
@@ -11777,6 +11817,9 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
             lo, hi = measured_range
             refs = {r for r in refs if lo <= r < hi}
         foreign |= refs
+        if para in demoted:
+            lib_writes |= _collect_ds_writes(insns)
+    blockers = app_refs - lib_writes
     standard = {off for off in pushed if off not in assigned}
     # The library-open guard above would keep the runtime's own
     # pair declared, so the measured pair shape drops it anyway
@@ -11801,7 +11844,7 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
         if kind != "filler":
             break
         if not any(off <= r < off + size for r in foreign) \
-                or any(off <= r < off + size for r in app_refs):
+                or any(off <= r < off + size for r in blockers):
             break
         first = min(r for r in foreign if off <= r < off + size)
         if first <= off:
@@ -11810,14 +11853,17 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                                 (kind, first, off + size - first)]
         break
     skip: Set[int] = set()
+    unblocked: Set[int] = set()
     for kind, off, size in clipped:
         if kind == "text" and off in standard:
             skip.add(off)
         elif kind == "filler" \
                 and any(off <= r < off + size for r in foreign) \
-                and not any(off <= r < off + size for r in app_refs):
+                and not any(off <= r < off + size for r in blockers):
             skip.update(range(off, off + size))
-    return skip, pair, clipped
+            if any(off <= r < off + size for r in app_refs):
+                unblocked.update(range(off, off + size))
+    return skip, pair, clipped, unblocked
 
 
 def _span_insns(data: bytes, mz, paragraph: int) -> List[List[Insn]]:
