@@ -11025,6 +11025,14 @@ def _scan_span_job(job):
                         bool(frame.params), check_off is not None,
                         shell_slots, bool(conv.ctx.vrelax),
                         tuple(conv.shapes.order))
+    if full and full[0].mnemonic == "enter":
+        # An `enter` head fuses frame and allocation: only
+        # the whole-shell outcome above can regenerate it
+        # (from the declared locals). The raw outcome below
+        # would splice the converted body under the kept raw
+        # enter bytes, and the begin wrapper's own frame
+        # would double it.
+        return start, "reject", "enter-needs-shell"
     temps = frame_temp_bytes(slots)
     if temps is None:
         return start, "reject", "unit-scan-declined"
@@ -11191,19 +11199,23 @@ def scan_pre_entry_spans(
         # A plain near frame ends `5D C3`; a recovered
         # parameterized span ends `5D C2 imm16` (its declared
         # parameters regenerate the callee-cleaned epilogue).
+        # {$G+} spellings pair either head (`enter N,0` or
+        # the push pair) with a `C9` leave tail instead
+        # (probes/py/gplusregen_probe.py GPA/GPB).
         # Anything else declines as before.
+        head_len = 1 if full and full[0].mnemonic == "enter" \
+            and len(full[0].raw) == 4 else 2
+        framed = len(full) >= 4 and (
+            (head_len == 1 and full[0].raw[3] == 0)
+            or (head_len == 2 and full[0].raw == b"\x55"
+                and full[1].raw == b"\x89\xE5")) \
+            and full[-2].raw in (b"\x5D", b"\xC9")
         slots: Tuple = ()
-        if len(full) >= 4 and full[0].raw == b"\x55" \
-                and full[1].raw == b"\x89\xE5" \
-                and full[-2].raw == b"\x5D" \
-                and full[-1].raw[:1] == b"\xC2" \
+        if framed and full[-1].raw[:1] == b"\xC2" \
                 and len(full[-1].raw) == 3 \
                 and start in recovered:
             slots = recovered[start][0]
-        elif not (len(full) >= 4 and full[0].raw == b"\x55"
-                  and full[1].raw == b"\x89\xE5"
-                  and full[-2].raw == b"\x5D"
-                  and full[-1].raw == b"\xC3"):
+        elif not (framed and full[-1].raw == b"\xC3"):
             rejected.append((start, "not-plain-near-frame"))
             previous = end
             continue
@@ -11229,8 +11241,9 @@ def scan_pre_entry_spans(
         # (OTCHLAN 13E0, probes/py/streqdeclits_probe.py).
         # Anything else rejects below, as before.
         owned = any(offset in protected_literals for offset in run)
-        instructions = full[2:-2]
-        body_start = instructions[0].addr if instructions else full[1].end
+        instructions = full[head_len:-2]
+        body_start = instructions[0].addr if instructions \
+            else full[head_len - 1].end
         body_end = full[-2].addr
         # A sized frame (`mov ax, N`, an optional check call,
         # then `sub sp, N`) keeps its prologue middle and
@@ -11238,9 +11251,12 @@ def scan_pre_entry_spans(
         # only the raw frame and final pop drop at the
         # splice. Positive `[bp+N]` accesses would read the
         # wrapper's return address (no caller pushes them),
-        # so such spans never splice.
+        # so such spans never splice. An `enter` head has no
+        # explicit middle to keep (the shell path drops it
+        # whole), so it never counts as sized here.
         sized = False
-        if len(full) >= 5 and full[2].raw[:1] == b"\xB8" \
+        if head_len == 2 and len(full) >= 5 \
+                and full[2].raw[:1] == b"\xB8" \
                 and len(full[2].raw) == 3:
             rest = full[3:]
             if rest and rest[0].mnemonic == "lcall":
@@ -13500,6 +13516,15 @@ def refine_global_items(global_items: Sequence[Tuple[str, int, int]],
     return out
 
 
+def _is_gplus(full: Sequence[Insn]) -> bool:
+    """Whether a span's shell uses the {$G+} spellings
+    (`enter` head or `leave` tail), so its regenerated form
+    needs the directive in scope."""
+    return bool(full) and (full[0].mnemonic == "enter"
+                           or (len(full) >= 2
+                               and full[-2].raw == b"\xC9"))
+
+
 def _split_span_shell(insns: List[Insn], start: int, end: int,
                       system_seg: Optional[int], near: bool = False
                       ) -> Optional[Tuple[int, int, int, Optional[int], int, int, bool]]:
@@ -13515,7 +13540,12 @@ def _split_span_shell(insns: List[Insn], start: int, end: int,
     `sub_end` - a `mov ax, M` disagreeing with it keeps OMF),
     and the epilogue (an optional `mov sp, bp`, `pop bp`,
     then a far `ret`/`retf` with optional `N`, starting at
-    `epi_start`). TPC regenerates exactly this shell from a
+    `epi_start`). The {$G+} spellings cut identically
+    (probes/py/gplusframe_probe.py, gplusregen_probe.py):
+    an `enter N,0` head is head plus allocation in one (its
+    immediate is `sub_sp`, no check pair ever follows), and
+    a `leave` tail replaces `[mov sp,bp] pop bp` outright.
+    TPC regenerates exactly this shell from a
     matching header - bare frame, ambient check consensus
     (the pair drops only then; otherwise it stays in BASM
     under `$S-`), declared locals sized to the dropped
@@ -13529,18 +13559,22 @@ def _split_span_shell(insns: List[Insn], start: int, end: int,
     probes/py/nearframe_probe.py: TPC rebuilds the near shell
     from the header and locals exactly like the far one).
     """
-    if len(insns) < 3 or insns[0].raw != b"\x55" \
-            or insns[1].raw != b"\x89\xE5":
+    if len(insns) < 3:
+        return None
+    enter = insns[0].mnemonic == "enter" \
+        and len(insns[0].raw) == 4 and insns[0].raw[3] == 0
+    if not enter and not (insns[0].raw == b"\x55"
+                          and insns[1].raw == b"\x89\xE5"):
         return None
     if insns[0].addr != start or insns[-1].end != end:
         return None
     if any(left.end != right.addr
            for left, right in zip(insns, insns[1:])):
         return None
-    pos = 2
+    pos = 1 if enter else 2
     check_off: Optional[int] = None
     mov_size: Optional[int] = None
-    if pos + 1 < len(insns):
+    if not enter and pos + 1 < len(insns):
         setup, call = insns[pos], insns[pos + 1]
         if len(call.raw) == 5 and call.far_call is not None \
                 and call.far_call[0] == system_seg:
@@ -13552,14 +13586,16 @@ def _split_span_shell(insns: List[Insn], start: int, end: int,
                 check_off = call.far_call[1]
                 pos += 2
     check_end = insns[pos].addr if pos < len(insns) else end
-    sub_sp = 0
+    sub_sp = int.from_bytes(insns[0].raw[1:3], "little") if enter else 0
     sub_end = check_end
-    if pos < len(insns) and insns[pos].raw[:2] == b"\x81\xEC" \
+    if not enter and pos < len(insns) \
+            and insns[pos].raw[:2] == b"\x81\xEC" \
             and len(insns[pos].raw) == 4:
         sub_sp = int.from_bytes(insns[pos].raw[2:4], "little")
         pos += 1
         sub_end = insns[pos].addr if pos < len(insns) else end
-    elif pos < len(insns) and insns[pos].raw[:2] == b"\x83\xEC" \
+    elif not enter and pos < len(insns) \
+            and insns[pos].raw[:2] == b"\x83\xEC" \
             and len(insns[pos].raw) == 3:
         sub_sp = insns[pos].raw[2]
         pos += 1
@@ -13580,18 +13616,23 @@ def _split_span_shell(insns: List[Insn], start: int, end: int,
         # extends this; today such spans keep OMF.
         return None
     prev = insns[-2]
-    if prev.raw != b"\x5D":
-        return None
-    epi_start = prev.addr
-    has_mov_sp = False
-    if len(insns) >= 3 and pos <= len(insns) - 3 \
-            and insns[-3].raw == b"\x89\xEC":
-        epi_start = insns[-3].addr
-        has_mov_sp = True
-    if bool(has_mov_sp) != bool(sub_sp):
-        # TPC pairs `mov sp, bp` with a sized frame exactly:
-        # a bare epilogue never carries it and a sized one
-        # never drops it. Anything else is not a TPC shell.
+    if prev.raw == b"\xC9":
+        # `leave` covers the whole epilogue head under {$G+},
+        # sized frame or not: no mov_sp pairing to check.
+        epi_start = prev.addr
+    elif prev.raw == b"\x5D":
+        epi_start = prev.addr
+        has_mov_sp = False
+        if len(insns) >= 3 and pos <= len(insns) - 3 \
+                and insns[-3].raw == b"\x89\xEC":
+            epi_start = insns[-3].addr
+            has_mov_sp = True
+        if bool(has_mov_sp) != bool(sub_sp):
+            # TPC pairs `mov sp, bp` with a sized frame exactly:
+            # a bare epilogue never carries it and a sized one
+            # never drops it. Anything else is not a TPC shell.
+            return None
+    else:
         return None
     if sub_end > epi_start:
         return None
@@ -15131,6 +15172,37 @@ def reconstruct_linked_unit(
     unit_crossed: Set[Tuple[int, int]] = set()
     bodies: List[Tuple[List[str], Dict[int, str]]] = []
     needs_check: List[bool] = []
+    headers: List[str] = []
+    functs: List[Optional[str]] = []
+    var_sections: List[List[Tuple[str, str, int]]] = []
+    gplus_flags: List[bool] = []
+    gplus_of: Dict[int, bool] = {}
+
+    def partial_fallback(procedure: str, insns: Sequence[Insn],
+                         needs: bool = False,
+                         slots: Optional[Tuple[ParamSlot, ...]] = None,
+                         gplus: bool = False) -> None:
+        # Audit BASM body for a failed span in partial mode,
+        # aligned with the success-path lists. Recovered slots
+        # still name the interface (the BASM addresses stack
+        # offsets numerically), so cross-unit calls can render
+        # against a matching declaration.
+        lines = [line.text for line in _asm_block(
+            list(insns), code_units, unit_entries, system_seg,
+            proc_starts=frozenset(starts))]
+        procedures.append(procedure)
+        headers.append(param_decl_text(slots) if slots is not None else "")
+        functs.append(_result_decl_text(slots, insns)
+                      if slots is not None else None)
+        var_sections.append([])
+        bodies.append((lines, {}))
+        needs_check.append(needs)
+        gplus_flags.append(gplus)
+        for start, name in entries.items():
+            if name == procedure:
+                failed_starts.add(start)
+                break
+
     span_bodies: List[Tuple[str, int, int, List[Insn],
                             Optional[int], int, int, int, int,
                             int, bool]] = []
@@ -15138,6 +15210,7 @@ def reconstruct_linked_unit(
         procedure = entries.get(start, f"P{start:04X}")
         full = disassemble(segment[start:end], start,
                            {o for o in relocs if start <= o < end})
+        gplus_of[start] = _is_gplus(full)
         if not full:
             note_span(start, "shell")
             if span_census is None and not partial:
@@ -15151,7 +15224,8 @@ def reconstruct_linked_unit(
             if span_census is None and not partial:
                 return None
             if partial:
-                partial_fallback(procedure, full)
+                partial_fallback(procedure, full,
+                                 gplus=gplus_of[start])
             continue
         check_end, sub_end, epi_start, check_off, sub_sp, ret, far = shell
         span_bodies.append((procedure, start, end, full, check_off,
@@ -15187,17 +15261,20 @@ def reconstruct_linked_unit(
                     if start + 3 <= i.addr < check_end
                     or sub_end <= i.addr < epi_start]
         if not kept:
-            # Only a span that was exactly frame, check and
-            # epilogue may stand empty: an empty checked
-            # procedure regenerates all three (probe STACKCHECK
-            # in probes/py/stackcheck_probe.py); anything else
-            # keeps the OMF path.
-            if not cut or sub_end != epi_start:
+            # Only a span that was exactly frame (plus check
+            # pair when present) and epilogue may stand empty:
+            # an empty procedure regenerates the whole shell
+            # (probe STACKCHECK in probes/py/stackcheck_probe.py
+            # for the checked form; the unchecked twin is the
+            # same shell minus the pair, emitted under `$S-`).
+            # Anything longer keeps the OMF path.
+            if sub_end != epi_start:
                 note_span(start, "empty")
                 if span_census is None and not partial:
                     return None
                 if partial:
-                    partial_fallback(procedure, [], needs)
+                    partial_fallback(procedure, [], needs,
+                                     gplus=gplus_of.get(start, False))
                 continue
             body_start = body_end = sub_end
         else:
@@ -15245,34 +15322,7 @@ def reconstruct_linked_unit(
         caller_map = _unit_caller_shapes(paragraph, bodies_map,
                                          ret_of, far_of, streams,
                                          pops)
-    headers: List[str] = []
-    functs: List[Optional[str]] = []
     sig_info: Dict[int, tuple] = {}
-    var_sections: List[List[Tuple[str, str, int]]] = []
-
-    def partial_fallback(procedure: str, insns: Sequence[Insn],
-                         needs: bool = False,
-                         slots: Optional[Tuple[ParamSlot, ...]] = None
-                         ) -> None:
-        # Audit BASM body for a failed span in partial mode,
-        # aligned with the success-path lists. Recovered slots
-        # still name the interface (the BASM addresses stack
-        # offsets numerically), so cross-unit calls can render
-        # against a matching declaration.
-        lines = [line.text for line in _asm_block(
-            list(insns), code_units, unit_entries, system_seg,
-            proc_starts=frozenset(starts))]
-        procedures.append(procedure)
-        headers.append(param_decl_text(slots) if slots is not None else "")
-        functs.append(_result_decl_text(slots, insns)
-                      if slots is not None else None)
-        var_sections.append([])
-        bodies.append((lines, {}))
-        needs_check.append(needs)
-        for start, name in entries.items():
-            if name == procedure:
-                failed_starts.add(start)
-                break
 
     # Callee interfaces for caller rows: recover every
     # body's slots up front (same call as in the loop
@@ -15313,7 +15363,8 @@ def reconstruct_linked_unit(
                 if span_census is None and not partial:
                     return None
                 if partial:
-                    partial_fallback(procedure, instructions, needs, None)
+                    partial_fallback(procedure, instructions, needs,
+                                     None, gplus=gplus_of.get(start, False))
                 continue
             slots = got
         else:
@@ -15367,7 +15418,8 @@ def reconstruct_linked_unit(
                 return None
             if partial:
                 partial_fallback(procedure, conv_insns(instructions, slots),
-                                 needs, slots)
+                                 needs, slots,
+                                 gplus=gplus_of.get(start, False))
             continue
         funct, var_decls, source_lines, pascal_labels = (
             conv.funct, conv.var_decls, conv.source_lines,
@@ -15379,6 +15431,7 @@ def reconstruct_linked_unit(
         var_sections.append(var_decls)
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)
+        gplus_flags.append(gplus_of.get(start, False))
 
     if partial:
         # A parked unit still publishes the recovered
@@ -15487,16 +15540,22 @@ def reconstruct_linked_unit(
             lines.append(
                 f"  {name}: {typename} absolute $0000:${off:04X};")
         lines.extend(absolute_lines)
-    # Stack checking is on by default: emit transitions only, and
-    # no dead restore (nothing follows the last procedure).
+    # Stack checking is on by default and 286 codegen is off:
+    # emit transitions only for both, and no dead restore
+    # (nothing follows the last procedure).
     state = True
+    gstate = False
     span_procs = list(zip(starts, procedures))
     for (start, procedure), (source_lines, pascal_labels), needs, \
-            header, funct, decls in zip(span_procs, bodies, needs_check,
-                                       headers, functs, var_sections):
+            gplus, header, funct, decls in zip(
+                span_procs, bodies, needs_check, gplus_flags,
+                headers, functs, var_sections):
         if needs != state:
             lines.append("{$S+}" if needs else "{$S-}")
             state = needs
+        if gplus != gstate:
+            lines.append("{$G+}" if gplus else "{$G-}")
+            gstate = gplus
         if funct is None:
             head = f"procedure {procedure}{header};"
         else:

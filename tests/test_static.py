@@ -178,6 +178,30 @@ def test_digiwarr_decompiles_with_pieces(digiwarr_bundle):
     assert "possible Pascal short string" not in text
 
 
+def test_digiwarr_var_model_survives_odd_word_field(digiwarr_data,
+                                                    digiwarr_analysis):
+    """An odd-offset word access is a packed record field.
+
+    DIGIWARR's main loads/stores a word at ds:04A7h (inside
+    the Registers-shaped block at ds:0492h passed to Intr).
+    TPC even-aligns standalone Word vars but packs record
+    fields (probes/py/oddword_probe.py), so the odd access
+    models as byte-run evidence: the var model stands, no
+    Word cell claims the odd offset, and its bytes tile as
+    byte content a later record carve can name.
+    """
+    from tpdecomp.reconstruct import _var_items
+    _, split, _, _, relocs = digiwarr_analysis
+    items = _var_items(digiwarr_data, split, relocs)
+    assert items is not None
+    assert not any(off == 0x4A7 and kind in ("word", "integer")
+                   for kind, off, _ in items)
+    covered = set()
+    for _, off, size in items:
+        covered.update(range(off, off + size))
+    assert {0x4A6, 0x4A7, 0x4A8} <= covered
+
+
 def test_version_specific_glue_shapes():
     # 7.0 main has a stack check unless {$S-}; 5.5 main never has one but always `mov sp,bp`.
     p70 = analyse(fx("tp70", "ASM1.EXE"))[1]

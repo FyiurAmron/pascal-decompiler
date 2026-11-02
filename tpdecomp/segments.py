@@ -223,7 +223,16 @@ def analyse_unit(data: bytes, paragraph: int) -> UnitAnalysis:
     relocs = {r - base for r in
               {s * 16 + o for s, o in mz.relocs}
               if base <= r < base + size}
-    spans = _procedure_spans(seg)
+    # Located subset, as every main-segment consumer takes: a
+    # prologue byte pattern inside an earlier span (an `enter`
+    # opcode inside operand bytes, sweeping cleanly to the
+    # shared epilogue) is code of that span, not a second
+    # top-level procedure - kept raw it would invert the
+    # tiling ranges downstream.
+    spans: List[Tuple[int, int]] = []
+    for start, stop in _procedure_spans(seg):
+        if not spans or start >= spans[-1][1]:
+            spans.append((start, stop))
     chunks = []
     prev = 0
     for start, stop in spans + [(size, size)]:

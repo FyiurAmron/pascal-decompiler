@@ -419,7 +419,8 @@ def _plain_spans(data: bytes, relocs: Set[int],
                  string_names: Optional[Dict[int, str]] = None,
                  mixed_sites: Optional[Dict[int, Tuple[int, int, int, int, int, int]]] = None,
                  int_names: Optional[Dict[int, str]] = None,
-                 conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None
+                 conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None,
+                 g_plus: bool = False
                  ) -> Tuple[Set[int], Set[int]]:
     """Which pre-entry spans can be emitted as plain procedures.
 
@@ -445,9 +446,14 @@ def _plain_spans(data: bytes, relocs: Set[int],
       instruction start past the compare, and no other compare starts
       inside its body. Crossing or nesting conditions cannot share one
       procedure's byte ranges, so such spans stay assembler;
-    - the span carries its own `55 8B E5` frame and `5D C3` epilogue.
+    - the span carries its own `55 8B E5` frame and `5D C3` epilogue
+      (under `g_plus`, the `C9 C3` leave spelling of the same
+      zero-local epilogue - probes/py/gplusregen_probe.py GPA).
       A plain `{$S-}` procedure regenerates exactly those five bytes
       (probe PFRAME), so dropping the originals lands them back.
+      An `enter` head never qualifies: its locals are fused into
+      the head TPC would have to size from declarations the plain
+      path does not make.
 
     Overlapping call shapes resolve in address order, the same way the
     emitter consumes them, so the order checked here is the order
@@ -484,8 +490,10 @@ def _plain_spans(data: bytes, relocs: Set[int],
                                                   relocs)}
         if not run or not inside:
             continue
+        tails = (bytes.fromhex("5dc3"), bytes.fromhex("c9c3")) \
+            if g_plus else (bytes.fromhex("5dc3"),)
         if data[start:start + 3] != bytes.fromhex("5589e5") \
-                or data[end - 2:end] != bytes.fromhex("5dc3"):
+                or data[end - 2:end] not in tails:
             continue
         # Candidate statements in address order; a shape starting
         # inside an accepted shape's bytes is skipped, matching the
@@ -3477,13 +3485,15 @@ def recover_pre_entry_params(
     """Recovered parameters for near `ret N` pre-entry spans (shared).
 
     Returns span start -> (slots in declaration order, ret
-    bytes) for every span the frame gate rejects (`55 89 E5
-    ... 5D C2 imm16`) whose accesses tile exactly and whose
-    observed call-site pushes (from the main body and every
-    sibling span body) agree with `ret N`. Far `retf N`
-    spans decline here (no observed pre-entry far params);
-    anything else declines span by span, so callers keep
-    their own reject reasons.
+    bytes) for every span the frame gate accepts (`55 89 E5`
+    or `enter N,0` head, `5D`/`C9` then `C2 imm16` tail -
+    the {$G+} spellings cut identically, probes/py/
+    gplusregen_probe.py GPA/GPB) whose accesses tile exactly
+    and whose observed call-site pushes (from the main body
+    and every sibling span body) agree with `ret N`. Far
+    `retf N` spans decline here (no observed pre-entry far
+    params); anything else declines span by span, so callers
+    keep their own reject reasons.
     """
     located = []
     for start, end in _procedure_spans(pre_entry):
@@ -3510,14 +3520,18 @@ def recover_pre_entry_params(
     recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     for start, end in located:
         full = bodies[start]
-        if len(full) < 4 or full[0].raw != b"\x55" \
-                or full[1].raw != b"\x89\xE5" \
-                or full[-2].raw != b"\x5D" \
+        enter = bool(full) and full[0].mnemonic == "enter" \
+            and len(full[0].raw) == 4 and full[0].raw[3] == 0
+        if len(full) < 4 \
+                or not (enter or (full[0].raw == b"\x55"
+                                  and full[1].raw == b"\x89\xE5")) \
+                or full[-2].raw not in (b"\x5D", b"\xC9") \
                 or full[-1].raw[:1] != b"\xC2" \
                 or len(full[-1].raw) != 3:
             continue
         ret_bytes = int.from_bytes(full[-1].raw[1:3], "little")
-        body = [i for i in full[2:] if i.addr < full[-2].addr]
+        body = [i for i in full[1 if enter else 2:]
+                if i.addr < full[-2].addr]
         slots, _ = recover_params(body, ret_bytes, False,
                                   push_totals.get(start, []),
                                   variables, helpers)
@@ -5875,7 +5889,8 @@ def _asm_groups_once(data: bytes,
             plain_spans, hoisted = _plain_spans(
                 split.pre_entry, pre_entry_relocs, writeln_sites,
                 literals, text_names, assign_sites, string_names,
-                mixed_sites, int_names, cond_sites)
+                mixed_sites, int_names, cond_sites,
+                g_plus=split.g_plus)
             # File statements convert wherever their guards hold
             # (plain pieces keep their five families): the file must
             # name a Text variable, an Assign name a known record,
@@ -5925,12 +5940,13 @@ def _asm_groups_once(data: bytes,
                 for addr, hit in table.items():
                     chunk_shapes.setdefault(addr, hit)
             # Early-exit spellings: the regenerated epilogues are the
-            # plain pieces' `pop bp; ret` (see _mark_plain) and the
-            # main block's peeled glue, so exit-targeted jumps read
-            # `Exit` (see _rewrite_exits).
+            # plain pieces' `pop bp; ret` (see _mark_plain; `leave;
+            # ret` under {$G+}) and the main block's peeled glue, so
+            # exit-targeted jumps read `Exit` (see _rewrite_exits).
             body_exit = split.epilogue[0].addr if split.epilogue else None
             exits = {end - 2: (start, end) for start, end in spans
-                     if split.pre_entry[end - 2:end] == b"\x5D\xC3"}
+                     if split.pre_entry[end - 2:end]
+                     in (b"\x5D\xC3", b"\xC9\xC3")}
             if body_exit is not None:
                 exits[body_exit] = (0, len(split.pre_entry))
             chunk_writes = {
@@ -6332,7 +6348,7 @@ def _asm_groups_once(data: bytes,
             _dissolve_twins(part)
             _drop_dead_plabels(part)
             if gindex in headered and not _drop_param_frame(
-                    part, *headered[gindex]):
+                    part, *headered[gindex], data=split.pre_entry):
                 raise _UncutParam({headered[gindex][0]})
         pre_final.extend(parts)
     for part in body_groups:
@@ -6567,14 +6583,17 @@ def _param_cut_ends(data: bytes, located: List[Tuple[int, int]],
     """Span ends of recovered `ret N` spans that can own a piece.
 
     A cut span's header makes TPC emit the frame `55 89 E5` and the
-    callee-cleaned tail `5D C2 N 00` itself, so the span must be
+    callee-cleaned tail (`5D`/`C9` + `C2 N 00`) itself, so the span must be
     alone in its piece (the previous span ended in a cut, mirroring
     _span_pieces), no jump or label may name the bytes that vanish
     into TPC's frame (a jump to the `pop bp` is fine: TPC's own tail
     opens on the same `5D`, and the dropped raw one leaves the label
     on it), and the bytes ahead of its head must be
     empty or pool through dead statements: an `assembler;` or
-    `begin` procedure puts its own frame first.
+    `begin` procedure puts its own frame first. An `enter` head
+    never cuts: its allocation is fused into the dropped head
+    byte, so no header alone regenerates it at this layer (the
+    shell splice, which declares the locals, owns those).
     """
     cuts: Set[int] = set()
     previous = 0
@@ -6584,7 +6603,7 @@ def _param_cut_ends(data: bytes, located: List[Tuple[int, int]],
             previous == last_end and start in recovered
             and start not in no_cut and end < len(data)
             and data[start:start + 3] == b"\x55\x89\xE5"
-            and data[end - 4:end - 3] == b"\x5D"
+            and data[end - 4:end - 3] in (b"\x5D", b"\xC9")
             and data[end - 3:end - 2] == b"\xC2"
             and bool(param_decl_text(recovered[start][0], True))
             and not any(b in refs for b in (
@@ -6813,27 +6832,38 @@ def _dissolve_twins(part: List[_Line]) -> None:
         pos += len(out)
 
 
-def _drop_param_frame(part: List[_Line], start: int, end: int) -> bool:
-    """Drop the raw `push bp ; mov bp, sp` head and `pop bp` of a headered piece.
+def _drop_param_frame(part: List[_Line], start: int, end: int,
+                      data: bytes = b"") -> bool:
+    """Drop the raw `push bp ; mov bp, sp` head and epilogue head of a headered piece.
 
     A procedure with a parameter header gets TPC's own `55 89 E5` head
-    and `5D C2 N 00` tail, in `assembler;` and `begin` mode alike
-    (probes/py/asmparam_probe.py), so the original frame bytes and the
-    `pop bp` ahead of the trimmed `ret N` must not land twice. Returns
+    and callee-cleaned tail (`5D C2` under {$G-}, `C9 C2` under
+    {$G+} - probes/py/asmparam_probe.py, probes/py/
+    gplusregen_probe.py GPA), in `assembler;` and `begin` mode alike,
+    so the original frame bytes and the epilogue head ahead of the
+    trimmed `ret N` must not land twice. Returns
     False when the piece does not hold them as plain instruction lines
     (no label may sit on them): the caller then keeps the span joined.
+    A `leave` epilogue head is a db line (no insn), matched
+    through its span against `data` when given.
     """
-    def find(addr: int, raw: bytes) -> Optional[int]:
+    def find(addr: int, raws: Tuple[bytes, ...]) -> Optional[int]:
         for pos, line in enumerate(part):
+            if line.stmt or line.defs or line.refs:
+                continue
             if line.insn is not None and line.insn.addr == addr \
-                    and line.insn.raw == raw and not line.stmt \
-                    and not line.defs and not line.refs:
+                    and line.insn.raw in raws:
+                return pos
+            if data and line.span is not None \
+                    and line.span[0] == addr \
+                    and line.span[1] - addr in (len(r) for r in raws) \
+                    and data[addr:line.span[1]] in raws:
                 return pos
         return None
 
-    push = find(start, b"\x55")
-    mov = find(start + 1, b"\x89\xE5")
-    pop = find(end - 4, b"\x5D")
+    push = find(start, (b"\x55",))
+    mov = find(start + 1, (b"\x89\xE5",))
+    pop = find(end - 4, (b"\x5D", b"\xC9"))
     if push is None or mov is None or pop is None:
         return False
     for pos in sorted((push, mov, pop), reverse=True):
@@ -10991,11 +11021,20 @@ def _var_layout(base: int, data_size: int,
     cand = [off for off in word_refs
             if base <= off < data_size
             and off not in covered]
-    if any(off % 2 for off in cand):
-        return None                  # word variables are
-                                     # word-aligned
+    # Standalone Word variables are word-aligned, but packed
+    # record fields are not (probes/py/oddword_probe.py): a
+    # word access at an odd offset is an aggregate member,
+    # never a Word cell - its two bytes join the byte
+    # evidence so a later record carve can name the
+    # aggregate, instead of vetoing the whole model (one
+    # such field starved every converter downstream).
+    # A genuine overlap with an even word cell still fails
+    # the tiling check below.
+    odd_words = {off for off in cand if off % 2}
+    cand = [off for off in cand if not off % 2]
     words = sorted(cand)
     pure = sorted(off for off in byte_refs
+                  | {b for off in odd_words for b in (off, off + 1)}
                   if base <= off < data_size
                   and off not in covered
                   and off not in words
@@ -12150,6 +12189,8 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         check_offs = set()
         framed: Dict[int, List[int]] = {}
         sized: List[int] = []
+        unchecked: List[int] = []
+        entered: Dict[int, int] = {}
         for index, group in enumerate(pre_groups):
             if not group or not (group[0].plain
                                  or any(line.stmt for line in group)):
@@ -12158,6 +12199,21 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     if line.insn is not None]
             if len(code) < 2:
                 continue
+            first_span = next(
+                (line.span for line in group if line.span is not None),
+                None)
+            if first_span is not None \
+                    and first_span[1] - first_span[0] == 4:
+                head_bytes = split.pre_entry[
+                    first_span[0]:first_span[1]]
+                if head_bytes[:1] == b"\xC8" and head_bytes[3] == 0:
+                    # An `enter N,0` head on a begin-bound piece
+                    # (a db line - it carries no insn): handled
+                    # after the drops below (its locals ride a
+                    # synthesized pad declaration).
+                    entered[index] = int.from_bytes(
+                        head_bytes[1:3], "little")
+                    continue
             if group[0].plain:
                 first, second = (group[code[0]], group[code[1]])
             elif len(code) >= 4 and group[code[0]].insn is not None \
@@ -12187,6 +12243,13 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     and second.insn.far_call is not None \
                     and second.insn.far_call[0] == system_seg:
                 sized.append(index)
+            elif not group[0].plain and index in framed:
+                # No check pair behind the head: an unchecked
+                # begin piece. Its raw frame still doubles
+                # against TPC's regenerated one (the checked
+                # and sized drops above never see it), so it
+                # drops with its epilogue head below.
+                unchecked.append(index)
         check = next(iter(check_offs)) if len(check_offs) == 1 else None
         for index, positions in checked.items():
             if check is not None:
@@ -12195,14 +12258,46 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 for pos in drop:
                     del pre_groups[index][pos]
         # A checked statement piece regenerates its epilogue too:
-        # TPC appends `pop bp; ret` after the body (the piece's
-        # own RET was trimmed at the span end), so a leftover
-        # original `pop bp` line would double it. Drop the line
-        # only when it is the piece's last spanned line and its
-        # byte is followed by the trimmed RET - a plain piece
-        # already lost its epilogue (see _mark_plain) and any
-        # other `pop bp` is real body code the appended epilogue
-        # does not cover.
+        # TPC appends `pop bp; ret` after the body (`leave; ret`
+        # under {$G+}; the piece's own RET was trimmed at the span
+        # end), so a leftover original epilogue-head line would
+        # double it. Drop the line only when it is the piece's
+        # last spanned line and its byte is followed by the
+        # trimmed RET - a plain piece already lost its epilogue
+        # (see _mark_plain) and any other epilogue head is real
+        # body code the appended epilogue does not cover.
+        epi_heads = (b"\x5d", b"\xc9") if split.g_plus else (b"\x5d",)
+
+        def _epi_byte(line) -> bytes:
+            # The single byte a spanned line covers, from its
+            # span when the line is a db degradation (a `leave`
+            # line carries no insn), else its raw bytes.
+            if line.span is not None \
+                    and line.span[1] - line.span[0] == 1:
+                return split.pre_entry[line.span[0]:line.span[1]]
+            return line.insn.raw if line.insn is not None else b""
+
+        def _entry_calls_retargetable(group, start: int) -> bool:
+            # Dropping a piece's opening frame moves its entry
+            # label behind TPC's regenerated frame. Near calls
+            # to the entry can retarget to the piece procedure
+            # itself (same E8 bytes); any other reference
+            # (a jump into the frame head) keeps the drop off.
+            label = f"@L{start:04X}"
+            return all(f"call {label}" in line.text
+                       for line in group
+                       if start in (line.refs or ()))
+
+        def _retarget_entry_calls(group, start: int,
+                                  piece_name: str) -> None:
+            label = f"@L{start:04X}"
+            for pos, line in enumerate(group):
+                if start in (line.refs or ()):
+                    group[pos] = replace(
+                        line, text=line.text.replace(
+                            f"call {label}", f"call {piece_name}"))
+            group[:] = [line for line in group
+                        if line.defs != (start,)]
         if check is not None:
             for index in list(checked):
                 group = pre_groups[index]
@@ -12213,7 +12308,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 if len(tail) < 2:
                     continue
                 line = group[tail[-1]]
-                if line.insn is None or line.insn.raw != b"\x5d":
+                if _epi_byte(line) not in epi_heads:
                     continue
                 end = line.span[1]
                 if end < len(split.pre_entry) \
@@ -12225,11 +12320,12 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # `5D C3` tail (probes/py/beginframe_probe.py: a `begin`
         # body that keeps the original frame doubles both ends; the
         # same drop as the gated splice's explicit frame, probes
-        # P1/P2/P3 in probes/py/epilogue_probe.py). Both raw ends go
+        # P1/P2/P3 in probes/py/epilogue_probe.py). An unchecked
+        # piece doubles the same way. Both raw ends go
         # together, and only when the piece opens on its frame: a
         # record run ahead of the head would end up behind TPC's
         # frame, so such a piece keeps its bytes as they are.
-        for index in sized:
+        for index in sized + unchecked:
             group = pre_groups[index]
             head, mov = framed[index]
             if any(line.span is not None for line in group[:head]):
@@ -12239,15 +12335,53 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             if len(spanned) < 2:
                 continue
             last = group[spanned[-1]]
-            if last.insn is None or last.insn.raw != b"\x5d" \
+            if _epi_byte(last) not in epi_heads \
                     or last.span[1] >= len(split.pre_entry) \
                     or split.pre_entry[last.span[1]] != 0xC3:
                 continue
             ends = {last.span[0]}
             if any(ends & set(line.refs or ()) for line in group):
                 continue
+            start = group[head].span[0] if group[head].span else None
+            if start is None \
+                    or not _entry_calls_retargetable(group, start):
+                continue
             for pos in (spanned[-1], mov, head):
                 del group[pos]
+            _retarget_entry_calls(
+                group, start, f"TPD_CODE_PREFIX_{index:02X}")
+        # An enter-headed begin piece: TPC regenerates
+        # `enter N,0` + `leave` from a locals pad sized N
+        # (probes/py/gplusregen_probe.py GPG/GPH), so the raw
+        # head and epilogue-head lines drop and the pad rides
+        # the piece's first line as its frame. Same piece-
+        # opens-on-frame and tail guards as the sized drop.
+        for index, imm in entered.items():
+            group = pre_groups[index]
+            spanned = [pos for pos, line in enumerate(group)
+                       if line.span is not None]
+            if len(spanned) < 2:
+                continue
+            head = spanned[0]
+            last = group[spanned[-1]]
+            if _epi_byte(last) != b"\xc9" \
+                    or last.span[1] >= len(split.pre_entry) \
+                    or split.pre_entry[last.span[1]] != 0xC3:
+                continue
+            ends = {last.span[0]}
+            if any(ends & set(line.refs or ()) for line in group):
+                continue
+            start = group[head].span[0]
+            if not _entry_calls_retargetable(group, start):
+                continue
+            del group[spanned[-1]]
+            del group[head]
+            _retarget_entry_calls(
+                group, start, f"TPD_CODE_PREFIX_{index:02X}")
+            if group:
+                decls = (("Frame", f"array[0..{imm - 1}] of Byte",
+                          imm),) if imm else ()
+                group[0] = replace(group[0], frame=(False, decls))
         # Stack checking is on by default: emit transitions only.
         state = True
         located_spans: List[Tuple[int, int]] = []
