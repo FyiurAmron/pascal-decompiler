@@ -2672,10 +2672,22 @@ def _string_copy_at(insns: List[Insn], pos: int, end: int,
         return None
     direction = "in" if loader.mnemonic == "lds" else "out"
     cap: Optional[int] = None
+    # A value-string entry copy is length-driven (`lodsb`
+    # loads the length byte, `xchg cx, ax` makes it the
+    # count): without the `lodsb` this is a constant-count
+    # block copy from an untyped/pointer parameter, not a
+    # string - DIGIWARR 0BB0:0464 copies a full 300h buffer.
+    saw_length = False
     for ins in insns[pos + 1:end]:
+        if ins.mnemonic == "lodsb":
+            saw_length = True
         if ins.mnemonic == "rep" or ins.text.startswith("rep "):
+            if direction == "in" and not saw_length:
+                return None
             return direction, cap
         if ins.mnemonic == "movsb" or ins.mnemonic == "movsw":
+            if direction == "in" and not saw_length:
+                return None
             return direction, cap
         if direction == "out" and helpers is not None \
                 and ins.mnemonic == "lcall" and ins.far_call is not None:
@@ -2814,6 +2826,25 @@ def _classify_far_slot(body: List[Insn], off: int,
     if loads and any(body[p].mnemonic == "les" for p in loads):
         reasons.append(f"var-word@{off}")
         return ParamSlot(off, 4, True, "Word", None, False, False)
+    # Passed on to a string helper through `lds` (no entry
+    # copy): a const-eligible string, spelled `var` like the
+    # read-only `les` arm above.
+    for pos in loads:
+        if body[pos].mnemonic != "lds":
+            continue
+        if _far_slot_helper(body, pos, helpers) == "string":
+            reasons.append(f"var-string@{off}")
+            return ParamSlot(off, 4, True, "string", None,
+                             False, False)
+    # Any other read-only far slot (a constant-count block
+    # copy, plain deref reads): the pointer itself is the
+    # value - no entry copy, no store-through. Spelled
+    # Pointer; a converted caller whose pushes disagree
+    # declines at the call row instead of miscompiling.
+    if loads:
+        reasons.append(f"pointer@{off}")
+        return ParamSlot(off, 4, False, "Pointer", None,
+                         False, False)
     return None
 
 
@@ -3140,8 +3171,10 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
     6 (far) - plus an optional static link (a `[base]` slot
     loaded to si/di and dereferenced via ss:, never valued).
     Kinds come from access patterns: a far slot copied from
-    (`lds` + `rep movsb`) is a value string (capacity from a
-    length clamp, else open); one written through (`les` +
+    with the length-driven string idiom (`lds`, `lodsb`,
+    `rep movsb`) is a value string (capacity from a length
+    clamp, else open) - a constant-count block copy is a
+    plain Pointer instead; one written through (`les` +
     `es:` stores, or passed to a string/file helper) is a
     `var` of the accessed width (string/file by helper, else
     scalar); paired halves with long context (longint global

@@ -244,6 +244,32 @@ def test_tpu_repoint_init():
     assert repoint_init(b"not a tpu", "B") is None
 
 
+def test_string_copy_at_needs_length_idiom():
+    """A constant-count block copy is no value-string copy.
+
+    TPC's value-string entry copy is length-driven (`lodsb`
+    loads the length byte into the count); DIGIWARR
+    0BB0:0464 instead copies a full 300h buffer under a
+    constant count. Reading that as a value string made
+    TPC regenerate a second (string) entry copy ahead of
+    the span, growing it 23 bytes; the slot is a plain
+    Pointer.
+    """
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.reconstruct import _string_copy_at, recover_params
+    block = disassemble(
+        bytes.fromhex("c57606b90003f3a4"), 0, set())
+    assert _string_copy_at(block, 0, len(block)) is None
+    stringy = disassemble(
+        bytes.fromhex("c57606acaa91" "30edf3a4"), 0, set())
+    assert _string_copy_at(stringy, 0, len(stringy)) == ("in", None)
+    got, reason = recover_params(block, 4, True, [4], {}, {})
+    assert got is not None, reason
+    assert [(p.offset, p.size, p.is_var, p.typename) for p in got] == [
+        (6, 4, False, "Pointer")]
+    assert "pointer@6" in reason
+
+
 def test_visible_file_io_text():
     """Live Read/Write transfers flip the ds:0050h/0052h base.
 
