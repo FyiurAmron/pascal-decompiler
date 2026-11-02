@@ -60,8 +60,6 @@ _SHAPES: List[tuple] = [
     ("558bec81ec0002837e06007e5c837e08", "str_delete", 8, True,
      "Delete(Dest, Index, Count): far destination, index, count"
      " (probe insertdelete_probe.py)"),
-    ("33d28bdc1e36c47f0836c57704fc33c0", "file_assign", 8, False,
-     "Assign(f, name): file-record setup (probes CC2A/B/C)"),
     ("bab2d7eb03bab3d7558becc47e06268b", "file_open_rewrite", 4, True,
      "Rewrite entry: probe FILEIO assigns then rewrites (0369h, "
      "5 above Reset); Reset enters 5 bytes earlier, Append "
@@ -261,6 +259,22 @@ _SHAPES_MASKED = [
      "Real-to-Integer Trunc wrapper: result low word in ax"),
 ]
 
+# (entry bytes as hex, name, pops, framed, note) for helpers whose
+# 16-byte entry prefix also opens a non-stock worker: the longer
+# window runs past the divergence, staying clear of relocated
+# words. Assign's stock core stores the $D7B0 closed magic, then
+# the buffer size, zero words, and the buffer pointer (`mov ax,
+# es` last); game 1A34:09DA shares the first 22 bytes, then
+# zero-fills and skips the buffer setup (stock bytes agree
+# through all 37 in game 1C71:02E6 and game 1BAE:0549; the next
+# stock words are the relocated open-function pointers).
+_SHAPES_LONG = [
+    ("33d28bdc1e36c47f0836c57704fc33c0ab"
+     "b8b0d7abb88000ab33c0ababab8d4574ab"
+     "8cc0ab", "file_assign", 8, False,
+     "Assign(f, name): file-record setup (probes CC2A/B/C)"),
+]
+
 
 _SHAPES_BY_FINGERPRINT = {
     fingerprint: HelperShape(name, pops, framed, note)
@@ -271,6 +285,10 @@ _SHAPES_MASKED_PREPARED = tuple(
      bytes.fromhex(mask),
      HelperShape(name, pops, framed, note))
     for fingerprint, mask, name, pops, framed, note in _SHAPES_MASKED)
+_SHAPES_LONG_PREPARED = tuple(
+    (bytes.fromhex(fingerprint),
+     HelperShape(name, pops, framed, note))
+    for fingerprint, name, pops, framed, note in _SHAPES_LONG)
 
 
 @lru_cache(maxsize=8192)
@@ -279,8 +297,13 @@ def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
 
     The 16 fingerprint bytes may run past a tiny body into
     whatever follows; identity only needs them stable, which
-    the fixture cross-check covers.
+    the fixture cross-check covers. Longer shapes match
+    first, so a non-stock worker sharing a 16-byte prefix
+    never claims its stock name.
     """
+    for wanted, long_shape in _SHAPES_LONG_PREPARED:
+        if code[offset:offset + len(wanted)] == wanted:
+            return long_shape
     shape = _SHAPES_BY_FINGERPRINT.get(code[offset:offset + 16].hex())
     if shape is not None:
         return shape

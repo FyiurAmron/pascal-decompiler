@@ -2274,6 +2274,60 @@
   shift/mul/div expressions, pre-entry control flow (span
   unlocks), Assign/Reset/Rewrite/Close, loops, case.
 
+## 2026-11-02 - DIGIWARR 0BB0 byte-perfect; Assign fingerprint stock check
+
+Prior-session salvage, committed as found (its probes and
+visions listed below; this session re-verified the tree:
+static suite green, DIGIWARR ledger re-measured): TPD174C
+decodes fully (35/35) through interrupt-frame shells
+(probes/py/interruptframe_probe.py,
+docs/visions/vision_exoticshell.md), assembler auto-RET
+shells (assemblerret_probe.py), seg/offset link constants
+(segload_probe.py, offsetref_probe.py, vision_segload.md,
+vision_offsetref.md), and capped string[N] value params
+(strcapframe_probe.py, vision_capstringframe.md) with
+TSTR<N> aliases and the (cap+2)//2*2 temp rule.
+
+Two regressions from that stack are fixed here. First,
+`param_copy_sequence` widened its window to 10 instructions
+for the clamped form but kept the reloc veto over the whole
+window, so the last copy of TPD0BB0 P0771's 3-copy prologue
+declined (a relocated far call sits 3 instructions past
+it), the prologue row broke, and TPC regenerated all three
+copies next to the kept BASM (+48 bytes, 836 diffs). The
+veto now covers only the matched variant's own instructions
+(open 7, clamped 10): P0771's copies drop again, and P05B9
+keeps its 4th Word param - the original ends `leave;
+ret 8`, which needs 8 param bytes. Second, P0A7C's
+`Assign(L1664, 'digiwarr.dat')` lifted a call to 1A34:09DA
+because the 16-byte file_assign prefix matches that worker;
+its body diverges at byte 22 (zero-fill, no buffer-size or
+open-function setup), so the fingerprint is now a 37-byte
+long shape (`_SHAPES_LONG`, matched first) whose stock
+bytes agree in BOMBKI 1C71:02E6 and OTCHLAN 1BAE:0549 and
+stay clear of the relocated open-function words. The site
+now emits the BASM arms plus `call TPDR1A34 + 09DAh`.
+
+Ledger (TPC 7.01): TPD0BB0 2992->2992 0 diffs 101/101
+relocs; main 7->5 diffs (all five are `lcall 0x174c`
+targets shifted +5 by TPD174C's P23CB double-emit at
+0x23EB); TPD174C still 689 diffs with one extra reloc.
+Segment audit: only 1A34 matches helper fingerprints (34);
+besides file_assign@09DA the divergent ones are
+file_assign@0549 (byte 38, still matches the 37-byte shape
+- dormant, no row fires on it), file_open_reset (40),
+file_open_rewrite (35), file_close (26), text_write_str
+(23), text_write_long (18); str_copy/insert/copy_fn/append/
+eq/of_char/insert_stmt/delete and random_limit are
+stock-identical for 48 bytes; the masked text_read/eof
+divergences sit inside masked words. No intrinsic lift
+fires anywhere in the DIGIWARR bundle, so every remaining
+divergence is dormant. BOMBKI/OTCHLAN `--only-main` are
+byte-identical before/after (cmp), static suite 486
+passed, BOMBKI bundle reproduction green (it pins the
+file_assign fixture set). Smoke (this machine, JOBS=1):
+BOMBKI 4.6s, OTCHLAN 9.7s.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

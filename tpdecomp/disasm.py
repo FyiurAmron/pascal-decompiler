@@ -1249,21 +1249,32 @@ def local_cmp_cond(insns: List[Insn], index: int
 
 
 def param_copy_sequence(insns: List[Insn], index: int
-                        ) -> Optional[Tuple[int, int, int]]:
-    """(param offset, temp depth, byte length) for a param string copy.
+                        ) -> Optional[Tuple[int, int, int, int,
+                                            Optional[int]]]:
+    """(param offset, temp depth, byte length, count, clamp).
 
     Item 6 statement catalog. The compiler-generated copy of
-    an open-string value parameter into its frame temp
+    a string value parameter into its frame temp
     (probes V1/V2 in probes/py/valstr_probe.py, V9/W9 temp
-    packing): `lea di, [bp-D]` plus `lds si, [bp+O]`
-    plus the length-first block move -
+    packing, STRCAP in probes/py/strcapframe_probe.py):
+    `lea di, [bp-D]` plus `lds si, [bp+O]` plus the
+    length-first block move -
 
         lea di, [bp-D] ; lds si, [bp+O]
         lodsb ; stosb ; xchg cx, ax ; xor ch, ch ; rep movsb
 
+    A `string[N]` parameter (N below 255; 255 compiles open)
+    clamps the length first -
+
+        lodsb ; cmp al, N ; jb +2 ; mov al, N ; stosb ; ...
+
     Only DI/SI destinations occur (the string instructions
-    fix them); any relocated instruction stays bytes. Temp
-    slots pack in parameter order with true sizes (W9: an
+    fix them); a relocated instruction inside the matched
+    variant stays bytes. The veto covers only the variant's
+    own instructions, so a relocated body instruction past
+    an open copy (after the last copy of a prologue) still
+    matches.
+    Temp slots pack in parameter order with true sizes (W9: an
     array value temp shifts later string temps), so the
     depth need not be 256-aligned (an analyzed site copies
     to 0x102/0x202 under two unexplained prefix bytes -
@@ -1272,12 +1283,14 @@ def param_copy_sequence(insns: List[Insn], index: int
     checks O against the recovered value-string slots
     and D against the slot count, then drops the
     sequence - TPC regenerates it from the parameter
-    declaration - recording D for temp references.
+    declaration - recording D for temp references. `count`
+    is the instruction count (7 open, 10 clamped) and
+    `clamp` the clamped capacity, else None.
     """
     if index + 7 > len(insns):
         return None
-    window = insns[index:index + 7]
-    if any(ins.reloc for ins in window):
+    window = insns[index:index + 10]
+    if window[0].reloc or window[1].reloc:
         return None
     lea, lds = window[0], window[1]
     if lea.mnemonic != "lea" or len(lea.raw) not in (3, 4) \
@@ -1301,21 +1314,42 @@ def param_copy_sequence(insns: List[Insn], index: int
     if param < 0:
         return None
     rest = [ins.raw for ins in window[2:]]
-    if rest != [b"\xac", b"\xaa", b"\x91", b"\x30\xed",
-                b"\xf3\xa4"]:
+    if rest[:5] == [b"\xac", b"\xaa", b"\x91", b"\x30\xed",
+                    b"\xf3\xa4"]:
+        if any(ins.reloc for ins in window[2:7]):
+            return None
+        length = sum(len(ins.raw) for ins in window[:7])
+        return param, -depth, length, 7, None
+    if len(rest) < 8 or rest[0] != b"\xac":
         return None
-    length = sum(len(ins.raw) for ins in window)
-    return param, -depth, length
+    if len(rest[1]) != 2 or rest[1][:1] != b"\x3c":
+        return None
+    if rest[2] != b"\x72\x02":
+        return None
+    if len(rest[3]) != 2 or rest[3][:1] != b"\xb0":
+        return None
+    if rest[1][1] != rest[3][1]:
+        return None
+    if rest[4:] != [b"\xaa", b"\x91", b"\x30\xed",
+                    b"\xf3\xa4"]:
+        return None
+    if any(ins.reloc for ins in window[2:10]):
+        return None
+    length = sum(len(ins.raw) for ins in window[:10])
+    return param, -depth, length, 10, rest[1][1]
 
 
 def param_copy_prologue(insns: List[Insn], index: int
-                         ) -> Optional[Tuple[Tuple[Tuple[int, int], ...], int]]:
+                         ) -> Optional[Tuple[
+                             Tuple[Tuple[int, int, Optional[int]],
+                                   ...], int]]:
     """(copies, byte length) for a value-string copy prologue.
 
-    Item 6 statement catalog. TPC's own prologue for open-string
-    value parameters (probes V1/V2 in probes/py/valstr_probe.py):
-    the DS/ES setup, one copy per value parameter, then the DS
-    restore -
+    Item 6 statement catalog. TPC's own prologue for
+    value-string parameters (probes V1/V2 in
+    probes/py/valstr_probe.py, STRCAP in
+    probes/py/strcapframe_probe.py): the DS/ES setup, one copy
+    per value parameter, then the DS restore -
 
         mov bx, ss ; mov es, bx ; mov bx, ds ; cld
         <copy> ...
@@ -1323,7 +1357,9 @@ def param_copy_prologue(insns: List[Insn], index: int
 
     The copies run from the highest parameter offset down, so
     the temp depths grow with the declaration order (V1: +0Eh
-    copies to 100h, +0Ah to 200h). Dropping the whole prologue
+    copies to 100h, +0Ah to 200h). Each copy is (param offset,
+    temp depth, clamp); the clamp is the `string[N]` capacity
+    for clamped copies, else None. Dropping the whole prologue
     lets TPC regenerate it from the parameter declaration; the
     byte length covers every instruction of it.
     """
@@ -1338,9 +1374,9 @@ def param_copy_prologue(insns: List[Insn], index: int
         got = param_copy_sequence(insns, cursor)
         if got is None:
             break
-        param, depth, _ = got
-        copies.append((param, depth))
-        cursor += 7
+        param, depth, _, count, clamp = got
+        copies.append((param, depth, clamp))
+        cursor += count
     if not copies or cursor >= len(insns):
         return None
     if insns[cursor].raw != b"\x8e\xdb":

@@ -161,6 +161,37 @@ def test_digiwarr_spans_and_enter_frames(digiwarr_analysis):
     assert tail[0].text == "push bp" and tail[-2].text == "leave"
 
 
+def test_digiwarr_interrupt_handler_splits_span(digiwarr_data):
+    """An `iret` closes the handler span before P28B0.
+
+    TPD174C's interrupt routine opens with TPC's register
+    saves at 0x27F9, then its frame at 0x2801, restores the
+    registers, and ends in `iret`; entry 0x28B0 starts the
+    next routine. The span locator must keep that whole
+    compiler-measured interrupt block and stop at its
+    boundary instead of merging through it (otherwise the
+    P28B0 entry blocks the whole unit at the entries gate).
+    """
+    from tpdecomp.segments import analyse_unit
+    analysis = analyse_unit(digiwarr_data, 0x174C)
+    assert (0x27F9, 0x28B0) in analysis.spans
+    assert (0x28B0, 0x28F4) in analysis.spans
+
+
+def test_digiwarr_unit_refs_survive_degenerate_span(digiwarr_data):
+    """A frameless-middle span does not blank a unit's data refs.
+
+    TPD19FF's 5-byte init tail trims to an empty middle; the old
+    code failed the whole unit's reference sweep on it, so the
+    var carve never saw 19FF consume 1A2A's 0xC826 cell and the
+    emitted `TPD1A2A.BC826` reference linked with no uses edge
+    (Error 3). Empty middles carry no references by definition.
+    """
+    from tpdecomp.unit_reconstruct import unit_data_refs
+    refs = unit_data_refs(digiwarr_data, 0x19FF)
+    assert refs is not None and 0xC826 in refs
+
+
 def test_digiwarr_decompiles_with_pieces(digiwarr_bundle):
     """DIGIWARR's main file: glue peeled, code as code, pieced.
 
@@ -322,15 +353,17 @@ def test_digiwarr_verbatim_wrappers_mark_init_entry(digiwarr_bundle):
     A source-level init section would shift the OBJ segment
     (+16 hop), so the wrapper carries the marker the link
     ledger repoints the compiled TPU's entry 0 from; the
-    traced init offsets (A398h, ADFEh, 29B1h) name exactly
-    these publics.
+    traced init offsets (A398h, ADFEh) name exactly these
+    publics. TPD174C decodes to source, so it carries a real
+    init section instead of the marker.
     """
     assert "{ tpdecomp init-entry: PA398 }" in digiwarr_bundle[
         "TPD0176.PAS"]
     assert "{ tpdecomp init-entry: PADFE }" in digiwarr_bundle[
         "TPD0C6B.PAS"]
-    assert "{ tpdecomp init-entry: P29B1 }" in digiwarr_bundle[
-        "TPD174C.PAS"]
+    unit = digiwarr_bundle["TPD174C.PAS"]
+    assert "{ tpdecomp init-entry:" not in unit
+    assert "\nbegin\n" in unit and unit.rstrip().endswith("end.")
 
 
 def test_digiwarr_link_order_is_paragraph_order(digiwarr_bundle):
@@ -2712,7 +2745,13 @@ def test_param_copy_sequence_drops():
     naming (param offset, temp depth) for temp references.
     Temp slots pack in parameter order with true sizes, so
     unaligned depths name their quotient slot (game
-    13ED:365B copies to 0x102/0x202).
+    13ED:365B copies to 0x102/0x202). A `string[N]` copy
+    clamps the length first (probe STRCAP); the clamp value
+    must match on both sides or the shape declines. The
+    reloc veto covers only the matched variant's own
+    instructions: a relocated body instruction trailing an
+    open copy (game 0BB0 P0771's last copy before a far
+    call) still matches, while one inside the copy declines.
     """
     seq = [Insn(0, bytes.fromhex("8dbe00ff"), "lea",
                 "di, [bp - 0x100]"),
@@ -2723,11 +2762,37 @@ def test_param_copy_sequence_drops():
            Insn(9, b"\x91", "xchg", "cx, ax"),
            Insn(10, b"\x30\xed", "xor", "ch, ch"),
            Insn(12, b"\xf3\xa4", "rep movsb", "")]
-    assert param_copy_sequence(seq, 0) == (14, 0x100, 14)
+    assert param_copy_sequence(seq, 0) == (14, 0x100, 14, 7, None)
     assert param_copy_sequence(seq, 1) is None
     shifted = [Insn(0, bytes.fromhex("8dbefefe"), "lea",
                     "di, [bp - 0x102]")] + seq[1:]
-    assert param_copy_sequence(shifted, 0) == (14, 0x102, 14)
+    assert param_copy_sequence(shifted, 0) == (14, 0x102, 14, 7, None)
+    clamped = [Insn(0, bytes.fromhex("8d7ef2"), "lea",
+                    "di, [bp - 0xe]"),
+               Insn(3, bytes.fromhex("c5760a"), "lds",
+                    "si, [bp + 0xa]"),
+               Insn(6, b"\xac", "lodsb", "al"),
+               Insn(7, b"\x3c\x0c", "cmp", "al, 0xc"),
+               Insn(9, b"\x72\x02", "jb", "0xd"),
+               Insn(11, b"\xb0\x0c", "mov", "al, 0xc"),
+               Insn(13, b"\xaa", "stosb", "al"),
+               Insn(14, b"\x91", "xchg", "cx, ax"),
+               Insn(15, b"\x30\xed", "xor", "ch, ch"),
+               Insn(17, b"\xf3\xa4", "rep movsb", "")]
+    assert param_copy_sequence(clamped, 0) == (10, 0xe, 19, 10, 12)
+    assert param_copy_sequence(clamped, 1) is None
+    mismatched = list(clamped)
+    mismatched[5] = Insn(11, b"\xb0\x0d", "mov", "al, 0xd")
+    assert param_copy_sequence(mismatched, 0) is None
+    trailed = list(seq) + [
+        Insn(14, b"\x8e\xdb", "mov", "ds, bx"),
+        Insn(16, bytes.fromhex("6800fa"), "push", "0xfa00"),
+        Insn(19, bytes.fromhex("9a8a02341a"), "lcall",
+             "0x1a34, 0x28a", reloc=True)]
+    assert param_copy_sequence(trailed, 0) == (14, 0x100, 14, 7, None)
+    poisoned = list(seq)
+    poisoned[3] = Insn(8, b"\xaa", "stosb", "al", reloc=True)
+    assert param_copy_sequence(poisoned, 0) is None
     data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
     from tpdecomp.segments import analyse_unit
     analysis = analyse_unit(data, 0xD57)
@@ -2736,13 +2801,15 @@ def test_param_copy_sequence_drops():
     seg = bytes(mz.image[base:base + analysis.size])
     insns = disassemble(seg[0x573:0x6C5], 0x573, set())
     at = {i.addr: n for n, i in enumerate(insns)}
-    assert param_copy_sequence(insns, at[0x589]) == (14, 0x100, 14)
-    assert param_copy_sequence(insns, at[0x597]) == (10, 0x200, 14)
+    assert param_copy_sequence(insns, at[0x589]) == (14, 0x100, 14,
+                                                    7, None)
+    assert param_copy_sequence(insns, at[0x597]) == (10, 0x200, 14,
+                                                    7, None)
     analysis13 = analyse_unit(data, 0x13ED)
     base13 = 0x13ED * 16
     seg13 = bytes(mz.image[base13:base13 + analysis13.size])
     insns13 = disassemble(seg13[0x365B:0x3680], 0x365B, set())
-    assert param_copy_sequence(insns13, 0) == (10, 0x102, 14)
+    assert param_copy_sequence(insns13, 0) == (10, 0x102, 14, 7, None)
 
 
 def test_sweep_frame_caps_and_sized_partition():
@@ -12398,15 +12465,16 @@ def test_call_with_args_manual_far_and_lcall():
 
 
 def test_frame_temp_bytes_pins_frm_probe():
-    """Value-string temporaries size TPC frames (probe FRM).
+    """Value-string temporaries size TPC frames (probes FRM/STRCAP).
 
     An open by-value string reserves 256 bytes, a capped one
-    is unprobed (its alignment rule needs one more case), and
-    `var`/scalar/link/result slots reserve nothing. TPC 7.01
-    builds `sub sp` from declarations deterministically
-    (FRMU.TPU: open 256, string[20] 22, var 0, 9-byte array
-    10, additive), so the fallback header declares a
-    byte-array of `sub sp` minus exactly this.
+    reserves maxlen + 1 rounded up to even (`string[20]` takes
+    22, `string[12]` takes 14), and `var`/scalar/link/result
+    slots reserve nothing. TPC 7.01 builds `sub sp` from
+    declarations deterministically (FRMU.TPU: open 256,
+    string[20] 22, var 0, 9-byte array 10, additive), so the
+    fallback header declares a byte-array of `sub sp` minus
+    exactly this.
     """
     from tpdecomp.reconstruct import ParamSlot, frame_temp_bytes
     open_string = ParamSlot(6, 4, False, "string", None, False,
@@ -12414,7 +12482,7 @@ def test_frame_temp_bytes_pins_frm_probe():
     assert frame_temp_bytes((open_string,)) == 256
     assert frame_temp_bytes((open_string, open_string)) == 512
     capped = ParamSlot(6, 4, False, "string", 20, False, False)
-    assert frame_temp_bytes((capped,)) is None
+    assert frame_temp_bytes((capped,)) == 22
     assert frame_temp_bytes((
         ParamSlot(6, 2, False, "Word", None, False, False),
         ParamSlot(8, 4, True, "string", None, False, False),
@@ -13234,6 +13302,8 @@ def test_param_header_helpers_name_and_declare():
     assert param_decl_text(slots) == "(A0: Word; var A1: string)"
     capped = (ParamSlot(4, 4, False, "string", 20, False, False),)
     assert param_decl_text(capped) == "(A0: string[20])"
+    assert param_decl_text(capped, string_aliases={20: "TSTR20"}) == \
+        "(A0: TSTR20)"
     hidden = (ParamSlot(4, 2, False, "Word", None, False, False),
               ParamSlot(6, 2, False, "Word", None, True, False),
               ParamSlot(8, 4, False, "string", None, False, True))

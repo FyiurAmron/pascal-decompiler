@@ -94,13 +94,25 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 3. DIGIWARR (286 codegen) follow-ups
 
-- Close DIGIWARR's remaining content diffs: main is
-  size/reloc-exact but carries 137 diffs (a -2 data-offset
-  drift across the synthetic globals plus BASM byte drift);
-  TPD0BB0 links 64 bytes long (P0464 +23, P04F7 +37 span
-  growth) with 1695 diffs; TPD174C is 5 relocs short. The
-  three PAS+OBJ units still park at their first gates
-  (TPD0176 temps 93/96, TPD0C6B tiling, TPD174C entries).
+- Close DIGIWARR's remaining content diffs: main has 5
+  (all `lcall 0x174c` targets shifted +5 by TPD174C's P23CB
+  clamped-prologue double-emit at 0x23EB), TPD174C is 689
+  with one extra reloc, _TPD1A11 (Dos) has 2, TPD1A34 is 2
+  relocs short. TPD0BB0 is byte-perfect (P05B9's 4th param
+  proven by the original `leave; ret 8`; P0A7C's Assign
+  mistarget fixed by the stock-corroborated 37-byte
+  file_assign fingerprint). RTL-naming conversions still
+  want a stock-offset safety gate (_SpanCtx.rtl_safe is
+  plumbed but no sound static predicate sets it yet);
+  measured dormant cases: 1A34's file_open_reset/rewrite,
+  file_close, text_write_str/long diverge from stock past
+  their 16-byte prefixes, and its str_*/random_limit copies
+  are stock-identical for 48 bytes (no fingerprint can
+  tell them from System's - needs a segment gate if a row
+  ever fires on them; none fires today). Two PAS+OBJ units
+  still park at their first gates (TPD0176 temps 94/96
+  recover, TPD0C6B tiling 0/146); TPD174C decodes fully
+  (35/35).
 - Teach the plain/splice conversion gates the {$G+} frame
   spellings (`enter N,0` heads, `leave` tails) so G+ spans
   convert to Pascal statements like G- spans; today they
