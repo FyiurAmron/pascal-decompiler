@@ -2423,6 +2423,50 @@ at 100.0. `--only-main` is untouched by construction
 (`_bundle_table` runs only on the bundle path) and
 BOMBKI still links byte-perfect; static suite 489 passed.
 
+## 2026-11-02 - 0176 recon: static-link call sites park 2 spans; offset bug fixed
+
+TPD0176's 94/96 census is two G+ (`enter 2,0`) procs,
+357A and 6EF7 (near, ret 12), declining in
+recover_params with 'unaccessed slot at +8': a 4-byte
+dead-param hole [+8,+12) with no caller cover. Each has
+exactly two same-segment call sites pushing 12 bytes in
+one shape - far, far, `push imm8` (6A), bare `push bp` -
+and the callee reads +4 (caller bp, Word), +6 (flag
+byte), +12/+14 (`les`-loaded, written through: `var`
+Byte) while +8/+10 stays dead, so the map is exact. The
+`push bp` is a static link (nested-proc convention);
+`call_with_args` parses neither it (bare push reg never
+matches - "a renderer cannot name it") nor `push imm`
+(286-only, unhandled), so both sites stay shapeless and
+the hole stays uncovered. Policy note: `is_link` is
+retired by design ("a link-shaped slot declares as
+Word"), so the callee side needs nothing - only the
+caller KIND claim is missing, and `shapes_only` already
+relaxes rules on exactly that ground ("only push shapes
+matter, never renderable names": relocated setups
+count). Experiment (driver-synthesized unanimous
+far,far,word,word shapes through the real path):
+recovery OK with sensible slots, both bodies convert,
+census 96/96 - G+ conversion is not the blocker here.
+Linking the experiment bundle peeled two further
+latent bugs the TPU parking had masked (both reproduce
+in the baseline wrapper, so neither is experiment
+fallout). Layer 1, fixed: `_offset_const_symbol`
+rewrote a byte store whose imm8 merely equals a span
+start (0176:6C0C `mov byte [...],0x1E` vs span 0x001E)
+into `offset P001E` - Error 155; byte forms (B0-B7/C6
+past segment prefixes) now stay numeric, pinned by
+test_offset_spelling_skips_byte_immediates. Layer 2,
+parked: `attempt_trivial` renders custom cross-unit
+argless far calls unqualified (`lcall 0xbb0,0` becomes
+bare `P0000;`, colliding with 0176's own 3-param P0000
+- Error 88; 0BB0's P0000 truly takes no args, so only
+the `Unit.` prefix plus uses/interface publication is
+missing). Fair compares hold: BOMBKI/OTCHLAN
+`--only-main` byte-identical before/after (cmp),
+BOMBKI bundle still byte-perfect, static suite 490
+passed.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

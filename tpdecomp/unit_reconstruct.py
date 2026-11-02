@@ -13867,9 +13867,23 @@ def _offset_const_symbol(ins: Insn,
     immediate with no fixup (probes/py/offsetref_probe.py, both
     toolchains), and the symbol keeps an otherwise
     address-only-referenced procedure in the smart-linked image.
-    Anything else stays numeric for the link-safety gates.
+    Byte immediates never rewrite: the symbol is word-sized,
+    so `mov byte ptr [...], offset P` is Error 155
+    (observed: DIGIWARR 0176:6C0C stores the byte 0x1E where
+    a span starts at 0x001E). Anything else stays numeric
+    for the link-safety gates.
     """
     if ins.reloc or ins.mnemonic != "mov":
+        return None
+    pos = 0
+    while pos < len(ins.raw) \
+            and ins.raw[pos] in (0x26, 0x2E, 0x36, 0x3E):
+        pos += 1
+    first = ins.raw[pos] if pos < len(ins.raw) else -1
+    if 0xB0 <= first <= 0xB7 or first == 0xC6:
+        # mov reg8, imm8 / mov r/m8, imm8 (past any segment
+        # override): a byte source cannot spell a
+        # word-sized `offset` symbol.
         return None
     dest, comma, src = ins.op_str.partition(",")
     src = src.strip()

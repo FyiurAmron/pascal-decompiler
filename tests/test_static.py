@@ -276,6 +276,33 @@ def test_digiwarr_unit_refs_survive_degenerate_span(digiwarr_data):
     assert refs is not None and 0xC826 in refs
 
 
+def test_offset_spelling_skips_byte_immediates():
+    """A byte `mov` source never spells as `offset NAME`.
+
+    The symbol is word-sized, so rewriting a byte immediate
+    that merely equals a procedure start emits uncompilable
+    BASM (Error 155): DIGIWARR 0176:6C0C stores the byte
+    0x1E where a span starts at 0x001E. Word forms still
+    rewrite, and other mnemonics stay numeric.
+    """
+    from tpdecomp.unit_reconstruct import _offset_const_symbol
+    names = {0x001E: "P001E"}
+    byte_store = Insn(0, bytes.fromhex("36c685aaef1e"), "mov",
+                      "byte ptr ss:[di - 0x1056], 0x1e")
+    assert _offset_const_symbol(byte_store, names) is None
+    byte_reg = Insn(0, b"\xb0\x1e", "mov", "al, 0x1e")
+    assert _offset_const_symbol(byte_reg, names) is None
+    word_store = Insn(0, bytes.fromhex("36c785aaef1e00"), "mov",
+                      "word ptr ss:[di - 0x1056], 0x1e")
+    assert _offset_const_symbol(word_store, names).op_str == \
+        "word ptr ss:[di - 0x1056], offset P001E"
+    word_reg = Insn(0, b"\xb8\x1e\x00", "mov", "ax, 0x1e")
+    assert _offset_const_symbol(word_reg, names).op_str == \
+        "ax, offset P001E"
+    add = Insn(0, b"\x83\xc0\x1e", "add", "ax, 0x1e")
+    assert _offset_const_symbol(add, names) is None
+
+
 def test_digiwarr_decompiles_with_pieces(digiwarr_bundle):
     """DIGIWARR's main file: glue peeled, code as code, pieced.
 

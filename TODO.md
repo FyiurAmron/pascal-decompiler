@@ -110,10 +110,28 @@ Behavior should be documented in: `docs/implemented-features.md`.
   their 16-byte prefixes, and its str_*/random_limit copies
   are stock-identical for 48 bytes (no fingerprint can
   tell them from System's - needs a segment gate if a row
-  ever fires on them; none fires today). Two PAS+OBJ units
-  still park at their first gates (TPD0176 temps 94/96
-  recover, TPD0C6B tiling 0/146); TPD174C decodes fully
-  (35/35).
+  ever fires on them; none fires today). TPD174C decodes
+  fully (35/35); TPD0C6B still parks at its segment gate
+  (tiling 0/146). TPD0176's 2 recover failures are
+  diagnosed (recon 2026-11-02, see analysis log): G+
+  procs 357A/6EF7 (ret 12) decline on a 4-byte dead-param
+  hole [+8,+12) whose call sites (far, far, push-imm8,
+  push-bp - the bp is a static link) never parse, so no
+  caller cover exists. Synthesized unanimous shapes prove
+  the path: recovery, conversion, census 96/96.
+- Land 0176 96/96: parse the two call-site shapes (a
+  {$G+} TPC probe pins `push imm` as a word arg; bare
+  `push bp` parses as a word in shapes_only mode only,
+  following the relocated-setups precedent - the link
+  declares as Word by policy while call rendering stays
+  BASM), then qualify custom cross-unit trivial calls
+  (`lcall 0xbb0,0` renders bare `P0000;`, colliding with
+  the local 3-param proc - Error 88; the shape is right,
+  only the `Unit.` prefix plus uses/interface publication
+  is missing), then re-run the ledger: TPU parking masked
+  further uncompilable-output layers and each needs
+  peeling (`offset` on byte immediates, Error 155, fixed
+  already).
 - Teach the plain/splice conversion gates the {$G+} frame
   spellings (`enter N,0` heads, `leave` tails) so G+ spans
   convert to Pascal statements like G- spans; today they
