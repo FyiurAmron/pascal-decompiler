@@ -802,7 +802,7 @@ def _rewrite_block_relocs(image: bytes, patch: StockPatch) -> bytes:
 
     The linker writes each relocated word at the entry's recorded
     block offset, so code a patch moves must take its entries along
-    (probe probes/py/crtreloc_probe.py: the recorded OTCHLAN Crt
+    (probe probes/py/crtreloc_probe.py: the recorded Crt
     patch moves the delay calibration's stores, and the stock
     entries scramble 9 bytes there). Entries outside the window
     stay; the window's are replaced by the record's, each slot

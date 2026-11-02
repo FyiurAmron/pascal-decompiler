@@ -2406,8 +2406,8 @@ _PROLOGUE = b"\x55\x89\xe5"
 # (probes/py/interruptframe_probe.py, both toolchains).
 _INTERRUPT_HEAD = b"\x50\x53\x51\x52\x56\x57\x1E\x06" + _PROLOGUE
 # TPC `assembler;` routines can carry pushf-balanced prologues
-# with no `push bp` frame. DIGIWARR TPD174C opens with two such
-# raw near-called blocks, each ending `popf; ret`
+# with no `push bp` frame: raw near-called blocks, each ending
+# `popf; ret`
 # (probes/py/assemblerret_probe.py, both toolchains).
 _RAW_HEAD = b"\x9c\x50\x53\x51\x52\x56\x57\x1E\x06"
 # `enter imm16, 0`: the {$G+} {$S-} sized-frame head. TPC always
@@ -2702,7 +2702,8 @@ def _string_copy_at(insns: List[Insn], pos: int, end: int,
     # loads the length byte, `xchg cx, ax` makes it the
     # count): without the `lodsb` this is a constant-count
     # block copy from an untyped/pointer parameter, not a
-    # string - DIGIWARR 0BB0:0464 copies a full 300h buffer.
+    # string - a full-buffer copy (300h observed) is the
+    # tell.
     saw_length = False
     for ins in insns[pos + 1:end]:
         if ins.mnemonic == "lodsb":

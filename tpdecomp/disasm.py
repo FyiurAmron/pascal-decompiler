@@ -3819,8 +3819,8 @@ def str_num_call(insns: List[Insn], index: int,
         # (probe W5 in probes/py/strtable_probe.py). The
         # match starts at the index setup: the row
         # regenerates it, so leaving it out duplicates the
-        # two instructions in the link (OTCHLAN PREFIX_09:
-        # +20 bytes over four sites).
+        # two instructions in the link (measured +20 bytes
+        # over four sites when omitted).
         if setup_lo.raw[:2] == b"\x8b\x7e" \
                 and len(setup_lo.raw) == 3 \
                 and not setup_lo.reloc \

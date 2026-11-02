@@ -518,8 +518,8 @@ def _startup_init_call(paragraph: int, inits: Dict[int, int],
     section documents the call without reaching the image. A
     verbatim PAS+OBJ app unit must not gain one: TPC compiles
     the section into a hop routine ahead of the OBJ bytes,
-    shifting the whole segment (measured +16 bytes per unit,
-    DIGIWARR bundle). Its wrapper instead carries an
+    shifting the whole segment (measured +16 bytes per unit).
+    Its wrapper instead carries an
     init-entry marker comment and the compiled TPU gets its
     entry 0 repointed at link time (see ledger and
     tpu.repoint_init), regenerating the startup call with no
@@ -948,8 +948,8 @@ def _predicted_link_order(main_uses: Sequence[str],
     TPC compiles a unit's interface uses, then its implementation
     uses, depth-first from the program's uses clause, and links the
     units in reverse of that post-order (probes LINKORDER and the
-    ORD/cycprobe battery; the model reproduces every OTCHLAN link
-    order tried, see docs/analysis-log.md 2026-10-24). A unit already
+    ORD/cycprobe battery; tried link orders are logged in
+    docs/analysis-log.md 2026-10-24). A unit already
     in progress is skipped, which is what lets an implementation-uses
     cycle compile.
     """

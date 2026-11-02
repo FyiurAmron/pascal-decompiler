@@ -187,7 +187,7 @@ _SHAPES_MASKED = [
     ("b42ccd21890e3e0089164000cb000000",
      "ffffffffffff0000ffff0000ff000000", "randomize", 0, False,
      "Randomize core: seeds RandSeed from the DOS clock, no args"
-     " (the two data words move with the link: OTCHLAN seeds ds:00C4h)"),
+     " (the two data words move with the link)"),
     # A third RTL build variant carries identical skeletons with
     # relocated data words (see docs/analysis-log.md 2026-10-13:
     # its StrEqual offset moves against stock like the rest). No

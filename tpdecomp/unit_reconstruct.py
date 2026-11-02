@@ -758,8 +758,8 @@ class _SpanCtx:
     # string operators...) rebind to the toolchain's stock
     # System at link. That is byte-safe only when the
     # program's own System segment demotes to that stock
-    # unit; a pinned verbatim System (DIGIWARR TPD1A34)
-    # keeps its own helper offsets, so helper-fingerprint
+    # unit; a pinned verbatim System keeps its own helper
+    # offsets, so helper-fingerprint
     # conversions must stay BASM there. The project drive
     # sets this from the demotion outcome.
 
@@ -2235,7 +2235,7 @@ def _bool_result_idiom(instructions: Sequence[Insn]) -> bool:
     (`if C then F := True;`, only the 1 store) is a function
     too: TPC lays its result word above the value-string
     copies exactly as for the two-sided one (probe FRBT in
-    probes/py/funcreload_probe.py, OTCHLAN 0D57:6710).
+    probes/py/funcreload_probe.py).
     Relocated instructions never match.
     """
     if len(instructions) < 3:
@@ -11344,7 +11344,7 @@ def scan_pre_entry_spans(
         # records) still runs: the poolers are droppable
         # scaffolding, and a whole-shell outcome whose live
         # statements cover the run re-pools them natively
-        # (OTCHLAN 13E0, probes/py/streqdeclits_probe.py).
+        # (probes/py/streqdeclits_probe.py).
         # Anything else rejects below, as before.
         owned = any(offset in protected_literals for offset in run)
         instructions = full[head_len:-2]
@@ -12427,9 +12427,9 @@ def sweep_data_tables(
     nominate: a pre-entry-only cell carves when it
     overlaps no full span, and never vetoes one. Shell
     loops fold 1-based record-field accesses into
-    phantom anchors (OTCHLAN 0x46C7 names field F0006
-    of the 0x46D0 records, not a table), so their
-    evidence must not kill honest tables. Returns
+    phantom anchors (a folded access naming a record
+    field, not a table), so their evidence must not
+    kill honest tables. Returns
     base -> (count, stride, elem kind, capacity).
     """
     from .reconstruct import analyse
@@ -13891,9 +13891,9 @@ def _offset_const_symbol(ins: Insn,
     address-only-referenced procedure in the smart-linked image.
     Byte immediates never rewrite: the symbol is word-sized,
     so `mov byte ptr [...], offset P` is Error 155
-    (observed: DIGIWARR 0176:6C0C stores the byte 0x1E where
-    a span starts at 0x001E). Anything else stays numeric
-    for the link-safety gates.
+    (observed: a byte store whose imm8 merely equals a span
+    start). Anything else stays numeric for the link-safety
+    gates.
     """
     if ins.reloc or ins.mnemonic != "mov":
         return None
@@ -15880,9 +15880,9 @@ def reconstruct_linked_unit(
         if not isinstance(conv, str) \
                 and not _chain_temps_land(conv.ctx, sub_sp):
             # Raw asm keeps a frame level above the converted
-            # chains' workspace (OTCHLAN 0D57:63F9: the tail
-            # Copy rebuilt at bp-318h where the source had it
-            # at bp-218h, beside the asm chain's own levels).
+            # chains' workspace (a tail Copy rebuilt a frame
+            # level above the source's, beside the asm chain's
+            # own levels).
             # Re-render with temp rows pooled as asm: the full
             # pad then reproduces the original frame exactly.
             conv = convert_span(
