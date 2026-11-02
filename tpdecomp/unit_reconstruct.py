@@ -8291,15 +8291,37 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             back -= 1
         if back != pos - 1:
             return "next"
+        lname = name
+        fars = [i.far_call for i in instructions[pos:stop]
+                if i.far_call is not None]
+        if len(fars) == 1:
+            seg, off = fars[0]
+            if seg != ctx.paragraph and seg in (ctx.code_units or {}) \
+                    and ctx.sigs.get(seg, {}).get(off) is None \
+                    and name in {ctx.own_name(s)
+                                 for s in ctx.spans}:
+                # Custom cross-unit target shadowed by a
+                # same-named own procedure (stock routines keep
+                # their bare uses-resolved name): the bare entry
+                # name would misresolve to the own proc (a bare
+                # `lcall` to another unit's offset-0 entry
+                # rendered as the own same-named 3-param proc -
+                # Error 88), so only the wrapper-resolvable
+                # qualified form renders; anything else stays
+                # BASM (the far gate parks the span before an
+                # unspellable transfer can strand bytes).
+                lname = ctx.cross_names.get((seg, off))
+                if lname is None:
+                    return "next"
         if not args:
-            text = f"  {name};"
+            text = f"  {lname};"
         elif args[0][0] == "imm":
-            text = f"  {name}({args[0][1]});"
+            text = f"  {lname}({args[0][1]});"
         else:
             variable = ctx.variables.get(args[0][1])
             if variable is None or variable[1] not in ("word", "integer"):
                 return "abort"
-            text = f"  {name}({ctx.prefix}{variable[0]});"
+            text = f"  {lname}({ctx.prefix}{variable[0]});"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [text])
         return ("commit", stop)

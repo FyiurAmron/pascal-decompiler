@@ -9,6 +9,9 @@ Under {$G+} the same argument is a single `push imm`. Cases:
            sequence incl. the maxlen push spelling.
   SPW      WriteLn('lit') under {$G+}: its record/maxlen
            pushes.
+  PAC/PAD  P(1, $1234) call under {$G+}/{$G-}: the const
+           actual-argument push spellings (imm8 vs imm16
+           vs mov/push).
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/gpluspush_probe.py
 """
@@ -28,6 +31,10 @@ CASES = {
     "SPB": "program SPB;\n{$G-}{$S-}\nvar S: string[21]; T: string;\n"
            "begin\n  S := 'abc'; T := 'de';\nend.\n",
     "SPW": "program SPW;\n{$G+}{$S-}\nbegin\n  WriteLn('abc');\nend.\n",
+    "PAC": "program PAC;\n{$G+}{$S-}\nprocedure P(a, b: Word);\n"
+           "begin\nend;\nbegin\n  P(1, $1234);\nend.\n",
+    "PAD": "program PAD;\n{$G-}{$S-}\nprocedure P(a, b: Word);\n"
+           "begin\nend;\nbegin\n  P(1, $1234);\nend.\n",
 }
 
 for version in ("7.01", "7.0"):
@@ -49,4 +56,13 @@ for version in ("7.01", "7.0"):
     # Under G+ the maxlen word rides one push-imm, not mov/push.
     assert "6a15" in plus and "68ff00" in plus, (version, plus)
     assert "b81500" in minus and "b8ff00" in minus, (version, minus)
+    # Const actual arguments: G+ pushes imm8/imm16 directly,
+    # G- spells mov ax, imm plus push ax, both in order.
+    for name, want in (("PAC", ["6a01", "683412"]),
+                       ("PAD", ["b80100", "50", "b83412", "50"])):
+        raws = [raw for raw, _ in seqs[name]]
+        call_at = next(k for k, raw in enumerate(raws)
+                       if raw[:2] == "e8")
+        assert raws[call_at - len(want):call_at] == want, \
+            (version, name, raws)
 print("GPLUSPUSH-PROBE-OK")

@@ -6700,7 +6700,17 @@ def call_with_args(insns: List[Insn], index: int,
     through its `lea di, [bp+di-D] ; push ss ; push di`. Bare
     `push reg` with no setup in this window never matches
     (the value is computed earlier - a renderer cannot name
-    it). The call target must be a located span start, and
+    it). Shape-only parsing additionally accepts three
+    forms that hole sizing can count but rendering cannot
+    name: `push imm` (a {$G+} constant actual, probes
+    PAC/PAD in probes/py/gpluspush_probe.py), bare `push
+    bp` (a nested call's static link: PARAM pins `push
+    [bp+4]; push bp` with the link inside `ret N`, and
+    every push counts 2 like the push-total rules), and a
+    computed far-pointer setup (`mov reg, ... ; add reg,
+    imm` before the seg/off pushes: a caller-frame-derived
+    pointer, probes/py/staticlink_probe.py SLG/SLN). The
+    call target must be a located span start, and
     the pushed total must equal its `ret N` (from
     `ret_bytes`). Returns per-arg (kind, push_count,
     start_offset) with kind "word"/"far"/"table"/"frame",
@@ -6885,6 +6895,32 @@ def call_with_args(insns: List[Insn], index: int,
                 pushed += 4
                 pos += 4
                 continue
+        # Far-pointer arg with a computed setup (shape-only):
+        # `mov reg, ... ; add reg, imm` before `push seg ; push
+        # reg` (a nested call passing a caller-frame-derived
+        # pointer: the link value plus a folded offset -
+        # probes/py/staticlink_probe.py SLG/SLN; only hole
+        # sizing accepts it, rendering cannot name the
+        # computed base).
+        if shapes_only and pos + 3 < total:
+            setup, add, seg, off = insns[pos:pos + 4]
+            regno = {"bx": 3, "si": 6, "di": 7}
+            base = setup.text[4:].partition(",")[0] \
+                if setup.mnemonic == "mov" else ""
+            if base in regno \
+                    and add.mnemonic == "add" \
+                    and add.text[4:].partition(",")[0] == base \
+                    and add.raw[:1] in (b"\x81", b"\x83") \
+                    and len(add.raw) >= 3 \
+                    and add.raw[1] == 0xC0 | regno[base] \
+                    and seg.mnemonic == "push" \
+                    and re.fullmatch(r"push (ds|ss|cs|es)",
+                                     seg.text) \
+                    and off.text == f"push {base}":
+                args.append(("far", 2, pos))
+                pushed += 4
+                pos += 4
+                continue
         # Far-pointer arg: setup + push seg + push off. An `add`
         # setup is shape-only: a folded table base is added to a
         # scaled index before the far push, but rendering needs
@@ -6929,6 +6965,32 @@ def call_with_args(insns: List[Insn], index: int,
                          and ins.raw[1] & 0xC7 in (0x46, 0x86)
                          and (len(ins.raw) == 4
                               or (ins.raw[1] & 0xC0) == 0x40))):
+            args.append(("word", 1, pos))
+            pushed += 2
+            pos += 1
+            continue
+        # Word arg: self-contained push imm (shape-only). A
+        # {$G+} constant actual rides one push (probes PAC/PAD
+        # in probes/py/gpluspush_probe.py); the constant is
+        # nameable in principle, but only hole sizing needs
+        # it, so rendering keeps declining to BASM.
+        if shapes_only and ins.mnemonic == "push" \
+                and ((len(ins.raw) == 2
+                      and ins.raw[:1] == b"\x6a")
+                     or (len(ins.raw) == 3
+                         and ins.raw[:1] == b"\x68")):
+            args.append(("word", 1, pos))
+            pushed += 2
+            pos += 1
+            continue
+        # Word arg: bare push bp (shape-only). A nested call
+        # passes its static link last (PARAM pins `push
+        # [bp+4]; push bp` with the link inside `ret N`); the
+        # link declares as Word by policy, but no Pascal
+        # expression names the caller's frame, so rendering
+        # keeps declining to BASM.
+        if shapes_only and ins.mnemonic == "push" \
+                and ins.raw == b"\x55":
             args.append(("word", 1, pos))
             pushed += 2
             pos += 1

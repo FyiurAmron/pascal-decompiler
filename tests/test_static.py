@@ -303,6 +303,20 @@ def test_offset_spelling_skips_byte_immediates():
     assert _offset_const_symbol(add, names) is None
 
 
+def test_digiwarr_trivial_cross_call_renders_qualified(digiwarr_bundle):
+    """Custom cross-unit trivial calls render Unit-qualified.
+
+    0176:8E8A's bare `lcall 0xbb0, 0` must spell
+    `TPD0BB0.P0000;`: the bare entry name collides with
+    0176's own 3-parameter P0000 (Error 88 and a wrong
+    target), while the qualified form resolves through the
+    wrapper's uses clause to the truly argless callee.
+    """
+    text = digiwarr_bundle["TPD0176.PAS"]
+    assert "  TPD0BB0.P0000;" in text
+    assert re.search(r"^  P0000;$", text, re.M) is None
+
+
 def test_digiwarr_decompiles_with_pieces(digiwarr_bundle):
     """DIGIWARR's main file: glue peeled, code as code, pieced.
 
@@ -357,21 +371,6 @@ def test_digiwarr_init_spans_become_init_sections(digiwarr_bundle):
     unit = digiwarr_bundle["TPD0BB0.PAS"]
     assert "procedure P0B8F" not in unit
     assert "call near ptr P00DB" in unit
-
-
-def test_digiwarr_obj_fixups_name_decoded_entries(digiwarr_bundle):
-    """Verbatim-OBJ far calls name decoded units' entries.
-
-    A linked OBJ's segment-base fixup keeps only the aliased
-    base block of a compiled TPU alive; the callee blocks
-    drop out of the smart link. Where the call's offset word
-    names a public entry of a source-decoded unit, the OMF
-    external must name that entry instead (the demotion
-    repoint discipline of _demotable_refs).
-    """
-    blob = digiwarr_bundle["TPD0176.OBJ"]
-    for entry in (b"P0000", b"P0015", b"P0464", b"P04F7", b"P0771"):
-        assert entry in blob
 
 
 def test_tpu_repoint_init():
@@ -466,9 +465,10 @@ def test_digiwarr_data_base_pad(digiwarr_bundle):
     link the synthetic record at ds:0050h, 2 bytes below
     every measured cell. The owner whose block opens at
     0052h re-renders with the pad (bundle MAP: all 221
-    name-encoded cells land on their offsets).
+    name-encoded cells land on their offsets). The host is
+    0176 now that it decodes (0BB0 while parked).
     """
-    unit = digiwarr_bundle["TPD0BB0.PAS"]
+    unit = digiwarr_bundle["TPD0176.PAS"]
     assert "  P0050: Word;" in unit
     assert unit.index("P0050: Word;") < unit.index("F0052:")
 
@@ -480,16 +480,16 @@ def test_digiwarr_verbatim_wrappers_mark_init_entry(digiwarr_bundle):
     (+16 hop), so the wrapper carries the marker the link
     ledger repoints the compiled TPU's entry 0 from; the
     traced init offsets (A398h, ADFEh) name exactly these
-    publics. TPD174C decodes to source, so it carries a real
-    init section instead of the marker.
+    publics. Decoded units carry a real init section
+    instead of the marker (174C; 0176 now that it decodes,
+    with an empty section for its empty init).
     """
-    assert "{ tpdecomp init-entry: PA398 }" in digiwarr_bundle[
-        "TPD0176.PAS"]
     assert "{ tpdecomp init-entry: PADFE }" in digiwarr_bundle[
         "TPD0C6B.PAS"]
-    unit = digiwarr_bundle["TPD174C.PAS"]
-    assert "{ tpdecomp init-entry:" not in unit
-    assert "\nbegin\n" in unit and unit.rstrip().endswith("end.")
+    for name in ("TPD174C.PAS", "TPD0176.PAS"):
+        unit = digiwarr_bundle[name]
+        assert "{ tpdecomp init-entry:" not in unit
+        assert "\nbegin\n" in unit and unit.rstrip().endswith("end.")
 
 
 def test_digiwarr_link_order_is_paragraph_order(digiwarr_bundle):
@@ -499,11 +499,14 @@ def test_digiwarr_link_order_is_paragraph_order(digiwarr_bundle):
     so segment order shows up byte-for-byte in the main
     program's glue. The misplaced window contains demoted
     Dos (no bundle source): its successor edge slides to
-    TPD19FF, the previous sourced unit.
+    TPD19FF, the previous sourced unit. 0176 decodes, so it
+    leaves the trailing parked slot for its link slot
+    (second) and hosts the cells 19FF names.
     """
-    assert ("uses TPD1A34, TPD0BB0, TPD0C6B, TPD174C, TPD19FF, "
-            "Dos, TPD1A2A, TPD0176;") in digiwarr_bundle["DIGIWARR.PAS"]
-    assert "uses TPD1A2A, Dos, TPD0BB0;" in digiwarr_bundle[
+    assert ("uses TPD1A34, TPD0176, TPD0BB0, TPD0C6B, TPD174C, "
+            "TPD19FF, Dos, TPD1A2A;") in digiwarr_bundle[
+                "DIGIWARR.PAS"]
+    assert "uses TPD1A2A, Dos, TPD0176;" in digiwarr_bundle[
         "TPD19FF.PAS"]
 
 
@@ -12562,6 +12565,70 @@ def test_call_with_args_matches_push_then_call():
     assert call_with_args(bare, 0, {0x100}, {0x100: 2}) is None
     assert call_with_args(seq, 0, {0x200}, {0x200: 6}) is None
     assert call_with_args(seq, 0, {0x100}, {0x100: 4}) is None
+
+
+def test_call_with_args_shapes_only_static_link_site():
+    """call_with_args() counts static-link sites for holes only.
+
+    A nested call's computed far setups (`mov reg; add reg`
+    per probes/py/staticlink_probe.py SLG/SLN), `push imm`
+    const actuals (probes PAC/PAD in
+    probes/py/gpluspush_probe.py) and the trailing bare
+    `push bp` link parse as hole-sizing shapes but keep
+    declining for rendering (BASM callers stay byte-exact).
+    Register-mismatched setups never parse.
+    """
+    from tpdecomp.disasm import call_with_args
+    far = [
+        Insn(0, b"\x8b\x7e\x04", "mov",
+             "di, word ptr [bp + 4]"),
+        Insn(3, b"\x81\xc7\x0a\xeb", "add", "di, 0xeb0a"),
+        Insn(7, b"\x16", "push", "ss"),
+        Insn(8, b"\x57", "push", "di"),
+    ]
+    seq = far + [
+        Insn(9, b"\x8b\x7e\x04", "mov",
+             "di, word ptr [bp + 4]"),
+        Insn(12, b"\x81\xc7\x6a\xe6", "add", "di, 0xe66a"),
+        Insn(16, b"\x16", "push", "ss"),
+        Insn(17, b"\x57", "push", "di"),
+        Insn(18, b"\x6a\x01", "push", "1"),
+        Insn(20, b"\x55", "push", "bp"),
+        Insn(21, b"\xe8\x00\x00", "call", "0x100"),
+    ]
+    seq[-1].branch_target = 0x100
+    got = call_with_args(seq, 0, {0x100}, {0x100: 12},
+                         shapes_only=True)
+    assert got is not None
+    target, args, length = got
+    assert target == 0x100
+    assert [(kind, count) for kind, count, _ in args] == [
+        ("far", 2), ("far", 2), ("word", 1), ("word", 1)]
+    assert length == sum(len(i.raw) for i in seq)
+    assert call_with_args(seq, 0, {0x100}, {0x100: 12}) is None
+    imm = [Insn(0, b"\x6a\x01", "push", "1"),
+           Insn(2, b"\xe8\x00\x00", "call", "0x100")]
+    imm[-1].branch_target = 0x100
+    assert call_with_args(imm, 0, {0x100}, {0x100: 2},
+                          shapes_only=True) is not None
+    assert call_with_args(imm, 0, {0x100}, {0x100: 2}) is None
+    link = [Insn(0, b"\x55", "push", "bp"),
+            Insn(1, b"\xe8\x00\x00", "call", "0x100")]
+    link[-1].branch_target = 0x100
+    assert call_with_args(link, 0, {0x100}, {0x100: 2},
+                          shapes_only=True) is not None
+    assert call_with_args(link, 0, {0x100}, {0x100: 2}) is None
+    mixed = [
+        Insn(0, b"\x8b\x7e\x04", "mov",
+             "di, word ptr [bp + 4]"),
+        Insn(3, b"\x81\xc6\x0a\xeb", "add", "si, 0xeb0a"),
+        Insn(7, b"\x16", "push", "ss"),
+        Insn(8, b"\x57", "push", "di"),
+        Insn(9, b"\xe8\x00\x00", "call", "0x100"),
+    ]
+    mixed[-1].branch_target = 0x100
+    assert call_with_args(mixed, 0, {0x100}, {0x100: 4},
+                          shapes_only=True) is None
 
 
 def test_call_with_args_manual_far_and_lcall():
