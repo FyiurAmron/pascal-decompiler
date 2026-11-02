@@ -293,6 +293,21 @@ def test_digiwarr_decompiles_with_pieces(digiwarr_bundle):
     assert "possible Pascal short string" not in text
 
 
+def test_digiwarr_obj_ds_fixup_uses_input_carrier(digiwarr_bundle):
+    """Linked-OBJ ds loads fix up without a low unit.
+
+    DIGIWARR builds no low typed-constant unit, so the two
+    `mov dx, <ds>` words in TPD1A34.OBJ (offsets 1 and
+    0x11B) zero out and ride an EXTDEF naming System's
+    Input (always linked, always data-resident) instead of
+    keeping the original paragraph (probes/py/dsfixup_probe.py
+    INPUT case; the link lands 7/7 relocs there).
+    """
+    obj = bytes(digiwarr_bundle["TPD1A34.OBJ"])
+    assert b"\x05INPUT" in obj
+    assert "TPDLOW.PAS" not in digiwarr_bundle
+
+
 def test_digiwarr_init_spans_become_init_sections(digiwarr_bundle):
     """Traced init spans emit as initialization sections.
 

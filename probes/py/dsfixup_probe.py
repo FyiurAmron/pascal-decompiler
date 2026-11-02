@@ -15,6 +15,9 @@ literal (no fixup) is the control. Cases:
   NOUSES like UNIT, but the OBJ's unit does not `uses` the unit that
          owns the global (the program lists the owner after it), to
          see whether the linker needs a uses edge for the EXTDEF
+  INPUT  like NOUSES, but the EXTDEF names System's Input (always
+         linked, always data-resident, implicitly used): the
+         no-low-unit fallback for linked-OBJ ds loads
 For each build prints whether the word at +1 is a relocation site and
 which paragraph it holds, next to the image's data segment (the
 highest relocation target other than this site).
@@ -85,6 +88,13 @@ begin
 end.
 """
 
+UNIT_MAIN3 = """program DSI;
+uses DSB;
+begin
+  Ld;
+end.
+"""
+
 
 def report(label, out, main):
     key = main + ".EXE"
@@ -136,3 +146,9 @@ if __name__ == "__main__":
         "7.01", {"DSA": ucst, "DSB": UNIT_B, "DSU": main_c}, "DSU",
         objects={"LD.OBJ": obj})
     report("CONST", out, "DSU")
+    obj_in = make_binary_object(CODE, "Ld",
+                                segment_relocations={1: "Input"})
+    out = dosbox.compile_make(
+        "7.01", {"DSB": UNIT_B2, "DSI": UNIT_MAIN3}, "DSI",
+        objects={"LD.OBJ": obj_in})
+    report("INPUT", out, "DSI")

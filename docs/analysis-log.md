@@ -2375,6 +2375,29 @@ Dos is the 128-byte date/time subset with no data writes):
 both mains byte-identical before/after, both bundle links
 green, static suite 488 passed.
 
+## 2026-11-02 - DIGIWARR fully byte-perfect via Input-carried ds fixups
+
+TPD1A34's 2-reloc shortfall (7/5, content already exact)
+was its two `mov dx, <ds> ; mov ds, dx` loads linking
+bare: the data-segment OBJ fixup needs an EXTDEF carrier,
+and the leaf owner is the low typed-constant unit, which
+DIGIWARR has none of, so the whole path skipped. Without
+the fixup the linked code also loaded DS with the
+original paragraph (the link's System segment - live
+corruption, byte-silent). Fallback: System's Input
+carries the fixup (always linked, always data-resident,
+implicitly used so the wrapper needs no new edge; the
+dsfixup probe's new INPUT case pins word==data-seg plus
+reloc-site on 7.01, while NOUSES re-confirms unit globals
+need the uses edge). Ledger (TPC 7.01): TPD1A34
+7392->7392 0 diffs 7/7; every linked row is now exact.
+BOMBKI/OTCHLAN unaffected: BOMBKI's fallback fires only
+in the unlinked _TPD1C71.OBJ side artifact (its System
+demotes to stock), OTCHLAN has TPDLOW so it keeps the
+Low branch (its ledger is all-exact: 1BAE 7/7, Crt 4/4).
+Both mains byte-identical before/after, both bundle
+links green, static suite 488 passed.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

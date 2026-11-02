@@ -97,9 +97,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 3. DIGIWARR (286 codegen) follow-ups
 
-- Close DIGIWARR's remaining content diffs: TPD1A34 is
-  2 relocs short. Main, TPD0BB0, TPD174C, TPD19FF,
-  TPD1A2A, _TPD1A11 are byte-perfect (demoted-write
+- Every DIGIWARR linked unit is byte-perfect (content
+  and relocs): main, TPD0BB0, TPD174C, TPD19FF, TPD1A2A,
+  TPD1A34, _TPD1A11, both TPUs (Input-carried ds fixups
+  for OBJ units without a low unit; demoted-write
   ownership drops 0BB0's filler over DosError; P27F9's
   interrupt DS reload dropped with the shell; P05B9's 4th
   param proven by the original `leave; ret 8`; P0A7C's

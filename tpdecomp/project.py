@@ -2891,20 +2891,24 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # differently. An OMF fixup framed by an EXTDEF naming a global
     # of the data-owning unit resolves to the data segment
     # (probes/py/dsfixup_probe.py), provided the wrapper `uses` that
-    # unit. The low typed-constant unit is the leaf owner.
+    # unit. The low typed-constant unit is the leaf owner; without
+    # one System's Input carries the fixup instead (always linked,
+    # always data-resident, and implicitly used so the wrapper
+    # needs no new edge - game 1A34's two ds loads).
     data_users: Set[int] = set()
-    if low_unit_source is not None:
-        for source_segment, (start, end) in segment_bounds.items():
-            if source_segment in decoded_units or source_segment in demoted \
-                    or source_segment in in_cycle \
-                    or len(members_of.get(rep_of[source_segment], ())) != 1:
+    ds_carrier = "Low" if low_unit_source is not None else "Input"
+    for source_segment, (start, end) in segment_bounds.items():
+        if source_segment in decoded_units or source_segment in demoted \
+                or source_segment in in_cycle \
+                or len(members_of.get(rep_of[source_segment], ())) != 1:
+            continue
+        for relocation_segment, relocation_offset in mz.relocs:
+            site = relocation_segment * 16 + relocation_offset
+            if not start <= site or site + 2 > end \
+                    or mz.word(site) != data_para:
                 continue
-            for relocation_segment, relocation_offset in mz.relocs:
-                site = relocation_segment * 16 + relocation_offset
-                if not start <= site or site + 2 > end \
-                        or mz.word(site) != data_para:
-                    continue
-                segment_relocations[source_segment][site - start] = "Low"
+            segment_relocations[source_segment][site - start] = ds_carrier
+            if low_unit_source is not None:
                 data_users.add(source_segment)
 
     # A linked OBJ's far call into a source-decoded unit must
