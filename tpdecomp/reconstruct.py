@@ -2400,6 +2400,16 @@ def _db_string_items(text: bytes, max_literal: int = 64) -> List[str]:
 
 
 _PROLOGUE = b"\x55\x89\xe5"
+# TPC's `interrupt` prologue prefix: all eight working
+# registers, in this order, immediately before the ordinary
+# `push bp; mov bp,sp` frame
+# (probes/py/interruptframe_probe.py, both toolchains).
+_INTERRUPT_HEAD = b"\x50\x53\x51\x52\x56\x57\x1E\x06" + _PROLOGUE
+# TPC `assembler;` routines can carry pushf-balanced prologues
+# with no `push bp` frame. DIGIWARR TPD174C opens with two such
+# raw near-called blocks, each ending `popf; ret`
+# (probes/py/assemblerret_probe.py, both toolchains).
+_RAW_HEAD = b"\x9c\x50\x53\x51\x52\x56\x57\x1E\x06"
 # `enter imm16, 0`: the {$G+} {$S-} sized-frame head. TPC always
 # emits nesting level 0, nested procedures included
 # (probes/py/gplusframe_probe.py).
@@ -2424,6 +2434,9 @@ def _procedure_spans(data: bytes, max_span: int = 0x10000) -> List[Tuple[int, in
     `enter N,0` heads (the {$G+} {$S-} sized frame) pair with
     `leave` only - a {$G-} tail after an `enter` byte pattern
     is a coincidence inside other bytes, never a TPC frame.
+    An `interrupt` handler closes with `pop ax; iret`
+    (probes/py/interruptframe_probe.py, both toolchains), not
+    with a stack-adjusting return.
     Everything inside a located span is code - including
     fragments the string record detector split out of the
     middle: strings sitting between a procedure's prologue and
@@ -2438,14 +2451,25 @@ def _procedure_spans(data: bytes, max_span: int = 0x10000) -> List[Tuple[int, in
     while i >= 0:
         heads.append((i, i + len(_PROLOGUE), ("pop bp", "leave")))
         i = data.find(_PROLOGUE, i + len(_PROLOGUE))
+    j = data.find(_INTERRUPT_HEAD)
+    while j >= 0:
+        heads.append((j, j + len(_INTERRUPT_HEAD), ()))
+        j = data.find(_INTERRUPT_HEAD, j + len(_INTERRUPT_HEAD))
+    k = data.find(_RAW_HEAD)
+    while k >= 0:
+        heads.append((k, k + len(_RAW_HEAD), ("__raw__",)))
+        k = data.find(_RAW_HEAD, k + len(_RAW_HEAD))
     for m in _ENTER.finditer(data):
         heads.append((m.start(), m.start() + 4, ("leave",)))
     spans: List[Tuple[int, int]] = []
     for i, start, tails in sorted(heads):
         end = sweep_until(
             data[start:min(len(data), i + max_span)], start,
-            lambda prev, ins, tails=tails: prev in tails
-            and ins.mnemonic in ("ret", "retn", "retf"))
+            lambda prev, ins, tails=tails: (prev in tails
+                and ins.mnemonic in ("ret", "retn", "retf"))
+            or (ins.mnemonic == "iret" and prev == "pop ax")
+            or (tails == ("__raw__",) and ins.mnemonic == "ret"
+                and prev == "popf"))
         if end is not None:
             spans.append((i, end))
     return spans
@@ -2572,10 +2596,12 @@ class ParamSlot:
 
     `is_var` marks `var` parameters (far pointers written through);
     `capacity` bounds `string[N]` value parameters (None is open
-    `string`); `is_link` marks a nested static-link slot and
-    `is_result` a hidden string-function result pointer - neither
-    is declared, but both occupy stack the `ret N` count covers
-    (link) or the frame teardown reclaims (result).
+    `string`); `is_link` is retained for shape compatibility
+    (recover no longer produces it: a link-shaped slot declares
+    as Word) and `is_result` marks a hidden string-function
+    result pointer - neither is declared, but both occupy stack
+    the `ret N` count covers (link) or the frame teardown
+    reclaims (result).
     """
     offset: int
     size: int
@@ -3064,15 +3090,15 @@ def frame_temp_bytes(slots: Sequence[ParamSlot]) -> Optional[int]:
     """Stack bytes TPC reserves for value-string temporaries.
 
     A by-value string parameter is copied into a callee-side
-    temporary sized maxlen + 1 (probe FRM in probes/py/frm_probe.py:
-    open strings take 256, `string[20]` takes 22 - the whole
-    frame stays even); every other slot kind (`var`, scalars,
-    LongInt, hidden results) reserves nothing beyond its own
-    stack slot. Returns None for capacities the probe never
-    covered (only open strings are pinned - a capped string
-    cannot prove its alignment rule) and for hidden string
-    results (their frame share is unprobed): callers decline
-    those spans instead of guessing a frame size.
+    temporary sized maxlen + 1, rounded up to even (probes FRM
+    in probes/py/frm_probe.py and STRCAP in
+    probes/py/strcapframe_probe.py: open strings take 256,
+    `string[20]` takes 22, `string[12]` takes 14); every other
+    slot kind (`var`, scalars, LongInt, hidden results)
+    reserves nothing beyond its own stack slot. Returns None
+    for hidden string results (their frame share is unprobed):
+    callers decline those spans instead of guessing a frame
+    size.
     """
     total = 0
     for slot in slots:
@@ -3080,9 +3106,10 @@ def frame_temp_bytes(slots: Sequence[ParamSlot]) -> Optional[int]:
             continue
         if slot.typename != "string":
             continue
-        if slot.capacity is not None:
-            return None
-        total += 256
+        if slot.capacity is None:
+            total += 256
+        else:
+            total += (slot.capacity + 2) // 2 * 2
     return total
 
 
@@ -3168,8 +3195,13 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
     reals 6, scalars one 2-byte slot each (a byte lives at the
     slot's even base, the high byte is padding), and the slots
     must tile `[base, base + ret_bytes)` with base 4 (near) or
-    6 (far) - plus an optional static link (a `[base]` slot
-    loaded to si/di and dereferenced via ss:, never valued).
+    6 (far). A `[base]` slot loaded to si/di and dereferenced
+    via ss: is a plain Word parameter, not a skipped static
+    link: the machine code cannot record nesting, and a flat
+    procedure with the Word declared reproduces the pushes
+    and the `ret N` exactly, while skipping it drops the
+    callee cleanup (observed: four `push bp` call sites
+    against a `ret 2` tail).
     Kinds come from access patterns: a far slot copied from
     with the length-driven string idiom (`lds`, `lodsb`,
     `rep movsb`) is a value string (capacity from a length
@@ -3210,30 +3242,6 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
     reasons: List[str] = []
     slots: List[ParamSlot] = []
     cursor = base
-    # A static link occupies [base] when it is only ever loaded
-    # to frame registers (si/di, never ax/bx/cx/dx), never
-    # pushed, stored, or compared - and dereferenced via ss:.
-    if base in touched:
-        _, positions = touched[base]
-        to_value_reg = any(
-            re.match(r"^mov (ax|bx|cx|dx),", body[p].text)
-            for p in positions)
-        pushed_or_stored = any(
-            body[p].mnemonic == "push"
-            or (body[p].mnemonic == "mov"
-                and body[p].op_str.split(",")[0].strip()
-                .startswith("[bp"))
-            or body[p].mnemonic in ("cmp", "test", "add", "sub")
-            for p in positions)
-        deref = any(
-            re.search(r"\bss:\[", nxt.text)
-            for p in positions
-            for nxt in body[p + 1:p + 6])
-        if deref and not to_value_reg and not pushed_or_stored:
-            slots.append(ParamSlot(base, 2, False, "Word",
-                                   None, True, False))
-            reasons.append(f"link@{base}")
-            cursor += 2
     while cursor < top:
         if cursor not in touched:
             # An unaccessed slot is an unused parameter: no
@@ -3483,7 +3491,9 @@ def param_slot_name(index: int) -> str:
 
 
 def param_decl_text(slots: Tuple[ParamSlot, ...],
-                    const_strings: bool = False) -> str:
+                    const_strings: bool = False,
+                    string_aliases: Optional[Dict[int, str]] = None
+                    ) -> str:
     """`(A0: ...; ...)` header for declarable slots, else "".
 
     Static-link and hidden-result slots never declare (the
@@ -3495,17 +3505,25 @@ def param_decl_text(slots: Tuple[ParamSlot, ...],
     (probes/py/asmparam_probe.py), which the original body
     already carries as raw bytes, while a `const` string is
     passed as the same far pointer and copies nothing.
+    `string_aliases` maps a capacity to a declared named type:
+    inline `string[N]` parameters are Error 89, so a unit
+    header spells the alias instead
+    (probes/py/strcapframe_probe.py, both toolchains).
     """
     items = []
     for index, slot in enumerate(slots):
         if slot.is_link or slot.is_result:
             continue
-        cap = f"[{slot.capacity}]" if slot.capacity else ""
+        if slot.typename == "string" and slot.capacity is not None \
+                and string_aliases and slot.capacity in string_aliases:
+            typename = string_aliases[slot.capacity]
+        else:
+            typename = f"{slot.typename}" \
+                f"{f'[{slot.capacity}]' if slot.capacity else ''}"
         pre = "var " if slot.is_var else (
             "const " if const_strings and slot.typename == "string"
             else "")
-        items.append(f"{pre}{param_slot_name(index)}: "
-                     f"{slot.typename}{cap}")
+        items.append(f"{pre}{param_slot_name(index)}: {typename}")
     return "(" + "; ".join(items) + ")" if items else ""
 
 

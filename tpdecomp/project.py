@@ -1126,7 +1126,16 @@ def _alias_unit_base_publics(
     least-referenced entry is renamed and its qualified callers are
     updated as well. OBJ callers only name the segment base, so the
     per-procedure name is a compile-time detail of the sources.
+    Entries a parked (OBJ-backed) unit names keep their names:
+    the OBJ's OMF externals are binary and no rewrite can reach
+    them, so renaming one breaks the link (Error 46). Such an
+    entry never becomes the alias victim.
     """
+    obj_named = {target.lower()
+                 for holder, relocs in segment_relocations.items()
+                 if holder not in decoded_units
+                 for target in relocs.values()
+                 if target is not None}
     texts = {name: _code_only_text(text)
              for name, text in unit_sources.items()}
     texts["__main__"] = _code_only_text(main_source)
@@ -1168,6 +1177,10 @@ def _alias_unit_base_publics(
         candidates: List[Tuple[int, str]] = []
         for name in dict.fromkeys(unit_entries.get(paragraph, {}).values()):
             if name == symbol or name in (c[1] for c in candidates):
+                continue
+            if name.lower() in obj_named:
+                # Named by a parked OBJ's OMF externals: the
+                # binary reference survives no rename.
                 continue
             ident = ident_re.match(name) is not None
             if ident and not raw_counts[filename].get(name.lower()):

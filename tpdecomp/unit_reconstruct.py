@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING, Union
 
@@ -753,6 +753,15 @@ class _SpanCtx:
     # compiles under `{$V-}` (probe varstrrelax_probe.py),
     # so the file emitter carries the directive when any
     # conversion recorded one.
+    rtl_safe: bool = True
+    # Pascal statements naming RTL routines (Assign, Copy,
+    # string operators...) rebind to the toolchain's stock
+    # System at link. That is byte-safe only when the
+    # program's own System segment demotes to that stock
+    # unit; a pinned verbatim System (DIGIWARR TPD1A34)
+    # keeps its own helper offsets, so helper-fingerprint
+    # conversions must stay BASM there. The project drive
+    # sets this from the demotion outcome.
 
     def own_name(self, target: int) -> str:
         """Declared name of a same-unit span start.
@@ -2363,6 +2372,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     """
     from .reconstruct import _pas_string_literal
 
+    if not ctx.rtl_safe and ctx.helpers:
+        # No RTL-naming conversion may fire (see _SpanCtx):
+        # an empty fingerprint map declines every helper row
+        # while slot/frame accounting elsewhere keeps the
+        # full map.
+        ctx = replace(ctx, helpers={})
     found = _SpanShapes()
     consumed: Set[int] = set()
     by_addr = {ins.addr: pos for pos, ins in enumerate(instructions)}
@@ -3873,15 +3888,18 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                       if not slot.is_var and slot.typename == "string"
                       and slot.capacity is None
                       and not slot.is_link and not slot.is_result)
+        capped = sum(1 for slot in ctx.slots
+                     if not slot.is_var and slot.typename == "string"
+                     and slot.capacity is not None
+                     and not slot.is_link and not slot.is_result)
 
-        def slot_of(param: int) -> Optional[str]:
-            slot_no = next(
-                (n for n, slot in enumerate(ctx.slots)
-                 if slot.offset == param and not slot.is_var
-                 and slot.typename == "string" and slot.capacity is None
-                 and not slot.is_link and not slot.is_result),
-                None)
-            return None if slot_no is None else param_slot_name(slot_no)
+        def slot_of(param: int) -> Optional[Tuple[str, Optional[int]]]:
+            for n, slot in enumerate(ctx.slots):
+                if slot.offset == param and not slot.is_var \
+                        and slot.typename == "string" \
+                        and not slot.is_link and not slot.is_result:
+                    return param_slot_name(n), slot.capacity
+            return None
 
         if first.addr == ctx.body_start:
             try:
@@ -3890,21 +3908,41 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 prologue = None
             if prologue is not None:
                 copies, byte_length = prologue
-                # TPC copies every open-string value parameter
-                # (probe V2: even an unused one), so the
-                # prologue must name exactly those slots; a
-                # sized-string parameter copies into a short
-                # buffer and declines here.
-                if len(copies) == strings:
+                # TPC copies every value-string parameter (probe
+                # V2: even an unused one), so the prologue must
+                # name exactly those slots. Open copies number
+                # their temps by 256-byte units; a lone clamped
+                # copy names its short temp by its byte depth,
+                # which must top-align the temp and fit the
+                # frame (probe STRCAP). Mixed or multiple
+                # clamped layouts decline here.
+                pure_open = capped == 0 and len(copies) == strings
+                lone_capped = strings == 0 and capped == 1 \
+                    and len(copies) == 1
+                if pure_open or lone_capped:
                     stop = take(pos, byte_length)
                     names = []
-                    for param, depth in copies:
-                        name = slot_of(param)
-                        if name is None \
-                                or depth // 0x100 < 1 \
-                                or depth // 0x100 > strings:
+                    for param, depth, clamp in copies:
+                        hit = slot_of(param)
+                        if hit is None:
                             names = []
                             break
+                        name, capacity = hit
+                        if capacity is None:
+                            if clamp is not None \
+                                    or depth // 0x100 < 1 \
+                                    or depth // 0x100 > strings:
+                                names = []
+                                break
+                        else:
+                            if clamp != capacity:
+                                names = []
+                                break
+                            temp = (capacity + 2) // 2 * 2
+                            if depth != temp \
+                                    or depth > ctx.sub_sp:
+                                names = []
+                                break
                         if depth in ctx.param_temps \
                                 and ctx.param_temps[depth] != name:
                             names = []
@@ -3922,15 +3960,24 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             got = None
         if got is None:
             return "next"
-        param, depth, byte_length = got
+        param, depth, byte_length, _, clamp = got
         stop = take(pos, byte_length)
         if stop is None:
             return "next"
-        name = slot_of(param)
-        if name is None:
+        hit = slot_of(param)
+        if hit is None:
             return "next"
-        if depth // 0x100 < 1 or depth // 0x100 > strings:
-            return "next"
+        name, capacity = hit
+        if capacity is None:
+            if clamp is not None or depth // 0x100 < 1 \
+                    or depth // 0x100 > strings:
+                return "next"
+        else:
+            if clamp != capacity:
+                return "next"
+            temp = (capacity + 2) // 2 * 2
+            if depth != temp or depth > ctx.sub_sp:
+                return "next"
         if depth in ctx.param_temps \
                 and ctx.param_temps[depth] != name:
             return "next"
@@ -11617,6 +11664,11 @@ def unit_data_refs(data: bytes, paragraph: int
     insns: List[Insn] = []
     for start, end in analysis.spans:
         body_start, body_end = start + 3, end - 2
+        if body_start >= body_end:
+            # A degenerate span (frame plus epilogue with no
+            # middle, like a 5-byte init tail) carries no
+            # references; only a decodable middle can fail.
+            continue
         body = disassemble(segment[body_start:body_end], body_start,
                            {o for o in relocs
                             if body_start <= o < body_end})
@@ -13676,6 +13728,208 @@ def _split_span_shell(insns: List[Insn], start: int, end: int,
     return check_end, sub_end, epi_start, check_off, sub_sp, ret, far
 
 
+_RAW_SHELL_HEAD = (
+    "pushf", "push ax", "push bx", "push cx", "push dx",
+    "push si", "push di", "push ds", "push es")
+_RAW_SHELL_TAIL = (
+    "pop es", "pop ds", "pop di", "pop si",
+    "pop dx", "pop cx", "pop bx", "pop ax", "popf", "ret")
+_INTERRUPT_SHELL_HEAD = (
+    "push ax", "push bx", "push cx", "push dx",
+    "push si", "push di", "push ds", "push es",
+    "push bp", "mov bp, sp")
+_INTERRUPT_SHELL_TAIL = (
+    "leave", "pop es", "pop ds", "pop di", "pop si",
+    "pop dx", "pop cx", "pop bx", "pop ax", "iret")
+_SEGMENT_SYMBOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _contiguous_shell(full: Sequence[Insn], start: int, end: int) -> bool:
+    """The located span decodes with no gaps, like a standard shell."""
+    return bool(full) and full[0].addr == start and full[-1].end == end \
+        and all(left.end == right.addr
+                for left, right in zip(full, full[1:]))
+
+
+def _split_raw_span_shell(full: List[Insn], start: int, end: int
+                          ) -> Optional[Tuple[str, List[Insn]]]:
+    """A pushf-balanced `assembler;` shell, or None.
+
+    TPC appends the closing RET to every `assembler;` body
+    (probes/py/assemblerret_probe.py, both toolchains), so the
+    emitted body keeps the manual saves/restores and drops only
+    that final byte. The explicit-`ret` twin proves retaining it
+    would duplicate the transfer.
+    """
+    if len(full) < len(_RAW_SHELL_HEAD) + len(_RAW_SHELL_TAIL) + 1:
+        return None
+    texts = [ins.text for ins in full]
+    if tuple(texts[:len(_RAW_SHELL_HEAD)]) != _RAW_SHELL_HEAD:
+        return None
+    if tuple(texts[-len(_RAW_SHELL_TAIL):]) != _RAW_SHELL_TAIL:
+        return None
+    if not _contiguous_shell(full, start, end):
+        return None
+    return "assembler", full[:-1]
+
+
+def _split_interrupt_span_shell(full: List[Insn], start: int, end: int
+                                ) -> Optional[Tuple[str, List[Insn]]]:
+    """An `interrupt;` shell around an all-`asm` body, or None.
+
+    TPC regenerates the register saves, frame, restores, and `iret`
+    from the `interrupt` header itself
+    (probes/py/interruptframe_probe.py, both toolchains), so the
+    emitted body is only the operations between the shells.
+    """
+    if len(full) < len(_INTERRUPT_SHELL_HEAD) + \
+            len(_INTERRUPT_SHELL_TAIL) + 1:
+        return None
+    texts = [ins.text for ins in full]
+    if tuple(texts[:len(_INTERRUPT_SHELL_HEAD)]) != _INTERRUPT_SHELL_HEAD:
+        return None
+    if tuple(texts[-len(_INTERRUPT_SHELL_TAIL):]) != \
+            _INTERRUPT_SHELL_TAIL:
+        return None
+    if not _contiguous_shell(full, start, end):
+        return None
+    return "interrupt", full[len(_INTERRUPT_SHELL_HEAD):
+                              -len(_INTERRUPT_SHELL_TAIL)]
+
+
+def _segment_data_symbol(variables: Dict[int, Tuple[str, str]]
+                         ) -> Optional[str]:
+    """One declared data-segment name for a `seg` expression.
+
+    Every synthetic global lives in the same data segment, so any
+    declared bare name carries the linked paragraph. Qualified
+    guest names stay out: the committed `seg` probe pins only the
+    bare spelling.
+    """
+    for _, (name, _) in sorted(variables.items()):
+        if _SEGMENT_SYMBOL.fullmatch(name) and not name.startswith("_"):
+            return name
+    return None
+
+
+def _segment_const_symbol(ins: Insn, paragraph: int, data_para: int,
+                          data_symbol: Optional[str],
+                          code_symbol: str) -> Optional[Insn]:
+    """A loader-fixed segment word as a `seg` expression, or None.
+
+    A relocated `mov reg, imm16` is not a plain constant: the DOS
+    loader fixes the word to the linked paragraph. `seg SYMBOL`
+    regenerates the same B8 opcode plus fixup for a symbol in the
+    same segment (probes/py/segload_probe.py, both toolchains).
+    Anything else stays a link-safety decline.
+    """
+    if not ins.reloc or ins.mnemonic != "mov" or len(ins.raw) != 3 \
+            or ins.raw[:1] != b"\xB8":
+        return None
+    dest, comma, src = ins.op_str.partition(",")
+    src = src.strip()
+    if not comma or "[" in src or "]" in src:
+        return None
+    if not re.fullmatch(r"(0[xX][0-9a-fA-F]+|[0-9]+)", src):
+        return None
+    value = int.from_bytes(ins.raw[1:3], "little")
+    if value == data_para and data_symbol is not None:
+        symbol = data_symbol
+    elif value == paragraph and code_symbol:
+        symbol = code_symbol
+    else:
+        return None
+    return replace(ins, op_str=f"{dest.strip()}, seg {symbol}",
+                   reloc=False)
+
+
+def _offset_const_symbol(ins: Insn,
+                         code_names: Dict[int, str]) -> Optional[Insn]:
+    """A same-segment code immediate as an `offset` expression, or None.
+
+    A relocated word is a loader-fixed segment (see
+    `_segment_const_symbol`); without a relocation, a `mov` source
+    operand equal to a known same-segment procedure start is that
+    procedure's offset. `offset NAME` regenerates the same
+    immediate with no fixup (probes/py/offsetref_probe.py, both
+    toolchains), and the symbol keeps an otherwise
+    address-only-referenced procedure in the smart-linked image.
+    Anything else stays numeric for the link-safety gates.
+    """
+    if ins.reloc or ins.mnemonic != "mov":
+        return None
+    dest, comma, src = ins.op_str.partition(",")
+    src = src.strip()
+    if not comma or "[" in src or "]" in src:
+        return None
+    if not re.fullmatch(r"(0[xX][0-9a-fA-F]+|[0-9]+)", src):
+        return None
+    value = int(src, 0)
+    if value == 0 or value not in code_names:
+        return None
+    return replace(ins,
+                   op_str=f"{dest.strip()}, offset {code_names[value]}")
+
+
+def _rewrite_link_consts(body: Sequence[Insn], paragraph: int,
+                         data_para: int,
+                         data_symbol: Optional[str],
+                         code_symbol: str,
+                         code_names: Dict[int, str]) -> Sequence[Insn]:
+    """Loader-fixed and code-offset words as link-safe spellings.
+
+    Recognized `mov reg, imm16` relocations rewrite to `seg`, and
+    non-relocated `mov` sources equal to a known same-segment
+    procedure start rewrite to `offset`; anything else stays
+    untouched for `convert_span`'s own link-safety gate.
+    """
+    fixed: List[Insn] = []
+    for ins in body:
+        if ins.reloc and ins.far_call is None:
+            new = _segment_const_symbol(ins, paragraph, data_para,
+                                        data_symbol, code_symbol)
+            if new is None:
+                return body
+            fixed.append(new)
+        else:
+            fixed.append(_offset_const_symbol(ins, code_names) or ins)
+    return fixed
+
+
+def _special_shell_lines(kind: str, body: Sequence[Insn], paragraph: int,
+                         data_para: int, data_symbol: Optional[str],
+                         code_symbol: str, code_names: Dict[int, str],
+                         code_units, unit_entries, system_seg,
+                         starts: Sequence[int]) -> Tuple[
+                             Optional[List[str]], str]:
+    """BASM lines for a non-frame shell body, or (None, gate).
+
+    The same link-safety gates as `convert_span`: far transfers
+    stay out, and only a loader-fixed segment word with a known
+    same-segment `seg` spelling may lose its reloc flag. Known
+    same-segment code immediates spell as `offset`, which keeps
+    their procedures smart-linked with no fixup. The bundle link
+    verifies every accepted line.
+    """
+    rewritten: List[Insn] = []
+    for ins in body:
+        if ins.far_call is not None:
+            return None, "far-call"
+        if ins.reloc:
+            fixed = _segment_const_symbol(ins, paragraph, data_para,
+                                          data_symbol, code_symbol)
+            if fixed is None:
+                return None, "reloc"
+            rewritten.append(fixed)
+        else:
+            rewritten.append(_offset_const_symbol(ins, code_names)
+                             or ins)
+    lines = _asm_block(list(rewritten), code_units, unit_entries,
+                       system_seg, proc_starts=frozenset(starts),
+                       own_para=paragraph)
+    return [line.text for line in lines], ""
+
+
 def _tail_ret(tail: bytes) -> Optional[int]:
     """Popped argument bytes of a raw procedure tail, else None.
 
@@ -14849,6 +15103,32 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                           pascal_labels, shapes, ctx, instructions)
 
 
+def _capped_string_alias(capacity: int) -> str:
+    """Named type for a `string[N]` parameter.
+
+    Inline sized-string parameters are Error 89, so unit headers
+    spell this alias (probes/py/strcapframe_probe.py, both
+    toolchains). The `TSTR` prefix cannot collide with the
+    offset-named `T....` pointee types: those use hex digits only.
+    """
+    return f"TSTR{capacity}"
+
+
+def _capped_string_aliases(callee_params: Dict[int, object]
+                           ) -> Dict[int, str]:
+    """Capacity -> named string type for recovered parameters."""
+    aliases: Dict[int, str] = {}
+    for slots in callee_params.values():
+        if slots is None:
+            continue
+        for slot in slots:
+            if getattr(slot, "typename", None) == "string" \
+                    and getattr(slot, "capacity", None) is not None:
+                aliases[slot.capacity] = \
+                    _capped_string_alias(slot.capacity)
+    return aliases
+
+
 def reconstruct_linked_unit(
         data: bytes, paragraph: int, unit_name: str,
         dependencies: Sequence[str],
@@ -14880,6 +15160,7 @@ def reconstruct_linked_unit(
         absolute_cells: Optional[Dict[int, Tuple[str, str]]] = None,
         absolute_lines: Sequence[str] = (),
         pad_base: bool = False,
+        rtl_safe: bool = True,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -15176,6 +15457,8 @@ def reconstruct_linked_unit(
                 base, (count, factor, "string", factor - 1))
         for off, (name, kind, _) in absolute_vars.items():
             unit_variables.setdefault(off, (name, kind))
+    data_para = max(mz.reloc_targets())
+    data_symbol = _segment_data_symbol(unit_variables)
 
     # Cross-unit recovered callees (item 5): a caller `lcall`
     # into another unit's span renders only when that callee
@@ -15256,6 +15539,7 @@ def reconstruct_linked_unit(
     span_bodies: List[Tuple[str, int, int, List[Insn],
                             Optional[int], int, int, int, int,
                             int, bool]] = []
+    special_shells: Dict[int, Tuple[str, List[Insn]]] = {}
     for start, end in analysis.spans:
         procedure = entries.get(start, f"P{start:04X}")
         full = disassemble(segment[start:end], start,
@@ -15276,6 +15560,16 @@ def reconstruct_linked_unit(
             or _split_span_shell(full, start, end, system_seg,
                                  near=True)
         if shell is None:
+            special = _split_raw_span_shell(full, start, end) \
+                or _split_interrupt_span_shell(full, start, end)
+            if special is not None:
+                kind, body = special
+                special_shells[start] = (kind, body)
+                span_bodies.append(
+                    (procedure, start, end, body, None, start,
+                     body[0].addr, body[-1].end, 0, 0,
+                     kind == "interrupt"))
+                continue
             note_span(start, "shell")
             if span_census is None and not partial:
                 return None
@@ -15307,13 +15601,24 @@ def reconstruct_linked_unit(
     # TPC originals are unanimous; a majority decides, and a
     # span in the minority (a hand-framed assembler routine)
     # declines below instead of regenerating wrong.
+    gplus_voters = [
+        s for _, s, *_ in span_bodies
+        if s not in special_shells or special_shells[s][0] == "interrupt"]
     unit_gplus = 2 * sum(
-        1 for _, s, *_ in span_bodies if gplus_of.get(s)) \
-        >= len(span_bodies) and bool(span_bodies)
+        1 for s in gplus_voters if gplus_of.get(s)) \
+        >= len(gplus_voters) and bool(gplus_voters)
     middles: List[Tuple[str, int, int, List[Insn], bool, int, int,
                         int, int, bool]] = []
     for procedure, start, end, full, span_off, check_end, sub_end, \
             epi_start, sub_sp, ret, far in span_bodies:
+        if start in special_shells:
+            # Non-frame shells bypass frame/minority triage: the
+            # header regenerates them outright.
+            _, body = special_shells[start]
+            body_start, body_end = body[0].addr, body[-1].end
+            middles.append((procedure, start, end, body, False, 0,
+                            0, body_start, body_end, False))
+            continue
         if bool(gplus_of.get(start)) != unit_gplus:
             note_span(start, "g-mixed")
             if span_census is None and not partial:
@@ -15418,6 +15723,16 @@ def reconstruct_linked_unit(
                      if slots is not None}
     callee_rets = {start: sum(s.size for s in slots if not s.is_result)
                    for start, slots in callee_params.items()}
+    string_aliases = _capped_string_aliases(callee_params)
+    declare_block_for_types = fields_range is not None \
+        if name_prefix is not None else host == unit_name
+    alias_type_lines: List[str] = []
+    for capacity in sorted(string_aliases):
+        line = f"  {string_aliases[capacity]} = string[{capacity}];"
+        if declare_block_for_types:
+            type_lines.append(line)
+        else:
+            alias_type_lines.append(line)
     callee_results: Dict[int, str] = {}
     for _, start, _, instructions, _, _, _, _, _, _ in middles:
         slots = callee_params.get(start)
@@ -15426,6 +15741,15 @@ def reconstruct_linked_unit(
         result = _result_decl_text(slots, instructions)
         if result is not None:
             callee_results[start] = result
+    # Final procedure names for `offset` code references: every
+    # non-init span becomes a declared procedure, so a numeric
+    # same-segment immediate equal to its start spells as its
+    # name. The init span has no procedure (it emits as the
+    # section), so it stays out.
+    code_names = {s: entries.get(s, f"P{s:04X}") for s in starts}
+    if analysis.init in code_names:
+        del code_names[analysis.init]
+    entry_names = [entries[s] for s in sorted(entries)]
     for procedure, start, end, instructions, needs, sub_sp, ret, \
             body_start, body_end, needs_rec in middles:
         if needs_rec:
@@ -15440,6 +15764,38 @@ def reconstruct_linked_unit(
             slots = got
         else:
             slots = ()
+        if start in special_shells:
+            kind, _ = special_shells[start]
+            lines, gate = _special_shell_lines(
+                kind, instructions, paragraph, data_para,
+                data_symbol, procedure, code_names, code_units,
+                unit_entries, system_seg, starts)
+            if lines is None:
+                note_span(start, gate)
+                if span_census is None and not partial:
+                    return None
+                if partial:
+                    partial_fallback(procedure, instructions, needs,
+                                     None)
+                continue
+            procedures.append(procedure)
+            headers.append("")
+            functs.append(None)
+            var_sections.append([])
+            bodies.append((lines, {}))
+            needs_check.append(False)
+            continue
+        if start == analysis.init and entry_names:
+            # The init span emits as the anonymous section, so a
+            # same-segment `seg` names the first entry instead of
+            # the span's (never declared) procedure name; entries
+            # are externally referenced, hence linked and kept.
+            code_symbol = entry_names[0]
+        else:
+            code_symbol = procedure
+        instructions = _rewrite_link_consts(
+            instructions, paragraph, data_para, data_symbol,
+            code_symbol, code_names)
         run = tuple(record.offset for record in records
                     if _previous_span_end(start, analysis.spans)
                     <= record.offset < start)
@@ -15464,7 +15820,8 @@ def reconstruct_linked_unit(
                             cross_bytes=cross_bytes,
                             cross_slots=cross_slots,
                             cross_names=cross_names,
-                            cross_results=cross_results)
+                            cross_results=cross_results,
+                            rtl_safe=rtl_safe)
 
         conv = convert_span(
             instructions, slots, sub_sp, body_start, body_end,
@@ -15495,7 +15852,8 @@ def reconstruct_linked_unit(
             conv.funct, conv.var_decls, conv.source_lines,
             conv.pascal_labels)
         procedures.append(procedure)
-        headers.append(param_decl_text(slots))
+        headers.append(param_decl_text(slots,
+                                       string_aliases=string_aliases))
         functs.append(funct)
         sig_info[start] = (procedure, headers[-1], functs[-1], slots)
         var_sections.append(var_decls)
@@ -15537,10 +15895,12 @@ def reconstruct_linked_unit(
     # Strict gates keep the section byte-identical to the
     # span: last span (the section block links last), no
     # `sub sp` (a section has no local declarations to size
-    # it with), parameterless plain far return, no Pascal
-    # labels (a section takes no `label` part), and no call
-    # sites besides the main segment's startup glue.
+    # it with), parameterless plain far return, and no call
+    # sites besides the main segment's startup glue. Pascal
+    # labels are allowed: they declare once at implementation
+    # level, where the section body already defines them.
     init_start: Optional[int] = None
+    init_labels: Dict[int, str] = {}
     if not partial and analysis.init is not None \
             and starts and analysis.init == starts[-1]:
         cand = analysis.init
@@ -15564,11 +15924,12 @@ def reconstruct_linked_unit(
                 ins.branch_target == cand
                 for b in span_bodies for ins in b[3]):
             called = True
-        if not called and shell[8] == 0 and shell[9] == 0 \
+        if not called and cand not in special_shells \
+                and shell[8] == 0 and shell[9] == 0 \
                 and shell[10] and not headers[pos] \
-                and functs[pos] is None and not var_sections[pos] \
-                and not bodies[pos][1]:
+                and functs[pos] is None and not var_sections[pos]:
             init_start = cand
+            init_labels = dict(bodies[pos][1])
             sig_info.pop(cand, None)
 
     lines: List[str] = []
@@ -15588,6 +15949,12 @@ def reconstruct_linked_unit(
         # Split cycle member: these partners stay visible to the
         # interface while the rest resolves lazily below.
         lines.append("uses " + ", ".join(interface_deps) + ";")
+    if alias_type_lines:
+        # Named `string[N]` parameter types carry no bytes, so a
+        # guest unit declares them even when its data block lives
+        # elsewhere.
+        lines.append("type")
+        lines.extend(alias_type_lines)
     declare_block = fields_range is not None \
         if name_prefix is not None else host == unit_name
     if declare_block:
@@ -15638,7 +16005,10 @@ def reconstruct_linked_unit(
         # either way.
         if start not in publics:
             continue
-        if funct is None:
+        if start in special_shells:
+            lines.append(
+                f"procedure {procedure}; {special_shells[start][0]};")
+        elif funct is None:
             lines.append(f"procedure {procedure}{header};")
         else:
             lines.append(f"function {procedure}{header}: {funct};")
@@ -15662,6 +16032,11 @@ def reconstruct_linked_unit(
             lines.append(
                 f"  {name}: {typename} absolute $0000:${off:04X};")
         lines.extend(absolute_lines)
+    if init_labels:
+        # The init section's labels declare at implementation
+        # level, ahead of every procedure; procedure-level
+        # labels stay procedure-scoped, so no name collides.
+        lines.extend(_label_decl(init_labels))
     # Stack checking is on by default: emit transitions only,
     # and no dead restore (nothing follows the last procedure).
     state = True
@@ -15676,6 +16051,16 @@ def reconstruct_linked_unit(
             lines.append("begin")
             lines.extend(source_lines)
             lines.append("end.")
+            continue
+        if start in special_shells:
+            kind, _ = special_shells[start]
+            lines.append(f"procedure {procedure}; {kind};")
+            if kind == "interrupt":
+                lines.append("begin")
+                lines.extend(source_lines)
+                lines.append("end;")
+            else:
+                lines.extend(source_lines)
             continue
         if funct is None:
             head = f"procedure {procedure}{header};"
