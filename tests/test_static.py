@@ -1689,13 +1689,13 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2272/162 since the main body folds fused je-over
-    # dispatch heads with exit-tolerant bodies (see consider
-    # and check_then_body); 2231/354 before, when the main
-    # body converted multi-op expression stores and Integer
-    # divides (see the expr arm in attempt_arith and
-    # attempt_word_div).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2272, 162)
+    # 2278/125 since the main body folds LongInt ifs
+    # (long_cond in the head scan, the lt-imm and far-gt
+    # rows) plus inc/dec expression tails and empty-string
+    # clears; 2272/162 before, when the main body folded
+    # fused je-over dispatch heads with exit-tolerant
+    # bodies (see consider and check_then_body).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2278, 125)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -7347,6 +7347,60 @@ def test_main_body_expr_assigns_render(bombki_bundle):
     assert main.count("G019C := G018C * 2 + G019C;") == 1
 
 
+def test_main_body_inc_tails_render(bombki_bundle):
+    """Main-body inc/dec expression tails convert.
+
+    The add-inc-inc site renders through the shared
+    expr_store_assign shape (probes AI2/AI1/AI3/AID1/AID2
+    in probes/py/arithchain_probe.py pin the inc range:
+    one or two trailing inc/dec fold into the constant,
+    three never occur).
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert main.count("G01AE := G01AE + G018C + 2;") == 1
+
+
+def test_main_body_long_ifs_render(bombki_bundle):
+    """Main-body LongInt ifs convert (the long-if caller).
+
+    The three money-cell compares render through long_cond
+    in the main head scan (probes LT0/LT200/GT199F in
+    probes/py/longcmp_probe.py): the lt-0 clamp, the lt-imm
+    absorbed into its and-chain, and the far-gt whose twin
+    near transfers target the inner end.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert main.count("if G021A < 0 then begin") == 1
+    assert main.count("and (G021A < 200) then begin") == 1
+    assert main.count("if G021A > 199 then begin") == 1
+
+
+def test_main_body_strclear_renders(bombki_bundle):
+    """Main-body empty-string clear converts.
+
+    The length-byte zeroing renders `S := ''` (probe SC1
+    in probes/py/emptystr_probe.py), matching the unit
+    row's two twins.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert main.count("G0264 := '';") == 1
+
+
+def test_otchlan_long_range_ifs_render(otchlan_text):
+    """OTCHLAN hunger/thirst range checks fold into and-chains.
+
+    The lt-imm row spreads past BOMBKI: eight money-cell
+    range tests render `(L > lo) and (L < hi)` with their
+    status term (probes LT200/LT40000 in
+    probes/py/longcmp_probe.py), dissolving sixteen
+    goto-labels with the nested asm remnants.
+    """
+    import re
+    folds = [line for line in otchlan_text.splitlines()
+             if re.search(r"G1262 > \d+\) and \(G1262 < \d+\)", line)]
+    assert len(folds) == 8
+
+
 def test_or_chain_shape(bombki_analysis):
     """`or` of string equalities: je-run plus terminal jne, one header.
 
@@ -8459,6 +8513,46 @@ def test_long_cond_goto_twin():
                                     spans, {})[0x100][1] is None
     assert _qualify_chunk_num_conds({0x100: row}, var_names, set(),
                                     spans)[0x100][1] is None
+
+
+def test_long_far_mirror_shapes():
+    """Far long heads cover all six relations (probes *199F).
+
+    long_cond reads the far lt/ge/eq/ne mirrors beside the
+    landed gt/le (probes LT199F/GE199F/EQ199F/NE199F in
+    probes/py/longcmp_probe.py pin both toolchains): lt and
+    ge thread taken-first with twin transfers, eq chains
+    the halves with twin transfers, ne takes the body from
+    either half with one transfer. No artifact carries
+    them, so probe-shaped bytes pin the parser instead.
+    """
+    from tpdecomp.disasm import disassemble, long_cond
+
+    def at(hexbytes):
+        return list(disassemble(bytes.fromhex(hexbytes), 0x400,
+                                set()))
+
+    lt = at("83 3E 02 05 00 7C 10 7E 03 E9 90 01"
+            " 81 3E 00 05 C7 00 72 03 E9 85 01 A1 54 00")
+    assert long_cond(lt, 0) == ("long", 0x500, 199, True, 2,
+                                "lt", 0x59C, 23)
+    ge = at("83 3E 02 05 00 7F 10 7D 03 E9 90 01"
+            " 81 3E 00 05 C7 00 73 03 E9 85 01 A1 54 00")
+    assert long_cond(ge, 0) == ("long", 0x500, 199, True, 2,
+                                "ge", 0x59C, 23)
+    eq = at("83 3E 02 05 00 74 03 E9 90 01"
+            " 81 3E 00 05 C7 00 74 03 E9 85 01 A1 54 00")
+    assert long_cond(eq, 0) == ("long", 0x500, 199, True, 2,
+                                "eq", 0x59A, 21)
+    ne = at("83 3E 02 05 00 75 0B"
+            " 81 3E 00 05 C7 00 75 03 E9 85 01 A1 54 00")
+    assert long_cond(ne, 0) == ("long", 0x500, 199, True, 2,
+                                "ne", 0x597, 18)
+    # A join inside short range threads transferless: the
+    # single-transfer ne with a near join stays out.
+    near = at("83 3E 02 05 00 75 0B"
+              " 81 3E 00 05 C7 00 75 03 E9 10 00 A1 54 00")
+    assert long_cond(near, 0) is None
 
 
 def test_trivial_jump_conversion():
@@ -13580,11 +13674,12 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"G[0-9A-F]{4} [<>=]+ "
                              r"G[0-9A-F]{4}", line))
               for line in if_lines)
-    # 335 since the main body folds fused je-over dispatch
-    # heads (32 new const conditions, exit-tolerant bodies);
-    # 303 before, when the main procedures rendered through
-    # the unit renderer.
-    assert const == 335
+    # 338 since the main body folds LongInt ifs (3 new
+    # const conditions: the lt-0, lt-imm, and far-gt rows);
+    # 335 before, when the main body folded fused je-over
+    # dispatch heads (32 new const conditions,
+    # exit-tolerant bodies).
+    assert const == 338
     assert var == 36
     assert "  if G005A = 14 then" in main
     assert "  if G019C > 0 then" in main
@@ -13661,8 +13756,9 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # keep it (their jumps still cross the statement parts
     # as data). Conversions move the part boundaries, so more
     # crossers fall to data (body Writes and unit-call
-    # statements); severed-pair promotion carries four more on
-    # existing Pascal labels (two to LD6C0, two to LF2D9); the
+    # statements); severed-pair promotion carries two more on
+    # an existing Pascal label (to LF2D9; the LD6C0 pair
+    # dissolved into the far-gt LongInt fold); the
     # dispatch far-jumps convert to Pascal gotos on the
     # re-resolved suffix, and the free-standing exit pairs
     # (5494h/5728h/5C40h/7C2Ah) render as `Exit`, so their db
@@ -13672,12 +13768,18 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # 4F53h piece entry convert to real `call TPD_CODE_PREFIX_0A`
     # lines (the entry's dropped frame no longer hides the piece;
     # see _convert_cross_chunk's `starts`).
-    # 19 since dispatch-room folds dissolve their heads'
-    # transfers (24 rooms plus 6 small ifs, exit-tolerant
-    # bodies); 29 before, when the 29 body-end transfers
-    # spelled `Exit` (see the exit-goto routing in _body_items).
-    assert main.count("label in another asm statement") == 19
-    assert "          jmp LD6C0" in main.splitlines()
+    # 15 since the LongInt ifs dissolve their heads'
+    # transfers (the lt-0 and lt-imm db pairs plus the
+    # far-gt twin near transfers); 19 before, when
+    # dispatch-room folds dissolved their heads' transfers
+    # (24 rooms plus 6 small ifs, exit-tolerant bodies).
+    assert main.count("label in another asm statement") == 15
+    # The far-gt fold took the two severed-pair `jmp LD6C0`
+    # lines with its header; the guard goto and the label
+    # stay.
+    assert "      LD6C0:" in main.splitlines()
+    assert "      if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;" \
+        in main.splitlines()
     assert "      jmp LF2D9" not in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()

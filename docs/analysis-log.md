@@ -2643,6 +2643,39 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - LongInt ifs, inc tails, str clear; BOMBKI 94.8%
+
+The main head scan gains the proven hi:lo LongInt
+shape (visions docs/visions/vision_longcmp.md and
+vision_incchain.md; probes LT0/LT200/GT199F/GT40000F
+in probes/py/longcmp_probe.py pin all three BOMBKI
+threadings on both toolchains). Two long_cond arms are
+new: lt past imm 0 (unsigned low half, LT40000 pins the
+high-bit range) and the far-gt twin-transfer join
+(jge MID plus two near transfers, near joins keep the
+short gt threading per GT199N). The mid-header MID
+edge is internal to the folded header, so
+check_then_body now allows header-middle labels fed
+only from the header itself (externally fed ones still
+decline). The three money-cell sites fold: the lt-0
+clamp, the lt-imm absorbed into its and-chain, and the
+far-gt over the inner end. The lt-imm row spreads to
+OTCHLAN: eight hunger/thirst range checks render clean
+3-term and-chains, all ledgers 0 diffs. The shared
+expr shape folds one/two trailing inc/dec into the
+constant (probes AI2/AI1/AI3/AID1/AID2 pin the range;
+a third still declines), taking the add-inc-inc site,
+and the main byte scan takes the unit row's
+empty-string clear (probe SC1 in
+probes/py/emptystr_probe.py). Measured: (2272, 162) ->
+(2278, 125); OTCHLAN main (2908, 4285) -> (2875, 4226);
+ledgers hold 0 diffs, DIGIWARR identical, suite 519
+green. Smoke `--only-main` 4.8s (no slowdown).
+
+Far long heads mirror lt/ge/eq/ne beside gt (probes
+LT199F/GE199F/EQ199F/NE199F in
+probes/py/longcmp_probe.py).
+
 ## 2026-11-03 - Dispatch rooms fold; BOMBKI 93.3%
 
 Fused je-over numeric heads convert in the main body

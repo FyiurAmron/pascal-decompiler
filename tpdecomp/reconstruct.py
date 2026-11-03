@@ -8884,6 +8884,13 @@ def _body_items(split: Split, labels: Dict[int, str],
             if entry is not None \
                     and entry[1] in ("byte", "shortint"):
                 rendered = (entry[0], str(bhit[1]), 5)
+            elif entry is not None and entry[1] == "string" \
+                    and bhit[1] == 0:
+                # Empty-string assignment zeroes the length
+                # byte (probe SC1 in
+                # probes/py/emptystr_probe.py; the unit row
+                # already folds it).
+                rendered = (entry[0], "''", 5)
         if rendered is None:
             bs = byte_self_arith(split.body, pos)
             if bs is not None:
@@ -9173,7 +9180,14 @@ def _body_items(split: Split, labels: Dict[int, str],
                                         split.body[k].addr
                                         for k in range(n, m)]
                                     continue
-            got = num_cond(split.body, n)
+            # The hi:lo LongInt shapes run first: their
+            # opening `cmp hi ; jcc` pair also matches the
+            # short mem form, which would otherwise strand
+            # the idiom (probes LT0/LT200/GT199F in
+            # probes/py/longcmp_probe.py).
+            got = long_cond(split.body, n)
+            if got is None:
+                got = num_cond(split.body, n)
             if got is None:
                 # Byte-fed register headers ride the same
                 # consider() path as numeric ifs (see
@@ -9345,6 +9359,19 @@ def _body_items(split: Split, labels: Dict[int, str],
             # instructions (cmp, je, transfer).
             if jcc == "je-over":
                 nhdr = 3
+            elif form == "long":
+                # Long headers span 3, 5, or 7
+                # instructions (mov/or rows, short joins,
+                # far twin-transfer joins): the byte length
+                # names the prefix.
+                nhdr = 0
+                cost = 0
+                while n + nhdr < len(split.body) \
+                        and cost < length:
+                    cost += len(split.body[n + nhdr].raw)
+                    nhdr += 1
+                if cost != length:
+                    continue
             else:
                 nhdr = 2 if form == "mem" else 4 if form == "breg" else 3
             if n + nhdr > len(split.body):

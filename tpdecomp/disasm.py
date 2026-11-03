@@ -5531,14 +5531,18 @@ def long_cond(insns: List[Insn], index: int
     Item 4 statement catalog. LongInt relational tests over a
     hi:lo variable pair with inline bodies: `> imm` is
     `cmp hi,0 ; jg body ; jl past ; cmp lo,imm ; jbe past`
-    (jump_probe P2), `< 0` is `cmp hi,0 ; jl body ; jg past ;
-    cmp lo,0 ; jae past` (jump_probe P1/Q1), `<= -k` is
-    `cmp hi,-1 ; jl body ; jg past ; cmp lo,imm ; ja past`
-    (observed, bundle-gate verified), and `= 0` is
+    (jump_probe P2), `< imm` is `cmp hi,0 ; jl body ; jg
+    past ; cmp lo,imm ; jae past` (jump_probe P1/Q1 for
+    imm 0, longcmp_probe LT200/LT40000 past it), `<= -k`
+    is `cmp hi,-1 ; jl body ; jg past ; cmp lo,imm ; ja
+    past` (observed, bundle-gate verified), and `= 0` is
     `mov ax,lo ; or ax,hi ; jne past` (jump_probe P4), and the
     mirror images `mov ax,lo ; or ax,hi ; je past` (`<> 0`)
     and `cmp hi,0 ; jl past ; jg body ; cmp lo,imm ; jb
-    past` (`>= imm`).
+    past` (`>= imm`). A `> imm` join past short range
+    threads `cmp hi,0 ; jg body ; jge mid ; jmp past ;
+    cmp lo,imm ; ja body ; jmp past` instead (longcmp_probe
+    GT199F/GT40000F).
     right after the header; past joins after the body. All
     jumps short; hi is lo + 2. The caller renders through
     if_cond_text with op `gt`/`lt`/`le`/`eq`, which requires
@@ -5620,6 +5624,215 @@ def long_cond(insns: List[Insn], index: int
                                  for ins in insns[index:index + 7])
                     return ("long", lo2, value, True, 2, "le",
                             join, length)
+    if hiv == 0 and index + 7 <= len(insns):
+        # Far taken-first `>` (probes GT199F/GT40000F in
+        # probes/py/longcmp_probe.py): the near-join
+        # spelling takes the short `gt` threading below,
+        # while a join past short range threads each half
+        # taken-to-BODY plus a near transfer to JOIN -
+        #
+        #     cmp hi, 0 ; jg BODY ; jge MID ; jmp JOIN
+        #     MID: cmp lo, imm ; ja BODY ; jmp JOIN
+        #
+        # with BODY past the second transfer. Only this
+        # threading occurs; anything else stays bytes. Every
+        # transfer must clear short range (near joins thread
+        # transferless, like all far forms).
+        jcc1, jcc2 = insns[index + 1], insns[index + 2]
+        hi_tr, lotest, lojcc, lotr = insns[index + 3:index + 7]
+        nxt = insns[index + 7] if index + 7 < len(insns) else None
+        if _long_jcc(jcc1, "jg") and _long_jcc(jcc2, "jge") \
+                and jcc2.branch_target == lotest.addr \
+                and hi_tr.mnemonic == "jmp" and not hi_tr.reloc \
+                and hi_tr.raw[:1] == b"\xe9" \
+                and len(hi_tr.raw) == 3 \
+                and hi_tr.branch_target is not None \
+                and lotest.mnemonic == "cmp" and not lotest.reloc:
+            got_lo = _long_cmp(lotest)
+            if got_lo is not None:
+                lo2, lov2 = got_lo
+                if lo2 + 2 == hi \
+                        and _long_jcc(lojcc, "ja") \
+                        and lojcc.branch_target is not None \
+                        and lotr.mnemonic == "jmp" \
+                        and not lotr.reloc \
+                        and lotr.raw[:1] == b"\xe9" \
+                        and len(lotr.raw) == 3 \
+                        and lotr.branch_target is not None \
+                        and lotr.branch_target == hi_tr.branch_target \
+                        and jcc1.branch_target == lotr.end \
+                        and lojcc.branch_target == lotr.end \
+                        and nxt is not None and nxt.addr == lotr.end \
+                        and lotr.branch_target - lotr.end > 122 \
+                        and lotr.branch_target - hi_tr.end > 122:
+                    join = lotr.branch_target
+                    value = lov2 if lov2 >= 0 else lov2 + 0x10000
+                    length = sum(len(ins.raw)
+                                 for ins in insns[index:index + 7])
+                    return ("long", lo2, value, True, 2, "gt",
+                            join, length)
+    if hiv == 0 and index + 7 <= len(insns):
+        # Far taken-first `<` (probe LT199F in
+        # probes/py/longcmp_probe.py): the `<` mirror of
+        # the far `>` above -
+        #
+        #     cmp hi, 0 ; jl BODY ; jle MID ; jmp JOIN
+        #     MID: cmp lo, imm ; jb BODY ; jmp JOIN
+        #
+        # with BODY past the second transfer. Same range
+        # gates as every far form.
+        jcc1, jcc2 = insns[index + 1], insns[index + 2]
+        hi_tr, lotest, lojcc, lotr = insns[index + 3:index + 7]
+        nxt = insns[index + 7] if index + 7 < len(insns) else None
+        if _long_jcc(jcc1, "jl") and _long_jcc(jcc2, "jle") \
+                and jcc2.branch_target == lotest.addr \
+                and hi_tr.mnemonic == "jmp" and not hi_tr.reloc \
+                and hi_tr.raw[:1] == b"\xe9" \
+                and len(hi_tr.raw) == 3 \
+                and hi_tr.branch_target is not None \
+                and lotest.mnemonic == "cmp" and not lotest.reloc:
+            got_lo = _long_cmp(lotest)
+            if got_lo is not None:
+                lo2, lov2 = got_lo
+                if lo2 + 2 == hi \
+                        and _long_jcc(lojcc, "jb") \
+                        and lojcc.branch_target is not None \
+                        and lotr.mnemonic == "jmp" \
+                        and not lotr.reloc \
+                        and lotr.raw[:1] == b"\xe9" \
+                        and len(lotr.raw) == 3 \
+                        and lotr.branch_target is not None \
+                        and lotr.branch_target == hi_tr.branch_target \
+                        and jcc1.branch_target == lotr.end \
+                        and lojcc.branch_target == lotr.end \
+                        and nxt is not None and nxt.addr == lotr.end \
+                        and lotr.branch_target - lotr.end > 122 \
+                        and lotr.branch_target - hi_tr.end > 122:
+                    join = lotr.branch_target
+                    value = lov2 if lov2 >= 0 else lov2 + 0x10000
+                    length = sum(len(ins.raw)
+                                 for ins in insns[index:index + 7])
+                    return ("long", lo2, value, True, 2, "lt",
+                            join, length)
+    if hiv == 0 and index + 7 <= len(insns):
+        # Far taken-first `>=` (probe GE199F): the far-`>`
+        # hi prefix with a `jae` low terminal -
+        #
+        #     cmp hi, 0 ; jg BODY ; jge MID ; jmp JOIN
+        #     MID: cmp lo, imm ; jae BODY ; jmp JOIN
+        #
+        # with BODY past the second transfer. Same range
+        # gates as every far form.
+        jcc1, jcc2 = insns[index + 1], insns[index + 2]
+        hi_tr, lotest, lojcc, lotr = insns[index + 3:index + 7]
+        nxt = insns[index + 7] if index + 7 < len(insns) else None
+        if _long_jcc(jcc1, "jg") and _long_jcc(jcc2, "jge") \
+                and jcc2.branch_target == lotest.addr \
+                and hi_tr.mnemonic == "jmp" and not hi_tr.reloc \
+                and hi_tr.raw[:1] == b"\xe9" \
+                and len(hi_tr.raw) == 3 \
+                and hi_tr.branch_target is not None \
+                and lotest.mnemonic == "cmp" and not lotest.reloc:
+            got_lo = _long_cmp(lotest)
+            if got_lo is not None:
+                lo2, lov2 = got_lo
+                if lo2 + 2 == hi \
+                        and _long_jcc(lojcc, "jae") \
+                        and lojcc.branch_target is not None \
+                        and lotr.mnemonic == "jmp" \
+                        and not lotr.reloc \
+                        and lotr.raw[:1] == b"\xe9" \
+                        and len(lotr.raw) == 3 \
+                        and lotr.branch_target is not None \
+                        and lotr.branch_target == hi_tr.branch_target \
+                        and jcc1.branch_target == lotr.end \
+                        and lojcc.branch_target == lotr.end \
+                        and nxt is not None and nxt.addr == lotr.end \
+                        and lotr.branch_target - lotr.end > 122 \
+                        and lotr.branch_target - hi_tr.end > 122:
+                    join = lotr.branch_target
+                    value = lov2 if lov2 >= 0 else lov2 + 0x10000
+                    length = sum(len(ins.raw)
+                                 for ins in insns[index:index + 7])
+                    return ("long", lo2, value, True, 2, "ge",
+                            join, length)
+    if hiv == 0 and index + 6 <= len(insns):
+        # Far `=` (probe EQ199F): the hi half continues
+        # into the lo test on equality, each half jumping
+        # past on mismatch -
+        #
+        #     cmp hi, 0 ; je MID ; jmp JOIN
+        #     MID: cmp lo, imm ; je BODY ; jmp JOIN
+        #
+        # with BODY past the second transfer. Same range
+        # gates as every far form.
+        jcc1 = insns[index + 1]
+        hi_tr, lotest, lojcc, lotr = insns[index + 2:index + 6]
+        nxt = insns[index + 6] if index + 6 < len(insns) else None
+        if _long_jcc(jcc1, "je") \
+                and jcc1.branch_target == lotest.addr \
+                and hi_tr.mnemonic == "jmp" and not hi_tr.reloc \
+                and hi_tr.raw[:1] == b"\xe9" \
+                and len(hi_tr.raw) == 3 \
+                and hi_tr.branch_target is not None \
+                and lotest.mnemonic == "cmp" and not lotest.reloc:
+            got_lo = _long_cmp(lotest)
+            if got_lo is not None:
+                lo2, lov2 = got_lo
+                if lo2 + 2 == hi \
+                        and _long_jcc(lojcc, "je") \
+                        and lojcc.branch_target is not None \
+                        and lotr.mnemonic == "jmp" \
+                        and not lotr.reloc \
+                        and lotr.raw[:1] == b"\xe9" \
+                        and len(lotr.raw) == 3 \
+                        and lotr.branch_target is not None \
+                        and lotr.branch_target == hi_tr.branch_target \
+                        and lojcc.branch_target == lotr.end \
+                        and nxt is not None and nxt.addr == lotr.end \
+                        and lotr.branch_target - lotr.end > 122 \
+                        and lotr.branch_target - hi_tr.end > 122:
+                    join = lotr.branch_target
+                    value = lov2 if lov2 >= 0 else lov2 + 0x10000
+                    length = sum(len(ins.raw)
+                                 for ins in insns[index:index + 6])
+                    return ("long", lo2, value, True, 2, "eq",
+                            join, length)
+    if hiv == 0 and index + 5 <= len(insns):
+        # Far `<>` (probe NE199F): either half matching
+        # takes the body; a single transfer jumps past -
+        #
+        #     cmp hi, 0 ; jne BODY
+        #     cmp lo, imm ; jne BODY ; jmp JOIN
+        #
+        # with BODY past the transfer. Same range gate.
+        jcc1 = insns[index + 1]
+        lotest, lojcc, lotr = insns[index + 2:index + 5]
+        nxt = insns[index + 5] if index + 5 < len(insns) else None
+        if _long_jcc(jcc1, "jne") \
+                and jcc1.branch_target is not None \
+                and lotest.mnemonic == "cmp" and not lotest.reloc:
+            got_lo = _long_cmp(lotest)
+            if got_lo is not None:
+                lo2, lov2 = got_lo
+                if lo2 + 2 == hi \
+                        and _long_jcc(lojcc, "jne") \
+                        and lojcc.branch_target is not None \
+                        and lotr.mnemonic == "jmp" \
+                        and not lotr.reloc \
+                        and lotr.raw[:1] == b"\xe9" \
+                        and len(lotr.raw) == 3 \
+                        and lotr.branch_target is not None \
+                        and jcc1.branch_target == lotr.end \
+                        and lojcc.branch_target == lotr.end \
+                        and nxt is not None and nxt.addr == lotr.end \
+                        and lotr.branch_target - lotr.end > 122:
+                    join = lotr.branch_target
+                    value = lov2 if lov2 >= 0 else lov2 + 0x10000
+                    length = sum(len(ins.raw)
+                                 for ins in insns[index:index + 5])
+                    return ("long", lo2, value, True, 2, "ne",
+                            join, length)
     jcc1, jcc2, cmplo, jcc3 = insns[index + 1:index + 5]
     if cmplo.mnemonic != "cmp":
         return None
@@ -5647,10 +5860,11 @@ def long_cond(insns: List[Insn], index: int
             and jcc2.branch_target is not None:
         past = jcc2.branch_target
         if not (_long_jcc(jcc3, "jae")
-                and jcc3.branch_target == past and lov == 0):
+                and jcc3.branch_target == past):
             return None
+        value = lov if lov >= 0 else lov + 0x10000
         length = sum(len(ins.raw) for ins in insns[index:index + 5])
-        return ("long", lo, 0, True, 2, "lt", past, length)
+        return ("long", lo, value, True, 2, "lt", past, length)
     if hiv == -1 and _long_jcc(jcc1, "jl") \
             and _long_jcc(jcc2, "jg") \
             and jcc1.branch_target == jcc3.end \
@@ -5780,11 +5994,13 @@ def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
     the unit conds branches: the join must follow the header
     at an instruction start (or at the body end, whose exit
     falls through), no jump may leave the body, labels inside
-    join only from within, and no jump may land in the header
-    middle. Costs, statement limits, span crossing, and nesting
-    stay caller-side. With exit_ok, jumps to the body end may
-    leave (the early-exit idiom: the transfer renders as an
-    exit statement nested in the body).
+    join only from within, and no jump from outside the
+    header may land in the header middle (a middle label fed
+    only from the header itself is the header's own rung and
+    folds with it). Costs, statement limits, span crossing,
+    and nesting stay caller-side. With exit_ok, jumps to the
+    body end may leave (the early-exit idiom: the transfer
+    renders as an exit statement nested in the body).
     """
     first = insns[pos].addr
     if target != body_end and target not in by_addr:
@@ -5807,8 +6023,17 @@ def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
                         or (target != body_end and origin >= target):
                     return None
     taken = [insns[k].addr for k in range(pos, pos + nhdr)]
-    if any(addr in label_addrs for addr in taken[1:]):
-        return None
+    owned = set(taken)
+    for addr in taken[1:]:
+        if addr not in label_addrs:
+            continue
+        # A header-middle label fed only from the header
+        # itself (the far LongInt join's MID rung) folds
+        # away with the header; one fed from outside would
+        # dangle and still rejects.
+        if any(origin not in owned
+               for origin in jumpers.get(addr, [])):
+            return None
     return (pos + nhdr, stop_idx)
 
 
@@ -6451,7 +6676,9 @@ def expr_store_assign(insns: List[Insn], index: int) -> Optional[Tuple]:
     Item 4 statement catalog. `first` is ("imm", value) or ("var",
     offset); `ops` is a tuple of ("mul", offset) / ("shl2", None) /
     ("shl", count) / ("add", imm) / ("sub", imm) / ("addv",
-    offset) / ("subv", offset).
+    offset) / ("subv", offset), with ("add", 1) / ("add", 2)
+    also matching one/two `inc ax` and ("sub", 1) / ("sub", 2)
+    one/two `dec ax`.
     The shapes are what TPC emits per source spelling
     (probes EXPR/EXPR2 in probes/py/expr_probe.py and
     expr2_probe.py):
@@ -6532,6 +6759,14 @@ def expr_store_assign(insns: List[Insn], index: int) -> Optional[Tuple]:
             pos += 1
         elif raw[:2] == b"\xf7\x26" and len(raw) == 4:
             ops.append(("mul", int.from_bytes(raw[2:4], "little")))
+        elif raw in (b"\x40", b"\x48") and len(raw) == 1:
+            op, one = ("add", 1) if raw == b"\x40" else ("sub", 1)
+            if ops and ops[-1] == (op, one):
+                ops[-1] = (op, 2)
+            elif ops and ops[-1] == (op, 2):
+                return None
+            else:
+                ops.append((op, one))
         else:
             return None
         pos += 1

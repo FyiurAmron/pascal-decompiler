@@ -160,15 +160,13 @@ Behavior should be documented in: `docs/implemented-features.md`.
 - Main-body db transfers: 8 E9 (8C class), 2 E9 (53 class),
   2 more E9, 1 E9 (95 class), 4 EB, 2 Jcc tails - inversion
   folds (no new labels) or budgeted gotos.
-- Main-body long compares (3 sites): needs a main LongInt
-  if caller (check long_cond).
-- Main-body misc: byte store, cbw-compare, 2 computed
-  compares (each needs a vision plus a probe first).
+- Main-body misc: cbw-compare, 2 computed compares
+  (each needs a vision plus a probe first).
 - Parked dispatch: 3 nested small heads (new-label gotos or
   wider folds), 1 backward loop-back (repeat exit or
   backward goto).
 - Pre-entry leftovers (free of body budget): 36F4 pair,
-  jge-goto, word copy, 2 db E9, add+inc+inc expr.
+  jge-goto, word copy, 2 db E9.
 
 ## Future work (parked)
 

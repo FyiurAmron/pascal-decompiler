@@ -16,6 +16,10 @@ vision_shladd.md, vision_worddiv.md). Cases:
   DV0  `W := W div 4` (Word): must never emit cwd/idiv
        (a power-of-two Word quotient takes shr pairs) -
        pins the row's Integer-only gate.
+  AI2  `D := D + S + 2` (Integer): must thread
+       mov/add-var/inc/inc/mov (constant tail through
+       inc mid-chain).
+  AI1  `D := D + S + 1` (Integer): single inc mid-chain.
   SH4/SH8/SH16 `G := H * N + G`: repeats below 3,
        `mov cl` plus `shl ax, cl` at/above.
   SHR2/4/8/16 `W := W div K` (Word): shr repeats
@@ -23,6 +27,10 @@ vision_shladd.md, vision_worddiv.md). Cases:
   DV2/3/8/16 `I := I div K` (Integer): idiv
        threading; DVNS off-destination; MOD4 the
        remainder twin (`idiv` plus `xchg ax, dx`).
+  AI3  `D := D + S + 3` (Integer): must take add-imm3,
+       never inc thrice - pins the inc range.
+  AID1 `D := D + S - 1` (Integer): single dec mid-chain.
+  AID2 `D := D + S - 2` (Integer): dec pair mid-chain.
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/arithchain_probe.py
 """
@@ -75,6 +83,16 @@ CASES = {
             "  I := I div 16;\nend.\n",
     "MOD4": "program MOD4;\nvar I: Integer;\nbegin\n  I := 100;\n"
             "  I := I mod 4;\nend.\n",
+    "AI2": "program AI2;\nvar D, S: Integer;\nbegin\n  D := 50;\n"
+           "  S := 3;\n  D := D + S + 2;\nend.\n",
+    "AI1": "program AI1;\nvar D, S: Integer;\nbegin\n  D := 50;\n"
+           "  S := 3;\n  D := D + S + 1;\nend.\n",
+    "AI3": "program AI3;\nvar D, S: Integer;\nbegin\n  D := 50;\n"
+           "  S := 3;\n  D := D + S + 3;\nend.\n",
+    "AID1": "program AID1;\nvar D, S: Integer;\nbegin\n  D := 50;\n"
+            "  S := 3;\n  D := D + S - 1;\nend.\n",
+    "AID2": "program AID2;\nvar D, S: Integer;\nbegin\n  D := 50;\n"
+            "  S := 3;\n  D := D + S - 2;\nend.\n",
 }
 
 
@@ -192,4 +210,31 @@ for version in ("7.01", "7.0"):
             assert _stmt[0].raw[1:3] != _stmt[-1].raw[1:3], \
                 (version, _nm, mnems(_stmt))
         print(f"{version} {_nm}: skeleton like game")
+
+    tails = {"AI2": ["inc", "inc"], "AI1": ["inc"], "AID1": ["dec"],
+             "AID2": ["dec", "dec"]}
+    for name, tail in tails.items():
+        insns = body_of(out[name + ".EXE"])
+        shape = [i for i in insns if i.mnemonic == "mov"
+                 and i.raw[:1] == b"\xa1"]
+        stmt = insns[insns.index(shape[-1]):
+                     insns.index(shape[-1]) + 3 + len(tail)]
+        assert [i.mnemonic for i in stmt] == ["mov", "add", *tail,
+                                              "mov"], (version, name,
+                                                       mnems(stmt))
+        assert stmt[1].raw[:1] == b"\x03" and len(stmt[1].raw) == 4, \
+            (version, name, mnems(stmt))
+        want = b"\x40" if tail[0] == "inc" else b"\x48"
+        assert all(i.raw == want for i in stmt[2:2 + len(tail)]), \
+            (version, name, mnems(stmt))
+        print(f"{version} {name}: +{tail}")
+
+    ai3 = body_of(out["AI3.EXE"])
+    shape = [i for i in ai3 if i.mnemonic == "mov"
+             and i.raw[:1] == b"\xa1"]
+    stmt = ai3[ai3.index(shape[-1]):ai3.index(shape[-1]) + 4]
+    assert [i.mnemonic for i in stmt] == ["mov", "add", "add", "mov"], \
+        (version, mnems(stmt))
+    assert stmt[2].raw == b"\x05\x03\x00", (version, mnems(stmt))
+    print(f"{version} AI3: add-imm3 (never inc thrice)")
 print("arithchain: OK")
