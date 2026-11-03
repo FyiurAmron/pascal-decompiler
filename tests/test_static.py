@@ -15599,6 +15599,37 @@ def test_ledger_pairs_bundle_files_to_segments(bombki_bundle):
     assert not [row for row in rows if "1D49" in row.filename]
 
 
+def test_plan_demotion_picks_units_escalates_rest():
+    """The verify loop demotes same-size diffing units only.
+
+    A diffing TPDxxxx.PAS unit demotes its helper rows; the
+    main program, a minted TPU, a size delta, and a unit
+    that still diffs while demoted escalate with notes
+    instead of looping. Clean rows plan nothing.
+    """
+    from tpdecomp.ledger import LedgerRow
+    from tpdecomp.project import _plan_demotion
+
+    def row(filename, diffs, orig=100, linked=100):
+        return LedgerRow(filename, orig, linked, 0, diffs, 0, 0)
+
+    demote, esc = _plan_demotion(
+        [row("TPD0BB0.PAS", 100), row("TPD174C.PAS", 0),
+         row("TPD19FF.PAS", None)], frozenset())
+    assert demote == {0x0BB0} and esc == []
+    demote, esc = _plan_demotion([row("TPD0BB0.PAS", 4)],
+                                     frozenset({0x0BB0}))
+    assert demote == set()
+    assert esc == ["TPD0BB0.PAS: 4 diffs while demoted"]
+    demote, esc = _plan_demotion(
+        [row("DIGIWARR.PAS", 3), row("TPD0C6B.TPU", 5),
+         row("TPD0176.PAS", 7, orig=100, linked=104)], frozenset())
+    assert demote == set()
+    assert esc == ["DIGIWARR.PAS: 3 diffs (no row demote)",
+                   "TPD0C6B.TPU: 5 diffs (no row demote)",
+                   "TPD0176.PAS: size 100/104"]
+
+
 def test_ledger_marks_link_only_segments(bombki_bundle):
     """Linked CODE segments with no original counterpart get bare rows.
 

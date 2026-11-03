@@ -6,8 +6,8 @@ import re
 import struct
 from bisect import bisect_right
 from dataclasses import dataclass
-from typing import (TYPE_CHECKING, Callable, Dict, List, Optional, Sequence,
-                    Set, Tuple, Union)
+from typing import (TYPE_CHECKING, Callable, Dict, FrozenSet, List, Optional,
+                    Sequence, Set, Tuple, Union)
 
 from .detect import detect
 from .disasm import Insn, JCC_SKIP, disassemble
@@ -1622,6 +1622,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        _carry_partial: Optional[Dict[int, Tuple[
                            str, int, int, Optional[str]]]] = None,
                        _carry_parked_reason: Optional[Dict[int, str]] = None,
+                       rtl_unsafe: FrozenSet[int] = frozenset(),
                        ) -> Dict[str, Union[str, bytes]]:
     """Return a compilable multi-file TP 7.0 project with linked code segments.
 
@@ -1634,7 +1635,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     (see segments.qualify_segments) merge into the preceding object and
     keep their name as an extra public; standard-library segments are
     annotated as never decoded. A selected, probe-verified procedure may
-    instead be reconstructed as Pascal and BASM.
+    instead be reconstructed as Pascal and BASM. Units whose
+    paragraph sits in `rtl_unsafe` render with rtl_safe=False:
+    their helper-fingerprint rows stay BASM (see
+    build_verified_bundle, which sets this from the link).
     """
     def note(message: str) -> None:
         if progress is not None:
@@ -2540,6 +2544,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 buf_arrays=buf_arrays,
                 buf_pointers=buf_pointers,
                 partial=True, cross_ifaces=recovered_ifaces,
+                rtl_safe=paragraph not in rtl_unsafe,
                 fields_range=_fields_range(paragraph),
                 dep_paras=frozenset(dependencies.get(paragraph, ())),
                 low_unit=low_unit_name
@@ -2625,7 +2630,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                   untyped_offsets=untyped_offsets,
                   buf_arrays=buf_arrays,
                   buf_pointers=buf_pointers,
-                  partial=True))
+                  partial=True,
+                  rtl_safe=paragraph not in rtl_unsafe))
             for paragraph in ordered]
         harvested = _run_unit_jobs(harvest_jobs)
         for paragraph in ordered:
@@ -2711,6 +2717,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         low_unit=low_unit_name
                         if low_tables_by_para.get(paragraph) else None,
                         extra_entries=source_extras(paragraph) or None,
+                        rtl_safe=paragraph not in rtl_unsafe,
                         absolute_cells=sys_cells or None,
                         absolute_lines=sys_lines)))
             emissions = _run_unit_jobs(jobs)
@@ -2735,6 +2742,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         buf_arrays=buf_arrays,
                         buf_pointers=buf_pointers,
                         span_census=guest_hits,
+                        rtl_safe=paragraph not in rtl_unsafe,
                         cross_ifaces=recovered_ifaces,
                         fields_range=_fields_range(paragraph),
                         dep_paras=frozenset(dependencies.get(paragraph, ()))))
@@ -2755,6 +2763,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         buf_arrays=buf_arrays,
                         buf_pointers=buf_pointers,
                         partial=True, cross_ifaces=recovered_ifaces,
+                        rtl_safe=paragraph not in rtl_unsafe,
                         fields_range=_fields_range(paragraph),
                         dep_paras=frozenset(dependencies.get(paragraph, ()))))
                 continue
@@ -2791,6 +2800,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     low_unit=low_unit_name
                     if low_tables_by_para.get(paragraph) else None,
                     extra_entries=source_extras(paragraph) or None,
+                    rtl_safe=paragraph not in rtl_unsafe,
                     absolute_cells=sys_cells or None,
                     absolute_lines=sys_lines)
             if census is not None:
@@ -2867,7 +2877,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 data, name, far_names=far_names, progress=progress,
                 patch_dirs=patch_dirs, census=census, _no_carve=True,
                 _carry_partial=partial_sources,
-                _carry_parked_reason=parked_reason)
+                _carry_parked_reason=parked_reason,
+                rtl_unsafe=rtl_unsafe)
         if carve_probe and var_carve is not None:
             if progress is not None:
                 if var_carve.legacy:
@@ -3377,6 +3388,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 extra_entries=source_extras(para) or None,
                 absolute_cells=sys_cells or None,
                 absolute_lines=sys_lines,
+                rtl_safe=para not in rtl_unsafe,
                 pad_base=True)
             if padded is not None:
                 new_text = _fold_long_headers(padded.source)
@@ -3460,3 +3472,97 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         progress(f"bundle: {len(code_units)} units "
                  f"({', '.join(kind_names)}), {len(files)} files")
     return files
+
+
+_UNIT_PAS = re.compile(r"TPD([0-9A-F]{4})\.PAS$")
+
+
+def _plan_demotion(rows, rtl_unsafe: FrozenSet[int]
+                   ) -> Tuple[Set[int], List[str]]:
+    """(newly unsafe unit paras, escalations) for one linked ledger.
+
+    A same-size diffing unit demotes its helper-fingerprint
+    rows (rtl_safe=False re-renders them BASM); anything else
+    diffing - the main program, a minted TPU, a size delta, a
+    unit that still diffs while demoted - escalates with a
+    note instead of looping. Pure over ledger rows.
+    """
+    demote: Set[int] = set()
+    escalated: List[str] = []
+    for row in rows:
+        diffs = row.content_diffs or 0
+        if not diffs:
+            continue
+        if row.orig_size != row.linked_size:
+            escalated.append(f"{row.filename}: size "
+                             f"{row.orig_size}/{row.linked_size}")
+            continue
+        match = _UNIT_PAS.match(row.filename)
+        if match is None:
+            escalated.append(f"{row.filename}: {diffs} diffs "
+                             f"(no row demote)")
+            continue
+        para = int(match.group(1), 16)
+        if para in rtl_unsafe:
+            escalated.append(f"{row.filename}: {diffs} diffs "
+                             f"while demoted")
+        else:
+            demote.add(para)
+    return demote, escalated
+
+
+def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
+                          far_names=None,
+                          progress: Optional[Callable[[str], None]] = None,
+                          patch_dirs=None,
+                          census: Optional[Dict[str, Tuple[int, int,
+                                                           Optional[str]]]] = None,
+                          max_rounds: int = 8):
+    """Reconstruct, link, and demote misbound helper rows to 0 diffs.
+
+    Each round reconstructs (units in `rtl_unsafe` render
+    helper rows BASM), links, and demotes newly diffing
+    same-size units; escalations (main, TPU, size delta,
+    still-diffing-while-demoted) stop the loop with a
+    report instead. Without a toolchain the single
+    unverified round stands as today. Returns the
+    link_ledger_with_image 5-tuple plus a report dict
+    (verified, rounds, rtl_unsafe paras, escalated notes).
+    Deterministic: same inputs demote the same paras.
+    """
+    from .ledger import link_ledger_with_image
+    unsafe: Set[int] = set()
+    escalated: List[str] = []
+    rows = version = note = files = exe = None
+    for turn in range(max_rounds):
+        first = turn == 0
+        files = reconstruct_bundle(
+            data, name, far_names=far_names,
+            progress=progress if first else None,
+            patch_dirs=patch_dirs, census=census,
+            rtl_unsafe=frozenset(unsafe))
+        rows, version, note, files, exe = link_ledger_with_image(
+            data, files, progress=progress if first else None)
+        if rows is None or exe is None:
+            return (rows, version, note, files, exe,
+                    {"verified": False, "rounds": turn + 1,
+                     "rtl_unsafe": sorted(unsafe),
+                     "escalated": [note or "no link"]})
+        new, esc = _plan_demotion(rows, frozenset(unsafe))
+        for item in esc:
+            if item not in escalated:
+                escalated.append(item)
+        if not new and not esc:
+            return (rows, version, note, files, exe,
+                    {"verified": True, "rounds": turn + 1,
+                     "rtl_unsafe": sorted(unsafe), "escalated": []})
+        if not new:
+            return (rows, version, note, files, exe,
+                    {"verified": False, "rounds": turn + 1,
+                     "rtl_unsafe": sorted(unsafe),
+                     "escalated": escalated})
+        unsafe |= new
+    return (rows, version, note, files, exe,
+            {"verified": False, "rounds": max_rounds,
+             "rtl_unsafe": sorted(unsafe),
+             "escalated": escalated + ["max rounds reached"]})

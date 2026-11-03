@@ -15,7 +15,8 @@ from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
 from .ledger import (doc_only_name, link_ledger_with_image, stdlib_shim,
                      unit_stock_marker)
-from .project import main_program_file, reconstruct_bundle
+from .project import (build_verified_bundle, main_program_file,
+                      reconstruct_bundle)
 from .reconstruct import code_ratio, reconstruct
 from .tpu import load_system_symbols
 
@@ -676,20 +677,22 @@ def main(argv=None) -> int:
     try:
         if not a.only_main:
             unit_census: Dict[str, Tuple[int, int, Optional[str]]] = {}
-            files = reconstruct_bundle(data, a.input, far_names=symbols,
-                                       progress=log, census=unit_census)
             if a.verbose:
                 log("  bundle: scanning for patched units")
             # Prompt waiting never counts toward elapsed time.
             start += _offer_stock_patches(
                 data, True if a.yes else False if a.no else None)
+            report = None
             if a.no_ledger:
                 rows, version, note = None, None, None
                 linked_exe = None
+                files = reconstruct_bundle(data, a.input, far_names=symbols,
+                                           progress=log, census=unit_census)
             else:
-                (rows, version, note, files,
-                 linked_exe) = link_ledger_with_image(
-                     data, files, progress=log)
+                (rows, version, note, files, linked_exe,
+                 report) = build_verified_bundle(
+                     data, a.input, far_names=symbols,
+                     progress=log, census=unit_census)
                 if rows is not None:
                     diffs = sum(row.content_diffs or 0 for row in rows)
                     log(f"  ledger: {len(rows)} files, {diffs} diffs")
@@ -713,6 +716,14 @@ def main(argv=None) -> int:
                       file=sys.stderr)
             elif note is not None:
                 print(f"  ledger skipped: {note}", file=sys.stderr)
+            if report is not None and (report["rounds"] > 1
+                                       or not report["verified"]):
+                detail = (f"demoted {[f'{p:04X}' for p in report['rtl_unsafe']]}"
+                          if report["rtl_unsafe"] else "no demote")
+                issues = ("; escalated: " + ", ".join(report["escalated"])
+                          if report["escalated"] else "")
+                print(f"  verify: {report['rounds']} rounds, {detail}"
+                      f"{issues}", file=sys.stderr)
             _bundle_table(files, rows, color, census=unit_census)
             # A stale byte-perfect.txt must not outlive the build it
             # described: the artifact tracks the latest link only.

@@ -2733,6 +2733,44 @@ parent frame, unspellable flat). Verified: fast
 suite 525, all `--only-main` plus all BOMBKI/OTCHLAN
 unit files identical (fair HEAD worktree).
 
+## 2026-11-04 - Ledger diffs to zero: forward fix plus verify loop
+
+The 472a4ea..e205c82 chain introduced 187 DIGIWARR ledger diffs (0BB0 100,
+174C 26, 0176 61; f688785 baseline all zero). Reloc-masked offset clusters
+show two classes: 184 far-call helper-offset rebinds (kept 1A34 cores
+09DA/0A15/0A96/0B00/0B68/04ED/1A88/1C80/1CA4 recompiled against stock System
+at 049A/04D5/0556/05C0/0628/028A/07D4/07E1/0805) and three `retn 4` to
+`retf 4` epilogues (0176 at 533B/59CF/601B). Emitted-call counts match diff
+pairs exactly (50/13/29): every converted helper call misbinds, none is
+safe. 04ED is the IOResult read-and-clear core, 1A88 Randomize (DOS 2C
+clock seed, data words masked).
+
+The epilogues are near forward-called privates (spans 47CB/568C/5CFA, zero
+far callers) hoisted into the interface, which forces TPC far.
+probes/py/forward_probe.py pins full-forward plus short-body for procedures
+and functions on both toolchains (near `retn 4`; short-forward plus
+full-body is Error 85) with the interface-far control; near forward
+privates now forward-declare in the implementation (0176 61 -> 58).
+
+The helper rebinds are unfixable statically: TPC links only referenced
+System blocks (stock 7.01 System is 47 blocks, 22794 bytes; links carry
+1344-4848), so stock helper offsets move with the used set and the
+divergent 1A34 build can never agree with them.
+build_verified_bundle (project.py) loops reconstruct plus link and
+re-renders diffing same-size units with rtl_safe=False (the pre-existing
+gate, previously never driven); _plan_demotion escalates main, TPU, size
+delta, and still-diffing rows instead of looping. DIGIWARR verifies in 2
+rounds (0176/0BB0/174C demoted, no escalations); BOMBKI/OTCHLAN verify in 1
+with byte-identical bundles. _LINK_RATCHET covers all nine DIGIWARR rows at
+(0,0) and asserts report verified. The kept-System ratchet still counts the
+unlooped reconstruct path (339 unchanged): it measures row coverage, the
+ledger measures verified exactness.
+
+Verified: fast suite 527, slow dosbox suite 87 passed plus the pre-existing
+param-recovery failure, ratchet green in 115s, all three --only-main plus
+BOMBKI/OTCHLAN unit files plus DIGIWARR main identical (fair HEAD
+worktree), smoke 5.8s against the 13.0s baseline.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

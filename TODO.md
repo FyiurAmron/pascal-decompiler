@@ -121,19 +121,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
   push-bp - the bp is a static link) never parse, so no
   caller cover exists. Synthesized unanimous shapes prove
   the path: recovery, conversion, census 96/96.
-- Land 0176 96/96: parse the two call-site shapes (a
-  {$G+} TPC probe pins `push imm` as a word arg; bare
-  `push bp` parses as a word in shapes_only mode only,
-  following the relocated-setups precedent - the link
-  declares as Word by policy while call rendering stays
-  BASM), then qualify custom cross-unit trivial calls
-  (`lcall 0xbb0,0` renders bare `P0000;`, colliding with
-  the local 3-param proc - Error 88; the shape is right,
-  only the `Unit.` prefix plus uses/interface publication
-  is missing), then re-run the ledger: TPU parking masked
-  further uncompilable-output layers and each needs
-  peeling (`offset` on byte immediates, Error 155, fixed
-  already).
 - Teach the plain/splice conversion gates the {$G+} frame
   spellings (`enter N,0` heads, `leave` tails) so G+ spans
   convert to Pascal statements like G- spans; today they

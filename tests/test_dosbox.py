@@ -2868,21 +2868,30 @@ _LINK_RATCHET = {
     ("BOMBKI.EXE", "TPD129D.PAS"): (0, 0),
     ("BOMBKI.EXE", "TPD1BC4.PAS"): (0, 0),
     ("BOMBKI.EXE", "_TPD1C0F.PAS"): (0, 0),
+    ("DIGIWARR.EXE", "DIGIWARR.PAS"): (0, 0),
+    ("DIGIWARR.EXE", "TPD0176.PAS"): (0, 0),
+    ("DIGIWARR.EXE", "TPD0BB0.PAS"): (0, 0),
+    ("DIGIWARR.EXE", "TPD0C6B.TPU"): (0, 0),
+    ("DIGIWARR.EXE", "TPD174C.PAS"): (0, 0),
+    ("DIGIWARR.EXE", "TPD19FF.PAS"): (0, 0),
+    ("DIGIWARR.EXE", "TPD1A2A.PAS"): (0, 0),
+    ("DIGIWARR.EXE", "TPD1A34.PAS"): (0, 0),
+    ("DIGIWARR.EXE", "_TPD1A11.PAS"): (0, 0),
 }
 
 
 def test_link_ratchet_only_improves():
     """Per-segment size delta and masked diffs may only go down."""
     _require_toolchain("7.01")
-    from tpdecomp.ledger import link_ledger_with_image
+    from tpdecomp.project import build_verified_bundle
     seen = set()
-    for game in ("OTCHLAN.EXE", "BOMBKI.EXE"):
+    for game in ("OTCHLAN.EXE", "BOMBKI.EXE", "DIGIWARR.EXE"):
         data = (Path(__file__).parent / game).read_bytes()
-        bundle = reconstruct_bundle(data, game)
-        rows, version, note, files, exe = link_ledger_with_image(
-            data, bundle)
+        rows, version, note, files, exe, report = build_verified_bundle(
+            data, game)
         assert version == "7.01"
         assert exe is not None, note
+        assert report["verified"], report
         by_name = {row.filename: row for row in rows}
         for (g, filename), (size_cap, diff_cap) in _LINK_RATCHET.items():
             if g != game:
