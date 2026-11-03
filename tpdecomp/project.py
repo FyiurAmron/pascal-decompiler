@@ -31,7 +31,7 @@ from .unit_reconstruct import (UnitSource, code_val_evidence,
                                reconstruct_linked_unit,
                                refine_global_items, scrub_var_evidence,
                                sweep_absolute_tables, sweep_absolute_vars,
-                               sweep_data_tables,
+                               sweep_buf_offsets, sweep_data_tables,
                                sweep_file_offsets,
                                sweep_pointer_fields, sweep_record_tables,
                                sweep_string_capacities,
@@ -2417,6 +2417,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         untyped_offsets = sweep_untyped_offsets(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body))
+        buf_arrays, buf_pointers = sweep_buf_offsets(
+            data, [para for para in ordered if para not in cycled],
+            list(main_split.body))
         reserved: Set[int] = set()
         for off, cap in string_caps.items():
             reserved.update(range(off, off + cap + 1))
@@ -2427,6 +2430,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             count, stride = layout[0], layout[1]
             reserved.update(range(base, base + count * stride))
         for off in pointer_layouts:
+            reserved.update(range(off, off + 4))
+        for off, extent in buf_arrays.items():
+            reserved.update(range(off, off + extent))
+        for off in buf_pointers:
             reserved.update(range(off, off + 4))
         merged = scrub_var_evidence(global_items, merged, reserved)
         refined_items = refine_global_items(global_items, merged,
@@ -2530,6 +2537,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 record_layouts=record_layouts,
                 file_offsets=file_offsets,
                 untyped_offsets=untyped_offsets,
+                buf_arrays=buf_arrays,
+                buf_pointers=buf_pointers,
                 partial=True, cross_ifaces=recovered_ifaces,
                 fields_range=_fields_range(paragraph),
                 dep_paras=frozenset(dependencies.get(paragraph, ())),
@@ -2614,6 +2623,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                   record_layouts=record_layouts,
                   file_offsets=file_offsets,
                   untyped_offsets=untyped_offsets,
+                  buf_arrays=buf_arrays,
+                  buf_pointers=buf_pointers,
                   partial=True))
             for paragraph in ordered]
         harvested = _run_unit_jobs(harvest_jobs)
@@ -2691,6 +2702,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
                         untyped_offsets=untyped_offsets,
+                        buf_arrays=buf_arrays,
+                        buf_pointers=buf_pointers,
                         cross_ifaces=dict(recovered_ifaces),
                         fields_range=_fields_range(paragraph),
                         dep_paras=frozenset(
@@ -2719,6 +2732,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
                         untyped_offsets=untyped_offsets,
+                        buf_arrays=buf_arrays,
+                        buf_pointers=buf_pointers,
                         span_census=guest_hits,
                         cross_ifaces=recovered_ifaces,
                         fields_range=_fields_range(paragraph),
@@ -2737,6 +2752,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
                         untyped_offsets=untyped_offsets,
+                        buf_arrays=buf_arrays,
+                        buf_pointers=buf_pointers,
                         partial=True, cross_ifaces=recovered_ifaces,
                         fields_range=_fields_range(paragraph),
                         dep_paras=frozenset(dependencies.get(paragraph, ()))))
@@ -2766,6 +2783,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     record_layouts=record_layouts,
                     file_offsets=file_offsets,
                     untyped_offsets=untyped_offsets,
+                    buf_arrays=buf_arrays,
+                    buf_pointers=buf_pointers,
                     span_census=hits, cross_ifaces=recovered_ifaces,
                     fields_range=_fields_range(paragraph),
                     dep_paras=frozenset(dependencies.get(paragraph, ())),
@@ -3348,6 +3367,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 record_layouts=record_layouts,
                 file_offsets=file_offsets,
                 untyped_offsets=untyped_offsets,
+                buf_arrays=buf_arrays,
+                buf_pointers=buf_pointers,
                 cross_ifaces=recovered_ifaces,
                 fields_range=_fields_range(para),
                 dep_paras=frozenset(dependencies.get(para, ())),

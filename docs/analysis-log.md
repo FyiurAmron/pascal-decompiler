@@ -2666,6 +2666,35 @@ Verified: suite 510, all `--only-main` plus all
 BOMBKI/OTCHLAN unit files identical (fair HEAD
 worktree).
 
+## 2026-11-03 - Block rows convert 11 sites; ratchet 349
+
+A new `BlockRead(f, buf, count[, got])` / `BlockWrite`
+shape (file arm, buffer far pointer, one constant
+count, nil or far result, far core, no check)
+converts through modeled buffers. Probes B1..B10 in
+probes/py/blockbuf_probe.py pin the six buffer
+spellings on 7.01 and 7.0: global, frame, les-global,
+les-frame, `Ptr(seg, off)^`, and the distinct
+`Mem[seg:off]` es-scratch dance (which rules Mem out
+for the observed video shape). Extents come from
+count times the file's paired record size (unanimous
+sized opens per scope; conflicts and unpaired files
+decline); frame bufs carve byte arrays and Pointer
+locals (word traffic evicts - pointer traffic is
+word-shaped: dx:ax stores and seg:off push pairs -
+while byte traffic vetoes), global bufs carve `bytes`
+arrays and layout-less Pointers, and a bare
+call-argument address yields to the parsed block
+shape. Ratchet 360 -> 349 (0176 3, 0BB0 7, 174C 1,
+2 offset bytes per call; exact sizes and relocs,
+main 0). Computed buffers/counts stay BASM, as do
+odd extents and unsized-128 pairing (unobserved);
+Truncate still has no unit sites. Verified: fast
+suite 518, full suite 627 passed plus 1 pre-existing
+param-recovery failure identical at HEAD, all
+`--only-main` plus all BOMBKI/OTCHLAN unit files
+identical (fair HEAD worktree).
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

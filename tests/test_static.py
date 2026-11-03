@@ -330,22 +330,23 @@ def test_kept_system_refs_ratchet(digiwarr_bundle):
     so the count below must never grow; at zero the segment
     stays linked for its unconvertible data references while
     every call site binds stock. Baseline 2026-11-03:
-    DIGIWARR.PAS 157, TPD0176.PAS 92, TPD0BB0.PAS 17,
-    TPD174C.PAS 87, TPD1A2A.PAS 7 (360 total; the IOResult
+    DIGIWARR.PAS 157, TPD0176.PAS 89, TPD0BB0.PAS 10,
+    TPD174C.PAS 86, TPD1A2A.PAS 7 (349 total; the IOResult
     check row converted 0176's 11 and 0BB0's 18 tails, the
     untyped file rows 0176's 10, 0BB0's 15, and 174C's 5,
-    the const-seek row 0176's 3, 0BB0's 7, and 174C's 1).
+    the const-seek row 0176's 3, 0BB0's 7, and 174C's 1,
+    the block rows 0176's 3, 0BB0's 7, and 174C's 1).
     """
     counts = {}
     for fn in ("DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS",
                "TPD174C.PAS", "TPD1A2A.PAS"):
         counts[fn] = digiwarr_bundle[fn].count("call TPDR1A34")
     assert counts["DIGIWARR.PAS"] <= 157
-    assert counts["TPD0176.PAS"] <= 92
-    assert counts["TPD0BB0.PAS"] <= 17
-    assert counts["TPD174C.PAS"] <= 87
+    assert counts["TPD0176.PAS"] <= 89
+    assert counts["TPD0BB0.PAS"] <= 10
+    assert counts["TPD174C.PAS"] <= 86
     assert counts["TPD1A2A.PAS"] <= 7
-    assert sum(counts.values()) <= 360
+    assert sum(counts.values()) <= 349
 
 
 def test_ioresult_check_converts(digiwarr_bundle):
@@ -4771,6 +4772,456 @@ def test_seek_const_renders_frame_file():
         -1, 0x300, 0x310, {}, {},
         frame_locals={128: ("L128", "text")})
     assert _span_shapes(body, text_ctx) is None
+
+
+def test_block_transfer_call_shape():
+    """BlockRead/BlockWrite arm shape with a constant count.
+
+    Probes B1..B10 in probes/py/blockbuf_probe.py: the
+    file arm, the buffer far pointer (global, frame,
+    les-global, les-frame, absolute-Ptr, or Mem-dance),
+    one count word (push-immediate under G+, `mov ax,
+    imm16 ; push ax` under G-), the 3-form nil pair or a
+    far result pointer, and the far block core. Variable
+    counts, computed buffers, foreign cores, and
+    relocated setups decline.
+    """
+    from tpdecomp.disasm import Insn, block_transfer_call
+    from tpdecomp.helpers import HelperShape
+    helpers = {0xB00: HelperShape("file_block_read", 14, False, ""),
+               0xB07: HelperShape("file_block_write", 14, False, "")}
+    arm = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                "di, [bp - 0x80]"),
+           Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+           Insn(0x305, bytes.fromhex("57"), "push", "di")]
+    read = Insn(0x320, bytes.fromhex("9a000b341a"), "lcall", "x",
+                reloc=True, far_call=(0x1A34, 0xB00))
+    buf_global = [Insn(0x306, bytes.fromhex("bfda04"), "mov",
+                       "di, 0x4da"),
+                  Insn(0x309, bytes.fromhex("1e"), "push", "ds"),
+                  Insn(0x30A, bytes.fromhex("57"), "push", "di")]
+    count = [Insn(0x30B, bytes.fromhex("6800fa"), "push",
+                  "push 0xfa00")]
+    nil = [Insn(0x30E, bytes.fromhex("31c0"), "xor", "xor ax, ax"),
+           Insn(0x310, bytes.fromhex("50"), "push", "push ax"),
+           Insn(0x311, bytes.fromhex("50"), "push", "push ax")]
+    got = block_transfer_call(arm + buf_global + count + nil + [read],
+                              0, helpers)
+    assert got is not None
+    assert got[:7] == (-128, False, "global", 0x4DA, 64000,
+                       None, None)
+    buf_frame = [Insn(0x306, bytes.fromhex("8dbe78fc"), "lea",
+                      "di, [bp - 0x388]"),
+                 Insn(0x30A, bytes.fromhex("16"), "push", "ss"),
+                 Insn(0x30B, bytes.fromhex("57"), "push", "di")]
+    narrow = [Insn(0x30C, bytes.fromhex("6a12"), "push", "push 0x12")]
+    result = [Insn(0x30E, bytes.fromhex("8d7efe"), "lea",
+                   "di, [bp - 2]"),
+              Insn(0x311, bytes.fromhex("16"), "push", "ss"),
+              Insn(0x312, bytes.fromhex("57"), "push", "di")]
+    write = Insn(0x320, bytes.fromhex("9a070b341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0xB07))
+    got = block_transfer_call(arm + buf_frame + narrow + result
+                              + [write], 0, helpers)
+    assert got is not None
+    assert got[:7] == (-128, True, "frame", -904, 18,
+                       "frame", -2)
+    staged = [Insn(0x30C, bytes.fromhex("b86400"), "mov",
+                   "mov ax, 100"),
+              Insn(0x30F, bytes.fromhex("50"), "push", "push ax")]
+    got = block_transfer_call(arm + buf_frame + staged + nil
+                              + [read], 0, helpers)
+    assert got is not None
+    assert got[4] == 100
+    buf_gles = [Insn(0x306, bytes.fromhex("c43e0ac6"), "les",
+                     "di, [0xc60a]"),
+                Insn(0x30A, bytes.fromhex("06"), "push", "es"),
+                Insn(0x30B, bytes.fromhex("57"), "push", "di")]
+    got = block_transfer_call(arm + buf_gles + count + nil
+                              + [read], 0, helpers)
+    assert got is not None
+    assert got[2:4] == ("gles", 0xC60A)
+    buf_fles = [Insn(0x306, bytes.fromhex("c4be7cff"), "les",
+                     "di, [bp - 0x84]"),
+                Insn(0x30A, bytes.fromhex("06"), "push", "es"),
+                Insn(0x30B, bytes.fromhex("57"), "push", "di")]
+    got = block_transfer_call(arm + buf_fles + count + nil
+                              + [read], 0, helpers)
+    assert got is not None
+    assert got[2:4] == ("fles", -132)
+    buf_abs = [Insn(0x306, bytes.fromhex("bf0000"), "mov",
+                    "di, 0"),
+               Insn(0x309, bytes.fromhex("b800a0"), "mov",
+                    "mov ax, 0xa000"),
+               Insn(0x30C, bytes.fromhex("50"), "push", "push ax"),
+               Insn(0x30D, bytes.fromhex("57"), "push", "di")]
+    got = block_transfer_call(arm + buf_abs + count + nil
+                              + [read], 0, helpers)
+    assert got is not None
+    assert got[2:4] == ("abs", (0xA000, 0))
+    buf_mem = [Insn(0x306, bytes.fromhex("b800a0"), "mov",
+                    "mov ax, 0xa000"),
+               Insn(0x309, bytes.fromhex("50"), "push", "push ax"),
+               Insn(0x30A, bytes.fromhex("31ff"), "xor",
+                    "xor di, di"),
+               Insn(0x30C, bytes.fromhex("07"), "pop", "pop es"),
+               Insn(0x30D, bytes.fromhex("06"), "push", "push es"),
+               Insn(0x30E, bytes.fromhex("57"), "push", "di")]
+    got = block_transfer_call(arm + buf_mem + count + nil
+                              + [read], 0, helpers)
+    assert got is not None
+    assert got[2:4] == ("mem", (0xA000, 0))
+    var_count = [Insn(0x30B, bytes.fromhex("a11086"), "mov",
+                      "ax, [0x8610]"),
+                 Insn(0x30E, bytes.fromhex("50"), "push",
+                      "push ax")]
+    assert block_transfer_call(arm + buf_global + var_count + nil
+                               + [read], 0, helpers) is None
+    computed = [Insn(0x306, bytes.fromhex("8bf8"), "mov",
+                     "di, ax")]
+    assert block_transfer_call(arm + computed + count + nil
+                               + [read], 0, helpers) is None
+    foreign = {0xB68: HelperShape("file_seek", 8, True, "")}
+    seek = Insn(0x320, bytes.fromhex("9a680b341a"), "lcall", "x",
+                reloc=True, far_call=(0x1A34, 0xB68))
+    assert block_transfer_call(arm + buf_global + count + nil
+                               + [seek], 0, foreign) is None
+    reloced = [Insn(0x30B, bytes.fromhex("6800fa"), "push",
+                    "push 0xfa00", reloc=True)]
+    assert block_transfer_call(arm + buf_global + reloced + nil
+                               + [read], 0, helpers) is None
+
+
+def test_sweep_frame_bufs_pairs_recsize():
+    """Frame block buffers pair count times record size.
+
+    Paired sized opens size each frame `lea` buffer, `les`
+    buffers name Pointer depths, and result arms name
+    words; unpaired block calls pair nothing.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import sweep_frame_bufs
+    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[0x1A34 * 16:bounds[0x1A34] * 16])
+
+    def body_for(para, span):
+        analysis = analyse_unit(data, para)
+        base = para * 16
+        seg = bytes(mz.image[base:base + analysis.size])
+        end = next(e for s, e in analysis.spans if s == span)
+        return list(disassemble(seg[span:end], span, set()))
+
+    assert sweep_frame_bufs(body_for(0x176, 0x9FE5),
+                            helpers) == ({904: 768}, {132}, set())
+    assert sweep_frame_bufs(body_for(0xBB0, 0x346),
+                            helpers) == ({768: 768}, set(), set())
+    assert sweep_frame_bufs(body_for(0xBB0, 0x771),
+                            helpers) == ({1668: 768}, {900},
+                                         set())
+    assert sweep_frame_bufs(body_for(0x174C, 0x68B),
+                            helpers) == ({}, set(), {2})
+    # A block call without a paired sized open pairs no
+    # extent, and conflicting sizes pair nothing either.
+    tiny_helpers = {0xB00: HelperShape("file_block_read", 14,
+                                       False, ""),
+                    0xA15: HelperShape("file_open_reset_untyped",
+                                       6, True, "")}
+    arm = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                "di, [bp - 0x80]"),
+           Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+           Insn(0x305, bytes.fromhex("57"), "push", "di")]
+    buf = [Insn(0x306, bytes.fromhex("8dbe00fe"), "lea",
+                "di, [bp - 0x200]"),
+           Insn(0x30A, bytes.fromhex("16"), "push", "ss"),
+           Insn(0x30B, bytes.fromhex("57"), "push", "di")]
+    tail = [Insn(0x30C, bytes.fromhex("6a64"), "push",
+                 "push 100"),
+            Insn(0x30E, bytes.fromhex("31c0"), "xor",
+                 "xor ax, ax"),
+            Insn(0x310, bytes.fromhex("50"), "push", "push ax"),
+            Insn(0x311, bytes.fromhex("50"), "push", "push ax"),
+            Insn(0x312, bytes.fromhex("9a000b341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0xB00))]
+    assert sweep_frame_bufs(arm + buf + tail,
+                            tiny_helpers) == ({}, set(), set())
+    def sized(size):
+        return arm + [
+            Insn(0x320, bytes.fromhex(size), "push", "push size"),
+            Insn(0x322, bytes.fromhex("9a150a341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0xA15))]
+    assert sweep_frame_bufs(sized("6a01") + arm + buf + tail,
+                            tiny_helpers) == ({512: 100}, set(),
+                                              set())
+    both = sized("6a01") + sized("6a02") + arm + buf + tail
+    assert sweep_frame_bufs(both, tiny_helpers) == ({}, set(),
+                                                    set())
+
+
+def test_frame_buf_partition():
+    """Frame block buffers declare count-times-recsize arrays.
+
+    A paired `lea` buffer carves its extent from the pads
+    with balanced books; a bare call-argument address at
+    the same depth yields to the parsed shape, while the
+    twin without the buffer keeps its string.
+    """
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import _partition_frame_locals
+    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    analysis = analyse_unit(data, 0xBB0)
+    mz = parse_mz(data)
+    base = 0xBB0 * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    spans = {s: disassemble(seg[s:e], s, set())
+             for s, e in analysis.spans}
+    decls, locals_map = _partition_frame_locals(
+        list(spans[0x346]), 0x682, 0, untyped_depths={1536, 1666},
+        buf_depths={768: 768})
+    assert ("L768", "array[0..767] of Byte", 768) in decls
+    assert locals_map[768] == ("L768", "buf")
+    assert sum(size for _, _, size in decls) == 0x682
+    decls, locals_map = _partition_frame_locals(
+        list(spans[0x771]), 2438, 0, untyped_depths={896},
+        arg_depths={1668}, buf_depths={1668: 768},
+        ptr_depths={900})
+    assert ("L1668", "array[0..767] of Byte", 768) in decls
+    assert locals_map[1668] == ("L1668", "buf")
+    assert ("L900", "Pointer", 4) in decls
+    assert locals_map[900] == ("L900", "pointer")
+    assert 898 not in locals_map
+    assert sum(size for _, _, size in decls) == 2438
+    twin, twin_map = _partition_frame_locals(
+        list(spans[0x771]), 2438, 0, untyped_depths={896},
+        arg_depths={1668})
+    assert ("L1668", "string", 256) in twin
+    assert twin_map[900] == ("L900", "word")
+
+
+def test_sweep_buf_offsets_globals():
+    """Global block buffers evidence arrays and pointers.
+
+    Scope-tagged block calls pair the shared data buffer
+    at the maximal count times record size and the global
+    les buffer as a Pointer.
+    """
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.unit_reconstruct import sweep_buf_offsets
+    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    _, split, _, _, _ = analyse(data)
+    bufs, ptrs = sweep_buf_offsets(data, [0x176, 0xBB0, 0x174C],
+                                   list(split.body))
+    assert bufs == {0x4DA: 25600}
+    assert ptrs == {0xC60A}
+
+
+def test_carve_buf_arrays():
+    """Block-buffer arrays carve with file-carve discipline.
+
+    Even offsets with an even in-range extent inside a
+    covering run carve; odd offsets, odd or out-of-range
+    extents, overruns, and overlaps decline the run.
+    """
+    from tpdecomp.unit_reconstruct import (_carve_buf_arrays,
+                                           _carve_buf_pointers)
+    items = [("filler", 0x400, 0x7000)]
+    got = _carve_buf_arrays(items, {0x4DA: 25600, 0x4DB: 100,
+                                    0x7300: 0x200, 0x6A00: 101,
+                                    0x6C00: 65522, 0x6E00: 1})
+    assert ("bytes", 0x4DA, 25600) in got
+    carved_offs = {off for _, off, _ in got}
+    assert not (carved_offs & {0x4DB, 0x7300, 0x6A00, 0x6C00,
+                               0x6E00})
+    assert _carve_buf_arrays([("filler", 0x100, 0x200)],
+                             {0x100: 0x100, 0x140: 0x100}) == \
+        [("filler", 0x100, 0x200)]
+    assert _carve_buf_arrays([("string", 0x100, 9)],
+                             {0x100: 8}) == [("string", 0x100, 9)]
+    assert ("pointer", 0xC60A, 4) in _carve_buf_pointers(
+        [("filler", 0xC000, 0x800)], {0xC60A, 0xC60B})
+    assert _carve_buf_pointers([("filler", 0x100, 0x10)],
+                               {0x100, 0x102}) == \
+        [("filler", 0x100, 0x10)]
+
+
+def test_blockrw_renders_frame_buf():
+    """BlockRead/BlockWrite sites with declared bufs commit.
+
+    Frame and global buffers, les dereferences, and the
+    4-form result render through their declarations and
+    record `{$I-}` (the unchecked cores regenerate only
+    with I/O checking off).
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xB00: HelperShape("file_block_read", 14, False, ""),
+               0xB07: HelperShape("file_block_write", 14,
+                                  False, "")}
+    arm = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                "di, [bp - 0x80]"),
+           Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+           Insn(0x305, bytes.fromhex("57"), "push", "di")]
+    buf = [Insn(0x306, bytes.fromhex("8dbe78fc"), "lea",
+                "di, [bp - 0x388]"),
+           Insn(0x30A, bytes.fromhex("16"), "push", "ss"),
+           Insn(0x30B, bytes.fromhex("57"), "push", "di")]
+    def tail(call):
+        return [
+            Insn(0x30C, bytes.fromhex("680003"), "push",
+                 "push 0x300"),
+            Insn(0x30F, bytes.fromhex("31c0"), "xor",
+                 "xor ax, ax"),
+            Insn(0x311, bytes.fromhex("50"), "push", "push ax"),
+            Insn(0x312, bytes.fromhex("50"), "push", "push ax"),
+            call]
+    read = Insn(0x313, bytes.fromhex("9a000b341a"), "lcall", "x",
+                reloc=True, far_call=(0x1A34, 0xB00))
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x320, {}, {},
+        frame_locals={128: ("L128", "file"),
+                      904: ("L904", "buf")})
+    shapes = _span_shapes(arm + buf + tail(read), ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  BlockRead(L128, L904, 768);"]
+    assert ctx.i_minus == [True]
+    glob = [Insn(0x306, bytes.fromhex("bfda04"), "mov",
+                 "di, 0x4da"),
+            Insn(0x309, bytes.fromhex("1e"), "push", "ds"),
+            Insn(0x30A, bytes.fromhex("57"), "push", "di")]
+    write = Insn(0x313, bytes.fromhex("9a070b341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0xB07))
+    getx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x320, {}, {0x4DA: ("B04DA", 25600)},
+        frame_locals={128: ("L128", "file")})
+    shapes = _span_shapes(arm + glob + tail(write), getx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  BlockWrite(L128, B04DA, 768);"]
+    fles = [Insn(0x306, bytes.fromhex("c4be7cff"), "les",
+                 "di, [bp - 0x84]"),
+            Insn(0x30A, bytes.fromhex("06"), "push", "es"),
+            Insn(0x30B, bytes.fromhex("57"), "push", "di")]
+    fourth = [Insn(0x30C, bytes.fromhex("6a64"), "push",
+                   "push 100"),
+              Insn(0x30E, bytes.fromhex("8d7efe"), "lea",
+                   "di, [bp - 2]"),
+              Insn(0x311, bytes.fromhex("16"), "push", "ss"),
+              Insn(0x312, bytes.fromhex("57"), "push", "di"),
+              read]
+    resx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x320, {}, {},
+        frame_locals={128: ("L128", "file"),
+                      132: ("L132", "pointer"),
+                      2: ("L2", "word")})
+    shapes = _span_shapes(arm + fles + fourth, resx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  BlockRead(L128, L132^, 100, L2);"]
+    gles = [Insn(0x306, bytes.fromhex("c43e0ac6"), "les",
+                 "di, [0xc60a]"),
+            Insn(0x30A, bytes.fromhex("06"), "push", "es"),
+            Insn(0x30B, bytes.fromhex("57"), "push", "di")]
+    absx = _SpanCtx(
+        helpers, {0xC60A: ("GC60A", "pointer")}, "", {}, (), (),
+        (0x300,), {}, {}, {}, None, -1, 0x300, 0x320, {}, {},
+        frame_locals={128: ("L128", "file")})
+    shapes = _span_shapes(arm + gles + tail(read), absx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  BlockRead(L128, GC60A^, 768);"]
+
+
+def test_blockrw_renders_abs_buf():
+    """Absolute-buffer block sites commit without declarations.
+
+    `Ptr(seg, off)^` and `Mem[seg:off]` buffers name no
+    variable, so the rows resolve them outright; text
+    files decline (block calls reject Text at compile
+    time).
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xB00: HelperShape("file_block_read", 14, False, "")}
+    arm = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                "di, [bp - 0x80]"),
+           Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+           Insn(0x305, bytes.fromhex("57"), "push", "di")]
+    buf = [Insn(0x306, bytes.fromhex("bf0000"), "mov", "di, 0"),
+           Insn(0x309, bytes.fromhex("b800a0"), "mov",
+                "mov ax, 0xa000"),
+           Insn(0x30C, bytes.fromhex("50"), "push", "push ax"),
+           Insn(0x30D, bytes.fromhex("57"), "push", "di")]
+    tail = [Insn(0x30E, bytes.fromhex("6800fa"), "push",
+                 "push 0xfa00"),
+            Insn(0x311, bytes.fromhex("31c0"), "xor",
+                 "xor ax, ax"),
+            Insn(0x313, bytes.fromhex("50"), "push", "push ax"),
+            Insn(0x314, bytes.fromhex("50"), "push", "push ax"),
+            Insn(0x315, bytes.fromhex("9a000b341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0xB00))]
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x320, {}, {},
+        frame_locals={128: ("L128", "file")})
+    shapes = _span_shapes(arm + buf + tail, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  BlockRead(L128, Ptr($A000, 0)^, 64000);"]
+    assert ctx.i_minus == [True]
+    mem = [Insn(0x306, bytes.fromhex("b800a0"), "mov",
+                "mov ax, 0xa000"),
+           Insn(0x309, bytes.fromhex("50"), "push", "push ax"),
+           Insn(0x30A, bytes.fromhex("31ff"), "xor",
+                "xor di, di"),
+           Insn(0x30C, bytes.fromhex("07"), "pop", "pop es"),
+           Insn(0x30D, bytes.fromhex("06"), "push", "push es"),
+           Insn(0x30E, bytes.fromhex("57"), "push", "di")]
+    mem_ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x320, {}, {},
+        frame_locals={128: ("L128", "file")})
+    shapes = _span_shapes(arm + mem + tail, mem_ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  BlockRead(L128, Mem[$A000:0], 64000);"]
+    text_ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x320, {}, {},
+        frame_locals={128: ("L128", "text")})
+    assert _span_shapes(arm + buf + tail, text_ctx) is None
+
+
+def test_block_file_rows_convert(digiwarr_bundle):
+    """Block transfers through declared buffers render as Pascal.
+
+    Frame and global buffers, les dereferences, video
+    pointers, and the 4-form result convert; computed
+    buffers and counts stay BASM.
+    """
+    text = digiwarr_bundle["TPD0176.PAS"]
+    assert "  BlockRead(L128, L132^, 64000);" in text
+    assert "  BlockRead(L128, B04DA, 9600);" in text
+    assert "  BlockRead(L128, L904, 768);" in text
+    other = digiwarr_bundle["TPD0BB0.PAS"]
+    assert "  BlockRead(L1666, Ptr($A000, 0)^, 64000);" in other
+    assert "  BlockRead(L1666, L768, 768);" in other
+    assert "  BlockRead(L896, L900^, 64000);" in other
+    assert "  BlockRead(L896, L1668, 768);" in other
+    assert "  BlockRead(L896, TPD0176.B04DA, 25600);" in other
+    assert "  BlockRead(L1664, Ptr($A000, 0)^, 64000);" in other
+    assert "  BlockRead(L1664, L768, 768);" in other
+    assert "  BlockRead(L140, TPD0176.GC60A^, 40000, L2);" in \
+        digiwarr_bundle["TPD174C.PAS"]
 
 
 def test_assign_local_renders_frame_text():

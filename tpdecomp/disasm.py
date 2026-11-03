@@ -6,8 +6,9 @@ list: Write/WriteLn (writeln_call, write_mixed_call), Read/ReadLn
 (readln_call, read_int_call), string operations (str_const_assign,
 str_eq_cmp), Random and Randomize (random_call, randomize_call),
 and the file procedures
-Assign/Reset/Rewrite/Close/Seek (assign_call, reset_rewrite_call,
-reset_rewrite_sized_call, close_call, seek_const_call). TPC compiles
+Assign/Reset/Rewrite/Close/Seek/BlockRead/BlockWrite (assign_call,
+reset_rewrite_call, reset_rewrite_sized_call, close_call,
+seek_const_call, block_transfer_call). TPC compiles
 each of these Pascal statements inline as
 argument setup plus System helper calls, so the shape itself
 identifies the statement while helpers.py fingerprints name the
@@ -20,7 +21,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Dict, List, Optional, Set, Tuple, TYPE_CHECKING
+from typing import Dict, List, Optional, Set, Tuple, Union, TYPE_CHECKING
 
 from capstone import CS_ARCH_X86, CS_GRP_BRANCH_RELATIVE, CS_GRP_CALL, CS_GRP_JUMP, CS_MODE_16, Cs
 from capstone.x86 import X86_OP_IMM
@@ -9402,6 +9403,208 @@ def seek_const_call(insns: List[Insn], index: int,
     hi, lo = words
     length = sum(len(ins.raw) for ins in insns[index:pos + 1])
     return file_off, (hi << 16) | lo, length
+
+
+def _block_far_ptr(insns: List[Insn], pos: int
+                   ) -> Optional[Tuple[str, int, int]]:
+    """(kind, target, skip) for a pushed far pointer, else None.
+
+    Accepts the global (`mov di, imm ; push ds`), frame
+    (`lea di, [bp-N] ; push ss`), les-global and les-frame
+    (`les di, [imm]/[bp-N] ; push es`) spellings; the
+    absolute (`mov di, off ; mov ax, seg ; push ax`) and
+    Mem-dance spellings have their own decoders below. Any
+    relocation declines.
+    """
+    arm = text_file_arm(insns, pos)
+    if arm is not None:
+        off, skip = arm
+        if off >= 0:
+            return ("global", off, skip)
+        return ("frame", off, skip)
+    if pos + 3 > len(insns):
+        return None
+    first, push_es, push_di = insns[pos:pos + 3]
+    if first.reloc or push_es.reloc or push_di.reloc:
+        return None
+    if first.mnemonic != "les" or push_es.raw != b"\x06" \
+            or push_di.mnemonic != "push" or push_di.raw != b"\x57":
+        return None
+    raw = first.raw
+    if raw[:1] != b"\xc4":
+        return None
+    if raw[1] == 0x3E and len(raw) == 4:
+        return ("gles", int.from_bytes(raw[2:4], "little"), 3)
+    if raw[1] == 0x7E and len(raw) == 3:
+        disp = int.from_bytes(raw[2:3], "little", signed=True)
+        if disp < 0:
+            return ("fles", disp, 3)
+        return None
+    if raw[1] == 0xBE and len(raw) == 4:
+        disp = int.from_bytes(raw[2:4], "little", signed=True)
+        if disp < 0:
+            return ("fles", disp, 3)
+        return None
+    return None
+
+
+def _block_abs_ptr(insns: List[Insn], pos: int
+                   ) -> Optional[Tuple[int, int, int]]:
+    """(seg, off, skip) for a Ptr(seg, off) buffer push, else None."""
+    if pos + 4 > len(insns):
+        return None
+    off_ins, seg_ins, push_seg, push_off = insns[pos:pos + 4]
+    for ins in (off_ins, seg_ins, push_seg, push_off):
+        if ins.reloc:
+            return None
+    if off_ins.raw[:1] != b"\xbf" or len(off_ins.raw) != 3:
+        return None
+    if seg_ins.raw[:1] != b"\xb8" or len(seg_ins.raw) != 3:
+        return None
+    if push_seg.raw != b"\x50" or push_off.raw != b"\x57":
+        return None
+    return (int.from_bytes(seg_ins.raw[1:3], "little"),
+            int.from_bytes(off_ins.raw[1:3], "little"), 4)
+
+
+def _block_mem_ptr(insns: List[Insn], pos: int
+                   ) -> Optional[Tuple[int, int, int]]:
+    """(seg, off, skip) for a Mem[seg:off] buffer push, else None.
+
+    TPC cannot push es directly, so a Mem buffer rides a
+    scratch dance: push the segment word, set di, pop es,
+    push es:di.
+    """
+    if pos + 6 > len(insns):
+        return None
+    window = insns[pos:pos + 6]
+    for ins in window:
+        if ins.reloc:
+            return None
+    seg, push_seg, off, pop_es, push_es, push_di = window
+    if seg.raw[:1] != b"\xb8" or len(seg.raw) != 3:
+        return None
+    if push_seg.raw != b"\x50":
+        return None
+    if off.raw in (b"\x31\xff", b"\x33\xff"):
+        target = 0
+    elif off.raw[:1] == b"\xbf" and len(off.raw) == 3:
+        target = int.from_bytes(off.raw[1:3], "little")
+    else:
+        return None
+    if pop_es.raw != b"\x07" or push_es.raw != b"\x06" \
+            or push_di.raw != b"\x57":
+        return None
+    return (int.from_bytes(seg.raw[1:3], "little"), target, 6)
+
+
+def block_transfer_call(insns: List[Insn], index: int,
+                        helpers: Dict[int, HelperShape]
+                        ) -> Optional[Tuple[int, bool, str,
+                                            Union[int, Tuple[int, int]],
+                                            int, Optional[str],
+                                            Optional[int], int]]:
+    """(file, write, buf kind/target, count, result, length) for BlockRead/BlockWrite.
+
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    argument sequence a `BlockRead(f, buf, count[, got])` or
+    `BlockWrite(f, buf, count[, wrote])` call compiles to
+    under `{$I-}` (probes B1..B10 in
+    probes/py/blockbuf_probe.py: the file arm, the buffer
+    far pointer, one count word, the nil or far result
+    pointer, and the far block core with no trailing check
+    - an explicit `IOResult` test, when present, converts
+    as its own statement):
+
+        mov di, file ; push ds ; push di
+        <buf far pointer>
+        push count
+        xor ax, ax ; push ax ; push ax | <result far pointer>
+        call far BlockRead/BlockWrite core
+
+    The buffer rides the global, frame, les-global,
+    les-frame, absolute-Ptr, or Mem-dance spelling; the
+    count is one constant word (`mov ax, imm16 ; push ax`
+    under G-, push-immediate under G+); the result is the
+    3-form nil pair or a global/frame far pointer (les and
+    absolute results stay unbuilt - unprobed). Variable
+    and computed counts stay unbuilt (their sites stay
+    BASM); the `{$I+}` checked spelling stays unbuilt
+    (unobserved). The far call carries a relocated segment
+    word, but the argument setup is plain code, so a
+    relocated instruction there means the bytes are not
+    this shape.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, skip = file_arm
+    pos = index + skip
+    buf = _block_far_ptr(insns, pos)
+    if buf is None:
+        absolute = _block_abs_ptr(insns, pos)
+        if absolute is not None:
+            seg, off, skip = absolute
+            buf = ("abs", (seg, off), skip)
+        else:
+            mem = _block_mem_ptr(insns, pos)
+            if mem is None:
+                return None
+            seg, off, skip = mem
+            buf = ("mem", (seg, off), skip)
+    buf_kind, buf_target, buf_skip = buf
+    pos += buf_skip
+    if pos >= len(insns):
+        return None
+    first = insns[pos]
+    if first.reloc:
+        return None
+    if first.mnemonic == "push" and first.raw[:1] == b"\x6a" \
+            and len(first.raw) == 2:
+        count = first.raw[1]
+        pos += 1
+    elif first.mnemonic == "push" and first.raw[:1] == b"\x68" \
+            and len(first.raw) == 3:
+        count = int.from_bytes(first.raw[1:3], "little")
+        pos += 1
+    elif first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+            and len(first.raw) == 3 and pos + 1 < len(insns):
+        second = insns[pos + 1]
+        if second.reloc or second.raw != b"\x50":
+            return None
+        count = int.from_bytes(first.raw[1:3], "little")
+        pos += 2
+    else:
+        return None
+    if pos + 3 > len(insns):
+        return None
+    res_kind: Optional[str] = None
+    res_target: Optional[int] = None
+    zero, push_seg, push_off = insns[pos:pos + 3]
+    if not zero.reloc and not push_seg.reloc and not push_off.reloc \
+            and zero.raw in (b"\x31\xc0", b"\x33\xc0") \
+            and push_seg.raw == b"\x50" and push_off.raw == b"\x50":
+        pos += 3
+    else:
+        res = _block_far_ptr(insns, pos)
+        if res is None or res[0] not in ("global", "frame"):
+            return None
+        res_kind, res_target, res_skip = res
+        pos += res_skip
+    if pos >= len(insns):
+        return None
+    call = insns[pos]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name not in ("file_block_read",
+                                           "file_block_write"):
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:pos + 1])
+    return (file_off, found.name == "file_block_write",
+            buf_kind, buf_target, count,
+            res_kind, res_target, length)
 
 
 def long_div_assign(insns: List[Insn], index: int,

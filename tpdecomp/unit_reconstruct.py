@@ -21,7 +21,8 @@ from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
 from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_chain, arith_cond_text,
                       arith_test, assign_call, assign_file_depth, assign_local_call,
-                      assign_variable_call, basm, boolean_call,
+                      assign_variable_call, basm, block_transfer_call,
+                      boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
                       frame_byte_const,
                       far_slot_ptr_load, far_slot_random, far_slot_store,
@@ -780,9 +781,10 @@ class _SpanCtx:
     # conversion recorded one.
     i_minus: List[bool] = field(default_factory=list)
     # unchecked file-statement uses (see attempt_assign,
-    # attempt_open, attempt_close, attempt_seek): an
-    # unchecked open, close, seek, or untyped assign
-    # regenerates its unchecked
+    # attempt_open, attempt_close, attempt_seek,
+    # attempt_blockrw): an unchecked open, close, seek,
+    # block transfer, or untyped assign regenerates its
+    # unchecked
     # core and no auto-check only under `{$I-}` (probes
     # U1/CLS1 in probes/py/ufio_probe.py and
     # probes/py/close_probe.py), so the unit emitter
@@ -7973,6 +7975,75 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def attempt_blockrw(pos):
+        # BlockRead/BlockWrite(f, buf, count[, got]) with a
+        # constant count (probes B1..B10 in
+        # probes/py/blockbuf_probe.py). Block calls reject
+        # Text and typed files alike, so only `file`
+        # variables resolve; variable counts stay BASM.
+        first = instructions[pos]
+        hit = block_transfer_call(instructions, pos, ctx.helpers)
+        if hit is None:
+            return "next"
+        (file_off, is_write, buf_kind, buf_target, count,
+         res_kind, res_target, byte_length) = hit
+        stop = take(pos, byte_length)
+        file_name = _untyped_file_name(ctx, file_off)
+        if stop is None or file_name is None \
+                or file_off in STANDARD_FILES:
+            return "abort"
+        buf_text = None
+        if buf_kind == "global" and isinstance(buf_target, int):
+            entry = ctx.arrays.get(buf_target)
+            if entry is not None:
+                buf_text = entry[0]
+        elif buf_kind == "frame" and isinstance(buf_target, int):
+            entry = ctx.frame_locals.get(-buf_target)
+            if entry is not None and entry[1] == "buf":
+                buf_text = entry[0]
+        elif buf_kind == "gles" and isinstance(buf_target, int):
+            variable = ctx.variables.get(buf_target)
+            if variable is not None and variable[1] == "pointer":
+                buf_text = f"{ctx.prefix}{variable[0]}^"
+        elif buf_kind == "fles" and isinstance(buf_target, int):
+            entry = ctx.frame_locals.get(-buf_target)
+            if entry is not None and entry[1] == "pointer":
+                buf_text = f"{entry[0]}^"
+        elif buf_kind in ("abs", "mem") \
+                and isinstance(buf_target, tuple):
+            seg, off = buf_target
+            if buf_kind == "abs":
+                buf_text = f"Ptr(${seg:X}, {off})^"
+            else:
+                buf_text = f"Mem[${seg:X}:{off}]"
+        if buf_text is None:
+            return "abort"
+        name = "BlockWrite" if is_write else "BlockRead"
+        if res_kind is None:
+            statement = (f"  {name}({file_name}, {buf_text},"
+                         f" {count});")
+        else:
+            res_text = None
+            if res_kind == "global" \
+                    and isinstance(res_target, int):
+                variable = ctx.variables.get(res_target)
+                if variable is not None \
+                        and variable[1] == "word":
+                    res_text = f"{ctx.prefix}{variable[0]}"
+            elif res_kind == "frame" \
+                    and isinstance(res_target, int):
+                entry = ctx.frame_locals.get(-res_target)
+                if entry is not None and entry[1] == "word":
+                    res_text = entry[0]
+            if res_text is None:
+                return "abort"
+            statement = (f"  {name}({file_name}, {buf_text},"
+                         f" {count}, {res_text});")
+        ctx.i_minus.append(True)
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
     def attempt_close(pos):
         first = instructions[pos]
         hit = close_call(instructions, pos, ctx.helpers)
@@ -10684,6 +10755,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("open", attempt_open),
         ("assign", attempt_assign),
         ("seek", attempt_seek),
+        ("blockrw", attempt_blockrw),
         ("repeat_bool_far", attempt_repeat_bool_far),
         ("repeat_cond", attempt_repeat_cond),
         ("repeat_near", attempt_repeat_near),
@@ -12509,6 +12581,85 @@ def _carve_untyped_cells(items: Sequence[Tuple[str, int, int]],
             if base > cursor:
                 carved.append((kind, cursor, base - cursor))
             carved.append(("file", base, end - base))
+            cursor = end
+        if cursor < off + size:
+            carved.append((kind, cursor, off + size - cursor))
+    return carved
+
+
+def _carve_buf_arrays(items: Sequence[Tuple[str, int, int]],
+                      bufs: Dict[int, int]
+                      ) -> List[Tuple[str, int, int]]:
+    """Carve byte-array cells for block-transfer buffers.
+
+    Mirrors _carve_file_cells for `bytes` cells: an even
+    offset with an even count-times-recsize extent (see
+    sweep_buf_offsets) inside a covering filler or bytes
+    run becomes a byte array; odd offsets, odd or
+    out-of-range extents, overruns, and overlaps decline
+    the run. Anything else stays whatever it was, and
+    block rows decline without a cell instead of guessing
+    a layout.
+    """
+    carved: List[Tuple[str, int, int]] = []
+    for kind, off, size in items:
+        if kind not in ("filler", "bytes"):
+            carved.append((kind, off, size))
+            continue
+        cuts = sorted(base for base, extent in bufs.items()
+                      if base % 2 == 0 and extent % 2 == 0
+                      and 2 <= extent <= 65520 and off <= base
+                      and base + extent <= off + size)
+        spans = [(base, base + bufs[base]) for base in cuts]
+        if any(a2 < b and a < b2
+               for k, (a, b) in enumerate(spans)
+               for a2, b2 in spans[k + 1:]):
+            carved.append((kind, off, size))
+            continue
+        cursor = off
+        for base, end in spans:
+            if base > cursor:
+                carved.append((kind, cursor, base - cursor))
+            carved.append(("bytes", base, end - base))
+            cursor = end
+        if cursor < off + size:
+            carved.append((kind, cursor, off + size - cursor))
+    return carved
+
+
+def _carve_buf_pointers(items: Sequence[Tuple[str, int, int]],
+                        ptrs: Set[int]
+                        ) -> List[Tuple[str, int, int]]:
+    """Carve layout-less Pointer cells for les buffers.
+
+    Mirrors _carve_pointer_cells without the layout
+    requirement: a les block-transfer buffer (see
+    sweep_buf_offsets) evidences an untyped far pointer,
+    which declares exactly like a layout-less cell (see
+    _global_record). An even offset with a clean 4-byte
+    extent inside a covering filler or bytes run becomes
+    a `pointer` cell; odd offsets, overruns, and overlaps
+    decline the run.
+    """
+    carved: List[Tuple[str, int, int]] = []
+    for kind, off, size in items:
+        if kind not in ("filler", "bytes"):
+            carved.append((kind, off, size))
+            continue
+        cuts = sorted(base for base in ptrs
+                      if base % 2 == 0 and off <= base
+                      and base + 4 <= off + size)
+        spans = [(base, base + 4) for base in cuts]
+        if any(a2 < b and a < b2
+               for k, (a, b) in enumerate(spans)
+               for a2, b2 in spans[k + 1:]):
+            carved.append((kind, off, size))
+            continue
+        cursor = off
+        for base, end in spans:
+            if base > cursor:
+                carved.append((kind, cursor, base - cursor))
+            carved.append(("pointer", base, end - base))
             cursor = end
         if cursor < off + size:
             carved.append((kind, cursor, off + size - cursor))
@@ -14407,6 +14558,81 @@ def sweep_frame_untyped(instructions: Sequence[Insn],
     return found
 
 
+def _block_file_key(file_off: int) -> Tuple[str, int]:
+    """Scope-local file identity for record-size pairing."""
+    if file_off < 0:
+        return ("frame", -file_off)
+    return ("global", file_off)
+
+
+def _block_recsize_span(body: Sequence["Insn"], helpers: dict
+                        ) -> Dict[Tuple[str, int], int]:
+    """Unanimous record size per opened file in one body, else absent.
+
+    Collects sized Reset/Rewrite record sizes per file arm
+    (see reset_rewrite_sized_call); a file with zero or
+    conflicting sizes pairs no buffer extent - the rows
+    decline instead of guessing a size.
+    """
+    sizes: Dict[Tuple[str, int], Set[int]] = {}
+    for pos in range(len(body)):
+        try:
+            sized = reset_rewrite_sized_call(body, pos, helpers)
+        except Exception:
+            sized = None
+        if sized is None:
+            continue
+        sizes.setdefault(_block_file_key(sized[0]), set()).add(sized[2])
+    return {key: next(iter(value)) for key, value in sizes.items()
+            if len(value) == 1}
+
+
+def sweep_frame_bufs(instructions: Sequence[Insn],
+                     helpers: dict
+                     ) -> Tuple[Dict[int, int], Set[int], Set[int]]:
+    """(buffer extents, pointer depths, result depths) for block calls.
+
+    Item 6 variable model. Scans one span body for BlockRead/
+    BlockWrite calls with a constant count (see
+    block_transfer_call): a frame `lea` buffer evidences a
+    byte array at its depth with the count times the file's
+    paired record size (see _block_recsize_span - an
+    unpaired or conflicted file pairs nothing), a frame
+    `les` buffer a Pointer local, and a frame result arm a
+    Word local. Extents maximize per depth (the declaration
+    covers every paired transfer); global arms stay out
+    (the data sweep owns them).
+    """
+    body = list(instructions)
+    recsize = _block_recsize_span(body, helpers)
+    bufs: Dict[int, int] = {}
+    ptrs: Set[int] = set()
+    results: Set[int] = set()
+    for pos in range(len(body)):
+        try:
+            hit = block_transfer_call(body, pos, helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            continue
+        (file_off, _, buf_kind, buf_target, count,
+         res_kind, res_target, _) = hit
+        size = recsize.get(_block_file_key(file_off))
+        if size is None:
+            continue
+        extent = count * size
+        if buf_kind == "frame" and isinstance(buf_target, int) \
+                and 1 <= extent <= 65520:
+            depth = -buf_target
+            if extent > bufs.get(depth, 0):
+                bufs[depth] = extent
+        elif buf_kind == "fles" and isinstance(buf_target, int):
+            ptrs.add(-buf_target)
+        if res_kind == "frame" and isinstance(res_target, int):
+            results.add(-res_target)
+    return bufs, ptrs, results
+
+
 def sweep_frame_arrays(instructions: Sequence[Insn],
                        scope: object
                        ) -> Dict[Tuple[int, int], int]:
@@ -14664,6 +14890,63 @@ def sweep_untyped_offsets(data: bytes, paragraphs: Sequence[int],
     return found
 
 
+def sweep_buf_offsets(data: bytes, paragraphs: Sequence[int],
+                      main_insns: Sequence["Insn"]
+                      ) -> Tuple[Dict[int, int], Set[int]]:
+    """(buffer extents, pointer offsets) for block-transfer buffers.
+
+    Mirrors sweep_untyped_offsets for block buffers: sweeps
+    unit spans plus the main body for BlockRead/BlockWrite
+    calls with a constant count (see block_transfer_call).
+    A global `mov` buffer evidences a byte array at its
+    offset with the count times the file's paired record
+    size (see _block_recsize_span - pairing runs per
+    scope, so same-numbered frame files in different
+    procedures never merge; an unpaired or conflicted
+    file pairs nothing), and a global `les` buffer an
+    untyped Pointer. Extents maximize per offset (the
+    declaration covers every paired transfer); frame arms
+    stay out (the frame sweep owns them).
+    """
+    from .reconstruct import analyse
+
+    mz = parse_mz(data)
+    art, _, system_seg, _, _ = analyse(data)
+    if art.version != "7.0" or system_seg is None:
+        return {}, set()
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return {}, set()
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    bufs: Dict[int, int] = {}
+    ptrs: Set[int] = set()
+    for _, span in _scoped_bodies(data, paragraphs, main_insns):
+        body = list(span)
+        recsize = _block_recsize_span(body, helpers)
+        for pos in range(len(body)):
+            try:
+                hit = block_transfer_call(body, pos, helpers)
+            except Exception:
+                hit = None
+            if hit is None:
+                continue
+            (file_off, _, buf_kind, buf_target, count,
+             _, _, _) = hit
+            size = recsize.get(_block_file_key(file_off))
+            if size is None:
+                continue
+            extent = count * size
+            if buf_kind == "global" \
+                    and isinstance(buf_target, int) \
+                    and 1 <= extent <= 65520:
+                if extent > bufs.get(buf_target, 0):
+                    bufs[buf_target] = extent
+            elif buf_kind == "gles" and isinstance(buf_target, int):
+                ptrs.add(buf_target)
+    return bufs, ptrs
+
+
 def _string_chain_levels(parts: Sequence[Tuple]) -> int:
     """Frame workspace levels one rendered string expression needs.
 
@@ -14749,6 +15032,31 @@ def _carve_frame_arrays(
             break
 
 
+def _ptr_push_pair(body: Sequence["Insn"], pos: int, base: int) -> bool:
+    """Whether a slot push pairs as a seg:off argument.
+
+    A Pointer passed as a far call argument pushes its
+    segment half (`[base + 2]`) immediately before its
+    offset half (`[base]`); either half of such an
+    adjacent pair is pointer traffic, while a lone or
+    reversed push reads the slot as word values.
+    """
+    if pos < 0 or pos >= len(body):
+        return False
+    here = _bp_operands(body[pos])
+    if len(here) != 1 or here[0][1] != 2:
+        return False
+    if here[0][0] == base + 2 and pos + 1 < len(body) \
+            and body[pos + 1].mnemonic == "push":
+        nxt = _bp_operands(body[pos + 1])
+        return len(nxt) == 1 and nxt[0] == (base, 2)
+    if here[0][0] == base and pos > 0 \
+            and body[pos - 1].mnemonic == "push":
+        prev = _bp_operands(body[pos - 1])
+        return len(prev) == 1 and prev[0] == (base + 2, 2)
+    return False
+
+
 def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             caps: Optional[Dict[int, int]] = None,
                             op_depths: Optional[Set[int]] = None,
@@ -14757,7 +15065,9 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             arg_depths: Optional[Set[int]] = None,
                             word_depths: Optional[Set[int]] = None,
                             array_depths: Optional[Dict[Tuple[int, int],
-                                                        int]] = None
+                                                        int]] = None,
+                            buf_depths: Optional[Dict[int, int]] = None,
+                            ptr_depths: Optional[Set[int]] = None
                             ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
     """(decls, locals_map) partitioning the locals area, else None.
 
@@ -14846,8 +15156,9 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
             else:
                 widths.setdefault(depth, 1)
     # Val code/value addresses are word variables with no direct
-    # width evidence (see sweep_val_word_depths): a byte access to
-    # the same depth is the low half of the wider cell.
+    # width evidence (see sweep_val_word_depths), as are block
+    # result arms (see sweep_frame_bufs): a byte access to the
+    # same depth is the low half of the wider cell.
     for depth in (word_depths or ()):
         if depth > temps:
             widths[depth] = max(widths.get(depth, 0), 2)
@@ -14919,6 +15230,14 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     for depth in sorted((stored | ff_len | (op_depths or set())
                          | (arg_depths or set()))
                         & used):
+        if depth in (buf_depths or {}) \
+                and depth not in stored | ff_len | (op_depths or set()):
+            # A bare call-argument address never outranks a
+            # parsed block-transfer shape: the block arm is a
+            # byte buffer, and the call use renders through
+            # its address either way. Shape evidences
+            # (stores, maxlens, helper operands) still win.
+            continue
         if depth in sized_at:
             # Exact sized evidence wins over the open
             # candidacy (see the sized placement below).
@@ -15074,9 +15393,107 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         if not clean:
             continue
         sized.append((lo, depth, size))
+    bufs: List[Tuple[int, int, int]] = []
+    for depth, extent in sorted((buf_depths or {}).items()):
+        # Frame block-transfer buffers (see sweep_frame_bufs):
+        # extent count-times-recsize bytes at depths
+        # depth-extent+1..depth, with the sized-string rules
+        # (even, bounded, clean - an open candidacy at an
+        # overlapped depth degrades the buffer to pad).
+        # Byte scalars overlapped (element accesses are
+        # buffer-compatible) evict; word/integer overlaps
+        # veto instead.
+        if extent < 2 or extent % 2 or depth % 2:
+            continue
+        lo, hi = depth - extent + 1, depth
+        if lo < temps + 1 or hi > temps + total:
+            continue
+        if any(lo <= kept_hi and kept_lo <= hi
+               for kept_lo, kept_hi in
+               ((d - 255, d) for d in kept)):
+            continue
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, kind in scalar_regions
+               if kind != "byte"):
+            continue
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, _ in sized):
+            continue
+        base = -depth
+        clean = True
+        for ins in body:
+            for off, width in _bp_operands(ins):
+                if width < 2 or ins.mnemonic == "lea":
+                    continue
+                if base <= off < base + extent:
+                    clean = False
+                    break
+            if not clean:
+                break
+        if not clean:
+            continue
+        bufs.append((lo, hi, extent))
+    ptrs: List[Tuple[int, int]] = []
+    for depth in sorted(ptr_depths or ()):
+        # Frame Pointer variables from les block-transfer
+        # buffers (see sweep_frame_bufs): 4 bytes like any
+        # far pointer, with the placement rules (even,
+        # bounded, clean). Pointer traffic is word-shaped
+        # (dx:ax stores, seg:off argument pushes, the
+        # evidencing les itself), so word scalars fully
+        # inside evict; byte traffic, partial overlaps,
+        # and any other access veto instead.
+        if depth % 2 or depth < 4 or depth > temps + total \
+                or depth - 3 < temps + 1:
+            continue
+        lo, hi = depth - 3, depth
+        if any(lo <= kept_hi and kept_lo <= hi
+               for kept_lo, kept_hi in
+               ((d - 255, d) for d in kept)):
+            continue
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, _ in sized):
+            continue
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, kind in scalar_regions
+               if kind == "byte" or lo2 < lo or hi2 > hi):
+            continue
+        base = -depth
+        clean = True
+        for pos, ins in enumerate(body):
+            for off, width in _bp_operands(ins):
+                if ins.mnemonic == "lea":
+                    continue
+                if ins.mnemonic in ("les", "lds") and off == base \
+                        and width == 4:
+                    continue
+                if not base <= off < base + 4:
+                    continue
+                if width < 2:
+                    clean = False
+                    break
+                if ins.mnemonic == "mov" and width == 2 \
+                        and "[" in ins.op_str.split(",")[0]:
+                    continue
+                if ins.mnemonic == "push" and width == 2 \
+                        and _ptr_push_pair(body, pos, base):
+                    continue
+                clean = False
+                break
+            if not clean:
+                break
+        if not clean:
+            continue
+        ptrs.append((lo, hi))
     for lo, hi, _ in sized:
         scalar_regions = [(a, b, kind) for a, b, kind in scalar_regions
                           if kind != "byte" or b < lo or a > hi]
+    for lo, hi, _ in bufs:
+        scalar_regions = [(a, b, kind) for a, b, kind in scalar_regions
+                          if kind != "byte" or b < lo or a > hi]
+    for lo, hi in ptrs:
+        scalar_regions = [(a, b, kind) for a, b, kind in scalar_regions
+                          if kind == "byte" or b < lo or a > hi]
     combined: List[Tuple[int, int, str, int]] = [
         (depth - 255, depth, "string", 256) for depth in kept]
     for lo, hi, kind in scalar_regions:
@@ -15166,6 +15583,22 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         if not clean:
             continue
         combined.append((lo, hi, "file", 128))
+    for lo, hi in ptrs:
+        # Pointers join after the files (their word traffic
+        # evicted above): anything already placed wins the
+        # overlap and the pointer degrades to pad.
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, _, _ in combined):
+            continue
+        combined.append((lo, hi, "pointer", 4))
+    for lo, hi, size in bufs:
+        # Frame block buffers join last (their extents are
+        # the softest evidence): anything already placed
+        # wins the overlap and the buffer degrades to pad.
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, _, _ in combined):
+            continue
+        combined.append((lo, hi, "buf", size))
     for lo, hi, kind, size in sorted(combined):
         pad_to(lo - 1)
         pad_to(lo - 1)
@@ -15181,6 +15614,15 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
             name = f"L{hi}"
             decls.append((name, "file", 128))
             locals_map[hi] = (name, "file")
+        elif kind == "pointer":
+            name = f"L{hi}"
+            decls.append((name, "Pointer", 4))
+            locals_map[hi] = (name, "pointer")
+        elif kind == "buf":
+            name = f"L{hi}"
+            decls.append((name, f"array[0..{size - 1}] of Byte",
+                          size))
+            locals_map[hi] = (name, "buf")
         elif kind == "string":
             name = f"L{hi}"
             decls.append((name, f"string[{size - 1}]", size))
@@ -15356,6 +15798,9 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     word_depths = sweep_val_word_depths(instructions, helper_map)
     array_depths = sweep_frame_arrays(instructions,
                                       (paragraph, body_start))
+    buf_depths, ptr_depths, block_results = sweep_frame_bufs(
+        instructions, helper_map)
+    word_depths |= block_results
     part = _partition_frame_locals(instructions, sub_sp, temps,
                                    caps=frame_caps,
                                    op_depths=op_depths,
@@ -15363,7 +15808,9 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                                    untyped_depths=untyped_depths,
                                    arg_depths=arg_depths,
                                    word_depths=word_depths,
-                                   array_depths=array_depths)
+                                   array_depths=array_depths,
+                                   buf_depths=buf_depths,
+                                   ptr_depths=ptr_depths)
     if part is None:
         var_decls: List[Tuple[str, str, int]] = [] if not array else [
             ("Frame", f"array[0..{array - 1}] of Byte", array)]
@@ -15447,7 +15894,8 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
             caps=frame_caps, op_depths=op_depths,
             file_depths=file_depths, untyped_depths=untyped_depths,
             arg_depths=arg_depths,
-            word_depths=word_depths, array_depths=array_depths) \
+            word_depths=word_depths, array_depths=array_depths,
+            buf_depths=buf_depths, ptr_depths=ptr_depths) \
             if deepest - 2 >= temps else None
         if trimmed is None \
                 or any(depth not in trimmed[1]
@@ -15548,6 +15996,8 @@ def reconstruct_linked_unit(
             Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
         file_offsets: Optional[Set[int]] = None,
         untyped_offsets: Optional[Set[int]] = None,
+        buf_arrays: Optional[Dict[int, int]] = None,
+        buf_pointers: Optional[Set[int]] = None,
         span_census: Optional[list] = None,
         partial: bool = False,
         cross_ifaces: Optional[Dict[Tuple[int, int],
@@ -15685,12 +16135,21 @@ def reconstruct_linked_unit(
     clash = file_offs & untyped_offs
     file_offs -= clash
     untyped_offs -= clash
-    carved_items = _carve_untyped_cells(_carve_file_cells(
-        _carve_string_cells(
-            _carve_table_cells(
-                _carve_pointer_cells(global_items, layouts),
-                tables, record_tables),
-            string_caps), file_offs), untyped_offs)
+    if buf_arrays is None or buf_pointers is None:
+        swept_bufs, swept_ptrs = sweep_buf_offsets(
+            data, [paragraph], list(split.body))
+        if buf_arrays is None:
+            buf_arrays = swept_bufs
+        if buf_pointers is None:
+            buf_pointers = swept_ptrs
+    carved_items = _carve_buf_arrays(_carve_buf_pointers(
+        _carve_untyped_cells(_carve_file_cells(
+            _carve_string_cells(
+                _carve_table_cells(
+                    _carve_pointer_cells(global_items, layouts),
+                    tables, record_tables),
+                string_caps), file_offs), untyped_offs),
+        buf_pointers), buf_arrays)
     type_lines: List[str] = []
     # With fields_range set only this unit's own block's cells
     # (pointer/record declares included) belong to these lines.
