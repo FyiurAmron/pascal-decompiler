@@ -21,6 +21,12 @@ skip over the else. Cases:
        else/join with a near header transfer.
   IE5  Same with a two-statement else: pins the else
        block threading past one statement.
+  IE6  `if I = 5 then I := 6 else I := 7` (near
+       short-head else): must thread cmp/jcc-else/
+       then/jmp-join/else/join with short transfers.
+  IE7  `if B > I then W := 1 else W := 2` (B ShortInt,
+       I Integer): the cbw-fed instance of the same
+       template (vision_cbwelse.md).
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/ifelse_probe.py
 """
@@ -85,6 +91,12 @@ CASES = {
     "IE5": "program IE5;\nvar I: Integer;\nvar W: Word;\nbegin\n"
            "  I := 0;\n  if I = 0 then begin\n%s\n  end else begin\n"
            "  I := 0;\n  W := 1;\n  end;\n  W := 2;\nend.\n" % FARBIG,
+    "IE6": "program IE6;\nvar I: Integer;\nbegin\n"
+           "  I := 0;\n  if I = 5 then I := 6 else I := 7;\n"
+           "  I := 8;\nend.\n",
+    "IE7": "program IE7;\nvar B: ShortInt;\nvar I: Integer;\n"
+           "var W: Word;\nbegin\n  B := 3;\n  I := 60;\n"
+           "  if B > I then W := 1 else W := 2;\n  W := 0;\nend.\n",
 }
 
 
@@ -163,4 +175,35 @@ if __name__ == "__main__":
             assert len(stores) == want, (version, name, mnems(elser))
             print(f"{version} {name}: je-mid/E9-else/trail-"
                   f"{trail.raw[:1].hex()}")
+
+        ie6 = body_of(out["IE6.EXE"])
+        heads = [n for n, i in enumerate(ie6)
+                 if i.mnemonic == "cmp" and i.raw[:2] == b"\x83\x3e"]
+        assert heads, (version, mnems(ie6))
+        head = ie6[heads[0]:heads[0] + 3]
+        assert [i.mnemonic for i in head] == ["cmp", "jne", "mov"], \
+            (version, mnems(head))
+        els = head[1].branch_target
+        eidx = next(k for k, i in enumerate(ie6) if i.addr == els)
+        trail = ie6[eidx - 1]
+        assert trail.mnemonic == "jmp" and trail.raw[:1] == b"\xeb" \
+            and trail.end == els, (version, mnems(ie6[eidx - 1:eidx + 2]))
+        print(f"{version} IE6: cmp/jne-else/then/EB-join")
+
+        ie7 = body_of(out["IE7.EXE"])
+        loads = [n for n, i in enumerate(ie7)
+                 if i.mnemonic == "mov" and i.raw[:1] == b"\xa0"]
+        assert loads, (version, mnems(ie7))
+        head = ie7[loads[0]:loads[0] + 5]
+        assert [i.mnemonic for i in head] == ["mov", "cwde", "cmp",
+                                              "jle", "mov"], \
+            (version, mnems(head))
+        assert head[1].raw == b"\x98", (version, mnems(head))
+        assert head[3].raw[:1] == b"\x7e", (version, mnems(head))
+        els = head[3].branch_target
+        eidx = next(k for k, i in enumerate(ie7) if i.addr == els)
+        trail = ie7[eidx - 1]
+        assert trail.mnemonic == "jmp" and trail.raw[:1] == b"\xeb" \
+            and trail.end == els, (version, mnems(ie7[eidx - 1:eidx + 2]))
+        print(f"{version} IE7: cbw-fed jle-else/EB-join like game")
     print("ifelse: OK")

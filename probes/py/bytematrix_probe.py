@@ -1,12 +1,20 @@
-"""Byte-fed and byte-store lowering matrix (TPC 7.01)."""
+"""Byte-fed and byte-store lowering matrix (TPC 7.01).
+
+BFZ* pin the plain-Byte feed (`mov al, [B]` plus `xor
+ah, ah`): equality against Integer (BFZEQ/BFZNE),
+unsigned relationals against Word (BFZGT/BFZLT), and
+the signed skip against Integer (BFZGI).
+"""
 import sys
 sys.path.insert(0, ".")
 from tpdecomp.dosbox import compile_all
 from tpdecomp.mz import parse_mz
-from tpdecomp.disasm import disassemble
+from tpdecomp.disasm import disassemble, bytefed_cond
 
 HDR = ("program %s;\nvar\n  B: array[0..5] of Byte;\n"
        "  W: Integer;\n  G: Integer;\n")
+HDRZ = ("program %s;\nvar\n  B: array[0..5] of Byte;\n"
+        "  V: Word;\n  W: Integer;\n  G: Integer;\n")
 CASES = {
     "BFEQ": HDR % "BFEQ" + "begin\n  B[2] := 7;\n  W := 9;\n  if ShortInt(B[2]) = W then\n    G := 1;\nend.\n",
     "BFNE": HDR % "BFNE" + "begin\n  B[2] := 7;\n  W := 9;\n  if ShortInt(B[2]) <> W then\n    G := 1;\nend.\n",
@@ -17,6 +25,11 @@ CASES = {
     "BSINC": HDR % "BSINC" + "begin\n  B[2] := 7;\n  B[2] := B[2] + 1;\nend.\n",
     "BSDEC": HDR % "BSDEC" + "begin\n  B[2] := 7;\n  B[2] := B[2] - 1;\nend.\n",
     "BSADDW": HDR % "BSADDW" + "begin\n  B[2] := 7;\n  W := 9;\n  W := W + ShortInt(B[2]);\nend.\n",
+    "BFZEQ": HDR % "BFZEQ" + "begin\n  B[2] := 7;\n  W := 9;\n  if B[2] = W then\n    G := 1;\nend.\n",
+    "BFZNE": HDR % "BFZNE" + "begin\n  B[2] := 7;\n  W := 9;\n  if B[2] <> W then\n    G := 1;\nend.\n",
+    "BFZGT": HDRZ % "BFZGT" + "begin\n  B[2] := 7;\n  V := 9;\n  if B[2] > V then\n    G := 1;\nend.\n",
+    "BFZLT": HDRZ % "BFZLT" + "begin\n  B[2] := 7;\n  V := 9;\n  if B[2] < V then\n    G := 1;\nend.\n",
+    "BFZGI": HDRZ % "BFZGI" + "begin\n  B[2] := 7;\n  W := 9;\n  if B[2] > W then\n    G := 1;\nend.\n",
 }
 
 out = compile_all("7.01", CASES, timeout=300)
@@ -49,3 +62,25 @@ for name in CASES:
             n += 1
             if n >= 8:
                 break
+
+want = {"BFZEQ": "jne", "BFZNE": "je", "BFZGT": "jbe",
+        "BFZLT": "jae", "BFZGI": "jle"}
+for name, jcc in want.items():
+    exe = out.get(name + ".EXE")
+    assert exe is not None, (name, "NO EXE")
+    insns = list(disassemble(bytes(parse_mz(exe).image), 0, set()))
+    at = next(n for n in range(len(insns))
+              if insns[n].raw[:1] == b"\xa0"
+              and insns[n + 1].raw == b"\x30\xe4")
+    got = bytefed_cond(insns, at)
+    assert got is not None and got[0] == "bregz" \
+        and got[5] == jcc, (name, got)
+    print(f"{name}: xor-ah feed parses bregz/{jcc}")
+exe = out.get("BFEQ.EXE")
+insns = list(disassemble(bytes(parse_mz(exe).image), 0, set()))
+at = next(n for n in range(len(insns))
+          if insns[n].raw[:1] == b"\xa0"
+          and insns[n + 1].raw == b"\x98")
+got = bytefed_cond(insns, at)
+assert got is not None and got[0] == "breg", got
+print("BFEQ: cbw feed still parses breg")

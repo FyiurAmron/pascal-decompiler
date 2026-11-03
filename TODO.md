@@ -163,8 +163,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
   cascades the part split (PREFIX_13 re-homing, System
   demotion flip, 21512 diffs); needs split-stable
   and-fusion plus MID-label adjacency first.
-- Main-body misc: cbw-compare (needs a vision plus a
-  probe first).
 - Parked split-fragile: 2 computed compares (fold is
   probe-verified - fused (reg + computed) and-chain
   lowers as concatenated skips - but landing re-homes

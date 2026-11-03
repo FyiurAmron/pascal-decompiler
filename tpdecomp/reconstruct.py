@@ -5277,11 +5277,11 @@ def _split_statements(items: List[_Line],
         # A label edge blocks the cut: re-emit the crossing references as
         # data (removing those edges) and walk again.
         if not _convert_crossed(items, blocked_at, def_index):
-            # Nothing dissolves: name the converted far jumps whose
-            # ranges reach past the overflow frontier, so the caller
-            # can dissolve them at the source and split again.
-            # Other range heads (plain `if` bodies) cannot dissolve,
-            # so an empty naming still fails loudly below.
+            # Nothing dissolves: name the converted far jumps and
+            # whole-range ifs whose ranges reach past the overflow
+            # frontier, so the caller can dissolve them at the
+            # source and split again. An empty naming still fails
+            # loudly below.
             pins = sorted({items[rs].site for rs, re in ranges
                            if rs <= idx < re and rs >= start
                            and items[rs].site is not None})
@@ -5920,7 +5920,7 @@ def _asm_groups(data: bytes,
     the body is rebuilt with the pinning heads left as assembler
     bytes until it splits. Each round dissolves at least one head,
     so the loop ends after at most the goto-site count (plus any
-    whole-range repeat, which dissolves the same way).
+    whole-range repeat or if, which dissolve the same way).
     """
     skip: Set[int] = set()
     no_cut: FrozenSet[int] = frozenset()
@@ -9002,11 +9002,12 @@ def _body_items(split: Split, labels: Dict[int, str],
     # cond_drops out-param): site address -> literal offsets.
     cond_lit: Dict[int, List[int]] = {}
     # If/else mid-blocks (see consider_else): else-start address ->
-    # (trailing skip length, join). The header rides the shared
-    # candidates/if_sites path with the join as its target, so
-    # arbitration, consumption, and emission treat both arms as
-    # one structured if; only the mid-block line is new.
-    else_mids: Dict[int, Tuple[int, int]] = {}
+    # (header address, trailing skip length, join). The header
+    # rides the shared candidates/if_sites path with the join
+    # as its target, so arbitration, consumption, and emission
+    # treat both arms as one structured if; only the mid-block
+    # line is new.
+    else_mids: Dict[int, Tuple[int, int, int]] = {}
     if var_names is not None:
         addr_index = {ins.addr: n for n, ins in enumerate(split.body)}
         addr_set = set(addr_index)
@@ -9053,6 +9054,10 @@ def _body_items(split: Split, labels: Dict[int, str],
             as before.
             """
             first = split.body[n].addr
+            if first in (goto_skip or ()):
+                # Dissolved on split retry (see the head line's
+                # site and _BlockedByFarGoto).
+                return
             scoped = check_then_body(split.body, n, nhdr, target,
                                      body_end, addr_index, labels,
                                      jumpers, exit_ok=True)
@@ -9071,15 +9076,21 @@ def _body_items(split: Split, labels: Dict[int, str],
                            length: int, nhdr: int) -> None:
             """Validate a far if/else at `split.body[n]`; record or skip.
 
-            The je-over transfer names the ELSE start (probes
-            IE4/IE5 in probes/py/ifelse_probe.py); the
-            trailing skip over the else is the distinguisher
-            from the then-only far lowering, which owns all
-            transferless joins. Records into the shared
-            candidates with the join as target plus the
-            else_mids side table (see the accept loop).
+            The header transfer names the ELSE start (probes
+            IE4/IE5 in probes/py/ifelse_probe.py for the far
+            je-over form, IE6/IE7 for near short-head and
+            cbw-fed forms); the trailing skip over the else
+            is the distinguisher from then-only lowerings,
+            which own all transferless joins. Records into
+            the shared candidates with the join as target
+            plus the else_mids side table (see the accept
+            loop).
             """
             first = split.body[n].addr
+            if first in (goto_skip or ()):
+                # Dissolved on split retry (see the head line's
+                # site and _BlockedByFarGoto).
+                return
             scoped = check_then_else_body(
                 split.body, n, nhdr, else_start, body_end,
                 addr_index, labels, jumpers, exit_ok=True)
@@ -9414,17 +9425,19 @@ def _body_items(split: Split, labels: Dict[int, str],
                 if cost != length:
                     continue
             else:
-                nhdr = 2 if form == "mem" else 4 if form == "breg" else 3
+                nhdr = 2 if form == "mem" \
+                    else 4 if form in ("breg", "bregz") else 3
             if n + nhdr > len(split.body):
                 continue
             cond = if_cond_text(got, var_names)
             if cond is None:
                 continue
             consider(n, cond, target, length, nhdr)
-            if jcc == "je-over" and first not in candidates:
+            if first not in candidates:
                 # Then-only declined: the transfer may name an
                 # ELSE start instead (the trailing skip
-                # decides; see consider_else).
+                # decides; see consider_else). Goto shapes
+                # decline inside (their then-block is empty).
                 consider_else(n, cond, target, length, nhdr)
             try:
                 ngo = goto_cond(split.body, n, forward=True)
@@ -9440,7 +9453,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 # consumed transfer must still not fit a short
                 # jump (see the units rule).
                 form, a, b, is_imm, width, jcc, target, length = ngo
-                nhdr = 5 if form == "breg" \
+                nhdr = 5 if form in ("breg", "bregz") \
                     else (3 if form == "mem" else 4)
                 if n + nhdr <= len(split.body):
                     cond = if_cond_text(ngo, var_names)
@@ -9492,7 +9505,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 # emission loop).
                 else_start, trailing, trailing_len = else_info[first]
                 consumed.add(trailing)
-                else_mids[else_start] = (trailing_len, target)
+                else_mids[else_start] = (first, trailing_len, target)
         # Goto dispatch headers commit after the if
         # headers: a header overlapping any consumed
         # address (an accepted if header, an earlier
@@ -9798,10 +9811,13 @@ def _body_items(split: Split, labels: Dict[int, str],
             # An if/else mid-block: the trailing skip's bytes
             # ride this line, and the join ref keeps the
             # splitter from cutting the else apart (like the
-            # if line's own ref).
-            trailing_len, join = else_mids[i.addr]
+            # if line's own ref). The head address rides as
+            # the site with it, so a pinned range dissolves
+            # the whole if on retry.
+            first, trailing_len, join = else_mids[i.addr]
             items.append(_Line("  end else begin", nbytes=trailing_len,
-                               stmt=True, refs=(join,)))
+                               stmt=True, refs=(join,),
+                               site=first))
         if i.addr in consumed and i.addr not in random_sites \
                 and i.addr not in readln_sites \
                 and i.addr not in trivial_sites \
@@ -9921,14 +9937,19 @@ def _body_items(split: Split, labels: Dict[int, str],
             if i.addr in labels:
                 items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
             cond_text, target, header_len = if_sites[i.addr]
+            # The head address rides as the site, so a split
+            # pinned by the whole if-range dissolves the if
+            # back to bytes on retry (see _BlockedByFarGoto).
             if i.addr in or_folds:
                 folded = or_folds[i.addr]
                 items.append(_Line(folded[0], nbytes=header_len,
-                                   stmt=True, refs=(target,)))
+                                   stmt=True, refs=(target,),
+                                   site=i.addr))
                 items.extend(_Line(line, cont=True) for line in folded[1:])
             else:
                 items.append(_Line(f"  if {cond_text} then",
-                                   nbytes=header_len, stmt=True, refs=(target,)))
+                                   nbytes=header_len, stmt=True, refs=(target,),
+                                   site=i.addr))
             items.append(_Line("  begin", stmt=True))
             open_ifs.append(target)
             continue

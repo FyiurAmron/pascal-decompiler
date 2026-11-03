@@ -5264,6 +5264,21 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
         return f"{prefix}{entry[0]} {rel} {value}"
     entry = variables.get(a)
     bentry = variables.get(b)
+    if form == "bregz" and entry is not None and bentry is not None:
+        # Zero-extended Byte feed (probes BFZEQ/BFZNE/
+        # BFZGT/BFZLT/BFZGI in probes/py/bytematrix_probe.py):
+        # plain text, the jcc signedness following the
+        # word operand (unsigned for Word, signed for
+        # Integer). A ShortInt source would emit cbw
+        # (Byte() casts unprobed) and stays out.
+        if entry[1] != "byte" \
+                or bentry[1] not in ("word", "integer"):
+            return None
+        if signed == "s" and bentry[1] != "integer":
+            return None
+        if signed == "u" and bentry[1] != "word":
+            return None
+        return f"{prefix}{entry[0]} {rel} {prefix}{bentry[0]}"
     if entry is not None and entry[1] in ("byte", "shortint") \
             and bentry is not None \
             and bentry[1] in ("word", "integer"):
@@ -5929,7 +5944,7 @@ def goto_cond(insns: List[Insn], index: int, forward: bool = False,
         # The transfer rides inside the shape (num_cond's
         # over match): it is the last shape instruction.
         base = jcc[:-len("-over")]
-        step = {"mem": 2, "reg": 3, "breg": 4}[form]
+        step = {"mem": 2, "reg": 3, "breg": 4, "bregz": 4}[form]
         if index + step >= len(insns):
             return None
         head = insns[index]
@@ -5941,7 +5956,7 @@ def goto_cond(insns: List[Insn], index: int, forward: bool = False,
         if forward == (target < back.addr):
             return None
         return (form, a, b, is_imm, width, base, target, length)
-    step = {"mem": 2, "reg": 3, "breg": 4}[form]
+    step = {"mem": 2, "reg": 3, "breg": 4, "bregz": 4}[form]
     if index + step >= len(insns):
         return None
     head = insns[index]
@@ -5965,8 +5980,10 @@ def bytefed_cond(insns: List[Insn], index: int
     Item 4 statement catalog. A byte cell tested against a
     word variable loads through al with cbw (`mov al, [B] ;
     cbw ; cmp ax, [W] ; jcc`, probes BFEQ/BFNE/BFLE in
-    probes/py/bytematrix_probe.py - a plain Byte source zeroes
-    ah instead). Form "breg" with width 0; the caller renders
+    probes/py/bytematrix_probe.py) or, for a plain Byte
+    source, zero-extended (`xor ah, ah`, probes BFZEQ/BFZNE/
+    BFZGT/BFZLT/BFZGI). Form "breg" (cbw) or "bregz"
+    (zero-extended) with width 0; the caller renders
     through if_cond_text exactly like a reg compare.
     """
     if index + 4 > len(insns):
@@ -5975,7 +5992,7 @@ def bytefed_cond(insns: List[Insn], index: int
     if load.reloc or load.mnemonic != "mov" or load.raw[:1] != b"\xA0" \
             or len(load.raw) != 3:
         return None
-    if ext.reloc or ext.raw != b"\x98":
+    if ext.reloc or ext.raw not in (b"\x98", b"\x30\xe4"):
         return None
     if cmp.reloc or cmp.mnemonic != "cmp" or cmp.raw[:2] != b"\x3B\x06" \
             or len(cmp.raw) != 4:
@@ -5984,7 +6001,8 @@ def bytefed_cond(insns: List[Insn], index: int
     if jump.reloc or entry is None or len(jump.raw) != 2 \
             or jump.branch_target is None:
         return None
-    return ("breg", int.from_bytes(load.raw[1:3], "little"),
+    form = "breg" if ext.raw == b"\x98" else "bregz"
+    return (form, int.from_bytes(load.raw[1:3], "little"),
             int.from_bytes(cmp.raw[2:4], "little"), False, 0,
             jump.mnemonic, jump.branch_target,
             len(load.raw) + len(ext.raw) + len(cmp.raw) + len(jump.raw))
@@ -6085,7 +6103,9 @@ def check_then_else_body(insns: List[Insn], pos: int, nhdr: int,
     if join <= else_start:
         return None
     stop_idx = len(insns) if join == body_end else by_addr[join]
-    if stop_idx <= else_idx or trail_idx <= pos + nhdr - 1:
+    if stop_idx <= else_idx or trail_idx <= pos + nhdr:
+        # Both arms are non-empty (an empty then-block is a
+        # goto shape, which owns its own row).
         return None
     fall_addr = insns[pos + nhdr].addr
     for m in list(range(pos + nhdr, trail_idx)) \

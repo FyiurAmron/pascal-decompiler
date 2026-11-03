@@ -2643,6 +2643,31 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Cbw-else lands; BOMBKI 97.0%
+
+The far if/else trigger generalizes from je-over to
+any jcc-over (vision vision_cbwelse.md; probes
+IE6/IE7 in probes/py/ifelse_probe.py pin the
+short-head template and the cbw instance): the
+transfer names the else start, the trailing skip
+over the else is the distinguisher, and both arms
+validate like then-only bodies. The 0xF0B6 cbw
+compare folds (`if B025D > G019E`, two Pascal
+arms), dissolving its header jle and trailing jmp
+db notes; the empty-then guard tightens so empty
+thens only pair with computed elses. OTCHLAN's
+LCB57 LongInt head folds the same way, dissolving
+`goto LCBA6` and its label. Whole-range ifs carry
+their head as a split-retry dissolve site like far
+gotos and repeats. Measured: (2286, 80) -> (2289,
+71); ledgers hold 0 diffs on all three EXEs,
+suite 523 green. Smoke `--only-main` 4.9s (no
+slowdown).
+
+`xor ah, ah` feeds parse as zero-extended Byte
+(form bregz; probes BFZ* in
+probes/py/bytematrix_probe.py).
+
 ## 2026-11-03 - Plain numeric family lands; BOMBKI 96.6%
 
 Plain pieces share the chunk numeric emission (visions

@@ -1689,12 +1689,13 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2286/80 since plain pieces share the numeric
-    # family (the 36F4 if pair) plus a word-copy arm;
-    # 2288/92 before, when the main loop closed with a
-    # far repeat exit (the quarter-span cap exempts
-    # body-end exits).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2286, 80)
+    # 2289/71 since the generalized far if/else
+    # trigger folds the 0xF0B6 cbw compare
+    # (if B025D > G019E with two Pascal arms; probes
+    # IE6/IE7 in probes/py/ifelse_probe.py); 2286/80
+    # before, when plain pieces shared the numeric
+    # family (the 36F4 if pair) plus a word-copy arm.
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2289, 71)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -11636,7 +11637,10 @@ def test_no_bare_gotos_in_reconstruction(
     # The empty-or row converts the C2E1 rungs inside the
     # alias search, whose split head leaves the for-entry
     # jump a bare goto (LC2E1).
-    assert count(otchlan_text) == 94
+    # The generalized far if/else trigger folds the LCB57
+    # LongInt head (if G1262 >= 1260) with its trailing
+    # skip, dissolving `goto LCBA6` and its label.
+    assert count(otchlan_text) == 93
     assert all(count(text) == 0 for name, text in bombki_bundle.items()
                if name.endswith(".PAS") and name != "BOMBKI.PAS")
 
@@ -13719,9 +13723,10 @@ def test_body_dispatch_rooms_fold(bombki_bundle):
     assert "    if G01D6 = 101 then begin" in main.splitlines()
     assert main.count("cmp word ptr [1D2h], 0") == 0
     # Three main-body if/else plus one pre-existing unit
-    # else each (see test_main_body_ifelse_render).
+    # else (see test_main_body_ifelse_render) plus the
+    # 0xF0B6 cbw if/else (see test_cbw_far_ifelse_renders).
     assert main.count("if G01D2 = 0 then begin") == 4
-    assert main.count("end else begin") == 4
+    assert main.count("end else begin") == 5
 
 
 def test_main_body_ifelse_render(bombki_bundle):
@@ -13733,11 +13738,79 @@ def test_main_body_ifelse_render(bombki_bundle):
     skip over the else is the distinguisher, and both
     blocks validate like then-only bodies. Single-statement
     elses keep their begin-end (labeled singles never
-    elide, see _elide_begin_end).
+    elide, see _elide_begin_end). The fourth 10-space
+    closer belongs to the 0xF0B6 cbw if/else (see
+    test_cbw_far_ifelse_renders).
     """
     main = bombki_bundle["BOMBKI.PAS"]
     assert main.count("          if G01D2 = 0 then begin") == 3
-    assert main.count("          end else begin") == 3
+    assert main.count("          end else begin") == 4
+
+
+def test_cbw_far_ifelse_renders(bombki_bundle, otchlan_text):
+    """Generalized far if/else trigger folds jcc-over heads.
+
+    The 0xF0B6 cbw compare renders through consider_else
+    (vision vision_cbwelse.md; probes IE6/IE7 in
+    probes/py/ifelse_probe.py): the jle-over transfer names
+    the else start, the trailing skip over the else is the
+    distinguisher, and both arms validate like then-only
+    bodies. The last `cbw` line leaves the BOMBKI main
+    render. OTCHLAN's LCB57 LongInt head folds the same
+    way, dissolving `goto LCBA6` and its label.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "          if B025D > G019E then begin" in main.splitlines()
+    assert "            P1F46;" in main.splitlines()
+    assert "            G01AC := G01AC - 10;" in main.splitlines()
+    assert "            G01AC := G01AC - 5;" in main.splitlines()
+    assert "cbw" not in main
+    assert "db 7Eh, 10h" not in main
+    assert "  if G1262 >= 1260 then begin" in otchlan_text.splitlines()
+    assert "goto LCBA6" not in otchlan_text
+
+
+def test_bregz_zero_extend_parses():
+    """Plain-Byte feeds parse zero-extended with kind rules.
+
+    bytefed_cond reads `xor ah, ah` as form "bregz"
+    (probes BFZEQ/BFZNE/BFZGT/BFZLT/BFZGI in
+    probes/py/bytematrix_probe.py); if_cond_text renders
+    plain `B rel W` with the jcc signedness following
+    the word operand (unsigned for Word, signed for
+    Integer). No binary carries the shape, so the
+    coverage is parser-level on real-decoded bytes.
+    """
+    from tpdecomp.disasm import disassemble, bytefed_cond, \
+        if_cond_text
+
+    def parse(ext, jcc):
+        code = bytes.fromhex("A0 5C 02") + ext + \
+            bytes.fromhex("3B 06 9E 01") + bytes([jcc, 0x06])
+        return bytefed_cond(disassemble(code, 0x100, set()), 0)
+
+    got = parse(b"\x30\xe4", 0x76)
+    assert got is not None and got[0] == "bregz" \
+        and got[5] == "jbe" and got[1] == 0x25C \
+        and got[2] == 0x19E
+    word = {0x25C: ("B025C", "byte"), 0x19E: ("G019E", "word")}
+    assert if_cond_text(got, word) == "B025C > G019E"
+    assert parse(b"\x30\xe4", 0x74) is not None
+    assert if_cond_text(parse(b"\x30\xe4", 0x74), word) == \
+        "B025C <> G019E"
+    integer = {0x25C: ("B025C", "byte"),
+               0x19E: ("G019E", "integer")}
+    assert if_cond_text(parse(b"\x30\xe4", 0x7E), integer) == \
+        "B025C > G019E"
+    assert if_cond_text(parse(b"\x30\xe4", 0x75), integer) == \
+        "B025C = G019E"
+    assert if_cond_text(parse(b"\x30\xe4", 0x76), integer) is None
+    assert if_cond_text(parse(b"\x30\xe4", 0x7E), word) is None
+    short = {0x25C: ("B025C", "shortint"),
+             0x19E: ("G019E", "integer")}
+    assert if_cond_text(parse(b"\x30\xe4", 0x75), short) is None
+    cbw = parse(b"\x98", 0x7E)
+    assert cbw is not None and cbw[0] == "breg"
 
 
 def test_plain_span_numeric_family_renders(bombki_bundle):
@@ -13818,12 +13891,12 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # 4F53h piece entry convert to real `call TPD_CODE_PREFIX_0A`
     # lines (the entry's dropped frame no longer hides the piece;
     # see _convert_cross_chunk's `starts`).
-    # 9 since the far if/else folds dissolve their
-    # headers' transfers (3 E9) plus the trailing skips
-    # (3 EB); 15 before, when the LongInt ifs dissolved
-    # their heads' transfers (the lt-0 and lt-imm db
-    # pairs plus the far-gt twin near transfers).
-    assert main.count("label in another asm statement") == 9
+    # 7 since the generalized trigger folds the 0xF0B6
+    # cbw if/else, dissolving its header jle and trailing
+    # jmp db notes; 9 before, when the far if/else folds
+    # dissolved their headers' transfers (3 E9) plus the
+    # trailing skips (3 EB).
+    assert main.count("label in another asm statement") == 7
     # The far-gt fold took the two severed-pair `jmp LD6C0`
     # lines with its header; the guard goto and the label
     # stay.
