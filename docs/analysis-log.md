@@ -2643,6 +2643,68 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Fusion veto: phantom @L breaks adjacency
+
+The LD6C0 `if G01AA < -30` / `if G021A > 199`
+nesting never fuses: a `@LD5D7:` label-only line
+sits in the seam (inner header carries
+defs=(0xD5D7)), so _and_fusion_at declines on
+exact adjacency. The label never reaches output
+(no `@L` in the bundle), so the veto is purely
+mechanical - but dropping it pre-fusion moves the
+part metric, and stepping over it would emit an
+invalid `@L` Pascal line. Same parked sprint as
+the tail labels. STREQIF also confirmed as the
+cross-part claimant: it registers the `<>`+E9
+shape before GOTOP2 runs (its comment records
+the Error 124 part-merge mechanics - head+target
+must share one part).
+
+## 2026-11-03 - Tail survey: the 16 E9s split 9/7
+
+All remaining db-E9 tails share one shape: `if S <>
+'LIT' then begin E9 end` (a then-goto whose transfer
+crosses the statement cut). Nine are shortenable
+(near: a Pascal goto would emit EB, so the fold
+needs a far-context header in the AFAR E9-125
+style); seven are cross-part (far, but the target
+names no live Pascal label - e.g. ZABIJ POTWOR
+targets the converted room-14 head at 0xB517, so
+the fold needs label minting, which is
+split-coupled). The KOP fold is the template:
+per-site transfer regeneration stays cascade-free
+once a row covers the leg. LD6C0 is a
+str+num+long-far 3-leg and whose transfers already
+regenerate (fold saves ~5 Pascal lines, needs
+or_ands long-leg support plus a probe - poor
+value/risk now); POL-ELF is a stranded 6th
+and-leg into a then-goto (same parked fusion).
+
+## 2026-11-03 - Mixed or-of-ands lands; BOMBKI 97.4%
+
+The main or-of-ands row admits numeric legs
+(vision vision_mixedor.md; probe SOA3 in
+probes/py/strorand_probe.py pins the mixed
+threading, down to the `7F 1E` jg bytes): each
+disjunct's false edge reaches the next disjunct
+(last: the join through a transfer) and each
+terminal true edge jumps taken into the shared
+body. The 0xF1BE run reads as one header, the jg
+tail, the UZYJ guard goto, and the `if G007A < 0`
+wrapper dissolve, and the KOP single-disjunct and
+folds the same way (its false edge moved through
+a transfer, the MX1/MX2 rule). LF2D9 loses its
+last Pascal user, so the computed jge keeps it as
+db data (net db-notes level at 7). Measured:
+(2285, 67) -> (2279, 60); ledgers hold 0 diffs on
+all three EXEs, OTCHLAN and DIGIWARR sources
+byte-identical, suite 525 green. Smoke
+`--only-main` 4.9s (no slowdown).
+
+Arith legs join the main or-of-ands row beside
+str/num (probe OR10 in
+probes/py/vn_orofands_probe.py).
+
 ## 2026-11-03 - And-else legs fuse; BOMBKI 97.2%
 
 Near if/else heads absorb leading then-insns that

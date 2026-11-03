@@ -6999,8 +6999,11 @@ def test_plain_span16_converts_ifs(bombki_text):
     # so the tallies read 322 `=` and 23 `<>`.
     # 320/25 since the main procedures render through the unit
     # renderer (the 16EF race chain renders as one `and` of `<>`).
+    # 23 `<>` since the mixed or-of-ands folds the UZYJ and
+    # KOP guards: the POWROT `=` leaves with its line (the
+    # `or` header stays out), the KOP `=` joins its `and`.
     assert sum(line.count("G0564 = '") for line in if_lines) == 320
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 25
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 23
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -10611,8 +10614,11 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
     # 320 + 25 since the main procedures render through the unit
     # renderer (the 16EF race chain); KUP PACZEK joins its `and`.
+    # 320 + 23 since the mixed or-of-ands folds the UZYJ and
+    # KOP guards into `=` legs (the `or` header stays out
+    # of the tally, the KOP `and` keeps it level).
     assert (sum(line.count("G0564 = '") for line in if_lines)
-            + sum(line.count("G0564 <> '") for line in if_lines)) == 320 + 25
+            + sum(line.count("G0564 <> '") for line in if_lines)) == 320 + 23
     assert "  if (G0564 = 'KUP PACZEK') and (G021A >= 8) then begin" \
         in text.splitlines()
     assert "if G0564 = 'LISTA' then begin" in found
@@ -11601,9 +11607,10 @@ def test_no_bare_gotos_in_reconstruction(
 
     # The bundle render takes the unit renderer for main procedures
     # (structured where the main rows left lone gotos: 9 -> 3); the
-    # single-file output is the same file.
-    assert count(bombki_bundle["BOMBKI.PAS"]) == 3
-    assert count(bombki_text) == 3
+    # single-file output is the same file. The mixed
+    # or-of-ands folds the UZYJ guard goto (probe SOA3).
+    assert count(bombki_bundle["BOMBKI.PAS"]) == 2
+    assert count(bombki_text) == 2
     # 140 before the counted-loop fusion; each of its 7 loops drops
     # its `goto T` and its `if ... then goto L` (see _fuse_for_loops);
     # the two unfused numeric twins (ADD4/BA4C) went back to asm (see
@@ -13079,17 +13086,17 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
                               r"then goto L[0-9A-F]+;", line)]
     # Exit-targeted rows read as early exits (see _rewrite_exits;
     # probes YG1/XP1 in probes/py/exit2_probe.py: `goto L_exit` and
-    # `Exit` lower to the same pair into the epilogue). Two `<>`
-    # rows keep their gotos: their targets are in-body labels
-    # (LD6C0/LF2D9), not the exit, so the early-exit spelling
-    # does not apply; their regenerated near jump stays the
-    # original's encoding.
+    # `Exit` lower to the same pair into the epilogue). One `<>`
+    # row keeps its goto: its target is an in-body label
+    # (LD6C0), not the exit, so the early-exit spelling
+    # does not apply; its regenerated near jump stays the
+    # original's encoding. The UZYJ row folded into the
+    # mixed or-of-ands (probe SOA3).
     # The unit renderer keeps 16FE's or-chain tail as a goto
     # (structured otherwise; it renders the five-way header).
     assert cond_gotos == [
         "    if G0564 <> 'POL-ELF' then goto L16FE;",
         "        if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;",
-        "        if G0564 <> 'UZYJ SCROLL POWROT' then goto LF2D9;",
     ]
     cond_exits = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
@@ -13707,11 +13714,11 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"G[0-9A-F]{4} [<>=]+ "
                              r"G[0-9A-F]{4}", line))
               for line in if_lines)
-    # 344 since and-legs fuse into near if/else heads
-    # (1 new const condition: the 0x288D leg); 343
-    # before, when plain pieces shared the numeric
-    # family (the 36F4 pair).
-    assert const == 344
+    # 343 since the mixed or-of-ands dissolves the
+    # `if G007A < 0` wrapper into its `or` header (out
+    # of the tally); 344 before, when and-legs fused
+    # into near if/else heads.
+    assert const == 343
     assert var == 36
     assert "  if G005A = 14 then" in main
     assert "  if G019C > 0 then" in main
@@ -13811,6 +13818,32 @@ def test_andelse_legs_fuse(bombki_bundle):
     assert main.count("end else WriteLn(") == 1
     assert "cmp word ptr [1CEh], 55h" not in main
     assert "L2900" not in main
+
+
+def test_mixed_or_of_ands_renders(bombki_bundle):
+    """Main or-of-ands row admits numeric legs.
+
+    The 0xF1BE run reads through the widened row
+    (vision vision_mixedor.md; probe SOA3 in
+    probes/py/strorand_probe.py pins the threading):
+    each disjunct's false edge reaches the next
+    disjunct (last: the join through a transfer) and
+    each terminal true edge jumps taken into the
+    shared body. The jg tail, the UZYJ guard goto,
+    and the `if G007A < 0` wrapper dissolve; the KOP
+    single-disjunct and folds the same way. LF2D9
+    loses its last Pascal user (the computed jge kept
+    it as db data until the portal fold below).
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "        if ((G0564 = 'POWROT') and (G0078 > 0)) or " \
+        "((G0564 = 'UZYJ SCROLL POWROT') and (G007A < 0)) " \
+        "then begin" in main.splitlines()
+    assert "        if ((G0564 = 'KOP') and (G01C8 > 0)) then begin" \
+        in main.splitlines()
+    assert "db 7Fh, 1Eh" not in main
+    assert "LF2D9" not in main
+    assert "db 7Dh, 32h" not in main
 
 
 def test_addchain_portal_renders(bombki_bundle):

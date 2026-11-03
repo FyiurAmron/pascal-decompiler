@@ -13,7 +13,7 @@ sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 import dosbox
 from tpdecomp.mz import parse_mz, main_segment
-from tpdecomp.disasm import disassemble
+from tpdecomp.disasm import disassemble, or_ands_chain, byte_arith_test
 
 BASE = ["program %s;", "var B: ShortInt;", "var G, H: Integer;",
         "var F: Text;", "label LEVEL;", "begin", "  Assign(F, 'x');",
@@ -53,6 +53,11 @@ CASES = {
                          "    H := H + 9;", "  end;"]),
     "OR9": build("OR9", ["  if ((B > 8) and (G >= ((B + 735) + B))) then begin",
                          "    H := H + 9;", "  end;"]),
+    # asserted mixed case: or_ands_chain must read the
+    # arith leg with its taken role into the body
+    "OR10": build("OR10", ["  if ((G >= 700) and (H = 1))",
+                           "     or ((H > 8) and (G >= B + 735)) then begin",
+                           "    H := H + 9;", "  end;"]),
 }
 
 if __name__ == "__main__":
@@ -70,8 +75,44 @@ if __name__ == "__main__":
             lo, hi = main_segment(mz)
             seg = bytes(mz.image[lo:hi])
             print("== %s %s:" % (ver, name))
-            for i in disassemble(seg, 0, set()):
+            allins = list(disassemble(seg, 0, set()))
+            for i in allins:
                 if 0x38 <= i.addr <= 0x80 and i.mnemonic not in (
                         "push", "pop"):
                     print("   %04X %-14s %s" % (i.addr, i.raw.hex(" "),
                                                 i.text))
+            if name != "OR10":
+                continue
+            hits = []
+            for n in range(len(allins)):
+                try:
+                    site = or_ands_chain(allins, n)
+                except Exception:
+                    site = None
+                if site is not None:
+                    hits.append(site)
+            kinds = [[[k for k, _, _, _ in run] for run in s[0]]
+                     for s in hits]
+            full = [s for s in hits
+                    if [[k for k, _, _, _ in run] for run in s[0]]
+                    == [["num", "num"], ["num", "arith"]]]
+            assert full, (ver, kinds)
+            disj, body, end, _ln = full[0]
+            _k, agot, arole, _l = disj[1][1]
+            assert arole == "false" and agot[0] == "add" \
+                and agot[2] == 735, (ver, disj[1][1])
+            assert agot[5] == end, (ver, agot)
+            _k1, _g1, role1, _l1 = disj[0][1]
+            assert role1 == "true" and _g1[6] == body, \
+                (ver, disj[0][1])
+            got = byte_arith_test(
+                allins, next(
+                    n for n in range(len(allins))
+                    if allins[n].raw[:1] == b"\xa0"
+                    and n + 1 < len(allins)
+                    and allins[n + 1].raw == b"\x98"))
+            assert got is not None and got[0] == "add" \
+                and got[2] == 735, (ver, got)
+            assert body < end, (ver, body, end)
+            print("%s OR10: arith leg parses with roles"
+                  % ver)

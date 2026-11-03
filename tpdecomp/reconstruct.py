@@ -9117,11 +9117,14 @@ def _body_items(split: Split, labels: Dict[int, str],
                 continue
             if helpers is not None:
                 # An or-of-ands over string guards (probes SOA1/SOA2
-                # in probes/py/strorand_probe.py): one header over
+                # in probes/py/strorand_probe.py), numeric legs
+                # (probe SOA3) and byte-computed legs (probes
+                # OR4-OR9/OR10) admitted too: one header over
                 # the whole run, like the pre-entry chunk row.
                 agot = or_ands_chain(split.body, n, helpers)
                 if agot is not None and all(
-                        kind == "str" for run in agot[0]
+                        kind in ("str", "num", "arith")
+                        for run in agot[0]
                         for kind, _, _, _ in run) \
                         and any(len(run) > 1 for run in agot[0]):
                     # (single-guard disjuncts are or_chain's below)
@@ -9130,7 +9133,45 @@ def _body_items(split: Split, labels: Dict[int, str],
                     lits_a: List[int] = []
                     for run in disjuncts_a:
                         terms: List[str] = []
-                        for _, got_s, role, _ in run:
+                        for kind_a, got_s, role, _ in run:
+                            if kind_a == "arith":
+                                # Byte-computed legs read through
+                                # the shared guard text (probes
+                                # OR4-OR9 in
+                                # probes/py/vn_orofands_probe.py).
+                                text_a = _arith_guard_text(
+                                    got_s, role, var_names or {}, "")
+                                if text_a is None:
+                                    terms = []
+                                    break
+                                terms.append(f"({text_a})")
+                                continue
+                            if kind_a == "num":
+                                # The shared role reading
+                                # (or_ands_text's num arm): a
+                                # taken-recorded leg converts
+                                # to its skip spelling first.
+                                (form_a, a_a, b_a, imm_a,
+                                 width_a, jcc_a, tgt_a,
+                                 glen_a) = got_s
+                                if role == "true":
+                                    skip_a = _TAKEN_TO_SKIP.get(
+                                        jcc_a)
+                                    if skip_a is None:
+                                        terms = []
+                                        break
+                                    text_n = if_cond_text(
+                                        (form_a, a_a, b_a, imm_a,
+                                         width_a, skip_a, tgt_a,
+                                         glen_a), var_names)
+                                else:
+                                    text_n = if_cond_text(
+                                        got_s, var_names)
+                                if text_n is None:
+                                    terms = []
+                                    break
+                                terms.append(f"({text_n})")
+                                continue
                             var_off, literal, _t, _l, skip = got_s
                             entry = (var_names or {}).get(var_off)
                             text = (literals or {}).get(literal)
