@@ -157,10 +157,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 5. BOMBKI 100% Pascal (bombki-perfect branch)
 
-- Main-body exit gotos: route body-end `jne`-over-`jmp` string
-  sites around the cross-unit claim into the dispatch-goto
-  form (the tail rewrites them to `Exit`; negative Error-124
-  cost). Needs the goto-suffix boundary on the body envelope.
 - Main-body word copies: wire the proven copy shape to a main
   caller (the 36F4 note records the shape; ~12 sites).
 - Main-body fused `je`-over dispatch heads (73CAh class, ~30

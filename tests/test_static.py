@@ -1648,11 +1648,11 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2248/515 since bare cross-piece calls render as Pascal
-    # (see _piece_call_span); 2236/551 before, when the main
-    # procedures rendered through the unit renderer (18 of 19
-    # spliced, whole shells included; _splice_pre_entry_unit_spans).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2248, 515)
+    # 2219/428 since body-end string gotos spell `Exit`
+    # (see the exit-goto routing in _body_items); 2248/515
+    # before, when bare cross-piece calls rendered as Pascal
+    # (see _piece_call_span).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2219, 428)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -2075,6 +2075,38 @@ def test_far_gotoif_pins_name_its_head(monkeypatch):
     with pytest.raises(_BlockedByFarGoto) as exc:
         _split_statements(items)
     assert exc.value.addrs == [0x1234]
+
+
+def test_probe_split_far_goto_pins_do_not_dissolve_with_spans(monkeypatch):
+    """The throwaway probe split never dissolves gotos on spanned inputs.
+
+    The combined probe split's verdict only matters for inputs
+    without located procedures (const-only pre-entries keep the
+    combined form); span-bearing inputs rebuild everything on
+    the piece path, so pinned cuts there must not dissolve
+    gotos the real per-group splits carry inside single parts.
+    Inputs without spans keep the raise (their multi-part
+    verdict needs the skip loop).
+    """
+    import importlib
+    R = importlib.import_module("tpdecomp.reconstruct")
+    real_split = R._split_statements
+    calls = []
+
+    def boom(items, progress=None, block_extra=0.0, cap=None):
+        calls.append(True)
+        if len(calls) == 1:
+            raise _BlockedByFarGoto([0xB385])
+        return real_split(items, progress, block_extra, cap)
+
+    monkeypatch.setattr(R, "_split_statements", boom)
+    data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    pre, body, _, _ = R._asm_groups_once(data)
+    assert pre and len(body) == 1
+    calls.clear()
+    monkeypatch.setattr(R, "_procedure_spans", lambda *a, **k: [])
+    with pytest.raises(_BlockedByFarGoto):
+        R._asm_groups_once(data)
 
 
 def test_body_word_stores_become_pascal_statements(bombki_text, bombki_analysis):
@@ -12772,8 +12804,10 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     cond_exits = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
                               line)]
-    # 16 since the unit renderer spells three more exit rows.
-    assert len(cond_exits) == 16
+    # 45 since body-end sites spell `Exit` too (16 pre-entry
+    # plus 29 main-body dispatch exits; see the exit-goto
+    # routing in _body_items).
+    assert len(cond_exits) == 45
     assert "G0564 <> 'CZLOWIEK' then goto L176C;" not in main
 
 
@@ -13451,9 +13485,10 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # 4F53h piece entry convert to real `call TPD_CODE_PREFIX_0A`
     # lines (the entry's dropped frame no longer hides the piece;
     # see _convert_cross_chunk's `starts`).
-    # 58 since the main procedures render through the unit
-    # renderer (the 6AE6 ladder converts there).
-    assert main.count("label in another asm statement") == 58
+    # 29 since the 29 body-end transfers spell `Exit` (see the
+    # exit-goto routing in _body_items); 58 before, when the main
+    # procedures rendered through the unit renderer.
+    assert main.count("label in another asm statement") == 29
     assert "        jmp LD6C0" in main.splitlines()
     assert "      jmp LF2D9" not in main.splitlines()
     assert "  L37DC:" in main.splitlines()

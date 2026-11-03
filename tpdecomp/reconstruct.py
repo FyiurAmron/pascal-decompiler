@@ -6268,8 +6268,20 @@ def _asm_groups_once(data: bytes,
     if progress is not None:
         progress(f"  groups: {len(pre_items)} pre-entry items, "
                  f"{len(body_items)} body")
-    groups = _split_statements(pre_items + body_items, progress,
-                               _BLOCK_EXTRA)
+    try:
+        groups = _split_statements(pre_items + body_items, progress,
+                                   _BLOCK_EXTRA)
+    except _BlockedByFarGoto:
+        # The probe split is throwaway for span-bearing inputs
+        # (the piece path below rebuilds pre_items and the body
+        # fresh): pinned cuts here must not dissolve gotos the
+        # real per-group splits carry inside single parts. Inputs
+        # without spans keep the raise: their multi-part verdict
+        # needs the skip loop.
+        if not (split.pre_entry
+                and _procedure_spans(split.pre_entry)):
+            raise
+        groups = [[], []]
     if len(groups) <= 1 and not (split.pre_entry
                                   and _procedure_spans(split.pre_entry)):
         return [], groups, {}, False
@@ -9128,6 +9140,22 @@ def _body_items(split: Split, labels: Dict[int, str],
                                 ok = False
                                 break
                     if ok:
+                        tail = split.body[n + sn] \
+                            if n + sn < len(split.body) else None
+                        if tail is not None and tail.mnemonic == "jmp" \
+                                and tail.raw[:1] == b"\xe9" \
+                                and len(tail.raw) == 3 \
+                                and not tail.reloc \
+                                and tail.branch_target == body_end \
+                                and starget == tail.end:
+                            # A body-end transfer (probes GOTOP in
+                            # probes/py/goto_probe.py and XG1/XG2 in
+                            # probes/py/exitgoto_probe.py): `if S =
+                            # 'lit' then Exit`, not the cross-unit
+                            # tail form - the dispatch-goto checks
+                            # below own it.
+                            ok = False
+                    if ok:
                         if_sites[first] = (
                             f"{sentry[0]} {scond} "
                             f"{_pas_string_literal(text)}",
@@ -9845,9 +9873,10 @@ def _body_items(split: Split, labels: Dict[int, str],
                 defs=(body_end,), refs=(body_end,),
                 plabel=True))
             # Only a suffix of the sites converts: TPC's Error
-            # 124 caps a statement part at 32759 units, and the
-            # tail from the first site to the label meters over
-            # the cap. Tails meter in the splitter's accounting
+            # 124 caps the body envelope (see _BODY_TARGET), and
+            # a tail from the first site to the label metering
+            # over it reverts to bytes. Tails meter in the
+            # splitter's accounting
             # (line costs plus one block charge per statement,
             # piece call, or Pascal label; the body-only label
             # index matches the splitter's combined one for
@@ -9905,7 +9934,12 @@ def _body_items(split: Split, labels: Dict[int, str],
                     if not cands:
                         break
                     cut = min(cands)
-                if meter[cut] <= _STMT_TARGET:
+                # The surviving suffix fits the body envelope (a
+                # single-part body carries every goto edge inside
+                # one part); a body that still splits dissolves
+                # the pinning gotos back to bytes instead (see
+                # _BlockedByFarGoto and goto_skip).
+                if meter[cut] <= _BODY_TARGET:
                     boundary = start
                     break
             for addr, gidx in sorted(

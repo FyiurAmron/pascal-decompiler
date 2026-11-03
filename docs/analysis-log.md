@@ -2643,6 +2643,32 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Body-end string gotos spell Exit; BOMBKI 83.8%
+
+Body-end `jcc`-over-`jmp` string sites bypass the
+cross-unit tail claim into the dispatch-goto form
+(vision docs/visions/vision_exitgoto.md; probes XG1/XG2
+in probes/py/exitgoto_probe.py pin string-cond `Exit`
+lowering to jcc-over-E9-to-epilogue on both
+toolchains): the tail declares the body-end label and
+the exit rewrite spells `Exit`, dropping it again. Two
+harness fixes carry the 29 sites. The goto-suffix
+boundary meters against the body envelope (a single-part
+body carries every edge inside one part; a body that
+still splits dissolves pinning gotos through the
+designed goto_skip loop). And the throwaway combined
+probe split no longer dissolves gotos on span-bearing
+inputs: its verdict is foregone there (the piece path
+rebuilds everything fresh), so pinned cuts raised
+poison _BlockedByFarGoto that rebuilt the body raw -
+found as 29 `call TPDR` regressions plus a 266-line
+pool injection from the extra trailing piece the kept
+records cut. Measured: (2248, 515) -> (2219, 428), 29
+sites; body metric 36286 -> 35868, true headroom 21 ->
+54 nop-lines; both ledgers hold 0 diffs, DIGIWARR
+identical, suite 512 green. Smoke `--only-main` 5.3s
+(no slowdown).
+
 ## 2026-11-03 - Bare piece calls render as Pascal; BOMBKI 81.4%
 
 A bare near call to a spliced piece's span start renders
