@@ -12411,6 +12411,24 @@ def test_helper_shapes_bombki_system():
     assert helper_shape(b"\x90", 0) is None
 
 
+def test_helper_shapes_kept_system_untyped_close():
+    """Untyped-file Close core fingerprinted in the kept System.
+
+    Probe CLS1/CLS2 in probes/py/close_probe.py: the same
+    entry skeleton links into stock 7.0 and 7.01 Systems
+    with only the relative-call displacement moving, so the
+    masked window names the kept copy too. The row stays
+    dormant until untyped file variables are modeled (no
+    `Close(` renders today).
+    """
+    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    system = parse_mz(data).image[0x1A34 * 16:0x1C02 * 16]
+    found = shape_offsets(system)
+    assert found[0xA96].name == "file_close"
+    assert found[0xA96].pops == 4 and found[0xA96].framed
+    assert found[0x621].name == "file_close"
+
+
 def test_helper_shapes_survive_small_fixtures():
     """5 catalogued bodies verify in tiny tp70 programs."""
     from tpdecomp.helpers import shape_offsets

@@ -27,7 +27,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       far_slot_ptr_load, far_slot_random, far_slot_store,
                       far_slot_write_group,
                       bytefed_cond, call_with_args, check_then_body,
-                      close_call, delete_call, trivial_call,
+                      close_call, close_call_unchecked, delete_call,
+                      trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
                       len_cond, les_ptr_load, lea_str_arm, lea_str_assign,
                       local_cmp_cond, long_arith_assign, long_cond,
@@ -7900,6 +7901,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_close(pos):
         first = instructions[pos]
         hit = close_call(instructions, pos, ctx.helpers)
+        if hit is None:
+            hit = close_call_unchecked(instructions, pos, ctx.helpers)
         if hit is None:
             return "next"
         file_off, byte_length = hit

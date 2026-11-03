@@ -8827,6 +8827,44 @@ def close_call(insns: List[Insn], index: int,
     return file_off, length
 
 
+def close_call_unchecked(insns: List[Insn], index: int,
+                         helpers: Dict[int, HelperShape]
+                         ) -> Optional[Tuple[int, int]]:
+    """(file offset, byte length) for `Close(f)` under {$I-}, else None.
+
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    argument sequence a `Close(f)` call compiles to without
+    I/O checking (probe CLS1 in probes/py/close_probe.py:
+    file setup plus the close core, no trailing check - an
+    explicit `IOResult` test, when present, converts as its own
+    statement):
+
+        mov di, file ; push ds ; push di
+        call far Close core
+
+    The helper is matched by fingerprint (see helpers.py), not by
+    offset, since System offsets move per program. The far call
+    carries a relocated segment word (the loader rewrites it),
+    but the argument setup is plain code, so a relocated
+    instruction there means the bytes are not this shape.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, skip = file_arm
+    if index + skip + 1 > len(insns):
+        return None
+    call = insns[index + skip]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "file_close":
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:index + skip + 1])
+    return file_off, length
+
+
 def randomize_call(insns: List[Insn], index: int,
                    helpers: Dict[int, HelperShape]
                    ) -> Optional[int]:

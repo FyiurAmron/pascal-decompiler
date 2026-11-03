@@ -215,6 +215,13 @@ _SHAPES_MASKED = [
     ("33c087060000cb000000000000000000",
      "ffffffff0000ff000000000000000000", "ioresult", 0, False,
      "IOResult read-and-clear core: returns InOutRes, resets it"),
+    # Only the relative-call displacement moves per link (probe
+    # CLS1/CLS2 in probes/py/close_probe.py: the same skeleton
+    # in 7.0 and 7.01 links).
+    ("8bdc36c47f04e800007517268b1d83fb",
+     "ffffffffffffff0000ffffffffffffff", "file_close", 4, True,
+     "Close(f) untyped-file core: checks the open magic,"
+     " DOS-closes, marks closed"),
     # Linked bytes: C2 where stock has 3C (same InOutRes
     # move); the closer's worker call sits past the window
     # either way.

@@ -2538,6 +2538,27 @@ BOMBKI byte-perfect holds, no publication fires outside
 this bundle. Leftovers: 174C's same-unit near error
 calls, 0176's 2 db-wrapped jumps, the file-op cores.
 
+## 2026-11-03 - Untyped Close fingerprinted; row waits on file vars
+
+The 17 kept-System 0xA96 calls are `Close(f)` on untyped
+files (`Reset(f, 1)` below them; DOS 3Eh plus open-magic
+clear plus `retf 4`, no flush): probe CLS1/CLS2 in
+probes/py/close_probe.py stock-confirms the entry
+skeleton on both toolchains and pins the `{$I-}`
+armless-check shape, so a masked fingerprint names it
+`file_close` next to the stock dispatcher and
+`close_call_unchecked` plus the `attempt_close` fallback
+match the shape. The row stays dormant: the file variable
+sits in pad (untyped `file` cells are not modeled -
+`_text_file_name` only knows kind "text"), so naming
+aborts and the sites pool as BASM exactly as before.
+Landing it dormant is deliberate and verified neutral
+(same 27/36/0 ledger, all `--only-main` identical, suite
+497): the next unit is untyped file-var modeling
+(evidence from untyped arms, 128-byte frame/global
+carve, `file` decl, naming), which fires Close plus the
+Assign/Reset/Rewrite/Seek/BlockRead arms behind it.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins
