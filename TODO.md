@@ -157,20 +157,18 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 5. BOMBKI 100% Pascal (bombki-perfect branch)
 
-- Main-body misc leftovers after the dispatch folds: byte
-  store, cbw-compare, computed compares (each needs a vision
-  plus a probe first).
-- Main-body fused `je`-over dispatch heads (73CAh class, ~30
-  sites): accept the over form in the main `consider()` path
-  with exit-tolerant bodies (leaving jumps only to the body
-  end); the nested-walk misnesting from 2026-10-18 stays the
-  risk to re-prove.
-- Main-body arithmetic/long-if/byte leftovers and the mid-body
-  E9 inversion folds (no new Pascal labels: each costs ~10.6
-  true units against ~180 units of measured headroom).
-- Pre-entry leftovers: 36F4 span (parked, needs unit-side
-  arithmetic/read/call coverage), targeted gotos, shortenable
-  E9 sites (need a `goto`-emits-E9 probe verdict first).
+- Main-body db transfers: 8 E9 (8C class), 2 E9 (53 class),
+  2 more E9, 1 E9 (95 class), 4 EB, 2 Jcc tails - inversion
+  folds (no new labels) or budgeted gotos.
+- Main-body long compares (3 sites): needs a main LongInt
+  if caller (check long_cond).
+- Main-body misc: byte store, cbw-compare, 2 computed
+  compares (each needs a vision plus a probe first).
+- Parked dispatch: 3 nested small heads (new-label gotos or
+  wider folds), 1 backward loop-back (repeat exit or
+  backward goto).
+- Pre-entry leftovers (free of body budget): 36F4 pair,
+  jge-goto, word copy, 2 db E9, add+inc+inc expr.
 
 ## Future work (parked)
 

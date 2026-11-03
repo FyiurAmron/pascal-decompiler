@@ -1689,12 +1689,13 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2231/354 since the main body converts multi-op
-    # expression stores and Integer divides (see the expr arm
-    # in attempt_arith and attempt_word_div); 2227/380 before,
-    # when the main body converted plain word copies (see the
-    # word_copy arm in attempt_arith).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2231, 354)
+    # 2272/162 since the main body folds fused je-over
+    # dispatch heads with exit-tolerant bodies (see consider
+    # and check_then_body); 2231/354 before, when the main
+    # body converted multi-op expression stores and Integer
+    # divides (see the expr arm in attempt_arith and
+    # attempt_word_div).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2272, 162)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -12960,8 +12961,8 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     # (structured otherwise; it renders the five-way header).
     assert cond_gotos == [
         "    if G0564 <> 'POL-ELF' then goto L16FE;",
-        "    if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;",
-        "    if G0564 <> 'UZYJ SCROLL POWROT' then goto LF2D9;",
+        "      if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;",
+        "      if G0564 <> 'UZYJ SCROLL POWROT' then goto LF2D9;",
     ]
     cond_exits = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
@@ -13579,14 +13580,38 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"G[0-9A-F]{4} [<>=]+ "
                              r"G[0-9A-F]{4}", line))
               for line in if_lines)
-    # 303 since the main procedures render through the unit
-    # renderer, which structures more numeric ifs.
-    assert const == 303
+    # 335 since the main body folds fused je-over dispatch
+    # heads (32 new const conditions, exit-tolerant bodies);
+    # 303 before, when the main procedures rendered through
+    # the unit renderer.
+    assert const == 335
     assert var == 36
     assert "  if G005A = 14 then" in main
     assert "  if G019C > 0 then" in main
     assert "  if G019E < 7 then" in main
     assert "  if G0688 <> 0 then" in main
+
+
+def test_body_dispatch_rooms_fold(bombki_bundle):
+    """Fused je-over dispatch heads fold into room ifs.
+
+    Thirty-two far heads convert (probe COND1 in
+    probes/py/cond1_probe.py; bodies tolerate early exits
+    but no other leaving jump, see check_then_body): the
+    main label list shrinks to the four survivors (the
+    loop-back target, the shared LD6C0, and two goto
+    targets), e.g. room 14 reads structured. Three nested
+    small heads (jumps past their own ends) and the
+    backward loop-back transfer stay BASM - open work,
+    pinned here.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "label LB0F0, LD6C0, LF29B, LF2D9;" in main.splitlines()
+    assert "  if G01D6 = 14 then begin" in main.splitlines()
+    assert "  if G01D6 = 101 then begin" in main.splitlines()
+    assert main.count("cmp word ptr [1D2h], 0") == 3
+    assert "    cmp word ptr [1D6h], 0C1h" in main.splitlines()
+    assert "    jmp LB0F0" in main.splitlines()
 
 
 def test_body_repeat_loops_emit(bombki_bundle):
@@ -13647,11 +13672,12 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # 4F53h piece entry convert to real `call TPD_CODE_PREFIX_0A`
     # lines (the entry's dropped frame no longer hides the piece;
     # see _convert_cross_chunk's `starts`).
-    # 29 since the 29 body-end transfers spell `Exit` (see the
-    # exit-goto routing in _body_items); 58 before, when the main
-    # procedures rendered through the unit renderer.
-    assert main.count("label in another asm statement") == 29
-    assert "        jmp LD6C0" in main.splitlines()
+    # 19 since dispatch-room folds dissolve their heads'
+    # transfers (24 rooms plus 6 small ifs, exit-tolerant
+    # bodies); 29 before, when the 29 body-end transfers
+    # spelled `Exit` (see the exit-goto routing in _body_items).
+    assert main.count("label in another asm statement") == 19
+    assert "          jmp LD6C0" in main.splitlines()
     assert "      jmp LF2D9" not in main.splitlines()
     assert "  L37DC:" in main.splitlines()
     assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()

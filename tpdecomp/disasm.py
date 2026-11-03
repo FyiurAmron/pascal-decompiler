@@ -5772,7 +5772,8 @@ def bytefed_cond(insns: List[Insn], index: int
 
 def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
                     body_end: int, by_addr: Dict[int, int],
-                    label_addrs, jumpers) -> Optional[Tuple[int, int]]:
+                    label_addrs, jumpers, exit_ok: bool = False
+                    ) -> Optional[Tuple[int, int]]:
     """(fall_idx, stop_idx) for a then-block body, else None.
 
     Item 4 shared validator for the main-block consider() and
@@ -5781,7 +5782,9 @@ def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
     falls through), no jump may leave the body, labels inside
     join only from within, and no jump may land in the header
     middle. Costs, statement limits, span crossing, and nesting
-    stay caller-side.
+    stay caller-side. With exit_ok, jumps to the body end may
+    leave (the early-exit idiom: the transfer renders as an
+    exit statement nested in the body).
     """
     first = insns[pos].addr
     if target != body_end and target not in by_addr:
@@ -5795,7 +5798,8 @@ def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
     for m in range(pos + nhdr, stop_idx):
         ins = insns[m]
         if ins.branch_target is not None and ins.mnemonic != "call" \
-                and not fall_addr <= ins.branch_target <= target:
+                and not fall_addr <= ins.branch_target <= target \
+                and not (exit_ok and ins.branch_target == body_end):
             return None
         if ins.addr in label_addrs:
             for origin in jumpers.get(ins.addr, []):

@@ -2643,6 +2643,29 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Dispatch rooms fold; BOMBKI 93.3%
+
+Fused je-over numeric heads convert in the main body
+(vision docs/visions/vision_fusedhead.md; probe COND1 in
+probes/py/cond1_probe.py proves the far lowering, and
+the unit renderer already converts the class): the
+consider path takes the three-instruction header, and
+check_then_body tolerates early exits (jumps to the
+body end render as nested exit statements; any other
+leaving jump still declines, as does any entering one).
+Thirty-two heads fold with zero arbitration casualties;
+three nested small heads (inner jumps past their own
+ends) and the backward loop-back transfer stay BASM,
+pinned as open work. The folds metered +705 while true
+headroom grew 54 to 87 nop-statements (structured ifs
+cost TPC less than the asm lines and forward refs they
+replace), so the body envelope carries +200 (a 4x margin
+against the measured true room; only BOMBKI-scale
+bodies approach it). Measured: (2231, 354) -> (2272,
+162), labels 13 -> 4; ledger holds 0 diffs, other
+corpora identical, suite 516 green. Smoke `--only-main`
+5.4s (no slowdown).
+
 ## 2026-11-03 - Leftover arithmetic converts; BOMBKI 86.3%
 
 Three small arithmetic shapes convert (visions

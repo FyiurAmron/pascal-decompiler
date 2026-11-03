@@ -4815,12 +4815,19 @@ _STMT_TARGET = 32700.0
 # merged body metering ~35.6k put its true cost at ~31.8k against
 # the 32.76k envelope (findings in docs/analysis-log.md), so the
 # envelope sits at 32700 * 35.6 / 31.8
-# ~= 36600 for this content. Below the cap the split is
+# ~= 36600 for this content. Far-if content over-charges further:
+# folding 24 dispatch rooms metered +705 while true headroom grew
+# 54 to 87 nop-statements (the structured ifs cost TPC less than
+# the asm lines and forward refs they replace), so the envelope
+# carries +200 more for this content class. The raise exposes at
+# most ~180 true units (~21 nop-statements at the calibrated
+# rate) against 87 measured, a 4x margin; only huge
+# bodies approach either cap. Below the cap the split is
 # artifactual: two body parts hoist the literal pool once each and
 # repeat its records, shifting every body reference that follows.
 # Content far past the measured envelope still splits, and the
 # bundle gate keeps the last word either way.
-_BODY_TARGET = 36600.0
+_BODY_TARGET = 36800.0
 
 # Charges beyond the byte and per-line terms _Line documents, measured
 # with TPC 7.0 probes (build/tmp/stmtmetric[234]_probe.py, findings in
@@ -9010,7 +9017,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             first = split.body[n].addr
             scoped = check_then_body(split.body, n, nhdr, target,
                                      body_end, addr_index, label_view,
-                                     jumpers)
+                                     jumpers, exit_ok=True)
             if scoped is None:
                 return
             fall_idx, stop_idx = scoped
@@ -9032,7 +9039,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             first = split.body[n].addr
             scoped = check_then_body(split.body, n, nhdr, target,
                                      body_end, addr_index, labels,
-                                     jumpers)
+                                     jumpers, exit_ok=True)
             if scoped is None:
                 return
             fall_idx, stop_idx = scoped
@@ -9333,7 +9340,13 @@ def _body_items(split: Split, labels: Dict[int, str],
                          starget, slen, sn)
                 continue
             form, a, b, is_imm, width, jcc, target, length = got
-            nhdr = 2 if form == "mem" else 4 if form == "breg" else 3
+            # The je-over far form (probe COND1 in
+            # probes/py/cond1_probe.py) heads three
+            # instructions (cmp, je, transfer).
+            if jcc == "je-over":
+                nhdr = 3
+            else:
+                nhdr = 2 if form == "mem" else 4 if form == "breg" else 3
             if n + nhdr > len(split.body):
                 continue
             cond = if_cond_text(got, var_names)
