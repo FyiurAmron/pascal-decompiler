@@ -158,12 +158,13 @@ Behavior should be documented in: `docs/implemented-features.md`.
 ### 5. BOMBKI 100% Pascal (bombki-perfect branch)
 
 - Main-body db transfers: 8 E9 (8C class), 2 E9 (53 class),
-  2 more E9, 1 E9 (95 class), 4 EB, 2 Jcc tails - inversion
-  folds (no new labels) or budgeted gotos.
+  2 more E9, 1 E9 (95 class), 4 EB, 2 Jcc tails - parked:
+  the cross-unit tail tightening that inverts them
+  cascades the part split (PREFIX_13 re-homing, System
+  demotion flip, 21512 diffs); needs split-stable
+  and-fusion plus MID-label adjacency first.
 - Main-body misc: cbw-compare, 2 computed compares
   (each needs a vision plus a probe first).
-- Parked dispatch: 1 backward loop-back (repeat exit or
-  backward goto).
 - Pre-entry leftovers (free of body budget): 36F4 pair,
   jge-goto, word copy, 2 db E9.
 

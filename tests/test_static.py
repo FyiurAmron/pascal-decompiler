@@ -1689,12 +1689,12 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2287/98 since the main body folds far if/else
-    # (consider_else over the je-over transfer-as-else
-    # start); 2278/125 before, when the main body folded
-    # LongInt ifs plus inc/dec expression tails and
-    # empty-string clears.
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2287, 98)
+    # 2288/92 since the main loop closes with a far
+    # repeat exit (the quarter-span cap exempts
+    # body-end exits); 2287/98 before, when the main
+    # body folded far if/else (consider_else over the
+    # je-over transfer-as-else start).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2288, 92)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -8714,8 +8714,12 @@ def test_repeat_end_shapes(bombki_analysis):
         return disassemble(bytes.fromhex(hexbytes), 0, set())
 
     call = at("9a 08 03 1e 00 08 c0 74 f0")
-    assert repeat_bool_end(call, 0) == (0x1E, 0x308, -7, 9)
+    assert repeat_bool_end(call, 0) == (0x1E, 0x308, -7, 9, "je")
     assert repeat_bool_end(call, 1) is None
+    # Negated exit: `until not KeyPressed` closes with
+    # `jne`-back (probe REP2).
+    ncall = at("9a 08 03 1e 00 08 c0 75 f0")
+    assert repeat_bool_end(ncall, 0) == (0x1E, 0x308, -7, 9, "jne")
     end = at("83 3e 52 00 0a 75 03 e9 00 fe")
     assert repeat_cond_end(end, 0) == \
         ("mem", 0x52, 0x0A, 1, "jne", -0x1F6, 0x0A, 10)
@@ -8752,7 +8756,7 @@ def test_repeat_end_shapes(bombki_analysis):
     assert repeat_cond_end(body, idx[0xE421]) == \
         ("mem", 0x1D6, 0x18, 1, "jne", 0xE304, 0xE42B, 10)
     assert repeat_bool_end(body, idx[0xEF5B]) == \
-        (0x1C0F, 0x308, 0xEF02, 9)
+        (0x1C0F, 0x308, 0xEF02, 9, "je")
     from collections import Counter
     found = Counter()
     for n in range(len(body)):
@@ -10411,15 +10415,16 @@ def test_repeat_cond_text_shared():
 
 
 def test_repeat_bool_far_end_shape():
-    """Far boolean repeat exit: jne-over plus backward jmp.
+    """Far boolean repeat exit: over-jump plus backward jmp.
 
     Probe REPEATFAR in probes/py/repeatfar_probe.py proves a
     body past the short-jump range closes `repeat..until` with
     `jne`-over plus near `jmp`-back (the 1BC4 tune loop at
-    0x498) - the short repeat (`je`-back, see repeat_bool_end)
+    0x498); probe RPTFARNE pins the `je`-over mirror (`until
+    not`). The short repeat (`je`-back, see repeat_bool_end)
     and while-break (trampoline) match neither. Only the
     backward near form converts; a shortenable E9, a non-over
-    jne, or a forward jmp stays bytes, as does anything but
+    jump, or a forward jmp stays bytes, as does anything but
     the exact test bytes.
     """
     from tpdecomp.disasm import disassemble, repeat_bool_far_end
@@ -10428,12 +10433,18 @@ def test_repeat_bool_far_end_shape():
     code = bytes(parse_mz(data).image[0x1BC4 * 16:0x1BC4 * 16 + 0x500])
     insns = disassemble(code, 0, set())
     pos = next(n for n, i in enumerate(insns) if i.addr == 0x498)
-    assert repeat_bool_far_end(insns, pos) == (0x1C0F, 0x308, 0x3C8, 12)
-    # Not the shape: je instead of jne, jne missing over,
+    assert repeat_bool_far_end(insns, pos) == \
+        (0x1C0F, 0x308, 0x3C8, 12, "jne")
+    # Not the shape: je missing over, jne missing over,
     # forward jmp, shortenable E9, wrong test bytes.
     base = [i.raw for i in insns[pos:pos + 4]]
     assert repeat_bool_far_end(list(disassemble(
         base[0] + b"\x08\xc0\x74\x02" + base[3], 0, set())), 0) is None
+    # Negated mirror: `je`-over landing past the jmp exits
+    # negated (probe RPTFARNE).
+    assert repeat_bool_far_end(list(disassemble(
+        base[0] + b"\x08\xc0\x74\x03\xe9\x70\xff", 0x200, set())),
+        0)[4] == "je"
     assert repeat_bool_far_end(list(disassemble(
         base[0] + b"\x08\xc0\x75\x05" + base[3], 0, set())), 0) is None
     assert repeat_bool_far_end(list(disassemble(
@@ -11689,7 +11700,8 @@ def test_no_multi_test_until_in_main(
     assert untils == ["until (G0C36 = 'm') or (G0C36 = 'k');",
                       "until KeyPressed;",
                       "until (L1290 = L778) or (L1290 = L1034);",
-                      "until (L1290 = L778) or (L1290 = L1034);"]
+                      "until (L1290 = L778) or (L1290 = L1034);",
+                      "until G02FA = 5;"]
 
 
 def test_body_unit_calls_become_pascal_statements(bombki_bundle):
@@ -13054,8 +13066,8 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     # (structured otherwise; it renders the five-way header).
     assert cond_gotos == [
         "    if G0564 <> 'POL-ELF' then goto L16FE;",
-        "      if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;",
-        "      if G0564 <> 'UZYJ SCROLL POWROT' then goto LF2D9;",
+        "        if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;",
+        "        if G0564 <> 'UZYJ SCROLL POWROT' then goto LF2D9;",
     ]
     cond_exits = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
@@ -13691,18 +13703,19 @@ def test_body_dispatch_rooms_fold(bombki_bundle):
     Thirty-two far heads convert (probe COND1 in
     probes/py/cond1_probe.py; bodies tolerate early exits
     but no other leaving jump, see check_then_body): the
-    main label list shrinks to the four survivors (the
-    loop-back target, the shared LD6C0, and two goto
-    targets), e.g. room 14 reads structured. The three
+    main label list shrinks to the three survivors (the
+    shared LD6C0 and two goto targets; the loop-back
+    target left with the repeat fold), e.g. room 14 reads
+    structured. The three
     nested small heads convert as far if/else (probes
     IE4/IE5 in probes/py/ifelse_probe.py); the backward
     loop-back transfer stays BASM - open work, pinned
     here.
     """
     main = bombki_bundle["BOMBKI.PAS"]
-    assert "label LB0F0, LD6C0, LF29B, LF2D9;" in main.splitlines()
-    assert "  if G01D6 = 14 then begin" in main.splitlines()
-    assert "  if G01D6 = 101 then begin" in main.splitlines()
+    assert "label LD6C0, LF29B, LF2D9;" in main.splitlines()
+    assert "    if G01D6 = 14 then begin" in main.splitlines()
+    assert "    if G01D6 = 101 then begin" in main.splitlines()
     assert main.count("cmp word ptr [1D2h], 0") == 0
     # Three main-body if/else plus one pre-existing unit
     # else each (see test_main_body_ifelse_render).
@@ -13722,10 +13735,8 @@ def test_main_body_ifelse_render(bombki_bundle):
     elide, see _elide_begin_end).
     """
     main = bombki_bundle["BOMBKI.PAS"]
-    assert main.count("        if G01D2 = 0 then begin") == 3
-    assert main.count("        end else begin") == 3
-    assert "    cmp word ptr [1D6h], 0C1h" in main.splitlines()
-    assert "    jmp LB0F0" in main.splitlines()
+    assert main.count("          if G01D2 = 0 then begin") == 3
+    assert main.count("          end else begin") == 3
 
 
 def test_body_repeat_loops_emit(bombki_bundle):
@@ -13734,24 +13745,28 @@ def test_body_repeat_loops_emit(bombki_bundle):
     Twenty-nine numeric exits plus the KeyPressed boolean
     convert (exit taken-meaning kept, no inversion); bodies mix
     converted statements and assembly sequentially, program-exit
-    gotos included (probe GOUT2). The whole-body loop stays
-    BASM - its range would pin the split - as does any loop
-    reaching past its outer.
+    gotos included (probe GOUT2). The whole-body loop closes
+    with a far repeat exit (the quarter-span cap exempts
+    body-end exits; the range dissolves back to bytes on
+    split retry, see _BlockedByFarGoto). Loops reaching
+    past their outer stay BASM.
     """
     import re
     from tpdecomp.project import reconstruct_bundle
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
-    # 46 since the main procedures render through the unit renderer.
+    # 47 since the main loop closes (the body-end far exit);
+    # 46 before, when the main procedures rendered through
+    # the unit renderer.
     assert sum(1 for line in main.splitlines()
-               if line.strip() == "repeat") == 46
+               if line.strip() == "repeat") == 47
     untils = [line.strip() for line in main.splitlines()
               if line.strip().startswith("until ")]
-    assert len(untils) == 46
+    assert len(untils) == 47
     assert "until G01D6 <> 24;" in untils
+    assert "until G01D6 = 193;" in untils
     assert "until KeyPressed;" in untils
-    assert not [line for line in untils if "193" in line]
 
 
 def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
@@ -13796,16 +13811,15 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # The far-gt fold took the two severed-pair `jmp LD6C0`
     # lines with its header; the guard goto and the label
     # stay.
-    assert "      LD6C0:" in main.splitlines()
-    assert "      if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;" \
+    assert "        LD6C0:" in main.splitlines()
+    assert "        if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;" \
         in main.splitlines()
     assert "      jmp LF2D9" not in main.splitlines()
     assert "  L37DC:" in main.splitlines()
-    assert "  TPD_CODE_PREFIX_0B;" in main.splitlines()
-    # The body start carries a Pascal label now: an asm line
-    # jumps back to it (`jmp LB0F0` inside the body's first asm
-    # block), so the label joins the declaration list.
-    assert "  LB0F0:" in main.splitlines()
+    assert "    TPD_CODE_PREFIX_0B;" in main.splitlines()
+    # The loop-back folded into the main repeat, so LB0F0
+    # left the label list with its asm block.
+    assert "LB0F0" not in main
     assert "    @L37DC:" not in main
     # The eight calls into the 4F53h piece entry used to fall to
     # data (the entry's frame drop hid the span start), then to

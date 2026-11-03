@@ -8284,19 +8284,21 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         got = repeat_bool_far_end(instructions, pos)
         if got is None:
             return "next"
-        seg, off, top, byte_length = got
+        seg, off, top, byte_length, bjcc = got
         stop = take(pos, byte_length)
         # A far boolean repeat exit (`repeat body until
         # <bool>`, probe REPEATFAR in
         # probes/py/repeatfar_probe.py): the boolean name
         # resolves from the call address (never matched by
         # name) - anything else falls through to the plain
-        # call below.
+        # call below. The over-jump exits the loop, so the
+        # `je` mirror (probe RPTFARNE) exits negated.
         name = boolean_call(ctx.sigs, seg, off)
         if stop is not None and name is not None \
                 and loop_ok(top, pos,
                             instructions[stop - 1].end):
-            statement = f"  until {name};"
+            cond = name if bjcc == "jne" else f"not {name}"
+            statement = f"  until {cond};"
             consumed.update(range(pos, stop))
             found.repeats[first.addr] = (
                 top, instructions[stop - 1].end, statement)

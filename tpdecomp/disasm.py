@@ -4649,21 +4649,24 @@ def dword_copy(insns: List[Insn], index: int
 
 
 def repeat_bool_end(insns: List[Insn], index: int
-                    ) -> Optional[Tuple[int, int, int, int]]:
-    """(call segment, call offset, loop top, byte length) for boolean loops.
+                    ) -> Optional[Tuple[int, int, int, int, str]]:
+    """(call segment, call offset, loop top, byte length, jcc).
 
     Item 4 statement catalog. The shape is a boolean-valued far
     call tested inline with a backward conditional jump (probe
     REP1 in probes/py/rep1_probe.py: `repeat ... until
-    KeyPressed` is exactly `call`, `or al, al`, `je`-back):
+    KeyPressed` is exactly `call`, `or al, al`, `je`-back;
+    probe REP2: `until not KeyPressed` and `until KeyPressed
+    = False` both close with `jne`-back):
 
         lcall seg:off ; or al, al ; je top
+        lcall seg:off ; or al, al ; jne top
 
     The call carries a relocated segment word, so the caller
     resolves the entry name (KeyPressed here - the only observed
-    and probed boolean loop) instead of the offset. `test al,
-    al` and forward or taken-unequal forms stay bytes: the one
-    observed site shows `or` plus `je`-back.
+    boolean loop) instead of the offset, negating for `jne`.
+    `test al, al` stays bytes: no source in the REP2 battery
+    emits it.
     """
     if index + 3 > len(insns):
         return None
@@ -4672,7 +4675,8 @@ def repeat_bool_end(insns: List[Insn], index: int
         return None
     if test.reloc or test.raw != b"\x08\xc0":
         return None
-    if jump.reloc or jump.mnemonic != "je" or len(jump.raw) != 2:
+    if jump.reloc or jump.mnemonic not in ("je", "jne") \
+            or len(jump.raw) != 2:
         return None
     # Backward only: the decoded target wraps unsigned, so read
     # the displacement signed straight off the raw byte.
@@ -4681,12 +4685,12 @@ def repeat_bool_end(insns: List[Insn], index: int
         return None
     seg, off = call.far_call
     length = len(call.raw) + len(test.raw) + len(jump.raw)
-    return seg, off, jump.addr + 2 + disp, length
+    return seg, off, jump.addr + 2 + disp, length, jump.mnemonic or ""
 
 
 def repeat_bool_far_end(insns: List[Insn], index: int
-                        ) -> Optional[Tuple[int, int, int, int]]:
-    """(call segment, call offset, loop top, byte length) for far loops.
+                        ) -> Optional[Tuple[int, int, int, int, str]]:
+    """(call segment, call offset, loop top, byte length, jcc).
 
     Item 5 follow-up. The shape is the exit test of a `repeat
     body until cond` loop with a far body and a boolean-valued
@@ -4694,16 +4698,18 @@ def repeat_bool_far_end(insns: List[Insn], index: int
     a body past the short-jump range cannot close with short
     `je`-back, so the exit jumps forward over a near back-jump
     - which is always short, since it only clears the
-    transfer):
+    transfer; probe RPTFARNE pins the negated mirror):
 
         lcall seg:off ; or al, al ; jne exit ; jmp top
+        lcall seg:off ; or al, al ; je exit ; jmp top
 
     (Near bodies test inline with a backward jump instead - see
     repeat_bool_end.) The call carries a relocated segment
     word, so the caller resolves the entry name (KeyPressed
     here - the only observed boolean loop) instead of the
-    offset. A shortenable E9 (which TPC would close short) or
-    any other layout stays bytes.
+    offset, negating for the `je`-over mirror. A shortenable
+    E9 (which TPC would close short) or any other layout
+    stays bytes.
     """
     if index + 4 > len(insns):
         return None
@@ -4712,8 +4718,8 @@ def repeat_bool_far_end(insns: List[Insn], index: int
         return None
     if test.reloc or test.raw != b"\x08\xc0":
         return None
-    if over.reloc or over.mnemonic != "jne" or len(over.raw) != 2 \
-            or over.branch_target is None:
+    if over.reloc or over.mnemonic not in ("jne", "je") \
+            or len(over.raw) != 2 or over.branch_target is None:
         return None
     if back.reloc or back.mnemonic != "jmp" or back.raw[:1] != b"\xe9" \
             or len(back.raw) != 3 or back.branch_target is None:
@@ -4727,7 +4733,7 @@ def repeat_bool_far_end(insns: List[Insn], index: int
     seg, off = call.far_call
     length = len(call.raw) + len(test.raw) \
         + len(over.raw) + len(back.raw)
-    return seg, off, back.branch_target, length
+    return seg, off, back.branch_target, length, over.mnemonic or ""
 
 
 def repeat_cond_text(entry: Optional[Tuple[str, str]], width: int,

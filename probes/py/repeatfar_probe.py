@@ -36,34 +36,55 @@ begin
   P;
 end.
 """
+RPTFARNE = f"""program RPTFARNE;
+uses Crt;
+var
+  W: Word;
+procedure P; far;
+begin
+  repeat
+{PADS}
+  until not KeyPressed;
+  NoSound;
+end;
+begin
+  P;
+end.
+"""
 
-out = dosbox.compile_all("7.01", {"RPTFAR": RPTFAR}, timeout=600)
-exe = out.get("RPTFAR.EXE")
-if exe is None:
-    log = out.get("RPTFAR.LOG", b"").decode("latin1", "replace")
-    print("REJECTED", [line.strip() for line in log.splitlines()
-                       if "Error" in line][:2] or log[-300:])
-    raise SystemExit(1)
-mz = parse_mz(exe)
-lo, hi = main_segment(mz)
-code = bytes(mz.image[lo:hi])
-insns = disassemble(code, 0, set())
-kinds = [ins.mnemonic for ins in insns]
-# `call; or al, al; jne over (short); jmp back (near)`.
-for at in range(len(insns) - 4):
-    if kinds[at:at + 4] == ["lcall", "or", "jne", "jmp"]:
-        over, back = insns[at + 2], insns[at + 3]
-        assert over.branch_target == back.end, \
-            f"jne does not land past the jmp: {over.text}"
-        assert back.branch_target is not None \
-            and back.branch_target < back.addr, "jmp must go back"
-        assert len(over.raw) == 2 and over.raw[:1] == b"\x75", \
-            f"exit not short jne: {over.raw.hex()}"
-        assert back.raw[:1] == b"\xe9", \
-            f"back jump not near: {back.raw.hex()}"
-        print(f"exit: {over.text} | back: {back.text}")
-        print("RPTFAR green")
-        break
-else:
-    print("no lcall/or/jne/jmp shape in probe")
-    raise SystemExit(1)
+out = dosbox.compile_all("7.01", {"RPTFAR": RPTFAR, "RPTFARNE": RPTFARNE},
+                         timeout=600)
+for _prog, _over in (("RPTFAR", "jne"), ("RPTFARNE", "je")):
+    exe = out.get(_prog + ".EXE")
+    if exe is None:
+        log = out.get(_prog + ".LOG", b"").decode("latin1", "replace")
+        print("REJECTED", [line.strip() for line in log.splitlines()
+                           if "Error" in line][:2] or log[-300:])
+        raise SystemExit(1)
+    mz = parse_mz(exe)
+    lo, hi = main_segment(mz)
+    code = bytes(mz.image[lo:hi])
+    insns = disassemble(code, 0, set())
+    kinds = [ins.mnemonic for ins in insns]
+    # `call; or al, al; jcc over (short); jmp back (near)`.
+    want = ["lcall", "or", _over, "jmp"]
+    for at in range(len(insns) - 4):
+        if kinds[at:at + 4] == want:
+            over, back = insns[at + 2], insns[at + 3]
+            assert over.branch_target == back.end, \
+                f"{_over} does not land past the jmp: {over.text}"
+            assert back.branch_target is not None \
+                and back.branch_target < back.addr, "jmp must go back"
+            assert len(over.raw) == 2, \
+                f"exit not short: {over.raw.hex()}"
+            assert back.raw[:1] == b"\xe9", \
+                f"back jump not near: {back.raw.hex()}"
+            from tpdecomp.disasm import repeat_bool_far_end
+            got = repeat_bool_far_end(insns, at)
+            assert got is not None and got[4] == _over, got
+            print(f"exit: {over.text} | back: {back.text}")
+            print(f"{_prog} green")
+            break
+    else:
+        print(f"no lcall/or/{_over}/jmp shape in probe")
+        raise SystemExit(1)

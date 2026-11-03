@@ -5919,7 +5919,8 @@ def _asm_groups(data: bytes,
     Converted far jumps pin the split (see _BlockedByFarGoto):
     the body is rebuilt with the pinning heads left as assembler
     bytes until it splits. Each round dissolves at least one head,
-    so the loop ends after at most the goto-site count.
+    so the loop ends after at most the goto-site count (plus any
+    whole-range repeat, which dissolves the same way).
     """
     skip: Set[int] = set()
     no_cut: FrozenSet[int] = frozenset()
@@ -9689,7 +9690,14 @@ def _body_items(split: Split, labels: Dict[int, str],
                     continue
                 if top not in addr_set:
                     continue
-                if exit - top > body_span // 4:
+                # A repeat ending at the body end is the main
+                # loop: spanning the whole body is its nature,
+                # so the quarter-span cap exempts it (the
+                # no-leaving/labels/clash sanity below still
+                # guards; probes RPFAR6/RPFARSI6 in
+                # probes/py/repfar_probe.py pin the shape).
+                if exit != body_end \
+                        and exit - top > body_span // 4:
                     continue
                 cond = repeat_exit_text(end, var_names or {})
                 if cond is None:
@@ -9699,18 +9707,25 @@ def _body_items(split: Split, labels: Dict[int, str],
                 end = repeat_bool_end(split.body, n)
                 if end is None:
                     continue
-                seg, off, top, endlen = end
+                seg, off, top, endlen, bjcc = end
                 if top not in addr_set:
                     continue
                 # A boolean repeat exit (`repeat body until
                 # <bool>`): the boolean name resolves from the
-                # call address (never matched by name).
+                # call address (never matched by name); the
+                # backward jump continues the loop, so `jne`
+                # exits negated (probe REP2).
                 name = boolean_call(sigs or {}, seg, off)
                 if name is None:
                     continue
                 exit = top
                 until = split.body[n + 2].addr
-                cond = name
+                cond = name if bjcc == "je" else f"not {name}"
+            if until in (goto_skip or ()):
+                # Dissolved on split retry (see the repeat
+                # line's site and _BlockedByFarGoto): the end
+                # shape stays assembler bytes.
+                continue
             top_idx = addr_index[top]
             san_hi = addr_index[exit] if exit != body_end else \
                 len(split.body)
@@ -9824,9 +9839,13 @@ def _body_items(split: Split, labels: Dict[int, str],
                                plabel=True))
         if i.addr in repeat_tops:
             # A pure marker: the label (if any) and any site also
-            # starting here emit below, in order.
+            # starting here emit below, in order. The end address
+            # rides as the site, so a split pinned by the whole
+            # loop range dissolves the repeat back to bytes on
+            # retry (see _BlockedByFarGoto).
             items.append(_Line("  repeat", nbytes=0, stmt=True,
-                               refs=(repeat_tops[i.addr],)))
+                               refs=(repeat_tops[i.addr],),
+                               site=repeat_tops[i.addr]))
         if i.addr in random_sites:
             if i.addr in labels:
                 items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))

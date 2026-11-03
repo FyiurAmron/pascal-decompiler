@@ -2643,6 +2643,36 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Main loop closes; BOMBKI 96.1%
+
+The body-end loop-back is the main loop's far repeat
+exit (vision docs/visions/vision_repeatfar.md; probes
+RPFAR6/RPFARSI6 in probes/py/repfar_probe.py pin the
+`cmp ; jcc exit ; jmp top` shape): `until G01D6 =
+193` with the top at LB0F0. Only the quarter-span cap
+declined it, so body-end exits are exempt (a repeat
+ending at the body end IS the main loop; the
+no-leaving/labels/clash sanity still guards). The
+whole-body range would pin forced splits, so the
+repeat line carries its end as the site and the
+acceptance honors the split-retry skip set: the range
+dissolves back to bytes exactly like a far goto (the
+elide-none and relaxed-span configs cover the retry).
+LB0F0 leaves the label list; the exemption also closes
+an OTCHLAN body-end loop (`until G02FA = 5`). A
+cross-unit tail tightening tried for the db-E9
+inversion class cascaded the part split instead
+(PREFIX_13 re-homing, System demotion flip, 21512
+diffs) and was reverted: those folds wait on
+split-stable and-fusion. Measured: (2287, 98) ->
+(2288, 92); ledgers hold 0 diffs, DIGIWARR
+byte-identical, suite 521 green. Smoke `--only-main`
+4.8s (no slowdown).
+
+Repeats close on negated boolean exits too (probes
+REP2/RPTFARNE in probes/py/rep1_probe.py and
+probes/py/repeatfar_probe.py).
+
 ## 2026-11-03 - Far if/else triplets fold; BOMBKI 95.9%
 
 The three "nested small heads" are far if/else over the
