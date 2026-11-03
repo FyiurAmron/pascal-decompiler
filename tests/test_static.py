@@ -4366,6 +4366,136 @@ def test_frame_text_partition():
     assert sum(size for _, _, size in decls) == 0x302
 
 
+def test_frame_untyped_partition():
+    """Frame untyped-file variables from family-called arms.
+
+    A family-called file arm evidences a 128-byte local at
+    its depth (0BB0 span 0x346 names L1536 and L1666); the
+    partition declares them with balanced books.
+    """
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import (_partition_frame_locals,
+                                           sweep_frame_untyped)
+    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    analysis = analyse_unit(data, 0xBB0)
+    mz = parse_mz(data)
+    base = 0xBB0 * 16
+    seg = bytes(mz.image[base:base + analysis.size])
+    spans = {s: disassemble(seg[s:e], s, set())
+             for s, e in analysis.spans}
+    start = next(s for s in spans if 0x389 in
+                 {i.addr for i in spans[s]})
+    assert start == 0x346
+    _mz = parse_mz(data)
+    _bounds = dict(_mz.relocation_segment_ranges())
+    _helpers = shape_offsets(
+        _mz.image[0x1A34 * 16:_bounds[0x1A34] * 16])
+    files = sweep_frame_untyped(list(spans[start]), _helpers)
+    assert files == {1536, 1666}
+    decls, locals_map = _partition_frame_locals(
+        list(spans[start]), 0x682, 0, untyped_depths=files)
+    assert ("L1536", "file", 128) in decls
+    assert ("L1666", "file", 128) in decls
+    assert locals_map[1536] == ("L1536", "file")
+    assert locals_map[1666] == ("L1666", "file")
+    assert sum(size for _, _, size in decls) == 0x682
+
+
+def test_sweep_untyped_offsets_globals():
+    """Untyped-family arms evidence 128-byte data variables.
+
+    Scope-tagged family calls name their globals; the text
+    global (pre-opened `Output`) stays out, and no offset
+    is claimed by both file sweeps.
+    """
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.unit_reconstruct import (sweep_file_offsets,
+                                           sweep_untyped_offsets)
+    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    _, split, _, _, _ = analyse(data)
+    paras = [0x176, 0xBB0, 0x174C]
+    offs = sweep_untyped_offsets(data, paras, list(split.body))
+    assert {0x4C4, 0x8600, 0xC612} <= offs
+    assert 0xC92A not in offs
+    text = sweep_file_offsets(data, paras, list(split.body))
+    assert not (offs & text)
+
+
+def test_carve_untyped_cells():
+    """128-byte `file` cells carve with text-carve discipline.
+
+    Even offsets with a clean 128-byte extent inside a
+    covering run carve; odd offsets, overruns, and overlaps
+    decline the run.
+    """
+    from tpdecomp.unit_reconstruct import (_carve_file_cells,
+                                           _carve_untyped_cells)
+    items = [("filler", 0x100, 0x200), ("bytes", 0x400, 0x100)]
+    got = _carve_untyped_cells(items, {0x100, 0x180, 0x181, 0x300})
+    assert ("file", 0x100, 128) in got
+    assert ("file", 0x180, 128) in got
+    assert all(off not in (0x181, 0x300)
+               for _, off, _ in got)
+    assert _carve_untyped_cells([("filler", 0x100, 0x200)],
+                                {0x100, 0x140}) == \
+        [("filler", 0x100, 0x200)]
+    assert _carve_untyped_cells([("string", 0x100, 9)], {0x100}) == \
+        [("string", 0x100, 9)]
+    # Gapped cuts carve; only true overlaps decline the run.
+    gapped = _carve_untyped_cells([("filler", 0x100, 0x300)],
+                                  {0x100, 0x200})
+    assert ("file", 0x100, 128) in gapped
+    assert ("file", 0x200, 128) in gapped
+    assert _carve_file_cells([("filler", 0x100, 0x400)],
+                             {0x100, 0x140}) == \
+        [("filler", 0x100, 0x400)]
+    assert ("text", 0x100, 256) in _carve_file_cells(
+        [("filler", 0x100, 0x500)], {0x100, 0x300})
+
+
+def test_untyped_text_spans_disjoint():
+    """No span claims one depth for both file kinds.
+
+    The conflict rule (see convert_span) never fires on the
+    observed spans: text and untyped evidence stay disjoint,
+    so every evidenced depth declares exactly one kind.
+    """
+    from tpdecomp.segments import analyse_unit
+    from tpdecomp.unit_reconstruct import (sweep_frame_files,
+                                           sweep_frame_untyped)
+    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    helpers = shape_offsets(
+        mz.image[0x1A34 * 16:bounds[0x1A34] * 16])
+    for para in (0x176, 0xBB0, 0x174C):
+        analysis = analyse_unit(data, para)
+        base = para * 16
+        seg = bytes(mz.image[base:base + analysis.size])
+        for start, end in analysis.spans:
+            body = list(disassemble(seg[start:end], start, set()))
+            text = sweep_frame_files(body, helpers)
+            untyped = sweep_frame_untyped(body, helpers)
+            assert not (text & untyped), (hex(para), hex(start))
+
+
+def test_untyped_file_name():
+    """`_untyped_file_name` resolves kind "file" only."""
+    from types import SimpleNamespace
+    from tpdecomp.unit_reconstruct import _untyped_file_name
+    ctx = SimpleNamespace(frame_locals={128: ("L128", "file"),
+                                        256: ("L256", "text")},
+                          variables={0xC612: ("GC612", "file"),
+                                     0xC92A: ("GC92A", "text")},
+                          prefix="U_")
+    assert _untyped_file_name(ctx, -128) == "L128"
+    assert _untyped_file_name(ctx, 0xC612) == "U_GC612"
+    assert _untyped_file_name(ctx, -256) is None
+    assert _untyped_file_name(ctx, 0xC92A) is None
+    assert _untyped_file_name(ctx, -64) is None
+    assert _untyped_file_name(ctx, 0x100) is None
+
+
 def test_assign_local_renders_frame_text():
     """An `Assign(F, name)` site with a frame file commits.
 

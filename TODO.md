@@ -105,11 +105,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
   file_assign fingerprint). Convert every raw
   `call TPDR1A34 + off` site (test_kept_system_refs_ratchet
   pins the never-grow baseline, 401 total; helper census in
-  docs/analysis-log.md 2026-11-03). Next: model untyped
-  file variables (evidence, 128-byte carve, `file` decl,
-  naming) to fire the file-op arms; fingerprint Move 1C80
-  and FillChar 1CA4; IOResult row for near error calls and
-  db-wrapped jumps; then the string-helper rows. Dormant
+  docs/analysis-log.md 2026-11-03). Next: accept
+  untyped-family names in the Assign/Reset/Rewrite/Close
+  rows; add BlockRead/BlockWrite/Seek/Truncate rows;
+  fingerprint Move 1C80 and FillChar 1CA4; IOResult row for
+  near error calls and db-wrapped jumps; then the
+  string-helper rows. Dormant
   divergence notes kept: 1A34's text_write_str/long
   diverge from stock past their 16-byte prefixes, and its
   str_*/random_limit copies are stock-identical for 48

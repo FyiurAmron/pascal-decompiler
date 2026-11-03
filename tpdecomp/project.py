@@ -34,7 +34,8 @@ from .unit_reconstruct import (UnitSource, code_val_evidence,
                                sweep_data_tables,
                                sweep_file_offsets,
                                sweep_pointer_fields, sweep_record_tables,
-                               sweep_string_capacities, unit_data_refs,
+                               sweep_string_capacities,
+                               sweep_untyped_offsets, unit_data_refs,
                                unit_var_evidence)
 
 if TYPE_CHECKING:
@@ -2413,6 +2414,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         file_offsets = sweep_file_offsets(
             data, [para for para in ordered if para not in cycled],
             list(main_split.body))
+        untyped_offsets = sweep_untyped_offsets(
+            data, [para for para in ordered if para not in cycled],
+            list(main_split.body))
         reserved: Set[int] = set()
         for off, cap in string_caps.items():
             reserved.update(range(off, off + cap + 1))
@@ -2525,6 +2529,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 table_layouts=table_layouts,
                 record_layouts=record_layouts,
                 file_offsets=file_offsets,
+                untyped_offsets=untyped_offsets,
                 partial=True, cross_ifaces=recovered_ifaces,
                 fields_range=_fields_range(paragraph),
                 dep_paras=frozenset(dependencies.get(paragraph, ())),
@@ -2608,6 +2613,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                   table_layouts=table_layouts,
                   record_layouts=record_layouts,
                   file_offsets=file_offsets,
+                  untyped_offsets=untyped_offsets,
                   partial=True))
             for paragraph in ordered]
         harvested = _run_unit_jobs(harvest_jobs)
@@ -2684,6 +2690,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         table_layouts=table_layouts,
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
+                        untyped_offsets=untyped_offsets,
                         cross_ifaces=dict(recovered_ifaces),
                         fields_range=_fields_range(paragraph),
                         dep_paras=frozenset(
@@ -2711,6 +2718,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         table_layouts=table_layouts,
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
+                        untyped_offsets=untyped_offsets,
                         span_census=guest_hits,
                         cross_ifaces=recovered_ifaces,
                         fields_range=_fields_range(paragraph),
@@ -2728,6 +2736,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         table_layouts=table_layouts,
                         record_layouts=record_layouts,
                         file_offsets=file_offsets,
+                        untyped_offsets=untyped_offsets,
                         partial=True, cross_ifaces=recovered_ifaces,
                         fields_range=_fields_range(paragraph),
                         dep_paras=frozenset(dependencies.get(paragraph, ()))))
@@ -2756,6 +2765,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     table_layouts=table_layouts,
                     record_layouts=record_layouts,
                     file_offsets=file_offsets,
+                    untyped_offsets=untyped_offsets,
                     span_census=hits, cross_ifaces=recovered_ifaces,
                     fields_range=_fields_range(paragraph),
                     dep_paras=frozenset(dependencies.get(paragraph, ())),
@@ -3337,6 +3347,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 table_layouts=table_layouts,
                 record_layouts=record_layouts,
                 file_offsets=file_offsets,
+                untyped_offsets=untyped_offsets,
                 cross_ifaces=recovered_ifaces,
                 fields_range=_fields_range(para),
                 dep_paras=frozenset(dependencies.get(para, ())),

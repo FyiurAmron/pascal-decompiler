@@ -75,8 +75,9 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       sweep_table_bounds, sweep_table_uses,
                       val_call,
                       word_arith_assign, word_const_assign, long_const_assign,
-                      word_copy, word_zero_assign, write_stmt)
-from .helpers import shape_offsets
+                      word_copy, word_zero_assign, write_stmt,
+                      text_file_arm)
+from .helpers import UNTYPED_FILE_HELPERS, shape_offsets
 from .mz import parse_mz
 from .reconstruct import STANDARD_FILES, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context, ParamSlot
 from .reindent import plan as reindent_plan
@@ -273,7 +274,8 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                 fields.append(f"  F{cursor:04X}: {type_name};"
                               + note(f"{{ unreferenced gap at"
                                      f" ds:{cursor:04X}h }}"))
-        if kind in ("word", "integer", "longint", "string", "text"):
+        if kind in ("word", "integer", "longint", "string", "text",
+                    "file"):
             name = f"G{offset:04X}"
             # Compare- and capacity-evidenced short strings
             # declare their measured capacity like the main
@@ -286,6 +288,7 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                     "word": "Word", "integer": "Integer",
                     "longint": "LongInt",
                     "string": "string", "text": "Text",
+                    "file": "file",
                 }[kind]
             names[offset] = (name, kind)
         elif kind == "table":
@@ -460,6 +463,26 @@ def _text_file_name(ctx, file_off: int) -> Optional[str]:
         return entry[0]
     variable = ctx.variables.get(file_off)
     if variable is None or variable[1] != "text":
+        return None
+    return ctx.prefix + variable[0]
+
+
+def _untyped_file_name(ctx, file_off: int) -> Optional[str]:
+    """Pascal name for an untyped/typed file arm, global or frame-local.
+
+    Mirrors _text_file_name for kind "file" (128-byte
+    records evidenced by the untyped family cores, see
+    sweep_untyped_offsets): a negative offset names the
+    declared frame local, a non-negative one the
+    data-segment variable.
+    """
+    if file_off < 0:
+        entry = ctx.frame_locals.get(-file_off)
+        if entry is None or entry[1] != "file":
+            return None
+        return entry[0]
+    variable = ctx.variables.get(file_off)
+    if variable is None or variable[1] != "file":
         return None
     return ctx.prefix + variable[0]
 
@@ -12378,7 +12401,7 @@ def _carve_file_cells(items: Sequence[Tuple[str, int, int]],
                       if base % 2 == 0 and off <= base
                       and base + 256 <= off + size)
         spans = [(base, base + 256) for base in cuts]
-        if any(b < a2 and a < b2
+        if any(a2 < b and a < b2
                for k, (a, b) in enumerate(spans)
                for a2, b2 in spans[k + 1:]):
             carved.append((kind, off, size))
@@ -12388,6 +12411,45 @@ def _carve_file_cells(items: Sequence[Tuple[str, int, int]],
             if base > cursor:
                 carved.append((kind, cursor, base - cursor))
             carved.append(("text", base, end - base))
+            cursor = end
+        if cursor < off + size:
+            carved.append((kind, cursor, off + size - cursor))
+    return carved
+
+
+def _carve_untyped_cells(items: Sequence[Tuple[str, int, int]],
+                         file_offsets: Set[int]
+                         ) -> List[Tuple[str, int, int]]:
+    """Carve 128-byte untyped-file cells for file-evidenced offsets.
+
+    Mirrors _carve_file_cells for kind "file": TPC's
+    untyped/typed file record is 128 bytes (see
+    sweep_untyped_offsets), so an even offset with a clean
+    128-byte extent inside a covering filler or bytes run
+    becomes a `file` cell; odd offsets, overruns, and
+    overlaps decline the run. Anything else stays whatever
+    it was, and file rows decline without a cell instead
+    of guessing a layout.
+    """
+    carved: List[Tuple[str, int, int]] = []
+    for kind, off, size in items:
+        if kind not in ("filler", "bytes"):
+            carved.append((kind, off, size))
+            continue
+        cuts = sorted(base for base in file_offsets
+                      if base % 2 == 0 and off <= base
+                      and base + 128 <= off + size)
+        spans = [(base, base + 128) for base in cuts]
+        if any(a2 < b and a < b2
+               for k, (a, b) in enumerate(spans)
+               for a2, b2 in spans[k + 1:]):
+            carved.append((kind, off, size))
+            continue
+        cursor = off
+        for base, end in spans:
+            if base > cursor:
+                carved.append((kind, cursor, base - cursor))
+            carved.append(("file", base, end - base))
             cursor = end
         if cursor < off + size:
             carved.append((kind, cursor, off + size - cursor))
@@ -14249,6 +14311,43 @@ def sweep_frame_files(instructions: Sequence[Insn],
     return found
 
 
+def sweep_frame_untyped(instructions: Sequence[Insn],
+                        helpers: dict
+                        ) -> Set[int]:
+    """Frame untyped-file depths from family-called arms.
+
+    Mirrors sweep_frame_files for kind "file": scans one
+    span body for `di` file arms (see text_file_arm)
+    feeding the untyped family cores (see
+    UNTYPED_FILE_HELPERS) within ten instructions: the arm
+    evidences a 128-byte local at its depth. The scan is
+    loose like the global one (see
+    sweep_untyped_offsets), so the partition's
+    bounds/clean/overlap/size gates plus the trial link
+    arbitrate; callers decline depths also claimed by
+    sweep_frame_files.
+    """
+    found: Set[int] = set()
+    body = list(instructions)
+    for pos, ins in enumerate(body):
+        try:
+            if ins.mnemonic != "lcall" or ins.far_call is None:
+                continue
+            helper = helpers.get(ins.far_call[1])
+            if helper is None \
+                    or helper.name not in UNTYPED_FILE_HELPERS:
+                continue
+            for back in range(max(0, pos - 10), pos):
+                arm = text_file_arm(body, back)
+                if arm is not None:
+                    if arm[0] < 0:
+                        found.add(-arm[0])
+                    break
+        except Exception:
+            continue
+    return found
+
+
 def sweep_frame_arrays(instructions: Sequence[Insn],
                        scope: object
                        ) -> Dict[Tuple[int, int], int]:
@@ -14451,6 +14550,61 @@ def sweep_file_offsets(data: bytes, paragraphs: Sequence[int],
     return found
 
 
+def sweep_untyped_offsets(data: bytes, paragraphs: Sequence[int],
+                          main_insns: Sequence["Insn"]
+                          ) -> Set[int]:
+    """Data offsets used as untyped/typed files.
+
+    Mirrors sweep_file_offsets for kind "file": sweeps unit
+    spans plus the main body for `di` file arms (see
+    text_file_arm) feeding the untyped family cores (see
+    UNTYPED_FILE_HELPERS). TPC statically dispatches file
+    cores by declared type, so a family-called arm names a
+    128-byte record exactly; `bx`/`si` arms stay out (their
+    variables stay dormant, never wrong). The scan is
+    loose - any arm within ten instructions before the
+    call - so the segment qualifies (unit calls share
+    bare offsets) and callers decline offsets also
+    claimed by sweep_file_offsets; the carve and the
+    trial link arbitrate the rest.
+    """
+    from .reconstruct import analyse
+
+    mz = parse_mz(data)
+    art, _, system_seg, _, _ = analyse(data)
+    if art.version != "7.0" or system_seg is None:
+        return set()
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return set()
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    found: Set[int] = set()
+    for _, span in _scoped_bodies(data, paragraphs, main_insns):
+        body = list(span)
+        for pos, ins in enumerate(body):
+            try:
+                if ins.mnemonic != "lcall" \
+                        or ins.far_call is None:
+                    continue
+                seg, off = ins.far_call
+                if seg != system_seg:
+                    continue
+                helper = helpers.get(off)
+                if helper is None \
+                        or helper.name not in UNTYPED_FILE_HELPERS:
+                    continue
+                for back in range(max(0, pos - 10), pos):
+                    arm = text_file_arm(body, back)
+                    if arm is not None:
+                        if arm[0] >= 0:
+                            found.add(arm[0])
+                        break
+            except Exception:
+                continue
+    return found
+
+
 def _string_chain_levels(parts: Sequence[Tuple]) -> int:
     """Frame workspace levels one rendered string expression needs.
 
@@ -14540,6 +14694,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             caps: Optional[Dict[int, int]] = None,
                             op_depths: Optional[Set[int]] = None,
                             file_depths: Optional[Set[int]] = None,
+                            untyped_depths: Optional[Set[int]] = None,
                             arg_depths: Optional[Set[int]] = None,
                             word_depths: Optional[Set[int]] = None,
                             array_depths: Optional[Dict[Tuple[int, int],
@@ -14913,6 +15068,45 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         if not clean:
             continue
         combined.append((lo, hi, "text", 256))
+    for depth in sorted(untyped_depths or ()):
+        # Frame untyped-file variables from family-called
+        # arms (see sweep_frame_untyped): 128 bytes like any
+        # untyped/typed file record, with the same
+        # placement rules (even, bounded, clean). Runs
+        # after Text, so overlaps degrade to pad - the rows
+        # decline without a declaration instead of guessing
+        # a kind.
+        if depth % 2 or depth < 128 or depth > temps + total \
+                or depth - 127 < temps + 1:
+            continue
+        lo, hi = depth - 127, depth
+        if any(lo <= kept_hi and kept_lo <= hi
+               for kept_lo, kept_hi in
+               ((d - 255, d) for d in kept)):
+            continue
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, kind in scalar_regions):
+            continue
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, _ in sized):
+            continue
+        if any(lo <= hi2 and lo2 <= hi
+               for lo2, hi2, _, _ in combined):
+            continue
+        base = -depth
+        clean = True
+        for ins in body:
+            for off, width in _bp_operands(ins):
+                if width < 2 or ins.mnemonic == "lea":
+                    continue
+                if base <= off < base + 128:
+                    clean = False
+                    break
+            if not clean:
+                break
+        if not clean:
+            continue
+        combined.append((lo, hi, "file", 128))
     for lo, hi, kind, size in sorted(combined):
         pad_to(lo - 1)
         pad_to(lo - 1)
@@ -14924,6 +15118,10 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
             name = f"L{hi}"
             decls.append((name, "Text", 256))
             locals_map[hi] = (name, "text")
+        elif kind == "file":
+            name = f"L{hi}"
+            decls.append((name, "file", 128))
+            locals_map[hi] = (name, "file")
         elif kind == "string":
             name = f"L{hi}"
             decls.append((name, f"string[{size - 1}]", size))
@@ -15088,6 +15286,12 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     frame_caps = sweep_frame_caps(instructions, helper_map)
     op_depths = sweep_string_op_depths(instructions, helper_map)
     file_depths = sweep_frame_files(instructions, helper_map)
+    untyped_depths = sweep_frame_untyped(instructions, helper_map)
+    # A depth claimed by both file sweeps declines both
+    # kinds (conflicting evidence never declares).
+    clash = file_depths & untyped_depths
+    file_depths -= clash
+    untyped_depths -= clash
     arg_depths = sweep_callarg_strings(instructions, starts,
                                        callee_rets, paragraph)
     word_depths = sweep_val_word_depths(instructions, helper_map)
@@ -15097,6 +15301,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                                    caps=frame_caps,
                                    op_depths=op_depths,
                                    file_depths=file_depths,
+                                   untyped_depths=untyped_depths,
                                    arg_depths=arg_depths,
                                    word_depths=word_depths,
                                    array_depths=array_depths)
@@ -15181,7 +15386,8 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
         trimmed = _partition_frame_locals(
             instructions, deepest - 2, temps,
             caps=frame_caps, op_depths=op_depths,
-            file_depths=file_depths, arg_depths=arg_depths,
+            file_depths=file_depths, untyped_depths=untyped_depths,
+            arg_depths=arg_depths,
             word_depths=word_depths, array_depths=array_depths) \
             if deepest - 2 >= temps else None
         if trimmed is None \
@@ -15217,8 +15423,9 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
             trimmed = _partition_frame_locals(
                 instructions, sub_sp - 256 * ws, temps,
                 caps=frame_caps, op_depths=op_depths,
-                file_depths=file_depths, arg_depths=arg_depths,
-                word_depths=word_depths)
+                file_depths=file_depths,
+                untyped_depths=untyped_depths,
+                arg_depths=arg_depths, word_depths=word_depths)
             if trimmed is not None:
                 lost = [name for depth, (name, _) in
                         locals_map.items()
@@ -15281,6 +15488,7 @@ def reconstruct_linked_unit(
         record_layouts: Optional[
             Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
         file_offsets: Optional[Set[int]] = None,
+        untyped_offsets: Optional[Set[int]] = None,
         span_census: Optional[list] = None,
         partial: bool = False,
         cross_ifaces: Optional[Dict[Tuple[int, int],
@@ -15408,13 +15616,22 @@ def reconstruct_linked_unit(
                     default=0x52)
     absolute_tables = sweep_absolute_tables(
         data, paragraph, low_limit, set(tables) | set(record_tables))
-    file_offs = file_offsets if file_offsets is not None \
+    file_offs = set(file_offsets) if file_offsets is not None \
         else sweep_file_offsets(data, [paragraph], list(split.body))
-    carved_items = _carve_file_cells(_carve_string_cells(
-        _carve_table_cells(
-            _carve_pointer_cells(global_items, layouts),
-            tables, record_tables),
-        string_caps), file_offs)
+    untyped_offs = set(untyped_offsets) \
+        if untyped_offsets is not None \
+        else sweep_untyped_offsets(data, [paragraph], list(split.body))
+    # An offset claimed by both file sweeps declines both
+    # kinds (conflicting evidence never declares).
+    clash = file_offs & untyped_offs
+    file_offs -= clash
+    untyped_offs -= clash
+    carved_items = _carve_untyped_cells(_carve_file_cells(
+        _carve_string_cells(
+            _carve_table_cells(
+                _carve_pointer_cells(global_items, layouts),
+                tables, record_tables),
+            string_caps), file_offs), untyped_offs)
     type_lines: List[str] = []
     # With fields_range set only this unit's own block's cells
     # (pointer/record declares included) belong to these lines.

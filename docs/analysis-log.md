@@ -2595,6 +2595,31 @@ the family (their links predate the split or use an
 older TPL build), so the rows will fire on the kept
 System only. Next: the 128-byte untyped var model.
 
+## 2026-11-03 - Untyped file variables modeled; text carve overlap fixed
+
+Global and frame sweeps keyed on the untyped family
+cores evidence 128-byte `file` cells (3 globals, 10
+frame locals across the kept units; zero text clashes
+either way), carved with text-carve discipline and
+declared as `Gxxxx: file` / `Lnnn: file` through the
+shared record and frame partition. Two global
+evidences decline correctly at the carve: one names a
+global string feeding Assign's name slot (the buried
+file arm sits 11 back, outside the window; the string
+carve wins by order), the other a name arm shadowing
+across a statement boundary (an 18-byte gap cannot
+hold a record). Mirroring the text carve exposed its
+overlap check as inverted (`b < a2` for `a2 < b`):
+gapped multi-cut runs declined while true overlaps
+double-carved; the table carve carries the correct
+form, both file carves now match it, and a carve test
+pins gap/overlap behavior for both. Verified: suite
+503, all `--only-main` identical plus all BOMBKI /
+OTCHLAN unit files identical (fair HEAD worktree), the
+kept bundle re-links at the same ledger (main 0, 0176
+27, 0BB0 36, 174C 0) with 11 `: file` decls landed.
+Next: the rows that resolve them.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins
