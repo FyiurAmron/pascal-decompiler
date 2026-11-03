@@ -8322,6 +8322,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if variable is None or variable[1] not in ("word", "integer"):
                 return "abort"
             text = f"  {lname}({ctx.prefix}{variable[0]});"
+        if args and len(fars) == 1 and fars[0][0] != ctx.paragraph:
+            # A rendered cross-unit call with arguments: record
+            # the callee so the bundle layer matches its parked
+            # declaration (unit cross_calls).
+            found.crossed.add(fars[0])
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [text])
         return ("commit", stop)

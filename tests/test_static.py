@@ -345,6 +345,39 @@ def test_kept_system_refs_ratchet(digiwarr_bundle):
     assert sum(counts.values()) <= 430
 
 
+def test_unanimous_parked_params_published(digiwarr_bundle):
+    """Unanimous 1-word parked entries declare their parameter.
+
+    Every linked image call to 0C6B's P0214, P0313, and
+    P0000_U0C6B pushes exactly one word, so the parked
+    interface sharpens their bare externals to 1-word
+    declarations; entries with bare or multi-push sites
+    (P0104, P03A0, P0422, ...) keep the bare spelling.
+    """
+    text = digiwarr_bundle["TPD0C6B.PAS"]
+    assert "procedure P0214(A0: Word); far;" in text
+    assert "procedure P0313(A0: Word); far;" in text
+    assert "procedure P0000_U0C6B(A0: Word); far;" in text
+    assert "procedure P0104; far;" in text
+    assert "procedure P03A0; far;" in text
+
+
+def test_trivial_push_imm_args(digiwarr_bundle):
+    """Trivial calls spell push-immediate word arguments.
+
+    probes PAC/PAD in probes/py/gpluspush_probe.py: under
+    {$G+} a word constant actual rides one push-imm, and
+    the unanimous-arity publication gives the parked callee
+    a matching declaration, so no bare call against a
+    sharpened entry survives in converted code.
+    """
+    main = digiwarr_bundle["DIGIWARR.PAS"]
+    assert "P0214(3)" in main
+    assert re.search(r"^  P0214;$", main, re.M) is None
+    assert re.search(r"^  P0313;$", main, re.M) is None
+    assert digiwarr_bundle["TPD0BB0.PAS"].count("P0313(") == 5
+
+
 def test_digiwarr_decompiles_with_pieces(digiwarr_bundle):
     """DIGIWARR's main file: glue peeled, code as code, pieced.
 

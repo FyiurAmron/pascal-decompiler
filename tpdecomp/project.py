@@ -2853,6 +2853,90 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     progress(f"var carve: main block to ds:"
                              f"{var_carve.cut:04X}, {shares}")
 
+    # Unanimous single-word call sites sharpen a parked unit's
+    # bare external into a 1-word declaration: every linked image
+    # call to the entry pushes exactly one word, so the declaration
+    # the bundle's conversions compile against must take it (a bare
+    # decl breaks 1-arg renders with Error 85; a 1-word decl breaks
+    # nothing, since bare calls cannot exist where every site
+    # pushes). Only singleton parked units qualify (merged groups
+    # keep stock-only signatures; decoded units publish recovered
+    # interfaces through the harvest, which always wins by lookup
+    # order below); stock signatures win the same way. Holders are
+    # the main segment plus every linked code unit - data, filler,
+    # and demoted bytes never execute, so scanning them would only
+    # veto on misdecoded garbage. Published entries join hot_cross
+    # directly: unanimity proves every call site pushes the word,
+    # so every rendered call must spell it (rows gate on the
+    # published arity; anything unnameable stays BASM verbatim).
+    published_unary: Set[Tuple[int, int]] = set()
+    from .disasm import disassemble as _census_dis
+    from .mz import main_segment as _census_main
+    from .reconstruct import ParamSlot as _CensusSlot
+    _rep_sizes: Dict[int, int] = {}
+    for _p in rep_of.values():
+        _rep_sizes[_p] = _rep_sizes.get(_p, 0) + 1
+    _targets = []
+    for _para, _entries in unit_entries.items():
+        if kinds.get(_para) != "unit" or _para in demoted \
+                or _para in renamed or _para in decoded_units:
+            continue
+        if _rep_sizes.get(rep_of.get(_para, _para), 1) != 1:
+            continue
+        for _off in _entries:
+            if (_para, _off) in recovered_ifaces:
+                continue
+            if seg_sigs.get(_para, {}).get(_off) is not None:
+                continue
+            _targets.append((_para, _off))
+    if _targets:
+        _lo, _hi = _census_main(mz)
+        _holders = [("main", mz.cs, _lo, _hi)]
+        for _para in sorted(code_units):
+            if _para in demoted or _para in renamed:
+                continue
+            _start, _end = segment_bounds[_para]
+            _holders.append((_para, _para, _start, _end))
+        _wanted = set(_targets)
+        _seen: Dict[Tuple[int, int], int] = {}
+        _vetoed: Set[Tuple[int, int]] = set()
+        for _key, _hseg, _start, _end in _holders:
+            _code = bytes(mz.image[_start:_end])
+            if _key == "main":
+                _rel = frozenset(
+                    _l - _lo for _l in mz.reloc_linear()
+                    if _lo <= _l < _hi)
+                _insns = _census_dis(
+                    _code, _lo - mz.cs * 16, set(_rel))
+            else:
+                _rel = frozenset(
+                    _o for _s, _o in mz.relocs if _s == _hseg)
+                _insns = _census_dis(_code, 0, set(_rel))
+            for _k, _ins in enumerate(_insns):
+                if _ins.mnemonic != "lcall" \
+                        or _ins.far_call not in _wanted:
+                    continue
+                _t = _ins.far_call
+                _seen[_t] = _seen.get(_t, 0) + 1
+                if _k == 0 or _insns[_k - 1].mnemonic != "push" \
+                        or (_k >= 2
+                            and _insns[_k - 2].mnemonic == "push"):
+                    _vetoed.add(_t)
+        for _t in sorted(_wanted):
+            if _t in _vetoed or not _seen.get(_t):
+                continue
+            _seg, _off = _t
+            _slot = _CensusSlot(offset=6, size=2, is_var=False,
+                                typename="Word")
+            recovered_ifaces[_t] = (
+                unit_entries[_seg][_off], "(A0: Word)", None, 1,
+                (_slot,))
+            hot_cross.add(_t)
+            published_unary.add(_t)
+        if progress is not None and published_unary:
+            progress(f"bundle: published {len(published_unary)} "
+                     "unanimous 1-word parked entries")
+
     # TPC resolves OMF external names while compiling a unit, so dependencies
     # must appear earlier in the bundle's source order. Order by
     # collapsed group (members of one group compile as a single
@@ -3185,10 +3269,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # wrapper texts): a caller sees no parameters there, so the
     # main's arity check (see _trivial_pre_sites) must not read
     # the audit copy's recovered slots for them. Source-emitted
-    # units keep the real headers.
+    # units keep the real headers, as do unanimous-arity
+    # publications (their parked declarations sharpen above, so
+    # the main checks against the same words the calls push).
     main_ifaces = {
         key: (0 if False else (entry[0], entry[1], entry[2], 0, ()))
-        if key[0] not in decoded_units else entry
+        if key[0] not in decoded_units and key not in published_unary
+        else entry
         for key, entry in recovered_ifaces.items()}
     main_source = reconstruct(data, name, code_units=code_units,
                               far_names=far_names, progress=progress,

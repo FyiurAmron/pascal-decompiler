@@ -4374,12 +4374,20 @@ def trivial_call(insns: List[Insn], index: int,
     Any library unit's 0/1-argument routines share one shape catalog:
     the argument setup decides the shape, the call address decides
     the name - never the reverse. A bare far call takes no
-    arguments; otherwise one word (`mov ax, N` / direct `push [w]`)
-    or one byte (`mov al, c` / `mov al, [b]`, low byte even of a
-    word variable) is pushed immediately before. Shapes (probe
-    probes/py/crtcall_probe.py) match any observed entry, stock or
-    custom: a 20-unit app needs no catalogue, since the bytes are
-    the arity. The name resolves from the call address (see
+    arguments; otherwise one word (`mov ax, N` / direct `push [w]` /
+    `push imm`) or one byte (`mov al, c` / `mov al, [b]`, low byte
+    even of a word variable) is pushed immediately before. Shapes
+    (probe probes/py/crtcall_probe.py) match any observed entry,
+    stock or custom: a 20-unit app needs no catalogue, since the
+    bytes are the arity. The G+ form pushes the constant directly
+    (probes PAC/PAD in probes/py/gpluspush_probe.py pin
+    imm8/imm16 over mov/push; IOR1/IOR2 in
+    probes/py/ioresult_probe.py pin the same shapes before a
+    cross-unit far call): imm8 spells non-negative values only
+    (a negative would need a signed type the declaration cannot
+    promise) and imm16 only values past imm8 range (TPC shortens
+    the rest to imm8, so a narrow imm16 is never its lowering).
+    The name resolves from the call address (see
     project.unit_entries); segments without entries - including
     System helpers - never match. Extracted signatures (see
     extract_signatures_from_tpus.py) corroborate the declaration count
@@ -4390,10 +4398,11 @@ def trivial_call(insns: List[Insn], index: int,
     too: its signature-less conversions must confirm the callee's
     arity against the active interface (`bridge_ifaces` in
     reconstruct; OMF-backed units declare their externals bare,
-    so only bare shapes land there) and keep out of `assembler;`
-    pieces (see _unshape_asm_only_span_stmts). Either way the
-    same procedure serves every library - no unit is
-    special-cased.
+    so only bare shapes land there unless a unanimous-arity
+    census published the entry's words) and keep out of
+    `assembler;` pieces (see _unshape_asm_only_span_stmts).
+    Either way the same procedure serves every library - no
+    unit is special-cased.
     Rendering against the variable model is the caller's job -
     all stock parameters here are unsigned, so no signed
     adjustment ever applies.
@@ -4445,12 +4454,26 @@ def trivial_call(insns: List[Insn], index: int,
                 and len(first.raw) == 3:
             setup, arg = [first], ("var", int.from_bytes(
                 first.raw[1:3], "little"))
+        elif first.mnemonic == "push" and first.raw[:1] == b"\x6a" \
+                and len(first.raw) == 2 and first.raw[1] < 0x80:
+            setup, arg = [first], ("imm", first.raw[1])
+        elif first.mnemonic == "push" and first.raw[:1] == b"\x68" \
+                and len(first.raw) == 3:
+            value = int.from_bytes(first.raw[1:3], "little")
+            if value <= 0x7F:
+                return None
+            setup, arg = [first], ("imm", value)
         else:
             return None
         if not long_arg:
             pushed = 2
             rest = insns[index + 1:]
-            if setup[0].raw[:2] != b"\xff\x36":
+            if setup[0].mnemonic == "push" \
+                    and setup[0].raw[:1] in (b"\x6a", b"\x68"):
+                # The push-immediate carries its own push; the
+                # call follows directly with no `push ax`.
+                pass
+            elif setup[0].raw[:2] != b"\xff\x36":
                 if not rest or rest[0].mnemonic != "push" \
                         or rest[0].reloc or rest[0].raw != b"\x50":
                     return None
