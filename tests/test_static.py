@@ -329,20 +329,39 @@ def test_kept_system_refs_ratchet(digiwarr_bundle):
     (a partial demand links a shifted layout and misbinds),
     so the count below must never grow; at zero the segment
     stays linked for its unconvertible data references while
-    every call site binds stock. Baseline 2026-11-02:
-    DIGIWARR.PAS 157, TPD0176.PAS 116, TPD0BB0.PAS 57,
-    TPD174C.PAS 93, TPD1A2A.PAS 7.
+    every call site binds stock. Baseline 2026-11-03:
+    DIGIWARR.PAS 157, TPD0176.PAS 105, TPD0BB0.PAS 39,
+    TPD174C.PAS 93, TPD1A2A.PAS 7 (401 total; the IOResult
+    check row converted 0176's 11 and 0BB0's 18 tails).
     """
     counts = {}
     for fn in ("DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS",
                "TPD174C.PAS", "TPD1A2A.PAS"):
         counts[fn] = digiwarr_bundle[fn].count("call TPDR1A34")
     assert counts["DIGIWARR.PAS"] <= 157
-    assert counts["TPD0176.PAS"] <= 116
-    assert counts["TPD0BB0.PAS"] <= 57
+    assert counts["TPD0176.PAS"] <= 105
+    assert counts["TPD0BB0.PAS"] <= 39
     assert counts["TPD174C.PAS"] <= 93
     assert counts["TPD1A2A.PAS"] <= 7
-    assert sum(counts.values()) <= 430
+    assert sum(counts.values()) <= 401
+
+
+def test_ioresult_check_converts(digiwarr_bundle):
+    """`if IOResult <> 0 then Name(N);` converts from the check tail.
+
+    probes/py/ioresult_probe.py IOR1/IOR2: the IOResult
+    read-and-clear call, `or ax, ax`, a short forward `je`,
+    one pushed word constant, and the cross-unit far error
+    call. 0BB0's 18 tails all convert; 0176 converts 11 of
+    13 (2 keep a db-wrapped jump plus a same-unit near
+    error call, narrower shapes still BASM).
+    """
+    text = digiwarr_bundle["TPD0BB0.PAS"]
+    assert "  if IOResult <> 0 then P0214(1);" in text
+    assert "call TPDR1A34 + 04EDh" not in text
+    text = digiwarr_bundle["TPD0176.PAS"]
+    assert text.count("if IOResult <> 0 then P0214(") == 11
+    assert text.count("call TPDR1A34 + 04EDh") == 2
 
 
 def test_unanimous_parked_params_published(digiwarr_bundle):
@@ -12309,7 +12328,7 @@ def test_bundle_merges_filler_and_annotates_system(bombki_bundle):
 
 
 def test_helper_shapes_bombki_system():
-    """Entry-shape catalog: 25 runtime helpers by body fingerprint.
+    """Entry-shape catalog: 26 runtime helpers by body fingerprint.
 
     Offsets move per program (block linking) but bodies do not;
     5 of the original 7 verify byte-identically in small tp70 fixtures
@@ -12322,7 +12341,10 @@ def test_helper_shapes_bombki_system():
     stock 7.01 maximal link (probe MAXREF) and a minimal integer-Read link
     (probe RDINT in probes/py/rdint_probe.py) with its System-data
     pointer masked; the Close and LongInt cores verify
-    byte-identically against the maximal link. Names are working
+    byte-identically against the maximal link. The IOResult
+    read-and-clear core verifies against 7.0 and 7.01 links
+    (probe IOR1/IOR2 in probes/py/ioresult_probe.py) with
+    its InOutRes data word masked. Names are working
     labels; probes promote each to the Pascal construct it serves.
     """
     from tpdecomp.helpers import helper_shape, shape_offsets
@@ -12339,7 +12361,9 @@ def test_helper_shapes_bombki_system():
         "text_write_str", "text_writeln", "io_check",
         "text_write_long", "text_write_char", "text_write_close",
         "random_limit", "randomize", "text_read_str", "text_readln",
-        "text_read_int", "file_close", "long_mul", "long_div"}
+        "text_read_int", "file_close", "long_mul", "long_div",
+        "ioresult"}
+    assert found[0x28A].name == "ioresult"
     assert found[0x9D7].pops == 8 and not found[0x9D7].framed
     assert found[0x900].pops == 10 and not found[0x900].framed
     assert found[0xA2F].name == "str_insert_stmt"

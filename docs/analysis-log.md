@@ -2505,6 +2505,39 @@ each, ?0A15 16. Static suite 493 passed, 22 deselected.
 Open: the retf-quirk epilogues and the far-call offset
 binding layer from the earlier recon.
 
+## 2026-11-03 - Unanimous parked params unblock 29 IOResult conversions
+
+The 04ED tail (`call <iores>; or ax, ax; je; push N;
+call <err>`) is source-level `if IOResult <> 0 then
+P(N);`, not compiler glue: the branch lands in user code,
+never the runtime-error vector. Its IOResult core
+(`xor ax, ax; xchg [InOutRes], ax; retf`) was missing
+from the helper catalog in all three System segs, so a
+masked fingerprint names it (probe
+probes/py/ioresult_probe.py pins the skeleton plus the
+full G+/G- statement shape on both toolchains, including
+the cross-unit far error call). The row stalled on
+the error callee: the parked 0C6B unit declares every
+entry bare, so `P0214(1)` fails with Error 85. Fix: a
+unanimous-arity census over the linked image sharpens
+parked singletons whose every call site pushes exactly
+one word (0C6B's P0214/P0313/P0000_U0C6B here; bare and
+multi-push entries keep the bare spelling), the trivial
+row learns push-imm arguments, and the main arity gate
+reads the published words. Landing split for bisect:
+publication plus trivial push-imm links neutrally (0176
+5 diffs, 0BB0/main 0), then the IOResult row converts 29
+tails (0176 11, 0BB0 18) and each contributes exactly
+its 2 offset bytes (0176 27 = 5 + 22, 0BB0 36 = 18 x 2)
+- the predicted partial-demand misbind, converging as
+the ratchet drains. Ratchet 430 -> 401. Main pre-entry
+matches render as split assembler statements (valid but
+ugly; cosmetic follow-up). Suite 496 passed, 22
+deselected; BOMBKI/OTCHLAN `--only-main` byte-identical,
+BOMBKI byte-perfect holds, no publication fires outside
+this bundle. Leftovers: 174C's same-unit near error
+calls, 0176's 2 db-wrapped jumps, the file-op cores.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

@@ -6500,6 +6500,81 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_ioresult_check(pos):
+        # `if IOResult <> 0 then Name(N);` after a file
+        # operation (probes IOR1/IOR2 in
+        # probes/py/ioresult_probe.py): the IOResult
+        # read-and-clear call, `or ax, ax`, a short forward
+        # `je` over the error call, one pushed word constant,
+        # and the cross-unit far call. The callee resolves
+        # through the linked unit's observed entry (bare name
+        # via uses, qualified when an own same-named span
+        # would shadow it, exactly like the trivial row); the
+        # row stays dormant on any other argument spelling,
+        # test, jump, or unnameable callee.
+        first = instructions[pos]
+        if first.mnemonic != "lcall" or first.far_call is None:
+            return "next"
+        shape = ctx.helpers.get(first.far_call[1])
+        if shape is None or shape.name != "ioresult":
+            return "next"
+        if pos + 4 >= len(instructions):
+            return "next"
+        test, jump, push, call = instructions[pos + 1:pos + 5]
+        if test.reloc or test.raw != b"\x09\xc0":
+            return "next"
+        if jump.reloc or jump.mnemonic != "je" \
+                or len(jump.raw) != 2 \
+                or jump.branch_target is None \
+                or jump.branch_target <= jump.end:
+            return "next"
+        if push.reloc:
+            return "next"
+        if push.raw[:1] == b"\x6a" and len(push.raw) == 2 \
+                and push.raw[1] < 0x80:
+            arg = push.raw[1]
+        elif push.raw[:1] == b"\x68" and len(push.raw) == 3:
+            arg = int.from_bytes(push.raw[1:], "little")
+            if arg <= 0x7F:
+                return "next"
+        elif push.raw[:1] == b"\xb8" and len(push.raw) == 3 \
+                and pos + 5 < len(instructions):
+            nxt = instructions[pos + 4]
+            if nxt.reloc or nxt.raw != b"\x50":
+                return "next"
+            arg = int.from_bytes(push.raw[1:], "little")
+            call = instructions[pos + 5]
+        else:
+            return "next"
+        if call.mnemonic != "lcall" or call.far_call is None:
+            return "next"
+        seg, off = call.far_call
+        if seg == ctx.paragraph or seg not in (ctx.code_units or {}):
+            return "next"
+        entry = (ctx.entries or {}).get(seg, {}).get(off)
+        if entry is None:
+            return "next"
+        if ctx.far_arity is not None \
+                and ctx.far_arity.get((seg, off)) != 1:
+            return "next"
+        lname = entry
+        if lname in {ctx.own_name(s) for s in ctx.spans}:
+            lname = ctx.cross_names.get((seg, off))
+            if lname is None:
+                return "next"
+        byte_length = call.end - first.addr
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        statement = f"  if IOResult <> 0 then {lname}({arg});"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        found.crossed.add((seg, off))
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_random(pos):
         first = instructions[pos]
         hit = random_call(instructions, pos, ctx.helpers)
@@ -10500,6 +10575,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("call_result", attempt_call_result),
         ("halt", attempt_halt),
         ("randomize", attempt_randomize),
+        ("ioresult_check", attempt_ioresult_check),
         ("random", attempt_random),
         ("random_frame", attempt_random_frame),
         ("random_add", attempt_random_add),

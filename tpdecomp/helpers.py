@@ -207,6 +207,14 @@ _SHAPES_MASKED = [
     ("833ec200007501cba1c200e90dfc8bf4",
      "ffff0000ffffffff0000ff0000ffffff", "io_check", 0, False,
      "InOutRes check after I/O, linked-RTL spelling"),
+    # The 7-byte read-and-clear core names itself; the tail is
+    # don't-care so the entry never couples to whatever routine
+    # the link places next (probe
+    # probes/py/ioresult_probe.py: the same skeleton in 7.0
+    # and 7.01 links with only the InOutRes data word moving).
+    ("33c087060000cb000000000000000000",
+     "ffffffff0000ff000000000000000000", "ioresult", 0, False,
+     "IOResult read-and-clear core: returns InOutRes, resets it"),
     # Linked bytes: C2 where stock has 3C (same InOutRes
     # move); the closer's worker call sits past the window
     # either way.
