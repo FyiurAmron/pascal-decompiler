@@ -27,6 +27,9 @@ skip over the else. Cases:
   IE7  `if B > I then W := 1 else W := 2` (B ShortInt,
        I Integer): the cbw-fed instance of the same
        template (vision_cbwelse.md).
+  AE1  `if (A > 0) and (B < 85) then W := 1 else W := 2`:
+       both and-legs skip to the same else start
+       (vision_andelse.md).
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/ifelse_probe.py
 """
@@ -97,6 +100,10 @@ CASES = {
     "IE7": "program IE7;\nvar B: ShortInt;\nvar I: Integer;\n"
            "var W: Word;\nbegin\n  B := 3;\n  I := 60;\n"
            "  if B > I then W := 1 else W := 2;\n  W := 0;\nend.\n",
+    "AE1": "program AE1;\nvar A: Integer;\nvar B: Integer;\n"
+           "var W: Word;\nbegin\n  A := 3;\n  B := 60;\n"
+           "  if (A > 0) and (B < 85) then W := 1 else W := 2;\n"
+           "  W := 0;\nend.\n",
 }
 
 
@@ -206,4 +213,25 @@ if __name__ == "__main__":
         assert trail.mnemonic == "jmp" and trail.raw[:1] == b"\xeb" \
             and trail.end == els, (version, mnems(ie7[eidx - 1:eidx + 2]))
         print(f"{version} IE7: cbw-fed jle-else/EB-join like game")
+
+        ae1 = body_of(out["AE1.EXE"])
+        cmps = [n for n, i in enumerate(ae1)
+                if i.mnemonic == "cmp" and i.raw[:2] == b"\x83\x3e"]
+        assert len(cmps) >= 2, (version, mnems(ae1))
+        first, second = ae1[cmps[0]:cmps[0] + 2], ae1[cmps[1]:cmps[1] + 2]
+        assert [i.mnemonic for i in first] == ["cmp", "jle"], \
+            (version, mnems(first))
+        assert first[0].raw == b"\x83\x3e" + first[0].raw[2:4] + b"\x00", \
+            (version, mnems(first))
+        assert [i.mnemonic for i in second] == ["cmp", "jge"], \
+            (version, mnems(second))
+        assert second[0].raw[-1:] == b"\x55", (version, mnems(second))
+        assert first[1].branch_target == second[1].branch_target, \
+            (version, mnems(first), mnems(second))
+        els = first[1].branch_target
+        eidx = next(k for k, i in enumerate(ae1) if i.addr == els)
+        trail = ae1[eidx - 1]
+        assert trail.mnemonic == "jmp" and trail.end == els, \
+            (version, mnems(ae1[eidx - 1:eidx + 2]))
+        print(f"{version} AE1: and-legs share the else start")
     print("ifelse: OK")

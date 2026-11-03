@@ -2643,6 +2643,40 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - And-else legs fuse; BOMBKI 97.2%
+
+Near if/else heads absorb leading then-insns that
+skip to the same else start as `and` legs (vision
+vision_andelse.md; probe AE1 in
+probes/py/ifelse_probe.py pins both legs sharing
+the target on 7.01 and 7.0): the condition extends,
+the then-body starts after the legs, and the
+trailing skip stays the distinguisher. The 0x2886
+head reads `if (G0194 > 0) and (G01CE < 85)`,
+L2900 dissolves with its last user, and the
+single-line else elides its begin-end. A first cut
+in the main-body consider_else fired nowhere (all
+current and-else sites are unit-rendered) and was
+reverted; the fold lives in attempt_if_else_near,
+whose take() guard refuses consumed legs and whose
+jumpers guard refuses jumped-to ones. Measured:
+(2289, 71) -> (2285, 67); ledgers hold 0 diffs on
+all three EXEs, OTCHLAN and DIGIWARR sources
+byte-identical (the DIGIWARR TPU pair differs in
+its 2 timestamp bytes on repeat builds from the
+same tree), suite 524 green. Smoke `--only-main`
+5.1s (no slowdown).
+
+The portal computed sites land last (vision
+vision_addchain.md; probes ADDAND/ADDSKIP in
+probes/py/arith_probe.py pin the concatenated skips
+to one join): the nested leg converts as an inner if
+and _fuse_and_ifs merges it with the outer head,
+carrying the metric so the split never moves.
+Measured: (2279, 60) -> (2280, 48); ledgers hold 0
+diffs on all three EXEs, OTCHLAN and DIGIWARR
+sources byte-identical, suite 532 green.
+
 ## 2026-11-03 - Cbw-else lands; BOMBKI 97.0%
 
 The far if/else trigger generalizes from je-over to

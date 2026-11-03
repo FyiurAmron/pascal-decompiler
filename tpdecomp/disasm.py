@@ -5318,10 +5318,15 @@ def arith_test(insns: List[Insn], index: int
     plus `mul [V]` plus `cmp ax, [W]`, probes MULIF/MULREP in
     probes/py/arith_probe.py: `if 10 * V < W` tests inline
     with a skip, `repeat until 10 * V > W` continues
-    backward) with (a, b, c) = (N, V offset, W offset), or
+    backward) with (a, b, c) = (N, V offset, W offset),
     "sub" (`mov ax, [A]` plus `sub ax, N` plus `cmp ax, [B]`,
     probe SUBFAR: `if (A - 10) >= B` threads taken-first
-    far) with (a, b, c) = (A offset, N, B offset). Only the
+    far) with (a, b, c) = (A offset, N, B offset), or "add"
+    (`mov ax, [A]` plus `add ax, N` plus `cmp ax, [B]`,
+    probes ADDAND/ADDSKIP: `if (A > B) and ((C + 30) > D)`
+    lowers as concatenated skips to one join, standalone
+    `if (C + 29) < D` skips with jge) with (a, b, c) =
+    (A offset, N, B offset). Only the
     exact commodity threadings occur (imm16 multiply, imm16
     subtract, word register compares); anything else stays
     bytes. The caller renders through arith_cond_text with
@@ -5369,6 +5374,21 @@ def arith_test(insns: List[Insn], index: int
             + len(third.raw) + len(fourth.raw)
         return ("sub", aoff, sub, boff, jcc,
                 fourth.branch_target, length)
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xa1" \
+            and len(first.raw) == 3 \
+            and second.mnemonic == "add" \
+            and second.raw[:1] == b"\x05" \
+            and len(second.raw) == 3 \
+            and third.mnemonic == "cmp" \
+            and third.raw[:2] == b"\x3b\x06" \
+            and len(third.raw) == 4:
+        aoff = int.from_bytes(first.raw[1:3], "little")
+        add = int.from_bytes(second.raw[1:3], "little")
+        boff = int.from_bytes(third.raw[2:4], "little")
+        length = len(first.raw) + len(second.raw) \
+            + len(third.raw) + len(fourth.raw)
+        return ("add", aoff, add, boff, jcc,
+                fourth.branch_target, length)
     return None
 
 
@@ -5376,15 +5396,15 @@ def arith_cond_text(got: Tuple[str, int, int, int, str, int, int],
                     variables: Dict[int, Tuple[str, str]],
                     prefix: str = "", taken: bool = False
                     ) -> Optional[str]:
-    """`N * V rel W` / `(A - N) rel B` text for a computed test.
+    """`N * V` / `(A - N)` / `(A + N) rel B` text for a computed test.
 
     Item 4 statement catalog shared by the arith rows: like
     if_cond_text for plain compares, the relation keeps the
     jump's taken-meaning for rungs and exits (probe ORREL
     convention) and its skip-meaning for if-skips, with the
     same word/integer kind rules (signed jumps need Integer
-    pairs, unsigned Word pairs - probes MULIF/MULREP/SUBFAR
-    in probes/py/arith_probe.py).
+    pairs, unsigned Word pairs - probes MULIF/MULREP/SUBFAR/
+    ADDAND/ADDSKIP in probes/py/arith_probe.py).
     """
     kind, a, b, c, jcc, _target, _length = got
     table = JCC_TAKEN if taken else JCC_SKIP
@@ -5419,6 +5439,20 @@ def arith_cond_text(got: Tuple[str, int, int, int, str, int, int],
         if signed == "u" and aentry[1] != "word":
             return None
         return f"({prefix}{aentry[0]} - {sub}) {rel} " \
+            f"{prefix}{bentry[0]}"
+    if kind == "add":
+        aoff, add, boff = a, b, c
+        aentry = variables.get(aoff)
+        bentry = variables.get(boff)
+        if aentry is None or bentry is None \
+                or aentry[1] not in ("word", "integer") \
+                or aentry[1] != bentry[1]:
+            return None
+        if signed == "s" and aentry[1] != "integer":
+            return None
+        if signed == "u" and aentry[1] != "word":
+            return None
+        return f"({prefix}{aentry[0]} + {add}) {rel} " \
             f"{prefix}{bentry[0]}"
     return None
 

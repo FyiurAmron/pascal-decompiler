@@ -8595,6 +8595,41 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         text = if_cond_text(cond, ctx.variables, ctx.prefix)
         if text is None:
             return "next"
+        texts = [text]
+        while stop < len(instructions):
+            try:
+                leg = num_cond(instructions, stop)
+            except Exception:
+                leg = None
+            if leg is None:
+                break
+            _, _, _, _, _, jcc2, target2, length2 = leg
+            if target2 != target or jcc2.endswith("-over") \
+                    or JCC_TAKEN.get(jcc2) is None:
+                break
+            leg_stop = take(stop, length2)
+            if leg_stop is None or leg_stop <= stop:
+                break
+            ljmp = instructions[leg_stop - 1]
+            if len(ljmp.raw) != 2 or ljmp.reloc:
+                break
+            if any(instructions[k].addr in jumpers
+                   for k in range(stop, leg_stop)):
+                # A jumped-to leg head strands its
+                # jumpers; the legs stay bytes.
+                break
+            text2 = if_cond_text(leg, ctx.variables, ctx.prefix)
+            if text2 is None:
+                break
+            texts.append(text2)
+            stop = leg_stop
+        if len(texts) > 1:
+            # And-legs skipping to the same else start
+            # (probe AE1 in probes/py/ifelse_probe.py):
+            # the condition extends and the then-body
+            # starts after them.
+            header_stop = instructions[stop - 1].end
+            text = " and ".join(f"({leg})" for leg in texts)
         header = f"  if {text} then"
         if len(header) > _STATEMENT_CAP:
             return "next"

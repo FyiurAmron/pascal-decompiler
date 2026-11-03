@@ -19,6 +19,7 @@ from .detect import Artifact, detect
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
 from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
+                     arith_cond_text, arith_test,
                      assign_call, basm, boolean_call,
                      upcase_assign,
                      long_cond,
@@ -9250,6 +9251,23 @@ def _body_items(split: Split, labels: Dict[int, str],
                 except Exception:
                     got = None
             if got is None:
+                # A computed add/sub/mul compare with a skip to
+                # a near then-block (probes MULIF/SUBFAR/ADDAND/
+                # ADDSKIP in probes/py/arith_probe.py): then-only,
+                # like the numeric ifs. A nested leg sharing its
+                # outer join fuses into an and-chain later (see
+                # _fuse_and_ifs), which carries the metric, so
+                # splits never move.
+                try:
+                    agot = arith_test(split.body, n)
+                except Exception:
+                    agot = None
+                if agot is not None:
+                    acond = arith_cond_text(agot, var_names, "")
+                    if acond is not None:
+                        _, _, _, _, _, atarget, alength = agot
+                        consider(n, acond, atarget, alength, 4)
+                        continue
                 if helpers is None:
                     continue
                 sgot = str_eq_cmp(split.body, n, helpers)

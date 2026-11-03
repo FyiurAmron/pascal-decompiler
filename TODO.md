@@ -169,9 +169,9 @@ Behavior should be documented in: `docs/implemented-features.md`.
   pre-entry strings, PREFIX_13, +16 bytes, 21k diffs;
   needs split-stability work first, like the db-E9
   inversion class).
-- Pre-entry leftovers (free of body budget): jge-goto
-  (unit and-else nesting gap), 2 db E9 (string-inversion
-  class, parked with the main db transfers).
+- Pre-entry leftovers (free of body budget): 2 db E9
+  (string-inversion class, parked with the main db
+  transfers).
 
 ## Future work (parked)
 

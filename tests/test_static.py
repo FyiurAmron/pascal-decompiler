@@ -1689,13 +1689,13 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2289/71 since the generalized far if/else
-    # trigger folds the 0xF0B6 cbw compare
-    # (if B025D > G019E with two Pascal arms; probes
-    # IE6/IE7 in probes/py/ifelse_probe.py); 2286/80
-    # before, when plain pieces shared the numeric
-    # family (the 36F4 if pair) plus a word-copy arm.
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2289, 71)
+    # 2280/48 since the main arith row folds the
+    # portal computed sites (the fused (reg + computed)
+    # and-chain plus the standalone add-compare if;
+    # probes ADDAND/ADDSKIP in probes/py/arith_probe.py);
+    # 2279/60 before, when the main or-of-ands row
+    # admitted numeric legs.
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2280, 48)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -7615,14 +7615,16 @@ def test_num_or_chain_shape():
     assert [d[5] for d in hitf[0][:4]] == ["je"] * 4
     assert hitf[0][-1][5] == "je-over"
 def test_arith_test_shapes():
-    """Computed compares: mul and sub prefixes plus short jump.
+    """Computed compares: mul, sub, and add prefixes plus short jump.
 
-    Probes MULIF/MULREP/SUBFAR in probes/py/arith_probe.py:
-    `mov ax, N; mul [V]; cmp ax, [W]; jcc` reads `N * V rel
-    W` and `mov ax, [A]; sub ax, N; cmp ax, [B]; jcc` reads
-    `(A - N) rel B`, each rendered skip-meaning for if-skips
-    like an if-test and taken-meaning for rungs and exits,
-    with the shared word/integer kind rules.
+    Probes MULIF/MULREP/SUBFAR/ADDAND/ADDSKIP in
+    probes/py/arith_probe.py: `mov ax, N; mul [V];
+    cmp ax, [W]; jcc` reads `N * V rel W`, `mov ax, [A];
+    sub ax, N; cmp ax, [B]; jcc` reads `(A - N) rel B`,
+    and `mov ax, [A]; add ax, N; cmp ax, [B]; jcc` reads
+    `(A + N) rel B`, each rendered skip-meaning for
+    if-skips like an if-test and taken-meaning for rungs
+    and exits, with the shared word/integer kind rules.
     """
     from tpdecomp.disasm import arith_test, arith_cond_text
 
@@ -7654,6 +7656,21 @@ def test_arith_test_shapes():
     assert arith_cond_text(hits, ivars, "", taken=True) == \
         "(A - 10) >= B"
     assert arith_cond_text(hits, wvars, "") is None
+    iadd = [Insn(0x00, bytes([0xA1, 0x50, 0]), "mov", "ax, [A]"),
+            Insn(0x03, bytes([0x05, 30, 0]), "add", "ax, 0x1e"),
+            Insn(0x06, bytes([0x3B, 0x06, 0x52, 0]), "cmp", "ax, [B]"),
+            jcc(0x0A, 0x0F, 0x7E)]
+    hita = arith_test(iadd, 0)
+    assert hita == ("add", 0x50, 30, 0x52, "jle", 0x0F, 12)
+    assert arith_cond_text(hita, ivars, "") == "(A + 30) > B"
+    assert arith_cond_text(hita, ivars, "", taken=True) == \
+        "(A + 30) <= B"
+    assert arith_cond_text(hita, wvars, "") is None
+    isub8 = [Insn(0x00, bytes([0xA1, 0x50, 0]), "mov", "ax, [A]"),
+             Insn(0x03, bytes([0x83, 0xC0, 30]), "add", "ax, 30"),
+             Insn(0x06, bytes([0x3B, 0x06, 0x52, 0]), "cmp", "ax, [B]"),
+             jcc(0x0A, 0x0F, 0x7E)]
+    assert arith_test(isub8, 0) is None
     plain = [Insn(0x00, bytes([0x83, 0x3E, 0x50, 0, 10]), "cmp",
                   "x"),
              jcc(0x05, 0x0F, 0x7E)]
@@ -13690,11 +13707,11 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"G[0-9A-F]{4} [<>=]+ "
                              r"G[0-9A-F]{4}", line))
               for line in if_lines)
-    # 343 since plain pieces share the numeric family
-    # (2 new const conditions: the 36F4 pair); 341
-    # before, when the main body folded far if/else (the
-    # loot-flag triplets).
-    assert const == 343
+    # 344 since and-legs fuse into near if/else heads
+    # (1 new const condition: the 0x288D leg); 343
+    # before, when plain pieces shared the numeric
+    # family (the 36F4 pair).
+    assert const == 344
     assert var == 36
     assert "  if G005A = 14 then" in main
     assert "  if G019C > 0 then" in main
@@ -13708,9 +13725,10 @@ def test_body_dispatch_rooms_fold(bombki_bundle):
     Thirty-two far heads convert (probe COND1 in
     probes/py/cond1_probe.py; bodies tolerate early exits
     but no other leaving jump, see check_then_body): the
-    main label list shrinks to the three survivors (the
-    shared LD6C0 and two goto targets; the loop-back
-    target left with the repeat fold), e.g. room 14 reads
+    main label list shrinks to the lone survivor LD6C0
+    (LF2D9 left with the mixed or-of-ands, the
+    loop-back target with the repeat fold, LF29B with
+    the portal and-chain fold), e.g. room 14 reads
     structured. The three
     nested small heads convert as far if/else (probes
     IE4/IE5 in probes/py/ifelse_probe.py); the backward
@@ -13718,15 +13736,21 @@ def test_body_dispatch_rooms_fold(bombki_bundle):
     here.
     """
     main = bombki_bundle["BOMBKI.PAS"]
-    assert "label LD6C0, LF29B, LF2D9;" in main.splitlines()
+    # LF2D9 dissolved with the mixed or-of-ands (its last
+    # Pascal user, the UZYJ guard goto, folded into the
+    # header); the portal and-chain fold took LF29B with
+    # the computed jge.
+    assert "label LD6C0;" in main.splitlines()
     assert "    if G01D6 = 14 then begin" in main.splitlines()
     assert "    if G01D6 = 101 then begin" in main.splitlines()
     assert main.count("cmp word ptr [1D2h], 0") == 0
-    # Three main-body if/else plus one pre-existing unit
-    # else (see test_main_body_ifelse_render) plus the
-    # 0xF0B6 cbw if/else (see test_cbw_far_ifelse_renders).
+    # Three main-body if/else plus the 0xF0B6 cbw
+    # if/else (see test_main_body_ifelse_render and
+    # test_cbw_far_ifelse_renders); the 0x2886 and-else
+    # renders a single-statement else (see
+    # test_andelse_legs_fuse).
     assert main.count("if G01D2 = 0 then begin") == 4
-    assert main.count("end else begin") == 5
+    assert main.count("end else begin") == 4
 
 
 def test_main_body_ifelse_render(bombki_bundle):
@@ -13768,6 +13792,81 @@ def test_cbw_far_ifelse_renders(bombki_bundle, otchlan_text):
     assert "db 7Eh, 10h" not in main
     assert "  if G1262 >= 1260 then begin" in otchlan_text.splitlines()
     assert "goto LCBA6" not in otchlan_text
+
+
+def test_andelse_legs_fuse(bombki_bundle):
+    """And-legs skipping to the else start fuse into the head.
+
+    The 0x2886 head reads through attempt_if_else_near
+    (vision vision_andelse.md; probe AE1 in
+    probes/py/ifelse_probe.py): both legs skip to the
+    same else start, the condition extends with `and`,
+    and the then-body starts after the legs. L2900
+    dissolves with its last user, so the single-line
+    else elides its begin-end.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "      if (G0194 > 0) and (G01CE < 85) then begin" \
+        in main.splitlines()
+    assert main.count("end else WriteLn(") == 1
+    assert "cmp word ptr [1CEh], 55h" not in main
+    assert "L2900" not in main
+
+
+def test_addchain_portal_renders(bombki_bundle):
+    """Portal computed sites fold into an and-chain plus if.
+
+    The 0xF261 outer reg head and the leading computed
+    skip share the LF29B join (vision
+    vision_addchain.md; probe ADDAND in
+    probes/py/arith_probe.py pins the concatenated skips
+    on both toolchains), so the main arith row plus
+    _fuse_and_ifs render one and-chain header, and the
+    0xF29B standalone skip renders its own if (probe
+    ADDSKIP). The fusion carries the metric, so splits
+    never move; LF29B dissolves with its last user.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "          if (G019E > G0078) and " \
+        "((G0078 + 30) > G019E) then begin" in main.splitlines()
+    assert "          if (G0078 + 29) < G019E then begin" \
+        in main.splitlines()
+    assert "LF29B" not in main
+    assert "add ax, 1Eh" not in main
+    assert "add ax, 1Dh" not in main
+
+
+def test_arith_guard_text_roles():
+    """Byte-computed or-legs read taken-meaning, flipped to [W].
+
+    _arith_guard_text serves both or-of-ands rows (the
+    main row admits arith legs alongside str/num; probe
+    OR10 pins the parser side on real TPC bytes): the
+    jcc's taken meaning is the conjunct for true-role
+    legs and its complement for false-role legs, and
+    the text always reads `[W] op expr`.
+    """
+    from tpdecomp.reconstruct import _arith_guard_text
+    var_names = {0x25D: ("B025D", "shortint"),
+                 0x19E: ("G019E", "integer")}
+    add = ("add", 0x25D, 735, 0x19E, "jg", 0x100, 13)
+    assert _arith_guard_text(add, "true", var_names, "") == \
+        "G019E < B025D + 735"
+    assert _arith_guard_text(add, "false", var_names, "") == \
+        "G019E >= B025D + 735"
+    dbl = ("dbl", 0x25D, 735, 0x19E, "jle", 0x100, 17)
+    assert _arith_guard_text(dbl, "true", var_names, "") == \
+        "G019E >= B025D + 735 + B025D"
+    assert _arith_guard_text(dbl, "false", var_names, "") == \
+        "G019E < B025D + 735 + B025D"
+    assert _arith_guard_text(add, "true", var_names, "P") == \
+        "PG019E < PB025D + 735"
+    assert _arith_guard_text(
+        ("add", 0x25D, 735, 0x19E, "jmp", 0x100, 13),
+        "true", var_names, "") is None
+    assert _arith_guard_text(
+        add, "true", {0x25D: ("B025D", "word"),
+                      0x19E: ("G019E", "integer")}, "") is None
 
 
 def test_bregz_zero_extend_parses():
@@ -13891,12 +13990,11 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # 4F53h piece entry convert to real `call TPD_CODE_PREFIX_0A`
     # lines (the entry's dropped frame no longer hides the piece;
     # see _convert_cross_chunk's `starts`).
-    # 7 since the generalized trigger folds the 0xF0B6
-    # cbw if/else, dissolving its header jle and trailing
-    # jmp db notes; 9 before, when the far if/else folds
-    # dissolved their headers' transfers (3 E9) plus the
-    # trailing skips (3 EB).
-    assert main.count("label in another asm statement") == 7
+    # 6 since the portal fold takes the computed
+    # jge's note with LF29B; 7 before, when the
+    # generalized trigger folded the 0xF0B6 cbw
+    # if/else.
+    assert main.count("label in another asm statement") == 6
     # The far-gt fold took the two severed-pair `jmp LD6C0`
     # lines with its header; the guard goto and the label
     # stay.
@@ -13927,10 +14025,13 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # One declaration dissolved whole: the LISTA near-head
     # wrapper (445Dh) absorbed its only label, so its piece no
     # longer declares any.
-    # 3 since the 36F4 pair dissolved its piece's whole
-    # declaration; 4 before, when the unit renderer's
-    # procedures declared labels only where a goto survives.
-    assert len(re.findall(r"^label ", main, re.M)) == 3
+    # The 0x2886 and-else fused, so L2900 dissolved
+    # with its last user and its declaration with it.
+    assert "L2900" not in main
+    # 2 since the and-else fusion dissolved L2900's
+    # declaration; 3 before, when the 36F4 pair
+    # dissolved its piece's whole declaration.
+    assert len(re.findall(r"^label ", main, re.M)) == 2
 
 
 def test_split_statements_convert_cross_mark_jump():
