@@ -6538,6 +6538,43 @@ def test_noncanonical_direction_emits_data():
     assert db_note(mem, {}) is None
 
 
+def test_shortenable_disp16_emits_data():
+    """disp16 TPC would shorten keeps exact bytes as db.
+
+    probes/py/dispform_probe.py: every text spelling of a
+    signed-byte displacement assembles to disp8 on both
+    toolchains, so the wide form (modrm mod 10) survives
+    only as data; canonical disp8, wide, and absolute
+    forms are unaffected.
+    """
+    from tpdecomp.disasm import Insn, db_note
+    note = "displacement TPC would shorten, emitted as data"
+    wide = Insn(0, bytes.fromhex("ffb55c00"), "push",
+                "word ptr [di + 0x5c]")
+    assert db_note(wide, {}) == note
+    narrow = Insn(0, bytes.fromhex("ff755c"), "push",
+                  "word ptr [di + 0x5c]")
+    assert db_note(narrow, {}) is None
+    frame = Insn(0, bytes.fromhex("8b86fcff"), "mov",
+                 "ax, word ptr [bp - 4]")
+    assert db_note(frame, {}) == note
+    far = Insn(0, bytes.fromhex("8b863412"), "mov",
+               "ax, word ptr [bp + 0x1234]")
+    assert db_note(far, {}) is None
+    prefixed = Insn(0, bytes.fromhex("36ffb582ff"), "push",
+                    "word ptr ss:[di - 0x7e]")
+    assert db_note(prefixed, {}) == note
+    unshortenable = Insn(0, bytes.fromhex("36ffb57eff"), "push",
+                         "word ptr ss:[di - 0x82]")
+    assert db_note(unshortenable, {}) is None
+    absolute = Insn(0, bytes.fromhex("8b060001"), "mov",
+                    "ax, word ptr [0x100]")
+    assert db_note(absolute, {}) is None
+    alu = Insn(0, bytes.fromhex("01855c00"), "add",
+               "word ptr [di + 0x5c], ax")
+    assert db_note(alu, {}) == note
+
+
 def test_read_int_call_shapes(bombki_analysis):
     """Numeric `Read`/`ReadLn`: 85 sites, file plus int arm plus store.
 

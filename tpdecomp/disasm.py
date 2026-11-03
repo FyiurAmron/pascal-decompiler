@@ -167,6 +167,16 @@ _386_ONLY = {0x63, 0x66, 0x67}
 # TPC always emits the direction-bit-clear form (probes DU/DU8 in
 # probes/py/dualmov_probe.py), so a set bit with two registers
 # (modrm mod == 3) only survives as data.
+# Single-byte modrm opcodes whose disp16 TPC would shorten: every
+# text spelling of a signed-byte displacement assembles to disp8
+# (probes/py/dispform_probe.py, both toolchains), one byte less
+# than the original. Only probed opcodes are listed; siblings
+# join with probe lines when observed.
+_DISP_MODRM = {0x00, 0x01, 0x02, 0x09, 0x11, 0x19, 0x21, 0x29,
+               0x31, 0x38, 0x3A, 0x3B, 0x80, 0x81, 0x83, 0x84,
+               0x86, 0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E,
+               0x8F, 0xC4, 0xC5, 0xC6, 0xC7, 0xD0, 0xD1, 0xD3,
+               0xF6, 0xF7, 0xFE, 0xFF}
 _DUAL_DIRECTION = {0x88, 0x8A, 0x89, 0x8B, 0x00, 0x02, 0x01, 0x03,
                    0x08, 0x0A, 0x09, 0x0B, 0x10, 0x12, 0x11, 0x13,
                    0x18, 0x1A, 0x19, 0x1B, 0x20, 0x22, 0x21, 0x23,
@@ -291,6 +301,15 @@ def _form_db_reason(ins: Insn) -> Optional[str]:
         imm = int.from_bytes(raw[-2:], "little")
         if imm < 0x80 or imm >= 0xFF80:
             return "word immediate TPC would shorten, emitted as data"
+    if b in _DISP_MODRM and len(raw) > op_idx + 3 \
+            and raw[op_idx + 1] & 0xC0 == 0x80:
+        # A disp16 the assembler would shorten: TPC emits disp8
+        # for every signed-byte displacement spelling
+        # (probes/py/dispform_probe.py), so the wide form only
+        # survives as data.
+        disp = int.from_bytes(raw[op_idx + 2:op_idx + 4], "little")
+        if disp < 0x80 or disp >= 0xFF80:
+            return "displacement TPC would shorten, emitted as data"
     if ins.branch_target is not None and first in _SEG_PREFIX:
         return "redundant segment prefix, emitted as data"   # prefix lost by label rewriting
     _, bare = _bare_string_mnemonic(m)
