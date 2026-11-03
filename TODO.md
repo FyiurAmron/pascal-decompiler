@@ -155,6 +155,26 @@ Behavior should be documented in: `docs/implemented-features.md`.
   Write(...)`) with a spelling closer to the original source, if one
   exists.
 
+### 5. BOMBKI 100% Pascal (bombki-perfect branch)
+
+- Main-body exit gotos: route body-end `jne`-over-`jmp` string
+  sites around the cross-unit claim into the dispatch-goto
+  form (the tail rewrites them to `Exit`; negative Error-124
+  cost). Needs the goto-suffix boundary on the body envelope.
+- Main-body word copies: wire the proven copy shape to a main
+  caller (the 36F4 note records the shape; ~12 sites).
+- Main-body fused `je`-over dispatch heads (73CAh class, ~30
+  sites): accept the over form in the main `consider()` path
+  with exit-tolerant bodies (leaving jumps only to the body
+  end); the nested-walk misnesting from 2026-10-18 stays the
+  risk to re-prove.
+- Main-body arithmetic/long-if/byte leftovers and the mid-body
+  E9 inversion folds (no new Pascal labels: each costs ~10.6
+  true units against ~180 units of measured headroom).
+- Pre-entry leftovers: 36F4 span (parked, needs unit-side
+  arithmetic/read/call coverage), targeted gotos, shortenable
+  E9 sites (need a `goto`-emits-E9 probe verdict first).
+
 ## Future work (parked)
 
 - Implement full TP 5.5 support: synthetic var section, OMF bundle with

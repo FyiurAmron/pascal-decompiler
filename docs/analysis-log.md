@@ -2643,6 +2643,27 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Bare piece calls render as Pascal; BOMBKI 81.4%
+
+A bare near call to a spliced piece's span start renders
+as a Pascal call (vision docs/visions/vision_piececall.md;
+probe PC1 in probes/py/piececall_probe.py pins the 3-byte
+E8 form on both toolchains): the spliced procedure enters
+on the span itself, so `NAME;` compiles to the same rel16
+the assembler form spells. `_piece_call_span` in
+tpdecomp/reconstruct.py takes the renderer's whole
+asm triple when the call stands alone in it, and swaps
+bare on the plain path; offset calls, later pieces,
+push-argued calls, and jump-targeted calls keep the
+assembler form. A mid-run renderer-owned call must also
+decline: the bare swap strands Pascal inside the run's
+farther-out delimiters (OTCHLAN Error 5, caught by its
+ledger before landing). Measured: BOMBKI (2236, 551) ->
+(2248, 515), 12 sites; OTCHLAN 15 conversions (triples
+plus then-fused singles); DIGIWARR identical; both
+ledgers hold 0 diffs; suite 511 green. Smoke
+`--only-main` 5.5s (no slowdown).
+
 ## 2026-11-03 - Const-seek row converts 11 sites; blockrw needs bufs
 
 A new `Seek(f, N)` shape (file arm, long high word

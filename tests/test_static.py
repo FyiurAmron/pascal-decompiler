@@ -1648,10 +1648,11 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2236/551 since the main procedures render through the unit
-    # renderer (18 of 19 spliced, whole shells included;
-    # _splice_pre_entry_unit_spans).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2236, 551)
+    # 2248/515 since bare cross-piece calls render as Pascal
+    # (see _piece_call_span); 2236/551 before, when the main
+    # procedures rendered through the unit renderer (18 of 19
+    # spliced, whole shells included; _splice_pre_entry_unit_spans).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2248, 515)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -1800,6 +1801,74 @@ def test_convert_cross_chunk_plain_call_to_piece_start():
     assert pieces[1][0].text == "    call TPD_CODE_PREFIX_00"
     assert pieces[2][0].is_comment
     assert "label in another asm statement" in pieces[2][0].text
+
+
+def test_convert_cross_chunk_bare_call_to_spliced_start_is_pascal():
+    # A bare near call to a spliced piece's span start renders as a
+    # Pascal call (probe PC1 in probes/py/piececall_probe.py): the
+    # spliced procedure enters on the span itself, so `NAME;`
+    # compiles to the same E8 rel16. A call alone in its
+    # renderer-owned wrapper takes the whole triple.
+    same = _Line("    nop", nbytes=1, span=(0, 1),
+                 insn=Insn(0, b"\x90", "nop", ""))
+    call = Insn(20, b"\xE8\xEB\xFF", "call", "0x0", branch_target=0)
+    wrapped = [_Line("  asm", stmt=True),
+               _Line("    call near ptr P0000", nbytes=3, stmt=True,
+                     insn=call, span=(20, 23)),
+               _Line("  end;", stmt=True)]
+    pieces = [[same], wrapped]
+    _convert_cross_chunk(pieces, {}, {}, {0: 0})
+    assert [line.text for line in pieces[1]] == ["  TPD_CODE_PREFIX_00;"]
+    assert pieces[1][0].call_to == 0
+    assert pieces[1][0].insn is None
+    assert pieces[1][0].span == (20, 23)
+    # Without the wrapper (plain path) the single line swaps in place.
+    bare = _Line("    call @L0000", nbytes=3, refs=(0,),
+                 insn=Insn(20, b"\xE8\xEB\xFF", "call", "0x0",
+                           branch_target=0))
+    pieces = [[same], [bare]]
+    _convert_cross_chunk(pieces, {}, {}, {0: 0})
+    assert pieces[1][0].text == "  TPD_CODE_PREFIX_00;"
+    assert pieces[1][0].call_to == 0
+    # Declines keep the assembler form: consecutive pushes behind
+    # the call (arguments), an offset into the piece, an
+    # unspliced callee, and a jump-targeted call.
+    push = _Line("    push ax", nbytes=1,
+                 insn=Insn(19, b"\x50", "push", "ax"))
+    call2 = _Line("    call @L0000", nbytes=3, refs=(0,),
+                  insn=Insn(20, b"\xE8\xEB\xFF", "call", "0x0",
+                            branch_target=0))
+    pieces = [[same], [push, call2]]
+    _convert_cross_chunk(pieces, {}, {}, {0: 0})
+    assert pieces[1][1].text == "    call TPD_CODE_PREFIX_00"
+    off = _Line("    call @L0004", nbytes=3, refs=(4,),
+                insn=Insn(20, b"\xE8\xEF\xFF", "call", "0x4",
+                          branch_target=4))
+    pieces = [[same], [off]]
+    _convert_cross_chunk(pieces, {}, {}, {4: 0})
+    assert pieces[1][0].text == "    call TPD_CODE_PREFIX_00 + 4h"
+    pieces = [[same], [bare]]
+    _convert_cross_chunk(pieces)
+    assert pieces[1][0].text == "    call TPD_CODE_PREFIX_00"
+    tagged = _Line("  @L0014:", defs=(20,))
+    call3 = _Line("    call @L0000", nbytes=3, refs=(0,),
+                  insn=Insn(20, b"\xE8\xEB\xFF", "call", "0x0",
+                            branch_target=0))
+    pieces = [[same], [tagged, call3]]
+    _convert_cross_chunk(pieces, {}, {}, {0: 0})
+    assert pieces[1][1].text == "    call TPD_CODE_PREFIX_00"
+    # A renderer-owned call mid-run (its wrapper delimiters sit
+    # farther out) stays assembled: a bare swap would strand
+    # Pascal inside assembler bytes.
+    mid = [_Line("  asm", stmt=True),
+           _Line("    nop", nbytes=1, stmt=True,
+                 insn=Insn(19, b"\x90", "nop", "")),
+           _Line("    call near ptr P0000", nbytes=3, stmt=True,
+                 insn=call, span=(20, 23)),
+           _Line("  end;", stmt=True)]
+    pieces = [[same], mid]
+    _convert_cross_chunk(pieces, {}, {}, {0: 0})
+    assert pieces[1][2].text == "    call TPD_CODE_PREFIX_00"
 
 
 def test_small_word_immediate_alu_is_emitted_as_data():
@@ -13395,9 +13464,11 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     assert "  LB0F0:" in main.splitlines()
     assert "    @L37DC:" not in main
     # The eight calls into the 4F53h piece entry used to fall to
-    # data (the entry's frame drop hid the span start); they now
-    # name the piece as declared procedure calls.
-    assert main.count("call TPD_CODE_PREFIX_0A") == 8
+    # data (the entry's frame drop hid the span start), then to
+    # assembler `call TPD_CODE_PREFIX_0A` lines; they now render
+    # as Pascal calls (see _piece_call_span).
+    assert main.count("call TPD_CODE_PREFIX_0A") == 0
+    assert main.splitlines().count("      TPD_CODE_PREFIX_0A;") == 8
     assert "{ call 0x4f53 -- label in another asm statement, " not in main
     # The 5499h pair's target was the piece's own regenerated
     # epilogue, so it renders as an early exit (see _rewrite_exits

@@ -5458,6 +5458,83 @@ def _tpd_piece_call(target: int, offset: int) -> str:
     return f"    call TPD_CODE_PREFIX_{target:02X} + {hexs}h"
 
 
+def _pushes_before(lines: List[_Line], at: int) -> bool:
+    """Whether consecutive pushes stand behind `lines[at]` (its arguments).
+
+    The near-call rows' rule at _Line level: pushes emit
+    adjacently before their call, so consecutive unclaimed
+    ones are arguments a bare call cannot spell, while a
+    push separated by other code is a spill belonging to
+    that code (claimed lines stop the walk). Comments and
+    bare asm-label definitions are not code and never stop
+    it; a Pascal label or statement does.
+    """
+    back = at - 1
+    while back >= 0:
+        prev = lines[back]
+        if prev.is_comment:
+            back -= 1
+            continue
+        if prev.insn is None and not prev.stmt \
+                and prev.call_to is None and not prev.plabel:
+            back -= 1
+            continue
+        if prev.insn is not None and prev.insn.mnemonic == "push" \
+                and not prev.stmt and prev.call_to is None:
+            return True
+        return False
+    return False
+
+
+def _piece_call_span(lines: List[_Line], at: int, target: int,
+                     addr: int, offset: int,
+                     spliced: Optional[Dict[int, int]]
+                     ) -> Optional[Tuple[int, int, _Line]]:
+    """(lo, hi, line) replacing a bare piece call with Pascal, else None.
+
+    A bare near call to a spliced piece's span start (probe PC1
+    in probes/py/piececall_probe.py): the spliced procedure
+    enters on the span itself, so a Pascal call compiles to
+    the same E8 rel16 the assembler form spells. Only offset-0
+    calls qualify (an offset call enters past the procedure
+    entry); later pieces stay out (undeclared); consecutive
+    pushes behind the call are arguments the bare form cannot
+    spell (see _pushes_before); a jump-targeted call keeps
+    its bytes (an asm-local label cannot cross into the
+    Pascal statement). A call alone in its renderer-owned
+    `asm`/`end;` wrapper takes the whole triple; a mid-run
+    call stays assembled, as does any other renderer-owned
+    line (its wrapper delimiters sit farther out, so a bare
+    swap would strand Pascal inside assembler bytes).
+    """
+    line = lines[at]
+    insn = line.insn
+    if insn is None or offset != 0 \
+            or (spliced or {}).get(addr) != target \
+            or line.defs or _pushes_before(lines, at):
+        return None
+    opener = at - 1 >= 0 and lines[at - 1].text == "  asm" \
+        and lines[at - 1].insn is None
+    closer = at + 1 < len(lines) and lines[at + 1].text == "  end;" \
+        and lines[at + 1].insn is None
+    new = _Line(f"  TPD_CODE_PREFIX_{target:02X};",
+                nbytes=len(insn.raw), call_to=target, span=line.span)
+    if opener and closer:
+        return at - 1, at + 2, new
+    if not opener and not closer and not line.stmt:
+        back = at - 1
+        while back >= 0 and lines[back].is_comment:
+            back -= 1
+        if back >= 0:
+            prev = lines[back]
+            if prev.insn is None and not prev.stmt \
+                    and prev.call_to is None and not prev.plabel \
+                    and not prev.is_comment and prev.defs:
+                return None
+        return at, at + 1, new
+    return None
+
+
 def _convert_cross_chunk(pieces: List[List[_Line]],
                          bases: Optional[Dict[int, int]] = None,
                          starts: Optional[Dict[int, int]] = None,
@@ -5558,10 +5635,17 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
                 # A line the unit renderer placed inside its own
                 # `asm` block keeps its `stmt` flag: dropping it
                 # makes _asm_block open a second, nested `asm`.
-                lines[at] = _Line(
-                    _tpd_piece_call(target, offset),
-                    nbytes=len(insn.raw), insn=insn, span=line.span,
-                    stmt=line.stmt)
+                piece_call = _piece_call_span(lines, at, target, addr,
+                                                offset, spliced)
+                if piece_call is not None:
+                    lo, hi, new = piece_call
+                    lines[lo:hi] = [new]
+                    at = lo
+                else:
+                    lines[at] = _Line(
+                        _tpd_piece_call(target, offset),
+                        nbytes=len(insn.raw), insn=insn, span=line.span,
+                        stmt=line.stmt)
             else:
                 lines[at:at + 1] = _data_fallback(insn, span=line.span,
                                                   stmt=line.stmt)
