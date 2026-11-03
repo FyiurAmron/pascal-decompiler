@@ -17132,6 +17132,16 @@ def reconstruct_linked_unit(
         # The init body is no callable entry: entry 0 of the
         # compiled TPU names the section instead.
         publics.discard(init_start)
+    near_fwd = {start for start in forward_privates
+                if start != init_start
+                and start not in special_shells
+                and not far_of.get(start, True)}
+    # Near forward-called privates stay out of the interface:
+    # an interface listing forces TPC far, regenerating a
+    # near `ret N` tail as `retf N` (probe FWU/FWN in
+    # probes/py/forward_probe.py). They forward-declare in
+    # the implementation instead; far forward privates keep
+    # the old interface listing (far either way).
     for start, procedure, header, funct in zip(
             starts, procedures, headers, functs):
         # Interface publics are the observed entries plus any
@@ -17142,7 +17152,7 @@ def reconstruct_linked_unit(
         # counts). Units that decoded before list entries only
         # because every span was observed - the same set
         # either way.
-        if start not in publics:
+        if start not in publics or start in near_fwd:
             continue
         if start in special_shells:
             lines.append(
@@ -17176,6 +17186,25 @@ def reconstruct_linked_unit(
         # level, ahead of every procedure; procedure-level
         # labels stay procedure-scoped, so no name collides.
         lines.extend(_label_decl(init_labels))
+    if near_fwd:
+        # Full-header forwards for the near privates the
+        # interface no longer declares (short-forward plus
+        # full-body is rejected with Error 85; the bodies
+        # below repeat the name only - probe FWU in
+        # probes/py/forward_probe.py).
+        by_start = {start: (procedure, header, funct)
+                    for start, procedure, header, funct in
+                    zip(starts, procedures, headers, functs)}
+        for start in starts:
+            if start not in near_fwd:
+                continue
+            procedure, header, funct = by_start[start]
+            if funct is None:
+                lines.append(
+                    f"procedure {procedure}{header}; forward;")
+            else:
+                lines.append(
+                    f"function {procedure}{header}: {funct}; forward;")
     # Stack checking is on by default: emit transitions only,
     # and no dead restore (nothing follows the last procedure).
     state = True
@@ -17201,7 +17230,14 @@ def reconstruct_linked_unit(
             else:
                 lines.extend(source_lines)
             continue
-        if funct is None:
+        if start in near_fwd:
+            # The forward above carries the header; the body
+            # repeats the name only (probe FWU).
+            if funct is None:
+                head = f"procedure {procedure};"
+            else:
+                head = f"function {procedure};"
+        elif funct is None:
             head = f"procedure {procedure}{header};"
         else:
             head = f"function {procedure}{header}: {funct};"
