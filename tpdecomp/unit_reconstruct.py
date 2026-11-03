@@ -77,7 +77,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       sweep_table_bounds, sweep_table_uses,
                       val_call,
                       word_arith_assign, word_const_assign, long_const_assign,
-                      word_copy, word_zero_assign, write_stmt,
+                      word_copy, byte_copy, dword_copy, word_zero_assign,
+                      write_stmt,
                       text_file_arm)
 from .helpers import UNTYPED_FILE_HELPERS, shape_offsets
 from .mz import parse_mz
@@ -9862,6 +9863,41 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         consumed.update((pos, pos + 1))
         return ("commit", pos + 2)
 
+    def attempt_byte_copy(pos):
+        first = instructions[pos]
+        hit = byte_copy(instructions, pos)
+        if hit is None:
+            return "next"
+        dst, src, _ = hit
+        dst_var = ctx.variables.get(dst)
+        src_var = ctx.variables.get(src)
+        if dst_var is None or dst_var[1] not in ("byte", "shortint") \
+                or src_var is None \
+                or src_var[1] not in ("byte", "shortint"):
+            return "abort"
+        found.flats[first.addr] = (
+            instructions[pos + 1].end,
+            [f"  {ctx.prefix}{dst_var[0]} := {ctx.prefix}{src_var[0]};"])
+        consumed.update((pos, pos + 1))
+        return ("commit", pos + 2)
+
+    def attempt_dword_copy(pos):
+        first = instructions[pos]
+        hit = dword_copy(instructions, pos)
+        if hit is None:
+            return "next"
+        dst, src, _ = hit
+        dst_var = ctx.variables.get(dst)
+        src_var = ctx.variables.get(src)
+        if dst_var is None or dst_var[1] != "longint" \
+                or src_var is None or src_var[1] != "longint":
+            return "abort"
+        found.flats[first.addr] = (
+            instructions[pos + 3].end,
+            [f"  {ctx.prefix}{dst_var[0]} := {ctx.prefix}{src_var[0]};"])
+        consumed.update((pos, pos + 1, pos + 2, pos + 3))
+        return ("commit", pos + 4)
+
     def attempt_near_call(pos):
         first = instructions[pos]
         hit = near_call_pair(instructions, pos, span_set)
@@ -10986,6 +11022,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("byte_self_arith", attempt_byte_self_arith),
         ("byte_add_word", attempt_byte_add_word),
         ("word_copy", attempt_word_copy),
+        ("byte_copy", attempt_byte_copy),
+        ("dword_copy", attempt_dword_copy),
         ("upcase", attempt_upcase),
         ("expr_store", attempt_expr_store),
         ("near_call", attempt_near_call),

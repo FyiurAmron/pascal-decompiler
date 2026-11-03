@@ -4572,6 +4572,82 @@ def word_copy(insns: List[Insn], index: int
     return dst, src, len(first.raw) + len(second.raw)
 
 
+def byte_copy(insns: List[Insn], index: int
+              ) -> Optional[Tuple[int, int, int]]:
+    """(dst offset, src offset, byte length) for `B := B`, else None.
+
+    Item 4 statement catalog. The shape is the instruction pair a
+    byte-sized variable-to-variable store compiles to (probe WC2 in
+    probes/py/wordcopy_goto_probe.py: Byte and ShortInt pairs
+    alike are exactly `mov al, [src]` plus `mov [dst], al`):
+
+        mov al, [src] ; mov [dst], al
+
+    Both bytes are absolute data addresses, so a relocated word
+    never qualifies. Raw copy like the word form, so any
+    byte/shortint pair is the caller's to accept.
+    """
+    if index + 2 > len(insns):
+        return None
+    first, second = insns[index], insns[index + 1]
+    if first.reloc or second.reloc:
+        return None
+    if first.mnemonic != "mov" or first.raw[:1] != b"\xa0" \
+            or len(first.raw) != 3:
+        return None
+    if second.mnemonic != "mov" or second.raw[:1] != b"\xa2" \
+            or len(second.raw) != 3:
+        return None
+    src = int.from_bytes(first.raw[1:3], "little")
+    dst = int.from_bytes(second.raw[1:3], "little")
+    return dst, src, len(first.raw) + len(second.raw)
+
+
+def dword_copy(insns: List[Insn], index: int
+               ) -> Optional[Tuple[int, int, int]]:
+    """(dst base, src base, byte length) for `L := L`, else None.
+
+    Item 4 statement catalog. The shape is the four
+    instructions a LongInt variable-to-variable store compiles
+    to (probe WC2 in probes/py/wordcopy_goto_probe.py: low
+    word through ax, high word through dx):
+
+        mov ax, [src] ; mov dx, [src + 2] ;
+        mov [dst], ax ; mov [dst + 2], dx
+
+    All words are absolute data addresses, so any relocated
+    instruction declines. The halves must sit adjacent to
+    their bases; longer shapes opening with `mov ax, [w]`
+    are the caller's to match first.
+    """
+    if index + 4 > len(insns):
+        return None
+    first, second, third, fourth = insns[index:index + 4]
+    for ins in (first, second, third, fourth):
+        if ins.reloc:
+            return None
+    if first.mnemonic != "mov" or first.raw[:1] != b"\xa1" \
+            or len(first.raw) != 3:
+        return None
+    if second.mnemonic != "mov" or second.raw[:2] != b"\x8b\x16" \
+            or len(second.raw) != 4:
+        return None
+    if third.mnemonic != "mov" or third.raw[:1] != b"\xa3" \
+            or len(third.raw) != 3:
+        return None
+    if fourth.mnemonic != "mov" or fourth.raw[:2] != b"\x89\x16" \
+            or len(fourth.raw) != 4:
+        return None
+    src = int.from_bytes(first.raw[1:3], "little")
+    dst = int.from_bytes(third.raw[1:3], "little")
+    if int.from_bytes(second.raw[2:4], "little") != src + 2:
+        return None
+    if int.from_bytes(fourth.raw[2:4], "little") != dst + 2:
+        return None
+    return dst, src, sum(len(ins.raw) for ins in
+                         (first, second, third, fourth))
+
+
 def repeat_bool_end(insns: List[Insn], index: int
                     ) -> Optional[Tuple[int, int, int, int]]:
     """(call segment, call offset, loop top, byte length) for boolean loops.

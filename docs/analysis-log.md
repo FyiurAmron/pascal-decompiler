@@ -2643,6 +2643,27 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Main body converts word copies; BOMBKI 85.4%
+
+The main arith scan gains the proven accumulator-copy
+shape as its last arm (vision
+docs/visions/vision_mainwordcopy.md; probe WC in
+probes/py/wordcopy_goto_probe.py and the unit row carry
+the evidence, the main caller was the only missing
+half): `mov ax, [A]` plus `mov [B], ax` over
+word/integer pairs renders `B := A`. Longest shapes
+first, so the two-instruction pair runs after every
+longer mov-ax opener. Measured: 12 main-body sites
+(2219, 428) -> (2227, 380), four fusing into
+single-line ifs; body metric 35868 -> 35853 (the copies
+meter about neutral); ledger holds 0 diffs, OTCHLAN and
+DIGIWARR renders identical, suite 513 green. Smoke
+`--only-main` 4.9s (no slowdown).
+
+Byte and LongInt copies read as assignments beside
+word pairs (probe WC2 in
+probes/py/wordcopy_goto_probe.py).
+
 ## 2026-11-03 - Body-end string gotos spell Exit; BOMBKI 83.8%
 
 Body-end `jcc`-over-`jmp` string sites bypass the

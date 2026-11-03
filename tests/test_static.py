@@ -317,6 +317,47 @@ def test_digiwarr_trivial_cross_call_renders_qualified(digiwarr_bundle):
     assert re.search(r"^  P0000;$", text, re.M) is None
 
 
+def test_digiwarr_byte_copies_render(digiwarr_bundle):
+    """Byte-width copies render as assignments (probe WC2).
+
+    The `mov al, [src]` plus `mov [dst], al` pair reads
+    through the byte-copy row in main, unit, and chunk
+    renderers alike: three DIGIWARR sites fold (two in
+    TPD174C.PAS, one splitting a main-file asm block).
+    """
+    main = digiwarr_bundle["DIGIWARR.PAS"]
+    assert "  TPD0176.B85FA := TPD0176.B04A6;" in main.splitlines()
+    unit = digiwarr_bundle["TPD174C.PAS"]
+    assert "  TPD0176.BA7A6 := TPD0176.B8657;" in unit.splitlines()
+    assert "  TPD0176.BC816 := TPD0176.B8656;" in unit.splitlines()
+    assert "mov byte ptr [85FAh], al" not in main
+
+
+def test_copy_widths_parse():
+    """Copy parsers read all three widths off real bytes.
+
+    byte_copy and dword_copy mirror word_copy (probe WC2);
+    the dword shape has no artifact site, so decoding
+    probe-shaped bytes pins it instead. The DIGIWARR
+    render test above pins the rows end to end.
+    """
+    from tpdecomp.disasm import disassemble, byte_copy, dword_copy, \
+        word_copy
+    code = bytes.fromhex("A0 00 01 A2 02 01")
+    got = byte_copy(disassemble(code, 0, set()), 0)
+    assert got == (0x102, 0x100, 6), got
+    code = bytes.fromhex("A1 00 01 8B 16 02 01 A3 04 01 89 16 06 01")
+    got = dword_copy(disassemble(code, 0, set()), 0)
+    assert got == (0x104, 0x100, 14), got
+    code = bytes.fromhex("A1 00 01 8B 16 03 01 A3 04 01 89 16 06 01")
+    assert dword_copy(disassemble(code, 0, set()), 0) is None
+    code = bytes.fromhex("A0 00 01 A3 02 01")
+    assert byte_copy(disassemble(code, 0, set()), 0) is None
+    code = bytes.fromhex("A1 00 01 A3 02 01")
+    assert word_copy(disassemble(code, 0, set()), 0) == \
+        (0x102, 0x100, 6)
+
+
 def test_kept_system_refs_ratchet(digiwarr_bundle):
     """Raw kept-System call sites only ever shrink.
 
@@ -1648,11 +1689,11 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2219/428 since body-end string gotos spell `Exit`
-    # (see the exit-goto routing in _body_items); 2248/515
-    # before, when bare cross-piece calls rendered as Pascal
-    # (see _piece_call_span).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2219, 428)
+    # 2227/380 since the main body converts plain word copies
+    # (see the word_copy arm in attempt_arith); 2219/428 before,
+    # when body-end string gotos spelled `Exit` (see the
+    # exit-goto routing in _body_items).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2227, 380)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -7268,6 +7309,25 @@ def test_word_copy_shape():
     store = Insn(0, bytes.fromhex("c70680010000"), "mov",
                  "word ptr [0x180], 0")
     assert word_copy([src, store], 0) is None
+
+
+def test_main_body_word_copies_render(bombki_bundle):
+    """Main-body A1/A3 pairs convert (the word_copy arm's caller).
+
+    Twelve main-body accumulator copies render as Pascal
+    (three each into G017E/G0184/G0186, two into G019C - both
+    fused into single-line ifs - and one into G01D6); the
+    017E/0184/0186 cells each carry one more from the span
+    path already.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert main.count("G017E := G01D6;") == 4
+    assert main.count("G0184 := G01D6;") == 4
+    assert main.count("G0186 := G01D6;") == 4
+    assert main.count("G019C := G0664;") == 2
+    assert main.count("G01D6 := G0180;") == 1
+    assert "mov ax, word ptr [1D6h]\n        mov word ptr [17Eh], ax" \
+        not in main
 
 
 def test_or_chain_shape(bombki_analysis):

@@ -25,6 +25,7 @@ from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
                      byte_add_word, byte_const_assign, byte_self_arith,
                      byte_expr_word, or_ands_chain,
                      word_sub_byte_assign, word_sub_mul_assign,
+                     word_copy, byte_copy, dword_copy,
                      bytefed_cond, check_then_body, close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
                      _TAKEN_TO_SKIP,
@@ -4356,6 +4357,43 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    nbytes=len(i.raw), stmt=True,
                                    span=(i.addr, i.end)))
                 return idx + 1
+            chit = word_copy(insns, idx) if usable else None
+            # Word-to-word copies (probe WC in
+            # probes/py/wordcopy_goto_probe.py, the main arith
+            # arm's shape): both sides name word/integer
+            # globals, like the const arm above.
+            if chit is not None:
+                dst, src, clen = chit
+                dentry = (word_names or {}).get(dst)
+                sentry = (word_names or {}).get(src)
+                if dentry is not None and sentry is not None \
+                        and dentry[1] in ("word", "integer") \
+                        and sentry[1] in ("word", "integer"):
+                    lines.append(_Line(
+                        f"  {dentry[0]} := {sentry[0]};",
+                        nbytes=clen, stmt=True,
+                        span=(i.addr, insns[idx + 1].end)))
+                    return idx + 2
+            for copier, namemap in (
+                    (byte_copy, byte_names),
+                    (dword_copy, long_names)):
+                bhit = copier(insns, idx) if usable else None
+                # Byte and LongInt copies (probe WC2 in
+                # probes/py/wordcopy_goto_probe.py): same
+                # raw-copy reading at the other widths.
+                if bhit is not None:
+                    dst, src, blen = bhit
+                    dname = (namemap or {}).get(dst)
+                    sname = (namemap or {}).get(src)
+                    if dname is not None and sname is not None:
+                        lines.append(_Line(
+                            f"  {dname} := {sname};",
+                            nbytes=blen, stmt=True,
+                            span=(i.addr, insns[idx + 1].end
+                                  if copier is byte_copy
+                                  else insns[idx + 3].end)))
+                        return idx + 2 if copier is byte_copy \
+                            else idx + 4
             csite = conds.get(i.addr) if usable else None
             if csite is not None and csite[0] in string_names \
                     and csite[1] in literals \
@@ -8764,6 +8802,39 @@ def _body_items(split: Split, labels: Dict[int, str],
                     rendered = (wentry[0],
                                 f"{wentry[0]} - ({aentry[0]} - "
                                 f"{bentry[0]}) * {mul_val}", length)
+        if rendered is None:
+            # Plain accumulator copy (probe WC in
+            # probes/py/wordcopy_goto_probe.py, the unit row's
+            # shape): longest shapes first, so this shortest
+            # pair runs last.
+            got_copy = word_copy(split.body, pos)
+            if got_copy is not None:
+                dst, src, length = got_copy
+                dentry = var_names.get(dst)
+                sentry = var_names.get(src)
+                if dentry is not None \
+                        and dentry[1] in ("word", "integer") \
+                        and sentry is not None \
+                        and sentry[1] in ("word", "integer"):
+                    rendered = (dentry[0], sentry[0], length)
+        if rendered is None:
+            # Byte and LongInt copies (probe WC2): same
+            # raw-copy reading at the other widths.
+            for copier, kinds in (
+                    (byte_copy, ("byte", "shortint")),
+                    (dword_copy, ("longint",))):
+                hit = copier(split.body, pos)
+                if hit is None:
+                    continue
+                dst, src, length = hit
+                dentry = var_names.get(dst)
+                sentry = var_names.get(src)
+                if dentry is not None \
+                        and dentry[1] in kinds \
+                        and sentry is not None \
+                        and sentry[1] in kinds:
+                    rendered = (dentry[0], sentry[0], length)
+                    break
         if rendered is None:
             return "next"
         _, _, length = rendered
