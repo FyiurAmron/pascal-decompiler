@@ -3,11 +3,12 @@
 Nearly every fingerprinted core serves a compiler intrinsic (the
 complete list sits in the disasm module docstring): TPC compiles
 Write/WriteLn, Read/ReadLn, string operations, Random and
-Assign/Reset/Rewrite/Close inline as argument setup plus these
-System helper calls, so the fingerprints are what names the
-internal cores - System publishes no signature records. The
-LongInt multiply/divide cores are operator support, not intrinsic
-statements.
+Randomize, Move and FillChar, and
+Assign/Reset/Rewrite/Close/Seek/BlockRead/BlockWrite inline as
+argument setup plus these System helper calls, so the
+fingerprints are what names the internal cores - System publishes
+no signature records. The LongInt multiply/divide cores are
+operator support, not intrinsic statements.
 
 System offsets carry no symbol entries and move with the program
 (TPC links only the System blocks a program references), so these
@@ -148,6 +149,11 @@ _SHAPES: List[tuple] = [
      " probes/py/ufio_probe.py: same bytes in 7.0 and 7.01"
      " links); the callee pops file, buffer, count and the"
      " result pointer (nil for the 3-form)"),
+    ("8bdc36c47f08368b4f06368a4704fcf3", "fill_char", 8, False,
+     "FillChar(dst, count, value) entry: rep stosb (probe"
+     " F1..F5 in probes/py/movefill_probe.py: same bytes"
+     " in 7.0 and 7.01 links); the callee pops destination,"
+     " count and value"),
 ]
 
 # (16-byte core at entry + 3, name, pops, framed, note) for helpers
@@ -339,6 +345,13 @@ _SHAPES_LONG = [
      " 128-byte record, stores the closed magic, copies the"
      " name (probe U1/U2 in probes/py/ufio_probe.py: same"
      " bytes in 7.0 and 7.01 links)"),
+    ("8bdc8cda36c5770a36c47f06368b4f04"
+     "fc3bf7730703f103f94e4ffdf3a4fc8edaca0a00", "move", 10, False,
+     "Move(src, dst, count): overlap-checked rep movsb"
+     " (probe M1..M4 in probes/py/movefill_probe.py: same"
+     " bytes in 7.0 and 7.01 links); the 16-byte prefix"
+     " also opens an unchecked move worker and a lodsb"
+     " worker, so the window runs through the retf"),
 ]
 
 

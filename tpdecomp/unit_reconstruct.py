@@ -50,7 +50,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_rev_sub, random_sub_call,
                       random_two_call, random_word_sink,
                       random_arith_tail, random_call_push,
-                      randomize_call,
+                      randomize_call, move_call, fillchar_call,
                       read_int_call, read_int_tablecell_call,
                       readln_call, readln_local_call, reset_rewrite_call,
                       reset_rewrite_sized_call, seek_const_call,
@@ -487,6 +487,37 @@ def _untyped_file_name(ctx, file_off: int) -> Optional[str]:
     if variable is None or variable[1] != "file":
         return None
     return ctx.prefix + variable[0]
+
+
+def _move_buf_text(ctx, buf_kind: str, buf_target: object
+                   ) -> Optional[str]:
+    """Pascal text for a Move/FillChar buffer arm.
+
+    Global buffers name their byte array, frame buffers
+    their declared local, les buffers dereference their
+    Pointer, and absolute buffers spell `Ptr(seg, off)^`;
+    anything undeclared declines.
+    """
+    if buf_kind == "global" and isinstance(buf_target, int):
+        entry = ctx.arrays.get(buf_target)
+        if entry is not None:
+            return entry[0]
+    elif buf_kind == "frame" and isinstance(buf_target, int):
+        entry = ctx.frame_locals.get(-buf_target)
+        if entry is not None and entry[1] == "buf":
+            return entry[0]
+    elif buf_kind == "gles" and isinstance(buf_target, int):
+        variable = ctx.variables.get(buf_target)
+        if variable is not None and variable[1] == "pointer":
+            return f"{ctx.prefix}{variable[0]}^"
+    elif buf_kind == "fles" and isinstance(buf_target, int):
+        entry = ctx.frame_locals.get(-buf_target)
+        if entry is not None and entry[1] == "pointer":
+            return f"{entry[0]}^"
+    elif buf_kind == "abs" and isinstance(buf_target, tuple):
+        seg, off = buf_target
+        return f"Ptr(${seg:X}, {off})^"
+    return None
 
 
 def _frame_array_element(ctx, folded: int, stride: int,
@@ -8044,6 +8075,51 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def attempt_move(pos):
+        # Move(src, dst, count) with a constant count
+        # (probes M1..M4 in probes/py/movefill_probe.py);
+        # computed buffers and variable counts stay BASM.
+        first = instructions[pos]
+        hit = move_call(instructions, pos, ctx.helpers)
+        if hit is None:
+            return "next"
+        (src_kind, src_target, dst_kind, dst_target, count,
+         byte_length) = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        src_text = _move_buf_text(ctx, src_kind, src_target)
+        dst_text = _move_buf_text(ctx, dst_kind, dst_target)
+        if src_text is None or dst_text is None:
+            return "abort"
+        statement = f"  Move({src_text}, {dst_text}, {count});"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_fillchar(pos):
+        # FillChar(dst, count, value) with constant count
+        # and value (probes F1..F5 in
+        # probes/py/movefill_probe.py; values spell
+        # decimal); computed destinations and variable
+        # counts/values stay BASM.
+        first = instructions[pos]
+        hit = fillchar_call(instructions, pos, ctx.helpers)
+        if hit is None:
+            return "next"
+        dst_kind, dst_target, count, value, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        dst_text = _move_buf_text(ctx, dst_kind, dst_target)
+        if dst_text is None:
+            return "abort"
+        statement = (f"  FillChar({dst_text}, {count},"
+                     f" {value});")
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
     def attempt_close(pos):
         first = instructions[pos]
         hit = close_call(instructions, pos, ctx.helpers)
@@ -10756,6 +10832,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("assign", attempt_assign),
         ("seek", attempt_seek),
         ("blockrw", attempt_blockrw),
+        ("move", attempt_move),
+        ("fillchar", attempt_fillchar),
         ("repeat_bool_far", attempt_repeat_bool_far),
         ("repeat_cond", attempt_repeat_cond),
         ("repeat_near", attempt_repeat_near),
@@ -14599,7 +14677,10 @@ def sweep_frame_bufs(instructions: Sequence[Insn],
     paired record size (see _block_recsize_span - an
     unpaired or conflicted file pairs nothing), a frame
     `les` buffer a Pointer local, and a frame result arm a
-    Word local. Extents maximize per depth (the declaration
+    Word local. Move and FillChar buffers evidence the
+    same way (see move_call, fillchar_call) with the
+    count itself as the extent (byte transfers, no record
+    size). Extents maximize per depth (the declaration
     covers every paired transfer); global arms stay out
     (the data sweep owns them).
     """
@@ -14608,6 +14689,15 @@ def sweep_frame_bufs(instructions: Sequence[Insn],
     bufs: Dict[int, int] = {}
     ptrs: Set[int] = set()
     results: Set[int] = set()
+
+    def note(kind: str, target: object, extent: int) -> None:
+        if kind == "frame" and isinstance(target, int) \
+                and 1 <= extent <= 65520:
+            if extent > bufs.get(-target, 0):
+                bufs[-target] = extent
+        elif kind == "fles" and isinstance(target, int):
+            ptrs.add(-target)
+
     for pos in range(len(body)):
         try:
             hit = block_transfer_call(body, pos, helpers)
@@ -14620,16 +14710,28 @@ def sweep_frame_bufs(instructions: Sequence[Insn],
         size = recsize.get(_block_file_key(file_off))
         if size is None:
             continue
-        extent = count * size
-        if buf_kind == "frame" and isinstance(buf_target, int) \
-                and 1 <= extent <= 65520:
-            depth = -buf_target
-            if extent > bufs.get(depth, 0):
-                bufs[depth] = extent
-        elif buf_kind == "fles" and isinstance(buf_target, int):
-            ptrs.add(-buf_target)
+        note(buf_kind, buf_target, count * size)
         if res_kind == "frame" and isinstance(res_target, int):
             results.add(-res_target)
+    for pos in range(len(body)):
+        try:
+            moved = move_call(body, pos, helpers)
+        except Exception:
+            moved = None
+        if moved is not None:
+            src_kind, src_target, dst_kind, dst_target, count, _ = \
+                moved
+            note(src_kind, src_target, count)
+            note(dst_kind, dst_target, count)
+            continue
+        try:
+            filled = fillchar_call(body, pos, helpers)
+        except Exception:
+            filled = None
+        if filled is None:
+            continue
+        dst_kind, dst_target, count, _, _ = filled
+        note(dst_kind, dst_target, count)
     return bufs, ptrs, results
 
 
@@ -14904,9 +15006,11 @@ def sweep_buf_offsets(data: bytes, paragraphs: Sequence[int],
     scope, so same-numbered frame files in different
     procedures never merge; an unpaired or conflicted
     file pairs nothing), and a global `les` buffer an
-    untyped Pointer. Extents maximize per offset (the
-    declaration covers every paired transfer); frame arms
-    stay out (the frame sweep owns them).
+    untyped Pointer. Move and FillChar buffers evidence
+    the same way (see move_call, fillchar_call) with the
+    count itself as the extent. Extents maximize per
+    offset (the declaration covers every paired transfer);
+    frame arms stay out (the frame sweep owns them).
     """
     from .reconstruct import analyse
 
@@ -14921,6 +15025,15 @@ def sweep_buf_offsets(data: bytes, paragraphs: Sequence[int],
         mz.image[system_seg * 16:bounds[system_seg] * 16])
     bufs: Dict[int, int] = {}
     ptrs: Set[int] = set()
+
+    def note(kind: str, target: object, extent: int) -> None:
+        if kind == "global" and isinstance(target, int) \
+                and 1 <= extent <= 65520:
+            if extent > bufs.get(target, 0):
+                bufs[target] = extent
+        elif kind == "gles" and isinstance(target, int):
+            ptrs.add(target)
+
     for _, span in _scoped_bodies(data, paragraphs, main_insns):
         body = list(span)
         recsize = _block_recsize_span(body, helpers)
@@ -14936,14 +15049,26 @@ def sweep_buf_offsets(data: bytes, paragraphs: Sequence[int],
             size = recsize.get(_block_file_key(file_off))
             if size is None:
                 continue
-            extent = count * size
-            if buf_kind == "global" \
-                    and isinstance(buf_target, int) \
-                    and 1 <= extent <= 65520:
-                if extent > bufs.get(buf_target, 0):
-                    bufs[buf_target] = extent
-            elif buf_kind == "gles" and isinstance(buf_target, int):
-                ptrs.add(buf_target)
+            note(buf_kind, buf_target, count * size)
+        for pos in range(len(body)):
+            try:
+                moved = move_call(body, pos, helpers)
+            except Exception:
+                moved = None
+            if moved is not None:
+                src_kind, src_target, dst_kind, dst_target, \
+                    count, _ = moved
+                note(src_kind, src_target, count)
+                note(dst_kind, dst_target, count)
+                continue
+            try:
+                filled = fillchar_call(body, pos, helpers)
+            except Exception:
+                filled = None
+            if filled is None:
+                continue
+            dst_kind, dst_target, count, _, _ = filled
+            note(dst_kind, dst_target, count)
     return bufs, ptrs
 
 

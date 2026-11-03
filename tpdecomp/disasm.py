@@ -8,7 +8,9 @@ str_eq_cmp), Random and Randomize (random_call, randomize_call),
 and the file procedures
 Assign/Reset/Rewrite/Close/Seek/BlockRead/BlockWrite (assign_call,
 reset_rewrite_call, reset_rewrite_sized_call, close_call,
-seek_const_call, block_transfer_call). TPC compiles
+seek_const_call, block_transfer_call), plus the memory
+intrinsics Move and FillChar (move_call, fillchar_call).
+TPC compiles
 each of these Pascal statements inline as
 argument setup plus System helper calls, so the shape itself
 identifies the statement while helpers.py fingerprints name the
@@ -9605,6 +9607,189 @@ def block_transfer_call(insns: List[Insn], index: int,
     return (file_off, found.name == "file_block_write",
             buf_kind, buf_target, count,
             res_kind, res_target, length)
+
+
+def _move_buf_ptr(insns: List[Insn], pos: int
+                  ) -> Optional[Tuple[str, Union[int, Tuple[int, int]],
+                                      int]]:
+    """(kind, target, skip) for a Move/FillChar buffer push, else None.
+
+    Accepts the global, frame, les-global, les-frame,
+    and absolute-Ptr spellings (see _block_far_ptr,
+    _block_abs_ptr); the Mem-dance spelling stays
+    unbuilt (unprobed for these intrinsics). Any
+    relocation declines.
+    """
+    got = _block_far_ptr(insns, pos)
+    if got is not None:
+        return got
+    absolute = _block_abs_ptr(insns, pos)
+    if absolute is None:
+        return None
+    seg, off, skip = absolute
+    return ("abs", (seg, off), skip)
+
+
+def _move_count_word(insns: List[Insn], pos: int
+                     ) -> Optional[Tuple[int, int]]:
+    """(value, next position) for one pushed Move/FillChar count.
+
+    A constant count rides push-immediate under G+
+    (imm8/imm16 alike) or `mov ax, imm16 ; push ax`
+    under G-; any relocation declines.
+    """
+    if pos >= len(insns):
+        return None
+    first = insns[pos]
+    if first.reloc:
+        return None
+    if first.mnemonic == "push" and first.raw[:1] == b"\x6a" \
+            and len(first.raw) == 2:
+        return (first.raw[1], pos + 1)
+    if first.mnemonic == "push" and first.raw[:1] == b"\x68" \
+            and len(first.raw) == 3:
+        return (int.from_bytes(first.raw[1:3], "little"), pos + 1)
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+            and len(first.raw) == 3 and pos + 1 < len(insns):
+        second = insns[pos + 1]
+        if second.reloc or second.raw != b"\x50":
+            return None
+        return (int.from_bytes(first.raw[1:3], "little"), pos + 2)
+    return None
+
+
+def _fill_value_word(insns: List[Insn], pos: int
+                     ) -> Optional[Tuple[int, int]]:
+    """(value, next position) for one pushed FillChar value.
+
+    The core reads AL only, so a constant value rides
+    push-immediate-byte under G+ or `mov al, imm8 ; push
+    ax` (AH stale) under G-; wide spellings stay
+    unbuilt (a byte constant never needs them). Any
+    relocation declines.
+    """
+    if pos >= len(insns):
+        return None
+    first = insns[pos]
+    if first.reloc:
+        return None
+    if first.mnemonic == "push" and first.raw[:1] == b"\x6a" \
+            and len(first.raw) == 2:
+        return (first.raw[1], pos + 1)
+    if first.mnemonic == "mov" and first.raw[:1] == b"\xb0" \
+            and len(first.raw) == 2 and pos + 1 < len(insns):
+        second = insns[pos + 1]
+        if second.reloc or second.raw != b"\x50":
+            return None
+        return (first.raw[1], pos + 2)
+    return None
+
+
+def move_call(insns: List[Insn], index: int,
+              helpers: Dict[int, HelperShape]
+              ) -> Optional[Tuple[str, Union[int, Tuple[int, int]],
+                                  str, Union[int, Tuple[int, int]],
+                                  int, int]]:
+    """(src, dst, count, length) for `Move(src, dst, count)`, else None.
+
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    argument sequence a `Move` call with a constant count
+    compiles to (probes M1..M4 in
+    probes/py/movefill_probe.py: the source far pointer,
+    the destination far pointer, one count word, and the
+    far Move core):
+
+        <src far pointer>
+        <dst far pointer>
+        push count
+        call far Move core
+
+    Buffers ride the global, frame, les-global,
+    les-frame, or absolute-Ptr spelling; the count is one
+    constant word (`mov ax, imm16 ; push ax` under G-,
+    push-immediate under G+). Computed buffers and
+    variable counts stay unbuilt (their sites stay BASM).
+    The far call carries a relocated segment word, but
+    the argument setup is plain code, so a relocated
+    instruction there means the bytes are not this shape.
+    """
+    src = _move_buf_ptr(insns, index)
+    if src is None:
+        return None
+    src_kind, src_target, src_skip = src
+    dst = _move_buf_ptr(insns, index + src_skip)
+    if dst is None:
+        return None
+    dst_kind, dst_target, dst_skip = dst
+    count = _move_count_word(insns, index + src_skip + dst_skip)
+    if count is None:
+        return None
+    value, call_pos = count
+    if call_pos >= len(insns):
+        return None
+    call = insns[call_pos]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "move":
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:call_pos + 1])
+    return (src_kind, src_target, dst_kind, dst_target, value,
+            length)
+
+
+def fillchar_call(insns: List[Insn], index: int,
+                  helpers: Dict[int, HelperShape]
+                  ) -> Optional[Tuple[str, Union[int, Tuple[int, int]],
+                                      int, int, int]]:
+    """(dst, count, value, length) for `FillChar(dst,count,value)`.
+
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    argument sequence a `FillChar` call with constant
+    count and value compiles to (probes F1..F5 in
+    probes/py/movefill_probe.py: the destination far
+    pointer, one count word, one value word, and the far
+    FillChar core):
+
+        <dst far pointer>
+        push count
+        push value
+        call far FillChar core
+
+    The destination rides the global, frame, les-global,
+    les-frame, or absolute-Ptr spelling; the count is one
+    constant word and the value one constant byte
+    (push-immediate-byte under G+, `mov al, imm8 ; push
+    ax` under G-). Computed destinations and variable
+    counts/values stay unbuilt (their sites stay BASM).
+    The far call carries a relocated segment word, but
+    the argument setup is plain code, so a relocated
+    instruction there means the bytes are not this shape.
+    """
+    dst = _move_buf_ptr(insns, index)
+    if dst is None:
+        return None
+    dst_kind, dst_target, dst_skip = dst
+    count = _move_count_word(insns, index + dst_skip)
+    if count is None:
+        return None
+    number, value_pos = count
+    value = _fill_value_word(insns, value_pos)
+    if value is None:
+        return None
+    fill, call_pos = value
+    if call_pos >= len(insns):
+        return None
+    call = insns[call_pos]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "fill_char":
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:call_pos + 1])
+    return (dst_kind, dst_target, number, fill, length)
 
 
 def long_div_assign(insns: List[Insn], index: int,

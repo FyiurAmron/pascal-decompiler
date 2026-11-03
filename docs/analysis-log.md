@@ -2695,6 +2695,26 @@ param-recovery failure identical at HEAD, all
 `--only-main` plus all BOMBKI/OTCHLAN unit files
 identical (fair HEAD worktree).
 
+## 2026-11-03 - Move/FillChar fingerprinted; 3 rows convert
+
+Probes M1..M4/F1..F5 in probes/py/movefill_probe.py
+pin the memory-intrinsic setups on 7.01 and 7.0
+(source/destination far pointers plus one count;
+destination plus count plus one value byte, which
+rides push-immediate-byte under G+ and `mov al, imm
+; push ax` under G- - decimal 128 regenerates the
+observed `6A 80`). Both cores link byte-identically,
+but Move's 16-byte prefix also opens two other
+workers, so its window runs long through the retf
+while FillChar stays exact-16. The rows reuse the
+block buffer channels (extents are bare counts) and
+record no `{$I-}`. Ratchet 349 -> 346 (0BB0's 3: one
+Move, two FillChars; computed 174C Move buffers stay
+BASM, as do odd extents). Verified: fast suite 522,
+all `--only-main` plus all BOMBKI/OTCHLAN unit files
+identical (fair HEAD worktree); neither game links
+these cores, so their bundles cannot move.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

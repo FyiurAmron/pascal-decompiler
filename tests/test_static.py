@@ -330,12 +330,13 @@ def test_kept_system_refs_ratchet(digiwarr_bundle):
     so the count below must never grow; at zero the segment
     stays linked for its unconvertible data references while
     every call site binds stock. Baseline 2026-11-03:
-    DIGIWARR.PAS 157, TPD0176.PAS 89, TPD0BB0.PAS 10,
-    TPD174C.PAS 86, TPD1A2A.PAS 7 (349 total; the IOResult
+    DIGIWARR.PAS 157, TPD0176.PAS 89, TPD0BB0.PAS 7,
+    TPD174C.PAS 86, TPD1A2A.PAS 7 (346 total; the IOResult
     check row converted 0176's 11 and 0BB0's 18 tails, the
     untyped file rows 0176's 10, 0BB0's 15, and 174C's 5,
     the const-seek row 0176's 3, 0BB0's 7, and 174C's 1,
-    the block rows 0176's 3, 0BB0's 7, and 174C's 1).
+    the block rows 0176's 3, 0BB0's 7, and 174C's 1, the
+    Move/FillChar rows 0BB0's 3).
     """
     counts = {}
     for fn in ("DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS",
@@ -343,10 +344,10 @@ def test_kept_system_refs_ratchet(digiwarr_bundle):
         counts[fn] = digiwarr_bundle[fn].count("call TPDR1A34")
     assert counts["DIGIWARR.PAS"] <= 157
     assert counts["TPD0176.PAS"] <= 89
-    assert counts["TPD0BB0.PAS"] <= 10
+    assert counts["TPD0BB0.PAS"] <= 7
     assert counts["TPD174C.PAS"] <= 86
     assert counts["TPD1A2A.PAS"] <= 7
-    assert sum(counts.values()) <= 349
+    assert sum(counts.values()) <= 346
 
 
 def test_ioresult_check_converts(digiwarr_bundle):
@@ -5007,7 +5008,8 @@ def test_sweep_buf_offsets_globals():
 
     Scope-tagged block calls pair the shared data buffer
     at the maximal count times record size and the global
-    les buffer as a Pointer.
+    les buffer as a Pointer; the FillChar destination
+    adds its own les Pointer.
     """
     from tpdecomp.reconstruct import analyse
     from tpdecomp.unit_reconstruct import sweep_buf_offsets
@@ -5016,7 +5018,7 @@ def test_sweep_buf_offsets_globals():
     bufs, ptrs = sweep_buf_offsets(data, [0x176, 0xBB0, 0x174C],
                                    list(split.body))
     assert bufs == {0x4DA: 25600}
-    assert ptrs == {0xC60A}
+    assert ptrs == {0x3BC, 0xC60A}
 
 
 def test_carve_buf_arrays():
@@ -5222,6 +5224,166 @@ def test_block_file_rows_convert(digiwarr_bundle):
     assert "  BlockRead(L1664, L768, 768);" in other
     assert "  BlockRead(L140, TPD0176.GC60A^, 40000, L2);" in \
         digiwarr_bundle["TPD174C.PAS"]
+
+
+def test_move_fillchar_call_shape():
+    """Move/FillChar arm shapes with constant count and value.
+
+    Probes M1..M4/F1..F5 in probes/py/movefill_probe.py:
+    far-pointer buffers (global, frame, les-global,
+    les-frame, absolute-Ptr), one count word
+    (push-immediate under G+, `mov ax, imm16 ; push ax`
+    under G-), one value byte for FillChar
+    (push-immediate-byte under G+, `mov al, imm8 ; push
+    ax` under G-), and the far core. Wide value
+    spellings, computed buffers, foreign cores, and
+    relocated setups decline.
+    """
+    from tpdecomp.disasm import Insn, fillchar_call, move_call
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x1C80: HelperShape("move", 10, False, ""),
+               0x1CA4: HelperShape("fill_char", 8, False, "")}
+    src = [Insn(0x300, bytes.fromhex("c4be7cff"), "les",
+                "di, [bp - 0x84]"),
+           Insn(0x304, bytes.fromhex("06"), "push", "es"),
+           Insn(0x305, bytes.fromhex("57"), "push", "di")]
+    dst = [Insn(0x306, bytes.fromhex("bf0000"), "mov", "di, 0"),
+           Insn(0x309, bytes.fromhex("b800a0"), "mov",
+                "mov ax, 0xa000"),
+           Insn(0x30C, bytes.fromhex("50"), "push", "push ax"),
+           Insn(0x30D, bytes.fromhex("57"), "push", "di")]
+    count = [Insn(0x30E, bytes.fromhex("6800fa"), "push",
+                  "push 0xfa00")]
+    call = Insn(0x311, bytes.fromhex("9a801c341a"), "lcall", "x",
+                reloc=True, far_call=(0x1A34, 0x1C80))
+    got = move_call(src + dst + count + [call], 0, helpers)
+    assert got is not None
+    assert got[:5] == ("fles", -132, "abs", (0xA000, 0), 64000)
+    glob = [Insn(0x300, bytes.fromhex("bfda04"), "mov",
+                 "di, 0x4da"),
+            Insn(0x303, bytes.fromhex("1e"), "push", "ds"),
+            Insn(0x304, bytes.fromhex("57"), "push", "di")]
+    frame = [Insn(0x305, bytes.fromhex("8dbe78fc"), "lea",
+                  "di, [bp - 0x388]"),
+             Insn(0x309, bytes.fromhex("16"), "push", "ss"),
+             Insn(0x30A, bytes.fromhex("57"), "push", "di")]
+    staged = [Insn(0x30B, bytes.fromhex("b86400"), "mov",
+                   "mov ax, 100"),
+              Insn(0x30E, bytes.fromhex("50"), "push", "push ax")]
+    got = move_call(glob + frame + staged + [call], 0, helpers)
+    assert got is not None
+    assert got[:5] == ("global", 0x4DA, "frame", -904, 100)
+    gles = [Insn(0x300, bytes.fromhex("c43ebc03"), "les",
+                 "di, [0x3bc]"),
+            Insn(0x304, bytes.fromhex("06"), "push", "es"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di")]
+    wide = [Insn(0x306, bytes.fromhex("68fc0f"), "push",
+                 "push 0xffc")]
+    value = [Insn(0x309, bytes.fromhex("6a80"), "push",
+                  "push -0x80")]
+    fill = Insn(0x30B, bytes.fromhex("9aa41c341a"), "lcall", "x",
+                reloc=True, far_call=(0x1A34, 0x1CA4))
+    got = fillchar_call(gles + wide + value + [fill], 0, helpers)
+    assert got is not None
+    assert got[:4] == ("gles", 0x3BC, 4092, 0x80)
+    staged_value = [Insn(0x309, bytes.fromhex("b007"), "mov",
+                         "mov al, 7"),
+                    Insn(0x30B, bytes.fromhex("50"), "push",
+                         "push ax")]
+    got = fillchar_call(
+        glob + staged + staged_value + [fill], 0, helpers)
+    assert got is not None
+    assert got[:4] == ("global", 0x4DA, 100, 7)
+    wide_value = [Insn(0x309, bytes.fromhex("680007"), "push",
+                       "push 7")]
+    assert fillchar_call(
+        glob + staged + wide_value + [fill], 0,
+        helpers) is None
+    computed = [Insn(0x300, bytes.fromhex("8bf8"), "mov",
+                     "di, ax")]
+    assert move_call(computed + dst + count + [call], 0,
+                     helpers) is None
+    foreign = {0xB00: HelperShape("file_block_read", 14, False,
+                                  "")}
+    block = Insn(0x311, bytes.fromhex("9a000b341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0xB00))
+    assert move_call(src + dst + count + [block], 0,
+                     foreign) is None
+    reloced = [Insn(0x30E, bytes.fromhex("6800fa"), "push",
+                    "push 0xfa00", reloc=True)]
+    assert move_call(src + dst + reloced + [call], 0,
+                     helpers) is None
+
+
+def test_move_fillchar_render_buffers():
+    """Move/FillChar sites with declared buffers commit.
+
+    les dereferences, absolute pointers, and global
+    arrays render through their declarations with
+    decimal counts and values; memory intrinsics record
+    no `{$I-}`.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x1C80: HelperShape("move", 10, False, ""),
+               0x1CA4: HelperShape("fill_char", 8, False, "")}
+    src = [Insn(0x300, bytes.fromhex("c4be7cff"), "les",
+                "di, [bp - 0x84]"),
+           Insn(0x304, bytes.fromhex("06"), "push", "es"),
+           Insn(0x305, bytes.fromhex("57"), "push", "di")]
+    dst = [Insn(0x306, bytes.fromhex("bf0000"), "mov", "di, 0"),
+           Insn(0x309, bytes.fromhex("b800a0"), "mov",
+                "mov ax, 0xa000"),
+           Insn(0x30C, bytes.fromhex("50"), "push", "push ax"),
+           Insn(0x30D, bytes.fromhex("57"), "push", "di")]
+    def tail(call):
+        return [
+            Insn(0x30E, bytes.fromhex("6800fa"), "push",
+                 "push 0xfa00"), call]
+    call = Insn(0x311, bytes.fromhex("9a801c341a"), "lcall", "x",
+                reloc=True, far_call=(0x1A34, 0x1C80))
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x320, {}, {},
+        frame_locals={132: ("L132", "pointer")})
+    shapes = _span_shapes(src + dst + tail(call), ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  Move(L132^, Ptr($A000, 0)^, 64000);"]
+    assert ctx.i_minus == []
+    gles = [Insn(0x300, bytes.fromhex("c43ebc03"), "les",
+                 "di, [0x3bc]"),
+            Insn(0x304, bytes.fromhex("06"), "push", "es"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di")]
+    fill_tail = [
+        Insn(0x306, bytes.fromhex("68fc0f"), "push",
+             "push 0xffc"),
+        Insn(0x309, bytes.fromhex("6a80"), "push", "push -0x80"),
+        Insn(0x30B, bytes.fromhex("9aa41c341a"), "lcall", "x",
+             reloc=True, far_call=(0x1A34, 0x1CA4))]
+    getx = _SpanCtx(
+        helpers, {0x3BC: ("G03BC", "pointer")}, "", {}, (), (),
+        (0x300,), {}, {}, {}, None, -1, 0x300, 0x320, {}, {},
+        frame_locals={})
+    shapes = _span_shapes(gles + fill_tail, getx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  FillChar(G03BC^, 4092, 128);"]
+    assert getx.i_minus == []
+
+
+def test_move_fillchar_rows_convert(digiwarr_bundle):
+    """Move/FillChar through declared buffers render as Pascal.
+
+    The video-memory Move, the global-pointer FillChar,
+    and the video FillChar convert; computed buffers
+    stay BASM.
+    """
+    other = digiwarr_bundle["TPD0BB0.PAS"]
+    assert "  Move(L900^, Ptr($A000, 0)^, 64000);" in other
+    assert "  FillChar(TPD0176.G03BC^, 4092, 128);" in other
+    assert "  FillChar(Ptr($A000, 0)^, 64000, 0);" in other
 
 
 def test_assign_local_renders_frame_text():
@@ -13315,6 +13477,29 @@ def test_helper_shapes_kept_system_untyped_file_family():
                                         "3cba010055")
                         + bytes(system[0xA15 + 16:]),
                         0xA15) is None
+
+
+def test_helper_shapes_kept_system_move_fillchar():
+    """Move and FillChar cores fingerprinted in the kept System.
+
+    Probes M1..M4/F1..F5 in probes/py/movefill_probe.py:
+    the same entry skeletons link into stock 7.0 and 7.01
+    Systems with no moving bytes, so the exact windows
+    name the kept copies too. Move's 16-byte prefix also
+    opens an unchecked move worker and a lodsb worker, so
+    its window runs long through the retf and names only
+    the overlap-checked core.
+    """
+    from tpdecomp.helpers import helper_shape
+    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    system = parse_mz(data).image[0x1A34 * 16:0x1C02 * 16]
+    found = shape_offsets(system)
+    assert found[0x1C80].name == "move"
+    assert found[0x1C80].pops == 10 and not found[0x1C80].framed
+    assert found[0x1CA4].name == "fill_char"
+    assert found[0x1CA4].pops == 8 and not found[0x1CA4].framed
+    assert helper_shape(bytes(system), 0xC94) is None
+    assert helper_shape(bytes(system), 0xDDC) is None
 
 
 def test_helper_catalog_windows_well_formed():
