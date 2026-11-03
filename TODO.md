@@ -102,10 +102,11 @@ Behavior should be documented in: `docs/implemented-features.md`.
   interrupt DS reload dropped with the shell; P05B9's 4th
   param proven by the original `leave; ret 8`; P0A7C's
   Assign mistarget fixed by the stock-corroborated 37-byte
-  file_assign fingerprint). RTL-naming conversions still
-  want a stock-offset safety gate (_SpanCtx.rtl_safe is
-  plumbed but no sound static predicate sets it yet);
-  measured dormant cases: 1A34's file_open_reset/rewrite,
+  file_assign fingerprint). Convert every raw
+  `call TPDR1A34 + off` site (test_kept_system_refs_ratchet
+  pins the never-grow baseline, 430 total; helper census in
+  docs/analysis-log.md 2026-11-03). Dormant divergence
+  notes kept: 1A34's file_open_reset/rewrite,
   file_close, text_write_str/long diverge from stock past
   their 16-byte prefixes, and its str_*/random_limit copies
   are stock-identical for 48 bytes (no fingerprint can

@@ -317,6 +317,34 @@ def test_digiwarr_trivial_cross_call_renders_qualified(digiwarr_bundle):
     assert re.search(r"^  P0000;$", text, re.M) is None
 
 
+def test_kept_system_refs_ratchet(digiwarr_bundle):
+    """Raw kept-System call sites only ever shrink.
+
+    Every `call TPDR1A34 + xxxx` is a call into the kept
+    verbatim System segment; converting its site to Pascal
+    lets TPC emit the call against implicit System itself,
+    which pulls the same stock blocks the original link
+    held. Converted calls bind the right offset only once
+    the converted demand reproduces the original block set
+    (a partial demand links a shifted layout and misbinds),
+    so the count below must never grow; at zero the segment
+    stays linked for its unconvertible data references while
+    every call site binds stock. Baseline 2026-11-02:
+    DIGIWARR.PAS 157, TPD0176.PAS 116, TPD0BB0.PAS 57,
+    TPD174C.PAS 93, TPD1A2A.PAS 7.
+    """
+    counts = {}
+    for fn in ("DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS",
+               "TPD174C.PAS", "TPD1A2A.PAS"):
+        counts[fn] = digiwarr_bundle[fn].count("call TPDR1A34")
+    assert counts["DIGIWARR.PAS"] <= 157
+    assert counts["TPD0176.PAS"] <= 116
+    assert counts["TPD0BB0.PAS"] <= 57
+    assert counts["TPD174C.PAS"] <= 93
+    assert counts["TPD1A2A.PAS"] <= 7
+    assert sum(counts.values()) <= 430
+
+
 def test_digiwarr_decompiles_with_pieces(digiwarr_bundle):
     """DIGIWARR's main file: glue peeled, code as code, pieced.
 

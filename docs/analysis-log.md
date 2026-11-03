@@ -2467,6 +2467,44 @@ missing). Fair compares hold: BOMBKI/OTCHLAN
 BOMBKI bundle still byte-perfect, static suite 490
 passed.
 
+## 2026-11-03 - Kept-System misbind: Randomize row is right, demand is short
+
+0176 P0CB7's `lcall 0x1a34, 0x1a88` converts to
+`Randomize;` and links against the implicit stock
+System at 05BA instead of 1A88 (one of the 5 residual
+0176 diffs). The row is not misfiring: the fingerprint
+correctly names the clock-seed core, and the sibling
+BASM `call TPDR1A34 + ...` lines keep the segment
+linked. The fault is partial demand. The kept verbatim
+System holds its own helper offsets, and the implicit
+stock System links only what converted Pascal
+references; with most RTL refs still BASM the rebuilt
+layout is a shifted subset, so every converted call
+misbinds. Recorded dead ends: (1) a segment-level
+`rtl_safe` switch (helpers off unless the own System
+demotes) is backwards - the other stock bundle keeps
+its System linked, converts all its helper calls, and
+stays byte-perfect, so the switch broke 67 tests; fully
+reverted. (2) A probe-pinned stock-offset table cannot
+work either: stock helper offsets move per link (probe
+links, minimal links, and full layouts disagree), so
+the table has no fixed values to pin. The fix is the
+BOMBKI ratchet precedent: convert every raw site until
+converted demand reproduces the original block set, at
+which point converted calls bind the right offsets.
+`test_kept_system_refs_ratchet` pins the never-grow
+baseline, 430 sites (main 157, 0176 116, 0BB0 57,
+174C 93, 1A2A 7). First census by helper: fingerprinted
+226 (str_insert 67, str_append 46, str_copy 25,
+int_to_real 12, real_mul 12, getmem 10, real_div 8,
+freemem 6, str_of_long 6, random_limit 6, real_sub 6,
+real_add 6, text_write_str 5, text_writeln 4, val_core 4,
+text_write_long 3); unfingerprinted 204 over 26 offsets,
+headed by ?04ED with 56, ?0B00 18, ?09DA/?0A96/?0B68 17
+each, ?0A15 16. Static suite 493 passed, 22 deselected.
+Open: the retf-quirk epilogues and the far-call offset
+binding layer from the earlier recon.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins
