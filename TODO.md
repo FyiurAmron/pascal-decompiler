@@ -107,16 +107,15 @@ Behavior should be documented in: `docs/implemented-features.md`.
   pins the never-grow baseline, 401 total; helper census in
   docs/analysis-log.md 2026-11-03). Next: model untyped
   file variables (evidence, 128-byte carve, `file` decl,
-  naming) to fire the Close arm; fingerprint the remaining
-  file-op cores (09DA/A15/B00/B68, Move 1C80, FillChar
-  1CA4); IOResult row for near error calls and db-wrapped
-  jumps; then the string-helper rows. Dormant divergence
-  notes kept: 1A34's file_open_reset/rewrite,
-  file_close, text_write_str/long diverge from stock past
-  their 16-byte prefixes, and its str_*/random_limit copies
-  are stock-identical for 48 bytes (no fingerprint can
-  tell them from System's - needs a segment gate if a row
-  ever fires on them; none fires today). TPD174C decodes
+  naming) to fire the file-op arms; fingerprint Move 1C80
+  and FillChar 1CA4; IOResult row for near error calls and
+  db-wrapped jumps; then the string-helper rows. Dormant
+  divergence notes kept: 1A34's text_write_str/long
+  diverge from stock past their 16-byte prefixes, and its
+  str_*/random_limit copies are stock-identical for 48
+  bytes (no fingerprint can tell them from System's -
+  needs a segment gate if a row ever fires on them; none
+  fires today). TPD174C decodes
   fully (35/35); TPD0C6B still parks at its segment gate
   (tiling 0/146). TPD0176's 2 recover failures are
   diagnosed (recon 2026-11-02, see analysis log): G+

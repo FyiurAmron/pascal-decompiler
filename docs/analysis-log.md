@@ -2559,6 +2559,42 @@ Landing it dormant is deliberate and verified neutral
 carve, `file` decl, naming), which fires Close plus the
 Assign/Reset/Rewrite/Seek/BlockRead arms behind it.
 
+## 2026-11-03 - Untyped file family fingerprinted; Close renamed
+
+The kept System carries a second file-core family beside
+the stock text one (assign/open/close/blockrw/seek/
+truncate entries): TPC statically dispatches file cores
+by declared type, so observing the core observes the
+kind - text cores never touch these variables and the
+family cores never touch a text variable (scope-tagged
+operand sweep over unit spans plus main: zero overlap
+either way; the one text global is the pre-opened
+`Output`, never assigned). Probe U1-U4/T1 in
+probes/py/ufio_probe.py stock-confirms all seven
+skeletons on both toolchains, pins Reset-before-Rewrite
+entry order and the `retf` counts (assign 8, open 6,
+close/truncate 4, blockrw 14, seek 8), and proves typed
+files lower through the same assign/reset/close cores
+as untyped ones (plus TPC rejecting BlockRead on typed
+files with Error 63 on both versions, so blockrw cores
+are untyped-only by language design). The seven
+fingerprints land with `file_close` renamed to
+`file_close_untyped` (the name collided with the stock
+text dispatcher in the shared namespace) and the
+far-slot param classifier declining the family (a
+`Text` guess would mistype a `var f: file` signature
+and break the re-link). A catalog self-check test now
+pins window lengths and name coverage (it caught two
+miscounted windows during this landing). Verified
+dormant: helper-map diff adds exactly the seven names
+where the bytes are and changes nothing elsewhere, all
+three `--only-main` renders are byte-identical
+before/after (fair HEAD worktree, shared toolchain),
+suite 498. The BOMBKI/OTCHLAN Systems genuinely lack
+the family (their links predate the split or use an
+older TPL build), so the rows will fire on the kept
+System only. Next: the 128-byte untyped var model.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

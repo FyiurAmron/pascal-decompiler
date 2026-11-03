@@ -135,6 +135,19 @@ _SHAPES: List[tuple] = [
      " (probe probes/py/val_probe.py: identical bytes in both"
      " TPL builds and the game link; the compiler stores the"
      " returned value itself right after the call)."),
+    ("b8003cba0100558becc47e0826817d02", "file_open_rewrite_untyped",
+     6, True,
+     "Rewrite(f[, size]) untyped/typed-file entry: DOS-create"
+     " plus the shared open tail (probe U2 in"
+     " probes/py/ufio_probe.py: same bytes in 7.0 and 7.01"
+     " links); the callee pops file plus record size"),
+    ("b33fb96400eb05b340b96500558becc4", "file_block_read",
+     14, False,
+     "BlockRead(f, buf, count[, got]) entry: DOS-read times"
+     " the record size (probe U1/U2 in"
+     " probes/py/ufio_probe.py: same bytes in 7.0 and 7.01"
+     " links); the callee pops file, buffer, count and the"
+     " result pointer (nil for the 3-form)"),
 ]
 
 # (16-byte core at entry + 3, name, pops, framed, note) for helpers
@@ -219,9 +232,11 @@ _SHAPES_MASKED = [
     # CLS1/CLS2 in probes/py/close_probe.py: the same skeleton
     # in 7.0 and 7.01 links).
     ("8bdc36c47f04e800007517268b1d83fb",
-     "ffffffffffffff0000ffffffffffffff", "file_close", 4, True,
-     "Close(f) untyped-file core: checks the open magic,"
-     " DOS-closes, marks closed"),
+     "ffffffffffffff0000ffffffffffffff", "file_close_untyped", 4, True,
+     "Close(f) untyped/typed-file core: checks the open magic,"
+     " DOS-closes, marks closed (probe CLS1/CLS2 in"
+     " probes/py/close_probe.py: the same skeleton in 7.0 and"
+     " 7.01 links)"),
     # Linked bytes: C2 where stock has 3C (same InOutRes
     # move); the closer's worker call sits past the window
     # either way.
@@ -272,23 +287,71 @@ _SHAPES_MASKED = [
      " result in dx:bx:ax"),
     ("b500e800007209cb", "ffffff0000ffffff", "real_trunc", 0, False,
      "Real-to-Integer Trunc wrapper: result low word in ax"),
+    # Reset(f[, size]) untyped/typed-file entry: FileMode
+    # open plus the shared open tail (probe U1 in
+    # probes/py/ufio_probe.py: same bytes in 7.0 and 7.01
+    # links with only the FileMode data word moving). The
+    # callee pops file plus record size.
+    ("a0b403b43d33d2eb06b8003cba010055",
+     "ff0000ffffffffffffffffffffffffff", "file_open_reset_untyped",
+     6, True,
+     "Reset(f[, size]) untyped/typed-file entry"),
+    # Only the check-call displacement moves per link (probe
+    # U1 in probes/py/ufio_probe.py: the same skeleton in 7.0
+    # and 7.01 links).
+    ("b340b96500558becc47e10e8a6ff753f",
+     "ffffffffffffffffffffffff0000ffff", "file_block_write",
+     14, False,
+     "BlockWrite(f, buf, count[, wrote]) entry: DOS-write"
+     " times the record size; the callee pops file, buffer,"
+     " count and the result pointer (nil for the 3-form)"),
+    # Only the check-call displacement moves per link (probe
+    # U1 in probes/py/ufio_probe.py: the same skeleton in 7.0
+    # and 7.01 links).
+    ("558becc47e0ae84aff75218b460826f7",
+     "ffffffffffffff0000ffffffffffffff", "file_seek", 8, True,
+     "Seek(f, pos): record-scaled DOS seek; the callee pops"
+     " file plus the long position"),
+    # Only the check-call displacement moves per link (probe
+    # U4 in probes/py/ufio_probe.py: the same skeleton in 7.0
+    # and 7.01 links).
+    ("8bdc36c47f04e83800750e33c9268b1d",
+     "ffffffffffffff0000ffffffffffffff", "file_truncate", 4, False,
+     "Truncate(f): zero-length DOS write at the position"),
 ]
 
 # (entry bytes as hex, name, pops, framed, note) for helpers whose
 # 16-byte entry prefix also opens a non-stock worker: the longer
 # window runs past the divergence, staying clear of relocated
-# words. Assign's stock core stores the $D7B0 closed magic, then
+# words. Assign's text core stores the $D7B0 closed magic, then
 # the buffer size, zero words, and the buffer pointer (`mov ax,
-# es` last); game 1A34:09DA shares the first 22 bytes, then
-# zero-fills and skips the buffer setup (stock bytes agree
-# through all 37 in game 1C71:02E6 and game 1BAE:0549; the next
+# es` last); the untyped/typed worker shares the first 21
+# bytes, then zero-fills and skips the buffer setup (the next
 # stock words are the relocated open-function pointers).
 _SHAPES_LONG = [
     ("33d28bdc1e36c47f0836c57704fc33c0ab"
      "b8b0d7abb88000ab33c0ababab8d4574ab"
      "8cc0ab", "file_assign", 8, False,
      "Assign(f, name): file-record setup (probes CC2A/B/C)"),
+    ("33d28bdc1e36c47f0836c57704fc33c0ab"
+     "b8b0d7ab33c0b9", "file_assign_untyped", 8, False,
+     "Assign(f, name) untyped/typed-file core: zeroes the"
+     " 128-byte record, stores the closed magic, copies the"
+     " name (probe U1/U2 in probes/py/ufio_probe.py: same"
+     " bytes in 7.0 and 7.01 links)"),
 ]
+
+
+#: Fingerprints of the untyped/typed-file core family (the
+#: text-file cores keep the unqualified names). Callers that
+#: branch on file-kind membership test this set, never the
+#: "file" substring: stock text names share the prefix.
+UNTYPED_FILE_HELPERS = frozenset({
+    "file_assign_untyped", "file_open_reset_untyped",
+    "file_open_rewrite_untyped", "file_close_untyped",
+    "file_block_read", "file_block_write", "file_seek",
+    "file_truncate",
+})
 
 
 _SHAPES_BY_FINGERPRINT = {

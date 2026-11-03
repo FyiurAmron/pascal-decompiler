@@ -52,7 +52,7 @@ from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
                      word_zero_assign,
                      writeln_call,
                      write_mixed_call, write_stmt)
-from .helpers import HelperShape, shape_offsets
+from .helpers import HelperShape, UNTYPED_FILE_HELPERS, shape_offsets
 from .mz import main_segment, parse_mz
 from .reindent import plan as reindent_plan
 from .segments import analyse_unit
@@ -2740,8 +2740,9 @@ def _far_slot_helper(body: List[Insn], load_pos: int,
     else the helper belongs to another argument (e.g. a later
     WriteLn(s) after a `var` store-through). String helpers
     (str_eq, text_write_*, str_insert, str_assign cores) name
-    strings, file helpers (assign/reset/rewrite/close/io) name
-    Text files.
+    strings, text-file helpers (assign/reset/rewrite/close/io)
+    name Text files; untyped/typed-file cores decline (their
+    128-byte records are not Text).
     """
     loader = body[load_pos]
     regs = set()
@@ -2774,6 +2775,12 @@ def _far_slot_helper(body: List[Insn], load_pos: int,
                     "str_assign", "str_copy", "str_insert",
                     "str_delete", "str_concat", "str_pos"):
                 return "string"
+            if name in UNTYPED_FILE_HELPERS:
+                # Untyped/typed-file cores take 128-byte records,
+                # not Text: the slot stays opaque until `var f:
+                # file` parameters are modeled (a `Text` guess
+                # would mistype the signature).
+                return None
             if "file" in name or name in (
                     "file_assign", "file_close", "file_reset",
                     "file_rewrite", "io_check"):

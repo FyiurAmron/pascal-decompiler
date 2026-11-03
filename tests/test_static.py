@@ -12411,22 +12411,85 @@ def test_helper_shapes_bombki_system():
     assert helper_shape(b"\x90", 0) is None
 
 
-def test_helper_shapes_kept_system_untyped_close():
-    """Untyped-file Close core fingerprinted in the kept System.
+def test_helper_shapes_kept_system_untyped_file_family():
+    """Untyped/typed-file core family fingerprinted in the kept System.
 
-    Probe CLS1/CLS2 in probes/py/close_probe.py: the same
-    entry skeleton links into stock 7.0 and 7.01 Systems
-    with only the relative-call displacement moving, so the
-    masked window names the kept copy too. The row stays
-    dormant until untyped file variables are modeled (no
-    `Close(` renders today).
+    Probe U1/U2/U4 in probes/py/ufio_probe.py plus CLS1/CLS2
+    in probes/py/close_probe.py: the same entry skeletons
+    link into stock 7.0 and 7.01 Systems with only
+    relative-call displacements and the FileMode data word
+    moving, so the masked windows name the kept copies too.
+    The rows stay dormant until untyped file variables are
+    modeled (no `Assign(`/`Close(` renders today).
     """
+    from tpdecomp.helpers import helper_shape
     data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
     system = parse_mz(data).image[0x1A34 * 16:0x1C02 * 16]
     found = shape_offsets(system)
-    assert found[0xA96].name == "file_close"
+    assert found[0x9DA].name == "file_assign_untyped"
+    assert found[0x9DA].pops == 8 and not found[0x9DA].framed
+    assert found[0xA15].name == "file_open_reset_untyped"
+    assert found[0xA15].pops == 6 and found[0xA15].framed
+    assert found[0xA1E].name == "file_open_rewrite_untyped"
+    assert found[0xA1E].pops == 6 and found[0xA1E].framed
+    assert found[0xA96].name == "file_close_untyped"
     assert found[0xA96].pops == 4 and found[0xA96].framed
+    assert found[0xA7A].name == "file_truncate"
+    assert found[0xA7A].pops == 4 and not found[0xA7A].framed
+    assert found[0xB00].name == "file_block_read"
+    assert found[0xB00].pops == 14 and not found[0xB00].framed
+    assert found[0xB07].name == "file_block_write"
+    assert found[0xB07].pops == 14 and not found[0xB07].framed
+    assert found[0xB68].name == "file_seek"
+    assert found[0xB68].pops == 8 and found[0xB68].framed
     assert found[0x621].name == "file_close"
+    # The FileMode data word moves per link (U1's link
+    # carries 4E 00 where the kept System has B4 03); the
+    # entry opcode stays compared, so a moved word still
+    # matches while a changed opcode does not.
+    assert helper_shape(bytes(system[:0xA15])
+                        + bytes.fromhex("a04e00b43d33d2eb06b800"
+                                        "3cba010055")
+                        + bytes(system[0xA15 + 16:]),
+                        0xA15).name == "file_open_reset_untyped"
+    assert helper_shape(bytes(system[:0xA15])
+                        + bytes.fromhex("a0b403b43c33d2eb06b800"
+                                        "3cba010055")
+                        + bytes(system[0xA15 + 16:]),
+                        0xA15) is None
+
+
+def test_helper_catalog_windows_well_formed():
+    """Fingerprint windows are well formed and unique.
+
+    Exact entries pin 16 bytes; masked entries compare
+    fingerprint and mask pairwise, so both share one even
+    length; long entries run past the 16-byte prefix they
+    disambiguate. A duplicate exact window would shadow
+    silently in the lookup dict, and a family name missing
+    from the catalog would branch nowhere, so both are
+    pinned too.
+    """
+    from tpdecomp.helpers import (_SHAPES, _SHAPES_INNER, _SHAPES_LONG,
+                                  _SHAPES_MASKED, UNTYPED_FILE_HELPERS)
+    seen = set()
+    for fingerprint, *_ in _SHAPES:
+        assert len(fingerprint) == 32, fingerprint
+        assert fingerprint not in seen, fingerprint
+        seen.add(fingerprint)
+    for fingerprint, mask, *_ in _SHAPES_MASKED:
+        assert len(fingerprint) == len(mask) > 0, fingerprint
+        assert len(fingerprint) % 2 == 0, fingerprint
+    for fingerprint, *_ in _SHAPES_INNER:
+        assert len(fingerprint) % 2 == 0, fingerprint
+    for fingerprint, *_ in _SHAPES_LONG:
+        assert len(fingerprint) > 32, fingerprint
+        assert len(fingerprint) % 2 == 0, fingerprint
+    names = {name for _, name, *_ in _SHAPES}
+    names |= {name for _, _, name, *_ in _SHAPES_MASKED}
+    names |= {name for _, name, *_ in _SHAPES_INNER}
+    names |= {name for _, name, *_ in _SHAPES_LONG}
+    assert UNTYPED_FILE_HELPERS <= names
 
 
 def test_helper_shapes_survive_small_fixtures():
