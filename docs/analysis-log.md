@@ -2715,6 +2715,24 @@ all `--only-main` plus all BOMBKI/OTCHLAN unit files
 identical (fair HEAD worktree); neither game links
 these cores, so their bundles cannot move.
 
+## 2026-11-03 - IOResult near/if-zero rows convert 7 sites
+
+Probes IOR3..IOR5 extend probes/py/ioresult_probe.py:
+same-unit near error calls (Boolean slots take
+True/False) and the inverted `if IOResult = 0 then
+begin ... end` (an `if <> 0 then goto` instead lowers
+to je-over-jmp, so the direct short `jne` only ever
+skips the zero block). The near row hand-parses the
+far row's canonical push plus a one-word own call
+(call_with_args stays shape-only on push-imm, and
+_param_arg_text cannot spell it); the zero row opens
+a normal condition join. Ratchet 346 -> 339 (174C's
+6 near calls, 0176's if-zero; the nested static-link
+error call declines - the callee dereferences its
+parent frame, unspellable flat). Verified: fast
+suite 525, all `--only-main` plus all BOMBKI/OTCHLAN
+unit files identical (fair HEAD worktree).
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

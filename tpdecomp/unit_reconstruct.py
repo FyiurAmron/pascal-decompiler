@@ -6644,6 +6644,137 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_ioresult_near(pos):
+        # `if IOResult <> 0 then OwnProc(arg);` with a
+        # same-unit near error call (probes IOR3/IOR4 in
+        # probes/py/ioresult_probe.py): the shared IOResult
+        # prefix (read-and-clear call, `or ax, ax`, short
+        # forward `je`), one pushed word constant in the
+        # far row's canonical spellings, and a near call to
+        # a one-word-parameter own span popping exactly
+        # that word. The constant spells from its slot
+        # (Boolean takes True/False, Integer bounds the
+        # range); cross-unit tails (the far row owns those),
+        # static-link pushes, and other arities stay
+        # dormant.
+        first = instructions[pos]
+        if first.mnemonic != "lcall" or first.far_call is None:
+            return "next"
+        shape = ctx.helpers.get(first.far_call[1])
+        if shape is None or shape.name != "ioresult":
+            return "next"
+        if pos + 4 >= len(instructions):
+            return "next"
+        test, jump, push = instructions[pos + 1:pos + 4]
+        if test.reloc or test.raw != b"\x09\xc0":
+            return "next"
+        if jump.reloc or jump.mnemonic != "je" \
+                or len(jump.raw) != 2 \
+                or jump.branch_target is None \
+                or jump.branch_target <= jump.end:
+            return "next"
+        if push.reloc:
+            return "next"
+        call_at = pos + 4
+        if push.raw[:1] == b"\x6a" and len(push.raw) == 2 \
+                and push.raw[1] < 0x80:
+            arg = push.raw[1]
+        elif push.raw[:1] == b"\x68" and len(push.raw) == 3:
+            arg = int.from_bytes(push.raw[1:], "little")
+            if arg <= 0x7F:
+                return "next"
+        elif push.raw[:1] == b"\xb8" and len(push.raw) == 3 \
+                and pos + 5 < len(instructions):
+            nxt = instructions[pos + 4]
+            if nxt.reloc or nxt.raw != b"\x50":
+                return "next"
+            arg = int.from_bytes(push.raw[1:], "little")
+            call_at = pos + 5
+        else:
+            return "next"
+        call = instructions[call_at]
+        if call.mnemonic != "call" or call.raw[:1] != b"\xE8" \
+                or len(call.raw) != 3 \
+                or call.branch_target is None \
+                or call.branch_target not in span_set:
+            return "next"
+        target = call.branch_target
+        if ret_of.get(target) != 2:
+            return "next"
+        slots = ctx.params.get(target)
+        declarable = [s for s in slots
+                      if not s.is_link and not s.is_result] \
+            if slots is not None else []
+        if len(declarable) != 1 or declarable[0].size != 2:
+            return "next"
+        typename = declarable[0].typename
+        if typename == "Boolean":
+            if arg not in (0, 1):
+                return "next"
+            text = "True" if arg else "False"
+        elif typename == "Word":
+            text = str(arg)
+        elif typename == "Integer":
+            if arg > 0x7FFF:
+                return "next"
+            text = str(arg)
+        else:
+            return "next"
+        observed = ctx.entries.get(ctx.paragraph, {})
+        if target not in observed and target >= ctx.body_start - 3:
+            return "next"
+        byte_length = call.end - first.addr
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        callee = ctx.own_name(target)
+        statement = f"  if IOResult <> 0 then {callee}({text});"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_ioresult_zero(pos):
+        # `if IOResult = 0 then begin ... end;`: the
+        # IOResult read-and-clear call, `or ax, ax`, and
+        # the inverted short forward `jne` over the block
+        # (probe IOR5 in probes/py/ioresult_probe.py - an
+        # `if <> 0 then goto` instead lowers to je-over-jmp,
+        # so the direct jump only ever skips the zero
+        # block). The join lands like any other condition
+        # join; near jumps and invalid targets stay
+        # dormant.
+        first = instructions[pos]
+        if first.mnemonic != "lcall" or first.far_call is None:
+            return "next"
+        shape = ctx.helpers.get(first.far_call[1])
+        if shape is None or shape.name != "ioresult":
+            return "next"
+        if pos + 2 >= len(instructions):
+            return "next"
+        test, jump = instructions[pos + 1], instructions[pos + 2]
+        if test.reloc or test.raw != b"\x09\xc0":
+            return "next"
+        if jump.reloc or jump.mnemonic != "jne" \
+                or len(jump.raw) != 2 \
+                or jump.branch_target is None \
+                or jump.branch_target <= jump.end:
+            return "next"
+        target = jump.branch_target
+        if target != ctx.body_end and target not in by_addr:
+            return "next"
+        if abs(target - jump.end) > 127:
+            return "next"
+        statement = "  if IOResult = 0 then"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        header_stop = jump.end
+        consumed.update(range(pos, pos + 3))
+        found.conds[first.addr] = (target, statement, header_stop)
+        return ("commit", pos + 3)
+
     def attempt_random(pos):
         first = instructions[pos]
         hit = random_call(instructions, pos, ctx.helpers)
@@ -10807,6 +10938,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("halt", attempt_halt),
         ("randomize", attempt_randomize),
         ("ioresult_check", attempt_ioresult_check),
+        ("ioresult_near", attempt_ioresult_near),
+        ("ioresult_zero", attempt_ioresult_zero),
         ("random", attempt_random),
         ("random_frame", attempt_random_frame),
         ("random_add", attempt_random_add),

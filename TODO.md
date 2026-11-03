@@ -104,9 +104,8 @@ Behavior should be documented in: `docs/implemented-features.md`.
   Assign mistarget fixed by the stock-corroborated 37-byte
   file_assign fingerprint). Convert every raw
   `call TPDR1A34 + off` site (test_kept_system_refs_ratchet
-  pins the never-grow baseline, 346 total; helper census in
-  docs/analysis-log.md 2026-11-03). Next: IOResult row for
-  near error calls and db-wrapped jumps; then the
+  pins the never-grow baseline, 339 total; helper census in
+  docs/analysis-log.md 2026-11-03). Next: the
   string-helper rows. Dormant
   divergence notes kept: 1A34's text_write_str/long
   diverge from stock past their 16-byte prefixes, and its

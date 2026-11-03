@@ -330,24 +330,25 @@ def test_kept_system_refs_ratchet(digiwarr_bundle):
     so the count below must never grow; at zero the segment
     stays linked for its unconvertible data references while
     every call site binds stock. Baseline 2026-11-03:
-    DIGIWARR.PAS 157, TPD0176.PAS 89, TPD0BB0.PAS 7,
-    TPD174C.PAS 86, TPD1A2A.PAS 7 (346 total; the IOResult
+    DIGIWARR.PAS 157, TPD0176.PAS 88, TPD0BB0.PAS 7,
+    TPD174C.PAS 80, TPD1A2A.PAS 7 (339 total; the IOResult
     check row converted 0176's 11 and 0BB0's 18 tails, the
     untyped file rows 0176's 10, 0BB0's 15, and 174C's 5,
     the const-seek row 0176's 3, 0BB0's 7, and 174C's 1,
     the block rows 0176's 3, 0BB0's 7, and 174C's 1, the
-    Move/FillChar rows 0BB0's 3).
+    Move/FillChar rows 0BB0's 3, the IOResult near/zero
+    rows 0176's 1 and 174C's 6).
     """
     counts = {}
     for fn in ("DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS",
                "TPD174C.PAS", "TPD1A2A.PAS"):
         counts[fn] = digiwarr_bundle[fn].count("call TPDR1A34")
     assert counts["DIGIWARR.PAS"] <= 157
-    assert counts["TPD0176.PAS"] <= 89
+    assert counts["TPD0176.PAS"] <= 88
     assert counts["TPD0BB0.PAS"] <= 7
-    assert counts["TPD174C.PAS"] <= 86
+    assert counts["TPD174C.PAS"] <= 80
     assert counts["TPD1A2A.PAS"] <= 7
-    assert sum(counts.values()) <= 346
+    assert sum(counts.values()) <= 339
 
 
 def test_ioresult_check_converts(digiwarr_bundle):
@@ -357,15 +358,15 @@ def test_ioresult_check_converts(digiwarr_bundle):
     read-and-clear call, `or ax, ax`, a short forward `je`,
     one pushed word constant, and the cross-unit far error
     call. 0BB0's 18 tails all convert; 0176 converts 11 of
-    13 (2 keep a db-wrapped jump plus a same-unit near
-    error call, narrower shapes still BASM).
+    13 through this row (the if-zero row takes one more;
+    the nested static-link error call keeps its shape).
     """
     text = digiwarr_bundle["TPD0BB0.PAS"]
     assert "  if IOResult <> 0 then P0214(1);" in text
     assert "call TPDR1A34 + 04EDh" not in text
     text = digiwarr_bundle["TPD0176.PAS"]
     assert text.count("if IOResult <> 0 then P0214(") == 11
-    assert text.count("call TPDR1A34 + 04EDh") == 2
+    assert text.count("call TPDR1A34 + 04EDh") == 1
 
 
 def test_unanimous_parked_params_published(digiwarr_bundle):
@@ -5384,6 +5385,116 @@ def test_move_fillchar_rows_convert(digiwarr_bundle):
     assert "  Move(L900^, Ptr($A000, 0)^, 64000);" in other
     assert "  FillChar(TPD0176.G03BC^, 4092, 128);" in other
     assert "  FillChar(Ptr($A000, 0)^, 64000, 0);" in other
+
+
+def test_ioresult_near_renders_own_call():
+    """Near error calls render through their slot (probes IOR3/IOR4).
+
+    The shared IOResult prefix plus a one-word near call
+    to a recovered-parameter own span commits with the
+    constant spelled from its slot (Boolean takes
+    True/False); static-link pushes, cross-unit tails,
+    and other arities decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x4ED: HelperShape("ioresult", 0, False, "")}
+    head = [Insn(0x300, bytes.fromhex("9aed04341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0x4ED)),
+            Insn(0x305, bytes.fromhex("09c0"), "or", "or ax, ax"),
+            Insn(0x307, bytes.fromhex("7405"), "je", "je 0x30e",
+                 branch_target=0x30E)]
+
+    def run(push, call, slots):
+        ctx = _SpanCtx(
+            helpers, {}, "", {}, (), (), (0x300, 0x400),
+            {0xBBB: {0x400: "P0400"}}, {}, {}, None, 0xBBB,
+            0x300, 0x320, {}, {}, params=slots)
+        return _span_shapes(head + [push, call], ctx)
+
+    push = Insn(0x309, bytes.fromhex("6a01"), "push", "push 1")
+    call = Insn(0x30B, bytes.fromhex("e8f20f"), "call", "0x400",
+                branch_target=0x400)
+    boolean = {0x400: (ParamSlot(6, 2, False, "Boolean", None),)}
+    shapes = run(push, call, boolean)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  if IOResult <> 0 then P0400(True);"]
+    word = {0x400: (ParamSlot(6, 2, False, "Word", None),)}
+    shapes = run(push, call, word)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  if IOResult <> 0 then P0400(1);"]
+    big = Insn(0x309, bytes.fromhex("6800fc"), "push",
+               "push 0xfc00")
+    call2 = Insn(0x30C, bytes.fromhex("e8f10f"), "call", "0x400",
+                 branch_target=0x400)
+    shapes = run(big, call2, word)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == \
+        ["  if IOResult <> 0 then P0400(64512);"]
+    assert run(big, call2, boolean).flats == {}
+    link = Insn(0x309, bytes.fromhex("55"), "push", "push bp")
+    assert run(link, call, boolean).flats == {}
+    far = Insn(0x30B, bytes.fromhex("9a0000bbaa"), "lcall", "x",
+               reloc=True, far_call=(0xAAA, 0x0))
+    assert run(push, far, boolean).flats == {}
+    two = {0x400: (ParamSlot(6, 2, False, "Word", None),
+                   ParamSlot(8, 2, False, "Word", None))}
+    assert run(push, call, two).flats == {}
+
+
+def test_ioresult_zero_opens_cond():
+    """`if IOResult = 0 then` opens a condition (probe IOR5).
+
+    The read-and-clear call, `or ax, ax`, and the
+    inverted short forward `jne` commit a condition over
+    the join; near jumps and invalid targets decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0x4ED: HelperShape("ioresult", 0, False, "")}
+    body = [Insn(0x300, bytes.fromhex("9aed04341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0x4ED)),
+            Insn(0x305, bytes.fromhex("09c0"), "or", "or ax, ax"),
+            Insn(0x307, bytes.fromhex("756a"), "jne", "jne 0x373",
+                 branch_target=0x373),
+            Insn(0x309, bytes.fromhex("90"), "nop", "nop"),
+            Insn(0x373, bytes.fromhex("90"), "nop", "nop")]
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x380, {}, {})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.conds[0x300] == \
+        (0x373, "  if IOResult = 0 then", 0x309)
+    near = [Insn(0x300, bytes.fromhex("9aed04341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0x4ED)),
+            Insn(0x305, bytes.fromhex("09c0"), "or", "or ax, ax"),
+            Insn(0x307, bytes.fromhex("0f85ff00"), "jne",
+                 "jne 0x40a", branch_target=0x40A)]
+    assert _span_shapes(near, ctx).conds == {}
+
+
+def test_ioresult_near_zero_rows_convert(digiwarr_bundle):
+    """Near and if-zero IOResult checks render as Pascal.
+
+    The six same-unit error calls spell their Boolean
+    slot, the inverted check opens its block over the
+    retry loop, and the nested static-link call stays
+    BASM (no nesting model names the caller's frame).
+    """
+    other = digiwarr_bundle["TPD174C.PAS"]
+    assert other.count(
+        "  if IOResult <> 0 then P064B(True);") == 3
+    assert other.count(
+        "  if IOResult <> 0 then P064B(False);") == 3
+    text = digiwarr_bundle["TPD0176.PAS"]
+    assert "  if IOResult = 0 then begin" in text
+    assert "    push bp\n    call near ptr P08B4" in text
 
 
 def test_assign_local_renders_frame_text():
