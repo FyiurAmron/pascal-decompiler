@@ -1689,13 +1689,12 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2278/125 since the main body folds LongInt ifs
-    # (long_cond in the head scan, the lt-imm and far-gt
-    # rows) plus inc/dec expression tails and empty-string
-    # clears; 2272/162 before, when the main body folded
-    # fused je-over dispatch heads with exit-tolerant
-    # bodies (see consider and check_then_body).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2278, 125)
+    # 2287/98 since the main body folds far if/else
+    # (consider_else over the je-over transfer-as-else
+    # start); 2278/125 before, when the main body folded
+    # LongInt ifs plus inc/dec expression tails and
+    # empty-string clears.
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2287, 98)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -13674,12 +13673,11 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"G[0-9A-F]{4} [<>=]+ "
                              r"G[0-9A-F]{4}", line))
               for line in if_lines)
-    # 338 since the main body folds LongInt ifs (3 new
-    # const conditions: the lt-0, lt-imm, and far-gt rows);
-    # 335 before, when the main body folded fused je-over
-    # dispatch heads (32 new const conditions,
-    # exit-tolerant bodies).
-    assert const == 338
+    # 341 since the main body folds far if/else (3 new
+    # const conditions: the loot-flag triplets); 338
+    # before, when the main body folded LongInt ifs (the
+    # lt-0, lt-imm, and far-gt rows).
+    assert const == 341
     assert var == 36
     assert "  if G005A = 14 then" in main
     assert "  if G019C > 0 then" in main
@@ -13695,16 +13693,37 @@ def test_body_dispatch_rooms_fold(bombki_bundle):
     but no other leaving jump, see check_then_body): the
     main label list shrinks to the four survivors (the
     loop-back target, the shared LD6C0, and two goto
-    targets), e.g. room 14 reads structured. Three nested
-    small heads (jumps past their own ends) and the
-    backward loop-back transfer stay BASM - open work,
-    pinned here.
+    targets), e.g. room 14 reads structured. The three
+    nested small heads convert as far if/else (probes
+    IE4/IE5 in probes/py/ifelse_probe.py); the backward
+    loop-back transfer stays BASM - open work, pinned
+    here.
     """
     main = bombki_bundle["BOMBKI.PAS"]
     assert "label LB0F0, LD6C0, LF29B, LF2D9;" in main.splitlines()
     assert "  if G01D6 = 14 then begin" in main.splitlines()
     assert "  if G01D6 = 101 then begin" in main.splitlines()
-    assert main.count("cmp word ptr [1D2h], 0") == 3
+    assert main.count("cmp word ptr [1D2h], 0") == 0
+    # Three main-body if/else plus one pre-existing unit
+    # else each (see test_main_body_ifelse_render).
+    assert main.count("if G01D2 = 0 then begin") == 4
+    assert main.count("end else begin") == 4
+
+
+def test_main_body_ifelse_render(bombki_bundle):
+    """Main-body far if/else triplets convert.
+
+    The three loot-flag sites render through consider_else
+    (probes IE4/IE5 in probes/py/ifelse_probe.py): the
+    je-over transfer names the else start, the trailing
+    skip over the else is the distinguisher, and both
+    blocks validate like then-only bodies. Single-statement
+    elses keep their begin-end (labeled singles never
+    elide, see _elide_begin_end).
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert main.count("        if G01D2 = 0 then begin") == 3
+    assert main.count("        end else begin") == 3
     assert "    cmp word ptr [1D6h], 0C1h" in main.splitlines()
     assert "    jmp LB0F0" in main.splitlines()
 
@@ -13768,12 +13787,12 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # 4F53h piece entry convert to real `call TPD_CODE_PREFIX_0A`
     # lines (the entry's dropped frame no longer hides the piece;
     # see _convert_cross_chunk's `starts`).
-    # 15 since the LongInt ifs dissolve their heads'
-    # transfers (the lt-0 and lt-imm db pairs plus the
-    # far-gt twin near transfers); 19 before, when
-    # dispatch-room folds dissolved their heads' transfers
-    # (24 rooms plus 6 small ifs, exit-tolerant bodies).
-    assert main.count("label in another asm statement") == 15
+    # 9 since the far if/else folds dissolve their
+    # headers' transfers (3 E9) plus the trailing skips
+    # (3 EB); 15 before, when the LongInt ifs dissolved
+    # their heads' transfers (the lt-0 and lt-imm db
+    # pairs plus the far-gt twin near transfers).
+    assert main.count("label in another asm statement") == 9
     # The far-gt fold took the two severed-pair `jmp LD6C0`
     # lines with its header; the guard goto and the label
     # stay.

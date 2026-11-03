@@ -6037,6 +6037,80 @@ def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
     return (pos + nhdr, stop_idx)
 
 
+def check_then_else_body(insns: List[Insn], pos: int, nhdr: int,
+                         else_start: int, body_end: int,
+                         by_addr: Dict[int, int], label_addrs,
+                         jumpers, exit_ok: bool = False
+                         ) -> Optional[Tuple[int, int, int, int]]:
+    """(fall_idx, trail_idx, else_idx, stop_idx) for if/else, else None.
+
+    Item 4 shared validator for far if/else lowerings
+    (probes IE4/IE5 in probes/py/ifelse_probe.py): a
+    je-over header whose transfer names the ELSE start,
+    a body ending in a trailing skip over the else, and
+    the join past the else. Both blocks validate like
+    then-only bodies (no jump leaves past the join,
+    labels inside join only from within); the trailing
+    skip and the else start fold away, so no outside
+    edge may target them, while the join keeps its label
+    as before. Costs, statement limits, span crossing,
+    and nesting stay caller-side. With exit_ok, jumps to
+    the body end may leave either block (nested exits).
+    """
+    first = insns[pos].addr
+    if else_start not in by_addr:
+        return None
+    else_idx = by_addr[else_start]
+    if else_idx <= pos + nhdr:
+        return None
+    trail_idx = else_idx - 1
+    trail = insns[trail_idx]
+    if trail.end != else_start or trail.reloc \
+            or trail.mnemonic != "jmp" \
+            or trail.raw[:1] not in (b"\xeb", b"\xe9") \
+            or len(trail.raw) not in (2, 3) \
+            or trail.branch_target is None:
+        return None
+    join = trail.branch_target
+    if join != body_end and join not in by_addr:
+        return None
+    if join != body_end and by_addr[join] <= else_idx:
+        return None
+    if join <= else_start:
+        return None
+    stop_idx = len(insns) if join == body_end else by_addr[join]
+    if stop_idx <= else_idx or trail_idx <= pos + nhdr - 1:
+        return None
+    fall_addr = insns[pos + nhdr].addr
+    for m in list(range(pos + nhdr, trail_idx)) \
+            + list(range(else_idx, stop_idx)):
+        ins = insns[m]
+        if ins.branch_target is not None and ins.mnemonic != "call" \
+                and not fall_addr <= ins.branch_target <= join \
+                and not (exit_ok and ins.branch_target == body_end):
+            return None
+        if ins.addr in label_addrs:
+            for origin in jumpers.get(ins.addr, []):
+                if origin < first \
+                        or (join != body_end and origin >= join):
+                    return None
+    for addr in (trail.addr, else_start):
+        if addr in label_addrs:
+            for origin in jumpers.get(addr, []):
+                if origin < first \
+                        or (join != body_end and origin >= join):
+                    return None
+    taken = [insns[k].addr for k in range(pos, pos + nhdr)]
+    owned = set(taken)
+    for addr in taken[1:]:
+        if addr not in label_addrs:
+            continue
+        if any(origin not in owned
+               for origin in jumpers.get(addr, [])):
+            return None
+    return (pos + nhdr, trail_idx, else_idx, stop_idx)
+
+
 def len_cond(insns: List[Insn], index: int
              ) -> Optional[Tuple[str, int, int, bool, int, str, int, int]]:
     """(form, string-off, imm, is_imm, width, jcc, target, length) for ifs.

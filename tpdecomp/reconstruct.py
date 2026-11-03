@@ -26,7 +26,8 @@ from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
                      byte_expr_word, or_ands_chain,
                      word_sub_byte_assign, word_sub_mul_assign,
                      word_copy, byte_copy, dword_copy,
-                     bytefed_cond, check_then_body, close_call, goto_cond,
+                     bytefed_cond, check_then_body, check_then_else_body,
+                     close_call, goto_cond,
                      trivial_call, db_note, disassemble, if_cond_text,
                      _TAKEN_TO_SKIP,
                      long_arith_assign, long_const_assign, long_div_assign,
@@ -9001,6 +9002,12 @@ def _body_items(split: Split, labels: Dict[int, str],
     # Converted string-compare sites and the records they name (the
     # cond_drops out-param): site address -> literal offsets.
     cond_lit: Dict[int, List[int]] = {}
+    # If/else mid-blocks (see consider_else): else-start address ->
+    # (trailing skip length, join). The header rides the shared
+    # candidates/if_sites path with the join as its target, so
+    # arbitration, consumption, and emission treat both arms as
+    # one structured if; only the mid-block line is new.
+    else_mids: Dict[int, Tuple[int, int]] = {}
     if var_names is not None:
         addr_index = {ins.addr: n for n, ins in enumerate(split.body)}
         addr_set = set(addr_index)
@@ -9010,6 +9017,9 @@ def _body_items(split: Split, labels: Dict[int, str],
             if ins.branch_target is not None and ins.mnemonic != "call":
                 jumpers.setdefault(ins.branch_target, []).append(ins.addr)
         candidates: Dict[int, Tuple[str, int, int, int, int]] = {}
+        # If/else side table (see consider_else): header address ->
+        # (else start, trailing-skip address, trailing length).
+        else_info: Dict[int, Tuple[int, int, int]] = {}
         goto_candidates: Dict[int, Tuple[str, int, int]] = {}
         # Forward numeric `if C then goto L` heads (see
         # goto_cond with forward=True): (condition, target,
@@ -9057,6 +9067,38 @@ def _body_items(split: Split, labels: Dict[int, str],
             if any(addr in consumed for addr in taken):
                 return
             candidates[first] = (cond, target, length, fall_idx, stop_idx)
+
+        def consider_else(n: int, cond: str, else_start: int,
+                           length: int, nhdr: int) -> None:
+            """Validate a far if/else at `split.body[n]`; record or skip.
+
+            The je-over transfer names the ELSE start (probes
+            IE4/IE5 in probes/py/ifelse_probe.py); the
+            trailing skip over the else is the distinguisher
+            from the then-only far lowering, which owns all
+            transferless joins. Records into the shared
+            candidates with the join as target plus the
+            else_mids side table (see the accept loop).
+            """
+            first = split.body[n].addr
+            scoped = check_then_else_body(
+                split.body, n, nhdr, else_start, body_end,
+                addr_index, labels, jumpers, exit_ok=True)
+            if scoped is None:
+                return
+            fall_idx, trail_idx, _, stop_idx = scoped
+            join = split.body[trail_idx].branch_target
+            taken = [split.body[k].addr for k in range(n, n + nhdr)]
+            cost = sum(len(split.body[k].raw) for k in range(n, n + nhdr))
+            if cost != length:
+                return
+            trailing = split.body[trail_idx].addr
+            if any(addr in consumed for addr in taken + [trailing]):
+                return
+            candidates[first] = (cond, join, length, fall_idx, stop_idx)
+            else_info[first] = (
+                else_start, trailing,
+                len(split.body[trail_idx].raw))
 
         for n in range(len(split.body)):
             first = split.body[n].addr
@@ -9380,6 +9422,11 @@ def _body_items(split: Split, labels: Dict[int, str],
             if cond is None:
                 continue
             consider(n, cond, target, length, nhdr)
+            if jcc == "je-over" and first not in candidates:
+                # Then-only declined: the transfer may name an
+                # ELSE start instead (the trailing skip
+                # decides; see consider_else).
+                consider_else(n, cond, target, length, nhdr)
             try:
                 ngo = goto_cond(split.body, n, forward=True)
             except Exception:
@@ -9440,6 +9487,13 @@ def _body_items(split: Split, labels: Dict[int, str],
             n = addr_index[first]
             consumed.update(split.body[k].addr for k in
                             range(n, fall_idx))
+            if first in else_info:
+                # The trailing skip folds with the header; its
+                # bytes ride the mid-block line (see the
+                # emission loop).
+                else_start, trailing, trailing_len = else_info[first]
+                consumed.add(trailing)
+                else_mids[else_start] = (trailing_len, target)
         # Goto dispatch headers commit after the if
         # headers: a header overlapping any consumed
         # address (an accepted if header, an earlier
@@ -9727,6 +9781,14 @@ def _body_items(split: Split, labels: Dict[int, str],
         while open_ifs and open_ifs[-1] == i.addr:
             items.append(_Line("  end;", stmt=True))
             open_ifs.pop()
+        if i.addr in else_mids:
+            # An if/else mid-block: the trailing skip's bytes
+            # ride this line, and the join ref keeps the
+            # splitter from cutting the else apart (like the
+            # if line's own ref).
+            trailing_len, join = else_mids[i.addr]
+            items.append(_Line("  end else begin", nbytes=trailing_len,
+                               stmt=True, refs=(join,)))
         if i.addr in consumed and i.addr not in random_sites \
                 and i.addr not in readln_sites \
                 and i.addr not in trivial_sites \

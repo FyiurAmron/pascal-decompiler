@@ -162,8 +162,7 @@ Behavior should be documented in: `docs/implemented-features.md`.
   folds (no new labels) or budgeted gotos.
 - Main-body misc: cbw-compare, 2 computed compares
   (each needs a vision plus a probe first).
-- Parked dispatch: 3 nested small heads (new-label gotos or
-  wider folds), 1 backward loop-back (repeat exit or
+- Parked dispatch: 1 backward loop-back (repeat exit or
   backward goto).
 - Pre-entry leftovers (free of body budget): 36F4 pair,
   jge-goto, word copy, 2 db E9.

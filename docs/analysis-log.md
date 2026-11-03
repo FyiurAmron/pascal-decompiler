@@ -2643,6 +2643,27 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Far if/else triplets fold; BOMBKI 95.9%
+
+The three "nested small heads" are far if/else over the
+loot flag (vision docs/visions/vision_ifelse.md; probes
+IE4/IE5 in probes/py/ifelse_probe.py pin the threading
+on both toolchains: je-over header with the transfer
+naming the ELSE start, body, trailing skip over the
+else, join). New check_then_else_body validates both
+blocks like then-only bodies while the trailing skip
+and the else start take no outside edge (they fold
+away; the join keeps its label). consider_else records
+into the shared candidates with the join as target, so
+arbitration and consumption stay unified; only the
+`end else begin` mid-block line is new, metering the
+trailing skip exactly like the unit renderer's else.
+The elider skips the single-statement elses (labeled
+singles never elide - same as then-only MID blocks).
+Measured: (2278, 125) -> (2287, 98); ledger holds 0
+diffs, OTCHLAN/DIGIWARR byte-identical, suite 521
+green. Smoke `--only-main` 4.8s (no slowdown).
+
 ## 2026-11-03 - LongInt ifs, inc tails, str clear; BOMBKI 94.8%
 
 The main head scan gains the proven hi:lo LongInt
