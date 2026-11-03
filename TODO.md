@@ -163,10 +163,17 @@ Behavior should be documented in: `docs/implemented-features.md`.
   cascades the part split (PREFIX_13 re-homing, System
   demotion flip, 21512 diffs); needs split-stable
   and-fusion plus MID-label adjacency first.
-- Main-body misc: cbw-compare, 2 computed compares
-  (each needs a vision plus a probe first).
-- Pre-entry leftovers (free of body budget): 36F4 pair,
-  jge-goto, word copy, 2 db E9.
+- Main-body misc: cbw-compare (needs a vision plus a
+  probe first).
+- Parked split-fragile: 2 computed compares (fold is
+  probe-verified - fused (reg + computed) and-chain
+  lowers as concatenated skips - but landing re-homes
+  pre-entry strings, PREFIX_13, +16 bytes, 21k diffs;
+  needs split-stability work first, like the db-E9
+  inversion class).
+- Pre-entry leftovers (free of body budget): jge-goto
+  (unit and-else nesting gap), 2 db E9 (string-inversion
+  class, parked with the main db transfers).
 
 ## Future work (parked)
 

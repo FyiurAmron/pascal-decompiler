@@ -1689,12 +1689,12 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2288/92 since the main loop closes with a far
-    # repeat exit (the quarter-span cap exempts
-    # body-end exits); 2287/98 before, when the main
-    # body folded far if/else (consider_else over the
-    # je-over transfer-as-else start).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2288, 92)
+    # 2286/80 since plain pieces share the numeric
+    # family (the 36F4 if pair) plus a word-copy arm;
+    # 2288/92 before, when the main loop closed with a
+    # far repeat exit (the quarter-span cap exempts
+    # body-end exits).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2286, 80)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -7319,13 +7319,14 @@ def test_main_body_word_copies_render(bombki_bundle):
     (three each into G017E/G0184/G0186, two into G019C - both
     fused into single-line ifs - and one into G01D6); the
     017E/0184/0186 cells each carry one more from the span
-    path already.
+    path already, and the plain path contributes a third
+    G019C copy (vision_plaincopy.md).
     """
     main = bombki_bundle["BOMBKI.PAS"]
     assert main.count("G017E := G01D6;") == 4
     assert main.count("G0184 := G01D6;") == 4
     assert main.count("G0186 := G01D6;") == 4
-    assert main.count("G019C := G0664;") == 2
+    assert main.count("G019C := G0664;") == 3
     assert main.count("G01D6 := G0180;") == 1
     assert "mov ax, word ptr [1D6h]\n        mov word ptr [17Eh], ax" \
         not in main
@@ -13685,11 +13686,11 @@ def test_body_numeric_ifs_emit(bombki_bundle):
     var = sum(len(re.findall(r"G[0-9A-F]{4} [<>=]+ "
                              r"G[0-9A-F]{4}", line))
               for line in if_lines)
-    # 341 since the main body folds far if/else (3 new
-    # const conditions: the loot-flag triplets); 338
-    # before, when the main body folded LongInt ifs (the
-    # lt-0, lt-imm, and far-gt rows).
-    assert const == 341
+    # 343 since plain pieces share the numeric family
+    # (2 new const conditions: the 36F4 pair); 341
+    # before, when the main body folded far if/else (the
+    # loot-flag triplets).
+    assert const == 343
     assert var == 36
     assert "  if G005A = 14 then" in main
     assert "  if G019C > 0 then" in main
@@ -13737,6 +13738,21 @@ def test_main_body_ifelse_render(bombki_bundle):
     main = bombki_bundle["BOMBKI.PAS"]
     assert main.count("          if G01D2 = 0 then begin") == 3
     assert main.count("          end else begin") == 3
+
+
+def test_plain_span_numeric_family_renders(bombki_bundle):
+    """Plain pieces share the numeric family plus a copy arm.
+
+    The 36F4 pair renders through the shared chunk numeric
+    emission (visions vision_plainnum.md/vision_plaincopy.md;
+    probes COND1/COND2/WC pin the shapes): numeric conditions
+    own no string records, so the hoisting rules that keep
+    the other families apart do not apply. Both joins
+    dissolve with their labels.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "  if G0248 = 1 then G024A := 50;" in main.splitlines()
+    assert "  if G0248 > 1 then G024A := 200;" in main.splitlines()
 
 
 def test_body_repeat_loops_emit(bombki_bundle):
@@ -13815,12 +13831,14 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     assert "        if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;" \
         in main.splitlines()
     assert "      jmp LF2D9" not in main.splitlines()
-    assert "  L37DC:" in main.splitlines()
+    # The 36F4 pair folded (plain numeric family), so both
+    # labels dissolved with their headers.
+    assert "L37DC" not in main
+    assert "L37CF" not in main
     assert "    TPD_CODE_PREFIX_0B;" in main.splitlines()
     # The loop-back folded into the main repeat, so LB0F0
     # left the label list with its asm block.
     assert "LB0F0" not in main
-    assert "    @L37DC:" not in main
     # The eight calls into the 4F53h piece entry used to fall to
     # data (the entry's frame drop hid the span start), then to
     # assembler `call TPD_CODE_PREFIX_0A` lines; they now render
@@ -13836,9 +13854,10 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # One declaration dissolved whole: the LISTA near-head
     # wrapper (445Dh) absorbed its only label, so its piece no
     # longer declares any.
-    # 4 since the unit renderer's procedures declare labels only
-    # where a goto survives.
-    assert len(re.findall(r"^label ", main, re.M)) == 4
+    # 3 since the 36F4 pair dissolved its piece's whole
+    # declaration; 4 before, when the unit renderer's
+    # procedures declared labels only where a goto survives.
+    assert len(re.findall(r"^label ", main, re.M)) == 3
 
 
 def test_split_statements_convert_cross_mark_jump():

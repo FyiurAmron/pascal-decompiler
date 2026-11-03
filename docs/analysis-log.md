@@ -2643,6 +2643,25 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Plain numeric family lands; BOMBKI 96.6%
+
+Plain pieces share the chunk numeric emission (visions
+vision_plainnum.md/vision_plaincopy.md; probes
+COND1/COND2/WC pin the shapes, no new cases - same
+shapes, new caller): numeric conditions own no string
+records, so the hoisting rules that keep the other
+families apart do not apply, and the plain-exclusion
+filter drops. The 36F4 pair folds single-line with
+both labels dissolved. A plain word-copy arm beside
+the const arm takes the 37DC copy. The 296 jge is a
+unit and-else nesting gap (inner join at the outer
+else start), parked with the pre-entry leftovers;
+the 511/681 db E9 pair is the string-inversion class,
+parked with the main db transfers. Measured: (2288,
+92) -> (2286, 80); ledger holds 0 diffs, OTCHLAN
+byte-identical, DIGIWARR identical, suite 522 green.
+Smoke `--only-main` 4.7s (no slowdown).
+
 ## 2026-11-03 - Main loop closes; BOMBKI 96.1%
 
 The body-end loop-back is the main loop's far repeat

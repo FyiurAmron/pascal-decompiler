@@ -6193,21 +6193,19 @@ def _asm_groups_once(data: bytes,
                     chunk_assigns, pre_insns, hoisted, write_hoisted):
                 write_hoisted.add(lit)
             # Chunk numeric-compare ifs convert through the shared
-            # num_cond shape (item 4); plain pieces have no numeric
-            # family yet (future work), so only chunk sites land
-            # here. Straight-line bodies are verified at emission;
-            # bodies with jumps stay raw (no numeric goto-form in
-            # chunks).
+            # num_cond shape (item 4). Plain pieces share this
+            # family: numeric conditions own no string records,
+            # so none of the hoisting rules that keep the other
+            # families apart apply. Straight-line bodies are
+            # verified at emission; bodies with jumps stay raw
+            # (no numeric goto-form in chunks).
             cond_jumps = _cond_jump_targets(split.pre_entry,
                                              pre_entry_relocs)
-            chunk_num_conds = {
-                addr: site for addr, site in _qualify_chunk_num_conds(
-                    _num_cond_sites(split.pre_entry, pre_entry_relocs,
-                                    helpers),
-                    var_names or {}, targets, spans,
-                    cond_jumps).items()
-                if not any(s0 <= addr < s1
-                           for s0, s1 in plain_ranges)}
+            chunk_num_conds = _qualify_chunk_num_conds(
+                _num_cond_sites(split.pre_entry, pre_entry_relocs,
+                                helpers),
+                var_names or {}, targets, spans,
+                cond_jumps)
             # Chunk string-compare goto-ifs convert through the
             # shared str_eq_cmp shape (item 4); plain pieces keep
             # their structured-if path, so only chunk sites land
