@@ -157,10 +157,9 @@ Behavior should be documented in: `docs/implemented-features.md`.
 
 ### 5. BOMBKI 100% Pascal (bombki-perfect branch)
 
-- Main-body arithmetic: two-op chain (`G019C := G019C - 25 +
-  G0190`), shl-add (`G019C := G019C + G018C * K`), and the
-  two span-side idiv sites (`G01AC := G01AC div 4`); each
-  needs a vision plus a probe first.
+- Main-body misc leftovers after the dispatch folds: byte
+  store, cbw-compare, computed compares (each needs a vision
+  plus a probe first).
 - Main-body fused `je`-over dispatch heads (73CAh class, ~30
   sites): accept the over form in the main `consider()` path
   with exit-tolerant bodies (leaving jumps only to the body

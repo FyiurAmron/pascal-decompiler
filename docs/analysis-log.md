@@ -2643,6 +2643,32 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Leftover arithmetic converts; BOMBKI 86.3%
+
+Three small arithmetic shapes convert (visions
+vision_arithchain.md, vision_shladd.md, vision_worddiv.md;
+probe arithchain_probe.py pins all five cases on both
+toolchains). The main arith scan gains the shared
+multi-op expression shape (the unit and pre-entry paths
+already convert it; the main caller was missing):
+single-op forms stay out (word_arith owns the spellable
+ones, the rest never come from TPC), which takes the
+sub-then-add chain and - via the existing shl2 op - the
+multiply-add. Probe SH1b corrects the vision: TPC
+evaluates the multiply term first either way, so `G +
+H * 2` lowers identically and the row renders the
+threading order. New word_div_assign plus a unit row
+take the two Integer `div 4` sites (cwd/idiv reads
+Integer only per probe DV0; only divisor 4 and self
+destinations match). Measured: 4 sites (2227, 380) ->
+(2231, 354); body metric unchanged; ledger holds 0
+diffs, other corpora identical, suite 515 green. Smoke
+`--only-main` 5.0s (no slowdown).
+
+Word expressions take shl counts plus div/mod/shr
+arms (probes SH*/DV*/MOD4 in
+probes/py/arithchain_probe.py).
+
 ## 2026-11-03 - Main body converts word copies; BOMBKI 85.4%
 
 The main arith scan gains the proven accumulator-copy

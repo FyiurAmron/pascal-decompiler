@@ -1530,6 +1530,8 @@ def _expr_text(site: Tuple, var_names: Dict[int, Tuple[str, str]]
                          + ventry[0])
         elif op == "shl2":
             parts.append(" * 2")
+        elif op == "shl":
+            parts.append(f" * {1 << arg}")
         else:
             value = arg
             if kind == "integer" and value >= 0x8000:
@@ -8802,6 +8804,21 @@ def _body_items(split: Split, labels: Dict[int, str],
                     rendered = (wentry[0],
                                 f"{wentry[0]} - ({aentry[0]} - "
                                 f"{bentry[0]}) * {mul_val}", length)
+        if rendered is None:
+            # Multi-op expression stores (probes EXPR/EXPR2 in
+            # probes/py/expr_probe.py and expr2_probe.py, plus
+            # AC1/SH1 in probes/py/arithchain_probe.py): the
+            # shared expr shape where the shorter families do
+            # not claim. Single-op forms stay out: word_arith
+            # owns the spellable ones, and the rest (like
+            # add-imm-1, which TPC spells inc) never come from
+            # TPC.
+            got_expr = expr_store_assign(split.body, pos)
+            if got_expr is not None and len(got_expr[2]) >= 2:
+                statement = _expr_text(got_expr, var_names)
+                if statement is not None:
+                    dest, rhs = statement[2:-1].split(" := ", 1)
+                    rendered = (dest, rhs, got_expr[3])
         if rendered is None:
             # Plain accumulator copy (probe WC in
             # probes/py/wordcopy_goto_probe.py, the unit row's

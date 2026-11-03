@@ -77,8 +77,9 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       sweep_table_bounds, sweep_table_uses,
                       val_call,
                       word_arith_assign, word_const_assign, long_const_assign,
-                      word_copy, byte_copy, dword_copy, word_zero_assign,
-                      write_stmt,
+                      word_copy, byte_copy, dword_copy, word_div_assign,
+                      word_mod_assign, word_shr_div_assign,
+                      word_zero_assign, write_stmt,
                       text_file_arm)
 from .helpers import UNTYPED_FILE_HELPERS, shape_offsets
 from .mz import parse_mz
@@ -8892,6 +8893,78 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def attempt_word_div(pos):
+        # `J := I div K` over Integer cells (probes DV1/DV2/
+        # DV3/DV8/DV16/DVNS in probes/py/arithchain_probe.py):
+        # cwd plus idiv reads Integer only (probe DV0), so
+        # Word cells stay BASM.
+        first = instructions[pos]
+        hit = word_div_assign(instructions, pos)
+        if hit is None:
+            return "next"
+        dst, src, divisor, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        entry = ctx.variables.get(dst)
+        sentry = ctx.variables.get(src)
+        if entry is None or entry[1] != "integer" \
+                or sentry is None or sentry[1] != "integer":
+            # Unnameable operands stay BASM (see long_arith_assign).
+            return "skip"
+        statement = (f"  {_var_text(ctx, dst, entry)} := "
+                     f"{_var_text(ctx, src, sentry)} div {divisor};")
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_word_mod(pos):
+        # `I := I mod 4` over an Integer cell (probe MOD4):
+        # the idiv threading with the remainder swapped
+        # into ax for the store.
+        first = instructions[pos]
+        hit = word_mod_assign(instructions, pos)
+        if hit is None:
+            return "next"
+        dst, src, divisor, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        entry = ctx.variables.get(dst)
+        sentry = ctx.variables.get(src)
+        if entry is None or entry[1] != "integer" \
+                or sentry is None or sentry[1] != "integer":
+            return "skip"
+        statement = (f"  {_var_text(ctx, dst, entry)} := "
+                     f"{_var_text(ctx, src, sentry)} mod {divisor};")
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
+    def attempt_word_shr_div(pos):
+        # `V := W div K` over Word cells (probes SHR2/SHR4/
+        # SHR8/SHR16/SHRNS): shr pairs read Word only
+        # (Integer dividends take idiv), so anything else
+        # stays BASM.
+        first = instructions[pos]
+        hit = word_shr_div_assign(instructions, pos)
+        if hit is None:
+            return "next"
+        dst, src, divisor, byte_length = hit
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        entry = ctx.variables.get(dst)
+        sentry = ctx.variables.get(src)
+        if entry is None or entry[1] != "word" \
+                or sentry is None or sentry[1] != "word":
+            return "skip"
+        statement = (f"  {_var_text(ctx, dst, entry)} := "
+                     f"{_var_text(ctx, src, sentry)} div {divisor};")
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
     def attempt_word_zero(pos):
         first = instructions[pos]
         hit = word_zero_assign(instructions, pos)
@@ -11015,6 +11088,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("trivial", attempt_trivial),
         ("random_call_arg", attempt_random_call_arg),
         ("long_arith", attempt_long_arith),
+        ("word_div", attempt_word_div),
+        ("word_mod", attempt_word_mod),
+        ("word_shr_div", attempt_word_shr_div),
         ("word_zero", attempt_word_zero),
         ("word_arith", attempt_word_arith),
         ("word_const", attempt_word_const),

@@ -1689,11 +1689,12 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2227/380 since the main body converts plain word copies
-    # (see the word_copy arm in attempt_arith); 2219/428 before,
-    # when body-end string gotos spelled `Exit` (see the
-    # exit-goto routing in _body_items).
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2227, 380)
+    # 2231/354 since the main body converts multi-op
+    # expression stores and Integer divides (see the expr arm
+    # in attempt_arith and attempt_word_div); 2227/380 before,
+    # when the main body converted plain word copies (see the
+    # word_copy arm in attempt_arith).
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2231, 354)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
@@ -7330,6 +7331,21 @@ def test_main_body_word_copies_render(bombki_bundle):
         not in main
 
 
+def test_main_body_expr_assigns_render(bombki_bundle):
+    """Main-body multi-op expressions convert (the expr arm).
+
+    The two multi-op sites render through the shared
+    expr_store_assign shape (probes EXPR/EXPR2 plus AC1/SH1
+    in probes/py/arithchain_probe.py): the sub-then-add
+    chain and the shl multiply-add (rendered in threading
+    order - probe SH1b proves `G + H * 2` lowers
+    identically).
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert main.count("G019C := G019C - 25 + G0190;") == 1
+    assert main.count("G019C := G018C * 2 + G019C;") == 1
+
+
 def test_or_chain_shape(bombki_analysis):
     """`or` of string equalities: je-run plus terminal jne, one header.
 
@@ -8222,6 +8238,77 @@ def test_word_arith_shapes(bombki_analysis):
     assert counts["units"] == [22, 66, 199]
 
 
+def test_word_div_shapes(bombki_bundle):
+    """Integer `J := I div K`: cwd/idiv recognizer plus renders.
+
+    Probe DV1 in probes/py/arithchain_probe.py proves the
+    mov/cwd/mov-cx/idiv/mov threading for Integer divides;
+    probe DV0 proves Word quotients never take it (so the
+    row gates on the integer kind). Divisors {2, 3, 4, 8,
+    16} thread alike (probes DV2/DV3/DV8/DV16) and
+    destinations may differ (probe DVNS); anything else
+    needs threading probes first. Both BOMBKI sites sit in
+    the 7D80h span and render as Pascal.
+    """
+    from tpdecomp.disasm import disassemble, word_div_assign
+
+    def at(hexbytes):
+        return disassemble(bytes.fromhex(hexbytes), 0, set())
+
+    good = at("a1 ac 01 99 b9 04 00 f7 f9 a3 ac 01")
+    assert word_div_assign(good, 0) == (0x1AC, 0x1AC, 4, 12)
+    assert word_div_assign(good, 1) is None
+    assert word_div_assign(at("a1 ac 01 99 b9 03 00 f7 f9 "
+                               "a3 ac 01"), 0) == (0x1AC, 0x1AC, 3, 12)
+    assert word_div_assign(at("a1 ac 01 99 b9 10 00 f7 f9 "
+                               "a3 ac 01"), 0) == (0x1AC, 0x1AC, 16, 12)
+    assert word_div_assign(at("a1 ac 01 99 b9 04 00 f7 f9 "
+                               "a3 ad 01"), 0) == (0x1AD, 0x1AC, 4, 12)
+    assert word_div_assign(at("a1 ac 01 99 b9 05 00 f7 f9 "
+                               "a3 ac 01"), 0) is None
+    assert word_div_assign(at("a1 ac 01 31 d2 b9 04 00 f7 f1 "
+                               "a3 ac 01"), 0) is None
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert main.count("G01AC := G01AC div 4;") == 1
+    assert main.count("G019C := G019C div 4;") == 1
+
+
+def test_word_mod_shr_shapes():
+    """Remainder and Word-divide shapes (probes MOD4/SHR*).
+
+    word_mod_assign reads the idiv threading with `xchg
+    ax, dx` (divisor 4, self destinations only);
+    word_shr_div_assign reads shr repeats (counts 1-2)
+    and the cl form (counts 3-4) with any Word endpoints.
+    Neither fires on the artifacts, so probe-shaped bytes
+    pin the parsers instead.
+    """
+    from tpdecomp.disasm import disassemble, word_mod_assign, \
+        word_shr_div_assign
+
+    def at(hexbytes):
+        return disassemble(bytes.fromhex(hexbytes), 0, set())
+
+    assert word_mod_assign(at("a1 ac 01 99 b9 04 00 f7 f9 92 "
+                               "a3 ac 01"), 0) == (0x1AC, 0x1AC, 4, 13)
+    assert word_mod_assign(at("a1 ac 01 99 b9 04 00 f7 f9 92 "
+                               "a3 ad 01"), 0) is None
+    assert word_mod_assign(at("a1 ac 01 99 b9 03 00 f7 f9 92 "
+                               "a3 ac 01"), 0) is None
+    assert word_shr_div_assign(at("a1 ac 01 d1 e8 a3 ac 01"),
+                               0) == (0x1AC, 0x1AC, 2, 8)
+    assert word_shr_div_assign(at("a1 ac 01 d1 e8 d1 e8 a3 ad 01"),
+                               0) == (0x1AD, 0x1AC, 4, 10)
+    assert word_shr_div_assign(at("a1 ac 01 b1 03 d3 e8 a3 ac 01"),
+                               0) == (0x1AC, 0x1AC, 8, 10)
+    assert word_shr_div_assign(at("a1 ac 01 b1 04 d3 e8 a3 ac 01"),
+                               0) == (0x1AC, 0x1AC, 16, 10)
+    assert word_shr_div_assign(at("a1 ac 01 b1 05 d3 e8 a3 ac 01"),
+                               0) is None
+    assert word_shr_div_assign(at("a1 ac 01 d1 e0 a3 ac 01"),
+                               0) is None
+
+
 def test_chunk_word_arith_assigns(bombki_bundle):
     """Pre-entry word arithmetic: chunk statements over ARTOP shapes.
 
@@ -8297,6 +8384,21 @@ def test_chunk_expr_stores(bombki_bundle, bombki_analysis):
     assert expr_store_assign(dbl, 0) == \
         (0x78, ("var", 0x18C),
          (("shl2", None), ("addv", 0x78), ("sub", 3)), 15)
+    # Counted shifts: `mov cl, N` plus `shl ax, cl` reads one
+    # ("shl", N) op (probes SH8/SH16); counts 1-2 repeat
+    # `shl ax, 1` and never take this form.
+    oct_ = at("a1 8c 01 b1 03 d3 e0 03 06 78 00 a3 78 00")
+    assert expr_store_assign(oct_, 0) == \
+        (0x78, ("var", 0x18C), (("shl", 3), ("addv", 0x78)), 14)
+    assert expr_store_assign(at("a1 8c 01 b1 02 d3 e0 a3 78 00"),
+                             0) is None
+    assert expr_store_assign(at("a1 8c 01 b1 05 d3 e8 a3 78 00"),
+                             0) is None
+    from tpdecomp.reconstruct import _expr_text
+    assert _expr_text((0x78, ("var", 0x18C), (("shl", 3),), 10),
+                      {0x78: ("G0078", "word"),
+                       0x18C: ("G018C", "word")}) == \
+        "  G0078 := G018C * 8;"
     # A leading constant with a non-mul op never comes from TPC.
     assert expr_store_assign(at("b8 0a 00 05 0a 00 a3 50 00"), 0) is None
     # A copy has no ops; one-op forms still match.

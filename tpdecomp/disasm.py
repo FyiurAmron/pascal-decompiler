@@ -6184,6 +6184,160 @@ def word_arith_assign(insns: List[Insn], index: int
     return dst, src, op, arg, is_imm, length
 
 
+def word_div_assign(insns: List[Insn], index: int
+                    ) -> Optional[Tuple[int, int, int, int]]:
+    """(dst, src, divisor, byte length) for `J := I div K`.
+
+    Item 4 statement catalog. The shape is what probe DV1 in
+    probes/py/arithchain_probe.py emits for an Integer
+    divide by a constant (probes DV2/DV3/DV8/DV16 thread
+    the same with their own immediates, DVNS
+    off-destination):
+
+        mov ax, [src] ; cwd ; mov cx, imm16 ; idiv cx ;
+            mov [dst], ax                         (J := I div K)
+
+    The cwd/idiv pair reads Integer only (probe DV0: a Word
+    quotient never takes this form - see word_shr_div_assign),
+    so the caller gates on the integer kind. Only the probed
+    divisors {2, 3, 4, 8, 16} match: other divisors need
+    threading probes first (TPC may strength-reduce some).
+    All words are absolute data addresses, so any relocated
+    instruction rejects the shape.
+    """
+    if index + 5 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov" \
+            or first.raw[:1] != b"\xa1" or len(first.raw) != 3:
+        return None
+    wide = insns[index + 1]
+    if wide.reloc or wide.raw != b"\x99" or len(wide.raw) != 1 \
+            or wide.mnemonic not in ("cwd", "cdq"):
+        return None
+    denom = insns[index + 2]
+    if denom.reloc or denom.mnemonic != "mov" \
+            or denom.raw[:1] != b"\xb9" or len(denom.raw) != 3:
+        return None
+    divisor = int.from_bytes(denom.raw[1:3], "little")
+    if divisor not in (2, 3, 4, 8, 16):
+        return None
+    quo = insns[index + 3]
+    if quo.reloc or quo.mnemonic != "idiv" or quo.raw != b"\xf7\xf9":
+        return None
+    last = insns[index + 4]
+    if last.reloc or last.mnemonic != "mov" or last.raw[:1] != b"\xa3" \
+            or len(last.raw) != 3:
+        return None
+    src = int.from_bytes(first.raw[1:3], "little")
+    dst = int.from_bytes(last.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in insns[index:index + 5])
+    return dst, src, divisor, length
+
+
+def word_mod_assign(insns: List[Insn], index: int
+                    ) -> Optional[Tuple[int, int, int, int]]:
+    """(dst, src, divisor, byte length) for `I := I mod 4`.
+
+    Item 4 statement catalog. The shape is the idiv threading
+    plus `xchg ax, dx` moving the remainder into ax for the
+    store (probe MOD4 in probes/py/arithchain_probe.py):
+
+        mov ax, [src] ; cwd ; mov cx, 4 ; idiv cx ;
+            xchg ax, dx ; mov [dst], ax        (I := I mod 4)
+
+    Only the probed divisor 4 and self destinations convert;
+    anything else (other divisors, other destinations, any
+    relocated word) stays bytes. The caller gates on the
+    integer kind like word_div_assign.
+    """
+    if index + 6 > len(insns):
+        return None
+    first, widen, setup, divide, swap, store = insns[index:index + 6]
+    if first.reloc or first.mnemonic != "mov" \
+            or first.raw[:1] != b"\xa1" or len(first.raw) != 3:
+        return None
+    if widen.reloc or widen.raw != b"\x99":
+        return None
+    if setup.reloc or setup.mnemonic != "mov" \
+            or setup.raw[:1] != b"\xb9" or len(setup.raw) != 3:
+        return None
+    if int.from_bytes(setup.raw[1:3], "little") != 4:
+        return None
+    if divide.reloc or divide.mnemonic != "idiv" \
+            or divide.raw != b"\xf7\xf9":
+        return None
+    if swap.reloc or swap.raw != b"\x92":
+        return None
+    if store.reloc or store.mnemonic != "mov" \
+            or store.raw[:1] != b"\xa3" or len(store.raw) != 3:
+        return None
+    src = int.from_bytes(first.raw[1:3], "little")
+    dst = int.from_bytes(store.raw[1:3], "little")
+    if dst != src:
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:index + 6])
+    return dst, src, 4, length
+
+
+def word_shr_div_assign(insns: List[Insn], index: int
+                        ) -> Optional[Tuple[int, int, int, int]]:
+    """(dst, src, divisor, byte length) for `V := W div K`.
+
+    Item 4 statement catalog. The shape is what a Word divide
+    by a power-of-two constant compiles to (probes
+    SHR2/SHR4/SHR8/SHR16/SHRNS in
+    probes/py/arithchain_probe.py): counts 1-2 repeat `shr
+    ax, 1`, counts 3-4 take `mov cl, N` plus `shr ax, cl`
+    (the same threshold as `shl`, probes SH1/SH4/SH8/SH16):
+
+        mov ax, [s] ; shr ax, 1 [; shr ax, 1] ; mov [d], ax
+        mov ax, [s] ; mov cl, N ; shr ax, cl ; mov [d], ax
+
+    The divisor is 2**count. Destinations may differ from the
+    source (probe SHRNS); any relocated word declines. The
+    caller gates both endpoints on the Word kind - Integer
+    dividends take idiv (see word_div_assign).
+    """
+    if index + 3 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov" \
+            or first.raw[:1] != b"\xa1" or len(first.raw) != 3:
+        return None
+    pos = index + 1
+    count = 0
+    while pos < len(insns) and count < 2:
+        shr = insns[pos]
+        if shr.reloc or shr.raw != b"\xd1\xe8":
+            break
+        count += 1
+        pos += 1
+    if count == 0:
+        if pos + 1 >= len(insns):
+            return None
+        setup, shr = insns[pos], insns[pos + 1]
+        if setup.reloc or setup.raw[:1] != b"\xb1" \
+                or len(setup.raw) != 2:
+            return None
+        if shr.reloc or shr.raw != b"\xd3\xe8":
+            return None
+        count = setup.raw[1]
+        if count not in (3, 4):
+            return None
+        pos += 2
+    if pos >= len(insns):
+        return None
+    store = insns[pos]
+    if store.reloc or store.mnemonic != "mov" \
+            or store.raw[:1] != b"\xa3" or len(store.raw) != 3:
+        return None
+    src = int.from_bytes(first.raw[1:3], "little")
+    dst = int.from_bytes(store.raw[1:3], "little")
+    length = sum(len(ins.raw) for ins in insns[index:pos + 1])
+    return dst, src, 1 << count, length
+
+
 def long_arith_assign(insns: List[Insn], index: int
                       ) -> Optional[Tuple[int, int, str, Optional[int], bool,
                                           Optional[str], int]]:
@@ -6292,8 +6446,9 @@ def expr_store_assign(insns: List[Insn], index: int) -> Optional[Tuple]:
 
     Item 4 statement catalog. `first` is ("imm", value) or ("var",
     offset); `ops` is a tuple of ("mul", offset) / ("shl2", None) /
-    ("add", imm) / ("sub", imm) / ("addv", offset) / ("subv",
-    offset). The shapes are what TPC emits per source spelling
+    ("shl", count) / ("add", imm) / ("sub", imm) / ("addv",
+    offset) / ("subv", offset).
+    The shapes are what TPC emits per source spelling
     (probes EXPR/EXPR2 in probes/py/expr_probe.py and
     expr2_probe.py):
 
@@ -6305,6 +6460,10 @@ def expr_store_assign(insns: List[Insn], index: int) -> Optional[Tuple]:
             mov [d], ax                       (D := S * 2 + W - C)
         mov ax, [s] ; mul [v] ; mov [d], ax   (A * B)
         mov ax, [s] ; shl ax, 1 ; mov [d], ax (A * 2)
+        mov ax, [s] ; mov cl, N ; shl ax, cl ; ... ; mov [d], ax
+            (D := S * 2**N + ..., N in {3, 4}; probes SH8/SH16
+            in probes/py/arithchain_probe.py - counts 1-2
+            repeat `shl ax, 1` instead, probes SH1/SH4)
 
     TPC reorders a leading constant onto the variable (`C + A`
     compiles to the variable-first form, probe EXPR), so an imm
@@ -6353,6 +6512,20 @@ def expr_store_assign(insns: List[Insn], index: int) -> Optional[Tuple]:
             ops.append(("subv", int.from_bytes(raw[2:4], "little")))
         elif raw[:2] == b"\xd1\xe0" and len(raw) == 2:
             ops.append(("shl2", None))
+        elif raw[:1] == b"\xb1" and len(raw) == 2:
+            # `mov cl, N ; shl ax, cl` (probes SH8/SH16):
+            # counts 1-2 repeat `shl ax, 1` and never take
+            # this form.
+            if pos + 1 >= len(insns):
+                return None
+            shl = insns[pos + 1]
+            if shl.reloc or shl.raw != b"\xd3\xe0":
+                return None
+            count = raw[1]
+            if count not in (3, 4):
+                return None
+            ops.append(("shl", count))
+            pos += 1
         elif raw[:2] == b"\xf7\x26" and len(raw) == 4:
             ops.append(("mul", int.from_bytes(raw[2:4], "little")))
         else:
