@@ -7,7 +7,8 @@ list: Write/WriteLn (writeln_call, write_mixed_call), Read/ReadLn
 str_eq_cmp), Random and Randomize (random_call, randomize_call),
 and the file procedures
 Assign/Reset/Rewrite/Close (assign_call, reset_rewrite_call,
-close_call). TPC compiles each of these Pascal statements inline as
+reset_rewrite_sized_call, close_call). TPC compiles each of these
+Pascal statements inline as
 argument setup plus System helper calls, so the shape itself
 identifies the statement while helpers.py fingerprints name the
 internal cores (System publishes no signature records). Every other
@@ -8794,7 +8795,7 @@ def close_call(insns: List[Insn], index: int,
 
     Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is the
-    argument sequence a `Close(Text)` call compiles to (probe RD701
+    argument sequence a `Close(f)` call compiles to (probe RD701
     in probes/py/rd701_probe.py: file setup, the close core, and
     the I/O check, with no store and no terminator):
 
@@ -8803,7 +8804,9 @@ def close_call(insns: List[Insn], index: int,
         call far IOResult
 
     The helpers are matched by fingerprint (see helpers.py), not by
-    offset, since System offsets move per program. The far calls
+    offset, since System offsets move per program; the text and
+    untyped/typed Close cores share this shape (probe CLS2 in
+    probes/py/close_probe.py pins the untyped core). The far calls
     carry relocated segment words (the loader rewrites them), but
     the argument setup is plain code, so a relocated instruction
     there means the bytes are not this shape.
@@ -8812,18 +8815,20 @@ def close_call(insns: List[Insn], index: int,
     if file_arm is None:
         return None
     file_off, skip = file_arm
-    names = ("file_close", "io_check")
-    if index + skip + len(names) > len(insns):
+    closers = ("file_close", "file_close_untyped")
+    if index + skip + 2 > len(insns):
         return None
-    calls = insns[index + skip:index + skip + len(names)]
-    for ins, name in zip(calls, names):
+    close, check = insns[index + skip:index + skip + 2]
+    for ins in (close, check):
         if ins.far_call is None or ins.mnemonic != "lcall":
             return None
-        found = helpers.get(ins.far_call[1])
-        if found is None or found.name != name:
-            return None
-    length = sum(len(ins.raw) for ins in
-                 insns[index:index + skip + len(names)])
+    found = helpers.get(close.far_call[1])
+    if found is None or found.name not in closers:
+        return None
+    found = helpers.get(check.far_call[1])
+    if found is None or found.name != "io_check":
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:index + skip + 2])
     return file_off, length
 
 
@@ -8859,7 +8864,8 @@ def close_call_unchecked(insns: List[Insn], index: int,
     if call.far_call is None or call.mnemonic != "lcall":
         return None
     found = helpers.get(call.far_call[1])
-    if found is None or found.name != "file_close":
+    if found is None or found.name not in ("file_close",
+                                           "file_close_untyped"):
         return None
     length = sum(len(ins.raw) for ins in insns[index:index + skip + 1])
     return file_off, length
@@ -8944,7 +8950,7 @@ def assign_call(insns: List[Insn], index: int,
 
     Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is the
-    argument sequence an `Assign(Text, name)` call compiles to
+    argument sequence an `Assign(f, name)` call compiles to
     (probe FILEIO in probes/py/fileio_probe.py):
 
         mov di, file ; push ds ; push di
@@ -8952,10 +8958,12 @@ def assign_call(insns: List[Insn], index: int,
         call far Assign core
 
     The helper is matched by fingerprint (see helpers.py), not by
-    offset, since System offsets move per program. The `name`
+    offset, since System offsets move per program; the text and
+    untyped/typed Assign cores share this shape (probe U1 in
+    probes/py/ufio_probe.py pins the untyped core). The `name`
     pointer aims into the code segment (hence `push cs`, unlike
     the `push ds` string setup of ReadLn); the two immediates
-    are returned raw: `file` a data-segment Text variable,
+    are returned raw: `file` a data-segment file variable,
     `name` a code-segment short-string record the caller must
     recover. Unlike Reset/Rewrite/Close, no I/O check follows
     (probe agrees). The far call carries a relocated
@@ -8978,7 +8986,8 @@ def assign_call(insns: List[Insn], index: int,
     if call.far_call is None or call.mnemonic != "lcall":
         return None
     found = helpers.get(call.far_call[1])
-    if found is None or found.name != "file_assign":
+    if found is None or found.name not in ("file_assign",
+                                           "file_assign_untyped"):
         return None
     file_off = int.from_bytes(window[0].raw[1:3], "little")
     name_off = int.from_bytes(window[3].raw[1:3], "little")
@@ -9027,12 +9036,15 @@ def assign_variable_call(insns: List[Insn], index: int,
                          ) -> Optional[Tuple[int, str, int, int]]:
     """(file, name space, name value, length) for Assign.
 
-    The `Assign(Text, name)` shape with the name as a literal
+    The `Assign(f, name)` shape with the name as a literal
     record or as a string variable in either segment (probes
     FILEIO and FILELOCAL): a file arm (global or frame-local),
-    a string pointer arm, and the far Assign core. The file arm
-    may be frame-local (negative depth); the name value is a
-    code/data offset or a frame depth according to `space`.
+    a string pointer arm, and the far Assign core. The text
+    and untyped/typed Assign cores share this shape (probe
+    U1 in probes/py/ufio_probe.py pins the untyped core).
+    The file arm may be frame-local (negative depth); the
+    name value is a code/data offset or a frame depth
+    according to `space`.
     """
     file_arm = text_file_arm(insns, index)
     if file_arm is None:
@@ -9049,7 +9061,8 @@ def assign_variable_call(insns: List[Insn], index: int,
     if call.far_call is None or call.mnemonic != "lcall":
         return None
     found = helpers.get(call.far_call[1])
-    if found is None or found.name != "file_assign":
+    if found is None or found.name not in ("file_assign",
+                                           "file_assign_untyped"):
         return None
     length = sum(len(ins.raw) for ins in insns[index:call_pos + 1])
     return file_off, space, value, length
@@ -9147,20 +9160,22 @@ def reset_rewrite_call(insns: List[Insn], index: int,
 
     Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
     address order and `index` a position in it; the shape is the
-    argument sequence a `Reset(Text)` or `Rewrite(Text)` call
+    argument sequence a `Reset(f)` or `Rewrite(f)` call
     compiles to (probe FILEIO in probes/py/fileio_probe.py):
 
         mov di, file ; push ds ; push di
         call far open core ; call far IOResult
 
     The helpers are matched by fingerprint (see helpers.py), not
-    by offset, since System offsets move per program. The open
-    core's entry decides the statement: the Reset and Rewrite
-    entries fingerprint differently (probe pins which is which),
-    unlike the single-entry Close core (see close_call). The far
-    calls carry relocated segment words, but the argument setup
-    is plain code, so a relocated instruction there means the
-    bytes are not this shape.
+    by offset, since System offsets move per program; the text
+    and untyped/typed open cores share this unsized shape.
+    The open core's entry decides the statement: the Reset and
+    Rewrite entries fingerprint differently (probe pins which
+    is which), unlike the single-entry Close core (see
+    close_call). The far calls carry relocated segment
+    words, but the argument setup is plain code, so a
+    relocated instruction there means the bytes are not this
+    shape.
     """
     file_arm = text_file_arm(insns, index)
     if file_arm is None:
@@ -9173,9 +9188,12 @@ def reset_rewrite_call(insns: List[Insn], index: int,
         return None
     found = helpers.get(open_call.far_call[1])
     if found is None or found.name not in ("file_open_reset",
-                                           "file_open_rewrite"):
+                                           "file_open_rewrite",
+                                           "file_open_reset_untyped",
+                                           "file_open_rewrite_untyped"):
         return None
-    is_rewrite = found.name == "file_open_rewrite"
+    is_rewrite = found.name in ("file_open_rewrite",
+                                 "file_open_rewrite_untyped")
     if check.far_call is None or check.mnemonic != "lcall":
         return None
     found = helpers.get(check.far_call[1])
@@ -9222,6 +9240,79 @@ def reset_rewrite_unchecked(insns: List[Insn], index: int,
     file_off = int.from_bytes(window[0].raw[1:3], "little")
     length = sum(len(ins.raw) for ins in window) + len(open_call.raw)
     return file_off, is_rewrite, length
+
+
+def reset_rewrite_sized_call(insns: List[Insn], index: int,
+                             helpers: Dict[int, HelperShape]
+                             ) -> Optional[Tuple[int, bool, int, int]]:
+    """(file offset, is Rewrite, size, byte length) for sized opens.
+
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    argument sequence a `Reset(f, size)` or `Rewrite(f, size)`
+    call compiles to under `{$I-}` (probes U1/U2/U5/U6 in
+    probes/py/ufio_probe.py: the record size rides between
+    the file arm and the open call, and no check follows -
+    an explicit `IOResult` test, when present, converts as
+    its own statement):
+
+        mov di, file ; push ds ; push di
+        push size
+        call far untyped open core
+
+    The size push spells `mov ax, imm16 ; push ax` under G-
+    and a bare push-immediate under G+ (imm8/imm16 alike).
+    The file arm may be frame-local (`lea di, [bp-N] ;
+    push ss ; push di`), returned as a negative depth. Only
+    the untyped/typed open cores take a size (their callee
+    pops file plus size; the text cores pop the file
+    alone), so only their names match. The `{$I+}` checked
+    spelling stays unbuilt (unobserved). The far call
+    carries a relocated segment word, but the argument
+    setup is plain code, so a relocated instruction there
+    means the bytes are not this shape.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, skip = file_arm
+    if index + skip + 2 > len(insns):
+        return None
+    first = insns[index + skip]
+    if first.reloc:
+        return None
+    if first.mnemonic == "push" and first.raw[:1] == b"\x6a" \
+            and len(first.raw) == 2:
+        size = first.raw[1]
+        call_pos = index + skip + 1
+    elif first.mnemonic == "push" and first.raw[:1] == b"\x68" \
+            and len(first.raw) == 3:
+        size = int.from_bytes(first.raw[1:3], "little")
+        call_pos = index + skip + 1
+    elif first.mnemonic == "mov" and first.raw[:1] == b"\xb8" \
+            and len(first.raw) == 3:
+        if index + skip + 2 >= len(insns):
+            return None
+        second = insns[index + skip + 1]
+        if second.reloc or second.mnemonic != "push" \
+                or second.raw != b"\x50":
+            return None
+        size = int.from_bytes(first.raw[1:3], "little")
+        call_pos = index + skip + 2
+    else:
+        return None
+    if call_pos >= len(insns):
+        return None
+    open_call = insns[call_pos]
+    if open_call.far_call is None or open_call.mnemonic != "lcall":
+        return None
+    found = helpers.get(open_call.far_call[1])
+    if found is None or found.name not in ("file_open_reset_untyped",
+                                           "file_open_rewrite_untyped"):
+        return None
+    is_rewrite = found.name == "file_open_rewrite_untyped"
+    length = sum(len(ins.raw) for ins in insns[index:call_pos + 1])
+    return file_off, is_rewrite, size, length
 
 
 def long_div_assign(insns: List[Insn], index: int,

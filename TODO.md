@@ -104,10 +104,9 @@ Behavior should be documented in: `docs/implemented-features.md`.
   Assign mistarget fixed by the stock-corroborated 37-byte
   file_assign fingerprint). Convert every raw
   `call TPDR1A34 + off` site (test_kept_system_refs_ratchet
-  pins the never-grow baseline, 401 total; helper census in
-  docs/analysis-log.md 2026-11-03). Next: accept
-  untyped-family names in the Assign/Reset/Rewrite/Close
-  rows; add BlockRead/BlockWrite/Seek/Truncate rows;
+  pins the never-grow baseline, 371 total; helper census in
+  docs/analysis-log.md 2026-11-03). Next: add
+  BlockRead/BlockWrite/Seek/Truncate rows;
   fingerprint Move 1C80 and FillChar 1CA4; IOResult row for
   near error calls and db-wrapped jumps; then the
   string-helper rows. Dormant

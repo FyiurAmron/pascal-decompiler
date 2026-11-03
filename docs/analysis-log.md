@@ -2620,6 +2620,29 @@ kept bundle re-links at the same ledger (main 0, 0176
 27, 0BB0 36, 174C 0) with 11 `: file` decls landed.
 Next: the rows that resolve them.
 
+## 2026-11-03 - Untyped assign/open/close rows convert 30 sites
+
+Shared assign/open/close matchers accept the
+untyped-family names, rows resolve `file` locals and
+globals, and a new sized-open shape covers `Reset(f,
+N)` / `Rewrite(f, N)` (probe U5/U6 in
+probes/py/ufio_probe.py pins the size push: `mov ax, N
+; push ax` under G-, bare push-immediate under G+).
+Converted units emit `{$I-}` (rows record through a
+`vrelax`-style ctx flag; checked shapes and text
+assigns record nothing): without it TPC picks the
+checked entries and auto-checks, growing the link.
+Ratchet 401 -> 371 (0176 10, 0BB0 15, 174C 5); each
+converted call contributes its 2 core-offset bytes
+like the IOResult row (0176 47, 0BB0 66, 174C 10 at
+exact sizes, main 0). Computed-name assigns (concat
+chains), the ds-name assign over an uncarved gap, and
+main-proc frame sites (no frame model on the main
+path) stay BASM. Verified: suite 508, all
+`--only-main` plus all BOMBKI/OTCHLAN unit files
+identical (fair HEAD worktree). Next: BlockRead /
+BlockWrite / Seek / Truncate rows.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

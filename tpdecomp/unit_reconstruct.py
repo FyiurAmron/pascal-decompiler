@@ -52,6 +52,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       randomize_call,
                       read_int_call, read_int_tablecell_call,
                       readln_call, readln_local_call, reset_rewrite_call,
+                      reset_rewrite_sized_call,
                       readln_frame_array_call, readln_farparam_call,
                       read_str_call, read_str_local_call, long_div_assign,
                       read_frame_array_call,
@@ -777,6 +778,16 @@ class _SpanCtx:
     # compiles under `{$V-}` (probe varstrrelax_probe.py),
     # so the file emitter carries the directive when any
     # conversion recorded one.
+    i_minus: List[bool] = field(default_factory=list)
+    # unchecked file-statement uses (see attempt_assign,
+    # attempt_open, attempt_close): an unchecked open,
+    # close, or untyped assign regenerates its unchecked
+    # core and no auto-check only under `{$I-}` (probes
+    # U1/CLS1 in probes/py/ufio_probe.py and
+    # probes/py/close_probe.py), so the unit emitter
+    # carries the directive when any conversion recorded
+    # one. Checked shapes and text assigns record nothing
+    # (ambient `{$I+}` regenerates them).
     rtl_safe: bool = True
     # Pascal statements naming RTL routines (Assign, Copy,
     # string operators...) rebind to the toolchain's stock
@@ -7873,6 +7884,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         file_off, space, value, byte_length = hit
         stop = take(pos, byte_length)
         file_name = _text_file_name(ctx, file_off)
+        untyped = False
+        if file_name is None:
+            file_name = _untyped_file_name(ctx, file_off)
+            untyped = file_name is not None
         if stop is None or file_name is None:
             return "abort"
         if space == "cs":
@@ -7895,28 +7910,43 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         statement = f"  Assign({file_name}, {name_text});"
         if len(statement) > _STATEMENT_CAP:
             return "abort"
+        if untyped:
+            ctx.i_minus.append(True)
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
         return ("commit", stop)
 
     def attempt_open(pos):
-        # Reset/Rewrite(Text) (probe FILEIO in
+        # Reset/Rewrite(f) (probe FILEIO in
         # probes/py/fileio_probe.py), shared with the main rows.
-        # The file arm may be a declared frame Text (probe
-        # FILELOCAL).
+        # The file arm may be a declared frame file (probe
+        # FILELOCAL); the sized untyped spelling (probe U1 in
+        # probes/py/ufio_probe.py) carries the record size.
         first = instructions[pos]
         hit = reset_rewrite_call(instructions, pos, ctx.helpers)
+        size = None
+        if hit is None:
+            sized = reset_rewrite_sized_call(instructions, pos,
+                                             ctx.helpers)
+            if sized is not None:
+                file_off, is_rewrite, size, byte_length = sized
+                hit = (file_off, is_rewrite, byte_length)
         if hit is None:
             return "next"
         file_off, is_rewrite, byte_length = hit
         stop = take(pos, byte_length)
         file_name = _text_file_name(ctx, file_off)
+        if file_name is None:
+            file_name = _untyped_file_name(ctx, file_off)
         if stop is None or file_name is None \
                 or file_off in STANDARD_FILES:
             return "abort"
         name = "Rewrite" if is_rewrite else "Reset"
-        statement = f"  {name}({file_name});"
+        statement = f"  {name}({file_name});" if size is None \
+            else f"  {name}({file_name}, {size});"
+        if size is not None:
+            ctx.i_minus.append(True)
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
@@ -7924,19 +7954,25 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_close(pos):
         first = instructions[pos]
         hit = close_call(instructions, pos, ctx.helpers)
+        unchecked = False
         if hit is None:
             hit = close_call_unchecked(instructions, pos, ctx.helpers)
+            unchecked = hit is not None
         if hit is None:
             return "next"
         file_off, byte_length = hit
         stop = take(pos, byte_length)
         file_name = _text_file_name(ctx, file_off)
+        if file_name is None:
+            file_name = _untyped_file_name(ctx, file_off)
         if stop is None or file_name is None \
                 or file_off in STANDARD_FILES:
             return "abort"
         # Close always names its file; the standard pair stays
         # implicit-only and is never closed in application code.
         statement = f"  Close({file_name});"
+        if unchecked:
+            ctx.i_minus.append(True)
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
@@ -15857,6 +15893,7 @@ def reconstruct_linked_unit(
     unit_crossed: Set[Tuple[int, int]] = set()
     bodies: List[Tuple[List[str], Dict[int, str]]] = []
     needs_check: List[bool] = []
+    unit_iminus = False
     headers: List[str] = []
     functs: List[Optional[str]] = []
     var_sections: List[List[Tuple[str, str, int]]] = []
@@ -16210,6 +16247,7 @@ def reconstruct_linked_unit(
         var_sections.append(var_decls)
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)
+        unit_iminus = unit_iminus or bool(conv.ctx.i_minus)
 
     if partial:
         # A parked unit still publishes the recovered
@@ -16295,6 +16333,16 @@ def reconstruct_linked_unit(
         # global directive (probes/py/gplusregen_probe.py
         # GPOS): the whole unit regenerates 286 frames.
         lines.append("{$G+}")
+    if unit_iminus:
+        # Converted unchecked file statements (sized opens,
+        # unchecked closes, untyped assigns) regenerate
+        # their unchecked cores and no auto-check only under
+        # `{$I-}`. `{$I}` is scoped, so header placement
+        # covers the whole unit; checked file statements
+        # record nothing, and per-procedure I transitions
+        # stay future work for units mixing both (none
+        # observed: no I/O-check core links anywhere).
+        lines.append("{$I-}")
     lines.append("interface")
     if interface_deps:
         # Split cycle member: these partners stay visible to the

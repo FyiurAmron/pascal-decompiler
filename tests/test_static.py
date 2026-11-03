@@ -330,20 +330,21 @@ def test_kept_system_refs_ratchet(digiwarr_bundle):
     so the count below must never grow; at zero the segment
     stays linked for its unconvertible data references while
     every call site binds stock. Baseline 2026-11-03:
-    DIGIWARR.PAS 157, TPD0176.PAS 105, TPD0BB0.PAS 39,
-    TPD174C.PAS 93, TPD1A2A.PAS 7 (401 total; the IOResult
-    check row converted 0176's 11 and 0BB0's 18 tails).
+    DIGIWARR.PAS 157, TPD0176.PAS 95, TPD0BB0.PAS 24,
+    TPD174C.PAS 88, TPD1A2A.PAS 7 (371 total; the IOResult
+    check row converted 0176's 11 and 0BB0's 18 tails, the
+    untyped file rows 0176's 10, 0BB0's 15, and 174C's 5).
     """
     counts = {}
     for fn in ("DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS",
                "TPD174C.PAS", "TPD1A2A.PAS"):
         counts[fn] = digiwarr_bundle[fn].count("call TPDR1A34")
     assert counts["DIGIWARR.PAS"] <= 157
-    assert counts["TPD0176.PAS"] <= 105
-    assert counts["TPD0BB0.PAS"] <= 39
-    assert counts["TPD174C.PAS"] <= 93
+    assert counts["TPD0176.PAS"] <= 95
+    assert counts["TPD0BB0.PAS"] <= 24
+    assert counts["TPD174C.PAS"] <= 88
     assert counts["TPD1A2A.PAS"] <= 7
-    assert sum(counts.values()) <= 401
+    assert sum(counts.values()) <= 371
 
 
 def test_ioresult_check_converts(digiwarr_bundle):
@@ -4494,6 +4495,194 @@ def test_untyped_file_name():
     assert _untyped_file_name(ctx, 0xC92A) is None
     assert _untyped_file_name(ctx, -64) is None
     assert _untyped_file_name(ctx, 0x100) is None
+
+
+def test_reset_rewrite_sized_call_shape():
+    """Sized `Reset(f, N)` / `Rewrite(f, N)` arm shape.
+
+    Probe U1/U2/U5/U6 in probes/py/ufio_probe.py: the file
+    arm, the record-size push (`push imm8/imm16` under G+,
+    `mov ax, imm16 ; push ax` under G-), and the far
+    untyped open core with no trailing check. Stock cores
+    (unsized callees), relocated setups, and bare
+    register pushes decline.
+    """
+    from tpdecomp.disasm import Insn, reset_rewrite_sized_call
+    from tpdecomp.helpers import HelperShape
+    helpers = {0xA15: HelperShape("file_open_reset_untyped", 6,
+                                  True, ""),
+               0x364: HelperShape("file_open_reset", 4, True, "")}
+    arm = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                "di, [bp - 0x80]"),
+           Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+           Insn(0x305, bytes.fromhex("57"), "push", "di")]
+    call = Insn(0x308, bytes.fromhex("9a150a341a"), "lcall", "x",
+                reloc=True, far_call=(0x1A34, 0xA15))
+    body = arm + [Insn(0x306, bytes.fromhex("6a01"), "push",
+                       "push 1"), call]
+    got = reset_rewrite_sized_call(body, 0, helpers)
+    assert got is not None
+    assert got[:3] == (-128, False, 1)
+    wide = arm + [Insn(0x306, bytes.fromhex("680002"), "push",
+                       "push 0x200"), call]
+    assert reset_rewrite_sized_call(wide, 0, helpers)[:3] == \
+        (-128, False, 512)
+    narrow = arm + [Insn(0x306, bytes.fromhex("b80100"), "mov",
+                         "mov ax, 1"),
+                    Insn(0x309, bytes.fromhex("50"), "push",
+                         "push ax"), call]
+    assert reset_rewrite_sized_call(narrow, 0, helpers)[:3] == \
+        (-128, False, 1)
+    stock = dict(helpers)
+    stock_call = Insn(0x308, bytes.fromhex("9a6403ae1b"), "lcall",
+                      "x", reloc=True, far_call=(0x1BAE, 0x364))
+    assert reset_rewrite_sized_call(
+        arm + [body[3], stock_call], 0, stock) is None
+    reloced = [Insn(0x306, bytes.fromhex("6a01"), "push", "push 1",
+                    reloc=True)]
+    assert reset_rewrite_sized_call(
+        arm + reloced + [call], 0, helpers) is None
+    reg = arm + [Insn(0x306, bytes.fromhex("50"), "push", "push ax"),
+                 call]
+    assert reset_rewrite_sized_call(reg, 0, helpers) is None
+
+
+def test_sized_reset_renders_frame_file():
+    """A sized `Reset(f, 1)` site with a frame file commits.
+
+    Frame `file` plus push-immediate size renders
+    `Reset(L128, 1);` and records `{$I-}` (the unchecked
+    core regenerates only with I/O checking off).
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xA15: HelperShape("file_open_reset_untyped", 6,
+                                  True, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                 "di, [bp - 0x80]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("6a01"), "push", "push 1"),
+            Insn(0x308, bytes.fromhex("9a150a341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0xA15))]
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x310, {}, {},
+        frame_locals={128: ("L128", "file")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  Reset(L128, 1);"]
+    assert ctx.i_minus == [True]
+
+
+def test_untyped_close_renders_frame_file():
+    """A `Close(f)` site with a frame file commits.
+
+    Frame `file` plus the untyped close core renders
+    `Close(L128);` and records `{$I-}`; the checked Text
+    spelling records nothing (ambient `{$I+}` regenerates
+    it).
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xA96: HelperShape("file_close_untyped", 4,
+                                  True, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                 "di, [bp - 0x80]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("9a960a341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0xA96))]
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x310, {}, {},
+        frame_locals={128: ("L128", "file")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  Close(L128);"]
+    assert ctx.i_minus == [True]
+    checked_helpers = {
+        0x3BE: HelperShape("file_close", 4, True, ""),
+        0x291: HelperShape("io_check", 0, False, "")}
+    checked = body[:3] + [
+        Insn(0x306, bytes.fromhex("9abe03711c"), "lcall", "x",
+             reloc=True, far_call=(0x1C71, 0x3BE)),
+        Insn(0x30B, bytes.fromhex("9a9102711c"), "lcall", "x",
+             reloc=True, far_call=(0x1C71, 0x291))]
+    checked_ctx = _SpanCtx(
+        checked_helpers, {}, "", {}, (), (), (0x300,), {}, {},
+        {}, None, -1, 0x300, 0x312, {}, {},
+        frame_locals={128: ("L128", "text")})
+    checked_shapes = _span_shapes(checked, checked_ctx)
+    assert checked_shapes is not None
+    assert checked_shapes.flats[0x300][1] == ["  Close(L128);"]
+    assert checked_ctx.i_minus == []
+
+
+def test_untyped_assign_renders_frame_file():
+    """An `Assign(f, name)` site with a frame file commits.
+
+    Frame `file` plus hoisted short-string name renders
+    `Assign(L128, 'x.dat');` through the untyped core and
+    records `{$I-}` (checked and unchecked entries
+    differ); a text-assign twin records nothing.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    body = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                 "di, [bp - 0x80]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("bf4200"), "mov", "di, 0x42"),
+            Insn(0x309, bytes.fromhex("0e"), "push", "cs"),
+            Insn(0x30A, bytes.fromhex("57"), "push", "di"),
+            Insn(0x30B, bytes.fromhex("9ada09341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0x9DA))]
+    record = {0x42: b"x.dat"}
+    ctx = _SpanCtx(
+        {0x9DA: HelperShape("file_assign_untyped", 8, False, "")},
+        {}, "", record, (0x42,), ((0x40, 0x50),), (0x300,), {},
+        {}, {}, None, -1, 0x300, 0x310, {}, {},
+        frame_locals={128: ("L128", "file")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  Assign(L128, 'x.dat');"]
+    assert ctx.i_minus == [True]
+    twin = body[:-1] + [
+        Insn(0x30B, bytes.fromhex("9ae602ae1b"), "lcall", "x",
+             reloc=True, far_call=(0x1BAE, 0x2E6))]
+    twin_ctx = _SpanCtx(
+        {0x2E6: HelperShape("file_assign", 8, False, "")},
+        {}, "", record, (0x42,), ((0x40, 0x50),), (0x300,), {},
+        {}, {}, None, -1, 0x300, 0x310, {}, {},
+        frame_locals={128: ("L128", "text")})
+    twin_shapes = _span_shapes(twin, twin_ctx)
+    assert twin_shapes is not None
+    assert twin_shapes.flats[0x300][1] == \
+        ["  Assign(L128, 'x.dat');"]
+    assert twin_ctx.i_minus == []
+
+
+def test_untyped_file_rows_convert(digiwarr_bundle):
+    """Assigned/opened/closed frame files render as Pascal.
+
+    The untyped rows convert literal-name assigns,
+    sized-unchecked opens, and unchecked closes through
+    declared `file` locals; converting units carry
+    `{$I-}` so TPC regenerates the unchecked cores.
+    """
+    text = digiwarr_bundle["TPD0176.PAS"]
+    assert "  Assign(L128, 'digiwarr.dat');" in text
+    assert "  Reset(L128, 1);" in text
+    assert "  Close(L128);" in text
+    assert "{$I-}" in text
+    other = digiwarr_bundle["TPD0BB0.PAS"]
+    assert "  Close(L1666);" in other
+    assert "{$I-}" in other
+    assert "{$I-}" in digiwarr_bundle["TPD174C.PAS"]
 
 
 def test_assign_local_renders_frame_text():

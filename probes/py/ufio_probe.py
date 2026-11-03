@@ -16,6 +16,10 @@ no `{$I+}` auto-check. Cases (all with a 128-byte buffer):
       Error 63 on both versions).
   U4  untyped `file` under {$I-}: Assign, Rewrite(f, 1),
       Truncate, Close.
+  U5  untyped `file` under {$I-}: Assign, Reset(f, 512),
+      Close (the wide record-size push form).
+  U6  untyped `file` under {$I-}{$G+}: Assign, Reset(f, 1),
+      Rewrite(f, 512), Close (286 push-immediate forms).
 
 The run prints each file-arm site's call target plus the
 target core's head bytes, then scans each linked image for
@@ -98,7 +102,29 @@ begin
 end.
 """
 
-CASES = {"U1": U1, "U2": U2, "U3": U3, "T1": T1, "U4": U4}
+U5 = """program U5;
+{$I-}{$S-}
+var F: file;
+begin
+  Assign(F, 'EPSILON.DAT');
+  Reset(F, 512);
+  Close(F);
+end.
+"""
+
+U6 = """program U6;
+{$I-}{$S-}{$G+}
+var F: file;
+begin
+  Assign(F, 'ZETA.DAT');
+  Reset(F, 1);
+  Rewrite(F, 512);
+  Close(F);
+end.
+"""
+
+CASES = {"U1": U1, "U2": U2, "U3": U3, "T1": T1, "U4": U4,
+         "U5": U5, "U6": U6}
 
 SKELS = {
     # xor dx,dx; mov bx,sp; push ds; les di,ss:[bx+8];
@@ -139,7 +165,18 @@ EXPECT = {
     "U3": ("assign", "open_reset", None),
     "T1": ("assign", "open_reset", None, None),
     "U4": ("assign", "open_rewrite", "truncate", None),
+    "U5": ("assign", "open_reset", None),
+    "U6": ("assign", "open_reset", "open_rewrite", None),
 }
+
+# Sized opens push the record size between the file arm and
+# the open call: `mov ax, N ; push ax` under G-, a bare
+# push-immediate under G+ (case -> [(site index, raws)]).
+SIZED = {"U1": [(1, (bytes.fromhex("b80100"), bytes.fromhex("50")))],
+         "U2": [(1, (bytes.fromhex("b80100"), bytes.fromhex("50")))],
+         "U5": [(1, (bytes.fromhex("b80002"), bytes.fromhex("50")))],
+         "U6": [(1, (bytes.fromhex("6a01"),)),
+                (2, (bytes.fromhex("680002"),))]}
 
 
 def system_range(mz):
@@ -208,6 +245,16 @@ for version in ("7.01", "7.0"):
         cores[name] = seen
         assert site_tags == list(EXPECT[name]), \
             (version, name, site_tags)
+        for want_idx, want_raws in SIZED.get(name, []):
+            call_pos = sorted(calls)[want_idx]
+            setup = body[call_pos - len(want_raws):call_pos]
+            got = tuple(i.raw for i in setup)
+            assert got == want_raws, \
+                (version, name, [i.raw.hex() for i in setup],
+                 [i.text for i in setup])
+            print(version, name, "sized setup ok:",
+                  " ; ".join(i.text for i in setup),
+                  "->", hex(seen[want_idx]))
     # Typed files lower through the same cores as untyped ones.
     for label, t_idx, u_idx in (("assign", 0, 0), ("reset", 1, 1),
                                 ("close", 3, 5)):
