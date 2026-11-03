@@ -6,9 +6,9 @@ list: Write/WriteLn (writeln_call, write_mixed_call), Read/ReadLn
 (readln_call, read_int_call), string operations (str_const_assign,
 str_eq_cmp), Random and Randomize (random_call, randomize_call),
 and the file procedures
-Assign/Reset/Rewrite/Close (assign_call, reset_rewrite_call,
-reset_rewrite_sized_call, close_call). TPC compiles each of these
-Pascal statements inline as
+Assign/Reset/Rewrite/Close/Seek (assign_call, reset_rewrite_call,
+reset_rewrite_sized_call, close_call, seek_const_call). TPC compiles
+each of these Pascal statements inline as
 argument setup plus System helper calls, so the shape itself
 identifies the statement while helpers.py fingerprints name the
 internal cores (System publishes no signature records). Every other
@@ -9313,6 +9313,95 @@ def reset_rewrite_sized_call(insns: List[Insn], index: int,
     is_rewrite = found.name == "file_open_rewrite_untyped"
     length = sum(len(ins.raw) for ins in insns[index:call_pos + 1])
     return file_off, is_rewrite, size, length
+
+
+def seek_const_call(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape]
+                    ) -> Optional[Tuple[int, int, int]]:
+    """(file offset, position, byte length) for `Seek(f, N)`, else None.
+
+    Item 4 statement catalog. Compiler intrinsic (see the module docstring listing). `insns` is decoded instructions in
+    address order and `index` a position in it; the shape is the
+    argument sequence a `Seek(f, N)` call with a constant
+    position compiles to under `{$I-}` (probes U1/U6/U7 in
+    probes/py/ufio_probe.py: the file arm, the long
+    position high word first, and the far Seek core with
+    no trailing check - an explicit `IOResult` test, when
+    present, converts as its own statement):
+
+        mov di, file ; push ds ; push di
+        push hi ; push lo
+        call far Seek core
+
+    Each word rides push-immediate under G+ (imm8/imm16
+    alike) or a staged push-ax/push-dx under G- (`mov
+    ax/dx, imm16`, `xor ax/dx, ax/dx`, interleaved
+    freely). Seek rejects Text files at compile time, so
+    only the untyped/typed Seek core matches. Variable
+    and computed positions stay unbuilt (their sites stay
+    BASM); the `{$I+}` checked spelling stays unbuilt
+    (unobserved). The far call
+    carries a relocated segment word, but the argument
+    setup is plain code, so a relocated instruction there
+    means the bytes are not this shape.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, skip = file_arm
+    regs: Dict[int, int] = {}
+    words: List[int] = []
+    pos = index + skip
+    for _ in range(2):
+        while pos < len(insns):
+            stage = insns[pos]
+            if stage.reloc:
+                return None
+            if stage.raw[:1] in (b"\xb8", b"\xba") \
+                    and len(stage.raw) == 3:
+                regs[stage.raw[0]] = int.from_bytes(
+                    stage.raw[1:3], "little")
+                pos += 1
+            elif stage.raw in (b"\x31\xc0", b"\x33\xc0"):
+                regs[0xB8] = 0
+                pos += 1
+            elif stage.raw in (b"\x31\xd2", b"\x33\xd2"):
+                regs[0xBA] = 0
+                pos += 1
+            else:
+                break
+        if pos >= len(insns):
+            return None
+        push = insns[pos]
+        if push.reloc:
+            return None
+        if push.mnemonic == "push" and push.raw[:1] == b"\x6a" \
+                and len(push.raw) == 2:
+            words.append(push.raw[1])
+            pos += 1
+        elif push.mnemonic == "push" and push.raw[:1] == b"\x68" \
+                and len(push.raw) == 3:
+            words.append(int.from_bytes(push.raw[1:3], "little"))
+            pos += 1
+        elif push.raw == b"\x50" and 0xB8 in regs:
+            words.append(regs[0xB8])
+            pos += 1
+        elif push.raw == b"\x52" and 0xBA in regs:
+            words.append(regs[0xBA])
+            pos += 1
+        else:
+            return None
+    if pos >= len(insns):
+        return None
+    call = insns[pos]
+    if call.far_call is None or call.mnemonic != "lcall":
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "file_seek":
+        return None
+    hi, lo = words
+    length = sum(len(ins.raw) for ins in insns[index:pos + 1])
+    return file_off, (hi << 16) | lo, length
 
 
 def long_div_assign(insns: List[Insn], index: int,

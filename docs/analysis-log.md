@@ -2643,6 +2643,29 @@ path) stay BASM. Verified: suite 508, all
 identical (fair HEAD worktree). Next: BlockRead /
 BlockWrite / Seek / Truncate rows.
 
+## 2026-11-03 - Const-seek row converts 11 sites; blockrw needs bufs
+
+A new `Seek(f, N)` shape (file arm, long high word
+first, far core, no check) converts constant seeks
+through `file` vars, cross-unit globals included
+(probe U7 in probes/py/ufio_probe.py pins the G-
+dx:ax staging beside the G+ push pairs; immediates
+spell decimal). Ratchet 371 -> 360 (0176 3, 0BB0 7,
+174C 1) at 2 offset bytes per call (0176 53, 0BB0 80,
+174C 12, exact sizes, main 0). Variable/computed
+positions stay BASM (expression integration), and so
+does all of BlockRead/BlockWrite: every observed buf
+is undeclared (gap globals, frame arrays without
+extent evidence, les-deref words, one absolute video
+pointer, indexed forms), so the rows want buf
+modeling first (declared-var resolution, count x
+recsize extents, deref rendering). Truncate has no
+unit sites (only the pre-entry pair, off the row
+path), so its row stays unbuilt and unverifiable.
+Verified: suite 510, all `--only-main` plus all
+BOMBKI/OTCHLAN unit files identical (fair HEAD
+worktree).
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins

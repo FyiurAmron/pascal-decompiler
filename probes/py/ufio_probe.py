@@ -19,7 +19,10 @@ no `{$I+}` auto-check. Cases (all with a 128-byte buffer):
   U5  untyped `file` under {$I-}: Assign, Reset(f, 512),
       Close (the wide record-size push form).
   U6  untyped `file` under {$I-}{$G+}: Assign, Reset(f, 1),
-      Rewrite(f, 512), Close (286 push-immediate forms).
+      Rewrite(f, 512), Seek(f, $12345), Close (286
+      push-immediate forms).
+  U7  untyped `file` under {$I-}: Assign, Seek(f, $12345),
+      Seek(f, 0), Close (G- dx:ax staging forms).
 
 The run prints each file-arm site's call target plus the
 target core's head bytes, then scans each linked image for
@@ -119,12 +122,24 @@ begin
   Assign(F, 'ZETA.DAT');
   Reset(F, 1);
   Rewrite(F, 512);
+  Seek(F, $12345);
+  Close(F);
+end.
+"""
+
+U7 = """program U7;
+{$I-}{$S-}
+var F: file;
+begin
+  Assign(F, 'ETA.DAT');
+  Seek(F, $12345);
+  Seek(F, 0);
   Close(F);
 end.
 """
 
 CASES = {"U1": U1, "U2": U2, "U3": U3, "T1": T1, "U4": U4,
-         "U5": U5, "U6": U6}
+         "U5": U5, "U6": U6, "U7": U7}
 
 SKELS = {
     # xor dx,dx; mov bx,sp; push ds; les di,ss:[bx+8];
@@ -166,7 +181,8 @@ EXPECT = {
     "T1": ("assign", "open_reset", None, None),
     "U4": ("assign", "open_rewrite", "truncate", None),
     "U5": ("assign", "open_reset", None),
-    "U6": ("assign", "open_reset", "open_rewrite", None),
+    "U6": ("assign", "open_reset", "open_rewrite", "seek", None),
+    "U7": ("assign", "seek", "seek", None),
 }
 
 # Sized opens push the record size between the file arm and
@@ -177,6 +193,63 @@ SIZED = {"U1": [(1, (bytes.fromhex("b80100"), bytes.fromhex("50")))],
          "U5": [(1, (bytes.fromhex("b80002"), bytes.fromhex("50")))],
          "U6": [(1, (bytes.fromhex("6a01"),)),
                 (2, (bytes.fromhex("680002"),))]}
+
+# Const seeks push the long position high word first (case ->
+# [(site index, (hi, lo))]); each word rides push-immediate
+# under G+ or a staged push-ax/push-dx under G-.
+SEEKS = {"U1": [(4, (0, 3))],
+         "U6": [(3, (1, 0x2345))],
+         "U7": [(1, (1, 0x2345)), (2, (0, 0))]}
+
+
+def _push_words(body, start, count):
+    """Decode `count` pushed words at `start`, else None.
+
+    Accepts push-immediate (G+) plus mov-ax/dx-imm and
+    xor-ax/dx staging with push-ax/push-dx (G-),
+    interleaved freely; returns (words, insns consumed).
+    """
+    regs = {}
+    words = []
+    pos = start
+    for _ in range(count):
+        while pos < len(body):
+            ins = body[pos]
+            if ins.reloc:
+                return None
+            if ins.raw[:1] in (b"\xb8", b"\xba") \
+                    and len(ins.raw) == 3:
+                regs[ins.raw[0]] = int.from_bytes(ins.raw[1:3],
+                                                  "little")
+                pos += 1
+            elif ins.raw in (b"\x31\xc0", b"\x33\xc0"):
+                regs[0xB8] = 0
+                pos += 1
+            elif ins.raw in (b"\x31\xd2", b"\x33\xd2"):
+                regs[0xBA] = 0
+                pos += 1
+            else:
+                break
+        if pos >= len(body):
+            return None
+        ins = body[pos]
+        if ins.reloc:
+            return None
+        if ins.raw[:1] == b"\x6a" and len(ins.raw) == 2:
+            words.append(ins.raw[1])
+            pos += 1
+        elif ins.raw[:1] == b"\x68" and len(ins.raw) == 3:
+            words.append(int.from_bytes(ins.raw[1:3], "little"))
+            pos += 1
+        elif ins.raw == b"\x50" and 0xB8 in regs:
+            words.append(regs[0xB8])
+            pos += 1
+        elif ins.raw == b"\x52" and 0xBA in regs:
+            words.append(regs[0xBA])
+            pos += 1
+        else:
+            return None
+    return words, pos - start
 
 
 def system_range(mz):
@@ -255,6 +328,22 @@ for version in ("7.01", "7.0"):
             print(version, name, "sized setup ok:",
                   " ; ".join(i.text for i in setup),
                   "->", hex(seen[want_idx]))
+        for want_idx, (want_hi, want_lo) in SEEKS.get(name, []):
+            call_pos = sorted(calls)[want_idx]
+            arm_start = calls[call_pos][0]
+            _, skip = text_file_arm(body, arm_start)
+            decoded = _push_words(body, arm_start + skip, 2)
+            assert decoded is not None, \
+                (version, name,
+                 [i.text for i in
+                  body[arm_start + skip:call_pos]])
+            (hi, lo), used = decoded
+            assert (hi, lo) == (want_hi, want_lo), \
+                (version, name, hi, lo)
+            assert arm_start + skip + used == call_pos, \
+                (version, name, used)
+            print(version, name, "seek setup ok:",
+                  f"{hi:#x}:{lo:#x}", "->", hex(seen[want_idx]))
     # Typed files lower through the same cores as untyped ones.
     for label, t_idx, u_idx in (("assign", 0, 0), ("reset", 1, 1),
                                 ("close", 3, 5)):

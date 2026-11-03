@@ -330,21 +330,22 @@ def test_kept_system_refs_ratchet(digiwarr_bundle):
     so the count below must never grow; at zero the segment
     stays linked for its unconvertible data references while
     every call site binds stock. Baseline 2026-11-03:
-    DIGIWARR.PAS 157, TPD0176.PAS 95, TPD0BB0.PAS 24,
-    TPD174C.PAS 88, TPD1A2A.PAS 7 (371 total; the IOResult
+    DIGIWARR.PAS 157, TPD0176.PAS 92, TPD0BB0.PAS 17,
+    TPD174C.PAS 87, TPD1A2A.PAS 7 (360 total; the IOResult
     check row converted 0176's 11 and 0BB0's 18 tails, the
-    untyped file rows 0176's 10, 0BB0's 15, and 174C's 5).
+    untyped file rows 0176's 10, 0BB0's 15, and 174C's 5,
+    the const-seek row 0176's 3, 0BB0's 7, and 174C's 1).
     """
     counts = {}
     for fn in ("DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS",
                "TPD174C.PAS", "TPD1A2A.PAS"):
         counts[fn] = digiwarr_bundle[fn].count("call TPDR1A34")
     assert counts["DIGIWARR.PAS"] <= 157
-    assert counts["TPD0176.PAS"] <= 95
-    assert counts["TPD0BB0.PAS"] <= 24
-    assert counts["TPD174C.PAS"] <= 88
+    assert counts["TPD0176.PAS"] <= 92
+    assert counts["TPD0BB0.PAS"] <= 17
+    assert counts["TPD174C.PAS"] <= 87
     assert counts["TPD1A2A.PAS"] <= 7
-    assert sum(counts.values()) <= 371
+    assert sum(counts.values()) <= 360
 
 
 def test_ioresult_check_converts(digiwarr_bundle):
@@ -4678,11 +4679,98 @@ def test_untyped_file_rows_convert(digiwarr_bundle):
     assert "  Assign(L128, 'digiwarr.dat');" in text
     assert "  Reset(L128, 1);" in text
     assert "  Close(L128);" in text
+    assert "  Seek(L128, 0);" in text
     assert "{$I-}" in text
     other = digiwarr_bundle["TPD0BB0.PAS"]
     assert "  Close(L1666);" in other
+    assert "  Seek(L1666, 518144);" in other
     assert "{$I-}" in other
     assert "{$I-}" in digiwarr_bundle["TPD174C.PAS"]
+    assert "  Seek(TPD0176.GC612, 1165824);" in \
+        digiwarr_bundle["TPD174C.PAS"]
+
+
+def test_seek_const_call_shape():
+    """Const `Seek(f, N)` arm shape, high word first.
+
+    Probe U1/U6/U7 in probes/py/ufio_probe.py: the file
+    arm, two pushed words (push-immediate under G+,
+    staged push-ax/push-dx under G-), and the far Seek
+    core with no trailing check. Memory pushes (variable
+    positions), foreign cores, and relocated setups
+    decline.
+    """
+    from tpdecomp.disasm import Insn, seek_const_call
+    from tpdecomp.helpers import HelperShape
+    helpers = {0xB68: HelperShape("file_seek", 8, True, "")}
+    arm = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                "di, [bp - 0x80]"),
+           Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+           Insn(0x305, bytes.fromhex("57"), "push", "di")]
+    call = Insn(0x30A, bytes.fromhex("9a680b341a"), "lcall", "x",
+                reloc=True, far_call=(0x1A34, 0xB68))
+    body = arm + [Insn(0x306, bytes.fromhex("6a02"), "push",
+                       "push 2"),
+                  Insn(0x308, bytes.fromhex("6800f7"), "push",
+                       "push 0xf700"), call]
+    got = seek_const_call(body, 0, helpers)
+    assert got is not None
+    assert got[:2] == (-128, 194304)
+    staged = arm + [Insn(0x306, bytes.fromhex("b80300"), "mov",
+                         "mov ax, 3"),
+                    Insn(0x309, bytes.fromhex("33d2"), "xor",
+                         "xor dx, dx"),
+                    Insn(0x30B, bytes.fromhex("52"), "push",
+                         "push dx"),
+                    Insn(0x30C, bytes.fromhex("50"), "push",
+                         "push ax"), call]
+    assert seek_const_call(staged, 0, helpers)[:2] == (-128, 3)
+    mem = arm + [Insn(0x306, bytes.fromhex("ff361086"), "push",
+                      "push word ptr [0x8610]"),
+                 Insn(0x30A, bytes.fromhex("ff360e86"), "push",
+                      "push word ptr [0x860e]"), call]
+    assert seek_const_call(mem, 0, helpers) is None
+    foreign = dict(helpers)
+    foreign[0xB68] = HelperShape("file_block_read", 14, False, "")
+    assert seek_const_call(body, 0, foreign) is None
+    reloced = [Insn(0x306, bytes.fromhex("6a02"), "push", "push 2",
+                    reloc=True)]
+    assert seek_const_call(
+        arm + reloced + body[4:], 0, helpers) is None
+
+
+def test_seek_const_renders_frame_file():
+    """A const `Seek(f, 3)` site with a frame file commits.
+
+    Frame `file` plus a constant long renders
+    `Seek(L128, 3);` and records `{$I-}`; text files
+    decline (Seek rejects Text at compile time).
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xB68: HelperShape("file_seek", 8, True, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                 "di, [bp - 0x80]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("6a00"), "push", "push 0"),
+            Insn(0x308, bytes.fromhex("6a03"), "push", "push 3"),
+            Insn(0x30A, bytes.fromhex("9a680b341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0xB68))]
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x310, {}, {},
+        frame_locals={128: ("L128", "file")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  Seek(L128, 3);"]
+    assert ctx.i_minus == [True]
+    text_ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x310, {}, {},
+        frame_locals={128: ("L128", "text")})
+    assert _span_shapes(body, text_ctx) is None
 
 
 def test_assign_local_renders_frame_text():

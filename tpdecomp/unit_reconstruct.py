@@ -52,7 +52,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       randomize_call,
                       read_int_call, read_int_tablecell_call,
                       readln_call, readln_local_call, reset_rewrite_call,
-                      reset_rewrite_sized_call,
+                      reset_rewrite_sized_call, seek_const_call,
                       readln_frame_array_call, readln_farparam_call,
                       read_str_call, read_str_local_call, long_div_assign,
                       read_frame_array_call,
@@ -780,8 +780,9 @@ class _SpanCtx:
     # conversion recorded one.
     i_minus: List[bool] = field(default_factory=list)
     # unchecked file-statement uses (see attempt_assign,
-    # attempt_open, attempt_close): an unchecked open,
-    # close, or untyped assign regenerates its unchecked
+    # attempt_open, attempt_close, attempt_seek): an
+    # unchecked open, close, seek, or untyped assign
+    # regenerates its unchecked
     # core and no auto-check only under `{$I-}` (probes
     # U1/CLS1 in probes/py/ufio_probe.py and
     # probes/py/close_probe.py), so the unit emitter
@@ -7951,6 +7952,27 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
         return ("commit", stop)
 
+    def attempt_seek(pos):
+        # Seek(f, N) with a constant position (probes
+        # U1/U6/U7 in probes/py/ufio_probe.py). Seek rejects
+        # Text files, so only `file` variables resolve;
+        # variable positions stay BASM.
+        first = instructions[pos]
+        hit = seek_const_call(instructions, pos, ctx.helpers)
+        if hit is None:
+            return "next"
+        file_off, position, byte_length = hit
+        stop = take(pos, byte_length)
+        file_name = _untyped_file_name(ctx, file_off)
+        if stop is None or file_name is None \
+                or file_off in STANDARD_FILES:
+            return "abort"
+        statement = f"  Seek({file_name}, {position});"
+        ctx.i_minus.append(True)
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        return ("commit", stop)
+
     def attempt_close(pos):
         first = instructions[pos]
         hit = close_call(instructions, pos, ctx.helpers)
@@ -10661,6 +10683,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("close", attempt_close),
         ("open", attempt_open),
         ("assign", attempt_assign),
+        ("seek", attempt_seek),
         ("repeat_bool_far", attempt_repeat_bool_far),
         ("repeat_cond", attempt_repeat_cond),
         ("repeat_near", attempt_repeat_near),
