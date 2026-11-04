@@ -1,0 +1,50 @@
+"""Shared test helpers (used by more than one test module)."""
+
+from pathlib import Path
+
+import pytest
+
+import dosbox
+
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+def fx(sub, name):
+    return (FIX / sub / name).read_bytes()
+
+
+def _require_toolchain(version):
+    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+        pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
+
+
+def assert_byte_perfect(exe_name):
+    """The byte-perfection contract for a completed reconstruction.
+
+    Reconstruct the bundle, compile and link it with the binary's own
+    detected toolchain, and demand the rebuilt file back byte for byte.
+    Skips when the toolchain or DOSBox-X is unavailable.
+    """
+    from tpdecomp.detect import detect_build
+    from tpdecomp.ledger import DEFAULT_TOOLCHAINS
+    from tpdecomp.project import link_objects, reconstruct_bundle
+    data = (Path(__file__).parent / exe_name).read_bytes()
+    version = detect_build(data)
+    if version is None:
+        # No usable evidence (unknown layout, no shift helpers):
+        # first installed toolchain wins, as in the link path.
+        version = next((v for v in DEFAULT_TOOLCHAINS
+                        if dosbox.compiler_dir(v) is not None), None)
+    assert version is not None, f"unknown toolchain for {exe_name}"
+    _require_toolchain(version)
+    bundle = reconstruct_bundle(data, exe_name)
+    sources = {filename[:-4]: contents
+               for filename, contents in bundle.items()
+               if filename.endswith(".PAS")}
+    output = dosbox.compile_all(version, sources,
+                                objects=link_objects(bundle))
+    assert exe_name in output, (
+        f"{exe_name} did not compile with TP {version}: "
+        f"{output.get(exe_name[:-4] + '.LOG', b'')!r}")
+    assert output[exe_name] == data

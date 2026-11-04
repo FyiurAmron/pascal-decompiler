@@ -103,10 +103,16 @@ library they stand for (`[PAS+OBJ == Crt equiv]`).
 * Fixups for const blocks, TP 6.0 (`TPU9`), TPP/TPW, overlays, `{$D+}` line-number maps.
 
 ## Tests
-* `tests/test_static.py` — no emulator; uses checked-in compiler outputs in `tests/fixtures/`.
-* `tests/test_dosbox.py` — compiles `tests/samples.py` with each installed compiler: glue
-  structure, source→binary equivalence, stability, and EXE→PAS→EXE′ / TPU→PAS→TPU′ round trips
-  (identical code bytes, PAS is a fixed point).
+* `tests/test_common.py` — no emulator; engine checks over checked-in compiler
+  outputs in `tests/fixtures/` plus binary-agnostic mechanics.
+* `tests/test_otchlan.py`, `tests/test_digiwarr.py` — no-emulator per-binary
+  development pins; `tests/test_bombki.py` is the trivial contract only
+  (pure Pascal, zero gotos; byte-perfection is proved in the slow suite).
+* `tests/test_dosbox_common.py` — compiles `tests/samples.py` with each installed
+  compiler: glue structure, source→binary equivalence, stability, and
+  EXE→PAS→EXE′ / TPU→PAS→TPU′ round trips (identical code bytes, PAS is a fixed
+  point); `tests/test_dosbox_otchlan.py` holds the link tests and
+  `tests/test_dosbox_bombki.py` the byte-perfection proof.
 * `tools/extract_bpo70.sh`, `tools/extract_bpo701.sh` (from the vendored
   `tools/bpo70.all`, `tools/bpo701.all` floppy archives) and `tools/fetch_tp55.sh`
   install the compilers; `tools/make_fixtures.py`
