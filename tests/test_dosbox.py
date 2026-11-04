@@ -1282,19 +1282,18 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # wrapper replaces each `if <> there goto join;` row and its
     # db transfer, so the `G0564 = '` heads include the converted
     # sites while their `<>` rows fold in; exit-targeted rows then
-    # read as early exits (`if G0564 = 'x' then Exit;`, 13 of
-    # them), and the body's far-jump tails stay data (the raw
-    # `db 0E9h` form), keeping their `<>` heads. 320 `=` and 25
-    # `<>` since the main procedures render through the unit
-    # renderer: the 16EF race chain spells its `and` of `<>`
-    # guards (and its POL-ELF goto tail) instead of two `=` heads.
-    assert sum(line.count("G0564 = '") for line in if_lines) == 320
+    # read as early exits (`if G0564 = 'x' then Exit;`), and far
+    # string-guard inversion plus the race-loop closure fold
+    # every remaining `<>` row (the 16EF race chain's `and` of
+    # `<>` guards and the POL-ELF goto tail included): 337 `=`
+    # heads, 0 `<>`.
+    assert sum(line.count("G0564 = '") for line in if_lines) == 337
     # Far-goto exits convert through the suffix rule (stale
     # goto indexes once dissolved them all; re-resolved by
     # site, 27 WYJSCIE gotos convert): a converted jump
     # cannot cross a statement part, so pinning heads yield
     # through far-goto feedback until parts link.
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 25
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 0
     system_para = next(segment for segment, name in map_segments.items()
                        if name.lower() == "system")
     # Dropped StackCheck prologues (source units compile checked
@@ -1979,7 +1978,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     # (see _BlockedByFarGoto): the `=` total keeps only plain
     # then-block compares, each consuming the same one-call shape
     # and moving the same single equality-call fixup.
-    assert strif_converted == 233
+    assert strif_converted == 225
     converted += strif_converted
     # Chunk string-compare goto-ifs on other string variables
     # (item 4, _qualify_chunk_cond_sites - the tallies above
@@ -2064,7 +2063,7 @@ def test_bombki_bundle_reproduces_all_relocated_code_segment_bytes(bombki_bundle
     or_disjuncts = sum(line.count("(G0564 = '")
                         for line in sources["BOMBKI"].splitlines()
                         if " and " not in line)
-    assert or_disjuncts == 10
+    assert or_disjuncts == 16
     converted += or_disjuncts
     expected[linked_segments[original_system_seg]] -= converted
     expected[system_para] += 3 + converted
