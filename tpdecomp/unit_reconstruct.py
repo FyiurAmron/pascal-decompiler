@@ -2410,7 +2410,7 @@ def _run_pool_lines(ctx: _SpanCtx) -> Optional[List[str]]:
     Shared with the main procedures' route (_pool_statement). None
     when a record has no spelling or repeats.
     """
-    from .reconstruct import _pool_statement
+    from .reconstruct import _pool_statement_lines
     string_var = next((f"{ctx.prefix}{name}" for off, (name, kind)
                        in sorted(ctx.variables.items())
                        if kind == "string" and "[" not in name), None)
@@ -2419,10 +2419,10 @@ def _run_pool_lines(ctx: _SpanCtx) -> Optional[List[str]]:
         return None
     lines = []
     for text in texts:
-        line = _pool_statement(text, string_var)
-        if line is None:
+        wrapped = _pool_statement_lines(text, string_var)
+        if wrapped is None:
             return None
-        lines.append(line)
+        lines.extend(wrapped)
     return lines
 
 

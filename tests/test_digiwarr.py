@@ -198,15 +198,15 @@ def test_harvested_params_win_over_unanimous(digiwarr_bundle):
     recovery keep the bare spelling.
     """
     text = digiwarr_bundle["TPD0C6B.PAS"]
-    assert "procedure P0214(A0: Byte); far;" in text
-    assert "procedure P0313(A0: Byte); far;" in text
-    assert "procedure P0000_U0C6B(A0: Byte); far;" in text
+    assert "procedure P0214(A0: Byte);" in text
+    assert "procedure P0313(A0: Byte);" in text
+    assert "procedure P0000_U0C6B(A0: Byte);" in text
     assert ("procedure P03A0(A0: Word; A1: Word; A2: Integer; "
-            "A3: Integer); far;") in text
-    assert "procedure P0422(A0: Integer); far;" in text
-    assert "procedure P044B(A0: Pointer); far;" in text
-    assert "procedure P0104; far;" in text
-    assert "procedure P04CB; far;" in text
+            "A3: Integer);") in text
+    assert "procedure P0422(A0: Integer);" in text
+    assert "procedure P044B(A0: Pointer);" in text
+    assert "procedure P0104;" in text
+    assert "procedure P04CB;" in text
 
 
 def test_trivial_push_imm_args(digiwarr_bundle):
@@ -297,23 +297,36 @@ def test_digiwarr_data_base_pad(digiwarr_bundle):
     assert unit.index("P0050: Word;") < unit.index("F0052:")
 
 
-def test_digiwarr_verbatim_wrappers_mark_init_entry(digiwarr_bundle):
-    """Verbatim units mark their init public for TPU minting.
+def test_digiwarr_decoded_units_carry_init_sections(digiwarr_bundle):
+    """Decoded units carry a real init section, no marker.
+
+    0C6B decoded with the rest, so no wrapper carries the
+    init-entry marker anymore: 0C6B, 174C, and 0176 each
+    end on a real `begin...end.` section (0C6B's and
+    0176's empty for their empty inits). The marker path
+    stays for verbatim PAS+OBJ units (see project
+    _init_tail); this bundle just has none left.
+    """
+    for name in ("TPD0C6B.PAS", "TPD174C.PAS", "TPD0176.PAS"):
+        unit = digiwarr_bundle[name]
+        assert "{ tpdecomp init-entry:" not in unit
+        assert "\nbegin\n" in unit and unit.rstrip().endswith("end.")
+
+
+def test_init_tail_marks_verbatim_wrapper():
+    """A verbatim unit's tail carries the init-entry marker.
 
     A source-level init section would shift the OBJ segment
     (+16 hop), so the wrapper carries the marker the link
     ledger repoints the compiled TPU's entry 0 from; the
-    traced init offsets (A398h, ADFEh) name exactly these
-    publics. Decoded units carry a real init section
-    instead of the marker (174C; 0176 now that it decodes,
-    with an empty section for its empty init).
+    traced init offset names the declared public.
     """
-    assert "{ tpdecomp init-entry: PADFE }" in digiwarr_bundle[
-        "TPD0C6B.PAS"]
-    for name in ("TPD174C.PAS", "TPD0176.PAS"):
-        unit = digiwarr_bundle[name]
-        assert "{ tpdecomp init-entry:" not in unit
-        assert "\nbegin\n" in unit and unit.rstrip().endswith("end.")
+    from tpdecomp.project import _init_tail
+    tail = _init_tail([0xC6B], {0xC6B: 0xADFE},
+                      {0xC6B: {0xADFE: "PADFE"}},
+                      {0xC6B: "unit"}, {}, {0xC6B: {"PADFE": 0xADFE}},
+                      set())
+    assert tail == "{ tpdecomp init-entry: PADFE }\nend.\n"
 
 
 def test_digiwarr_link_order_is_paragraph_order(digiwarr_bundle):

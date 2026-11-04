@@ -214,13 +214,14 @@ def body_bytes(data: bytes) -> bytes:
     return b"".join(i.raw for i in analyse(data)[1].body)
 
 
-def _pas_string_literal(text: bytes) -> str:
-    """Pascal source spelling of a short-string payload.
+def _pas_string_parts(text: bytes) -> List[str]:
+    """Juxtaposed literal elements spelling a short-string payload.
 
-    Printable ASCII is quoted (an apostrophe doubles, as TPC
+    Printable ASCII runs quote (an apostrophe doubles, as TPC
     requires); controls and high bytes use numeric character codes.
-    Keeping each printable run intact avoids changing the expression
-    or accidentally treating a split quote as an apostrophe.
+    TPC folds the juxtaposed elements to one constant (existing
+    outputs rely on it), so element boundaries are safe wrap
+    points for over-long spellings.
     """
     parts: List[str] = []
     literal = ""
@@ -237,7 +238,18 @@ def _pas_string_literal(text: bytes) -> str:
             literal = ""
             parts.append(f"#{byte}")
     flush()
-    return "".join(parts) or "''"
+    return parts
+
+
+def _pas_string_literal(text: bytes) -> str:
+    """Pascal source spelling of a short-string payload.
+
+    Printable ASCII is quoted (an apostrophe doubles, as TPC
+    requires); controls and high bytes use numeric character codes.
+    Keeping each printable run intact avoids changing the expression
+    or accidentally treating a split quote as an apostrophe.
+    """
+    return "".join(_pas_string_parts(text)) or "''"
 
 
 # Data-segment offsets of the standard Input/Output files.
@@ -6763,14 +6775,48 @@ def _pool_statement(text: bytes, string_var: Optional[str]) -> Optional[str]:
     only zeroes the length byte (probes/py/deadempty_probe.py).
     Over-long lines are refused (TPC's 127 column limit).
     """
+    lines = _pool_statement_lines(text, string_var)
+    if lines is None or len(lines) != 1:
+        return None
+    return lines[0]
+
+
+def _pool_statement_lines(text: bytes,
+                          string_var: Optional[str]) -> Optional[List[str]]:
+    """Dead statements pooling one record, wrapped past the cap.
+
+    Same single line as _pool_statement while it fits; longer
+    literals wrap across lines with `+`-joined element groups
+    (probe W1 in probes/py/wraplit_probe.py: TPC folds the
+    concatenation to one constant and pools one record -
+    juxtaposed elements alone do not span lines, Error 89).
+    A single element past the cap stays unspellable.
+    """
     literal = _pas_string_literal(text)
     if len(text) == 1:
         if string_var is None:
             return None
         line = f"  if False then {string_var} := {literal};"
-    else:
-        line = f"  if False then Write({literal});"
-    return line if len(line) <= 120 else None
+        return [line] if len(line) <= 120 else None
+    line = f"  if False then Write({literal});"
+    if len(line) <= 120:
+        return [line]
+    opener, closer, indent = "  if False then Write(", ");", "    "
+    parts = _pas_string_parts(text)
+    lines: List[str] = []
+    current = opener
+    for i, part in enumerate(parts):
+        last = i == len(parts) - 1
+        end = closer if last else " +"
+        if len(current) + len(part) + len(end) <= 120:
+            current += part
+            continue
+        lines.append(current if current == opener else current + " +")
+        current = indent + part
+        if len(current) + len(end) > 120:
+            return None
+    lines.append(current + closer)
+    return lines
 
 
 def _record_gap(data: bytes, lo: int, hi: int,
