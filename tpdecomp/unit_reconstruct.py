@@ -3202,6 +3202,41 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 gtarget == ctx.body_end or gtarget in by_addr)
             if gok and gtarget is not None and gtarget <= first.addr:
                 gok = False
+            if total is not None and gtarget is not None \
+                    and gtarget != ctx.body_end \
+                    and gtarget in by_addr and gtarget > first.addr:
+                # Guard-to-then flip first, like the numeric
+                # goto row (probe STRFAR in
+                # probes/py/thenfar_probe.py, gap probes
+                # G117/G122/G126 in probes/py/gap_probe.py;
+                # probe FARSTR in probes/py/strfar_probe.py
+                # pins the `je +3 ; jmp` threading): a string
+                # guard with an E9 transfer past 122 and a
+                # straight-line block is the far-then it
+                # regenerates. The goto disp rule below must
+                # not gate it: at the short boundary (game
+                # disps 125, 126) TPC still regenerates the
+                # transfer for the structured form - only a
+                # literal `goto` line would shorten.
+                taken = [instructions[k].addr
+                         for k in range(pos, total)]
+                if not any(addr in jumpers for addr in taken[1:]):
+                    jmp = instructions[total - 1]
+                    taken_rel = "=" if text == "<>" else "<>"
+                    header = (
+                        f"  if {ctx.prefix}{variable[0]} "
+                        f"{taken_rel} "
+                        f"{_pas_string_literal(ctx.record_text[literal])} "
+                        f"then")
+                    if jmp.raw[:1] == b"\xe9" \
+                            and gtarget - jmp.addr > 122 \
+                            and len(header) <= _STATEMENT_CAP \
+                            and far_then_body_ok(
+                                first.addr, jmp.end, gtarget):
+                        consumed.update(range(pos, total))
+                        found.conds[first.addr] = (
+                            gtarget, header, jmp.end)
+                        return ("commit", total)
             if gok and gtarget is not None:
                 disp = gtarget - jmp.end
                 if jmp.raw[:1] == b"\xEB":
@@ -3221,33 +3256,6 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     f"{_pas_string_literal(ctx.record_text[literal])} "
                     f"then {tail}")
                 if len(statement) <= _STATEMENT_CAP:
-                    flipped = None
-                    if gtarget != ctx.body_end:
-                        # Guard-to-then flip, like the numeric
-                        # goto row (probe STRFAR in
-                        # probes/py/thenfar_probe.py, gap probes
-                        # G117/G122/G126 in probes/py/gap_probe.py):
-                        # a string guard with an E9 transfer past
-                        # 122 and a straight-line block is the
-                        # far-then it regenerates.
-                        jmp = instructions[total - 1]
-                        taken_rel = "=" if text == "<>" else "<>"
-                        header = (
-                            f"  if {ctx.prefix}{variable[0]} "
-                            f"{taken_rel} "
-                            f"{_pas_string_literal(ctx.record_text[literal])} "
-                            f"then")
-                        if jmp.raw[:1] == b"\xe9" \
-                                and gtarget - jmp.addr > 122 \
-                                and len(header) <= _STATEMENT_CAP \
-                                and far_then_body_ok(
-                                    first.addr, jmp.end, gtarget):
-                            flipped = header
-                    if flipped is not None:
-                        consumed.update(range(pos, total))
-                        found.conds[first.addr] = (
-                            gtarget, flipped, jmp.end)
-                        return ("commit", total)
                     consumed.update(range(pos, total))
                     found.gotos[first.addr] = (
                         gtarget, statement, jmp.end)

@@ -2680,6 +2680,33 @@ or_ands long-leg support plus a probe - poor
 value/risk now); POL-ELF is a stranded 6th
 and-leg into a then-goto (same parked fusion).
 
+## 2026-11-04 - Far string guards invert; BOMBKI 100%
+
+The 16 db transfers were one shape: `je +3 ; jmp`
+taken-first threading into a then-body (vision
+vision_strfar.md; probe FARSTR in
+probes/py/strfar_probe.py pins it on both toolchains).
+The main-body cross-unit row read the transfer as
+opaque body bytes; it now inverts to the affirmative
+`if S = 'lit'` with the transfer's target as the join
+(the 122 floor mirrors the unit flip, gap probes
+G117/G122). All 14 main transfers fold with no split
+movement, including the 6 cross-part ones. The two
+piece sites needed the unit flip first: the goto disp
+rule (`E9 requires disp > 127`) blocked it, but the
+main +126 site proves TPC regenerates the transfer
+for the structured form, so the flip now evaluates
+ahead of the disp rule. The STARUCH guard goto fuses
+into an affirmative wrapper once the db-note phantoms
+dissolve, taking LD6C0 with it; the 0263h gap models
+as implicit alignment padding (layout comments hold,
+link 0 diffs). OTCHLAN gains one spillover fold
+(`G01B0 = 'le322;'`); DIGIWARR byte-identical.
+Measured: (2280, 48) -> (2277, 0); suite 533 green.
+One label survives (piece-01 L16FE, structural
+guard-goto - no structured spelling reproduces
+those bytes). Smoke 5.2s (baseline 13.0s).
+
 ## 2026-11-03 - Mixed or-of-ands lands; BOMBKI 97.4%
 
 The main or-of-ands row admits numeric legs

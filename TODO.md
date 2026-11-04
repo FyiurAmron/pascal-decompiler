@@ -155,27 +155,6 @@ Behavior should be documented in: `docs/implemented-features.md`.
   Write(...)`) with a spelling closer to the original source, if one
   exists.
 
-### 5. BOMBKI 100% Pascal (bombki-perfect branch)
-
-- Main-body db transfers: 7 E9 (8C class), 2 E9 (53 class),
-  2 more E9, 1 E9 (95 class), 4 EB, 1 Jcc tail (the KOP
-  E9 and the jg tail folded into the mixed or-of-ands;
-  the computed jge fell back to db when LF2D9
-  dissolved) - parked: the cross-unit tail tightening
-  that inverts them cascades the part split (PREFIX_13
-  re-homing, System demotion flip, 21512 diffs); needs
-  split-stable and-fusion plus MID-label adjacency
-  first.
-- Parked split-fragile: 2 computed compares (fold is
-  probe-verified - fused (reg + computed) and-chain
-  lowers as concatenated skips - but landing re-homes
-  pre-entry strings, PREFIX_13, +16 bytes, 21k diffs;
-  needs split-stability work first, like the db-E9
-  inversion class).
-- Pre-entry leftovers (free of body budget): 2 db E9
-  (string-inversion class, parked with the main db
-  transfers).
-
 ## Future work (parked)
 
 - Implement full TP 5.5 support: synthetic var section, OMF bundle with

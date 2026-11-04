@@ -9375,6 +9375,60 @@ def _body_items(split: Split, labels: Dict[int, str],
                             # tail form - the dispatch-goto checks
                             # below own it.
                             ok = False
+                    if ok and scond == "<>":
+                        # A far affirmative string if (vision
+                        # vision_strfar.md; probe FARSTR in
+                        # probes/py/strfar_probe.py pins `je +3 ;
+                        # jmp` taken-first threading): the transfer
+                        # names the JOIN of a then-body, so the
+                        # source reads `if S = 'lit'`, not the
+                        # `<>` tail form below. The 122 floor
+                        # mirrors the unit flip (gap probes
+                        # G117/G122); nearer joins stay
+                        # transferless. Weak: anything failing
+                        # falls through to the tail form.
+                        invert: Optional[Tuple[str, int, int]] = None
+                        tail = split.body[n + sn] \
+                            if n + sn < len(split.body) else None
+                        if tail is not None \
+                                and tail.mnemonic == "jmp" \
+                                and tail.raw[:1] == b"\xe9" \
+                                and len(tail.raw) == 3 \
+                                and not tail.reloc \
+                                and tail.branch_target is not None \
+                                and tail.branch_target - tail.addr > 122 \
+                                and starget == tail.end:
+                            join = tail.branch_target
+                            scoped = check_then_body(
+                                split.body, n, sn + 1, join, body_end,
+                                addr_index, labels, jumpers, exit_ok=True)
+                            if scoped is not None:
+                                taken = [split.body[k].addr
+                                         for k in range(n, n + sn + 1)]
+                                if not any(addr in consumed
+                                           for addr in taken) \
+                                        and not any(addr in labels
+                                                    for addr in taken[1:]):
+                                    crossed = any(
+                                        s < first < t < join
+                                        for s, (_, t, _)
+                                        in if_sites.items())
+                                    crossed = crossed or any(
+                                        s < first < t < join
+                                        for s, (_, t, _, _, _)
+                                        in candidates.items())
+                                    if not crossed:
+                                        invert = (
+                                            f"{sentry[0]} = "
+                                            f"{_pas_string_literal(text)}",
+                                            join,
+                                            slen + len(tail.raw))
+                        if invert is not None:
+                            if_sites[first] = invert
+                            consumed.update(
+                                split.body[k].addr
+                                for k in range(n, n + sn + 1))
+                            continue
                     if ok:
                         if_sites[first] = (
                             f"{sentry[0]} {scond} "

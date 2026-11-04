@@ -1689,15 +1689,17 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2280/48 since the main arith row folds the
-    # portal computed sites (the fused (reg + computed)
-    # and-chain plus the standalone add-compare if;
-    # probes ADDAND/ADDSKIP in probes/py/arith_probe.py);
-    # 2279/60 before, when the main or-of-ands row
-    # admitted numeric legs.
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2280, 48)
+    # 2277/0 since the far string-if inversion folds
+    # the 16 db transfers (probe FARSTR in
+    # probes/py/strfar_probe.py pins the `je +3 ; jmp`
+    # threading); 2280/48 before, when the main arith
+    # row folded the portal computed sites.
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2277, 0)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
-    assert code_ratio(bundle["TPD129D.PAS"]) == (2457, 0)
+    # 2456 (was 2457): the 0263h gap models as implicit
+    # alignment padding once the main string-if
+    # inversions land (see test_typing_defaults...).
+    assert code_ratio(bundle["TPD129D.PAS"]) == (2456, 0)
     assert code_ratio(bundle["TPD1BC4.PAS"]) == (71, 0)
     assert code_ratio(bundle["_TPD1C0F.PAS"]) == (24, 0)
     assert code_ratio(bundle["_TPD1C71.PAS"]) == (8, 0)
@@ -6994,16 +6996,17 @@ def test_plain_span16_converts_ifs(bombki_text):
     # db transfer, so the `G0564 = '` heads now include the
     # converted sites while their `<>` rows fold in; exit-targeted
     # rows read as early exits (`if G0564 = 'x' then Exit;`, 13 of
-    # them). The body's far-jump tails stay data (the raw `db 0E9h`
-    # form, see _body_items), and those rows keep their `<>` heads,
-    # so the tallies read 322 `=` and 23 `<>`.
-    # 320/25 since the main procedures render through the unit
-    # renderer (the 16EF race chain renders as one `and` of `<>`).
-    # 23 `<>` since the mixed or-of-ands folds the UZYJ and
-    # KOP guards: the POWROT `=` leaves with its line (the
-    # `or` header stays out), the KOP `=` joins its `and`.
-    assert sum(line.count("G0564 = '") for line in if_lines) == 320
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 23
+    # them). The body's far-jump tails inverted to
+    # affirmative ifs (see the inversion row), so the
+    # tallies below count the converted sites as `=`.
+    # 337/6 since the far string-if inversion folds the
+    # 16 db transfers (8 EXIT, LISTA, the fused DZIADEK,
+    # 6 cross-part sites) and the STARUCH guard fuses
+    # into an affirmative wrapper; the surviving `<>`
+    # are the 16EF race and-chain (5) plus the POL-ELF
+    # goto. 320/23 before.
+    assert sum(line.count("G0564 = '") for line in if_lines) == 337
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 6
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -7986,8 +7989,12 @@ def test_typing_defaults_and_equality_literals(bombki_bundle):
     """
     host = bombki_bundle["TPD129D.PAS"]
     assert "  F025A: ShortInt; { unreferenced gap at ds:025Ah }" in host
-    assert ("  F0263: ShortInt; { unreferenced gap at ds:0263h;"
-            " possibly padding }") in host
+    # The 0263h gap models as implicit alignment padding once
+    # the main string-if inversions land (the layout engine
+    # re-pads identically, so later offsets hold - pinned by
+    # the G0264 placement, not the filler spelling).
+    assert "F0263" not in host
+    assert "  G0264: string; { ds:0264h }" in host
     assert "B025A" not in host
     assert "if B0262 = -125 then begin" in host
     assert "Byte(B0262)" not in host
@@ -11608,9 +11615,11 @@ def test_no_bare_gotos_in_reconstruction(
     # The bundle render takes the unit renderer for main procedures
     # (structured where the main rows left lone gotos: 9 -> 3); the
     # single-file output is the same file. The mixed
-    # or-of-ands folds the UZYJ guard goto (probe SOA3).
-    assert count(bombki_bundle["BOMBKI.PAS"]) == 2
-    assert count(bombki_text) == 2
+    # or-of-ands folds the UZYJ guard goto (probe SOA3);
+    # the far string-if inversion dissolves the STARUCH
+    # guard goto with LD6C0, leaving only POL-ELF.
+    assert count(bombki_bundle["BOMBKI.PAS"]) == 1
+    assert count(bombki_text) == 1
     # 140 before the counted-loop fusion; each of its 7 loops drops
     # its `goto T` and its `if ... then goto L` (see _fuse_for_loops);
     # the two unfused numeric twins (ADD4/BA4C) went back to asm (see
@@ -13086,17 +13095,14 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
                               r"then goto L[0-9A-F]+;", line)]
     # Exit-targeted rows read as early exits (see _rewrite_exits;
     # probes YG1/XP1 in probes/py/exit2_probe.py: `goto L_exit` and
-    # `Exit` lower to the same pair into the epilogue). One `<>`
-    # row keeps its goto: its target is an in-body label
-    # (LD6C0), not the exit, so the early-exit spelling
-    # does not apply; its regenerated near jump stays the
-    # original's encoding. The UZYJ row folded into the
-    # mixed or-of-ands (probe SOA3).
-    # The unit renderer keeps 16FE's or-chain tail as a goto
-    # (structured otherwise; it renders the five-way header).
+    # `Exit` lower to the same pair into the epilogue). The UZYJ
+    # row folded into the mixed or-of-ands (probe SOA3); the
+    # STARUCH guard fused into an affirmative wrapper with
+    # the far string-if inversion. The unit renderer keeps
+    # 16FE's or-chain tail as a goto (structured otherwise;
+    # it renders the five-way header): the last goto.
     assert cond_gotos == [
         "    if G0564 <> 'POL-ELF' then goto L16FE;",
-        "        if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;",
     ]
     cond_exits = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
@@ -13731,23 +13737,20 @@ def test_body_dispatch_rooms_fold(bombki_bundle):
 
     Thirty-two far heads convert (probe COND1 in
     probes/py/cond1_probe.py; bodies tolerate early exits
-    but no other leaving jump, see check_then_body): the
-    main label list shrinks to the lone survivor LD6C0
-    (LF2D9 left with the mixed or-of-ands, the
-    loop-back target with the repeat fold, LF29B with
-    the portal and-chain fold), e.g. room 14 reads
-    structured. The three
-    nested small heads convert as far if/else (probes
-    IE4/IE5 in probes/py/ifelse_probe.py); the backward
-    loop-back transfer stays BASM - open work, pinned
-    here.
+    but no other leaving jump, see check_then_body), e.g.
+    room 14 reads structured. The three nested small
+    heads convert as far if/else (probes IE4/IE5 in
+    probes/py/ifelse_probe.py). Every main-block label
+    dissolved with its last user (LF2D9 with the mixed
+    or-of-ands, the loop-back target with the repeat
+    fold, LF29B with the portal and-chain fold, LD6C0
+    with the STARUCH guard fusion); only the piece-01
+    L16FE survives.
     """
     main = bombki_bundle["BOMBKI.PAS"]
-    # LF2D9 dissolved with the mixed or-of-ands (its last
-    # Pascal user, the UZYJ guard goto, folded into the
-    # header); the portal and-chain fold took LF29B with
-    # the computed jge.
-    assert "label LD6C0;" in main.splitlines()
+    assert "LD6C0" not in main
+    assert "LF2D9" not in main
+    assert "LF29B" not in main
     assert "    if G01D6 = 14 then begin" in main.splitlines()
     assert "    if G01D6 = 101 then begin" in main.splitlines()
     assert main.count("cmp word ptr [1D2h], 0") == 0
@@ -13867,6 +13870,34 @@ def test_addchain_portal_renders(bombki_bundle):
     assert "LF29B" not in main
     assert "add ax, 1Eh" not in main
     assert "add ax, 1Dh" not in main
+
+
+def test_strfar_inversion_renders(bombki_bundle, otchlan_bundle):
+    """Far string guards invert to affirmative ifs.
+
+    The `je +3 ; jmp` taken-first threading (vision
+    vision_strfar.md; probe FARSTR in
+    probes/py/strfar_probe.py pins it on both toolchains)
+    reads `if S = 'lit'`, not the `<>` tail form: the
+    main-body cross-unit row inverts all 14 transfers
+    (8 EXIT, 6 cross-part), the unit flip takes the two
+    piece sites once the goto disp rule stops gating it,
+    and the STARUCH guard goto fuses into an affirmative
+    wrapper. OTCHLAN gains the same spillover fold.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "if G0564 <> 'EXIT' then begin" not in main
+    assert main.count("if G0564 = 'EXIT' then begin") == 43
+    assert "  if G0564 = 'LISTA' then begin" in main.splitlines()
+    assert "  if (G0564 = 'ZABIJ DZIADEK') and (B0253 = G01D6) " \
+        "then begin" in main.splitlines()
+    assert "        if G0564 = 'ROZMAWIAJ STARUCH' then begin" \
+        in main.splitlines()
+    assert "db 0E9h" not in main
+    assert "db $E9" not in main
+    omain = otchlan_bundle["OTCHLAN.PAS"]
+    assert "    if G01B0 = 'le322;' then begin" in omain.splitlines()
+    assert "db $E9, $7D, $00" not in omain
 
 
 def test_arith_guard_text_roles():
@@ -14023,17 +14054,15 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # 4F53h piece entry convert to real `call TPD_CODE_PREFIX_0A`
     # lines (the entry's dropped frame no longer hides the piece;
     # see _convert_cross_chunk's `starts`).
-    # 6 since the portal fold takes the computed
-    # jge's note with LF29B; 7 before, when the
-    # generalized trigger folded the 0xF0B6 cbw
-    # if/else.
-    assert main.count("label in another asm statement") == 6
+    # 0 since the far string-if inversion folds the
+    # last db transfers; 6 before, when the portal
+    # fold took the computed jge's note with LF29B.
+    assert main.count("label in another asm statement") == 0
+    assert "asm" not in main
     # The far-gt fold took the two severed-pair `jmp LD6C0`
-    # lines with its header; the guard goto and the label
-    # stay.
-    assert "        LD6C0:" in main.splitlines()
-    assert "        if G0564 <> 'ROZMAWIAJ STARUCH' then goto LD6C0;" \
-        in main.splitlines()
+    # lines with its header; the STARUCH guard fusion took
+    # the guard goto and the label with the inversion.
+    assert "LD6C0" not in main
     assert "      jmp LF2D9" not in main.splitlines()
     # The 36F4 pair folded (plain numeric family), so both
     # labels dissolved with their headers.
@@ -14061,10 +14090,10 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # The 0x2886 and-else fused, so L2900 dissolved
     # with its last user and its declaration with it.
     assert "L2900" not in main
-    # 2 since the and-else fusion dissolved L2900's
-    # declaration; 3 before, when the 36F4 pair
-    # dissolved its piece's whole declaration.
-    assert len(re.findall(r"^label ", main, re.M)) == 2
+    # 1 since the STARUCH guard fusion took LD6C0's
+    # main-block declaration with the far string-if
+    # inversion; only the piece-01 L16FE survives.
+    assert len(re.findall(r"^label ", main, re.M)) == 1
 
 
 def test_split_statements_convert_cross_mark_jump():
