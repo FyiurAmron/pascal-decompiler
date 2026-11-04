@@ -12,8 +12,9 @@ Three further groups pin what the unit frame model adds on
 top of `frame_temp_bytes`:
 
   RES    a function's result slot sits closest to bp, above
-         the value-string temps: two bytes for Word/Boolean,
-         four for LongInt/Pointer results (hence 0x104/0x106
+         the value-string temps: two bytes for Word, one
+         for Boolean (its 0x104 is 0x103 rounded up), four
+         for LongInt/Pointer results (hence 0x104/0x106
          against a 0x102 procedure twin).
   CHAIN  one 0x100 workspace per live string temporary below
          the declared area: a function result keeps its own

@@ -4324,6 +4324,62 @@ def test_result_slot_declares_function():
     assert _result_decl_text(slots[1:], one_sided) is None
 
 
+def test_bool_result_idiom_accepts_al_store():
+    """A computed byte stored through AL still names a Boolean result.
+
+    Like the Word idiom (any `mov [bp-N], ax` plus the
+    reload), the Boolean idiom accepts a `mov [bp-N], al`
+    store before the AL reload: a procedure never ends on
+    a dead reload of a stored local. A reload with no
+    store at all stays a procedure.
+    """
+    from tpdecomp.unit_reconstruct import _result_decl_text, \
+        _bool_result_idiom
+    from tpdecomp.disasm import disassemble
+    from tpdecomp.reconstruct import ParamSlot
+    slots = (ParamSlot(6, 2, False, "Word", None, False, False),)
+    kept = list(disassemble(bytes.fromhex("e800008846ff8a46ff"), 0,
+                            set()))
+    assert _bool_result_idiom(kept) is True
+    assert _result_decl_text(slots, kept) == "Boolean"
+    bare = list(disassemble(bytes.fromhex("90908a46ff"), 0, set()))
+    assert _bool_result_idiom(bare) is False
+    assert _result_decl_text(slots, bare) is None
+
+
+def test_result_temp_bytes_by_funct():
+    """Hidden result-slot bytes above the value-string temps.
+
+    A Word result takes one word closest to bp; a Boolean
+    result takes one byte with no string temps, two bytes
+    (result plus alignment pad) above open-string temps,
+    and none above a lone string[8] temp (the result hides
+    in the temp box slack). Anything else with a scalar
+    result is unprobed and declines (probes R1..R5 in
+    probes/py/restemp_probe.py).
+    """
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _result_temp_bytes
+    word = ParamSlot(6, 2, False, "Word", None, False, False)
+    var = ParamSlot(6, 4, True, "string", None, False, False)
+    op = ParamSlot(8, 4, False, "string", None, False, False)
+    op2 = ParamSlot(12, 4, False, "string", None, False, False)
+    cap8 = ParamSlot(6, 4, False, "string", 8, False, False)
+    cap7 = ParamSlot(6, 4, False, "string", 7, False, False)
+    assert _result_temp_bytes("Word", ()) == 2
+    assert _result_temp_bytes("Word", (op,)) == 2
+    assert _result_temp_bytes(None, ()) == 0
+    assert _result_temp_bytes("string", ()) == 0
+    assert _result_temp_bytes("Boolean", ()) == 1
+    assert _result_temp_bytes("Boolean", (word,)) == 1
+    assert _result_temp_bytes("Boolean", (var,)) == 1
+    assert _result_temp_bytes("Boolean", (op,)) == 2
+    assert _result_temp_bytes("Boolean", (cap8,)) == 0
+    assert _result_temp_bytes("Boolean", (cap7,)) is None
+    assert _result_temp_bytes("Boolean", (op, op2)) == 2
+    assert _result_temp_bytes("Boolean", (op, cap8)) is None
+
+
 def test_low_data_unit_source_variant_views():
     """Low linked tables share one packed typed-constant record.
 

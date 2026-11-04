@@ -2297,15 +2297,15 @@ def _bool_result_idiom(instructions: Sequence[Insn]) -> bool:
     """Boolean-result exit idiom at a body end, else False.
 
     The last body instruction reloads AL from a frame local
-    (`mov al, [bp-N]`), and the same local receives only 0/1
-    immediate stores earlier in the body (probe FB in
-    probes/py/funcres_probe.py: TPC materializes a Boolean
-    function result through a byte temp, exactly like Word
-    through a word temp, while procedures never reload a
-    0/1-only local into AL at teardown). A one-sided body
-    (`if C then F := True;`, only the 1 store) is a function
-    too: TPC lays its result word above the value-string
-    copies exactly as for the two-sided one (probe FRBT in
+    (`mov al, [bp-N]`), and the same local is stored earlier
+    in the body: only 0/1 immediates (probe FB in
+    probes/py/funcres_probe.py), or a computed byte kept
+    through AL (a callee's AL result stored for the exit).
+    A procedure never ends on a dead reload of a stored
+    local. A one-sided body (`if C then F := True;`, only
+    the 1 store) is a function too: TPC lays its result
+    byte above the value-string copies exactly as for the
+    two-sided one (probe FRBT in
     probes/py/funcreload_probe.py).
     Relocated instructions never match.
     """
@@ -2321,6 +2321,7 @@ def _bool_result_idiom(instructions: Sequence[Insn]) -> bool:
     else:
         return False
     seen = set()
+    kept = False
     for ins in instructions[:-1]:
         if ins.reloc or ins.mnemonic != "mov":
             continue
@@ -2330,7 +2331,13 @@ def _bool_result_idiom(instructions: Sequence[Insn]) -> bool:
         elif ins.raw[:2] == b"\xc6\x86" and len(ins.raw) == 5 \
                 and ins.raw[2:4] == disp:
             seen.add(ins.raw[4])
-    return bool(seen) and seen <= {0, 1}
+        elif ins.raw[:2] == b"\x88\x46" and len(ins.raw) == 3 \
+                and ins.raw[2:3] == disp:
+            kept = True
+        elif ins.raw[:2] == b"\x88\x86" and len(ins.raw) == 4 \
+                and ins.raw[2:4] == disp:
+            kept = True
+    return kept or (bool(seen) and seen <= {0, 1})
 
 
 def _result_decl_text(slots: Tuple, instructions: Sequence[Insn]
@@ -2358,6 +2365,35 @@ def _result_decl_text(slots: Tuple, instructions: Sequence[Insn]
         return "Word"
     if _bool_result_idiom(instructions):
         return "Boolean"
+    return None
+
+
+def _result_temp_bytes(funct: Optional[str], slots: Tuple) -> Optional[int]:
+    """Hidden result-slot bytes above the value-string temps.
+
+    A Word result takes one word closest to bp; anything else
+    without a scalar result takes none. A Boolean result
+    takes one byte with no value-string temps, two bytes
+    (result plus alignment pad) above open-string temps
+    (which stack linearly below the prefix), and none
+    above a lone string[8] temp (the result hides in the
+    temp box slack). Any other Boolean plus string-temps
+    shape is unprobed: None, and the caller declines the
+    span. Probes R1..R5 in probes/py/restemp_probe.py.
+    """
+    if funct == "Word":
+        return 2
+    if funct != "Boolean":
+        return 0
+    caps = [slot.capacity for slot in slots
+            if not slot.is_var and slot.typename == "string"
+            and not slot.is_link and not slot.is_result]
+    if not caps:
+        return 1
+    if all(cap is None for cap in caps):
+        return 2
+    if len(caps) == 1 and caps[0] == 8:
+        return 0
     return None
 
 
@@ -6900,17 +6936,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         depth, width, lkind, limit, addend, byte_length = hit
         entry = ctx.frame_locals.get(depth)
         if entry is None:
-            # The Word function-result slot is pad in the locals
-            # map (probe RNDRES in probes/py/randres_probe.py):
-            # it sits one word above the string temps and names
-            # through the function's own entry. Mirror
-            # convert_span's bookkeeping: string temps plus one
-            # word for a Word/Boolean result.
+            # The scalar function-result slot is pad in the
+            # locals map (probe RNDRES in
+            # probes/py/randres_probe.py): it sits above the
+            # string temps and names through the function's
+            # own entry. Mirror convert_span's bookkeeping:
+            # string temps plus the result slot.
             temps = frame_temp_bytes(ctx.slots)
             if temps is None:
                 return "next"
-            if ctx.funct in ("Word", "Boolean"):
-                temps += 2
+            result = _result_temp_bytes(ctx.funct, ctx.slots)
+            if result is None:
+                return "next"
+            temps += result
             if ctx.funct not in ("Word", "Boolean") \
                     or depth != temps or width != 2:
                 return "next"
@@ -16239,14 +16277,21 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     if temps is None:
         return "temps"
     # A function's result slot sits closest to bp, above
-    # the value-string temps (probe RES in
-    # probes/py/frm_probe.py): one word for a Word or
-    # Boolean result, which frame_temp_bytes leaves out.
-    # String results already declined there.
-    if funct in ("Word", "Boolean"):
-        temps += 2
+    # the value-string temps (probes R1..R5 in
+    # probes/py/restemp_probe.py): one word for a Word
+    # result, one byte for a Boolean result with no string
+    # temps. String results already declined in
+    # frame_temp_bytes.
+    result = _result_temp_bytes(funct, slots)
+    if result is None:
+        return "temps"
+    temps += result
     array = sub_sp - temps
-    if array < 0 or array % 2:
+    # TPC rounds an odd frame up with a tail pad byte, so a
+    # stringless Boolean function (odd temps) owns an odd
+    # array; anything else odd is unbalanced books.
+    if array < 0 or (array % 2 and not (
+            funct == "Boolean" and result == 1)):
         return "array"
     frame_caps = sweep_frame_caps(instructions, helper_map)
     op_depths = sweep_string_op_depths(instructions, helper_map)

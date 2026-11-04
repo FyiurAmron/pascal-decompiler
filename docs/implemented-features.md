@@ -1530,7 +1530,9 @@ probes/py/sigcall_probe.py), so the parked 0D57 audit source contains
 A body ending with `mov al,[bp-N]` whose same local receives both 0 and 1
 immediate byte stores declares `function ...: Boolean` (probe FB in
 probes/py/funcres_probe.py; the Word rule is unchanged and procedures never show
-the reload). Game OTCHLAN declares `function P3645(A0: string; A1: string):
+the reload). A computed byte kept through AL (`mov [bp-N],al` before the
+reload, e.g. a callee's AL result) names the same Boolean result. Game OTCHLAN
+declares `function P3645(A0: string; A1: string):
 Boolean`; 13ED:3767 and 17C6:0386 match the same idiom. The result is recovered
 in the unit callee map. A Boolean call condition (`if F(args) then`, probe
 FUNCRES and unit probe BCT in probes/py/boolcall_probe.py) renders through the
@@ -2194,11 +2196,13 @@ accumulator) and the span's highest level shrinks the declared area by whole
 the declaration goes with it: BASM operands keep the original literal depth,
 which the workspace covers.
 
-A function's result slot sits closest to bp, above the value-string temps (probe
-RES): one word for a `Word` or `Boolean` result, four bytes for LongInt/Pointer
-results. `frame_temp_bytes` leaves it out, so the procedure loop adds the two
-result bytes before sizing the declared area; hidden string results already
-decline.
+A function's result slot sits closest to bp, above the value-string temps: one
+word for a `Word` result, one byte for a `Boolean` result with no string temps
+(probe RES in probes/py/frm_probe.py; probes R1..R5 in
+probes/py/restemp_probe.py), four bytes for LongInt/Pointer results. TPC rounds
+an odd frame up with a tail pad byte. `frame_temp_bytes` leaves the slot out,
+so the procedure loop adds the result bytes before sizing the declared area;
+hidden string results already decline.
 
 The 0D57, 13ED, 17C6 and 0CFB procedures now declare exactly the originating
 frame sizes, asserted by `test_otchlan_bundle_links_split_units`.

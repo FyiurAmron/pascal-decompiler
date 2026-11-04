@@ -201,8 +201,8 @@ def test_harvested_params_win_over_unanimous(digiwarr_bundle):
     assert "procedure P0214(A0: Byte);" in text
     assert "procedure P0313(A0: Byte);" in text
     assert "procedure P0000_U0C6B(A0: Byte);" in text
-    assert ("procedure P03A0(A0: Word; A1: Word; A2: Integer; "
-            "A3: Integer);") in text
+    assert ("function P03A0(A0: Word; A1: Word; A2: Integer; "
+            "A3: Integer): Boolean;") in text
     assert "procedure P0422(A0: Integer);" in text
     assert "procedure P044B(A0: Pointer);" in text
     assert "procedure P0104;" in text
