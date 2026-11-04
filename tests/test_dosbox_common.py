@@ -1058,13 +1058,16 @@ def test_param_recovery_matches_declared_signatures():
 def test_link_ratchet_only_improves():
     """Per-segment size delta and masked diffs may only go down."""
     _require_toolchain("7.01")
+    _require_toolchain("7.0")
     from tpdecomp.project import build_verified_bundle
     seen = set()
+    want_version = {"OTCHLAN.EXE": "7.01", "BOMBKI.EXE": "7.01",
+                    "DIGIWARR.EXE": "7.0"}
     for game in ("OTCHLAN.EXE", "BOMBKI.EXE", "DIGIWARR.EXE"):
         data = (Path(__file__).parent / game).read_bytes()
         rows, version, note, files, exe, report = build_verified_bundle(
             data, game)
-        assert version == "7.01"
+        assert version == want_version[game]
         assert exe is not None, note
         assert report["verified"], report
         by_name = {row.filename: row for row in rows}

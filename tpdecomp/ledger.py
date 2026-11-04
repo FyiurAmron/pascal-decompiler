@@ -408,11 +408,22 @@ def link_ledger_with_image(
                    Dict[str, Union[str, bytes]], Optional[bytes]]:
     """link_ledger plus the linked EXE image (None when no link)."""
 
+    from .detect import detect_build
     from .dosbox import compile_all, compile_make, compiler_dir, dosbox_cmd
     from .mapfile import parse_map
     from .project import apply_minted_tpus, workdir_files
-    version = next((v for v in _TOOLCHAINS if compiler_dir(v) is not None),
-                   None)
+    detected = detect_build(data)
+    if _TOOLCHAINS == DEFAULT_TOOLCHAINS and detected is not None \
+            and compiler_dir(detected) is not None:
+        # The binary's own build verifies: its codegen and
+        # System layout are the ones to match. An explicit
+        # toolchain order overrides this; without one, or
+        # when detection names nothing installed, the first
+        # installed toolchain wins as before.
+        version = detected
+    else:
+        version = next((v for v in _TOOLCHAINS
+                        if compiler_dir(v) is not None), None)
     if version is None or dosbox_cmd() is None:
         return (None, None, "no Turbo Pascal toolchain or DOSBox-X",
                 bundle, None)

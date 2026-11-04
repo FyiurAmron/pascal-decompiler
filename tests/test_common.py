@@ -9547,3 +9547,41 @@ def test_partition_leaves_arg_only_byte_uncarved():
     assert ("L2", "Byte", 1) in decls
     assert locals_map[2] == ("L2", "byte")
     assert all(kind != "string" for _, kind in locals_map.values())
+
+
+def _ledger_version(monkeypatch, exe_name, toolchains=None):
+    """link_ledger_with_image's picked version (link mocked)."""
+    import tpdecomp.dosbox as dosbox
+    from tpdecomp.ledger import link_ledger_with_image
+    installed = {"7.0", "7.01"}
+    monkeypatch.setattr(dosbox, "compiler_dir",
+                        lambda v: Path("/fake") if v in installed else None)
+    monkeypatch.setattr(dosbox, "dosbox_cmd", lambda: "/fake/dosbox")
+    monkeypatch.setattr(dosbox, "compile_make", lambda *a, **k: {})
+    if toolchains is not None:
+        monkeypatch.setattr("tpdecomp.ledger._TOOLCHAINS", toolchains)
+    data = (Path(__file__).parent / exe_name).read_bytes()
+    bundle = {"X.PAS": "program X;\nbegin\nend.\n"}
+    _, version, _, _, _ = link_ledger_with_image(data, bundle)
+    return version
+
+
+def test_ledger_prefers_detected_toolchain(monkeypatch):
+    """The link uses the binary's own detected toolchain.
+
+    A 7.0-built binary verified with 7.01 codegen can never
+    match: the detected build wins under the default order.
+    """
+    assert _ledger_version(monkeypatch, "DIGIWARR.EXE") == "7.0"
+    assert _ledger_version(monkeypatch, "BOMBKI.EXE") == "7.01"
+
+
+def test_ledger_falls_back_without_detected_toolchain(monkeypatch):
+    """Unknown build links with the first installed toolchain."""
+    assert _ledger_version(monkeypatch, "OTCHLAN.EXE") == "7.01"
+
+
+def test_ledger_explicit_toolchains_win(monkeypatch):
+    """An explicit toolchain order overrides the detected build."""
+    assert _ledger_version(monkeypatch, "DIGIWARR.EXE",
+                           toolchains=("7.01",)) == "7.01"
