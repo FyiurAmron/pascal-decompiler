@@ -3,6 +3,7 @@
 ## Docs
 
 - `docs/analysis-log.md` records findings.
+- `docs/analysis-errors.md` collects retracted log statements.
 - `docs/implemented-features.md` lists implemented features.
 - `docs/visions/` holds the construct and routine visions (the
   hypothesis first, the probe evidence behind it).
