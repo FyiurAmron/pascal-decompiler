@@ -1689,12 +1689,12 @@ def test_bundle_code_ratio_pins(bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import code_ratio
     bundle = bombki_bundle
-    # 2277/0 since the far string-if inversion folds
-    # the 16 db transfers (probe FARSTR in
-    # probes/py/strfar_probe.py pins the `je +3 ; jmp`
-    # threading); 2280/48 before, when the main arith
-    # row folded the portal computed sites.
-    assert code_ratio(bundle["BOMBKI.PAS"]) == (2277, 0)
+    # 2274/0 since the far repeat-or closes the
+    # POL-ELF race loop (probe SRPFAR in
+    # probes/py/strrepeat_probe.py); 2277/0 before,
+    # when the far string-if inversion folded the 16
+    # db transfers.
+    assert code_ratio(bundle["BOMBKI.PAS"]) == (2274, 0)
     assert code_ratio(bundle["TPD0F5D.PAS"]) == (561, 0)
     # 2456 (was 2457): the 0263h gap models as implicit
     # alignment padding once the main string-if
@@ -6999,14 +6999,13 @@ def test_plain_span16_converts_ifs(bombki_text):
     # them). The body's far-jump tails inverted to
     # affirmative ifs (see the inversion row), so the
     # tallies below count the converted sites as `=`.
-    # 337/6 since the far string-if inversion folds the
-    # 16 db transfers (8 EXIT, LISTA, the fused DZIADEK,
-    # 6 cross-part sites) and the STARUCH guard fuses
-    # into an affirmative wrapper; the surviving `<>`
-    # are the 16EF race and-chain (5) plus the POL-ELF
-    # goto. 320/23 before.
+    # 337/0 since the far repeat-or closes the
+    # POL-ELF race loop (the 5-leg and-chain and the
+    # goto read as one `until` or instead); 337/6
+    # before, when the far string-if inversion folded
+    # the 16 db transfers.
     assert sum(line.count("G0564 = '") for line in if_lines) == 337
-    assert sum(line.count("G0564 <> '") for line in if_lines) == 6
+    assert sum(line.count("G0564 <> '") for line in if_lines) == 0
     assert text.count(
         "  Write(G019C, '%.', G01D4, '>');") == 45
     assert "string at 5FBDh" not in text
@@ -10619,13 +10618,13 @@ def test_body_string_ifs_emit(bombki_text, bombki_analysis):
                 if re.match(r"^if ", line.strip()) and " or " not in line]
     found = [line.strip() for line in text.splitlines()
              if re.match(r"^if G0564 (<>|=) '", line.strip())]
-    # 320 + 25 since the main procedures render through the unit
-    # renderer (the 16EF race chain); KUP PACZEK joins its `and`.
-    # 320 + 23 since the mixed or-of-ands folds the UZYJ and
-    # KOP guards into `=` legs (the `or` header stays out
-    # of the tally, the KOP `and` keeps it level).
+    # 337 + 0 since the far repeat-or closes the
+    # POL-ELF race loop (the 5-leg and-chain and the
+    # goto read as one `until` or instead); 320 + 23
+    # before, when the mixed or-of-ands folded the
+    # UZYJ and KOP guards.
     assert (sum(line.count("G0564 = '") for line in if_lines)
-            + sum(line.count("G0564 <> '") for line in if_lines)) == 320 + 23
+            + sum(line.count("G0564 <> '") for line in if_lines)) == 337 + 0
     assert "  if (G0564 = 'KUP PACZEK') and (G021A >= 8) then begin" \
         in text.splitlines()
     assert "if G0564 = 'LISTA' then begin" in found
@@ -11617,9 +11616,10 @@ def test_no_bare_gotos_in_reconstruction(
     # single-file output is the same file. The mixed
     # or-of-ands folds the UZYJ guard goto (probe SOA3);
     # the far string-if inversion dissolves the STARUCH
-    # guard goto with LD6C0, leaving only POL-ELF.
-    assert count(bombki_bundle["BOMBKI.PAS"]) == 1
-    assert count(bombki_text) == 1
+    # guard goto with LD6C0; the far repeat-or closes
+    # the POL-ELF race loop, leaving no goto at all.
+    assert count(bombki_bundle["BOMBKI.PAS"]) == 0
+    assert count(bombki_text) == 0
     # 140 before the counted-loop fusion; each of its 7 loops drops
     # its `goto T` and its `if ... then goto L` (see _fuse_for_loops);
     # the two unfused numeric twins (ADD4/BA4C) went back to asm (see
@@ -13098,12 +13098,10 @@ def test_chunk_cond_goto_family(bombki_bundle, bombki_analysis):
     # `Exit` lower to the same pair into the epilogue). The UZYJ
     # row folded into the mixed or-of-ands (probe SOA3); the
     # STARUCH guard fused into an affirmative wrapper with
-    # the far string-if inversion. The unit renderer keeps
-    # 16FE's or-chain tail as a goto (structured otherwise;
-    # it renders the five-way header): the last goto.
-    assert cond_gotos == [
-        "    if G0564 <> 'POL-ELF' then goto L16FE;",
-    ]
+    # the far string-if inversion. The far repeat-or closes
+    # the POL-ELF race loop (probe SRPFAR), so no cond
+    # goto survives anywhere.
+    assert cond_gotos == []
     cond_exits = [line for line in main.splitlines()
                   if re.match(r"\s*if .*G0564 (<>|=) '.*' then Exit;",
                               line)]
@@ -13183,12 +13181,12 @@ def test_elide_begin_end_switch(bombki_bundle):
         "    WriteLn('NIE MASZ ZADNEJ OCHRONY');\n" \
         "  end;" in main
     assert "  if G0060 = 0 then\n" not in main
-    # The unit renderer's goto rows (the main procedures render
-    # through it) carry their goto on the header line in every
-    # layout.
-    assert "    if G0564 <> 'POL-ELF' then goto L16FE;" in main
+    # The goto-on-header layout check retired with the
+    # POL-ELF goto (the far repeat-or closes the race
+    # loop, so BOMBKI keeps no goto in any layout).
+    assert "goto L" not in main
     default_main = bombki_bundle["BOMBKI.PAS"]
-    assert "    if G0564 <> 'POL-ELF' then goto L16FE;" in default_main
+    assert "goto L" not in default_main
 
 
 def test_elide_begin_end_same_line_join():
@@ -13744,13 +13742,14 @@ def test_body_dispatch_rooms_fold(bombki_bundle):
     dissolved with its last user (LF2D9 with the mixed
     or-of-ands, the loop-back target with the repeat
     fold, LF29B with the portal and-chain fold, LD6C0
-    with the STARUCH guard fusion); only the piece-01
-    L16FE survives.
+    with the STARUCH guard fusion, L16FE with the far
+    repeat-or); no label survives anywhere.
     """
     main = bombki_bundle["BOMBKI.PAS"]
     assert "LD6C0" not in main
     assert "LF2D9" not in main
     assert "LF29B" not in main
+    assert "L16FE" not in main
     assert "    if G01D6 = 14 then begin" in main.splitlines()
     assert "    if G01D6 = 101 then begin" in main.splitlines()
     assert main.count("cmp word ptr [1D2h], 0") == 0
@@ -13900,6 +13899,27 @@ def test_strfar_inversion_renders(bombki_bundle, otchlan_bundle):
     assert "db $E9, $7D, $00" not in omain
 
 
+def test_strfar_repeat_or_closes_race_loop(bombki_bundle):
+    """Far repeat-or closes the POL-ELF race loop.
+
+    The six `je EXIT` rungs plus the trailing E9 back to
+    TOP (vision vision_polelf.md; probe SRPFAR in
+    probes/py/strrepeat_probe.py pins the threading on
+    both toolchains) read as a validation loop, not a
+    5-leg and wrapping a guard goto: the prompt, ReadLn
+    and stat blocks form the body, the 6-way or the
+    exit. L16FE dissolves with the goto.
+    """
+    main = bombki_bundle["BOMBKI.PAS"]
+    assert "  until (G0564 = 'CZLOWIEK') or (G0564 = 'OLBRZYM') " \
+        "or (G0564 = 'NIMFA') or (G0564 = 'UFOK') or" \
+        in main.splitlines()
+    assert "    (G0564 = 'CZAROMIL') or (G0564 = 'POL-ELF');" \
+        in main.splitlines()
+    assert "L16FE" not in main
+    assert "goto L" not in main
+
+
 def test_arith_guard_text_roles():
     """Byte-computed or-legs read taken-meaning, flipped to [W].
 
@@ -14008,14 +14028,14 @@ def test_body_repeat_loops_emit(bombki_bundle):
     data = (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
     bundle = bombki_bundle
     main = bundle["BOMBKI.PAS"]
-    # 47 since the main loop closes (the body-end far exit);
-    # 46 before, when the main procedures rendered through
-    # the unit renderer.
+    # 48 since the far repeat-or closes the POL-ELF race
+    # loop; 47 before, when the main loop closed (the
+    # body-end far exit).
     assert sum(1 for line in main.splitlines()
-               if line.strip() == "repeat") == 47
+               if line.strip() == "repeat") == 48
     untils = [line.strip() for line in main.splitlines()
               if line.strip().startswith("until ")]
-    assert len(untils) == 47
+    assert len(untils) == 48
     assert "until G01D6 <> 24;" in untils
     assert "until G01D6 = 193;" in untils
     assert "until KeyPressed;" in untils
@@ -14090,10 +14110,10 @@ def test_cross_block_jumps_use_pascal_labels(bombki_bundle):
     # The 0x2886 and-else fused, so L2900 dissolved
     # with its last user and its declaration with it.
     assert "L2900" not in main
-    # 1 since the STARUCH guard fusion took LD6C0's
-    # main-block declaration with the far string-if
-    # inversion; only the piece-01 L16FE survives.
-    assert len(re.findall(r"^label ", main, re.M)) == 1
+    # 0 since the far repeat-or closes the POL-ELF
+    # race loop with it; 1 before, when only the
+    # piece-01 L16FE survived.
+    assert len(re.findall(r"^label ", main, re.M)) == 0
 
 
 def test_split_statements_convert_cross_mark_jump():

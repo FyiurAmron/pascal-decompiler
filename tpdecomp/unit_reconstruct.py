@@ -5432,9 +5432,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # `until (S = 'a') or (S = 'b')` over global strings (probes
         # SRP2/SRP3 in probes/py/strrepeat_probe.py): `je EXIT` for
         # every disjunct but the last and a backward `jne TOP` for
-        # the last, EXIT being the end of the chain. Shared with the
-        # main rows (the former _repeat_or_sites). Weak like the
-        # repeat exits; failures fall through.
+        # the last, EXIT being the end of the chain. When TOP sits
+        # past short range the last rung cannot close backward,
+        # so every rung jumps `je EXIT` and a trailing E9 closes
+        # back to TOP (probe SRPFAR; vision vision_polelf.md).
+        # Shared with the main rows (the former _repeat_or_sites).
+        # Weak like the repeat exits; failures fall through.
         first = instructions[pos]
         rungs: List[Tuple[int, int]] = []
         early: List[int] = []
@@ -5459,6 +5462,18 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if target < first.addr and all(t == chain_end for t in early):
                 top = target
             break
+        if top is None and len(rungs) >= 2 \
+                and len(early) == len(rungs) \
+                and cur < len(instructions):
+            jmp = instructions[cur]
+            if jmp.mnemonic == "jmp" and not jmp.reloc \
+                    and jmp.raw[:1] == b"\xe9" \
+                    and len(jmp.raw) == 3 \
+                    and jmp.branch_target is not None \
+                    and jmp.branch_target < first.addr \
+                    and all(t == jmp.end for t in early):
+                top = jmp.branch_target
+                length += len(jmp.raw)
         if top is None or len(rungs) < 2:
             return "next"
         stop = take(pos, length)

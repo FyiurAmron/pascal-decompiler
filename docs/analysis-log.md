@@ -2680,6 +2680,20 @@ or_ands long-leg support plus a probe - poor
 value/risk now); POL-ELF is a stranded 6th
 and-leg into a then-goto (same parked fusion).
 
+## 2026-11-04 - Far repeat-or closes race loop; no labels left
+
+The last goto was a stranded 6th leg, not a guard:
+six `je EXIT` rungs plus a trailing E9 back to TOP
+past short range (vision vision_polelf.md; probe
+SRPFAR in probes/py/strrepeat_probe.py pins the
+threading on both toolchains). The repeat-or row
+only knew the near close (`jne TOP` last rung); it
+now takes the far close too, and piece 01 reads as
+the validation loop it is - prompt, ReadLn, stat
+blocks, 6-way `until` or. L16FE dissolves with the
+goto: BOMBKI keeps no label and no goto anywhere.
+Measured: (2277, 0) -> (2274, 0); suite 534 green.
+
 ## 2026-11-04 - Far string guards invert; BOMBKI 100%
 
 The 16 db transfers were one shape: `je +3 ; jmp`
