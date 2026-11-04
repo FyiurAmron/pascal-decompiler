@@ -1667,8 +1667,9 @@ per parameter, and the DS restore) drops from the source, so the recompiled unit
 carries one copy where the original bytes used to sit beside a second generated
 one. The prologue must open the body and name every open-string value parameter
 (TPC copies even an unused one), and its temp depth still records the parameter
-for the temp references below. A copy outside the body - a pre-entry span -
-keeps its bytes.
+for the temp references below. A lone capped copy drops the same way at its
+bare temp depth, one word deeper under a Word function result. A copy outside
+the body - a pre-entry span - keeps its bytes.
 
 ## Parked callee interfaces and scalar var arguments (TP 7.0)
 

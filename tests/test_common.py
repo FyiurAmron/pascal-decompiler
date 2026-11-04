@@ -9073,6 +9073,55 @@ def test_param_copy_outside_body_stays_bytes():
     assert not shapes.dropped
 
 
+def _param_copy_capped_word_body():
+    """TPC's lone clamped copy prologue in a Word function.
+
+    The `string[8]` temp sits one word below the function
+    result temp, so the copy lands at depth 12, not 10.
+    """
+    from tpdecomp.disasm import Insn
+    return [Insn(0x100, bytes.fromhex("8cd3"), "mov", "bx, ss"),
+            Insn(0x102, bytes.fromhex("8ec3"), "mov", "es, bx"),
+            Insn(0x104, bytes.fromhex("8cdb"), "mov", "bx, ds"),
+            Insn(0x106, bytes.fromhex("fc"), "cld", ""),
+            Insn(0x107, bytes.fromhex("8d7ef4"), "lea",
+                 "di, [bp - 0xc]"),
+            Insn(0x10A, bytes.fromhex("c57606"), "lds",
+                 "si, ptr [bp + 6]"),
+            Insn(0x10D, bytes.fromhex("ac"), "lodsb", ""),
+            Insn(0x10E, bytes.fromhex("3c08"), "cmp", "al, 8"),
+            Insn(0x110, bytes.fromhex("7202"), "jb", "0x114"),
+            Insn(0x112, bytes.fromhex("b008"), "mov", "al, 8"),
+            Insn(0x114, bytes.fromhex("aa"), "stosb", ""),
+            Insn(0x115, bytes.fromhex("91"), "xchg", "cx, ax"),
+            Insn(0x116, bytes.fromhex("30ed"), "xor", "ch, ch"),
+            Insn(0x118, bytes.fromhex("f3a4"), "rep movsb", ""),
+            Insn(0x11A, bytes.fromhex("8edb"), "mov", "ds, bx"),
+            Insn(0x11C, bytes.fromhex("c3"), "ret", "")]
+
+
+def test_param_copy_capped_word_drops():
+    """A clamped copy under a Word result drops for TPC.
+
+    The lone `string[8]` copy of a Word function lands at
+    depth 12 (temp plus result word); dropping it lets TPC
+    regenerate it from the declaration instead of emitting
+    the bytes twice.
+    """
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    slots = (ParamSlot(offset=0x06, size=4, is_var=False,
+                        typename="string", capacity=8, is_link=False,
+                        is_result=False),)
+    ctx = _SpanCtx({}, {}, "", {}, (), (), (0x100,), {}, {}, {},
+                   0x1BAE, -1, 0x100, 0x11C, slots=slots, sub_sp=0x1AF6,
+                   funct="Word")
+    shapes = _span_shapes(_param_copy_capped_word_body(), ctx)
+    assert shapes is not None
+    assert shapes.dropped == set(range(0, 15))
+    assert not shapes.flats
+
+
 def test_counted_loop_lowering_fuses_to_for():
     """`V := A; jmp T; L: inc V; T: S; cmp V, B; jne L` reads as `for`.
 

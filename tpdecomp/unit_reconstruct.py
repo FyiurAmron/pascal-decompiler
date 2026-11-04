@@ -4001,6 +4001,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     return param_slot_name(n), slot.capacity
             return None
 
+        def want_depth(capacity: int) -> int:
+            # A lone clamped temp plus the result word of a
+            # Word function above it (see the result-slot
+            # row): procedures, string functions and Boolean
+            # functions (whose result hides in the temp box
+            # slack) keep the bare temp depth.
+            temp = (capacity + 2) // 2 * 2
+            if ctx.funct == "Word":
+                temp += 2
+            return temp
+
         if first.addr == ctx.body_start:
             try:
                 prologue = param_copy_prologue(instructions, pos)
@@ -4038,8 +4049,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                             if clamp != capacity:
                                 names = []
                                 break
-                            temp = (capacity + 2) // 2 * 2
-                            if depth != temp \
+                            want = want_depth(capacity)
+                            if depth != want \
                                     or depth > ctx.sub_sp:
                                 names = []
                                 break
@@ -4075,8 +4086,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         else:
             if clamp != capacity:
                 return "next"
-            temp = (capacity + 2) // 2 * 2
-            if depth != temp or depth > ctx.sub_sp:
+            want = want_depth(capacity)
+            if depth != want or depth > ctx.sub_sp:
                 return "next"
         if depth in ctx.param_temps \
                 and ctx.param_temps[depth] != name:
