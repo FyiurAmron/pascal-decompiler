@@ -7668,7 +7668,7 @@ def call_with_args(insns: List[Insn], index: int,
 
 
 def or_chain(insns: List[Insn], index: int,
-             helpers: Dict[int, HelperShape]
+             helpers: Dict[int, HelperShape], local: bool = False
              ) -> Optional[Tuple[List[Tuple[int, int]], int, int, int]]:
     """(disjuncts, H, T, byte length) for `if (S=..) or .. then`, else None.
 
@@ -7688,6 +7688,12 @@ def or_chain(insns: List[Insn], index: int,
         mov di, lit ; push cs ; push di
         call far string equality
         jne T                                     (last)
+
+    With `local` every rung takes the caller-frame form instead
+    (`lea REG, [bp-N] ; push ss ; push REG`, probe LOR in
+    probes/py/localor_probe.py) and the disjunct var offsets are
+    frame depths, never data offsets. Mixed chains decline: all
+    rungs take one form.
 
     Each disjunct is the fixed 8-instruction str_eq_cmp shape; the
     helper is matched by fingerprint, not offset. The disjuncts
@@ -7714,7 +7720,7 @@ def or_chain(insns: List[Insn], index: int,
     nbytes = 0
     while pos + 8 <= total:
         try:
-            found = str_eq_cmp(insns, pos, helpers)
+            found = str_eq_cmp(insns, pos, helpers, local=local)
         except Exception:
             found = None
         if found is None:

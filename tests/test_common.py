@@ -4438,6 +4438,55 @@ def test_str_eq_cmp_local_lea_form():
     assert str_eq_cmp(direct, 0, helpers, local=True) is None
 
 
+def test_or_chain_local_lea_rungs():
+    """Frame-local `or` chains thread like the global form (probe LOR).
+
+    Two `lea`-arm rungs (`je H` plus terminal `jne T`) fuse with
+    frame depths, never data offsets; the default call sees nothing
+    new, and mixed global/local rungs decline both ways.
+    """
+    from tpdecomp.disasm import Insn, or_chain
+
+    def rung(addr, depth, literal, jump, target):
+        disp = (target - addr - 16 - 2) & 0xFF
+        return [
+            Insn(addr, bytes.fromhex("8dbe") + (-depth).to_bytes(
+                2, "little", signed=True), "lea",
+                 f"di, [bp - {depth}]"),
+            Insn(addr + 4, b"\x16", "push", "ss"),
+            Insn(addr + 5, b"\x57", "push", "di"),
+            Insn(addr + 6, b"\xbf" + literal.to_bytes(2, "little"),
+                 "mov", f"di, {literal:#x}"),
+            Insn(addr + 9, b"\x0e", "push", "cs"),
+            Insn(addr + 10, b"\x57", "push", "di"),
+            Insn(addr + 11, b"\x9a\xd7\x09\x71\x1c", "lcall",
+                 "0x1c71, 0x9d7", reloc=True,
+                 far_call=(0x1C71, 0x9D7)),
+            Insn(addr + 16, bytes([jump, disp]),
+                 "je" if jump == 0x74 else "jne", hex(target),
+                 branch_target=target)]
+
+    helpers = {0x9D7: HelperShape("str_eq", 0, False, "")}
+    head, join = 0x24, 0x30
+    pair = rung(0, 2, 0x5FC0, 0x74, head) \
+        + rung(18, 4, 0x5FD0, 0x75, join)
+    assert or_chain(pair, 0, helpers) is None
+    hit = or_chain(pair, 0, helpers, local=True)
+    assert hit == ([(2, 0x5FC0), (4, 0x5FD0)], head, join, 36)
+    mixed = rung(0, 2, 0x5FC0, 0x74, head) + [
+        Insn(18, bytes.fromhex("bf0002"), "mov", "di, 0x200"),
+        Insn(21, b"\x1e", "push", "ds"),
+        Insn(22, b"\x57", "push", "di"),
+        Insn(23, bytes.fromhex("bfd05f"), "mov", "di, 0x5fd0"),
+        Insn(26, b"\x0e", "push", "cs"),
+        Insn(27, b"\x57", "push", "di"),
+        Insn(28, b"\x9a\xd7\x09\x71\x1c", "lcall", "0x1c71, 0x9d7",
+             reloc=True, far_call=(0x1C71, 0x9D7)),
+        Insn(33, b"\x75\x0d", "jne", hex(join), branch_target=join)]
+    assert or_chain(mixed, 0, helpers) is None
+    assert or_chain(mixed, 0, helpers, local=True) is None
+
+
 def test_pascal_string_literal_escapes_shortstring_bytes():
     """Native Pascal literals keep quotes and arbitrary bytes exact."""
     from tpdecomp.reconstruct import _pas_string_literal

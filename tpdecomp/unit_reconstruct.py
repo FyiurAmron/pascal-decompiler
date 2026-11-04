@@ -2603,6 +2603,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 ochain = or_chain(instructions, m, ctx.helpers)
             except Exception:
                 ochain = None
+            if ochain is None and (ctx.frame_locals or ctx.param_temps):
+                try:
+                    ochain = or_chain(instructions, m, ctx.helpers,
+                                      local=True)
+                except Exception:
+                    pass
             if ochain is not None:
                 _, ohead, otarget, _ = ochain
                 if ohead > join or otarget > join:
@@ -2782,36 +2788,51 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_or(pos):
         first = instructions[pos]
-        try:
-            chain = or_chain(instructions, pos, ctx.helpers)
-        except Exception:
-            chain = None
-        if chain is None:
-            return "next"
-        disjuncts, head, target, byte_length = chain
-        stop = take(pos, byte_length)
-        if stop is None:
-            return "abort"
-        parts: List[str] = []
-        for var_off, literal in disjuncts:
-            variable = ctx.variables.get(var_off)
-            if variable is None or variable[1] != "string" \
-                    or not note_literal(literal):
+        for local in (False, True):
+            if local and not ctx.frame_locals and not ctx.param_temps:
+                return "next"
+            try:
+                chain = or_chain(instructions, pos, ctx.helpers,
+                                 local=local)
+            except Exception:
+                chain = None
+            if chain is None:
+                continue
+            disjuncts, head, target, byte_length = chain
+            stop = take(pos, byte_length)
+            if stop is None:
                 return "abort"
-            parts.append(f"({ctx.prefix}{variable[0]} = "
-                         f"{_pas_string_literal(ctx.record_text[literal])})")
-        header = _fold_call("  if ", parts, " then", " or")
-        if any(len(line) > _STATEMENT_CAP for line in header):
-            return "abort"
-        header_stop = instructions[stop - 1].end
-        # The join runs forward to an instruction start (or the
-        # epilogue for a trailing chain); anything else stays
-        # unconverted.
-        if target != ctx.body_end and target not in by_addr:
-            return "abort"
-        consumed.update(range(pos, stop))
-        found.ors[first.addr] = (head, target, header)
-        return ("commit", stop)
+            parts: List[str] = []
+            for var_off, literal in disjuncts:
+                if local:
+                    variable = ctx.frame_locals.get(var_off)
+                    if variable is None:
+                        if var_off not in ctx.param_temps:
+                            return "abort"
+                        variable = (ctx.param_temps[var_off], "string")
+                    name = variable[0]
+                else:
+                    variable = ctx.variables.get(var_off)
+                    name = f"{ctx.prefix}{variable[0]}" \
+                        if variable is not None else None
+                if variable is None or variable[1] != "string" \
+                        or not note_literal(literal):
+                    return "abort"
+                parts.append(f"({name} = "
+                             f"{_pas_string_literal(ctx.record_text[literal])})")
+            header = _fold_call("  if ", parts, " then", " or")
+            if any(len(line) > _STATEMENT_CAP for line in header):
+                return "abort"
+            header_stop = instructions[stop - 1].end
+            # The join runs forward to an instruction start (or the
+            # epilogue for a trailing chain); anything else stays
+            # unconverted.
+            if target != ctx.body_end and target not in by_addr:
+                return "abort"
+            consumed.update(range(pos, stop))
+            found.ors[first.addr] = (head, target, header)
+            return ("commit", stop)
+        return "next"
 
     def attempt_str_empty_or(pos):
         # `if (F = '') or (F = S) then` over a scaled

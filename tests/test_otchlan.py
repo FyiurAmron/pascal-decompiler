@@ -1629,13 +1629,14 @@ def test_partition_frame_locals_names_exact_strings(otchlan_analysis):
 
 
 def test_str_eq_local_names_frame_string(otchlan_analysis):
-    """0004's `+`/`-` dispatch converts through a named local.
+    """0004's `+`/`-` dispatch fuses to a local `or` with else.
 
     Both str_eq sites read 0004's own `[bp-0x502]` (depth
-    1282, partitioned as L1282): the local row spells `if
-    L1282 <> '+' then` / `<> '-'` with the run literals
-    hoisted in order, and everything else pools to BASM.
-    Unmapped depths stay BASM-bound (abort, soft-demoted).
+    1282, partitioned as L1282): the `je`-pair plus the far
+    transfer reads `if (L1282 = '+') or (L1282 = '-') then`
+    with the run literals hoisted in order, and everything
+    else pools to BASM. Unmapped depths stay BASM-bound
+    (abort, soft-demoted).
     """
     from tpdecomp.disasm import disassemble
     from tpdecomp.helpers import shape_offsets
@@ -1687,9 +1688,11 @@ def test_str_eq_local_names_frame_string(otchlan_analysis):
                    frame_locals=locals_map)
     shapes = _span_shapes(middle, ctx)
     assert shapes is not None
-    assert {k: v[1] for k, v in shapes.conds.items()} == {
-        0x187: "  if L1282 <> '+' then",
-        0x199: "  if L1282 <> '-' then"}
+    assert shapes.conds == {}
+    assert {k: (v[0], v[1]) for k, v in shapes.ors.items()} == {
+        0x187: (0x1AE, 0x235)}
+    assert shapes.ors[0x187][2] == [
+        "  if (L1282 = '+') or (L1282 = '-') then"]
     assert shapes.order == [0, 2]
 
 
