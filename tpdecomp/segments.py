@@ -645,6 +645,13 @@ def unit_strings(data: bytes, paragraph: int,
       `_code_string_uses`): the use proves a code address
       holds a literal, while the tiling and hoisting gates
       downstream still reject anything they cannot place.
+    Admission is two-tiered: tier 1 holds all-printable
+    chains (the table size rules do not apply to them),
+    tier 2 the remaining NUL-free chains, which join via
+    the table size backstop, anchored (whatever the
+    payload holds), or when they exactly tile a leftover
+    gap sub-range with every start referenced and
+    unblocked.
 
     Pass `unit_reachability` as `reachability` to mark candidate records
     that overlap uniquely reached code or conflicting instruction decodes.
@@ -699,18 +706,75 @@ def unit_strings(data: bytes, paragraph: int,
     # pointers (`push ds` names variables, not records).
     uses = _code_string_uses(span_insns)
     out = []
+
+    def make(offset: int, text: bytes, run: int) -> UnitString:
+        record_offsets = range(offset, offset + len(text) + 1)
+        code_overlap = reachability is not None and any(
+            byte in reachability.code_offsets for byte in record_offsets)
+        ambiguous_overlap = reachability is not None and any(
+            byte in reachability.ambiguous_offsets for byte in record_offsets)
+        return UnitString(offset, text,
+                          _string_kind(offset, text, referenced),
+                          run, code_overlap, ambiguous_overlap)
+
     for run, records in _pascal_string_runs(seg, blocked, referenced,
                                             anchored_starts=uses):
         for offset, text in records:
-            record_offsets = range(offset, offset + len(text) + 1)
-            code_overlap = reachability is not None and any(
-                byte in reachability.code_offsets for byte in record_offsets)
-            ambiguous_overlap = reachability is not None and any(
-                byte in reachability.ambiguous_offsets for byte in record_offsets)
-            out.append(UnitString(offset, text,
-                                  _string_kind(offset, text, referenced),
-                                  run, code_overlap, ambiguous_overlap))
+            out.append(make(offset, text, run))
+    # Tier-2 tiling pass: a NUL-free length-valid chain that
+    # exactly fills a leftover gap sub-range joins whatever
+    # its payload holds when every start is referenced and
+    # unblocked. Gap boundaries plus exact fit plus
+    # references are stronger evidence than the table size
+    # thresholds (bare immediates stay out of the unbounded
+    # anchored rescue above - a bare `mov di, 0` cannot
+    # flood a bounded exact fit the way it floods open
+    # space). Gaps follow analyse_unit spans, the same set
+    # the tiling gate checks.
+    taken = sorted((record.offset, record.offset + len(record.text) + 1)
+                   for record in out)
+    previous = 0
+    for start, stop in analyse_unit(data, paragraph).spans:
+        lo, hi = previous, start
+        previous = stop
+        cursor = lo
+        for taken_lo, taken_hi in taken:
+            if taken_hi <= cursor or taken_lo >= hi:
+                continue
+            if taken_lo > cursor:
+                out.extend(_tile_tier2(seg, cursor, taken_lo, blocked,
+                                       referenced, make))
+            cursor = max(cursor, taken_hi)
+        if cursor < hi:
+            out.extend(_tile_tier2(seg, cursor, hi, blocked,
+                                   referenced, make))
+    out.sort(key=lambda record: record.offset)
     return out
+
+
+def _tile_tier2(seg: bytes, lo: int, hi: int, blocked: Set[int],
+                referenced: Set[int], make) -> List[UnitString]:
+    """Tier-2 records exactly filling [lo, hi), else empty.
+
+    Every link must be length-valid (empty E2-style records
+    included), NUL-free, unblocked, and referenced; the
+    cursor must land exactly on hi.
+    """
+    found = []
+    cursor = lo
+    while cursor < hi:
+        length = seg[cursor]
+        end = cursor + length + 1
+        if end > hi or cursor in blocked:
+            return []
+        text = bytes(seg[cursor + 1:end])
+        if 0 in text or cursor not in referenced:
+            return []
+        if any(off in blocked for off in range(cursor + 1, end)):
+            return []
+        found.append(make(cursor, text, lo))
+        cursor = end
+    return found if cursor == hi and found else []
 
 
 @dataclass(frozen=True)

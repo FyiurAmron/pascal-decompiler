@@ -12,6 +12,9 @@ Under {$G+} the same argument is a single `push imm`. Cases:
   PAC/PAD  P(1, $1234) call under {$G+}/{$G-}: the const
            actual-argument push spellings (imm8 vs imm16
            vs mov/push).
+  PAB      P(3) call against a Byte param under {$G+}:
+           whether a byte-sized actual still rides one
+           push-imm (the stack slot stays a word).
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/gpluspush_probe.py
 """
@@ -35,6 +38,8 @@ CASES = {
            "begin\nend;\nbegin\n  P(1, $1234);\nend.\n",
     "PAD": "program PAD;\n{$G-}{$S-}\nprocedure P(a, b: Word);\n"
            "begin\nend;\nbegin\n  P(1, $1234);\nend.\n",
+    "PAB": "program PAB;\n{$G+}{$S-}\nprocedure P(b: Byte);\n"
+           "begin\nend;\nbegin\n  P(3);\nend.\n",
 }
 
 for version in ("7.01", "7.0"):
@@ -65,4 +70,10 @@ for version in ("7.01", "7.0"):
                        if raw[:2] == "e8")
         assert raws[call_at - len(want):call_at] == want, \
             (version, name, raws)
+    # A byte-sized actual still rides one push-imm: the stack
+    # slot stays a word, so Byte and Word decls share the
+    # call-site spelling (fold rows must accept both).
+    raws = [raw for raw, _ in seqs["PAB"]]
+    call_at = next(k for k, raw in enumerate(raws) if raw[:2] == "e8")
+    assert raws[call_at - 1:call_at] == ["6a03"], (version, raws)
 print("GPLUSPUSH-PROBE-OK")

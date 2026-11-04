@@ -113,8 +113,10 @@ Behavior should be documented in: `docs/implemented-features.md`.
   bytes (no fingerprint can tell them from System's -
   needs a segment gate if a row ever fires on them; none
   fires today). TPD174C decodes
-  fully (35/35); TPD0C6B still parks at its segment gate
-  (tiling 0/146). TPD0176's 2 recover failures are
+  fully (35/35); TPD0C6B still ships as TPU with 142/146
+  spans converting (tiling exact; 1C1A fails the emit
+  gate, 4BA1/7FEB/875C the shapes gate). TPD0176's 2
+  recover failures are
   diagnosed (recon 2026-11-02, see analysis log): G+
   procs 357A/6EF7 (ret 12) decline on a 4-byte dead-param
   hole [+8,+12) whose call sites (far, far, push-imm8,
@@ -132,6 +134,12 @@ Behavior should be documented in: `docs/implemented-features.md`.
   file carries `{$G+}` (probe GBP in
   `probes/py/gplusframe_probe.py`: accepted byte-identically
   under the directive, Error 159 without).
+- Convert 0C6B's 4 remaining spans (1C1A emit gate,
+  4BA1/7FEB/875C shapes gate), then re-check the TPU init
+  gate.
+- Gate parked-entry function sharpening on a result-using
+  call site (P9833's 7-pointer guess sharpens today with
+  no call evidence; procedures already need hot_cross).
 
 ### 4. Polish
 

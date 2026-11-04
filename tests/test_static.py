@@ -369,21 +369,30 @@ def test_ioresult_check_converts(digiwarr_bundle):
     assert text.count("call TPDR1A34 + 04EDh") == 1
 
 
-def test_unanimous_parked_params_published(digiwarr_bundle):
-    """Unanimous 1-word parked entries declare their parameter.
+def test_harvested_params_win_over_unanimous(digiwarr_bundle):
+    """Harvested callee-body params beat the unanimous 1-word guess.
 
-    Every linked image call to 0C6B's P0214, P0313, and
-    P0000_U0C6B pushes exactly one word, so the parked
-    interface sharpens their bare externals to 1-word
-    declarations; entries with bare or multi-push sites
-    (P0104, P03A0, P0422, ...) keep the bare spelling.
+    0C6B's P0214, P0313, and P0000_U0C6B read their word
+    slot as a byte (`mov al, [bp+6]`), so the harvest
+    sharpens their bare externals to `(A0: Byte)` and the
+    unanimous publication stands down (it skips harvested
+    entries); probe PAB proves `push imm` call sites
+    regen identically under either spelling, and the main
+    folds against the Byte entries (hot cross-unit
+    callees survive the main_ifaces zeroing). Multi-slot
+    recoveries spell out too, while entries with no
+    recovery keep the bare spelling.
     """
     text = digiwarr_bundle["TPD0C6B.PAS"]
-    assert "procedure P0214(A0: Word); far;" in text
-    assert "procedure P0313(A0: Word); far;" in text
-    assert "procedure P0000_U0C6B(A0: Word); far;" in text
+    assert "procedure P0214(A0: Byte); far;" in text
+    assert "procedure P0313(A0: Byte); far;" in text
+    assert "procedure P0000_U0C6B(A0: Byte); far;" in text
+    assert ("procedure P03A0(A0: Word; A1: Word; A2: Integer; "
+            "A3: Integer); far;") in text
+    assert "procedure P0422(A0: Integer); far;" in text
+    assert "procedure P044B(A0: Pointer); far;" in text
     assert "procedure P0104; far;" in text
-    assert "procedure P03A0; far;" in text
+    assert "procedure P04CB; far;" in text
 
 
 def test_trivial_push_imm_args(digiwarr_bundle):
@@ -729,6 +738,42 @@ def test_pre_entry_listing_accepts_short_pascal_strings_in_a_table():
     assert _pascal_string_runs(data) == [
         (0, [(offset, b"A") for offset in range(0, len(data), 2)])]
     assert _pre_entry_listing(data)[1] == "    db 01h, 'A'"
+
+
+def test_pascal_string_runs_admits_nulfree_anchored_tier2():
+    """Anchored tier 2 admits high-byte and control payloads.
+
+    Sub-threshold chains stay out unanchored (the table
+    size rules), but a `push cs` anchor admits them
+    whatever NUL-free bytes they hold: high-byte pairs
+    and control bytes are legitimate literal content.
+    """
+    data = b"\x02\xa6\xa7\x02\xc6\xc7"
+    assert _pascal_string_runs(data) == []
+    assert _pascal_string_runs(data, anchored_starts={0}) == [
+        (0, [(0, b"\xa6\xa7"), (3, b"\xc6\xc7")])]
+    ctrls = b"\x99\x03\x01\x02\x03"
+    assert _pascal_string_runs(ctrls) == []
+    assert _pascal_string_runs(ctrls, anchored_starts={1}) == [
+        (1, [(1, b"\x01\x02\x03")])]
+
+
+def test_pascal_string_runs_admits_printable_chains_any_size():
+    """Tier 1 admits printable chains without the size rule.
+
+    Two adjacent printable records are VERY likely a
+    string table whatever their byte count: `ABC`+`DEF`
+    (8 bytes, under the 20-byte table rule) joins
+    unanchored. The same shape in high bytes stays out
+    unanchored (tier 2 needs an anchor there).
+    """
+    tier1 = b"\x03ABC\x03DEF"
+    assert _pascal_string_runs(tier1) == [
+        (0, [(0, b"ABC"), (4, b"DEF")])]
+    tier2 = b"\x03\xa6\xa7\xa8\x03\xc6\xc7\xc8"
+    assert _pascal_string_runs(tier2) == []
+    assert _pascal_string_runs(tier2, anchored_starts={0}) == [
+        (0, [(0, b"\xa6\xa7\xa8"), (4, b"\xc6\xc7\xc8")])]
 
 
 def test_pre_entry_region_with_located_procedure_is_labeled_code():
@@ -10406,6 +10451,31 @@ def test_unit_strings_catalogue_unit_literal_pools(bombki_segments, otchlan_segm
         unit_strings(fx("tp55", "EMPTY.EXE"), 0)
 
 
+def test_unit_strings_admit_tier2_gap_records():
+    """Tier 2 rescues referenced chains tiling leftover gaps.
+
+    0C6Bh holds four sub-threshold gaps (272 tier-1
+    records leave holes at 3606h, 39DBh, 3F14h, 8205h):
+    the tier-2 tiling pass admits the eight NUL-free
+    referenced chains filling them exactly (box graphics,
+    diacritics, short buffers), taking the unit from 272
+    to 280 records with nothing else added.
+    """
+    from tpdecomp.segments import unit_strings
+    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    recs = unit_strings(data, 0xC6B)
+    assert len(recs) == 280
+    by_off = {record.offset: bytes(record.text) for record in recs}
+    assert by_off[0x3606] == b"\xb1"
+    assert by_off[0x39DB] == b"Zapisa\x8a "
+    assert by_off[0x3F14] == b"\x98\x99"
+    assert by_off[0x3F17] == b"\xd8\xd9"
+    assert by_off[0x8205] == b"\xa6\xa7"
+    assert by_off[0x8208] == b"\xc6\xc7"
+    assert by_off[0x820B] == b"\xa4\xa5"
+    assert by_off[0x820E] == b"\xc4\xc5"
+
+
 def test_unit_reachability_marks_frameless_code_candidates():
     """Trace 1C0Fh entries and flag candidate strings consumed as code.
 
@@ -14299,26 +14369,28 @@ def test_code_string_uses_names_cs_pointer_loads():
 def test_pascal_string_runs_admits_anchored_shorts():
     """Reference-backed shorts join without disturbing tables.
 
-    A sub-threshold chain (`01 '+' 01 '-'`) or single
-    (`03 'tst'`) starting at an anchored offset joins;
-    without anchors the same bytes stay out (zero-drift);
-    anchored candidates overlapping a selected chain lose
-    to it, and non-printable payloads never join.
+    A printable sub-threshold chain (`01 '+' 01 '-'`)
+    joins unanchored (tier 1 admits chains); a lone
+    single (`03 'tst'`) still needs its anchor, as do
+    high-byte shorts; anchored candidates overlapping a
+    selected chain lose to it, and NUL-bearing payloads
+    never join.
     """
     from tpdecomp.reconstruct import _pascal_string_runs
     blob = bytes.fromhex("012b012d") + bytes(20) + b"\x03tst"
-    assert _pascal_string_runs(blob) == []
+    assert _pascal_string_runs(blob) == [(0, [(0, b"+"), (2, b"-")])]
     got = _pascal_string_runs(blob, anchored_starts={0, 24})
     assert got == [(0, [(0, b"+"), (2, b"-")]),
                    (24, [(24, b"tst")])]
     chain = bytes([10]) + b"a" * 10 + bytes([10]) + b"b" * 10
     assert _pascal_string_runs(chain, anchored_starts={11}) == [
         (0, [(0, b"a" * 10), (11, b"b" * 10)])]
-    assert _pascal_string_runs(bytes.fromhex("01ff00"),
+    assert _pascal_string_runs(bytes.fromhex("02ff00"),
                                anchored_starts={0}) == []
     assert _pascal_string_runs(bytes.fromhex("0100"),
                                anchored_starts={0}) == []
-    assert _pascal_string_runs(blob, anchored_starts={99}) == []
+    assert _pascal_string_runs(blob, anchored_starts={99}) == [
+        (0, [(0, b"+"), (2, b"-")])]
     # Length-0 records (probe E2 in probes/py/emptystr_probe.py:
     # a `''` literal operand pools `db 0`): an anchored `00`
     # byte joins as one empty record; unanchored it stays out,

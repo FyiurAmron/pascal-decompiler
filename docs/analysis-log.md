@@ -11893,3 +11893,25 @@ and (25, 0) throughout and are omitted.
   Static tests pin the DIGIWARR glue trace, init set,
   span list, and piece emission (test_static.py
   test_digiwarr_*).
+- Two-tier string admission lands 2026-11-04 (tier-1
+  printable chains drop the size rule, tier-2 NUL-free
+  chains join anchored or tiling-exact; probe PAB in
+  probes/py/gpluspush_probe.py pins `push imm` for Byte
+  actuals on both toolchains). 0C6B gains 8 records
+  (272 -> 280) and its first emission (census 0/146 ->
+  142/146, tiling exact), which exposed a decl/call
+  inconsistency: harvested parked entries sharpened
+  (P0214/P0313 Byte, P03A0/P0422/P044B multi-slot)
+  while main_ifaces zeroed them, so main rendered bare
+  calls the sharpened decls reject (Error 88). Hot
+  cross-unit callees now survive the zeroing; the Byte
+  decls regen exactly (PAB) and units fold new typed
+  calls (P044B pointer, P03A0 4-word, P0422 Integer).
+  DIGIWARR verifies 0-diff in 2 rounds (main +24 Pascal
+  lines); BOMBKI/OTCHLAN mains and all unit files
+  byte-identical (fair HEAD worktree); fast 530, slow
+  87 plus the pre-existing param-recovery failure
+  (byte-identical at HEAD); smoke 5.2s. Residual: 0C6B
+  still TPU (4 spans at emit/shapes gates) and function
+  guesses sharpen without call evidence (P9833 7
+  pointers).

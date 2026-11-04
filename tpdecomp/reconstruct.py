@@ -2208,12 +2208,19 @@ def _pascal_string_runs(data: bytes, code_offsets: Optional[Set[int]] = None,
     """Find likely tables of adjacent Pascal short strings in an opaque data range.
 
     Results cache per input (pure function; see _procedure_spans).
-    `anchored_starts` admits reference-backed short records the
-    table rules miss (a `push cs` far-pointer use proves a code
-    address holds a literal): sub-threshold chains and singles
-    starting there join in a second phase that never disturbs
-    phase-one selection, so unanchored inputs behave exactly
-    as before.
+    Admission is two-tiered over NUL-free chains (code
+    offsets excluded). Tier 1 holds all-printable
+    (0x20..0x7E) chains of two or more records at any
+    size - VERY likely string tables, so the table size
+    rule does not apply to them. Tier 2 holds the
+    remaining NUL-free chains: the table rules (>= 2
+    records and >= 20 bytes; longer lone strings; a
+    short string at offset zero) are their backstop,
+    while `anchored_starts` rescue sub-threshold shorts
+    a `push cs` far-pointer use proves are literals, in
+    a second phase joining only leftover space phase one
+    leaves, so unanchored inputs behave exactly as
+    before.
     """
     return _pascal_string_runs_cached(data, _frozen(code_offsets),
                                       _frozen(preferred_starts),
@@ -2229,9 +2236,11 @@ def _pascal_string_runs_cached(
     """Find likely tables of adjacent Pascal short strings in an opaque data range.
 
     A string table needs at least two length-prefixed, non-NUL strings and 20
-    bytes of total data. Also retain longer isolated strings and a short string
-    at offset zero. Candidates overlapping known code offsets (relocations,
-    branch targets, instruction starts) are discarded.
+    bytes of total data - unless every payload byte is printable ASCII
+    (tier 1: VERY likely a table at any size). Also retain longer isolated
+    strings and a short string at offset zero. Candidates overlapping known
+    code offsets (relocations, branch targets, instruction starts) are
+    discarded.
     """
     if code_offsets is None:
         code_offsets = set()
@@ -2262,6 +2271,7 @@ def _pascal_string_runs_cached(
 
     chain_count = [0] * size
     chain_end = [0] * size
+    chain_printable = [False] * size
     preferred_count = [0] * size
     for start in range(size - 1, -1, -1):
         end = next_record[start]
@@ -2270,10 +2280,14 @@ def _pascal_string_runs_cached(
         chain_count[start] = 1
         chain_end[start] = end
         preferred_count[start] = int(start in preferred_starts)
+        printable = all(0x20 <= byte <= 0x7E
+                        for byte in data[start + 1:end])
         if end < size and next_record[end] >= 0:
             chain_count[start] += chain_count[end]
             chain_end[start] = chain_end[end]
             preferred_count[start] += preferred_count[end]
+            printable = printable and chain_printable[end]
+        chain_printable[start] = printable
 
     candidates = []
     for start, count in enumerate(chain_count):
@@ -2281,7 +2295,8 @@ def _pascal_string_runs_cached(
             continue
         end = chain_end[start]
         length = data[start]
-        is_chain = count >= 2 and end - start >= 20
+        is_chain = count >= 2 and (end - start >= 20
+                                   or chain_printable[start])
         is_standalone = count == 1 and (
             length >= 12 or (start == 0 and (length >= 4 or end == size)))
         if is_chain or is_standalone:
@@ -2298,14 +2313,17 @@ def _pascal_string_runs_cached(
                    for other_start, other_end, _ in selected):
             selected.append((start, end, count))
     if anchored_starts:
-        # Reference-backed shorts the table rules miss: a
-        # sub-threshold chain or single starting at a `push
-        # cs` far-pointer use, with printable payload. They
-        # join only leftover space - an overlap with phase
-        # one keeps the stronger chain, and anything the
-        # table already admits is untouched - so the
-        # downstream tiling and hoisting gates, not this
-        # rule, have the final word on false positives.
+        # Tier 2: reference-backed shorts the table rules
+        # miss. A sub-threshold chain or single starting at
+        # a `push cs` far-pointer use joins whatever its
+        # payload holds: chains are NUL-free by
+        # construction, and high bytes are legitimate
+        # literal content tier 1 cannot see. They join only
+        # leftover space - an overlap with phase one keeps
+        # the stronger chain, and anything the table already
+        # admits is untouched - so the downstream tiling
+        # and hoisting gates, not this rule, have the final
+        # word on false positives.
         anchored = []
         for start in sorted(anchored_starts):
             if not 0 <= start < size:
@@ -2315,20 +2333,13 @@ def _pascal_string_runs_cached(
                     continue
                 count, end = chain_count[start], chain_end[start]
                 length = data[start]
-                if (count >= 2 and end - start >= 20) \
+                if (count >= 2 and (end - start >= 20
+                                    or chain_printable[start])) \
                         or (count == 1 and length >= 12) \
                         or (count == 1 and start == 0
                             and (length >= 4 or end == size)):
                     continue
-                pos, printable = start, True
-                while pos < end:
-                    text = data[pos + 1:pos + data[pos] + 1]
-                    if any(byte < 0x20 or byte > 0x7E for byte in text):
-                        printable = False
-                        break
-                    pos += data[pos] + 1
-                if printable:
-                    anchored.append((start, end, count))
+                anchored.append((start, end, count))
                 continue
             # A length-0 record (probe E2 in
             # probes/py/emptystr_probe.py: a `''` literal

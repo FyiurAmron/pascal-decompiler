@@ -3311,10 +3311,16 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # the audit copy's recovered slots for them. Source-emitted
     # units keep the real headers, as do unanimous-arity
     # publications (their parked declarations sharpen above, so
-    # the main checks against the same words the calls push).
+    # the main checks against the same words the calls push) and
+    # hot cross-unit callees (decoded units render argument
+    # calls against them, so their declarations sharpen in
+    # _extra_decl and the main must fold the same arguments -
+    # a zeroed entry would render a bare call the sharpened
+    # declaration rejects).
     main_ifaces = {
-        key: (0 if False else (entry[0], entry[1], entry[2], 0, ()))
+        key: (entry[0], entry[1], entry[2], 0, ())
         if key[0] not in decoded_units and key not in published_unary
+        and key not in hot_cross
         else entry
         for key, entry in recovered_ifaces.items()}
     main_source = reconstruct(data, name, code_units=code_units,
