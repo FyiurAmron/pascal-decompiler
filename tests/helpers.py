@@ -19,6 +19,13 @@ def _require_toolchain(version):
         pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
 
 
+def game_data(exe_name):
+    """Raw bytes of a sample game, flat or nested in its own directory."""
+    root = Path(__file__).parent
+    nested = root / exe_name.rsplit(".", 1)[0] / exe_name
+    return (nested if nested.exists() else root / exe_name).read_bytes()
+
+
 def assert_byte_perfect(exe_name):
     """The byte-perfection contract for a completed reconstruction.
 
@@ -29,7 +36,7 @@ def assert_byte_perfect(exe_name):
     from tpdecomp.detect import detect_build
     from tpdecomp.ledger import DEFAULT_TOOLCHAINS
     from tpdecomp.project import link_objects, reconstruct_bundle
-    data = (Path(__file__).parent / exe_name).read_bytes()
+    data = game_data(exe_name)
     version = detect_build(data)
     if version is None:
         # No usable evidence (unknown layout, no shift helpers):

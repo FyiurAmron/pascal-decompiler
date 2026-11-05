@@ -18,7 +18,7 @@ from tpdecomp.reconstruct import (_pre_entry_listing, analyse, body_bytes, code_
                                   normalized_body, render_data_inline, set_drop_padding)
 from tpdecomp.segments import qualify_segments
 from tpdecomp.tpu import (init_body_texts, parse_tpu, unit_body_texts)
-from helpers import _require_toolchain
+from helpers import _require_toolchain, game_data
 
 pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
 
@@ -1064,7 +1064,7 @@ def test_link_ratchet_only_improves():
     want_version = {"OTCHLAN.EXE": "7.01", "BOMBKI.EXE": "7.01",
                     "DIGIWARR.EXE": "7.0"}
     for game in ("OTCHLAN.EXE", "BOMBKI.EXE", "DIGIWARR.EXE"):
-        data = (Path(__file__).parent / game).read_bytes()
+        data = game_data(game)
         rows, version, note, files, exe, report = build_verified_bundle(
             data, game)
         assert version == want_version[game]

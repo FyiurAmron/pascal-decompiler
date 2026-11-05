@@ -18,7 +18,7 @@ def fixture_bytes():
 @pytest.fixture(scope="session")
 def bombki_data():
     """Raw BOMBKI.EXE bytes, read once per session."""
-    return (Path(__file__).parent / "BOMBKI.EXE").read_bytes()
+    return (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
 
 
 @pytest.fixture(scope="session")
