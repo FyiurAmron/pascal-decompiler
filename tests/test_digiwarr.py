@@ -1,8 +1,8 @@
 """No-emulator tests over DIGIWARR.EXE reconstruction."""
 
 import re
-from pathlib import Path
 
+from helpers import game_data
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.mz import parse_mz
@@ -458,7 +458,7 @@ def test_frame_untyped_partition():
     from tpdecomp.segments import analyse_unit
     from tpdecomp.unit_reconstruct import (_partition_frame_locals,
                                            sweep_frame_untyped)
-    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    data = game_data("DIGIWARR.EXE")
     analysis = analyse_unit(data, 0xBB0)
     mz = parse_mz(data)
     base = 0xBB0 * 16
@@ -493,7 +493,7 @@ def test_sweep_untyped_offsets_globals():
     from tpdecomp.reconstruct import analyse
     from tpdecomp.unit_reconstruct import (sweep_file_offsets,
                                            sweep_untyped_offsets)
-    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    data = game_data("DIGIWARR.EXE")
     _, split, _, _, _ = analyse(data)
     paras = [0x176, 0xBB0, 0x174C]
     offs = sweep_untyped_offsets(data, paras, list(split.body))
@@ -513,7 +513,7 @@ def test_untyped_text_spans_disjoint():
     from tpdecomp.segments import analyse_unit
     from tpdecomp.unit_reconstruct import (sweep_frame_files,
                                            sweep_frame_untyped)
-    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    data = game_data("DIGIWARR.EXE")
     mz = parse_mz(data)
     bounds = dict(mz.relocation_segment_ranges())
     helpers = shape_offsets(
@@ -540,7 +540,7 @@ def test_sweep_frame_bufs_pairs_recsize():
     from tpdecomp.helpers import HelperShape
     from tpdecomp.segments import analyse_unit
     from tpdecomp.unit_reconstruct import sweep_frame_bufs
-    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    data = game_data("DIGIWARR.EXE")
     mz = parse_mz(data)
     bounds = dict(mz.relocation_segment_ranges())
     helpers = shape_offsets(
@@ -609,7 +609,7 @@ def test_frame_buf_partition():
     """
     from tpdecomp.segments import analyse_unit
     from tpdecomp.unit_reconstruct import _partition_frame_locals
-    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    data = game_data("DIGIWARR.EXE")
     analysis = analyse_unit(data, 0xBB0)
     mz = parse_mz(data)
     base = 0xBB0 * 16
@@ -649,7 +649,7 @@ def test_sweep_buf_offsets_globals():
     """
     from tpdecomp.reconstruct import analyse
     from tpdecomp.unit_reconstruct import sweep_buf_offsets
-    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    data = game_data("DIGIWARR.EXE")
     _, split, _, _, _ = analyse(data)
     bufs, ptrs = sweep_buf_offsets(data, [0x176, 0xBB0, 0x174C],
                                    list(split.body))
@@ -668,7 +668,7 @@ def test_unit_strings_admit_tier2_gap_records():
     to 280 records with nothing else added.
     """
     from tpdecomp.segments import unit_strings
-    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    data = game_data("DIGIWARR.EXE")
     recs = unit_strings(data, 0xC6B)
     assert len(recs) == 280
     by_off = {record.offset: bytes(record.text) for record in recs}
@@ -694,7 +694,7 @@ def test_helper_shapes_kept_system_untyped_file_family():
     modeled (no `Assign(`/`Close(` renders today).
     """
     from tpdecomp.helpers import helper_shape
-    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    data = game_data("DIGIWARR.EXE")
     system = parse_mz(data).image[0x1A34 * 16:0x1C02 * 16]
     found = shape_offsets(system)
     assert found[0x9DA].name == "file_assign_untyped"
@@ -742,7 +742,7 @@ def test_helper_shapes_kept_system_move_fillchar():
     the overlap-checked core.
     """
     from tpdecomp.helpers import helper_shape
-    data = (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    data = game_data("DIGIWARR.EXE")
     system = parse_mz(data).image[0x1A34 * 16:0x1C02 * 16]
     found = shape_offsets(system)
     assert found[0x1C80].name == "move"

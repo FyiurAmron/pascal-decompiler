@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import game_data
 from tpdecomp.disasm import (Insn, disassemble, lea_str_arm, lea_str_assign,
                              param_copy_sequence, ptr_str_assign)
 from tpdecomp.helpers import (HelperShape, shape_offsets)
@@ -93,7 +94,7 @@ def test_body_calls_cover_pieces_and_begin_calls_the_rest():
     # (see _param_cut_ends); the main body reaches four of them.
     begin = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18,
              19, 20, 21, 22, 23, 24, 27, 28, 29]
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     pre, body, _, _ = _asm_groups(data)
     called = {line.call_to for group in body for line in group
               if line.call_to is not None}
@@ -137,7 +138,7 @@ def test_pre_entry_unit_scan_pins(otchlan_analysis):
                  0x486F, 0x4919, 0x4CBD, 0x6B23, 0x76D7, 0x7A33, 0x7D85,
                  0x7E85, 0x7F44, 0x8172, 0x899E, 0x8BBA, 0x8DE0, 0x9029,
                  0x92BA, 0x9537, 0x9B08, 0xA803]
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     scan = _pre_entry_unit_scan(data, otchlan_analysis)
     assert len(scan.entries) == 39
     assert [span.start for span in scan.spans] == converted
@@ -204,7 +205,7 @@ def test_packed_pushes_withdraw_instead_of_failing_model(otchlan_analysis):
     evidence keeps files files (0x5A02 is text).
     """
     from tpdecomp.reconstruct import _var_items
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     _, split, _, _, pre_relocs = otchlan_analysis
     items = _var_items(data, split, pre_relocs)
     assert items is not None
@@ -532,7 +533,7 @@ def test_trivial_pre_sites_name_otchlan_textcolor(otchlan_analysis):
                                       _procedure_spans,
                                       _qualify_shape_sites,
                                       _trivial_pre_sites)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     _, split, _, _, relocs = otchlan_analysis
     mz = parse_mz(data)
     pre_relocs = {r for r in relocs if r < mz.ip}
@@ -578,7 +579,7 @@ def test_unit_strings_catalogue_unit_literal_pools(otchlan_segments):
     (their tiling-blocking `00` bytes, both `mov di` loaded).
     """
     from tpdecomp.segments import qualify_segments, unit_strings
-    other = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    other = game_data("OTCHLAN.EXE")
     tallies = {seg.paragraph: len(unit_strings(other, seg.paragraph))
                for seg in otchlan_segments if seg.kind == "unit"}
     assert tallies == {0xCFB: 15, 0xD57: 193, 0x13ED: 171, 0x17C6: 201,
@@ -596,7 +597,7 @@ def test_stock_code_identifies_dos_date_block(otchlan_segments):
     if not stock_unit_code():
         pytest.skip("no toolchains with stock TPUs installed")
     from tpdecomp.segments import qualify_segments
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     seg = next(s for s in otchlan_segments if s.paragraph == 0x1B44)
     code = bytes(mz.image[seg.paragraph * 16:seg.paragraph * 16 + seg.size])
@@ -885,7 +886,7 @@ def test_window_match_names_patched_crt_procedures(otchlan_analysis):
     """
     from tpdecomp.stockunits import (scan_stock_windows,
                                      window_entry_names)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     scans = [s for s in scan_stock_windows(data) if s.paragraph == 0x1B4C]
     assert len(scans) == 1
     scan = scans[0]
@@ -967,7 +968,7 @@ def test_chunk_funcall_shapes(otchlan_bundle):
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
     from tpdecomp.reconstruct import _pre_entry_segments, analyse
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     art, split, system_seg, _, pre_relocs = analyse(data)
     helpers = shape_offsets(
@@ -1074,7 +1075,7 @@ def test_long_const_carve_join(otchlan_bundle):
     # Carve: OTCHLAN 58A8 joins on load evidence, its
     # push-only rival stays covered, push-only 5884/5886
     # stay Integers.
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     art, split, _, _, pre_relocs = analyse(data)
     items = {off: kind
              for kind, off, _ in _var_items(data, split, pre_relocs)}
@@ -1189,7 +1190,7 @@ def test_otchlan_rtl_writeln_iocheck_variants(otchlan_analysis):
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
     from tpdecomp.reconstruct import analyse
-    otchlan = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    otchlan = game_data("OTCHLAN.EXE")
     art, _, system_seg, _, _ = analyse(otchlan)
     mz = parse_mz(otchlan)
     bounds = dict(mz.relocation_segment_ranges())
@@ -1245,7 +1246,7 @@ def test_recover_2c8e_hole_from_caller_pushes(otchlan_analysis):
     from tpdecomp.unit_reconstruct import _split_span_shell
     from tpdecomp.unit_reconstruct import _unit_caller_shapes
     from tpdecomp.unit_reconstruct import _unit_ret_map
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     art, split, system_seg, _, rel = otchlan_analysis
     bounds = dict(mz.relocation_segment_ranges())
@@ -1338,7 +1339,7 @@ def test_split_span_shell_cuts_17c6_shells(otchlan_analysis):
     from tpdecomp.mz import parse_mz
     from tpdecomp.segments import analyse_unit
     from tpdecomp.unit_reconstruct import _split_span_shell
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     _, _, system_seg, _, _ = otchlan_analysis
     analysis = analyse_unit(data, 0x17C6)
@@ -1389,7 +1390,7 @@ def test_anchored_shorts_tile_17c6_gaps(otchlan_analysis):
     """
     from tpdecomp.mz import parse_mz
     from tpdecomp.segments import analyse_unit, unit_strings
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     recs = {(r.offset, bytes(r.text)) for r in unit_strings(data, 0x17C6)}
     assert (0, b"+") in recs
@@ -1432,7 +1433,7 @@ def test_unit_recovery_chain_counts(otchlan_analysis):
     from tpdecomp.unit_reconstruct import _split_span_shell
     from tpdecomp.unit_reconstruct import _unit_caller_shapes
     from tpdecomp.unit_reconstruct import _unit_ret_map
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     art, split, system_seg, _, rel = otchlan_analysis
     bounds = dict(mz.relocation_segment_ranges())
@@ -1539,7 +1540,7 @@ def test_partition_frame_locals_names_exact_strings(otchlan_analysis):
     from tpdecomp.unit_reconstruct import _split_span_shell
     from tpdecomp.unit_reconstruct import _unit_caller_shapes
     from tpdecomp.unit_reconstruct import _unit_ret_map
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     art, split, system_seg, _, rel = otchlan_analysis
     bounds = dict(mz.relocation_segment_ranges())
@@ -1646,7 +1647,7 @@ def test_str_eq_local_names_frame_string(otchlan_analysis):
     from tpdecomp.unit_reconstruct import _partition_frame_locals
     from tpdecomp.unit_reconstruct import _split_span_shell
     from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     art, split, system_seg, _, rel = otchlan_analysis
     bounds = dict(mz.relocation_segment_ranges())
@@ -1709,7 +1710,7 @@ def test_recover_unit_far_params(otchlan_analysis):
     from tpdecomp.mz import parse_mz
     from tpdecomp.reconstruct import frame_of, recover_params
     from tpdecomp.segments import analyse_unit
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     for para, start, pushes, want in (
             (0x0D57, 0x1B83, [4], [(6, 4, False, "string")]),
@@ -1755,7 +1756,7 @@ def test_recover_1f34_mixed_params(otchlan_analysis):
     from tpdecomp.reconstruct import analyse, frame_of, recover_params
     from tpdecomp.reconstruct import _var_items, _var_name_map
     from tpdecomp.segments import analyse_unit
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     _, split, system_seg, _, rel = analyse(data)
     bounds = dict(mz.relocation_segment_ranges())
@@ -1808,7 +1809,7 @@ def test_span_pieces_cut_recovered_ret_n(otchlan_analysis):
                                       _procedure_spans,
                                       recover_pre_entry_params,
                                       _span_pieces)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     _, split, system_seg, _, relocs = otchlan_analysis
     items = _pre_entry_items(split.pre_entry)
     assert len(_span_pieces(split.pre_entry, set(relocs),
@@ -2379,7 +2380,7 @@ def test_halt_rows(otchlan_bundle):
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
     from tpdecomp.reconstruct import analyse
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     _, _, system_seg, _, _ = analyse(data)
     mz = parse_mz(data)
     bounds = dict(mz.relocation_segment_ranges())
@@ -2575,7 +2576,7 @@ def test_parked_wrappers_carry_audit_reconstruction():
     local absolute view.
     """
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     census: dict = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
     for name, converted, total in (("TPD0D57.PAS", 49, 49),
@@ -2618,7 +2619,7 @@ def test_bundle_resolves_p_calls():
     reconstruct_bundle without linking.
     """
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
     text = bundle["OTCHLAN.PAS"]
     text = text.decode("latin1") if isinstance(text, bytes) else text
@@ -2655,7 +2656,7 @@ def test_ptr_str_assign_through_pointer():
     assert ptr_str_assign(shape, 1, helpers) is None
     assert ptr_str_assign(shape[:-1], 0, helpers) is None
     assert ptr_str_assign(shape, 0, {}) is None
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     from tpdecomp.segments import analyse_unit
     analysis = analyse_unit(data, 0xD57)
     mz = parse_mz(data)
@@ -2687,7 +2688,7 @@ def test_pointer_layouts_and_string_caps_0d57():
     from tpdecomp.reconstruct import analyse
     from tpdecomp.unit_reconstruct import (sweep_pointer_fields,
                                            sweep_string_capacities)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     art, split, _, _, _ = analyse(data)
     layouts = sweep_pointer_fields(data, [0xD57], list(split.body))
     assert layouts[0x304C] == {0: ("string", 8), 9: ("string", 28)}
@@ -2725,7 +2726,7 @@ def test_lea_str_arm_and_assign_shapes():
     assert lea_str_assign(shape, 0, helpers) == (
         "lit", 0, "lea", 0x100, 0xFF, 20)
     assert lea_str_assign(shape, 1, helpers) is None
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     from tpdecomp.segments import analyse_unit
     analysis = analyse_unit(data, 0xD57)
     mz = parse_mz(data)
@@ -2799,7 +2800,7 @@ def test_param_copy_sequence_drops():
     poisoned = list(seq)
     poisoned[3] = Insn(8, b"\xaa", "stosb", "al", reloc=True)
     assert param_copy_sequence(poisoned, 0) is None
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     from tpdecomp.segments import analyse_unit
     analysis = analyse_unit(data, 0xD57)
     mz = parse_mz(data)
@@ -2829,7 +2830,7 @@ def test_sweep_frame_caps_and_sized_partition():
     from tpdecomp.segments import analyse_unit
     from tpdecomp.unit_reconstruct import (_partition_frame_locals,
                                            sweep_frame_caps)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     analysis = analyse_unit(data, 0xD57)
     mz = parse_mz(data)
     base = 0xD57 * 16
@@ -2868,7 +2869,7 @@ def test_reset_rewrite_unchecked_shape():
     assert reset_rewrite_unchecked(shape, 0, helpers) == (0x50, True, 10)
     assert reset_rewrite_unchecked(shape, 1, helpers) is None
     assert reset_rewrite_unchecked(shape, 0, {}) is None
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     seg = bytes(mz.image[0x1B4C * 16:0x1B4C * 16 + 1568])
     bounds = dict(mz.relocation_segment_ranges())
@@ -2895,7 +2896,7 @@ def test_standard_pair_drops_even_when_the_crt_opens_it():
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import STANDARD_FILES
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
     assert STANDARD_FILES == {0x5902, 0x5A02}
     src = bundle["TPD13ED.PAS"]
@@ -2917,7 +2918,7 @@ def test_data_tables_declare_exact_arrays():
     from tpdecomp.unit_reconstruct import (_carve_table_cells,
                                            _global_record,
                                            sweep_data_tables)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     art, split, _, _, _ = analyse(data)
     tables = sweep_data_tables(data, [0x17C6], list(split.body))
     assert tables[0x457B] == (11, 31, "string", 30)
@@ -2970,7 +2971,7 @@ def test_indexed_assign_through_scaled_index():
     assert indexed_str_assign(shape, 0, helpers) == (
         0, ("local", 0x101), 0x1F, 0x457B, 0x1E, 33)
     assert indexed_str_assign(shape, 1, helpers) is None
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     from tpdecomp.segments import analyse_unit
     analysis = analyse_unit(data, 0x17C6)
     mz = parse_mz(data)
@@ -3002,7 +3003,7 @@ def test_record_tables_fold_to_actual_base():
     from tpdecomp.reconstruct import analyse
     from tpdecomp.unit_reconstruct import (sweep_data_tables,
                                            sweep_record_tables)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     art, split, _, _, _ = analyse(data)
     tables = sweep_data_tables(data, [0x17C6], list(split.body))
     assert tables[0x457B] == (11, 31, "string", 30)
@@ -3029,7 +3030,7 @@ def test_str_num_call_matches_game_sites():
     from tpdecomp.mz import parse_mz
     from tpdecomp.reconstruct import analyse
     from tpdecomp.segments import analyse_unit
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     art, _, system_seg, _, _ = analyse(data)
     mz = parse_mz(data)
     bounds = dict(mz.relocation_segment_ranges())
@@ -3080,7 +3081,7 @@ def test_readln_local_call_shape():
                   reloc=True, far_call=(5, 0x291))]
     assert readln_local_call(shape, 0, helpers) == (0x52, 0x100, 0xFF, 30)
     assert readln_local_call(shape[3:], 0, helpers) is None
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     from tpdecomp.disasm import disassemble
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
@@ -3132,7 +3133,7 @@ def test_frame_array_arm_shape():
     assert frame_array_arm(body, 0) == (0x6AF, 0x51, ("global", 0xDA), 6)
     # The game's 04E2:05BD arm: two arrays, `string[80]` (stride
     # 81) and `string[8]` (stride 9).
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     from tpdecomp.disasm import disassemble
     from tpdecomp.reconstruct import analyse
     _, split, _, _, pre = analyse(data)
@@ -3173,7 +3174,7 @@ def test_read_dests_evidence_capacities():
                 reloc=True, far_call=(5, 0x291))]
     body = arm + dst
     assert sweep_frame_caps(body, helpers) == {0x203: 0xA}
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     from tpdecomp.reconstruct import analyse
     art, split, _, _, _ = analyse(data)
     caps = sweep_string_capacities(data, [0xD57], list(split.body))
@@ -3191,7 +3192,7 @@ def test_frame_text_partition():
     from tpdecomp.segments import analyse_unit
     from tpdecomp.unit_reconstruct import (_partition_frame_locals,
                                            sweep_frame_files)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     analysis = analyse_unit(data, 0x13ED)
     mz = parse_mz(data)
     base = 0x13ED * 16
@@ -3223,7 +3224,7 @@ def test_callarg_depths_evidence_strings():
     """
     from tpdecomp.segments import analyse_unit
     from tpdecomp.unit_reconstruct import sweep_callarg_strings
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     analysis = analyse_unit(data, 0xD57)
     mz = parse_mz(data)
     base = 0xD57 * 16
@@ -3251,7 +3252,7 @@ def test_p66a7_declares_word_function():
     mode skips param recovery).
     """
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     assert "function P66A7(A0: Word): Word;" in \
         bundle["TPD0D57.PAS"]
@@ -3281,7 +3282,7 @@ def test_unit_string_chain_game_sites():
     function.
     """
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     text = bundle["TPD0D57.PAS"]
     assert "function P6912(A1: Word): string;" in text
@@ -3333,7 +3334,7 @@ def test_55ca_pointer_table_and_far_params():
     from pathlib import Path
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.unit_reconstruct import sweep_data_tables
-    data = Path(__file__).parent.joinpath("OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     text = bundle["TPD0D57.PAS"]
     host = bundle["TPD0D57.PAS"]
@@ -3373,7 +3374,7 @@ def test_boolean_call_condition_game_sites():
     complete source is parked in the OBJ-backed audit comment).
     """
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     text = bundle["TPD17C6.PAS"]
     assert "Partial reconstruction" not in text
@@ -3399,7 +3400,7 @@ def test_folded_record_table_game_site():
     view).
     """
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     text = bundle["TPD17C6.PAS"]
     assert "Partial reconstruction" not in text
@@ -3431,7 +3432,7 @@ def test_unit_1ad0_expression_chain_game_site():
     chain lowering.
     """
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     census: dict = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
     assert census["TPD17C6.PAS"] == (11, 11, None)
@@ -3460,7 +3461,7 @@ def test_word_refinement_declares_index():
     from tpdecomp.reconstruct import analyse, _var_items
     from tpdecomp.unit_reconstruct import (
         refine_global_items, scrub_var_evidence, unit_var_evidence)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     art, split, _, _, pre = analyse(data)
     items = _var_items(data, split, pre)
     merged = {}
@@ -3491,7 +3492,7 @@ def test_word_refinement_declares_shared():
     name cells it owns, so it hosts the shared record.
     """
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     census = {}
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
     src = bundle["TPD0D57.PAS"]
@@ -3503,7 +3504,7 @@ def test_word_refinement_declares_shared():
 def test_unit_reachability_marks_otchlan_frameless_code_candidates():
     """The matching OTCHLAN residual also separates code from candidates."""
     from tpdecomp.segments import unit_reachability, unit_routines, unit_strings
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     result = unit_reachability(data, 0x1B4C)
     assert result.roots == (0x0000, 0x000D, 0x01CC, 0x0263, 0x02A8,
                             0x0308, 0x031A)
@@ -3537,7 +3538,7 @@ def test_anchored_empty_strings_tile_0d57_13ed_gaps():
     """
     from tpdecomp.mz import parse_mz
     from tpdecomp.segments import analyse_unit, unit_strings
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     for paragraph, gap in ((0x0D57, (0x1F25, 0x1F34)),
                             (0x13ED, (0x2AE7, 0x2B96))):
@@ -3556,10 +3557,9 @@ def test_anchored_empty_strings_tile_0d57_13ed_gaps():
 
 def test_real_wrapper_fingerprints_pin_otchlan_offsets():
     """The six block-34 wrappers land at their measured offsets."""
-    from pathlib import Path as _Path
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
-    data = (_Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     bounds = dict(mz.relocation_segment_ranges())
     shapes = shape_offsets(mz.image[0x1BAE * 16:bounds[0x1BAE] * 16])
@@ -3597,7 +3597,7 @@ def test_crt_patch_record_relocates_the_moved_code():
     image = recreate_patched_tpu(stock, patch)
     assert image == (base / "crt.tpu.1").read_bytes()
     block = parse_tpu(image).blocks[patch.block]
-    game = parse_mz((Path(__file__).parent / "OTCHLAN.EXE").read_bytes())
+    game = parse_mz(game_data("OTCHLAN.EXE"))
     start = 0x1B4C * 16 + patch.base
     code = bytes(game.image[start:start + block.size])
     fields = set()
@@ -3622,7 +3622,7 @@ def test_partition_carves_use_only_shallow_string():
     from tpdecomp.unit_reconstruct import (
         _partition_frame_locals, sweep_frame_caps,
         sweep_string_op_depths)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     art, split, system_seg, labels, pre = analyse(data)
     mz = parse_mz(data)
     bounds = dict(mz.relocation_segment_ranges())

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import fx
+from helpers import corpus_bytes, fx
 from tpdecomp.cli import main
 from tpdecomp.stockunits import extract_tpl_units
 from tpdecomp.tpu import parse_tpu
@@ -27,6 +27,8 @@ def test_extract_tpl_units_splits_library():
         33504, 3888, 4272, 6320, 480]
     for name, _, blob in units:
         assert parse_tpu(blob).name == name
+        assert blob == corpus_bytes("TP701", "TURBO.TPL",
+                                    f"{name.upper()}.TPU")
 
 
 def test_extract_tpl_units_rejects_non_library():

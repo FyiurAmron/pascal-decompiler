@@ -9,9 +9,21 @@ import dosbox
 
 FIX = Path(__file__).parent / "fixtures"
 
+CORPUS = Path(__file__).parent.parent / "corpus"
+
 
 def fx(sub, name):
     return (FIX / sub / name).read_bytes()
+
+
+def corpus(*parts):
+    """Path to a file under corpus/ (the real-world binary collection)."""
+    return CORPUS.joinpath(*parts)
+
+
+def corpus_bytes(*parts):
+    """Raw bytes of a file under corpus/."""
+    return corpus(*parts).read_bytes()
 
 
 def _require_toolchain(version):
@@ -20,10 +32,17 @@ def _require_toolchain(version):
 
 
 def game_data(exe_name):
-    """Raw bytes of a sample game, flat or nested in its own directory."""
-    root = Path(__file__).parent
-    nested = root / exe_name.rsplit(".", 1)[0] / exe_name
-    return (nested if nested.exists() else root / exe_name).read_bytes()
+    """Raw bytes of a sample game: corpus/<STEM>/<EXE>, corpus/<EXE>,
+    else the unique corpus file of that name (MONSTRAM nests by family)."""
+    nested = CORPUS / exe_name.rsplit(".", 1)[0] / exe_name
+    if nested.exists():
+        return nested.read_bytes()
+    flat = CORPUS / exe_name
+    if flat.exists():
+        return flat.read_bytes()
+    hits = sorted(p for p in CORPUS.rglob(exe_name) if p.is_file())
+    assert len(hits) == 1, f"{exe_name}: {len(hits)} corpus hits"
+    return hits[0].read_bytes()
 
 
 def assert_byte_perfect(exe_name, tpu_dir=None):

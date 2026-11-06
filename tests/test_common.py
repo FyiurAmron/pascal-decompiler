@@ -23,7 +23,7 @@ from tpdecomp.reconstruct import (_BlockedByFarGoto, _Line, _asm_groups, _chunk_
                                   _pre_entry_listing, _split_chunks, analyse,
                                   normalized_body)
 from tpdecomp.tpu import (init_body_texts, parse_tpu, unit_body_texts)
-from helpers import fx, game_data
+from helpers import corpus, corpus_bytes, fx, game_data
 
 
 VERS = [("tp70", "7.0"), ("tp55", "5.5")]
@@ -1013,14 +1013,14 @@ def test_unit_span_census_reports_progress():
     BOMBKI's decoded units read whole too.
     """
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    data = game_data("BOMBKI.EXE")
     census: dict = {}
     reconstruct_bundle(data, "BOMBKI.EXE", census=census)
     assert census["TPD0F5D.PAS"][2] is None
     assert census["TPD0F5D.PAS"][0] == census["TPD0F5D.PAS"][1]
     assert census["TPD129D.PAS"][2] is None
     assert census["TPD129D.PAS"][0] == census["TPD129D.PAS"][1]
-    other = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    other = game_data("OTCHLAN.EXE")
     census = {}
     reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
     assert census["TPD0CFB.PAS"] == (1, 1, None)
@@ -1117,7 +1117,7 @@ def test_cli(tmp_path, capsys):
     assert "version=7.0" in capsys.readouterr().out
     assert main([str(p), "--only-main"]) == 0
     assert "program X;" in capsys.readouterr().out
-    p = Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE"
+    p = corpus("BOMBKI", "BOMBKI.EXE")
     out = tmp_path / "bombki.pas"
     assert main([str(p), "--only-main", "-o", str(out)]) == 0
     # The bundle's main file (one path, see cli._main_program_text).
@@ -1336,11 +1336,11 @@ def test_reindent_nests_without_touching_bytes():
 
 
 def test_detect_build_matches_sample_exes():
-    bombki = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    bombki = game_data("BOMBKI.EXE")
     assert stackcheck_offset(bombki) == 0x2CD
     assert shift_helper_form(bombki) == "7.01"
     assert detect_build(bombki) == "7.01"
-    otchlan = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    otchlan = game_data("OTCHLAN.EXE")
     assert stackcheck_offset(otchlan) == 0x530
     assert shift_helper_form(otchlan) is None
     assert detect_build(otchlan) is None
@@ -1601,7 +1601,7 @@ def test_far_names_name_system_calls():
     annotate far transfers and change no code.
     """
     from tpdecomp.tpu import SystemSymbols
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     plain = reconstruct(data, "OTCHLAN.EXE")
     assert "-- far transfer to System." not in plain
     syms = SystemSymbols({0x530: "SomeHelper"})
@@ -1738,7 +1738,7 @@ def test_probe_split_far_goto_pins_do_not_dissolve_with_spans(monkeypatch):
         return real_split(items, progress, block_extra, cap)
 
     monkeypatch.setattr(R, "_split_statements", boom)
-    data = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    data = game_data("BOMBKI.EXE")
     pre, body, _, _ = R._asm_groups_once(data)
     assert pre and len(body) == 1
     calls.clear()
@@ -6013,7 +6013,7 @@ def test_cli_force_extract_signatures(tmp_path):
     if cache_path().exists():
         cache_path().unlink()
     out = tmp_path / "bundle"
-    assert main([(Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").as_posix(),
+    assert main([corpus("BOMBKI", "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix(),
                  "--force-extract-signatures"]) == 0
     assert cache_path().exists()
@@ -6160,7 +6160,7 @@ def test_repeat_bool_far_end_shape():
     """
     from tpdecomp.disasm import disassemble, repeat_bool_far_end
     from tpdecomp.mz import parse_mz
-    data = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    data = game_data("BOMBKI.EXE")
     code = bytes(parse_mz(data).image[0x1BC4 * 16:0x1BC4 * 16 + 0x500])
     insns = disassemble(code, 0, set())
     pos = next(n for n, i in enumerate(insns) if i.addr == 0x498)
@@ -6246,13 +6246,13 @@ def test_stock_init_identifies_crt_units():
     from tpdecomp.stockunits import identify_stock_unit, stock_unit_inits
     if not stock_unit_inits():
         pytest.skip("no toolchains with stock TPUs installed")
-    data = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    data = game_data("BOMBKI.EXE")
     hits = identify_stock_unit(data, 0x1C0F)
     assert {hit.unit for hit in hits} == {"Crt"}
     assert {"7.0", "7.01"} <= {hit.build for hit in hits}
     assert identify_stock_unit(data, 0x0F5D) == []
     assert identify_stock_unit(data, 0x1BC4) == []
-    other = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    other = game_data("OTCHLAN.EXE")
     assert {hit.unit for hit in identify_stock_unit(other, 0x1B4C)} == {"Crt"}
     assert identify_stock_unit(other, 0x1CDD) == []
 
@@ -6373,7 +6373,7 @@ def test_bundle_progress_callback_reports_kinds(bombki_bundle):
     nothing about the emitted files.
     """
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    data = game_data("BOMBKI.EXE")
     seen = []
     first = bombki_bundle
     second = reconstruct_bundle(data, "BOMBKI.EXE", progress=seen.append)
@@ -6406,11 +6406,11 @@ def test_cli_project_dir_writes_bundle(tmp_path):
     from tpdecomp.cli import main
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.tpu import load_system_symbols
-    data = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    data = game_data("BOMBKI.EXE")
     bundle = reconstruct_bundle(data, "BOMBKI.EXE",
                                 far_names=load_system_symbols())
     out = tmp_path / "bundle"
-    assert main([(Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").as_posix(),
+    assert main([corpus("BOMBKI", "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix(), "--no-ledger"]) == 0
     on_disk = {path.name: (path.read_bytes() if path.suffix == ".OBJ"
                            else path.read_text())
@@ -6448,7 +6448,7 @@ def test_stock_patch_roundtrip(tmp_path):
                                      scan_stock_windows,
                                      stock_tpu_image,
                                      write_stock_patch)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     scans = [s for s in scan_stock_windows(data) if s.spans]
     assert len(scans) == 1 and scans[0].paragraph == 0x1B4C
     scan = scans[0]
@@ -6569,7 +6569,7 @@ def test_patch_cli_flags_and_refusal(tmp_path, capsys, monkeypatch):
     from tpdecomp import cli as _cli
     from tpdecomp import stockunits as _su
     from tpdecomp.stockunits import scan_stock_windows
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     scans = [s for s in scan_stock_windows(data) if s.spans]
     assert len(scans) == 1
     monkeypatch.setattr(_su, "stock_patches_dir",
@@ -6622,7 +6622,7 @@ def test_patch_cli_flags_and_refusal(tmp_path, capsys, monkeypatch):
         ["crt.tpu.1", "crt.tpu.patch.1"]
 
     p = tmp_path / "x.exe"
-    p.write_bytes((Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes())
+    p.write_bytes(game_data("BOMBKI.EXE"))
     with pytest.raises(SystemExit):
         _cli.main([str(p), "-p", str(tmp_path / "b"),
                    "--yes", "--no"])
@@ -6688,7 +6688,7 @@ def test_no_comments_render_is_code_identical(bombki_bundle):
     """
     from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import set_comments
-    data = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    data = game_data("BOMBKI.EXE")
     set_comments(False)
     try:
         plain = reconstruct_bundle(data, "BOMBKI.EXE")
@@ -6730,7 +6730,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     """
     from tpdecomp.cli import main
     out = tmp_path / "bundle"
-    assert main([(Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").as_posix(),
+    assert main([corpus("BOMBKI", "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix()]) == 0
     report = capsys.readouterr().err
     rows = {}
@@ -6775,7 +6775,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     # Byte-perfect: one screen line (no digests there) and both
     # digests in the project dir, one per file line.
     import hashlib
-    data = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    data = game_data("BOMBKI.EXE")
     digest = hashlib.sha256(data).hexdigest()
     assert "Decompiled byte-perfect." in report
     assert "SHA256" not in report
@@ -6800,7 +6800,7 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
     out.mkdir()
     stale = out / "byte-perfect.txt"
     stale.write_text("SHA256 EXE source: old\n", encoding="ascii")
-    assert main([(Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").as_posix(),
+    assert main([corpus("BOMBKI", "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix(), "--no-ledger"]) == 0
     assert not stale.exists()
     report = capsys.readouterr().err
@@ -7215,7 +7215,7 @@ def test_ledger_uses_tpu_row():
     from tpdecomp.ledger import build_ledger, tpu_shadowed
     from tpdecomp.mapfile import LinkMap
     from tpdecomp.mz import parse_mz
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     mz = parse_mz(data)
     side = ("unit _Crt1;\n{ patch Crt.1 }\n"
             "{ original paragraph 1B4Ch }\ninterface\n"
@@ -7648,7 +7648,7 @@ def test_stock_string_copy_append_cores():
 def test_scan_stock_windows_empty_for_stock_crt():
     """A fully stock Crt needs no per-procedure patch windows."""
     from tpdecomp.stockunits import scan_stock_windows
-    bombki = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    bombki = game_data("BOMBKI.EXE")
     assert scan_stock_windows(bombki) == []
 
 
@@ -8729,7 +8729,7 @@ def test_ledger_pairs_bundle_files_to_segments(bombki_bundle):
     from tpdecomp.mapfile import LinkMap
     from tpdecomp.mz import parse_mz
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    data = game_data("BOMBKI.EXE")
     bundle = bombki_bundle
     mz = parse_mz(data)
     paras = [start for start, _ in mz.relocation_segment_ranges()]
@@ -8804,7 +8804,7 @@ def test_ledger_marks_link_only_segments(bombki_bundle):
     from tpdecomp.mapfile import LinkMap
     from tpdecomp.mz import parse_mz
     from tpdecomp.project import reconstruct_bundle
-    data = (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    data = game_data("BOMBKI.EXE")
     bundle = bombki_bundle
     mz = parse_mz(data)
     paras = [start for start, _ in mz.relocation_segment_ranges()]
@@ -9649,7 +9649,7 @@ def test_tpu_units_match_bombki_segments(bombki_data):
     units = {p: (p * 16, p * 16 + s) for p, s in
              ((0x0F5D, 13312), (0x129D, 37488), (0x1BC4, 1200))}
     matches = match_tpu_units(bytes(mz.image), mz.reloc_linear(), units,
-                              Path(__file__).parent / "BOMBKI")
+                              corpus("BOMBKI"))
     assert matches[0x1BC4].unit_name == "MONSTRA"
     assert matches[0x0F5D].unit_name == "SWIAT"
     assert matches[0x129D].unit_name == "PRZEDM"
@@ -9678,7 +9678,7 @@ def test_tpu_names_apply_to_bombki_bundle(bombki_data, bombki_bundle):
     from tpdecomp.project import reconstruct_bundle
     assert "TPD129D.PAS" in bombki_bundle
     named = reconstruct_bundle(bombki_data, "BOMBKI.EXE",
-                               tpu_dir=Path(__file__).parent / "BOMBKI")
+                               tpu_dir=corpus("BOMBKI"))
     assert "PRZEDM.PAS" in named and "TPD129D.PAS" not in named
     assert "MONSTRA.PAS" in named and "SWIAT.PAS" in named
     assert named["PRZEDM.PAS"].startswith("{ TPU symbols from PRZEDM.TPU }\n")
@@ -9728,7 +9728,7 @@ def test_tpu_bundle_matches_tpu_layout(bombki_data):
     """
     from tpdecomp.project import reconstruct_bundle
     named = reconstruct_bundle(bombki_data, "BOMBKI.EXE",
-                               tpu_dir=Path(__file__).parent / "BOMBKI")
+                               tpu_dir=corpus("BOMBKI"))
     mon = named["MONSTRA.PAS"].splitlines()
     iface, impl = mon.index("interface"), mon.index("implementation")
     assert sum(1 for l in mon[iface:impl] if l == "var") == 3
@@ -9757,7 +9757,7 @@ def test_reconstruct_unit_splits_tpu_literals():
     decode as code (`adc byte ptr` garbage is gone).
     """
     from tpdecomp.tpu import reconstruct_unit
-    data = (Path(__file__).parent / "BOMBKI" / "MONSTRA.TPU").read_bytes()
+    data = corpus_bytes("BOMBKI", "MONSTRA.TPU")
     text = reconstruct_unit(data, "MONSTRA.TPU")
     assert "uses Crt;" in text
     assert text.count("\nvar\n") == 3

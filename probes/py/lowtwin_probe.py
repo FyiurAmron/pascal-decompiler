@@ -25,7 +25,7 @@ from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz
 from tpdecomp.unit_reconstruct import low_data_unit_source
 
-data = (ROOT / "tests" / "OTCHLAN.EXE").read_bytes()
+data = (ROOT / "corpus" / "OTCHLAN.EXE").read_bytes()
 mz0 = parse_mz(data)
 ds0 = max(mz0.reloc_targets()) * 16
 TABLES = {0: (68, 2), 0x2E: (45, 2), 0x5B: (15, 3)}

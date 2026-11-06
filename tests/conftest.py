@@ -6,6 +6,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import dosbox  # noqa: E402
 from samples import PROGRAMS, UNITS  # noqa: E402
+from helpers import game_data  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -18,7 +19,7 @@ def fixture_bytes():
 @pytest.fixture(scope="session")
 def bombki_data():
     """Raw BOMBKI.EXE bytes, read once per session."""
-    return (Path(__file__).parent / "BOMBKI" / "BOMBKI.EXE").read_bytes()
+    return game_data("BOMBKI.EXE")
 
 
 @pytest.fixture(scope="session")
@@ -59,7 +60,7 @@ def bombki_segments(bombki_data):
 @pytest.fixture(scope="session")
 def otchlan_data():
     """Raw OTCHLAN.EXE bytes, read once per session."""
-    return (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    return game_data("OTCHLAN.EXE")
 
 
 @pytest.fixture(scope="session")
@@ -86,7 +87,7 @@ def otchlan_segments(otchlan_data):
 @pytest.fixture(scope="session")
 def digiwarr_data():
     """Raw DIGIWARR.EXE bytes, read once per session."""
-    return (Path(__file__).parent / "DIGIWARR.EXE").read_bytes()
+    return game_data("DIGIWARR.EXE")
 
 
 @pytest.fixture(scope="session")

@@ -34,7 +34,7 @@ from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz
 from tpdecomp.unit_reconstruct import low_data_unit_source
 
-data = (ROOT / "tests" / "OTCHLAN.EXE").read_bytes()
+data = (ROOT / "corpus" / "OTCHLAN.EXE").read_bytes()
 mz0 = parse_mz(data)
 ds0 = max(mz0.reloc_targets()) * 16
 raw = bytes(mz0.image[ds0 + 2:ds0 + 0xC4])

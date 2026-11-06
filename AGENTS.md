@@ -40,7 +40,7 @@ instead, except when reproducing a direct quotation verbatim.
   user or kill unrelated pre-existing instances; orphaned/repeated instances
   can crash WSL.
 - Update `TODO.md` and the dated log as work is completed or priorities change.
-- Report `time de.py tests/BOMBKI/BOMBKI.EXE --only-main -o /tmp/x.pas` smoke-test time
+- Report `time de.py corpus/BOMBKI/BOMBKI.EXE --only-main -o /tmp/x.pas` smoke-test time
   with every commit that modifies codegen (baseline 2026-10-05:
   BOMBKI 13.0s, OTCHLAN 5.1s). Run test suites with `pytest -v`
   and CLI checks with `de.py --only-main -v` so phase timings are visible.

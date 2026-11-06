@@ -12,7 +12,7 @@ from tpdecomp.project import (reconstruct_bundle, workdir_files)
 from tpdecomp.reconstruct import frame_of
 from tpdecomp.segments import analyse_unit
 from tpdecomp.tpu import parse_tpu
-from helpers import _require_toolchain
+from helpers import _require_toolchain, game_data
 
 pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
 
@@ -31,7 +31,7 @@ def test_otchlan_bundle_links_split_units():
     (System's plus the 1B4C unit init from its init section).
     """
     _require_toolchain("7.01")
-    original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    original_data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
@@ -170,7 +170,7 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
     from tpdecomp.ledger import link_ledger_with_image
 
     monkeypatch.setattr(project, "_PER_OWNER_LINK", True)
-    data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
     assert "TPDLOW.PAS" in bundle
     src = bundle["TPD13ED.PAS"]
@@ -238,7 +238,7 @@ def test_library_carries_the_provided_crt_unit():
     """
     _require_toolchain("7.01")
     from tpdecomp.stockunits import _iter_tpus
-    original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    original_data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
     work = workdir_files(bundle, "7.01")
     assert "TURBO.TPL" in work
@@ -277,7 +277,7 @@ def test_linked_crt_carries_the_patched_code():
     from tpdecomp import tpu as _tpu
     from tpdecomp.ledger import origin_paragraph
     from tpdecomp.stockunits import parse_patch_file
-    original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    original_data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
     work = workdir_files(bundle, "7.01")
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
@@ -350,7 +350,7 @@ def test_otchlan_minted_tpu_links_standalone():
     so cross-build TPU equality is not pinned - EXE equality is.
     """
     _require_toolchain("7.01")
-    original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    original_data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
@@ -382,7 +382,7 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     """
     _require_toolchain("7.01")
     from tpdecomp.ledger import link_ledger
-    original_data = (Path(__file__).parent / "OTCHLAN.EXE").read_bytes()
+    original_data = game_data("OTCHLAN.EXE")
     bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
     rows, version, note, files = link_ledger(original_data, bundle)
     assert note is None, note

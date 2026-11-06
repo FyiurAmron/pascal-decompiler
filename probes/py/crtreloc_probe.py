@@ -33,7 +33,7 @@ from tpdecomp.stockunits import (scan_stock_windows, stock_tpu_image,
 SRC = "program CR;\nuses Crt;\nbegin\n  Delay(1);\n  ClrScr;\nend.\n"
 
 if __name__ == "__main__":
-    game = Path("tests/OTCHLAN.EXE").read_bytes()
+    game = Path("corpus/OTCHLAN.EXE").read_bytes()
     scan = [s for s in scan_stock_windows(game) if s.spans][0]
     stock, source, sha, off = stock_tpu_image(scan.unit, scan.builds[0])
     patch, _, new_tpu = build_patch_record(scan, stock, source, sha, off)

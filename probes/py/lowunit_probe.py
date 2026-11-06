@@ -25,7 +25,7 @@ from tpdecomp.unit_reconstruct import low_data_unit_source
 
 TABLES = {0x0000: (98, 2), 0x002E: (75, 2), 0x005B: (35, 3)}
 
-data = (ROOT / "tests" / "OTCHLAN.EXE").read_bytes()
+data = (ROOT / "corpus" / "OTCHLAN.EXE").read_bytes()
 original = parse_mz(data)
 ds_base = max(original.reloc_targets()) * 16
 raw = original.image[ds_base + 2:ds_base + 0xC4]

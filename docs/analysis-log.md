@@ -9811,3 +9811,11 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   toolbox verb (--extract-tpl DIR): 5 units verified by
   re-parse-plus-name match (System 0x0, Overlay 0x82E0, Crt
   0x9210, Dos 0xA2C0, Printer 0xBB70).
+- Tests repointed at corpus/ 2026-11-06: real-world binaries moved
+  from tests/ to corpus/ (BOMBKI dir, flat OTCHLAN/DIGIWARR, split
+  TP70/TP701 TPL units). tests/helpers.py now owns access
+  (corpus()/corpus_bytes(), game_data rooted at corpus/ with a
+  unique-filename fallback for family-nested MONSTRAM); all test
+  modules, conftest fixtures and five probes read through it.
+  The TPL split test cross-checks slices against the corpus TP701
+  units byte for byte. Fast suite 497 passed.
