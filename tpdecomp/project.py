@@ -1616,6 +1616,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
                        patch_dirs=None,
+                       tpu_dir=None,
                        census: Optional[Dict[str, Tuple[int, int,
                                                         Optional[str]]]] = None,
                        _no_carve: bool = False,
@@ -2878,7 +2879,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 patch_dirs=patch_dirs, census=census, _no_carve=True,
                 _carry_partial=partial_sources,
                 _carry_parked_reason=parked_reason,
-                rtl_unsafe=rtl_unsafe)
+                rtl_unsafe=rtl_unsafe, tpu_dir=tpu_dir)
         if carve_probe and var_carve is not None:
             if progress is not None:
                 if var_carve.legacy:
@@ -3477,6 +3478,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         kind_names = sorted({kinds.get(para, "?") for para in segment_bounds})
         progress(f"bundle: {len(code_units)} units "
                  f"({', '.join(kind_names)}), {len(files)} files")
+    if tpu_dir is not None:
+        from .tpunames import apply_tpu_names
+        files, renamed = apply_tpu_names(
+            files, code_units, mz.image, mz.reloc_linear(),
+            segment_bounds, tpu_dir, progress=progress)
+        if renamed and census is not None:
+            for old, new in renamed.items():
+                if old in census:
+                    census[new] = census.pop(old)
     return files
 
 
@@ -3521,6 +3531,7 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
                           far_names=None,
                           progress: Optional[Callable[[str], None]] = None,
                           patch_dirs=None,
+                          tpu_dir=None,
                           census: Optional[Dict[str, Tuple[int, int,
                                                            Optional[str]]]] = None,
                           max_rounds: int = 8):
@@ -3546,7 +3557,7 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
             data, name, far_names=far_names,
             progress=progress if first else None,
             patch_dirs=patch_dirs, census=census,
-            rtl_unsafe=frozenset(unsafe))
+            rtl_unsafe=frozenset(unsafe), tpu_dir=tpu_dir)
         rows, version, note, files, exe = link_ledger_with_image(
             data, files, progress=progress if first else None)
         if rows is None or exe is None:

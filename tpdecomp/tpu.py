@@ -115,6 +115,35 @@ class DataBlock:
     in_interface: bool
 
 
+#: Global variable type tags (probe T1): predefined types tag identically
+#: in every TPU as (TPC name, bytes); any other tag is a per-TPU slot for
+#: an instantiated type (string[N], array, record, ...), sized by allocation.
+TAG_KINDS: Dict[int, Tuple[str, int]] = {
+    0x02: ("ShortInt", 1),
+    0x16: ("Byte", 1),
+    0x72: ("Boolean", 1),
+    0xCE: ("Char", 1),
+    0x2A: ("Integer", 2),
+    0x3E: ("Word", 2),
+    0x52: ("LongInt", 4),
+    0xAE: ("Pointer", 4),
+    0xFA: ("Real", 6),
+    0x8A: ("file", 128),
+    0x96: ("Text", 256),
+}
+
+
+@dataclass
+class VarSym:
+    name: str
+    block: int                       # var block-array index
+    offset: int                      # byte offset inside the block
+    size: int                        # bytes, tag-fixed else tiled
+    in_interface: bool
+    kind: str                        # TPC type name, "" for TPU-local slots
+    tag: int                         # raw type tag byte
+
+
 @dataclass
 class Tpu:
     version: str
@@ -128,6 +157,7 @@ class Tpu:
     code_offset: int
     const_blocks: List[DataBlock] = field(default_factory=list)
     var_blocks: List[DataBlock] = field(default_factory=list)
+    vars: List[VarSym] = field(default_factory=list)
     public_offsets: Dict[int, str] = field(default_factory=dict)
 
     @property
@@ -254,7 +284,9 @@ def parse_tpu(data: bytes) -> Tpu:
         size, owner = _r16(data, o + 2), _r16(data, o + 6)
         t.var_blocks.append(DataBlock(owner_name(owner, f"Var{k}"), size, b"", owner in iface))
     # Global variables / typed constants: var_info = flags:u8 offset:u16 in_unit:u16 ... where
-    # in_unit is the byte offset of the owning record in the var/const block array.
+    # in_unit is the byte offset of the owning record in the var/const block array. One block
+    # record holds every variable of one declaration, each symbol carrying its own offset.
+    syms = []
     for off, typ, name, info in objs:
         if typ != VAR_ID[v] or data[info] & ~1:
             continue
@@ -262,6 +294,34 @@ def parse_tpu(data: bytes) -> Tpu:
         blocks_ = t.const_blocks if data[info] & 1 else t.var_blocks
         if idx < len(blocks_):
             blocks_[idx].name, blocks_[idx].in_interface = name, off in iface
+        if not data[info] & 1 and idx < len(t.var_blocks):
+            tag = data[info + 7] if v == "7.0" else None
+            syms.append((idx, _r16(data, info + 1), name, off in iface, tag))
+    per: Dict[int, list] = {}
+    for idx, at, name, iface_, tag in syms:
+        per.setdefault(idx, []).append((at, name, iface_, tag))
+    for idx, members in per.items():
+        members.sort()
+        size = t.var_blocks[idx].size
+        if not members or members[0][0] != 0:
+            continue
+        spans = []
+        ok = True
+        for (at, name, iface_, tag), nxt in zip(
+                members, [m[0] for m in members[1:]] + [size]):
+            fixed = TAG_KINDS.get(tag) if tag is not None else None
+            vsz = fixed[1] if fixed is not None else nxt - at
+            if vsz <= 0 or at + vsz > nxt:
+                ok = False
+                break
+            kind = fixed[0] if fixed is not None else ""
+            spans.append((at, vsz, name, kind, tag if tag is not None else 0,
+                          iface_))
+        if not ok:
+            continue
+        for at, vsz, name, kind, tag, iface_ in spans:
+            t.vars.append(VarSym(name, idx, at, vsz, iface_, kind, tag))
+    t.vars.sort(key=lambda s: (s.block, s.offset))
     t.name = _own_name(data, hdr)
     return t
 
@@ -526,6 +586,42 @@ def _array_decl(v: DataBlock) -> str:
     return f"{v.name}: array[0..{v.size - 1}] of byte"
 
 
+def _sliced_block(t: Tpu, p: ProcSym) -> Tuple[Optional[Block], int]:
+    """Code-only slice of a proc's block plus its literal prefix length.
+
+    Each code block holds one procedure's string literals first,
+    then its code at the entry offset; disassembling from zero
+    decodes literals as garbage. Returns (sliced block or None,
+    literal length).
+    """
+    e = t.entries[p.entry]
+    if e.block is None:
+        return None, 0
+    b = t.blocks[e.block]
+    if e.offset > len(b.code):
+        return None, len(b.code)
+    relocs = [Reloc(r.unit_num, r.rtype, r.rblock, r.roffset,
+                    r.offset - e.offset)
+              for r in b.relocs if r.offset >= e.offset]
+    return (Block(b.index, len(b.code) - e.offset,
+                  b.code[e.offset:], relocs, b.owner), e.offset)
+
+
+def _var_type_text(size: int, kind: str) -> str:
+    """True-typed declaration for a TPU variable group.
+
+    Predefined kinds spell as-is; 256-byte slots spell `string`
+    (open string, 256 bytes like string[255]); anything else
+    falls back to a byte array.
+    """
+    if kind in ("ShortInt", "Byte", "Char", "Boolean", "Word",
+                "Integer", "LongInt", "Real", "Pointer", "file", "Text"):
+        return kind
+    if size == 256:
+        return "string"
+    return f"array[0..{size - 1}] of Byte"
+
+
 def reconstruct_unit(data: bytes, name: str) -> str:
     t = parse_tpu(data)
     prof = PROFILES[t.version]
@@ -537,16 +633,29 @@ def reconstruct_unit(data: bytes, name: str) -> str:
     saw_check = saw_frame = False
     # Bodies appear in code order (= source order); entry numbers follow declaration order.
     for p in sorted((p for p in t.procs if t.block_of(p)), key=lambda p: t.block_of(p).index):
-        b = t.block_of(p)
+        sb, litlen = _sliced_block(t, p)
+        if sb is None:
+            continue
         frame = not (t.version == "7.0" and p.assembler)
-        items, hf, hc = body_items(t, b, frame)
+        items, hf, hc = body_items(t, sb, frame)
         saw_frame |= hf
         saw_check |= hc
-        rendered.append((p, items, hf))
+        rendered.append((p, items, hf, litlen))
     init = t.init_block()
     init_items = None
+    init_litlen = 0
     if init is not None:
-        init_items, hf, hc = body_items(t, init, True)
+        e0 = t.entries[0]
+        if e0.block is not None and e0.offset <= len(init.code):
+            relocs = [Reloc(r.unit_num, r.rtype, r.rblock, r.roffset,
+                            r.offset - e0.offset)
+                      for r in init.relocs if r.offset >= e0.offset]
+            sib = Block(init.index, len(init.code) - e0.offset,
+                        init.code[e0.offset:], relocs, init.owner)
+            init_litlen = e0.offset
+        else:
+            sib = init
+        init_items, hf, hc = body_items(t, sib, True)
         saw_frame |= hf
         saw_check |= hc
     # 286 codegen is a recovered fact of the unit's own frames
@@ -569,18 +678,45 @@ def reconstruct_unit(data: bytes, name: str) -> str:
         out.append("{$G+}")
     if saw_frame and not saw_check:
         out.append("{$S-}")
-    if t.version == "5.5" and any(not hf for _, _, hf in rendered):
+    if t.version == "5.5" and any(not hf for _, _, hf, _ in rendered):
         out.append("{ WARNING: frameless routine in a TP 5.5 unit: no `assembler` keyword, output is approximate }")
     out += [f"unit {uname};", "interface"]
-    ivars = [v for v in t.var_blocks if v.in_interface]
-    if ivars:
-        out.append("var")
-        out += [f"  {_array_decl(v)};" for v in ivars]
-    out += [f"procedure {p.name};" for p in t.procs if p.in_interface and t.block_of(p)]
+    used = [nm for _, nm in sorted(t.units.items())
+            if nm.lower() not in (uname.lower(), "system")]
+    if used:
+        out.append(f"uses {', '.join(used)};")
+    by_block: Dict[int, List[VarSym]] = {}
+    for v in t.vars:
+        by_block.setdefault(v.block, []).append(v)
+    for idx, vb in enumerate(t.var_blocks):
+        if not vb.in_interface:
+            continue
+        members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
+        if members and sum(v.size for v in members) == vb.size \
+                and len({(v.size, v.kind) for v in members}) == 1:
+            size, kind = members[0].size, members[0].kind
+            names = ", ".join(v.name for v in members)
+            out.append("var")
+            out.append(f"  {names}: {_var_type_text(size, kind)};")
+        else:
+            out.append("var")
+            out.append(f"  {_array_decl(vb)};")
+    out += [f"procedure {p.name};"
+            for p in t.procs if p.in_interface and t.block_of(p)]
     out.append("implementation")
-    if any(not v.in_interface for v in t.var_blocks):
-        out.append("var")
-        out += [f"  {_array_decl(v)};" for v in t.var_blocks if not v.in_interface]
+    for idx, vb in enumerate(t.var_blocks):
+        if vb.in_interface:
+            continue
+        members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
+        if members and sum(v.size for v in members) == vb.size \
+                and len({(v.size, v.kind) for v in members}) == 1:
+            size, kind = members[0].size, members[0].kind
+            names = ", ".join(v.name for v in members)
+            out.append("var")
+            out.append(f"  {names}: {_var_type_text(size, kind)};")
+        else:
+            out.append("var")
+            out.append(f"  {_array_decl(vb)};")
     if t.const_blocks:
         out.append("const")
         out += [f"  {c.name}: array[0..{c.size - 1}] of byte = ({','.join(str(b) for b in c.data)});"
@@ -591,10 +727,14 @@ def reconstruct_unit(data: bytes, name: str) -> str:
     # Routines only visible in the implementation get a forward declaration so order never matters.
     for p in fwd:
         out.append(f"procedure {p.name}; forward;")
-    for p, items, hf in rendered:
+    for p, items, hf, litlen in rendered:
         out.append("")
-        note = f"{{ entry {p.entry}" + (f", {p.num_args} argument(s) NOT recovered" if p.num_args else "") + " }"
+        note = f"{{ entry {p.entry}" + (f", {p.num_args} argument(s) NOT recovered" if p.num_args else "") \
+            + (f", {litlen} literal byte(s) before code" if litlen else "") + " }"
         out.append(note)
+        if litlen:
+            out.append(f"{{ string literals ({litlen} bytes) need Pascal conversion; "
+                      "verbatim bytes need a TPU-aware row (future work) }")
         if hf or t.version == "5.5":
             out.append(f"procedure {p.name};")
             out.append("begin")
@@ -606,6 +746,8 @@ def reconstruct_unit(data: bytes, name: str) -> str:
     out.append("")
     if init_items:
         out.append("begin")
+        if init_litlen:
+            out.append(f"  {{ {init_litlen} literal byte(s) before init code }}")
         out += _render_items(t, init_items, prof.dialect, "  ")
     out.append("end.")
     return "\n".join(out) + "\n"

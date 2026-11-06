@@ -74,11 +74,17 @@ No explanations, finished items or narration shall be placed here.
   extending the stockunits reader; stock names already fingerprint, and EXE-only
   customs keep placeholders, which move no bytes.
 
-### 4. Full TPU unit support
+### 4. TPU decompilation
 
-- Use the provided BOMBKI TPUs (tests/BOMBKI/) to name symbols in decompiled
-  files: match each TPU to its EXE unit, then carry its unit name, interface
-  declarations, and public symbol names into the emitted sources.
+- Spell multi-dependency interface uses per TPU symbol case and order
+  (PRZEDM monstra/dos/crt, SWIAT przedm/monstra/crt, all lowercase
+  interface with unused units kept); MONSTRA single uses already lands.
+- Convert standalone TPU proc bodies to Pascal with their literal
+  prefixes as string literals (standalone path splits literals and
+  groups vars; bodies stay asm).
+- Place plik (PRZEDM Text, unreferenced) and SMIERC (dead near proc)
+  from TPU ground truth so recompiled PRZEDM matches all 15 var blocks
+  and 34 procs; MONSTRA already matches all _shape fields.
 
 ## Future work (parked)
 

@@ -14,7 +14,7 @@ from .config import apply_config, load_config
 from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
 from .ledger import (doc_only_name, link_ledger_with_image, stdlib_shim,
-                     unit_stock_marker)
+                     tpu_symbols_source, unit_stock_marker)
 from .project import (build_verified_bundle, main_program_file,
                       reconstruct_bundle)
 from .reconstruct import code_ratio, reconstruct
@@ -30,6 +30,8 @@ _STEP_HUE_INDEX = 6
 _NUMBER_HUE_INDEX = 2
 _CLEAN_HUE_INDEX = 4
 _BLOCKED_HUE_INDEX = 0
+#: Provided-TPU rows paint whole-row cyan (the step hue).
+_TPU_HUE_INDEX = 6
 
 #: ANSI reset / bright white / dim gray (the achromatic specials;
 #: hues go through _hue_esc).
@@ -193,7 +195,8 @@ def _bundle_table(files, rows, color: bool = False,
     grading claim. The System shim's reloc cell inverts the
     usual rule - green at x/0, red at x/non-zero - and the
     implicit System's link-only row carries no reloc tally at
-    all.
+    all. Linked TPU files and duplicated TPU-unit segments
+    paint entirely cyan.
     """
     from .ledger import tpu_shadowed
     names = sorted(fn for fn in files
@@ -296,6 +299,18 @@ def _bundle_table(files, rows, color: bool = False,
                 line += "  " + _white(marker)
             lines.append(line)
             continue
+        if color and _cyan_row(filename):
+            # Binary-backed row: paint every cell (and the
+            # marker) cyan instead of per-cell grades.
+            painted = [_hue_text(cell.ljust(widths[pos]) if pos == 0
+                                 else cell.rjust(widths[pos]),
+                                 _TPU_HUE_INDEX)
+                       for pos, cell in enumerate(cells)]
+            line = "  " + "  ".join(painted)
+            if marker:
+                line += "  " + _hue_text(marker, _TPU_HUE_INDEX)
+            lines.append(line)
+            continue
         painted = []
         for pos, cell in enumerate(cells):
             padded = cell.ljust(widths[pos]) if pos == 0 \
@@ -332,7 +347,8 @@ def _bundle_table(files, rows, color: bool = False,
                 if hit is not None and hit[0] == hit[1]:
                     painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
                     continue
-            elif pos == 3 and cell == "100.0" and not marker:
+            elif pos == 3 and cell == "100.0" \
+                    and not marker.startswith("[PAS+OBJ"):
                 painted.append(_hue_text(padded, _CLEAN_HUE_INDEX))
                 continue
             elif pos == 3 and cell not in ("100.0", "-"):
@@ -432,6 +448,11 @@ def _white_row(files, row, filename: str) -> bool:
             and filename.lower() == "system")
 
 
+def _cyan_row(filename: str) -> bool:
+    """TPU rows paint whole-row cyan (linked binary units)."""
+    return filename.endswith(".TPU")
+
+
 def _size_is_red(row) -> bool:
     """Size cell paints red: orig known and links different."""
     return (row is not None and row.orig_size is not None
@@ -490,6 +511,8 @@ def _object_marker(files, filename: str) -> str:
     but pinned, `??` partial - see ledger.unit_stock_marker).
     Minted unit TPUs grade their recorded patch instead
     (`[TPU == Base.N patch]` from the side-artifact tag).
+    Units named from a provided TPU note `[symbol names
+    from TPU]`.
     """
     from .ledger import patch_tag_name, tpu_side_text
     if filename.endswith(".TPU") and isinstance(files.get(filename), bytes):
@@ -505,6 +528,10 @@ def _object_marker(files, filename: str) -> str:
         if name is not None:
             return f"[PAS+OBJ == {name} equiv]"
         return unit_stock_marker(files[filename])
+    text = files.get(filename)
+    if filename.endswith(".PAS") and isinstance(text, str) \
+            and tpu_symbols_source(text) is not None:
+        return "[symbol names from TPU]"
     return ""
 
 
@@ -687,12 +714,15 @@ def main(argv=None) -> int:
                 rows, version, note = None, None, None
                 linked_exe = None
                 files = reconstruct_bundle(data, a.input, far_names=symbols,
-                                           progress=log, census=unit_census)
+                                           progress=log, census=unit_census,
+                                           tpu_dir=os.path.dirname(
+                                               os.path.abspath(a.input)))
             else:
                 (rows, version, note, files, linked_exe,
                  report) = build_verified_bundle(
                      data, a.input, far_names=symbols,
-                     progress=log, census=unit_census)
+                     progress=log, census=unit_census,
+                     tpu_dir=os.path.dirname(os.path.abspath(a.input)))
                 if rows is not None:
                     diffs = sum(row.content_diffs or 0 for row in rows)
                     log(f"  ledger: {len(rows)} files, {diffs} diffs")

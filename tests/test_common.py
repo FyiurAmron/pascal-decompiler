@@ -729,7 +729,8 @@ def test_unit_data_declarations(sub, ver):
     assert [(v.name.lower(), v.size, v.in_interface) for v in t.var_blocks] == [("gv", 2, True)]
     assert [(c.name.lower(), c.data) for c in t.const_blocks] == [("tc", bytes([1, 2, 3, 4]))]
     text = reconstruct(fx(sub, "UNIT3.TPU"), "UNIT3.TPU").lower()
-    assert "gv: array[0..1] of byte;" in text and "tc: array[0..3] of byte = (1,2,3,4);" in text
+    gv = "gv: word;" if ver == "7.0" else "gv: array[0..1] of byte;"
+    assert gv in text and "tc: array[0..3] of byte = (1,2,3,4);" in text
 
 
 @pytest.mark.parametrize("sub,ver", VERS)
@@ -6844,6 +6845,46 @@ def test_bundle_table_filename_grades_cells_and_source(capsys):
     assert f"{yellow}P.PAS" in err
 
 
+def test_bundle_table_paints_tpu_rows_cyan(capsys):
+    """TPU rows paint whole-row cyan; TPU-named PAS rows mark only.
+
+    The provenance note on a PAS unit adds a `[symbol names from
+    TPU]` marker without touching its per-cell grades.
+    """
+    from tpdecomp.cli import (_bundle_table, _hue_esc, _TPU_HUE_INDEX,
+                              _CLEAN_HUE_INDEX)
+    from tpdecomp.ledger import LedgerRow
+    files = {
+        "U.TPU": b"\x00\x01",
+        "V.PAS": "{ TPU symbols from V.TPU }\nbegin\nend.\n",
+        "W.PAS": "begin\nend.\n",
+    }
+    rows = [LedgerRow("U.TPU", 10, 10, 0, 0, 1, 1),
+            LedgerRow("V.PAS", 10, 10, 0, 0, 1, 1),
+            LedgerRow("W.PAS", 10, 10, 0, 0, 1, 1),
+            LedgerRow("V.TPU", 10, 10, 0, 0, 1, 1),
+            LedgerRow("SYSX", None, 10, 0, None, None, None)]
+    _bundle_table(files, rows, color=True)
+    err = capsys.readouterr().err
+    cyan = _hue_esc(_TPU_HUE_INDEX)
+    assert cyan == "\x1b[38;2;0;255;255m"
+    assert f"{cyan}U.TPU" in err
+    line = next(ln for ln in err.splitlines() if "U.TPU" in ln)
+    codes = set(re.findall(r"\x1b\[38;2;\d+;\d+;\d+m", line))
+    assert codes == {cyan}
+    assert line.count(cyan) >= 9
+    dup = next(ln for ln in err.splitlines() if f"{cyan}V.TPU" in ln)
+    assert set(re.findall(r"\x1b\[38;2;\d+;\d+;\d+m", dup)) == {cyan}
+    lone = next(ln for ln in err.splitlines() if "SYSX" in ln)
+    assert cyan not in lone
+    vline = next(ln for ln in err.splitlines() if "V.PAS" in ln)
+    assert cyan not in vline
+    assert "[symbol names from TPU]" in vline
+    green = _hue_esc(_CLEAN_HUE_INDEX)
+    assert f"{green}V.PAS" in vline
+    assert f"{green}100.0" in vline
+
+
 def test_stdlib_shim_classification():
     """Stub grading: doc-only demoted, kept linked, patched real."""
     from tpdecomp.ledger import stdlib_shim
@@ -6871,6 +6912,14 @@ def test_stdlib_shim_classification():
                "procedure ClrScr; external;\nend.\n")
     assert stdlib_shim(patched) is None
     assert stdlib_shim("unit X;\ninterface\nend.\n") is None
+
+
+def test_tpu_symbols_source():
+    """Provenance note names the provided TPU behind a unit's names."""
+    from tpdecomp.ledger import tpu_symbols_source
+    assert tpu_symbols_source("{ TPU symbols from PRZEDM.TPU }\n"
+                              "unit PRZEDM;\n") == "PRZEDM.TPU"
+    assert tpu_symbols_source("unit X;\ninterface\nend.\n") is None
 
 
 def test_bundle_table_grades_stdlib_shims(capsys):
@@ -9585,3 +9634,133 @@ def test_ledger_explicit_toolchains_win(monkeypatch):
     """An explicit toolchain order overrides the detected build."""
     assert _ledger_version(monkeypatch, "DIGIWARR.EXE",
                            toolchains=("7.01",)) == "7.01"
+
+
+def test_tpu_units_match_bombki_segments(bombki_data):
+    """Provided TPUs identify their EXE segments by masked code bytes.
+
+    MONSTRA and SWIAT match whole; PRZEDM matches all but its SMIERC
+    block (block 3), dead TPU code the link drops (probe D1).
+    """
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.tpunames import match_tpu_units
+    mz = parse_mz(bombki_data)
+    #  Ledger-pinned unit extents (paras and linked code sizes).
+    units = {p: (p * 16, p * 16 + s) for p, s in
+             ((0x0F5D, 13312), (0x129D, 37488), (0x1BC4, 1200))}
+    matches = match_tpu_units(bytes(mz.image), mz.reloc_linear(), units,
+                              Path(__file__).parent / "BOMBKI")
+    assert matches[0x1BC4].unit_name == "MONSTRA"
+    assert matches[0x0F5D].unit_name == "SWIAT"
+    assert matches[0x129D].unit_name == "PRZEDM"
+    assert matches[0x1BC4].coverage == 1.0
+    assert matches[0x0F5D].coverage == 1.0
+    assert matches[0x129D].coverage > 0.98
+    assert 3 not in matches[0x129D].hits
+    assert len(matches[0x129D].hits) == 33
+    assert len(matches[0x129D].tpu.vars) == 129
+    assert len(matches[0x1BC4].tpu.vars) == 21
+    assert len(matches[0x0F5D].tpu.vars) == 0
+    by_name = {s.name: s for s in matches[0x129D].tpu.vars}
+    assert (by_name["DUNQ"].size, by_name["DUNQ"].kind) == (1, "ShortInt")
+    assert (by_name["plik"].size, by_name["plik"].kind) == (256, "Text")
+    assert by_name["JAKABRON"].size == 256
+
+
+def test_tpu_names_apply_to_bombki_bundle(bombki_data, bombki_bundle):
+    """A tpu_dir renames units, procedures, and globals from matched TPUs.
+
+    Units take TPU names (files, headers, uses entries); procedures
+    take the names of TPU entries at their offsets; globals take the
+    names of TPU variables at their addresses. Unmatched code
+    (SMIERC) applies nothing, and the default bundle stays unnamed.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    assert "TPD129D.PAS" in bombki_bundle
+    named = reconstruct_bundle(bombki_data, "BOMBKI.EXE",
+                               tpu_dir=Path(__file__).parent / "BOMBKI")
+    assert "PRZEDM.PAS" in named and "TPD129D.PAS" not in named
+    assert "MONSTRA.PAS" in named and "SWIAT.PAS" in named
+    assert named["PRZEDM.PAS"].startswith("{ TPU symbols from PRZEDM.TPU }\n")
+    assert named["MONSTRA.PAS"].startswith("{ TPU symbols from MONSTRA.TPU }\n")
+    assert named["SWIAT.PAS"].startswith("{ TPU symbols from SWIAT.TPU }\n")
+    assert "TPU symbols" not in named["BOMBKI.PAS"]
+    assert "{ original paragraph 129Dh }" in named["PRZEDM.PAS"]
+    assert "{ original paragraph 1BC4h }" in named["MONSTRA.PAS"]
+    assert "{ original paragraph 0F5Dh }" in named["SWIAT.PAS"]
+    text = named["PRZEDM.PAS"]
+    assert "unit PRZEDM;" in text
+    assert "procedure TRAIN;" in text
+    assert "P07B5" not in text
+    assert "procedure SMIERC" not in text
+    assert "unit MONSTRA;" in named["MONSTRA.PAS"]
+    assert "procedure WSTEP;" in named["MONSTRA.PAS"]
+    assert "  PIESEK: Integer;" in named["MONSTRA.PAS"]
+    assert "  GRUBAS: Integer;" in named["MONSTRA.PAS"]
+    assert "SILNY: Integer;" in named["MONSTRA.PAS"]
+    assert "G0664" not in named["MONSTRA.PAS"]
+    assert "  MMIECZ: Integer;" in named["PRZEDM.PAS"]
+    assert "  wpisz: string;" in named["PRZEDM.PAS"]
+    assert "G0564" not in named["PRZEDM.PAS"]
+    assert "  JAKABRON: string;" in named["PRZEDM.PAS"]
+    assert "  JAKATAR: string;" in named["PRZEDM.PAS"]
+    assert "F0364" not in named["PRZEDM.PAS"]
+    assert "  DUNQ: ShortInt;" in named["PRZEDM.PAS"]
+    assert "B0262" not in named["PRZEDM.PAS"]
+    main = named["BOMBKI.PAS"]
+    assert "PRZEDM" in main and "TPD129D" not in main
+    assert re.search(r"\bPIESEK\b", main)
+    assert "G0664" not in main
+    assert re.search(r"\bGRUBAS\b", main)
+    assert "G067C" not in main
+
+
+def test_tpu_bundle_matches_tpu_layout(bombki_data):
+    """A tpu_dir splits vars, orders procs, and spells uses per TPU.
+
+    Interface var sections split per TPU var block (MONSTRA 3,
+    PRZEDM 14 without unplaced plik, SWIAT none); interface
+    procedures order per TPU entry order (SWIAT POKOJ0 first,
+    PRZEDM BRANIE first with impl-only KTO/TARCZA/KASETAZYSK
+    promoted); MONSTRA's single uses moves to `interface uses
+    crt;` with the TPU's case. Layout never moves: declaration
+    order and DS comments stay identical.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    named = reconstruct_bundle(bombki_data, "BOMBKI.EXE",
+                               tpu_dir=Path(__file__).parent / "BOMBKI")
+    mon = named["MONSTRA.PAS"].splitlines()
+    iface, impl = mon.index("interface"), mon.index("implementation")
+    assert sum(1 for l in mon[iface:impl] if l == "var") == 3
+    assert "uses crt;" in mon[iface:impl]
+    assert not any(l.startswith("uses ") for l in mon[impl:])
+    przed = named["PRZEDM.PAS"].splitlines()
+    iface, impl = przed.index("interface"), przed.index("implementation")
+    assert sum(1 for l in przed[iface:impl] if l == "var") == 14
+    procs = [l[10:-1] for l in przed[iface:impl]
+             if l.startswith("procedure ")]
+    assert procs[:3] == ["BRANIE", "UZYWANIE", "PIERDOLY"]
+    assert len(procs) == 33
+    assert "TARCZA" in procs and "KTO" in procs
+    swiat = named["SWIAT.PAS"].splitlines()
+    iface, impl = swiat.index("interface"), swiat.index("implementation")
+    sprocs = [l[10:-1] for l in swiat[iface:impl]
+              if l.startswith("procedure ")]
+    assert sprocs[:2] == ["POKOJ0", "POKOJ1"]
+
+
+def test_reconstruct_unit_splits_tpu_literals():
+    """Standalone TPU output groups vars and skips literal bytes.
+
+    MONSTRA decompiles with uses, three true-typed var sections,
+    and a WSTEP noting its 555 literal bytes; no literal bytes
+    decode as code (`adc byte ptr` garbage is gone).
+    """
+    from tpdecomp.tpu import reconstruct_unit
+    data = (Path(__file__).parent / "BOMBKI" / "MONSTRA.TPU").read_bytes()
+    text = reconstruct_unit(data, "MONSTRA.TPU")
+    assert "uses Crt;" in text
+    assert text.count("\nvar\n") == 3
+    assert "MAXE, JAMNIK" in text and ": Integer;" in text
+    assert "555 literal byte(s) before code" in text
+    assert "adc byte ptr" not in text

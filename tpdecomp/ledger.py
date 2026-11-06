@@ -50,6 +50,8 @@ def origin_paragraph(contents: str) -> Optional[int]:
 _STDLIB_EQUIV = re.compile(r"documentation only: stdlib (\w+) equivalent")
 #: Doc-only note for the System unit (the system kind's only member).
 _SYSTEM_EQUIV = "documentation only: System unit equivalent"
+#: Provenance note atop units named from a provided TPU (see tpunames).
+_TPU_SYMBOLS_NOTE = re.compile(r"\{\s*TPU symbols from (\S+)\s*\}")
 #: Linked System-kind note: kept verbatim, never decoded.
 _SYSTEM_KEPT = ("System unit segment: binary object "
                "kept for linking, never decoded")
@@ -167,6 +169,12 @@ def doc_only_name(contents: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def tpu_symbols_source(contents: str) -> Optional[str]:
+    """Provided TPU file behind a unit's names, else None."""
+    match = _TPU_SYMBOLS_NOTE.search(contents)
+    return match.group(1) if match else None
+
+
 def stdlib_shim(contents: str) -> Optional[Tuple[str, bool]]:
     """(library, demoted) for a standard-library equivalence stub.
 
@@ -239,6 +247,9 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
     segment - origin paragraph and patch tag read off its
     side-artifact wrapper - while the underscore PAS beside
     it is skipped like .OBJ files (audit only, never a row).
+    A linked segment claimed by a TPU-named PAS unit lists a
+    second TPU-named row with the same comparison (the TPU
+    row the table paints cyan).
     """
     orig_mz = parse_mz(data)
     new_mz = parse_mz(exe)
@@ -251,6 +262,22 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
         by_name.setdefault(segname.lower(), para)
     rows: List[LedgerRow] = []
     seen_link = set()
+    claims: Dict[int, Tuple[int, str]] = {}
+
+    def paired_row(orig_para: int, link_para: int, filename: str) -> LedgerRow:
+        """Full segment comparison; both paragraphs are valid."""
+        orig_base = orig_para * 16
+        orig_size = (orig_ranges[orig_para] - orig_para) * 16
+        orig_image = orig_mz.image[orig_base:orig_base + orig_size]
+        held = _sites(orig_mz.relocs, orig_base, orig_size)
+        new_base = link_para * 16
+        new_size = (new_ranges[link_para] - link_para) * 16
+        new_image = new_mz.image[new_base:new_base + new_size]
+        fresh = _sites(new_mz.relocs, new_base, new_size)
+        return LedgerRow(filename, orig_size, new_size, link_para,
+                         masked_diffs(bytes(orig_image), held,
+                                      bytes(new_image), fresh),
+                         len(held), len(fresh))
 
     def pair(orig_para: Optional[int], link_para: Optional[int],
              filename: str) -> None:
@@ -261,23 +288,16 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
             rows.append(LedgerRow(filename, None, None, link_para, None,
                                   None, None))
             return
-        orig_base = orig_para * 16
-        orig_size = (orig_ranges[orig_para] - orig_para) * 16
-        orig_image = orig_mz.image[orig_base:orig_base + orig_size]
-        held = _sites(orig_mz.relocs, orig_base, orig_size)
+        held = _sites(orig_mz.relocs, orig_para * 16,
+                      (orig_ranges[orig_para] - orig_para) * 16)
         if link_para is None or link_para not in new_ranges:
-            rows.append(LedgerRow(filename, orig_size, None, None, None,
-                                  len(held), 0))
+            rows.append(LedgerRow(
+                filename, (orig_ranges[orig_para] - orig_para) * 16,
+                None, None, None, len(held), 0))
             return
         seen_link.add(link_para)
-        new_base = link_para * 16
-        new_size = (new_ranges[link_para] - link_para) * 16
-        new_image = new_mz.image[new_base:new_base + new_size]
-        fresh = _sites(new_mz.relocs, new_base, new_size)
-        rows.append(LedgerRow(filename, orig_size, new_size, link_para,
-                              masked_diffs(bytes(orig_image), held,
-                                           bytes(new_image), fresh),
-                              len(held), len(fresh)))
+        claims[link_para] = (orig_para, filename)
+        rows.append(paired_row(orig_para, link_para, filename))
 
     main_file = next((fn for fn in bundle
                       if fn.endswith(".PAS")
@@ -343,10 +363,18 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
         match = by_name.get(stem.lower())
         pair(para if para in orig_ranges else None, match, filename)
     for para in sorted(by_name.values()):
-        if para not in seen_link and para in new_ranges:
+        if para not in new_ranges:
+            continue
+        if para not in seen_link:
             size = (new_ranges[para] - para) * 16
             rows.append(LedgerRow(link_map.segments[para], None, size,
                                   para, None, None, None))
+            continue
+        orig_para, claimer = claims[para]
+        text = bundle.get(claimer, "")
+        if claimer.endswith(".PAS") and isinstance(text, str) \
+                and tpu_symbols_source(text) is not None:
+            rows.append(paired_row(orig_para, para, claimer[:-4] + ".TPU"))
     return rows
 
 

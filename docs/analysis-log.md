@@ -9621,3 +9621,81 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   (bytes) splits from names (nativeness): dep edges plus init-call sequences
   recover the former, TPU headers plus TPL fingerprints the latter. Section 4
   starts Full TPU unit support from the provided BOMBKI TPUs for symbol names.
+- TPC drops unreferenced unit procedures at link 2026-11-05 (probe D1 in
+  probes/py/deadstrip_probe.py, exits 0 under 7.01 and 7.0): the called body
+  links once, the dead body zero times. PRZEDM's unmatched SMIERC block is
+  therefore dead TPU code, not a build skew; TPU-to-segment matching tolerates
+  unmatched blocks by design.
+- Ledger TPU rows paint whole-row cyan 2026-11-05; units named from a provided
+  TPU carry a `{ TPU symbols from X.TPU }` note and mark [symbol names from TPU].
+- Ledger pairs TPU-renamed units and duplicates their segments 2026-11-05: renamed
+  files carry `{ original paragraph XXXXh }`, restoring full rows, and each linked
+  TPU-unit segment lists a second TPU-named row with the same comparison, cyan.
+- TPU variables rename their declarations 1:1 2026-11-05: one var-block record
+  holds every variable of one declaration, each symbol carrying its own offset,
+  so PRZEDM yields 129 variables and MONSTRA 21 for its 21 emitted declarations.
+  Unanimous fixup clusters place blocks (cross-unit imports included); the fit
+  gates on multiple agreeing clusters plus a unique base, then every cluster
+  places its block, so followers of unreferenced blocks keep cluster addresses.
+  Each variable renames the declaration at its own address on (address, size)
+  match. PRZEDM renames 125 (DUNQ is a byte/word shape artifact, JAKABRON and
+  JAKATAR sit inside the unreferenced filler span, plik stays unplaced),
+  MONSTRA 21/21, SWIAT contributes procedures only. The renamed bundle links
+  byte-identical.
+- The linker keeps unreferenced globals and drops unreferenced procedures
+  2026-11-05 (probe D2 in probes/py/deadstrip_probe.py, exits 0 under 7.01 and
+  7.0): a unit carrying an unused Integer plus an unused string[255] shifts the
+  stack segment by 272 bytes ($A+ and $A-), the unused size rounded to
+  paragraphs. NOZYCE (unreferenced, 1 byte) links at 0x25A, confirming kept
+  unused data in the image too. D1 still drops dead procedures. Unit data lays
+  out in reverse uses order (D2 markers: later-used units sit lower).
+- TPU type tags size gap variables 2026-11-05 (probes T1 and U1T, exit 0 under
+  7.01 and 7.0): predefined types tag globally (ShortInt 02, Integer 2a,
+  LongInt 52, file 8a, Text 96), instantiated types take per-TPU slots, one slot
+  per string maximum (U1T: string[255], string[100], string[10], string tag
+  2d, 65, 9c, ba at offsets 0, 256, 358, 370; odd allocations pad under $A+).
+  DUNQ renames as ShortInt, JAKIEUB with JAKABRON and JAKATAR emit string (TPU
+  block 12 holds three 256-byte slots at offsets 0, 256, 512), the slot
+  anchored by JAKIEUB. PRZEDM names 128 of 129 variables; plik (block 13,
+  Text) stays unplaced.
+- Provided TPUs postdate the image 2026-11-05: PRZEDM.TPU carries 1510 data
+  bytes while the linked run holds 1254, the difference exactly plik (block 13,
+  256 bytes, zero references), and SMIERC code stays unmatched too. The full DS
+  map leaves no 256-byte span: System const [0x002..0x050), MAIN to 0x17E,
+  PRZEDM to 0x664, MONSTRA to 0x68E, System vars [0x68E..0x8F0) (449 refs hit
+  Input/Output member +20 at 0x6A2/0x7A2, stride 256), stack at 0x8F0. The
+  linker keeps unused globals (probe D2, NOZYCE in-image), so the linked source
+  predates plik. Byte-identity forbids emitting bytes the image lacks, so gap
+  splits place fitted variables at TPU sizes only.
+- Game TPUs pack data blocks per declaration 2026-11-05: stock 7.0/7.01 probed
+  per-section under $A+ and $A- (probe T1), while the game TPUs split 15/3/0;
+  tight packing matches $A-. Producer undetermined.
+- BOMBKI plik/SMIERC dispute parked 2026-11-05: the postdate reading above
+  (PRZEDM.TPU carries plik plus SMIERC the image lacks) is suspect per
+  maintainer review; the gap handler is assumed incomplete, not the TPUs
+  newer. No verdict here on any binary beyond BOMBKI PRZEDM. The TPU
+  recompilation path arbitrates sideways: TPU ground truth (exact var
+  sizes, proc extents) decides the DS fit, not further gap reasoning.
+- TPU var blocks are per `var` section 2026-11-05 (probe VSEC in
+  probes/py/varsec_probe.py, exits 0 under 7.01 and 7.0): one section
+  with two declarations compiles to one block, two sections to two.
+  PRZEDM's 15 blocks are 15 interface `var` sections, MONSTRA's 3 are
+  3; stock TPC reproduces, no alternate producer. Vision in
+  docs/visions/vision_tpu.md.
+- BOMBKI TPU code is the EXE code 2026-11-05: bundle units with TPU
+  names recompile under 7.01 to TPUs whose code bytes match the
+  provided TPUs exactly (MONSTRA 1/1 blocks, SWIAT 12/12, PRZEDM 33/34
+  matched blocks all 0 diffs; relocs match once var grouping aligns).
+  Interface var sections split per TPU block, interface procs order
+  (and promote) per TPU entry order, and MONSTRA's single uses moves
+  to `interface uses crt;` (tpdecomp/tpunames.py); the EXE link stays
+  byte-perfect. MONSTRA matches all _shape fields (7 volatile
+  timestamp/line-info bytes differ); SWIAT/PRZEDM await plik (block
+  13, unreferenced Text) and SMIERC (dead near proc) for full shape.
+  No verdict beyond BOMBKI.
+- Standalone TPU path splits literals 2026-11-05
+  (tpdecomp/tpu.py): each code block's entry offset separates its
+  string-literal prefix from its code, uses come from the unit list,
+  and homogeneous var blocks emit true-typed comma-separated
+  declarations. Bodies stay asm with far calls as comments; Pascal
+  conversion with literal recovery is future work.

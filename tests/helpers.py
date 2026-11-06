@@ -26,7 +26,7 @@ def game_data(exe_name):
     return (nested if nested.exists() else root / exe_name).read_bytes()
 
 
-def assert_byte_perfect(exe_name):
+def assert_byte_perfect(exe_name, tpu_dir=None):
     """The byte-perfection contract for a completed reconstruction.
 
     Reconstruct the bundle, compile and link it with the binary's own
@@ -45,7 +45,7 @@ def assert_byte_perfect(exe_name):
                         if dosbox.compiler_dir(v) is not None), None)
     assert version is not None, f"unknown toolchain for {exe_name}"
     _require_toolchain(version)
-    bundle = reconstruct_bundle(data, exe_name)
+    bundle = reconstruct_bundle(data, exe_name, tpu_dir=tpu_dir)
     sources = {filename[:-4]: contents
                for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
