@@ -4,7 +4,8 @@
 python3 de.py --detect FOO.EXE        # kind + Turbo Pascal version (5.5 / 7.0)
 python3 de.py FOO.EXE -p PROJ         # multi-file project bundle in PROJ/
 python3 de.py FOO.EXE -m -o FOO.PAS   # main program only, single file
-python3 de.py FOO.TPU -m -o FOO.PAS   # reconstructed unit
+python3 de.py FOO.TPU -o FOO.PAS      # reconstructed unit (-o implies -m; bare TPU writes to stdout)
+python3 de.py LIB.TPL -e -p UNITS  # split a TPL library into unit TPUs under UNITS/
 ```
 Progress goes to stderr (stdout stays clean PAS): a `tpdecomp: <input>`
 banner line leads (brand tinted, filename white), then one dot

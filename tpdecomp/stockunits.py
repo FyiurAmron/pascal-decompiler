@@ -92,6 +92,36 @@ def _iter_tpus(data: bytes):
         yield match.start(), unit
 
 
+def extract_tpl_units(data: bytes) -> List[Tuple[str, int, bytes]]:
+    """Split a TPL library into (unit name, offset, TPU bytes).
+
+    A library is a concatenation of unit images: each runs from
+    its magic to the next unit's (the last runs to EOF). Every
+    slice must re-parse standalone with a matching name, else
+    the input is not an honest library. ValueError when no unit
+    image is found at all.
+    """
+    images = list(_iter_tpus(data))
+    if not images:
+        raise ValueError("not a TPL library: no unit image found")
+    out = []
+    for index, (offset, image) in enumerate(images):
+        end = images[index + 1][0] if index + 1 < len(images) else len(data)
+        blob = data[offset:end]
+        try:
+            back = tpu.parse_tpu(blob)
+        except ValueError:
+            raise ValueError(
+                f"not a TPL library: {image.name} slice "
+                f"fails to re-parse") from None
+        if back.name.lower() != image.name.lower():
+            raise ValueError(
+                f"not a TPL library: {image.name} slice "
+                f"re-parses as {back.name}")
+        out.append((image.name, offset, blob))
+    return out
+
+
 def splice_unit_tpu(tpl: bytes, unit_name: str, tpu_data: bytes
                     ) -> Optional[bytes]:
     """A library with `unit_name`'s image replaced by `tpu_data`.

@@ -9699,3 +9699,115 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   and homogeneous var blocks emit true-typed comma-separated
   declarations. Bodies stay asm with far calls as comments; Pascal
   conversion with literal recovery is future work.
+- Linker keeps unused Text/file 2026-11-05 (probe D3 in
+  probes/py/textdrop_probe.py, exits 0 under 7.01 and 7.0): +256 for
+  Text and +128 for file under both $A+ and $A-, like D2's
+  Integer/string. PRZEDM plik (Text, unreferenced) is therefore
+  linked DS bytes, yet the code-pinned PRZEDM range (0x17E..0x664,
+  1254 bytes) leaves no 256-byte span; the gap handler stays
+  incomplete as assumed, and plik's DS slot is the open question
+  (not a postdate verdict). No verdict beyond BOMBKI PRZEDM.
+- SMIERC shape recovered 2026-11-05 (PRZEDM.TPU block 3, 321 literal
+  + 310 code bytes, 50 relocs): six WriteLn death literals, the 36F4
+  numeric-if pair on QUEST/QUESTWYK (50/200), ENERGIA := MAXE,
+  KUNSZT/MIECHO Random arithmetic, POTWORY, wpisz := 'PAMIETAJ',
+  save, and a System-var close sequence; near ret. Pascal spelling
+  to byte-match the 310 code bytes is future work (TODO section 4).
+- BOMBKI TPUs close bundle-only 2026-11-05 (build/tmp/PRZEDM_smi1.PAS,
+  app-specific variant, not shipped): MONSTRA bundle as-is plus
+  PRZEDM bundle with plik Text section and SMIERC v1
+  (`KUNSZT := KUNSZT - 250 + Random(50) - 5*POZIOM;` with six
+  WriteLns, QUEST pair, ENERGIA := MAXE, MIECHO := 20, POTWORY,
+  wpisz := 'PAMIETAJ', save, ReadLn) plus SWIAT bundle as-is compile
+  deps-first under 7.01 to all three _shape identical (MONSTRA,
+  SWIAT, PRZEDM all procs/entries/blocks/vars/var_size SAME;
+  SMIERC v1 first-try 0 code diffs, 50/50 relocs). SWIAT alone also
+  closes against original PRZEDM+MONSTRA TPUs (108 cross-unit wpisz
+  shifts were the missing plik block). Full-file sizes: MONSTRA 7
+  diffs confined to src/line (978..1057, timestamps/line info);
+  SWIAT +96 and PRZEDM +784 bytes from uses objects (lowercase plus
+  unused dos/crt) and audit-comment line info, unrecoverable
+  formatting. Shipped generality (multi-uses order, standalone Pascal
+  bodies, plik DS slot) stays in TODO section 4; EXE byte-perfection
+  untouched (variant is TPU-only, never linked to EXE).
+- Multi-uses ship per TPU symbols 2026-11-05 (tpdecomp/tpunames.py):
+  unit objects give case as spelled, placement by interface flag,
+  and order by file offset (probe: uses UUB,UUC puts UUB at 261 then
+  UUC at 277; reversed uses reverses; unused keep objects in uses
+  order while unit_list omits them). PRZEDM lands `uses crt,
+  monstra, dos;` and SWIAT `uses crt, monstra, przedm;`, all
+  interface lowercase with unused kept; unit objects match orig
+  exactly (offsets, names, flags) for all three BOMBKI TPUs. EXE
+  stays byte-perfect (slow BOMBKI 3/3 green); _shape still identical
+  for all three with the smi2 variant (PRZEDM plus plik plus SMIERC
+  v1, deps-first, no orig oracles).
+- MONSTRA full file is mtime-volatile only 2026-11-05 (build/tmp,
+  app-specific clean variant, not shipped): comma-separated 3 var
+  lines, no audit comments, blank before final `end.` (53 lines,
+  matching orig 0x35) compiles to 4 diffs, all src timestamps
+  (0x3D5..0x3D8, DOS datetime of source mtime: orig 1999-05-27
+  18:44:54 vs new compile time). Line info (0x3E9 count plus code
+  lines 9,10) matches with 0 elsewhere. With the PAS mtime set to
+  the orig DOS datetime before TPC runs (build/tmp/mtime_build.py,
+  verification-only), the rebuild is 0 diffs: MONSTRA.TPU
+  byte-perfect. SWIAT (561 vs 445 lines, 116 body breaks) and PRZEDM
+  (~2500 vs 1575, ~785 body breaks plus 113 var lines) need orig
+  body breaks from line info to match sizes (+112/+800 from
+  formatting); semantic sections (code, relocs, vars, procs,
+  entries, unit objects) are identical for all three.
+- SWIAT line info carries body breaks 2026-11-05: orig sym_size 1810
+  vs new 1927 (+117, file +112 after rounding), line counts 445
+  (0x01BD) vs 564 (0x0234), line_lengths 559 vs 676 bytes with
+  per-statement shifts (+3 audit plus 116 body splits packed in
+  orig). Joining 116 body lines to orig breaks (and PRZEDM ~785)
+  from (code offset, line) mappings is future work (TODO section 4);
+  no verdict beyond BOMBKI SWIAT/PRZEDM.
+- Plik DS slot audited empty 2026-11-05 (BOMBKI only): plain bundle
+  PRZEDM carries 513 filler bytes (512 plus 1, fully explained as
+  unreferenced JAKABRON/JAKATAR plus NOZYCE, all named with TPU
+  ground truth leaving 0 F), MAIN 4 bytes, others 0; no 256-byte
+  span exists for plik anywhere. System code runs valid through
+  image 0x1D390 with data (zeros plus FF FF) at 0x1D490, fixing
+  data_seg 0x1D49 and DS 2288 (not 2544). D3 keeps Text under both
+  alignments and toolchains, so the 256-byte absence contradicts
+  retention; the slot stays open with gap handling incomplete as
+  assumed, and TPU variants (with plik, never linked to EXE) meet
+  the TPU bar while the bundle (without plik) meets the EXE bar.
+- MONSTRAM control: same MONSTRA bytes stay OBJ-backed 2026-11-05
+  (tests/MONSTRAM.PAS plus tests/MONSTRAM.EXE, TPC 7.01 link
+  against orig MONSTRA.TPU): main is one `call WSTEP` insn
+  touching no globals, so _var_items returns [] and the bundle's
+  `if global_items` skips the decode phase entirely - para 3
+  keeps its OBJ with WSTEP external although its entry shape
+  ({0x22B}) equals BOMBKI 1BC4's, and the main call stays asm
+  (trivial_call needs signature backing; the stock catalogue
+  has no TPD0003 and the harvest never runs). TPU names still
+  wire through (MONSTRA 1 block, 100%). Round-trip fails: the
+  linked MONSTRA.OBJ pins TPD00B0 (system) while TPL System
+  also links (+0x592 CODE), and DS misses the 32 unit-global
+  bytes (+1552 file bytes, SS shift). The row engine needs
+  main-anchored context even on EXE input; TPU lifting must
+  synthesize it (var model, entries, ifaces) from TPU ground
+  truth instead. No verdict beyond MONSTRAM.
+- Ambiguous build tag skips byte-perfect check 2026-11-05: the
+  small link carries no shift-helper evidence, so detect_build
+  reads 7.0/7.01 and tests/helpers.py skipped (no such
+  toolchain). The helper now falls back to first-installed, as
+  the link path does.
+- Lone block-0 TPU var cluster fits 2026-11-05: MONSTRAM's
+  MONSTRA matched 100% yet named 0 vars - WSTEP references
+  only block 0 (MAXE), and _fit_var_base demands two agreeing
+  clusters. Block 0 opens the unit's data (cumulative offset
+  0), so under a perfect block match its cluster is the base
+  with no contiguity assumption (later blocks may be
+  link-dropped, which also defeats the pairs fit). The
+  fallback fits every unanimous cluster then; MONSTRAM names
+  all 9 block-0 vars while dropped blocks 1-2 stay absent,
+  and the relink stays byte-perfect. No verdict beyond
+  MONSTRAM.
+- TPL splits into TPU concatenation 2026-11-06: TURBO.TPL is a
+  back-to-back run of unit images; the stock-units scanner
+  already consumed it that way for splicing. Promoted to a
+  toolbox verb (--extract-tpl DIR): 5 units verified by
+  re-parse-plus-name match (System 0x0, Overlay 0x82E0, Crt
+  0x9210, Dos 0xA2C0, Printer 0xBB70).

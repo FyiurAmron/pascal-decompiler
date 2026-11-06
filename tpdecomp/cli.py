@@ -626,10 +626,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="tpdecomp", description=__doc__)
     ap.add_argument("input", help="EXE or TPU file produced by Turbo Pascal 5.5 / 7.0")
     ap.add_argument("-o", "--output",
-                    help="write single-file PAS here (default: stdout; needs --only-main)")
+                    help="write single-file PAS here (default: stdout; implies --only-main)")
     ap.add_argument("-p", "--project-dir",
                     help="write a multi-file TP 7.0 project bundle here "
-                         "(required unless --only-main)")
+                         "(required for EXE input unless --only-main; "
+                         "with TPU input it is shorthand for single-file "
+                         "DIR/<Unit>.PAS)")
     ap.add_argument("-m", "--only-main", action="store_true",
                     help="reconstruct the whole bundle, then emit only the "
                          "main program's file (no project directory, no "
@@ -639,6 +641,9 @@ def main(argv=None) -> int:
                          "instead of tpdecomp.ini")
     ap.add_argument("-d", "--detect", action="store_true",
                     help="only print kind/version")
+    ap.add_argument("-e", "--extract-tpl", action="store_true",
+                    help="split a TPL library into its unit TPUs under "
+                         "--project-dir DIR instead of decompiling")
     ap.add_argument("-v", "--verbose", action="store_true",
                     help="log phase timings to stderr (a one-line summary always goes there)")
     ap.add_argument("--force-extract-signatures", action="store_true",
@@ -660,15 +665,75 @@ def main(argv=None) -> int:
         art = detect(data)
         print(f"{art.kind} version={art.version} verified={art.verified} ({art.detail})")
         return 0
-    if a.only_main and a.project_dir:
+    if a.extract_tpl:
+        if a.output or a.only_main:
+            ap.error("--extract-tpl cannot be combined with --output "
+                     "or --only-main")
+        if not a.project_dir:
+            ap.error("--extract-tpl requires --project-dir DIR "
+                     "(units go under DIR/)")
+        from .stockunits import extract_tpl_units
+        try:
+            units = extract_tpl_units(data)
+        except ValueError as err:
+            print(f"tpdecomp: {err}", file=sys.stderr)
+            return 2
+        directory = Path(a.project_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        seen = set()
+        for unit_name, offset, blob in units:
+            filename = f"{unit_name.upper()}.TPU"
+            if filename in seen:
+                print(f"tpdecomp: duplicate unit {unit_name} "
+                      f"in library", file=sys.stderr)
+                return 2
+            seen.add(filename)
+            (directory / filename).write_bytes(blob)
+            detail = f"{len(blob)} bytes"
+            if a.verbose:
+                from .tpu import parse_tpu
+                unit = parse_tpu(blob)
+                detail += (f", {len(unit.entries)} entries, "
+                           f"{len(unit.blocks)} code blocks")
+            print(f"{filename}: offset {offset:#x}, {detail}")
+        return 0
+    try:
+        is_tpu_input = detect(data).kind == "tpu"
+    except ValueError:
+        is_tpu_input = False
+    if a.only_main and a.project_dir and not is_tpu_input:
         ap.error("--only-main and --project-dir cannot be combined")
     if a.yes and a.no:
         ap.error("--yes and --no cannot be combined")
+    if a.output and a.project_dir:
+        ap.error("--output and --project-dir cannot be combined "
+                 "(single-file output goes to --output, the bundle into --project-dir)")
+    if a.project_dir and not a.output and is_tpu_input:
+        # -p DIR with TPU input is shorthand for single-file output
+        # into DIR/<Unit>.PAS (bundle mode only handles EXE, and the
+        # filename must match the declared unit for TPC to compile it).
+        from .tpu import _ident, parse_tpu
+        try:
+            unit = parse_tpu(data).name or _ident(a.input)
+        except Exception:
+            # Filename choice must never fail; a corrupt TPU still
+            # reports through the single-file path below.
+            unit = _ident(a.input)
+        directory = Path(a.project_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        a.output = str(directory / f"{unit}.PAS")
+        a.project_dir = None
+    if a.output and not a.only_main:
+        # A file target can only hold single-file output.
+        a.only_main = True
     if not a.only_main and not a.project_dir:
-        ap.error("--project-dir is required (the bundle is the default; "
-                 "--only-main for single-file output)")
-    if not a.only_main and a.output:
-        ap.error("--output needs --only-main (the bundle writes into --project-dir)")
+        if is_tpu_input:
+            # Bundle mode rejects TPUs ("not an MZ executable"),
+            # so single-file output is the only sensible default.
+            a.only_main = True
+        else:
+            ap.error("--project-dir is required (the bundle is the default; "
+                     "--only-main for single-file output)")
     symbols = load_system_symbols() if cfg.system_names else None
     start = time.monotonic()
     if a.force_extract_signatures:
