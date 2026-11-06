@@ -16,9 +16,10 @@ from .mz import parse_mz
 from .omf import make_binary_object
 from .reconstruct import (_collect_ds_refs, _integer_refs, _pascal_ident,
                           _undeclared_data, _unsigned_word_refs, _var_items,
-                          _verified_code, analyse, drop_padding_from_sources,
-                          reconstruct, set_source_context,
-                          set_standard_files, visible_file_io_text)
+                          _var_items_unit_anchored, _verified_code, analyse,
+                          drop_padding_from_sources, reconstruct,
+                          set_source_context, set_standard_files,
+                          visible_file_io_text)
 from .segments import (analyse_unit, proc_name, qualify_segments,
                        unit_init_entries)
 from .stockunits import (PatchedUnit, identify_stock_unit,
@@ -2166,8 +2167,21 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     note("var model: sweeping data segment")
     global_items = _var_items(data, main_split, main_relocs,
                               kind_code=unit_code)
+    unit_anchored = False
+    if not global_items and unit_code:
+        # A main that names no data must not starve the units;
+        # model the unit spans' refs instead so the decode phase
+        # still runs. Only when the main pool is empty - a main
+        # that names data keeps its own model (or its all-stub
+        # fallback when that model fails).
+        main_word, main_byte, main_sites = _collect_ds_refs(
+            _verified_code(main_split, main_relocs))
+        if not (main_word or main_byte or main_sites):
+            global_items = _var_items_unit_anchored(data, unit_code)
+            unit_anchored = bool(global_items)
     if global_items:
-        note(f"  var model: {len(global_items)} items")
+        note(f"  var model: {len(global_items)} items"
+             + (" (unit-anchored)" if unit_anchored else ""))
     # Per-owner links carve the low typed constants into TPDLOW.
     # System's data block sits between them and the first unit
     # block, so its cells must not be owned by a source unit:

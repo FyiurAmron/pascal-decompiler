@@ -57,9 +57,10 @@ def assert_byte_perfect(exe_name, tpu_dir=None):
     from tpdecomp.project import link_objects, reconstruct_bundle
     data = game_data(exe_name)
     version = detect_build(data)
-    if version is None:
-        # No usable evidence (unknown layout, no shift helpers):
-        # first installed toolchain wins, as in the link path.
+    if version is None or dosbox.compiler_dir(version) is None:
+        # No usable evidence (unknown layout, no shift helpers,
+        # ambiguous build tag): first installed toolchain wins,
+        # as in the link path.
         version = next((v for v in DEFAULT_TOOLCHAINS
                         if dosbox.compiler_dir(v) is not None), None)
     assert version is not None, f"unknown toolchain for {exe_name}"

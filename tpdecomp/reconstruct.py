@@ -12107,6 +12107,50 @@ def _var_items(data: bytes, split: Split,
                        foreign_refs=unit_refs)
 
 
+def _var_items_unit_anchored(data: bytes,
+                             unit_code: Sequence[Insn]):
+    """Ordered (kind, offset, size) declarations from unit refs, or None.
+
+    Fallback when the main program references no data at all (see
+    _var_items): the layout and run construction run over the unit
+    spans' refs as the primary pool instead of the main model's, so
+    units still decode (a main that names data keeps its own model
+    - the caller gates on that). The single stream leaves
+    extra_bytes and foreign_refs empty; everything downstream
+    (System trim, carve, emission) reads the items generically.
+    """
+    unit_list = list(unit_code)
+    if not unit_list:
+        return None
+    mz = parse_mz(data)
+    data_size = _data_segment_size(mz)
+    if data_size <= 0:
+        return None
+    base = 0x52 if _native_file_io(unit_list) else 0x50
+    word_refs, byte_refs, sites = _collect_ds_refs(unit_list)
+    push_offs = {off for off, _ in sites}
+    longints = _longint_pairs(unit_list)
+    strings = _classify_256(unit_list, sites)
+    signed = _integer_refs(unit_list)
+    unsigned = _unsigned_word_refs(unit_list)
+    word_cells = unsigned - signed
+    short_cells: Set[int] = set()
+    if not _CONSERVATIVE_BYTES:
+        weights = _byte_kind_weights(unit_list)
+        for off, (signed_w, unsigned_w, widened) in weights.items():
+            if signed_w + widened >= unsigned_w:
+                short_cells.add(off)
+    streams = [unit_list]
+    return _var_layout(base, data_size, word_refs,
+                       byte_refs, push_offs, longints,
+                       strings, word_cells,
+                       _shortstring_cmps(unit_list, sites)
+                       | _streq_var_operands(data, streams),
+                       short_cells, set(),
+                       elements=_element_refs(streams),
+                       caps=_string_caps(data, streams))
+
+
 def _var_name_map(items, global_unit: Optional[str] = None,
                   cut: Optional[int] = None
                   ) -> Dict[int, Tuple[str, str]]:
@@ -12263,8 +12307,9 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
     and filler entries by full-interval containment.
 
     Returns `(skip, standard, items, unblocked)`: the offsets
-    to skip, the measured standard Input/Output pair (which the
-    caller records for the implicit-file rendering, see
+    to skip, the measured standard files (pushed-never-assigned
+    Texts: the stride-256 pair plus lone ones, which the caller
+    records for the implicit-file rendering, see
     set_standard_files), the item list, whose trailing filler
     may split so a linked library's own data suffix leaves the
     application record, and the skipped filler-span offsets a
@@ -12336,7 +12381,14 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
                             para * 16,
                             {o for s, o in mz.relocs if s == para})
         word_refs, byte_refs, sites = _collect_ds_refs(insns)
-        refs = word_refs | byte_refs | {off for off, _ in sites}
+        # Linear library sweeps reach tail data: a word access at
+        # an odd offset there is a misdecode (standalone Words
+        # align; packed members are aggregate bytes - see the
+        # oddword rule in _var_layout), and one such ref splits a
+        # filler run a byte early. Byte and
+        # push-site refs pack genuinely and stay.
+        refs = {r for r in word_refs if not r % 2} | byte_refs \
+            | {off for off, _ in sites}
         if para == measured and measured_range is not None:
             lo, hi = measured_range
             refs = {r for r in refs if lo <= r < hi}
@@ -12387,7 +12439,8 @@ def _undeclared_data(data: bytes, split: Split, pre_relocs: Set[int],
             skip.update(range(off, off + size))
             if any(off <= r < off + size for r in app_refs):
                 unblocked.update(range(off, off + size))
-    return skip, pair, clipped, unblocked
+    standard = {off for off in standard if off in texts}
+    return skip, standard, clipped, unblocked
 
 
 def _span_insns(data: bytes, mz, paragraph: int) -> List[List[Insn]]:

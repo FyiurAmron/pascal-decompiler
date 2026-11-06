@@ -884,6 +884,16 @@ def apply_tpu_names(files: Dict[str, Union[str, bytes]],
                     else:
                         clusters[blk] = addr
         fitted = _fit_var_base(tpu, clusters)
+        if fitted is None and match.coverage == 1.0 and 0 in clusters:
+            # A lone block-0 cluster under a perfect block match:
+            # block 0 opens the unit's data (cumulative offset 0),
+            # so its cluster is the base with no contiguity
+            # assumption (later blocks may be link-dropped, which
+            # is also what defeats the agreeing-pairs fit).
+            n = len(tpu.var_blocks)
+            fitted = (clusters[0],
+                      {rb // 8: addr for rb, addr in clusters.items()
+                       if not rb % 8 and rb // 8 < n})
         if fitted is None:
             continue
         fitteds[para] = fitted[1]
