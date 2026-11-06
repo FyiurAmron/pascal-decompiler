@@ -1455,9 +1455,9 @@ def test_convert_cross_chunk_rewrites_crossing_reference():
     pieces = [[target, same], [other]]
     _convert_cross_chunk(pieces)
     assert [line.text for line in pieces[0]] == ["  @L0010:", "    nop"]
-    assert pieces[1][0].is_comment
-    assert "label in another asm statement" in pieces[1][0].text
-    assert "".join(line.text for line in pieces[1][1:]) == "    db 74h, 00h"
+    assert len(pieces[1]) == 1
+    assert pieces[1][0].text == ("    db 74h, 00h "
+        "{ je 0x10 -- label in another asm statement, emitted as data }")
 
 
 def test_convert_cross_chunk_turns_cross_piece_call_into_offset_call():
@@ -1494,8 +1494,9 @@ def test_convert_cross_chunk_plain_call_to_piece_start():
     pieces = [[target, same], [back], [fwd], [later]]
     _convert_cross_chunk(pieces)
     assert pieces[1][0].text == "    call TPD_CODE_PREFIX_00"
-    assert pieces[2][0].is_comment
-    assert "label in another asm statement" in pieces[2][0].text
+    assert len(pieces[2]) == 1
+    assert pieces[2][0].text == ("    db 0E8h, 0Bh, 00h "
+        "{ call 0x20 -- label in another asm statement, emitted as data }")
 
 
 def test_convert_cross_chunk_bare_call_to_spliced_start_is_pascal():
@@ -1595,6 +1596,31 @@ def test_near_jump_to_label_is_emitted_as_data():
     assert db_note(short, {7: "@L0007"}) is None
     call = Insn(0, b"\xE8\x05\x00", "call", "0x5", branch_target=5)
     assert db_note(call, labels) is None
+
+
+def test_trailing_note_shortens_then_stays_silent():
+    from tpdecomp.reconstruct import _trailing_note
+    code = "    db 74h, 00h"
+    assert _trailing_note(code, "je 0x10",
+                          "label in another asm statement, emitted as data",
+                          120) == (f"{code} "
+        "{ je 0x10 -- label in another asm statement, emitted as data }")
+    long_code = "    db " + ", ".join(["0FFh"] * 12)
+    assert _trailing_note(long_code, "mov ax, ds",
+                          "segment reloc, emitted as data",
+                          120) == f"{long_code} {{ segment reloc, emitted as data }}"
+    assert _trailing_note(long_code, "mov ax, ds",
+                          "segment reloc, emitted as data", 60) is None
+
+
+def test_asm_block_trails_db_note_on_data_line():
+    from tpdecomp.unit_reconstruct import _asm_block
+    reloc = Insn(0, b"\x8C\xD8", "mov", "ax, ds", reloc=True)
+    lines = _asm_block([reloc], {}, {}, None)
+    assert [line.text for line in lines] == [
+        "  asm",
+        "    db $8C, $D8 { mov ax, ds -- segment reloc, emitted as data }",
+        "  end;"]
 
 
 @pytest.mark.parametrize("name", ["BOMBKI.EXE", "OTCHLAN.EXE"])

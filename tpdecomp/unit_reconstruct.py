@@ -84,7 +84,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       text_file_arm)
 from .helpers import UNTYPED_FILE_HELPERS, shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_FILES, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context, ParamSlot
+from .reconstruct import STANDARD_FILES, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _trailing_note, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context, ParamSlot
 from .reindent import plan as reindent_plan
 from .parallel import run_jobs
 from .segments import UnitAnalysis, analyse_unit, unit_strings
@@ -694,12 +694,14 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
                 continue
         db_reason = db_note(ins, rendered, system_seg)
         if db_reason is not None and ins.far_call is None:
+            db_line = _Line(f"    {_raw_db(ins)}", stmt=True,
+                            nbytes=len(ins.raw))
             if comments_enabled():
-                lines.append(_Line(
-                    _comment_line("    ", ins.text, db_reason, 120),
-                    is_comment=True))
-            lines.append(_Line(f"    {_raw_db(ins)}", stmt=True,
-                               nbytes=len(ins.raw)))
+                trailed = _trailing_note(db_line.text, ins.text,
+                                         db_reason, 120)
+                if trailed is not None:
+                    db_line = replace(db_line, text=trailed)
+            lines.append(db_line)
             continue
         line = rendered_line(ins)
         if ins.mnemonic in ("int", "int3") and comments_enabled():

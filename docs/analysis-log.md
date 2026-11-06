@@ -9892,3 +9892,11 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   inserted lines would shift the line_count record and $D+
   tables. Verdicts past 120 chars stay silent. PRINTER pins
   both IOCTL lines; round trip still byte-perfect.
+- db_note comments trail 2026-11-06: all db_note standalone
+  lines ride their db line now (reconstruct body tail, shape
+  fallback, run_db path, _asm_block, plus _data_fallback's own
+  label note), via _trailing_note (full echo, then bare
+  reason, then silent past 120). Same motive as the INT
+  verdict: standalone lines shift line numbering. Focused
+  pins: ladder unit test, _asm_block line, two re-scoped
+  cross-chunk pins. Full slow gate re-verifies the links.

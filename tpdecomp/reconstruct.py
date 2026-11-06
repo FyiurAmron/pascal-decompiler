@@ -3647,6 +3647,24 @@ def _comment_line(indent: str, text: str, note: str, max_line: int) -> str:
     return line if len(line) <= max_line else f"{indent}{{ {note} }}"
 
 
+def _trailing_note(code: str, text: str, note: str,
+                   max_line: int) -> Optional[str]:
+    """`code { <instruction> -- <reason> }`, else None when it cannot fit.
+
+    Notes inside code ride their own line: a standalone comment
+    line shifts every following line number (the line_count
+    record and $D+ tables). Full `{ text -- note }` first, then
+    bare `{ note }`; None when even that exceeds max_line - the
+    caller keeps the plain code line (a truncated `{` line would
+    unbalance the comment).
+    """
+    full = f"{code} {{ {text} -- {note} }}"
+    if len(full) <= max_line:
+        return full
+    short = f"{code} {{ {note} }}"
+    return short if len(short) <= max_line else None
+
+
 @dataclass
 class _Line:
     """One emitted source line plus its Error 124 statement-metric facts.
@@ -4031,10 +4049,12 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
                 # plain asm line.
                 note = db_note(i, labels, system_seg, far_names)
                 if note is not None and i.far_call is None:
-                    out.append(_Line(
-                        _comment_line("", i.text, note, 120),
-                        is_comment=True))
-                    out.extend(_data_fallback(i, span=(i.addr, i.end)))
+                    pieces = _data_fallback(i, span=(i.addr, i.end))
+                    trailed = _trailing_note(pieces[0].text, i.text,
+                                             note, 120)
+                    if trailed is not None:
+                        pieces[0] = replace(pieces[0], text=trailed)
+                    out.extend(pieces)
                     continue
                 bundled = i.far_call is not None and code_units \
                     and i.far_call[0] in code_units
@@ -4776,9 +4796,18 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 return idx + 1
             note = db_note(i, labels, system_seg, far_names)
             if note is not None:
-                put_note(_comment_line(indent, i.text, note, max_line))
                 mark = len(lines)
                 run_db(i.addr, i.end, byte_items)
+                if _COMMENTS:
+                    # run_db may lead with a label line; the note
+                    # trails on the first db line (span-bearing).
+                    first = next(
+                        idx for idx in range(mark, len(lines))
+                        if lines[idx].span is not None)
+                    trailed = _trailing_note(lines[first].text, i.text,
+                                             note, max_line)
+                    if trailed is not None:
+                        lines[first] = replace(lines[first], text=trailed)
                 if i.branch_target is not None:
                     # A db-fallback transfer keeps its target on the
                     # data lines: the goto/jmp merge must not depend
@@ -5414,16 +5443,16 @@ def _convert_crossed(items: List[_Line], cut: int, def_index: Dict[int, int]) ->
 def _data_fallback(ins: Insn, max_line: int = 120,
                    span: Optional[Tuple[int, int]] = None,
                    stmt: bool = False) -> List[_Line]:
-    """Comment plus db lines preserving one instruction's exact bytes.
+    """db lines preserving one instruction's exact bytes.
 
     Used when an instruction cannot stay assembled: its label
     reference leaves the asm statement (another statement part
     or another chunk procedure), so the reference is dropped and
-    the raw bytes are kept as data.
+    the raw bytes are kept as data. The reason trails on the
+    first db line (a standalone line would shift line numbering).
     """
     note = "label in another asm statement, emitted as data"
-    out = ([_Line(_comment_line("    ", ins.text, note, max_line),
-                  is_comment=True, stmt=stmt)] if _COMMENTS else [])
+    out = []
     for line in _db_lines([_data_byte(b) for b in ins.raw]):
         line.span = span
         # A line inside a statement-flagged run (the unit renderer's
@@ -5431,6 +5460,10 @@ def _data_fallback(ins: Insn, max_line: int = 120,
         # would open a second, nested `asm`.
         line.stmt = stmt
         out.append(line)
+    if _COMMENTS:
+        trailed = _trailing_note(out[0].text, ins.text, note, max_line)
+        if trailed is not None:
+            out[0] = replace(out[0], text=trailed)
     return out
 
 
@@ -7260,9 +7293,12 @@ def _insn_lines(i: Insn, labels: Dict[int, str],
                                         unit_entries),
                       nbytes=len(i.raw), insn=i)]
     if note is not None:
-        out = ([_Line(_comment_line("    ", i.text, note, 120),
-                      is_comment=True)] if _COMMENTS else [])
-        return out + _db_lines([_data_byte(b) for b in i.raw])
+        out = _db_lines([_data_byte(b) for b in i.raw])
+        if _COMMENTS:
+            trailed = _trailing_note(out[0].text, i.text, note, 120)
+            if trailed is not None:
+                out[0] = replace(out[0], text=trailed)
+        return out
     refs = ((i.branch_target,) if i.branch_target is not None
             and i.branch_target in labels else ())
     return [_Line("    " + basm(i, labels, system_seg, None,
