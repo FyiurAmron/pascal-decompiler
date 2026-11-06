@@ -777,7 +777,7 @@ def test_cli_progress_reports_phases(tmp_path, capsys):
 
 
 def test_cli_requires_project_dir_or_only_main(tmp_path, capsys):
-    """Bundle is the default: bare input and mixed modes fail loudly."""
+    """Mode follows the target: bare EXE and mixed modes fail, TPU and -o imply single-file."""
     from tpdecomp.cli import main
     p = tmp_path / "x.exe"
     p.write_bytes(fx("tp70", "HELLO.EXE"))
@@ -787,10 +787,29 @@ def test_cli_requires_project_dir_or_only_main(tmp_path, capsys):
         main([str(p), "--only-main", "--project-dir",
               str(tmp_path / "bundle")])
     with pytest.raises(SystemExit):
-        main([str(p), "-o", str(tmp_path / "x.pas")])
-    assert main([str(p), "--only-main",
-                 "-o", str(tmp_path / "x.pas")]) == 0
+        main([str(p), "-o", str(tmp_path / "x.pas"),
+              "--project-dir", str(tmp_path / "bundle")])
+    assert main([str(p), "-o", str(tmp_path / "x.pas")]) == 0
     assert (tmp_path / "x.pas").read_text().startswith("{ tpdecomp:")
+    t = tmp_path / "u.tpu"
+    t.write_bytes(fx("tp70", "UNIT1.TPU"))
+    assert main([str(t)]) == 0
+    assert capsys.readouterr().out.startswith("{ tpdecomp:")
+
+
+def test_cli_project_dir_is_shorthand_for_tpu(tmp_path, capsys):
+    """With TPU input, -p DIR writes single-file DIR/<Unit>.PAS (bundle mode is EXE-only)."""
+    from tpdecomp.cli import main
+    t = tmp_path / "u.tpu"
+    t.write_bytes(fx("tp70", "UNIT1.TPU"))
+    outdir = tmp_path / "proj"
+    assert main([str(t), "-p", str(outdir)]) == 0
+    pas = list(outdir.glob("*.PAS"))
+    assert len(pas) == 1
+    assert pas[0].read_text().startswith("{ tpdecomp:")
+    outdir2 = tmp_path / "proj2"
+    assert main([str(t), "-m", "-p", str(outdir2)]) == 0
+    assert len(list(outdir2.glob("*.PAS"))) == 1
 
 
 def test_dots_shift_hue_thirty_degrees():
