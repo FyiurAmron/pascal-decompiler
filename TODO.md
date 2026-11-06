@@ -76,9 +76,6 @@ No explanations, finished items or narration shall be placed here.
 
 ### 4. TPU decompilation
 
-- Spell multi-dependency interface uses per TPU symbol case and order
-  (PRZEDM monstra/dos/crt, SWIAT przedm/monstra/crt, all lowercase
-  interface with unused units kept); MONSTRA single uses already lands.
 - Convert standalone TPU proc bodies to Pascal with their literal
   prefixes as string literals (standalone path splits literals and
   groups vars; bodies stay asm).

@@ -11,9 +11,10 @@ and each variable of a fitted block renames the declaration at its own
 address; variables without emitted declarations split their filler spans
 into true-typed pieces (type tags size variables per probe T1). Interface
 var sections split per TPU var block (probe VSEC), interface procedures
-order (and promote) per TPU entry order, and a single interface uses moves
-to the TPU's spelling; layout, code, and visibility never change, so bytes
-cannot move. Matching is best-effort: unparseable TPUs,
+order (and promote) per TPU entry order, and both uses clauses spell per
+TPU unit objects (case, placement, file-offset order, unused kept);
+layout, code, and visibility never change, so bytes cannot move.
+Matching is best-effort: unparseable TPUs,
 weak matches, and colliding names are skipped with a progress note, never
 fatal. Unmatched blocks are routine (TPUs carry procedures the link drops
 as unreferenced; probe D1).
@@ -356,15 +357,16 @@ def _reorder_interface_procs(text: str, tpu) -> Optional[str]:
 
 
 def _fix_interface_uses(text: str, tpu, tpu_bytes: bytes) -> Optional[str]:
-    """Move a single interface uses to the TPU's spelling, else None.
+    """Spell interface and implementation uses per TPU symbols, else None.
 
-    The TPU's unit objects name the uses clause as written (case
-    and interface placement; probe VSEC companion: `uses crt;`
-    in the interface puts `crt` early, `implementation uses Crt;`
-    puts `Crt` last). Moves one implementation-only dependency
-    to the interface with the TPU's case when the TPU holds
-    exactly one non-System interface dependency; the link cannot
-    move (same units, acyclic). Skips otherwise.
+    The TPU's unit objects name each uses clause as written: case
+    as spelled, placement by interface flag, order by file offset
+    (probe: uses UUB,UUC puts UUB first at 261 then UUC at 277;
+    reversed uses reverses the offsets; unused units keep objects
+    in uses order while unit_list omits them). Rewrites both
+    clauses to the TPU's lists (including unused) when the bundle's
+    combined uses are a subset of the TPU's; the link cannot move
+    (same or unused-only added units, acyclic). Skips otherwise.
     """
     from .tpu import _hash_objects
     if tpu.version != "7.0":
@@ -372,12 +374,12 @@ def _fix_interface_uses(text: str, tpu, tpu_bytes: bytes) -> Optional[str]:
     iface = {off for off, *_ in _hash_objects(tpu_bytes, tpu.hdr["hashtable"])}
     objs = _hash_objects(tpu_bytes,
                          tpu.hdr["full_hash"] or tpu.hdr["hashtable"])
-    deps = [name for off, typ, name, _ in objs
-            if typ == _UNIT_ID_70 and off in iface
-            and name.lower() not in (tpu.name.lower(), "system")]
-    if len(deps) != 1:
-        return None
-    want = deps[0]
+    unit_objs = sorted(((off, name) for off, typ, name, _ in objs
+                        if typ == _UNIT_ID_70
+                        and name.lower() not in (tpu.name.lower(), "system")),
+                       key=lambda p: p[0])
+    want_iface = [nm for off, nm in unit_objs if off in iface]
+    want_impl = [nm for off, nm in unit_objs if off not in iface]
     lines = text.splitlines()
     try:
         iface_at = next(i for i, l in enumerate(lines) if l == "interface")
@@ -385,21 +387,48 @@ def _fix_interface_uses(text: str, tpu, tpu_bytes: bytes) -> Optional[str]:
                        if l == "implementation")
     except StopIteration:
         return None
-    if any(l.startswith("uses ") for l in lines[iface_at + 1:impl_at]):
+    uses_pat = re.compile(r"^uses ([A-Za-z_][A-Za-z0-9_]*(, [A-Za-z_]"
+                          r"[A-Za-z0-9_]*)*);$")
+    have_iface = [i for i in range(iface_at + 1, impl_at)
+                  if uses_pat.match(lines[i])]
+    have_impl = [i for i in range(impl_at + 1, len(lines))
+                 if uses_pat.match(lines[i])]
+    if len(have_iface) > 1 or len(have_impl) > 1:
         return None
-    impl_uses = [i for i in range(impl_at + 1, len(lines))
-                 if re.match(r"^uses ([A-Za-z_][A-Za-z0-9_]*(, [A-Za-z_]"
-                              r"[A-Za-z0-9_]*)*);$", lines[i])]
-    if len(impl_uses) != 1:
+    have: List[str] = []
+    for i in have_iface + have_impl:
+        have += [p.strip() for p in lines[i][5:-1].split(",")]
+    want_all = [w.lower() for w in want_iface + want_impl]
+    if any(h.lower() not in want_all for h in have):
         return None
-    have = [p.strip() for p in
-            lines[impl_uses[0]][5:-1].split(",")]
-    if len(have) != 1 or have[0].lower() != want.lower():
+    if len(have) == len(want_all) and have_iface and not have_impl:
+        cur = [p.strip() for p in lines[have_iface[0]][5:-1].split(",")]
+        if cur == want_iface and not want_impl:
+            return None
+    out = lines[:]
+    if have_iface:
+        if want_iface:
+            out[have_iface[0]] = f"uses {', '.join(want_iface)};"
+        else:
+            del out[have_iface[0]]
+            impl_at -= 1
+            have_impl = [i - 1 for i in have_impl]
+    elif want_iface:
+        out.insert(iface_at + 1, f"uses {', '.join(want_iface)};")
+        impl_at += 1
+        have_impl = [i + 1 for i in have_impl]
+    if have_impl:
+        if want_impl:
+            out[have_impl[0]] = f"uses {', '.join(want_impl)};"
+        else:
+            del out[have_impl[0]]
+    elif want_impl:
+        # Implementation uses go right after `implementation`.
+        out.insert(impl_at + 1, f"uses {', '.join(want_impl)};")
+    if out == lines:
         return None
-    out = (lines[:iface_at + 1] + [f"uses {want};"]
-           + lines[iface_at + 1:impl_uses[0]]
-           + lines[impl_uses[0] + 1:])
-    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+    text2 = "\n".join(out) + ("\n" if text.endswith("\n") else "")
+    return text2
 
 
 _TYPE_SIZES = {"integer": 2, "word": 2, "shortint": 1, "byte": 1,

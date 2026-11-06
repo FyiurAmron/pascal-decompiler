@@ -9741,9 +9741,11 @@ def test_tpu_bundle_matches_tpu_layout(bombki_data):
     PRZEDM 14 without unplaced plik, SWIAT none); interface
     procedures order per TPU entry order (SWIAT POKOJ0 first,
     PRZEDM BRANIE first with impl-only KTO/TARCZA/KASETAZYSK
-    promoted); MONSTRA's single uses moves to `interface uses
-    crt;` with the TPU's case. Layout never moves: declaration
-    order and DS comments stay identical.
+    promoted); uses clauses spell per TPU unit objects with
+    original case, file-offset order, and unused units kept
+    (MONSTRA `crt`, PRZEDM `crt, monstra, dos`, SWIAT
+    `crt, monstra, przedm`, all interface). Layout never moves:
+    declaration order and DS comments stay identical.
     """
     from tpdecomp.project import reconstruct_bundle
     named = reconstruct_bundle(bombki_data, "BOMBKI.EXE",
@@ -9761,19 +9763,24 @@ def test_tpu_bundle_matches_tpu_layout(bombki_data):
     assert procs[:3] == ["BRANIE", "UZYWANIE", "PIERDOLY"]
     assert len(procs) == 33
     assert "TARCZA" in procs and "KTO" in procs
+    assert "uses crt, monstra, dos;" in przed[iface:impl]
+    assert not any(l.startswith("uses ") for l in przed[impl:])
     swiat = named["SWIAT.PAS"].splitlines()
     iface, impl = swiat.index("interface"), swiat.index("implementation")
     sprocs = [l[10:-1] for l in swiat[iface:impl]
               if l.startswith("procedure ")]
     assert sprocs[:2] == ["POKOJ0", "POKOJ1"]
+    assert "uses crt, monstra, przedm;" in swiat[iface:impl]
+    assert not any(l.startswith("uses ") for l in swiat[impl:])
 
 
 def test_reconstruct_unit_splits_tpu_literals():
-    """Standalone TPU output groups vars and skips literal bytes.
+    """Standalone TPU output groups vars and converts literals.
 
     MONSTRA decompiles with uses, three true-typed var sections,
-    and a WSTEP noting its 555 literal bytes; no literal bytes
-    decode as code (`adc byte ptr` garbage is gone).
+    and a lifted WSTEP spelling its literals as Pascal strings;
+    no literal bytes decode as code (`adc byte ptr` garbage is
+    gone, and so is the asm-era literal note).
     """
     from tpdecomp.tpu import reconstruct_unit
     data = corpus_bytes("BOMBKI", "MONSTRA.TPU")
