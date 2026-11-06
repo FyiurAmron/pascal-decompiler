@@ -9819,3 +9819,25 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   modules, conftest fixtures and five probes read through it.
   The TPL split test cross-checks slices against the corpus TP701
   units byte for byte. Fast suite 497 passed.
+- Slow test staleness 2026-11-06: test_cli_project_dir_writes_bundle
+  failed on clean HEAD (verified via worktree): the CLI passes
+  tpu_dir=dirname(input) since the TPU-names squash, but the
+  test's API call did not, so file sets differed (TPU names vs
+  raw). Fixed per the test's own docstring (API called the way
+  the CLI calls it). Slow suite evidently not run before that
+  squash; process gap noted.
+- Slow-gate stale pins from TPU-names discovery 2026-11-06: the
+  CLI passes tpu_dir=dirname(input), so BOMBKI CLI tables now
+  show PRZEDM/SWIAT/MONSTRA (2473/561/73 lines) instead of raw
+  TPD names (2456/561/71). Three slow tests pinned the raw
+  shape; all fail identically on clean HEAD (worktree check),
+  so all pre-date this session. Fixed the bundle-equality test
+  (API now takes tpu_dir like the CLI) and the two table tests
+  (renamed keys, updated counts/markers; counts verified
+  identical on HEAD). Byte-perfect links hold throughout.
+- Toolchain-less trees silently degrade 2026-11-06: stock
+  signatures generate from the locally extracted toolchains
+  (git-ignored tools/tp70+tp701+tp55) into build/,
+  so a fresh archive without them reconstructs worse
+  (unidentified Crt, asm fallbacks) with no error. Verify
+  isolated trees with TP*_DIR exported and build/ wiped.

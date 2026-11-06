@@ -6427,7 +6427,8 @@ def test_cli_project_dir_writes_bundle(tmp_path):
     from tpdecomp.tpu import load_system_symbols
     data = game_data("BOMBKI.EXE")
     bundle = reconstruct_bundle(data, "BOMBKI.EXE",
-                                far_names=load_system_symbols())
+                                far_names=load_system_symbols(),
+                                tpu_dir=corpus("BOMBKI").as_posix())
     out = tmp_path / "bundle"
     assert main([corpus("BOMBKI", "BOMBKI.EXE").as_posix(),
                  "--project-dir", out.as_posix(), "--no-ledger"]) == 0
@@ -6762,16 +6763,17 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             rows[tokens[0]] = tokens[1:]
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
-    # 2456 (was 2457): the 0263h gap models as implicit
+    # 2473 (was 2456 raw): TPU names add the provenance header
+    # and regroup var declarations; the 0263h gap models as implicit
     # alignment padding once the main string-if inversions land.
-    assert rows["TPD129D.PAS"][:3] == ["2456", "0", "100.0"]
-    assert rows["TPD129D.PAS"][3:6] == ["37488", "/", "37488"]
-    assert rows["TPD129D.PAS"][6] == "129D"
-    assert rows["TPD129D.PAS"][7] == "0"
-    assert rows["TPD129D.PAS"][8:11] == ["1288", "/", "1288"]
-    assert rows["TPD129D.PAS"][11:14] == ["33", "/", "33"]
-    assert rows["TPD0F5D.PAS"][:3] == ["561", "0", "100.0"]
-    assert rows["TPD1BC4.PAS"][:3] == ["71", "0", "100.0"]
+    assert rows["PRZEDM.PAS"][:3] == ["2473", "0", "100.0"]
+    assert rows["PRZEDM.PAS"][3:6] == ["37488", "/", "37488"]
+    assert rows["PRZEDM.PAS"][6] == "129D"
+    assert rows["PRZEDM.PAS"][7] == "0"
+    assert rows["PRZEDM.PAS"][8:11] == ["1288", "/", "1288"]
+    assert rows["PRZEDM.PAS"][11:14] == ["33", "/", "33"]
+    assert rows["SWIAT.PAS"][:3] == ["561", "0", "100.0"]
+    assert rows["MONSTRA.PAS"][:3] == ["73", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["24", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
@@ -6783,8 +6785,9 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C71.PAS"][10] == "0"
     assert rows["_TPD1C71.PAS"][12:] == [
         "[PAS+OBJ", "==", "System", "equiv]"]
-    # Main is fully converted now (was 2236 Pascal / 551 asm lines).
-    assert rows["BOMBKI.PAS"][:3] == ["2274", "0", "100.0"]
+    # Main is fully converted now (2279 named, was 2274 raw and,
+    # long ago, 2236 Pascal / 551 asm lines).
+    assert rows["BOMBKI.PAS"][:3] == ["2279", "0", "100.0"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     assert extra["System"][3:6] == ["-", "/", "3456"]
@@ -6829,9 +6832,10 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
         tokens = line.split()
         if tokens and tokens[0].endswith(".PAS"):
             rows[tokens[0]] = tokens[1:]
-    # 2456 (was 2457): the 0263h gap models as implicit alignment padding.
-    assert rows["TPD129D.PAS"] == ["2456", "0", "100.0", "-", "-",
-                                   "-", "-", "33", "/", "33"]
+    # 2473 (was 2456 raw): TPU names add the provenance header.
+    assert rows["PRZEDM.PAS"] == ["2473", "0", "100.0", "-", "-",
+                                   "-", "-", "33", "/", "33",
+                                   "[symbol", "names", "from", "TPU]"]
     assert rows["_TPD1C0F.PAS"][8:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
     assert "System" not in rows
