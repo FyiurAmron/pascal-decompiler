@@ -9862,3 +9862,25 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   clean HEAD too (nested Inner param is_link False vs True);
   recover_params path untouched by the TPU work. Parked as
   out of scope for the PRINTER round trip.
+- PRINTER.TPU byte-perfect, clock theory dead 2026-11-06:
+  the 4 stamp bytes are the SOURCE mtime, not the build
+  clock: setting the DOS date/time leaves the stamp alone,
+  touching PRINTER.PAS moves it, and the earlier log line
+  (1992-04-08 16:26:40, "unmatchable without clock control")
+  misread the record on both counts. Parsed from the
+  single-file src_name record (3 header bytes, DOS
+  time/date, Pascal-string name), TP701 PRINTER.TPU reads
+  1992-08-08 16:58:40; touching the source to that moment
+  rebuilds all 480 bytes identical. dosbox.compile_all /
+  compile_make take mtimes; the decompiler carries the
+  moment in a header comment. Parked clock item removed
+  from TODO.md.
+- Stamp comment vs stability tests 2026-11-06: the build
+  timestamp header made test_reconstruction_is_stable and
+  test_units_round_trip flaky (same source, two compiles,
+  different stamps in output text). Fixed on the test side:
+  helpers.stable_text masks the volatile line at both
+  comparison sites (EXE-only sites unaffected). The comment
+  stays: it documents the rebuild moment. Confirmatory full
+  gate: 613 passed, only the parked pre-existing param
+  failure red.

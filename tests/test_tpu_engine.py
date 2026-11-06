@@ -6,8 +6,9 @@ in-memory link (real TPU bytes plus stock System/Crt code when the
 toolchains are installed) and runs reconstruct_linked_unit over it,
 so TPU-only input lifts like EXE-linked units.
 """
+import pytest
 
-from helpers import corpus, game_data
+from helpers import _require_toolchain, corpus, game_data
 from tpdecomp.reconstruct import code_ratio
 from tpdecomp.tpu import reconstruct_unit
 
@@ -74,6 +75,7 @@ def test_printer_init_lifts_file_intrinsics():
     assert "TPDR" not in text
     assert "{$I-}" in text
     assert "{$D-}" in text
+    assert "{ build timestamp: 1992-08-08 16:58:40 }" in text
     assert text.index("{$D-}") < text.index("{$I-}") \
         < text.index("unit Printer;")
 
@@ -83,3 +85,27 @@ def test_printer_output_lands_end_on_recorded_line():
     lines = _printer_text().splitlines()
     assert len(lines) == 36
     assert lines[35] == "end."
+
+
+@pytest.mark.slow
+@pytest.mark.dosbox
+def test_printer_roundtrip_is_byte_perfect():
+    """Recompiled PRINTER.TPU matches the original byte for byte.
+
+    TPC stamps the source mtime into the file record, so the
+    rebuild touches the recorded moment first (parsed from the
+    original and carried in the output header comment).
+    """
+    import dosbox
+    from tpdecomp.tpu import parse_tpu
+    _require_toolchain("7.01")
+    orig = corpus("TP701", "TURBO.TPL", "PRINTER.TPU").read_bytes()
+    moment = parse_tpu(orig).build_time
+    assert moment is not None
+    out = dosbox.compile_all("7.01", {"PRINTER": _printer_text()},
+                             mtimes={"PRINTER": moment})
+    assert "PRINTER.TPU" in out, out.get("PRINTER.LOG", b"")[:500]
+    rebuilt = out["PRINTER.TPU"]
+    assert rebuilt == orig, [
+        (hex(i), hex(a), hex(b))
+        for i, (a, b) in enumerate(zip(orig, rebuilt)) if a != b][:10]

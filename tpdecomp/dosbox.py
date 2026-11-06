@@ -1,6 +1,7 @@
 """Compile PAS sources with a real Turbo Pascal compiler running in headless DOSBox-X."""
 from __future__ import annotations
 
+import datetime
 import os
 import shutil
 import subprocess
@@ -48,7 +49,9 @@ def dosbox_cmd() -> Optional[list]:
 
 
 def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
-                objects: Optional[Dict[str, bytes]] = None) -> Dict[str, bytes]:
+                objects: Optional[Dict[str, bytes]] = None,
+                mtimes: Optional[Dict[str, datetime.datetime]] = None,
+                ) -> Dict[str, bytes]:
     """Compile every source (name -> PAS text, 8.3 names) in one DOSBox session.
 
     Returns {OUTPUT_FILE_NAME: bytes} for every .EXE/.TPU/.MAP produced; a missing entry
@@ -56,6 +59,9 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
     An `objects` dict (even an empty one) selects the object-linked mode:
     /GD is passed so the linker MAP file is produced; None leaves the
     plain source-only build.
+    `mtimes` pins source-file mtimes (name -> moment) before the
+    session runs: TPC stamps each TPU file record from its source
+    mtime, so byte-perfect TPU rebuilds touch the recorded moment.
     Recorded toolchain files that mismatch their SHA pin fail loudly.
     """
     tp = compiler_dir(version)
@@ -81,6 +87,9 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
         lines = []
         for name, text in sources.items():
             (work / f"{name}.PAS").write_bytes(text.replace("\n", "\r\n").encode("latin1"))
+            if mtimes and name in mtimes:
+                stamp = mtimes[name].timestamp()
+                os.utime(work / f"{name}.PAS", (stamp, stamp))
             lines.append(f"tpc{' /GD' if objects is not None else ''} "
                          f"{name}.PAS > {name}.LOG")
         conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n" \
@@ -112,7 +121,9 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
 
 def compile_make(version: str, sources: Dict[str, str], main: str,
                  timeout: int = 180,
-                 objects: Optional[Dict[str, bytes]] = None) -> Dict[str, bytes]:
+                 objects: Optional[Dict[str, bytes]] = None,
+                 mtimes: Optional[Dict[str, datetime.datetime]] = None,
+                 ) -> Dict[str, bytes]:
     """Build `main` with `tpc /M`, letting TPC order circular units itself.
 
     Single-pass `compile_all` cannot build interface/implementation
@@ -120,6 +131,8 @@ def compile_make(version: str, sources: Dict[str, str], main: str,
     whatever is missing in dependency order. Returns the same
     {OUTPUT_FILE_NAME: bytes} shape (EXE/TPU/MAP, else NAME.LOG).
     With `objects`, units link /GD so the linker MAP is produced.
+    `mtimes` pins source-file mtimes like compile_all (only the
+    intermediate TPUs carry stamps; the linked EXE has none).
     """
     tp = compiler_dir(version)
     cmd = dosbox_cmd()
@@ -143,6 +156,9 @@ def compile_make(version: str, sources: Dict[str, str], main: str,
                 shutil.copy(f, work / f.name)
         for name, text in sources.items():
             (work / f"{name}.PAS").write_bytes(text.replace("\n", "\r\n").encode("latin1"))
+            if mtimes and name in mtimes:
+                stamp = mtimes[name].timestamp()
+                os.utime(work / f"{name}.PAS", (stamp, stamp))
         flag = " /GD" if objects is not None else ""
         conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n" \
                f"mount c {work}\nc:\ntpc /M{flag} {main}.PAS > {main}.LOG\nexit\n"

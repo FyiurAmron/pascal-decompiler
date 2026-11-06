@@ -18,7 +18,7 @@ from tpdecomp.reconstruct import (_pre_entry_listing, analyse, body_bytes, code_
                                   normalized_body, render_data_inline, set_drop_padding)
 from tpdecomp.segments import qualify_segments
 from tpdecomp.tpu import (init_body_texts, parse_tpu, unit_body_texts)
-from helpers import _require_toolchain, game_data
+from helpers import _require_toolchain, game_data, stable_text
 
 pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
 
@@ -390,7 +390,7 @@ def test_reconstruction_is_stable_across_recompiles(tp):
     version, out = tp
     again = dosbox.compile_all(version, {k: d[version] for k, d in {**PROGRAMS, **UNITS}.items()})
     for f, data in out.items():
-        assert reconstruct(data, f) == reconstruct(again[f], f)
+        assert stable_text(reconstruct(data, f)) == stable_text(reconstruct(again[f], f))
 
 
 def test_programs_round_trip(tp):
@@ -418,7 +418,7 @@ def test_units_round_trip(tp):
         key = f"{n}.TPU"
         assert key in again, f"reconstructed {n} does not compile:\n{recon[n]}\n{again.get(n + '.LOG')}"
         assert _shape(out[key]) == _shape(again[key]), f"{n}\n{recon[n]}"
-        assert reconstruct(out[key], key) == reconstruct(again[key], key)     # fixed point
+        assert stable_text(reconstruct(out[key], key)) == stable_text(reconstruct(again[key], key))     # fixed point
 
 
 def test_dos_unit_bundle_annotates_code_match():

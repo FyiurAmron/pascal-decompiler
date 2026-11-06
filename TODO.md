@@ -78,7 +78,9 @@ No explanations, finished items or narration shall be placed here.
 
 - Convert standalone TPU proc bodies to Pascal with their literal
   prefixes as string literals (MONSTRA WSTEP lifts statement for
-  statement; standalone path splits literals and groups vars;
+  statement; PRINTER.TPU round-trips byte-perfect (source
+  touched to the recorded mtime); standalone path splits
+  literals and groups vars;
   SMIERC v1 proves TPU blocks convert with existing rows given
   EXE-equivalent context; MONSTRAM proves the converse on EXE
   input - identical MONSTRA bytes stay OBJ/asm when the
@@ -87,6 +89,11 @@ No explanations, finished items or narration shall be placed here.
 - Place plik (PRZEDM Text, unreferenced) in linked DS from TPU ground
   truth (D3 keeps Text, yet code-pinned PRZEDM leaves no 256-byte
   span); SMIERC ships only via general dead-proc conversion.
+- Recover orig body line breaks from TPU line info so clean TPU
+  variants match full-file sizes ($D- line_count record = end.
+  line, reproduced by padding (PRINTER); per-line lengths for
+  $D+ units open; MONSTRA 4 mtime-volatile bytes with 0
+  elsewhere; SWIAT +112 and PRZEDM +800 from formatting).
 
 ## Future work (parked)
 

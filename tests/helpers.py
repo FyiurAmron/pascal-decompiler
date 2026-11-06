@@ -31,6 +31,20 @@ def _require_toolchain(version):
         pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
 
 
+def stable_text(text):
+    """Reconstruction text with the volatile build stamp masked.
+
+    The `{ build timestamp: ... }` header carries the input
+    TPU's recorded source mtime, so two builds of one source
+    differ in exactly that line. Stability and fixed-point
+    comparisons mask it.
+    """
+    return "\n".join(
+        "{ build timestamp: ... }"
+        if line.startswith("{ build timestamp: ") else line
+        for line in text.split("\n"))
+
+
 def game_data(exe_name):
     """Raw bytes of a sample game: corpus/<STEM>/<EXE>, corpus/<EXE>,
     else the unique corpus file of that name (MONSTRAM nests by family)."""

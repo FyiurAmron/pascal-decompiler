@@ -23,6 +23,7 @@ NAMETYPE.PAS), cross-checked against units compiled with the real compilers:
 """
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import struct
@@ -161,6 +162,7 @@ class Tpu:
     public_offsets: Dict[int, str] = field(default_factory=dict)
     source_lines: Optional[int] = None
     debug_info: bool = True
+    build_time: Optional[datetime.datetime] = None
 
     @property
     def code(self) -> bytes:
@@ -336,6 +338,7 @@ def parse_tpu(data: bytes) -> Tpu:
         if ll - lc == 6:
             count = _r16(data, lc + 4)
             t.source_lines = count if 1 <= count <= 30000 else None
+        t.build_time = _file_record_time(data, hdr, t.name)
     return t
 
 
@@ -635,6 +638,39 @@ def _var_type_text(size: int, kind: str) -> str:
     return f"array[0..{size - 1}] of Byte"
 
 
+def _file_record_time(data: bytes, hdr: Dict[str, int],
+                      unit: Optional[str]) -> Optional[datetime.datetime]:
+    """Recorded source mtime, else None (single-file shape only).
+
+    The src_name section carries the primary file record: three
+    header bytes, the DOS time/date TPC read off the source file,
+    and its Pascal-string name. TPC restamps it from the source
+    mtime on every build (touch-proven), so reproducing the TPU
+    byte-perfect means touching the source to this moment first.
+    Multi-record sections ($I includes) stay unparsed.
+    """
+    if not unit:
+        return None
+    base, end = hdr["src_name"], hdr["line_count"]
+    raw = data[base:end]
+    want = f"{unit.upper()}.PAS"
+    if len(raw) < 8 or raw[7] != len(raw) - 8:
+        return None
+    try:
+        filename = raw[8:].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    if filename.upper() != want or len(raw) != 8 + len(want):
+        return None
+    time_w, date_w = struct.unpack("<HH", raw[3:7])
+    sec, minute, hour = (time_w & 31) * 2, (time_w >> 5) & 63, time_w >> 11
+    day, mon, year = date_w & 31, (date_w >> 5) & 15, (date_w >> 9) + 1980
+    try:
+        return datetime.datetime(year, mon, day, hour, minute, sec)
+    except ValueError:
+        return None
+
+
 def reconstruct_unit(data: bytes, name: str) -> str:
     t = parse_tpu(data)
     prof = PROFILES[t.version]
@@ -691,6 +727,9 @@ def reconstruct_unit(data: bytes, name: str) -> str:
             need = t.source_lines - len(lines)
             return lines[:at] + [""] * need + lines[at:]
         return lines
+    if t.build_time is not None:
+        out.append("{ build timestamp: " +
+                   t.build_time.strftime("%Y-%m-%d %H:%M:%S") + " }")
     if not t.debug_info:
         out.append("{$D-}")
     if engine_result is not None:
