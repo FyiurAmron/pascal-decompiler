@@ -76,6 +76,8 @@ def test_printer_init_lifts_file_intrinsics():
     assert "{$I-}" in text
     assert "{$D-}" in text
     assert "{ build timestamp: 1992-08-08 16:58:40 }" in text
+    assert text.count(
+        "int 21h { non-liftable, no pure Pascal spelling }") == 2
     assert text.index("{$D-}") < text.index("{$I-}") \
         < text.index("unit Printer;")
 

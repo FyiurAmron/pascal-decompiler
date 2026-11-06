@@ -605,6 +605,15 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
     callee through the link (probe DROP: an unreferenced unit
     procedure is dropped). A call inside this run, or to a named
     Pascal label, keeps the existing label rendering.
+
+    An INT instruction line carries a trailing verdict: no pure
+    Pascal statement emits an interrupt at its site (Intr and
+    MsDos are library calls whose INT lives in Dos's own asm;
+    inline is injected assembly, not a lift), so the line can
+    never rise above `asm`. The verdict rides the instruction's
+    own line, keeping line numbering still for the line_count
+    record and $D+ tables; a verdict past 120 chars stays
+    silent.
     """
     if not insns:
         return []
@@ -692,7 +701,13 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
             lines.append(_Line(f"    {_raw_db(ins)}", stmt=True,
                                nbytes=len(ins.raw)))
             continue
-        lines.append(rendered_line(ins))
+        line = rendered_line(ins)
+        if ins.mnemonic in ("int", "int3") and comments_enabled():
+            verdict = (f"{line.text} "
+                       "{ non-liftable, no pure Pascal spelling }")
+            if len(verdict) <= 120:
+                line = replace(line, text=verdict)
+        lines.append(line)
     if end in labels:
         lines.append(_Line(f"    {labels[end]}:", stmt=True))
     lines.append(_Line("  end;", stmt=True))

@@ -9884,3 +9884,11 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   stays: it documents the rebuild moment. Confirmatory full
   gate: 613 passed, only the parked pre-existing param
   failure red.
+- INT verdict comments 2026-11-06: asm-fallback INT lines now
+  carry a trailing `{ non-liftable, no pure Pascal spelling }`.
+  Per-instruction, not per-block: only the INT itself is
+  structurally unliftable (Intr/MsDos are library calls, inline
+  is injected asm, not a lift). Trailing, not separate lines:
+  inserted lines would shift the line_count record and $D+
+  tables. Verdicts past 120 chars stay silent. PRINTER pins
+  both IOCTL lines; round trip still byte-perfect.
