@@ -53,6 +53,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       randomize_call, move_call, fillchar_call,
                       read_int_call, read_int_tablecell_call,
                       readln_call, readln_local_call, reset_rewrite_call,
+                      reset_rewrite_unchecked,
                       reset_rewrite_sized_call, seek_const_call,
                       readln_frame_array_call, readln_farparam_call,
                       read_str_call, read_str_local_call, long_div_assign,
@@ -252,6 +253,11 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
 
     def note(text: str) -> str:
         return f" {text}" if notes else ""
+    if not items:
+        # A unit may own nothing (pure code, or every cell
+        # foreign): an empty record declares nothing instead
+        # of failing the block.
+        return [], {}, base
     for kind, offset, size in items:
         if kind == "pad" and offset == 0x50 and base == 0x52:
             continue
@@ -573,7 +579,9 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
                unit_entries: Dict[int, Dict[int, str]], system_seg: Optional[int],
                pascal_labels: Optional[Dict[int, str]] = None,
                proc_starts: Optional[FrozenSet[int]] = None,
-               own_para: Optional[int] = None
+               own_para: Optional[int] = None,
+               data_syms: Optional[Dict[int, int]] = None,
+               data_names: Optional[Dict[int, str]] = None
                ) -> List[_Line]:
     """One BASM statement as identity-bearing lines.
 
@@ -639,7 +647,9 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
     def rendered_line(ins: Insn) -> _Line:
         return _Line("    " + basm(ins, rendered, system_seg,
                                         code_units,
-                                        unit_entries=unit_entries),
+                                        unit_entries=unit_entries,
+                                        data_syms=data_syms,
+                                        data_names=data_names),
                      stmt=True, nbytes=len(ins.raw), insn=ins,
                      span=(ins.addr, ins.end),
                      refs=((ins.branch_target,)
@@ -754,6 +764,10 @@ class _SpanCtx:
     # references render as the parameter.
     far_arity: Optional[Dict[Tuple[int, int], int]] = None
     far_funcs: Dict[Tuple[int, int], str] = field(default_factory=dict)
+    data_syms: Dict[int, int] = field(default_factory=dict)
+    # code offset -> data offset for relocatable data words
+    # (TPU path ground truth from the unit's own relocs): BASM
+    # renders these symbolically so TPC regenerates the fixup.
     # (seg, off) -> name of a recovered one-word Word function in
     # another unit (main procedures; reconstruct._unit_callee_name's
     # rule): `W := F(N) + C` and `L := L - F(N)` call it.
@@ -8182,16 +8196,27 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # probes/py/fileio_probe.py), shared with the main rows.
         # The file arm may be a declared frame file (probe
         # FILELOCAL); the sized untyped spelling (probe U1 in
-        # probes/py/ufio_probe.py) carries the record size.
+        # probes/py/ufio_probe.py) carries the record size; the
+        # unchecked spelling (probe J1 in
+        # probes/py/iominus_probe.py, the analyzed Crt init)
+        # carries no io_check call and records {$I-} evidence.
         first = instructions[pos]
         hit = reset_rewrite_call(instructions, pos, ctx.helpers)
         size = None
+        iminus = False
         if hit is None:
             sized = reset_rewrite_sized_call(instructions, pos,
                                              ctx.helpers)
             if sized is not None:
                 file_off, is_rewrite, size, byte_length = sized
                 hit = (file_off, is_rewrite, byte_length)
+        if hit is None:
+            unchecked = reset_rewrite_unchecked(instructions, pos,
+                                                ctx.helpers)
+            if unchecked is not None:
+                file_off, is_rewrite, byte_length = unchecked
+                hit = (file_off, is_rewrite, byte_length)
+                iminus = True
         if hit is None:
             return "next"
         file_off, is_rewrite, byte_length = hit
@@ -8205,7 +8230,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         name = "Rewrite" if is_rewrite else "Reset"
         statement = f"  {name}({file_name});" if size is None \
             else f"  {name}({file_name}, {size});"
-        if size is not None:
+        if size is not None or iminus:
             ctx.i_minus.append(True)
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, [statement])
@@ -11482,11 +11507,15 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                         and ins.mnemonic not in ("call", "lcall") \
                         and ins.branch_target in pascal_labels:
                     used.add(ins.branch_target)
+            names = {off: ctx.prefix + name
+                     for off, (name, _) in ctx.variables.items()}
             source_ids.extend(_asm_block(asm_run, ctx.code_units,
                                             ctx.own_entries, ctx.system_seg,
                                             pascal_labels,
                                             frozenset(ctx.spans),
-                                            own_para=ctx.paragraph))
+                                            own_para=ctx.paragraph,
+                                            data_syms=ctx.data_syms,
+                                            data_names=names))
             asm_run.clear()
 
     def emit_range(lo: int, hi: int) -> bool:
@@ -16520,6 +16549,7 @@ def reconstruct_linked_unit(
         absolute_lines: Sequence[str] = (),
         pad_base: bool = False,
         rtl_safe: bool = True,
+        data_syms: Optional[Dict[int, int]] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -16576,7 +16606,8 @@ def reconstruct_linked_unit(
             if off in starts and name not in names:
                 entries[off] = name
                 names.add(name)
-    if not entries or any(off not in starts for off in entries):
+    if (not entries and analysis.init is None) \
+            or any(off not in starts for off in entries):
         note_span(None, "entries")
         return None
     host = globals_host or unit_name
@@ -16789,11 +16820,17 @@ def reconstruct_linked_unit(
             variables.setdefault(off, entry)
     else:
         variables = dict(block_vars)
-        if fields_range is not None:
+        if fields_range is not None and any(
+                not (fields_range[0] <= item[1]
+                     and item[1] + item[2] <= fields_range[1])
+                for item in carved_items):
             # Legacy host-lump carve: this unit declares only its
             # own block, but the original data segment is shared.
             # Foreign cells still need reference names, which
-            # the host interface exposes qualified.
+            # the host interface exposes qualified. With no
+            # foreign cell the map is vacuous (its names are a
+            # subset of the block's), so an all-owned carve
+            # skips it instead of failing the block.
             full_record = _global_record(
                 carved_items, base=0x52, skip=skip_vars,
                 pointer_layouts=layouts, table_layouts=tables,
@@ -17200,7 +17237,8 @@ def reconstruct_linked_unit(
                             cross_slots=cross_slots,
                             cross_names=cross_names,
                             cross_results=cross_results,
-                            rtl_safe=rtl_safe)
+                            rtl_safe=rtl_safe,
+                            data_syms=dict(data_syms or {}))
 
         conv = convert_span(
             instructions, slots, sub_sp, body_start, body_end,

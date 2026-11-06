@@ -77,11 +77,16 @@ No explanations, finished items or narration shall be placed here.
 ### 4. TPU decompilation
 
 - Convert standalone TPU proc bodies to Pascal with their literal
-  prefixes as string literals (standalone path splits literals and
-  groups vars; bodies stay asm).
-- Place plik (PRZEDM Text, unreferenced) and SMIERC (dead near proc)
-  from TPU ground truth so recompiled PRZEDM matches all 15 var blocks
-  and 34 procs; MONSTRA already matches all _shape fields.
+  prefixes as string literals (MONSTRA WSTEP lifts statement for
+  statement; standalone path splits literals and groups vars;
+  SMIERC v1 proves TPU blocks convert with existing rows given
+  EXE-equivalent context; MONSTRAM proves the converse on EXE
+  input - identical MONSTRA bytes stay OBJ/asm when the
+  main-anchored var model is empty, so the TPU path must
+  synthesize that context from TPU ground truth).
+- Place plik (PRZEDM Text, unreferenced) in linked DS from TPU ground
+  truth (D3 keeps Text, yet code-pinned PRZEDM leaves no 256-byte
+  span); SMIERC ships only via general dead-proc conversion.
 
 ## Future work (parked)
 

@@ -12107,12 +12107,19 @@ def db_note(ins: Insn, labels: Dict[int, str],
 def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int],
          code_units: Optional[Dict[int, Tuple[str, str]]] = None,
          far_names: Optional[Dict[int, str]] = None,
-         unit_entries: Optional[Dict[int, Dict[int, str]]] = None) -> str:
+         unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
+         data_syms: Optional[Dict[int, int]] = None,
+         data_names: Optional[Dict[int, str]] = None) -> str:
     """Render one instruction as a BASM line (label rewriting, hex style, reloc notes).
 
     `far_names` maps System segment offsets to routine names; a bundled
     linkable call to a named offset carries the name as a comment.
     `unit_entries` maps observed far-call entry offsets to public names.
+    `data_syms` maps code offsets of relocatable data words to data
+    offsets (TPU ground truth); with `data_names` those words render
+    symbolically so TPC regenerates the fixup. Only `mov` spellings
+    substitute (probes OFFIMM/MEMREF pin `offset`/memref forms);
+    anything else stays raw.
     """
     if ins.far_call is not None:
         seg, off = ins.far_call
@@ -12135,8 +12142,49 @@ def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int],
     if ins.branch_target is not None and ins.branch_target in labels:
         return f"{ins.mnemonic} {labels[ins.branch_target]}"
     text = _HEX.sub(_pas_hex, _pas_text(ins))
+    if data_syms and data_names and ins.mnemonic == "mov":
+        text = _data_symbol_text(ins, text, data_syms, data_names)
     if ins.reloc:
         text += " { segment reloc }"
     elif ins.branch_target is not None:
         text += " { target outside reconstructed block }"
+    return text
+
+
+def _data_symbol_text(ins: Insn, text: str, syms: Dict[int, int],
+                      names: Dict[int, str]) -> str:
+    """Symbolic spelling for a relocatable data word, else `text`.
+
+    Double-keyed: the fixup site must be ground truth (in `syms`)
+    and the rendered word must equal the mapped offset (read from
+    the raw bytes, never trusted from the text). `mov reg, imm`
+    takes the `offset` form, a plain `[disp]` memref the `[name]`
+    form; anything else (based brackets, non-mov) stays raw.
+    """
+    cands = [ins.addr + len(ins.raw) - 2]
+    if ins.raw[:1] == b"\xc7":
+        cands.append(ins.addr + len(ins.raw) - 4)
+    for site in cands:
+        off = syms.get(site)
+        if off is None:
+            continue
+        name = names.get(off)
+        if name is None:
+            continue
+        at = site - ins.addr
+        if int.from_bytes(ins.raw[at:at + 2], "little") != off:
+            continue
+        if site == ins.addr + len(ins.raw) - 2:
+            if len(ins.raw) == 3 and 0xB8 <= ins.raw[0] <= 0xBF:
+                return re.sub(r",\s*[0-9A-Fa-f]+h?\s*$",
+                              f", offset {name}", text)
+            if ins.raw[:1] == b"\xc7" and len(ins.raw) == 6:
+                # mov mem, imm with the fixup on the value:
+                # the bracket is the unrelocated disp, and no
+                # `offset` spelling is proven outside mov-reg.
+                continue
+        found = re.search(r"\[([0-9A-Fa-f]+)h?\]", text)
+        if found and int(found.group(1), 16) == off:
+            return text[:found.start()] + f"[{name}]" \
+                + text[found.end():]
     return text

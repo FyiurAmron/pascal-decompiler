@@ -159,6 +159,8 @@ class Tpu:
     var_blocks: List[DataBlock] = field(default_factory=list)
     vars: List[VarSym] = field(default_factory=list)
     public_offsets: Dict[int, str] = field(default_factory=dict)
+    source_lines: Optional[int] = None
+    debug_info: bool = True
 
     @property
     def code(self) -> bytes:
@@ -323,6 +325,17 @@ def parse_tpu(data: bytes) -> Tpu:
             t.vars.append(VarSym(name, idx, at, vsz, iface_, kind, tag))
     t.vars.sort(key=lambda s: (s.block, s.offset))
     t.name = _own_name(data, hdr)
+    if v == "7.0":
+        # Debug info shows as a non-empty line_lengths section
+        # ($D+ builds; $D- leaves it empty). The $D- single-file
+        # line_count record is 6 bytes with the source line
+        # count at +4 (probe PRINTER-PROBE-OK NOSTACK: the end.
+        # line reproduces it); anything else stays unparsed.
+        lc, ll = hdr["line_count"], hdr["line_lengths"]
+        t.debug_info = ll != hdr["sym_size"]
+        if ll - lc == 6:
+            count = _r16(data, lc + 4)
+            t.source_lines = count if 1 <= count <= 30000 else None
     return t
 
 
@@ -658,6 +671,33 @@ def reconstruct_unit(data: bytes, name: str) -> str:
         init_items, hf, hc = body_items(t, sib, True)
         saw_frame |= hf
         saw_check |= hc
+    engine_result = None
+    if t.version == "7.0" and (init is None or not rendered):
+        from .tpu_engine import engine_implementation
+        try:
+            engine_result = engine_implementation(t)
+        except Exception:
+            engine_result = None
+    def _pad(lines: List[str]) -> List[str]:
+        if t.source_lines is not None and len(lines) < t.source_lines:
+            # Recorded source line count ($D- single-file shape):
+            # blank lines after the header comment block land
+            # end. on its recorded line. Longer output stays
+            # (shrinking needs the original layout, not just
+            # its count).
+            at = 0
+            while at < len(lines) and lines[at].startswith("{"):
+                at += 1
+            need = t.source_lines - len(lines)
+            return lines[:at] + [""] * need + lines[at:]
+        return lines
+    if not t.debug_info:
+        out.append("{$D-}")
+    if engine_result is not None:
+        # The engine carries its own header directives and
+        # transitions; the asm-path facts below stay out so
+        # directives never duplicate.
+        out.extend(engine_result[0])
     # 286 codegen is a recovered fact of the unit's own frames
     # (`enter` heads / `leave` tails in frame positions, probes/
     # py/gplusframe_probe.py): without the directive TPC
@@ -674,12 +714,13 @@ def reconstruct_unit(data: bytes, name: str) -> str:
                                   and ins[-2].text == "leave"
                                   and _is_ret(ins[-1])))
 
-    if any(_g_plus_block(b) for b in framed):
-        out.append("{$G+}")
-    if saw_frame and not saw_check:
-        out.append("{$S-}")
-    if t.version == "5.5" and any(not hf for _, _, hf, _ in rendered):
-        out.append("{ WARNING: frameless routine in a TP 5.5 unit: no `assembler` keyword, output is approximate }")
+    if engine_result is None:
+        if any(_g_plus_block(b) for b in framed):
+            out.append("{$G+}")
+        if saw_frame and not saw_check:
+            out.append("{$S-}")
+        if t.version == "5.5" and any(not hf for _, _, hf, _ in rendered):
+            out.append("{ WARNING: frameless routine in a TP 5.5 unit: no `assembler` keyword, output is approximate }")
     out += [f"unit {uname};", "interface"]
     used = [nm for _, nm in sorted(t.units.items())
             if nm.lower() not in (uname.lower(), "system")]
@@ -721,12 +762,17 @@ def reconstruct_unit(data: bytes, name: str) -> str:
         out.append("const")
         out += [f"  {c.name}: array[0..{c.size - 1}] of byte = ({','.join(str(b) for b in c.data)});"
                 for c in t.const_blocks]
-    if t.var_blocks or t.const_blocks:
-        out.append("{ data declarations: only names and sizes are known, types are shown as byte arrays }")
     fwd = [p for p in t.procs if not p.in_interface and t.block_of(p)]
     # Routines only visible in the implementation get a forward declaration so order never matters.
     for p in fwd:
         out.append(f"procedure {p.name}; forward;")
+    if engine_result is not None:
+        # Init-less 7.0 units lift through the row engine over a
+        # forged in-memory link; anything unresolved keeps asm.
+        # Init-only units (no procs) take the same path: the
+        # stub calls the init entry and rows lift the section.
+        out.extend(engine_result[1])
+        return "\n".join(_pad(out)) + "\n"
     for p, items, hf, litlen in rendered:
         out.append("")
         note = f"{{ entry {p.entry}" + (f", {p.num_args} argument(s) NOT recovered" if p.num_args else "") \
@@ -750,4 +796,4 @@ def reconstruct_unit(data: bytes, name: str) -> str:
             out.append(f"  {{ {init_litlen} literal byte(s) before init code }}")
         out += _render_items(t, init_items, prof.dialect, "  ")
     out.append("end.")
-    return "\n".join(out) + "\n"
+    return "\n".join(_pad(out)) + "\n"

@@ -9792,5 +9792,6 @@ def test_reconstruct_unit_splits_tpu_literals():
     assert "uses Crt;" in text
     assert text.count("\nvar\n") == 3
     assert "MAXE, JAMNIK" in text and ": Integer;" in text
-    assert "555 literal byte(s) before code" in text
+    assert "555 literal byte(s) before code" not in text
+    assert "WriteLn('         |||||| ');" in text
     assert "adc byte ptr" not in text

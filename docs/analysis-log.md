@@ -9841,3 +9841,24 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   so a fresh archive without them reconstructs worse
   (unidentified Crt, asm fallbacks) with no error. Verify
   isolated trees with TP*_DIR exported and build/ wiped.
+- PRINTER.TPU round-trips except its build timestamp 2026-11-06:
+  standalone decompile now emits Assign(Lst,'LPT1')/Rewrite(Lst)
+  plus an IOCTL asm block with [Lst], under {$D-}{$I-}{$S-},
+  padded so end. lands on the recorded line 36. Rebuilt TPU:
+  480 bytes, code/relocs/entries/vars/units identical, 4 diffs
+  at 0x14D-0x150. That field is the DOS build timestamp
+  (time,date): ours matches wall clock monotonically across
+  runs, Borland's reads 1992-04-08 16:26:40. Unmatchable
+  without clock control; parked with that proof. Route went
+  through lifting (TPC asm cannot call cross-unit: Error 160,
+  all direct forms, both toolchains), not asm fallback: engine
+  drives init-only units (stub calls init pre-frame), new
+  unchecked-open row with {$I-} evidence, symbolic BASM data
+  refs from TPU reloc ground truth, {$D-} from the empty
+  line_lengths section. probes/py/printer_probe.py pins the
+  spellings; tests/test_tpu_engine.py pins text + round trip.
+- Pre-existing param failure 2026-11-06:
+  test_param_recovery_matches_declared_signatures fails on
+  clean HEAD too (nested Inner param is_link False vs True);
+  recover_params path untouched by the TPU work. Parked as
+  out of scope for the PRINTER round trip.

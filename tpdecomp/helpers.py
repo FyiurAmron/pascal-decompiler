@@ -222,9 +222,12 @@ _SHAPES_MASKED = [
      " only; the data word moves per link"),
     # Linked bytes: C2 00 where stock has 3C 00 (InOutRes sits
     # at a different data offset in that variant's layout) and
-    # a relocated error-path displacement.
+    # a relocated error-path displacement. The two bytes past
+    # the jump are don't-care like ioresult's tail: they spell
+    # whatever routine the link places next (TPU block order
+    # differs from every linked layout).
     ("833ec200007501cba1c200e90dfc8bf4",
-     "ffff0000ffffffff0000ff0000ffffff", "io_check", 0, False,
+     "ffff0000ffffffff0000ff0000ff0000", "io_check", 0, False,
      "InOutRes check after I/O, linked-RTL spelling"),
     # The 7-byte read-and-clear core names itself; the tail is
     # don't-care so the entry never couples to whatever routine
