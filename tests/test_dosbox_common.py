@@ -923,8 +923,10 @@ def test_param_recovery_matches_declared_signatures():
     """recover_params() reproduces declared params from compiled bytes.
 
     Each PARAM_SRC routine recovers its declared parameter list
-    (sizes, order, var vs value, string capacity, link and hidden
-    result slots); caller pushes corroborate every `ret N`.
+    (sizes, order, var vs value, string capacity, hidden result
+    slots); caller pushes corroborate every `ret N`. The nested
+    static link recovers as a plain Word (machine code cannot
+    record nesting; see recover_params).
     Conservative renames stay byte-identical: Integer without
     signed context recovers as Word, untyped `var u` as
     var Word, `const` as value - all same slot widths, so TPC
@@ -1000,7 +1002,7 @@ def test_param_recovery_matches_declared_signatures():
         "LP": [(6, 2, False, "Word", None, False, False),
                (4, 2, False, "Byte", None, False, False)],
         "Inner": [(6, 2, False, "Word", None, False, False),
-                  (4, 2, False, "Word", None, True, False)],
+                  (4, 2, False, "Word", None, False, False)],
         "Outer": [(4, 2, False, "Word", None, False, False)],
         "PC": [(4, 2, False, "Word", None, False, False)],
         "PU": [(4, 4, True, "Word", None, False, False)],
