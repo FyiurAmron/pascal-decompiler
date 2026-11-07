@@ -76,25 +76,17 @@ No explanations, finished items or narration shall be placed here.
 
 ### 4. TPU decompilation
 
-- Convert standalone TPU proc bodies to Pascal with their literal
-  prefixes as string literals (MONSTRA WSTEP lifts statement for
-  statement; PRINTER.TPU round-trips byte-perfect (source
-  touched to the recorded mtime); standalone path splits
-  literals and groups vars;
-  SMIERC v1 proves TPU blocks convert with existing rows given
-  EXE-equivalent context; MONSTRAM proves the converse on EXE
-  input - identical MONSTRA bytes stay OBJ/asm when the
-  main-anchored var model is empty, so the TPU path must
-  synthesize that context from TPU ground truth).
 - Place plik (PRZEDM Text, unreferenced) in linked DS from TPU ground
   truth (D3 keeps Text, yet code-pinned PRZEDM leaves no 256-byte
   span); SMIERC ships only via general dead-proc conversion.
 - Recover orig body line breaks from TPU line info so clean TPU
   variants match full-file sizes ($D- line_count record = end.
   line, reproduced by padding (PRINTER); per-line lengths for
-  $D+ units open; MONSTRA 4 mtime-volatile bytes with 0
-  elsewhere; SWIAT +112 and PRZEDM +800 from formatting).
+  $D+ units open; MONSTRA +5 lines, SWIAT +119, PRZEDM +847
+  from formatting).
 
 ## Future work (parked)
 
 - Handle TP 5.5 inputs (separate toolchain, separate System layout).
+- Lift cross-unit calls with arguments through callee TPU param
+  decls (rows decline them to asm; zero cases in BOMBKI units).

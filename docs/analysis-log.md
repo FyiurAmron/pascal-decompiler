@@ -9900,3 +9900,22 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   verdict: standalone lines shift line numbering. Focused
   pins: ladder unit test, _asm_block line, two re-scoped
   cross-chunk pins. Full slow gate re-verifies the links.
+- Sideways TPU lifts land 2026-11-07:
+  PRZEDM/SWIAT decompile standalone at EXE-context quality
+  (PRZEDM 2382 pascal / 37 asm over 34 procs incl. the
+  EXE-dropped SMIERC; SWIAT 561 / 0; MONSTRA 55 / 0):
+  per-block fake arena sized from sibling ground truth (the
+  fixed stride overflowed 16 bits past 64 triples), missing
+  siblings decline per row instead of refusing the forge,
+  directory siblings gathered by the CLI, sibling vars bare
+  through uses unless colliding (G- and B-forms renamed),
+  data-reloc block guard scoped to the owning unit (it
+  starved varless SWIAT of every import), interface blocks
+  declare uniform runs plus explicit pad (_PAD11). TPC
+  rebuilds SWIAT/MONSTRA TPUs from the output and all of
+  PRZEDM's Pascal; SMIERC's two islands keep forged-seg
+  calls (accurate, not re-assemblable). probes/py/
+  varlessfile_probe.py pins file-push shapes (TPC always
+  relocs the implicit file). tests/test_tpu_engine.py pins
+  ratios, bare names, tolerance, and gathering. Fast suite
+  green (501); slow gate re-verifies.

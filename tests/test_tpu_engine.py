@@ -18,6 +18,14 @@ def _text(name="MONSTRA.TPU"):
     return reconstruct_unit(data, name)
 
 
+def _text_with_siblings(name):
+    from tpdecomp.tpu import _sibling_tpus
+    path = corpus("BOMBKI", name)
+    sibs, skipped = _sibling_tpus(str(path))
+    assert not skipped
+    return reconstruct_unit(path.read_bytes(), name, siblings=sibs)
+
+
 def _printer_text():
     data = corpus("TP701", "TURBO.TPL", "PRINTER.TPU").read_bytes()
     return reconstruct_unit(data, "PRINTER.TPU")
@@ -87,6 +95,48 @@ def test_printer_output_lands_end_on_recorded_line():
     lines = _printer_text().splitlines()
     assert len(lines) == 36
     assert lines[35] == "end."
+
+
+def test_swiat_lifts_with_siblings():
+    """SWIAT with siblings: pure Pascal, bare names, no G/B cells."""
+    import re
+    text = _text_with_siblings("SWIAT.TPU")
+    assert code_ratio(text) == (561, 0)
+    assert "    Write(ENERGIA, '%.', KUNSZT, '>');" in text
+    assert "    ReadLn(wpisz);" in text
+    assert "      POISON := 10;" in text
+    assert "PRZEDM." not in text.split("implementation")[1]
+    assert "MONSTRA." not in text.split("implementation")[1]
+    assert not re.findall(r"\b[GB][0-9A-F]{4}\b", text)
+
+
+def test_engine_tolerates_missing_siblings():
+    """Without siblings the forge lifts on, declining per row.
+
+    Missing-sibling references stay anonymous (their rows fall
+    back to asm) while sibling-free code still converts: far
+    above the whole-asm fallback either unit had before.
+    """
+    assert code_ratio(_text("PRZEDM.TPU")) == (2254, 475)
+    assert code_ratio(_text("SWIAT.TPU")) == (426, 1964)
+
+
+def test_monstra_ignores_siblings():
+    """MONSTRA needs no siblings: identical text either way."""
+    assert _text_with_siblings("MONSTRA.TPU") == _text("MONSTRA.TPU")
+
+
+def test_sibling_tpus_skips_self_and_garbage(tmp_path):
+    """Directory gathering skips the input and unparseable files."""
+    from tpdecomp.tpu import _sibling_tpus
+    target = tmp_path / "PRZEDM.TPU"
+    target.write_bytes(corpus("BOMBKI", "PRZEDM.TPU").read_bytes())
+    (tmp_path / "MONSTRA.TPU").write_bytes(
+        corpus("BOMBKI", "MONSTRA.TPU").read_bytes())
+    (tmp_path / "junk.TPU").write_bytes(b"not a tpu at all")
+    sibs, skipped = _sibling_tpus(str(target))
+    assert sorted(sibs) == ["monstra"]
+    assert [name for name, _ in skipped] == ["junk.TPU"]
 
 
 @pytest.mark.slow

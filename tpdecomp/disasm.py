@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Dict, List, Optional, Set, Tuple, Union, TYPE_CHECKING
+from typing import Callable, Dict, List, Optional, Set, Tuple, Union, TYPE_CHECKING
 
 from capstone import CS_ARCH_X86, CS_GRP_BRANCH_RELATIVE, CS_GRP_CALL, CS_GRP_JUMP, CS_MODE_16, Cs
 from capstone.x86 import X86_OP_IMM
@@ -7289,8 +7289,321 @@ def long_sub_call_assign(insns: List[Insn], index: int,
         sum(len(ins.raw) for ins in insns[index:pos])
 
 
+def _long_wordside_leaf(insns: List[Insn], index: int
+                        ) -> Optional[Tuple[int, int]]:
+    """(mem, byte length) for a zero-widened Word operand.
+
+    Item 4 long-expression parts catalog (probe LONGEXPR L07
+    in probes/py/longexpr_probe.py): `mov ax, [W] ;
+    xor dx, dx` - an unsigned side widened for a 32-bit
+    combine. Any reloc rejects.
+    """
+    if index + 2 > len(insns):
+        return None
+    first, second = insns[index], insns[index + 1]
+    if first.reloc or first.mnemonic != "mov" \
+            or len(first.raw) != 3 or first.raw[:1] != b"\xa1":
+        return None
+    if second.reloc or second.mnemonic != "xor" \
+            or second.raw != b"\x31\xd2":
+        return None
+    return int.from_bytes(first.raw[1:3], "little"), \
+        len(first.raw) + len(second.raw)
+
+
+def _long_constside_leaf(insns: List[Insn], index: int
+                         ) -> Optional[Tuple[int, int]]:
+    """(const uint16, byte length) for a widened constant operand.
+
+    Item 4 long-expression parts catalog (probes LONGEXPR
+    L05/L17 in probes/py/longexpr_probe.py): `mov ax, C` plus
+    `xor dx, dx` for non-negative C or `mov dx, 0xFFFF` for
+    negative C. A widening that disagrees with the
+    constant's sign declines. Any reloc rejects.
+    """
+    if index + 2 > len(insns):
+        return None
+    first, second = insns[index], insns[index + 1]
+    if first.reloc or first.mnemonic != "mov" \
+            or len(first.raw) != 3 or first.raw[:1] != b"\xb8":
+        return None
+    value = int.from_bytes(first.raw[1:3], "little")
+    if second.reloc:
+        return None
+    if value < 0x8000:
+        if second.mnemonic != "xor" or second.raw != b"\x31\xd2":
+            return None
+    elif second.mnemonic != "mov" or second.raw != b"\xba\xff\xff":
+        return None
+    return value, len(first.raw) + len(second.raw)
+
+
+def _long_byteprod_leaf(insns: List[Insn], index: int
+                        ) -> Optional[Tuple[int, int, bool, int]]:
+    """(byte off, factor, signed, byte length) for a shift product.
+
+    Item 4 long-expression parts catalog (probes LONGEXPR
+    L01/L04/L15/L16 in probes/py/longexpr_probe.py):
+    `mov al, [B]`, `cbw` (signed) or `xor ah, ah`
+    (unsigned), an optional `mov si, ax`, one or two
+    `shl ax, 1`, an optional `add ax, si`, then `cwd` -
+    factor 2, 3, 4, or 5. The si move rides with the add
+    (factors 3 and 5); a lone si move or a lone add
+    declines. Any reloc rejects.
+    """
+    total = len(insns)
+    if index + 3 > total:
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov" \
+            or len(first.raw) != 3 or first.raw[:1] != b"\xa0":
+        return None
+    second = insns[index + 1]
+    if second.reloc:
+        return None
+    if second.mnemonic == "cwde" and second.raw == b"\x98":
+        signed = True
+    elif second.mnemonic == "xor" and second.raw == b"\x30\xe4":
+        signed = False
+    else:
+        return None
+    pos = index + 2
+    has_si = pos < total and not insns[pos].reloc \
+        and insns[pos].mnemonic == "mov" \
+        and insns[pos].raw == b"\x8b\xf0"
+    if has_si:
+        pos += 1
+    shifts = 0
+    while pos < total and shifts < 2 and not insns[pos].reloc \
+            and insns[pos].mnemonic == "shl" \
+            and insns[pos].raw == b"\xd1\xe0":
+        shifts += 1
+        pos += 1
+    if shifts == 0:
+        return None
+    has_add = pos < total and not insns[pos].reloc \
+        and insns[pos].mnemonic == "add" \
+        and insns[pos].raw == b"\x01\xf0"
+    if has_add:
+        pos += 1
+    if has_si != has_add:
+        return None
+    if pos >= total or insns[pos].reloc \
+            or insns[pos].mnemonic != "cdq" \
+            or insns[pos].raw != b"\x99":
+        return None
+    pos += 1
+    factor = (1 << shifts) + (1 if has_add else 0)
+    return int.from_bytes(first.raw[1:3], "little"), factor, signed, \
+        sum(len(ins.raw) for ins in insns[index:pos])
+
+
+def _long_random_leaf(insns: List[Insn], index: int,
+                      helpers: Dict[int, HelperShape]
+                      ) -> Optional[Tuple[str, int, int, int]]:
+    """(kind, value, doublings, byte length) for a widened Random call.
+
+    Item 4 long-expression parts catalog: the shared
+    _random_head (constant, variable, or self-pushed limit)
+    with a helper callee, then `xor dx, dx`. Only unscaled
+    constants, at-most-once-doubled variables, and undoubled
+    self-pushed limits (probes LONGEXPR L01/L06, MONFREE,
+    SIGRAND, SIGCALL2); a 16-bit addend declines (long
+    chains carry addends 32-bit, probes LONGEXPR L02/L03).
+    Any relocated setup rejects; the call itself carries
+    the transfer reloc.
+    """
+    got = _random_head(insns, index, helpers)
+    if got is None:
+        return None
+    kind, value, doublings, computed, addend, callee, head_len = got
+    if computed or addend or callee != ("helper", "random_limit"):
+        return None
+    if kind == "imm":
+        if doublings != 0:
+            return None
+    elif kind == "mem":
+        if doublings not in (0, 1):
+            return None
+    elif kind == "varpush":
+        if doublings != 0:
+            return None
+    else:
+        return None
+    pos = index
+    seen = 0
+    total = len(insns)
+    while pos < total and seen < head_len:
+        seen += len(insns[pos].raw)
+        pos += 1
+    if seen != head_len or pos >= total:
+        return None
+    widen = insns[pos]
+    if widen.reloc or widen.mnemonic != "xor" \
+            or widen.raw != b"\x31\xd2":
+        return None
+    pos += 1
+    return kind, value, doublings, \
+        sum(len(ins.raw) for ins in insns[index:pos])
+
+
+def long_expr_chain(insns: List[Insn], index: int,
+                    helpers: Dict[int, HelperShape],
+                    extra_leaf: Optional[Callable[
+                        [int], Optional[Tuple[tuple, int]]]] = None
+                    ) -> Optional[Tuple[int, tuple, int]]:
+    """(dst offset, tree, byte length) for a long +/- chain, else None.
+
+    Item 4 statement catalog, piece-wise (probe LONGEXPR in
+    probes/py/longexpr_probe.py banks L01-L24): TPC lowers a
+    LongInt-valued `+`/`-` chain right-first over dx:ax
+    (acc), bx:cx (stash), and a spill stack. Leaves widen
+    solo into acc (an Integer side with optional const, a
+    zero-widened Word side, a widened constant, a shift
+    product, a Random call, or the caller's extra leaf);
+    moves shuttle acc to stash (`mov cx, ax ; mov bx, dx`)
+    or the spill stack (`push dx ; push ax`, restored by
+    `pop cx ; pop bx`); combines fold stash into acc
+    (`add/sub ax, cx ; adc/sbb dx, bx`); const tails adjust
+    acc 32-bit (`add/sub ax, C ; adc/sbb dx, 0`); a
+    low-only store ends the chain. The tree nests ("bin",
+    op, left, right) and ("adj", op, const, sub) over
+    ("mem", off, op, const, widen), ("const", value),
+    ("random", kind, value, shl), ("byteprod", off, factor,
+    signed), and the extra leaf's nodes; callers render
+    names and decline unnameable operands. A full-long
+    store (`mov [D+2], dx` right after) declines - that
+    family owns it - as does any leftover stash, spill, or
+    pre-combine tail.
+    """
+    total = len(insns)
+
+    def leaves(pos: int) -> Optional[Tuple[tuple, int]]:
+        """(node, byte length) for one leaf at `pos`, else None."""
+        got = _widened_minteger(insns, pos)
+        if got is not None:
+            mem, op, const, length = got
+            return ("mem", mem, op, const, "cwd"), length
+        got = _long_wordside_leaf(insns, pos)
+        if got is not None:
+            mem, length = got
+            return ("mem", mem, "", 0, "xor"), length
+        got = _long_constside_leaf(insns, pos)
+        if got is not None:
+            value, length = got
+            return ("const", value), length
+        got = _long_byteprod_leaf(insns, pos)
+        if got is not None:
+            off, factor, signed, length = got
+            return ("byteprod", off, factor, signed), length
+        got = _long_random_leaf(insns, pos, helpers)
+        if got is not None:
+            kind, value, shl, length = got
+            return ("random", kind, value, shl), length
+        if extra_leaf is not None:
+            return extra_leaf(pos)
+        return None
+
+    def expect(pos: int, mnemonic: str, raw: bytes) -> bool:
+        return pos < total and not insns[pos].reloc \
+            and insns[pos].mnemonic == mnemonic \
+            and insns[pos].raw == raw
+
+    pos = index
+    acc = None
+    stash = None
+    spills: list = []
+    did_combine = False
+    while True:
+        if pos >= total:
+            return None
+        if acc is None:
+            got = leaves(pos)
+            if got is None:
+                return None
+            node, length = got
+            end = _adv_chain(insns, pos, length)
+            if end is None:
+                return None
+            acc = node
+            pos = end
+            continue
+        if expect(pos, "mov", b"\x8b\xc8") \
+                and expect(pos + 1, "mov", b"\x8b\xda"):
+            if stash is not None:
+                return None
+            stash = acc
+            acc = None
+            pos += 2
+            continue
+        if expect(pos, "push", b"\x52") \
+                and expect(pos + 1, "push", b"\x50"):
+            spills.append(acc)
+            acc = None
+            pos += 2
+            continue
+        if expect(pos, "pop", b"\x59") \
+                and expect(pos + 1, "pop", b"\x5b"):
+            if stash is not None or not spills:
+                return None
+            stash = spills.pop()
+            pos += 2
+            continue
+        if pos + 1 < total:
+            pair = (insns[pos].raw, insns[pos + 1].raw)
+            clean = not insns[pos].reloc \
+                and not insns[pos + 1].reloc
+            op = None
+            if clean and pair == (b"\x03\xc1", b"\x13\xd3"):
+                op = "+"
+            elif clean and pair == (b"\x2b\xc1", b"\x1b\xd3"):
+                op = "-"
+            if op is not None:
+                if stash is None:
+                    return None
+                acc = ("bin", op, acc, stash)
+                stash = None
+                did_combine = True
+                pos += 2
+                continue
+        if pos + 1 < total and did_combine and stash is None:
+            first, second = insns[pos], insns[pos + 1]
+            op = None
+            const = None
+            if not first.reloc and not second.reloc \
+                    and len(first.raw) == 3 \
+                    and first.raw[:1] in (b"\x05", b"\x2d"):
+                is_add = first.raw[:1] == b"\x05"
+                want = b"\x83\xd2\x00" if is_add else b"\x83\xda\x00"
+                want_mn = "adc" if is_add else "sbb"
+                if first.mnemonic == ("add" if is_add else "sub") \
+                        and second.mnemonic == want_mn \
+                        and second.raw == want:
+                    op = "+" if is_add else "-"
+                    const = int.from_bytes(first.raw[1:3], "little")
+            if op is not None:
+                acc = ("adj", op, const, acc)
+                pos += 2
+                continue
+        ins = insns[pos]
+        if ins.mnemonic == "mov" and not ins.reloc \
+                and len(ins.raw) == 3 and ins.raw[:1] == b"\xa3" \
+                and stash is None and not spills and did_combine:
+            dst = int.from_bytes(ins.raw[1:3], "little")
+            nxt = pos + 1
+            if nxt < total and not insns[nxt].reloc \
+                    and insns[nxt].raw == b"\x89\x16" + \
+                    (dst + 2).to_bytes(2, "little"):
+                return None
+            end = pos + 1
+            return dst, acc, sum(
+                len(ins.raw) for ins in insns[index:end])
+        return None
+
+
 def near_call_pair(insns: List[Insn], index: int,
-                   span_starts: Set[int]
+                   span_starts: Set[int],
+                   declined: Optional[Dict[int, int]] = None
                    ) -> Optional[Tuple[int, int]]:
     """(target offset, byte length) for a manual far call, else None.
 
@@ -7305,7 +7618,11 @@ def near_call_pair(insns: List[Insn], index: int,
     bare near call or a mid-span target stays assembled. Whether
     the call carries arguments is the caller's to decide: no
     observed span takes arguments (a `Pxxxx;` statement
-    regenerates the pair byte-exactly).
+    regenerates the pair byte-exactly). A call whose reloc
+    target overflows the near range keeps its on-disk zero
+    displacement (the forge declines it rather than wrapping);
+    `declined` maps such a call's address to the reloc's
+    target, which converts under the same span-start rule.
     """
     if index + 2 > len(insns):
         return None
@@ -7317,9 +7634,14 @@ def near_call_pair(insns: List[Insn], index: int,
     if call.mnemonic != "call" or call.raw[:1] != b"\xE8" \
             or len(call.raw) != 3:
         return None
-    if call.branch_target is None or call.branch_target not in span_starts:
-        return None
-    return call.branch_target, len(prefix.raw) + len(call.raw)
+    target = call.branch_target
+    if target is None or target not in span_starts:
+        if declined is None or call.addr not in declined:
+            return None
+        target = declined[call.addr]
+        if target not in span_starts:
+            return None
+    return target, len(prefix.raw) + len(call.raw)
 
 
 def call_with_args(insns: List[Insn], index: int,

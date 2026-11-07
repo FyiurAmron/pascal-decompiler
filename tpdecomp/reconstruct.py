@@ -12671,6 +12671,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
                 low_unit: Optional[str] = None,
                 drop_padding: Optional[bool] = None,
+                siblings: Optional[Dict[str, "Tpu"]] = None,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -12685,12 +12686,14 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     standard-library units linked instead of their extracted
     documentation stubs. `drop_padding` overrides the config gate
     for this render; bundle mode passes False and applies the
-    project-wide gate after every unit is emitted.
+    project-wide gate after every unit is emitted. `siblings`
+    (TPU inputs only) maps unit names to parsed sibling TPUs;
+    missing ones only decline the rows touching them.
     """
     art = detect(data)
     if art.kind == "tpu":
         from .tpu import reconstruct_unit
-        return reconstruct_unit(data, name)
+        return reconstruct_unit(data, name, siblings)
     if far_names is not None and (art.version != "7.0" or not far_names):
         far_names = None
     art, split, system_seg, _, pre_relocs = analyse(data, progress)

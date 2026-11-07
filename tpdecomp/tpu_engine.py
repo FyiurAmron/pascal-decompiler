@@ -32,9 +32,12 @@ from .detect import EXE_SIGNATURES
 from .stockunits import _iter_tpus, _toolchain_roots
 from .tpu import ENTRY_SIZE, TAG_KINDS, Tpu, parse_tpu
 
-# Forged DS slots for implicit standard files (Input, Output): the
-# engine names them through absolute_cells, renders them implicit
-# through STANDARD_FILES, and never emits storage for them.
+# Forged DS arena for sibling var blocks (standard files land
+# here too): one exact-sized base per referenced block, packed
+# upward from 0xF000; the allocator declines the forge past
+# 0xFFFF. The engine spells known cells through the var_names
+# post-pass, renders standard files implicit through
+# STANDARD_FILES, and never emits storage for forged addresses.
 _FAKE_STD_BASE = 0xF000
 
 # Item kinds for TPU predefined-type tags (see TAG_KINDS): exact where
@@ -138,8 +141,9 @@ def forge_link(t: Tpu,
                siblings: Optional[Dict[str, Tpu]] = None) -> Optional[ForgedLink]:
     """Link one parsed 7.0 TPU in memory, or None when not drivable.
 
-    Sister units resolve through siblings (name to parsed TPU);
-    a referenced sister without one declines the whole forge.
+    Sibling units resolve through siblings (name to parsed TPU);
+    a referenced sibling without one only declines the rows
+    touching it, never the whole forge.
     """
     if t.version != "7.0":
         return None
@@ -174,26 +178,10 @@ def forge_link(t: Tpu,
             if unit.lower() == "system":
                 continue
             want_segs.setdefault(unit.lower(), unit)
-    # A referenced sister without its TPU declines the forge:
-    # its vars and calls would render unnameable addresses.
-    for b in t.blocks:
-        for r in b.relocs:
-            ref, target = (r.rtype >> 4) & 3, r.rtype >> 6
-            if ref == 3 and target == 0:
-                far = True
-            elif ref == 1 and target in (2, 3):
-                far = False
-            else:
-                continue
-            unit = t.units.get(r.unit_num)
-            if unit is None or unit.lower() == t.name.lower():
-                continue
-            if unit.lower() == "system":
-                # Non-I/O System data stays anonymous (fakes the
-                # leak guard catches if they ever render).
-                continue
-            if _stock_tpu(unit) is None and unit.lower() not in sibs:
-                return None
+    # Missing siblings never decline the forge: their references
+    # patch onto anonymous forged blocks (no items, no names) and
+    # only the rows touching them decline to asm. Sibling-free
+    # code lifts the same with or without the sibling TPUs.
     stock: Dict[str, Tuple[bytes, Dict[int, int]]] = {}
     stock_tpus: Dict[str, Optional[Tpu]] = {}
     custom: Set[str] = set()
@@ -262,8 +250,45 @@ def forge_link(t: Tpu,
     code = bytearray(unit_code)
     relocs: List[Tuple[int, int]] = []
     bases = _var_bases(t)
-    fakes: Dict[Tuple[str, int, int], int] = {}
-    std_names = {(0, 0): "Input", (0, 256): "Output"}
+    # Forged bases, one per referenced sibling var block: exact
+    # sizes from sibling ground truth keep every forged address
+    # 16-bit (a fixed per-triple stride overflows past 64 of
+    # them); blocks without a sibling size to their max
+    # referenced offset and stay anonymous (no items, no names:
+    # rows decline whatever touches them while sibling-free code
+    # still lifts).
+    need: Dict[Tuple[str, int], int] = {}
+    ref_roffs: Dict[Tuple[str, int], Set[int]] = {}
+    for b in t.blocks:
+        for r in b.relocs:
+            ref, target = (r.rtype >> 4) & 3, r.rtype >> 6
+            if ref != 1 or target not in (2, 3):
+                continue
+            unit = t.units.get(r.unit_num)
+            if unit is None or unit.lower() == t.name.lower():
+                continue
+            if r.rblock % es:
+                continue
+            bkey = (unit.lower(), r.rblock // es)
+            if bkey not in need or r.roffset > need[bkey]:
+                need[bkey] = r.roffset
+            ref_roffs.setdefault(bkey, set()).add(r.roffset)
+    fakes: Dict[Tuple[str, int], int] = {}
+    fcursor = _FAKE_STD_BASE
+    for bkey in sorted(need):
+        unit, idx = bkey
+        size = None
+        src = sibs.get(unit)
+        if src is not None and idx < len(src.var_blocks):
+            size = src.var_blocks[idx].size
+        elif unit == "system" and sys_tpu is not None \
+                and idx < len(sys_tpu.var_blocks):
+            size = sys_tpu.var_blocks[idx].size
+        size = max(size or 0, need[bkey] + 1)
+        if fcursor + size > 0x10000:
+            return None
+        fakes[bkey] = fcursor
+        fcursor += size
 
     def seg_of(unit: str) -> Optional[int]:
         if unit.lower() == t.name.lower():
@@ -372,7 +397,7 @@ def forge_link(t: Tpu,
     out += bytes(hdr_size * 16 - len(out))
     out += bytes(image)
     # Ground-truth var model: TPU cells keep exact offsets and
-    # kinds; standard-file fakes join through absolute_cells.
+    # kinds; sibling cells join skipped with qualified names.
     items: List[Tuple[str, int, int]] = []
     names: Dict[int, str] = {}
     caps: Dict[int, int] = {}
@@ -394,47 +419,55 @@ def forge_link(t: Tpu,
         names[off] = v.name
     skip: Set[int] = set()
     standards: Set[int] = set()
-    leaders: Dict[int, str] = {}
-    for (unit, idx, roff), fake in fakes.items():
-        if unit == "system" and (idx, roff) in std_names:
-            # Implicit standard file, exactly like the EXE path:
-            # a named Text cell the skip drops from declarations
-            # while STANDARD_FILES renders implicit. The forged
-            # address never emits (see engine_implementation).
-            items.append(("text", fake, 256))
-            skip.add(fake)
-            standards.add(fake)
-        elif unit in sibs:
-            got = _sister_var(sibs[unit], idx, roff)
-            if got is None:
+    for (unit, idx), base in sorted(fakes.items()):
+        roffs = ref_roffs.get((unit, idx), set())
+        if unit == "system":
+            if idx != 0:
                 continue
-            vname, kind, size = got
-            items.append((kind, fake, size))
-            skip.add(fake)
-            leaders[fake] = f"{sibs[unit].name}."
-            names[fake] = vname
-            if kind == "string":
-                caps[fake] = size - 1
+            # Implicit standard files, exactly like the EXE path:
+            # named Text cells the skip drops from declarations
+            # while STANDARD_FILES renders them implicit. Only
+            # referenced halves join. A declined row still names
+            # one in BASM (Input/Output need no declaration),
+            # so the post-pass spells them, never the G-name.
+            for doff, fname in ((0, "Input"), (256, "Output")):
+                if doff not in roffs:
+                    continue
+                items.append(("text", base + doff, 256))
+                skip.add(base + doff)
+                standards.add(base + doff)
+                names[base + doff] = fname
+            continue
+        sib = sibs.get(unit)
+        if sib is None or idx >= len(sib.var_blocks):
+            # No sibling (or no such block): the references stay
+            # anonymous and their rows decline to asm.
+            continue
+        size = sib.var_blocks[idx].size
+        done: Set[int] = set()
+        for v in sib.vars:
+            if v.block != idx or v.offset in done:
+                continue
+            if not v.size or v.offset + v.size > size:
+                continue
+            if not any(v.offset <= roff < v.offset + v.size
+                       for roff in roffs):
+                continue
+            kind = _TAG_ITEMS.get(v.tag)
+            if kind is None:
+                if v.tag == 0xFA or v.size > 256 or v.size <= 2:
+                    # Real, arrays, records, enums, sets: no item
+                    # kind spells them (type records are future
+                    # work); the gap filler keeps the layout while
+                    # rows decline their accesses to asm.
+                    continue
+                kind = "string"
+                caps[base + v.offset] = v.size - 1
+            items.append((kind, base + v.offset, v.size))
+            skip.add(base + v.offset)
+            names[base + v.offset] = f"{sib.name}.{v.name}"
+            done.add(v.offset)
     items.sort(key=lambda item: item[1])
-    cross: Dict[Tuple[int, int], tuple] = {}
-    for b in t.blocks:
-        for r in b.relocs:
-            if (r.rtype >> 4) & 3 != 3 or (r.rtype >> 6) != 0:
-                continue
-            unit = t.units.get(r.unit_num)
-            if unit is None or unit.lower() not in custom:
-                continue
-            if r.rblock % es:
-                continue
-            entry = r.rblock // es
-            sib = sibs[unit.lower()]
-            procs = [p for p in sib.procs if p.entry == entry]
-            if len(procs) != 1 or procs[0].num_args:
-                # Calls with arguments need TPU param decls
-                # (future work); rows decline them to asm.
-                continue
-            para = seg_paras[unit.lower()]
-            cross[(para, entry)] = (procs[0].name, "", None, 0, ())
     pseudo: Dict[int, Dict[int, str]] = {}
     if sys_tpu is not None and sys_code:
         # Forged packing matches the TPU code section order, so
@@ -449,8 +482,11 @@ def forge_link(t: Tpu,
         seg_names[para] = want_segs[key]
         found = stock_tpus[key]
         if key in custom:
-            # Identity offsets double as entry indices.
-            pseudo[para] = {p.entry: p.name for p in sibs[key].procs}
+            # Identity offsets double as entry indices; a missing
+            # sibling leaves no names (its calls decline).
+            sib = sibs.get(key)
+            pseudo[para] = {p.entry: p.name for p in sib.procs} \
+                if sib is not None else {}
         elif found is None:
             pseudo[para] = {}
         else:
@@ -485,16 +521,17 @@ def _patch_fixups(owner: Tpu, owner_name: str, code: bytearray,
                   packed: Dict[int, int], seg_para: int, seg_of,
                   entry_off, relocs: list, es: int,
                   bases: Sequence[int],
-                  fakes: Optional[Dict[Tuple[str, int, int], int]],
+                  fakes: Optional[Dict[Tuple[str, int], int]],
                   collect: Optional[Dict[int, int]] = None) -> None:
     """Apply one TPU's relocations over packed forged code, in place.
 
     Far calls re-target forged segments with MZ relocs; literals
     and self data become forged addresses without (plain
-    immediates, exactly like a linked image). Import data takes a
-    fake slot on the unit path (fakes given) and keeps on-disk
-    bytes on the stock path (shapes only spell self data).
-    Anything unresolvable keeps on-disk bytes; rows decline.
+    immediates, exactly like a linked image). Import data lands
+    on preallocated per-block forged bases on the unit path
+    (fakes given) and keeps on-disk bytes on the stock path
+    (shapes only spell self data). Anything unresolvable keeps
+    on-disk bytes; rows decline.
     """
     own_offs = _entry_offsets(owner, packed)
     for b in owner.blocks:
@@ -537,9 +574,9 @@ def _patch_fixups(owner: Tpu, owner_name: str, code: bytearray,
                 if site + 2 > len(code):
                     continue
                 idx = r.rblock // es
-                if idx >= len(bases):
-                    continue
                 if unit.lower() == owner_name.lower():
+                    if idx >= len(bases):
+                        continue
                     size = owner.var_blocks[idx].size
                     if r.roffset >= size:
                         continue
@@ -548,10 +585,15 @@ def _patch_fixups(owner: Tpu, owner_name: str, code: bytearray,
                     if collect is not None:
                         collect[site] = bases[idx] + r.roffset
                 elif fakes is not None:
-                    key = (unit.lower(), idx, r.roffset)
-                    if key not in fakes:
-                        fakes[key] = _FAKE_STD_BASE + 0x100 * len(fakes)
-                    struct.pack_into("<H", code, site, fakes[key])
+                    fake_base = fakes.get((unit.lower(), idx))
+                    if fake_base is None:
+                        continue
+                    addr = fake_base + r.roffset
+                    if addr > 0xFFFF:
+                        continue
+                    struct.pack_into("<H", code, site, addr)
+                    if collect is not None:
+                        collect[site] = addr
             elif ref == 0 and target == 0:
                 unit = owner.units.get(r.unit_num)
                 if unit is None or unit.lower() != owner_name.lower():
@@ -568,11 +610,14 @@ def _patch_fixups(owner: Tpu, owner_name: str, code: bytearray,
                     struct.pack_into("<h", code, site, disp)
 
 
-def engine_implementation(t: Tpu) -> Optional[Tuple[List[str], List[str]]]:
+def engine_implementation(t: Tpu, siblings: Optional[Dict[str, Tpu]] = None
+                          ) -> Optional[Tuple[List[str], List[str]]]:
     """(header directives, implementation lines) via the row engine.
 
-    Forges the in-memory link, runs reconstruct_linked_unit with
-    ground-truth entries and items, and returns the header-level
+    Forges the in-memory link (sibling TPUs enrich it; missing
+    ones only decline the rows touching them), runs
+    reconstruct_linked_unit with ground-truth entries and items,
+    and returns the header-level
     directives ({$I-}, {$G+}) plus the implementation section
     (bodies plus init and final end, TPU names restored). None
     (or any exception) means the caller keeps its asm path.
@@ -581,7 +626,7 @@ def engine_implementation(t: Tpu) -> Optional[Tuple[List[str], List[str]]]:
     from .reconstruct import set_standard_files
     from .unit_reconstruct import reconstruct_linked_unit
     try:
-        forged = forge_link(t)
+        forged = forge_link(t, siblings)
     except Exception:
         return None
     if forged is None:
@@ -627,11 +672,44 @@ def engine_implementation(t: Tpu) -> Optional[Tuple[List[str], List[str]]]:
     impl = lines[idx + 1:]
     if impl and impl[0].startswith("uses "):
         impl = impl[1:]
+    # Sibling vars render bare (their interface declares them and
+    # the uses clause sees them, exactly like the author's source);
+    # only a real collision (main scope or two siblings exporting
+    # one name) keeps the qualifier. Standard files qualify on a
+    # main-scope collision the same way.
+    main_scope = {v.name.lower() for v in t.vars}
+    main_scope.update(p.name.lower() for p in t.procs)
+    sib_of_name: Dict[str, Set[str]] = {}
+    split_name: Dict[int, Tuple[str, str]] = {}
+    for off, name in forged.var_names.items():
+        if "." in name:
+            sib, base = name.split(".", 1)
+            split_name[off] = (sib, base)
+            sib_of_name.setdefault(base.lower(), set()).add(sib.lower())
+    final_names: Dict[int, str] = {}
+    for off, name in forged.var_names.items():
+        if off in split_name:
+            sib, base = split_name[off]
+            if base.lower() in main_scope \
+                    or len(sib_of_name[base.lower()]) > 1:
+                final_names[off] = name
+            else:
+                final_names[off] = base
+        elif name.lower() in ("input", "output") \
+                and name.lower() in main_scope:
+            final_names[off] = f"System.{name}"
+        else:
+            final_names[off] = name
     out = []
     for line in impl:
-        for off, name in forged.var_names.items():
+        for off, name in final_names.items():
             line = line.replace(f"G{off:04X}", name)
+            line = line.replace(f"B{off:04X}", name)
         out.append(line)
+    if any(len(line) > 127 for line in out):
+        # A rename overflowed TPC's line limit and no safe
+        # re-fold exists here: the unit keeps its asm path.
+        return None
     if any(form in line
            for line in out for off in forged.standards
            for form in (f"{off:04X}", f"{off:04x}h", f"0x{off:04x}")):

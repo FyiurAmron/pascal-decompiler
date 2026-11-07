@@ -602,6 +602,36 @@ def _array_decl(v: DataBlock) -> str:
     return f"{v.name}: array[0..{v.size - 1}] of byte"
 
 
+def _block_var_lines(idx: int, vb: DataBlock,
+                     members: List[VarSym]) -> List[str]:
+    """Declaration lines for one var block, layout-exact.
+
+    Uniform members tiling the block from zero share one line;
+    a uniform run with tail slack (TPC pads the block past its
+    last member) gains an explicit pad cell so later blocks keep
+    their offsets. Anything else (mixed kinds, gaps, overlaps,
+    no members) stays the anonymous byte array, which is always
+    layout-exact.
+    """
+    if members:
+        uniform = len({(v.size, v.kind) for v in members}) == 1
+        contiguous = all(v.offset == sum(w.size for w in members[:k])
+                         for k, v in enumerate(members))
+        total = sum(v.size for v in members)
+        if uniform and contiguous and total <= vb.size:
+            size, kind = members[0].size, members[0].kind
+            names = ", ".join(v.name for v in members)
+            lines = [f"  {names}: {_var_type_text(size, kind)};"]
+            slack = vb.size - total
+            if slack == 1:
+                lines.append(f"  _PAD{idx}: Byte;")
+            elif slack:
+                lines.append(f"  _PAD{idx}: "
+                             f"array[0..{slack - 1}] of Byte;")
+            return lines
+    return [f"  {_array_decl(vb)};"]
+
+
 def _sliced_block(t: Tpu, p: ProcSym) -> Tuple[Optional[Block], int]:
     """Code-only slice of a proc's block plus its literal prefix length.
 
@@ -671,7 +701,43 @@ def _file_record_time(data: bytes, hdr: Dict[str, int],
         return None
 
 
-def reconstruct_unit(data: bytes, name: str) -> str:
+def _sibling_tpus(path: str) -> Tuple[Dict[str, Tpu], List[Tuple[str, str]]]:
+    """Parsed sibling TPUs next to path, plus skipped files.
+
+    Every *.TPU in the input's directory is parsed (sorted,
+    first unit name wins); the input itself and anything
+    unparseable are skipped with a reason each. Callers warn;
+    the engine tolerates whatever stays missing.
+    """
+    sibs: Dict[str, Tpu] = {}
+    skipped: List[Tuple[str, str]] = []
+    try:
+        here = os.path.dirname(os.path.abspath(path))
+        names = sorted(os.listdir(here))
+    except OSError:
+        return sibs, skipped
+    own = os.path.abspath(path)
+    for fn in names:
+        if not fn.lower().endswith(".tpu"):
+            continue
+        full = os.path.join(here, fn)
+        if os.path.abspath(full) == own:
+            continue
+        try:
+            with open(full, "rb") as fh:
+                sib = parse_tpu(fh.read())
+        except Exception as err:
+            skipped.append((fn, str(err)))
+            continue
+        key = (sib.name or "").lower()
+        if not key or key in sibs:
+            continue
+        sibs[key] = sib
+    return sibs, skipped
+
+
+def reconstruct_unit(data: bytes, name: str,
+                     siblings: Optional[Dict[str, Tpu]] = None) -> str:
     t = parse_tpu(data)
     prof = PROFILES[t.version]
     uname = t.name or _ident(name)
@@ -711,7 +777,7 @@ def reconstruct_unit(data: bytes, name: str) -> str:
     if t.version == "7.0" and (init is None or not rendered):
         from .tpu_engine import engine_implementation
         try:
-            engine_result = engine_implementation(t)
+            engine_result = engine_implementation(t, siblings)
         except Exception:
             engine_result = None
     def _pad(lines: List[str]) -> List[str]:
@@ -772,15 +838,8 @@ def reconstruct_unit(data: bytes, name: str) -> str:
         if not vb.in_interface:
             continue
         members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
-        if members and sum(v.size for v in members) == vb.size \
-                and len({(v.size, v.kind) for v in members}) == 1:
-            size, kind = members[0].size, members[0].kind
-            names = ", ".join(v.name for v in members)
-            out.append("var")
-            out.append(f"  {names}: {_var_type_text(size, kind)};")
-        else:
-            out.append("var")
-            out.append(f"  {_array_decl(vb)};")
+        out.append("var")
+        out.extend(_block_var_lines(idx, vb, members))
     out += [f"procedure {p.name};"
             for p in t.procs if p.in_interface and t.block_of(p)]
     out.append("implementation")
@@ -788,15 +847,8 @@ def reconstruct_unit(data: bytes, name: str) -> str:
         if vb.in_interface:
             continue
         members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
-        if members and sum(v.size for v in members) == vb.size \
-                and len({(v.size, v.kind) for v in members}) == 1:
-            size, kind = members[0].size, members[0].kind
-            names = ", ".join(v.name for v in members)
-            out.append("var")
-            out.append(f"  {names}: {_var_type_text(size, kind)};")
-        else:
-            out.append("var")
-            out.append(f"  {_array_decl(vb)};")
+        out.append("var")
+        out.extend(_block_var_lines(idx, vb, members))
     if t.const_blocks:
         out.append("const")
         out += [f"  {c.name}: array[0..{c.size - 1}] of byte = ({','.join(str(b) for b in c.data)});"

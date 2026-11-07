@@ -18,7 +18,7 @@ from .ledger import (doc_only_name, link_ledger_with_image, stdlib_shim,
 from .project import (build_verified_bundle, main_program_file,
                       reconstruct_bundle)
 from .reconstruct import code_ratio, reconstruct
-from .tpu import load_system_symbols
+from .tpu import _sibling_tpus, load_system_symbols
 
 
 #: Hue step between consecutive terse-mode progress dots, in degrees.
@@ -617,6 +617,13 @@ def _main_program_text(data: bytes, path: str, symbols, log) -> str:
     """
     art = detect(data)
     if art.kind != "exe" or art.version != "7.0":
+        if art.kind == "tpu":
+            sibs, skipped = _sibling_tpus(path)
+            for fn, reason in skipped:
+                print(f"tpdecomp: skipping sibling {fn}: {reason}",
+                      file=sys.stderr)
+            return reconstruct(data, path, far_names=symbols,
+                               progress=log, siblings=sibs)
         return reconstruct(data, path, far_names=symbols, progress=log)
     files = reconstruct_bundle(data, path, far_names=symbols, progress=log)
     return files[main_program_file(path)]
