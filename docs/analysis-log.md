@@ -2545,6 +2545,30 @@ shifts the regenerated line tables) and a missing toolchain notes
 tests (MONSTRA claims, UNIT4 silent). No verdict beyond the rebuilt
 units.
 
+## 2026-11-07 - Random long monoliths retire into the chain
+
+The long_expr_chain leaves extend past the v1 boundary
+(probe LONGEXPR grows L25-L29): computed `Random(V + C)`
+limits, parenthesized 16-bit `(Random(N) + C)` groups, and
+16-bit fold sides after Integer calls (`call ; add/sub ax,
+[mem] ; cwd`) for same-unit callees (L21/L27) and the
+fingerprinted IOResult helper (L19). Folds render
+call-first; L28/L29 prove TPC emits identical bytes in
+either source order, so the render rebuilds byte-exact.
+Retiring random_long_rsub/random_long_combine further
+required what the TODO's parenthetical did not name: param
+sides (`mov ax, [bp+N]`, optional const, cwd) and far
+low-only sinks (`les ; mov es:[di], ax`), which all four
+game 13ED combine sites use. The chain renders three of
+them character-identical; `.902` drops its redundant `(M -
+C)` parens (left-assoc regroups them; the addend-group
+parens stay, they force 16-bit eval).
+
+Verified: fast suite 565, all 116 slow tests (otchlan link
+batch 14, bombki/common/monstram/engine/tpulines 22,
+dosbox_common 80), smoke 5.6s against the 13.0s baseline.
+No verdict beyond the rebuilt units.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins the current row

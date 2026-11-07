@@ -6,8 +6,8 @@ in probes/py/longexpr_probe.py); data layout is the shared
 template (I/J/G/H Integer at 0x50/0x52/0x54/0x56, W Word at
 0x58, B/B2 Byte at 0x5a/0x5b, L LongInt at 0x5c, Random at
 0x580). Matcher tests pin tree shapes; row tests pin the
-rendered statements; decline tests pin the v1 boundary
-(full-long stores, 16-bit fold sides).
+rendered statements; the decline test pins full-long
+stores (another family owns them).
 """
 import pytest
 
@@ -99,7 +99,7 @@ VECTORS = {
             "a15600995250b80500509a8005090031d28bc88bdaa150009903"
             "c113d3595b2bc11bd35250b80700509a8005090031d28bc88bda"
             "a154009903c113d3595b2bc11bd3a35000"),
-    # I := I + IOResult + Random(5); (16-bit fold: declines)
+    # I := I + IOResult + Random(5); (helper 16-bit fold)
     "L19": (0x3C,
             "b80500509a8005070031d28bc88bda9a8a02070003065000990"
             "3c113d3a35000"),
@@ -107,7 +107,7 @@ VECTORS = {
     "L20": (0x5A,
             "b80500509a80050a0031d25250b8050050e892ff31d28bc88bd"
             "aa150009903c113d3595b03c113d3a35000"),
-    # I := I + FI(5) + Random(5); (16-bit fold: declines)
+    # I := I + FI(5) + Random(5); (call 16-bit fold)
     "L21": (0x5A,
             "b80500509a8005090031d25250b8050050e892ff03065000995"
             "95b03c113d3a35000"),
@@ -123,6 +123,26 @@ VECTORS = {
     "L24": (0x5A,
             "b80500509a8005090031d25250b8050050e892ff99595b03c11"
             "3d3a35c00"),
+    # I := I + Random(G + 5); (computed limit)
+    "L25": (0x3C,
+            "a15400050500509a8005070031d28bc88bdaa150009903c11"
+            "3d3a35000"),
+    # I := I - (Random(20) + 20); (16-bit addend group)
+    "L26": (0x3C,
+            "b81400509a8005070005140031d28bc88bdaa15000992bc11b"
+            "d3a35000"),
+    # I := FI(5) - I + Random(5); (sub fold)
+    "L27": (0x5A,
+            "b80500509a8005090031d25250b8050050e892ff2b06500099"
+            "595b03c113d3a35000"),
+    # I := IOResult + I + Random(5); (L19 commuted: identical bytes)
+    "L28": (0x3C,
+            "b80500509a8005070031d28bc88bda9a8a0207000306500099"
+            "03c113d3a35000"),
+    # I := FI(5) + I + Random(5); (L21 commuted: identical bytes)
+    "L29": (0x5A,
+            "b80500509a8005090031d25250b8050050e892ff0306500099"
+            "595b03c113d3a35000"),
 }
 
 # name -> rendered statement (row level). Composite operands
@@ -146,9 +166,11 @@ RENDERED = {
     "L16": "  I := I + Random(10) - 2 * B;",
     "L17": "  I := -1000 - (I + Random(5));",
     "L18": "  I := G + Random(7) - (I + Random(5) - H);",
+    "L25": "  I := I + Random(G + 5);",
+    "L26": "  I := I - (Random(20) + 20);",
 }
 
-DECLINES = ("L12", "L19", "L21")
+DECLINES = ("L12",)
 
 
 def _insns(name):
@@ -156,10 +178,12 @@ def _insns(name):
     return disassemble(bytes.fromhex(blob), base, set())
 
 
-def _ctx(variables, spans, entries=None, params=None, results=None):
+def _ctx(variables, spans, entries=None, params=None, results=None,
+         helpers=None):
     base = spans[-1]
     return _SpanCtx(
-        dict(HELPERS), dict(variables), "", {}, (), (), tuple(spans),
+        dict(helpers or HELPERS), dict(variables), "", {}, (), (),
+        tuple(spans),
         {-1: dict(entries or {})}, {-1: dict(entries or {})}, {},
         None, -1, base, base + 0x200, {}, {},
         params=dict(params or {}), results=dict(results or {}),
@@ -174,7 +198,7 @@ def test_chain_trees():
     assert dst == 0x50
     assert tree == ("bin", "+",
                     ("mem", 0x50, "", 0, "cwd"),
-                    ("random", "imm", 10, 0))
+                    ("random", "imm", 10, 0, 0, 0))
     assert length == len(VECTORS["L10"][1]) // 2
     got = long_expr_chain(_insns("L05"), 0, HELPERS)
     assert got is not None
@@ -182,19 +206,29 @@ def test_chain_trees():
                       ("const", 1000),
                       ("bin", "+",
                        ("mem", 0x50, "", 0, "cwd"),
-                       ("random", "imm", 5, 0)))
+                       ("random", "imm", 5, 0, 0, 0)))
     got = long_expr_chain(_insns("L18"), 0, HELPERS)
     assert got is not None
     assert got[1] == (
         "bin", "-",
         ("bin", "+",
          ("mem", 0x54, "", 0, "cwd"),
-         ("random", "imm", 7, 0)),
+         ("random", "imm", 7, 0, 0, 0)),
         ("bin", "-",
          ("bin", "+",
           ("mem", 0x50, "", 0, "cwd"),
-          ("random", "imm", 5, 0)),
+          ("random", "imm", 5, 0, 0, 0)),
          ("mem", 0x56, "", 0, "cwd")))
+    got = long_expr_chain(_insns("L25"), 0, HELPERS)
+    assert got is not None
+    assert got[1] == ("bin", "+",
+                      ("mem", 0x50, "", 0, "cwd"),
+                      ("random", "mem", 0x54, 0, 5, 0))
+    got = long_expr_chain(_insns("L26"), 0, HELPERS)
+    assert got is not None
+    assert got[1] == ("bin", "-",
+                      ("mem", 0x50, "", 0, "cwd"),
+                      ("random", "imm", 20, 0, 0, 20))
 
 
 @pytest.mark.parametrize("name", sorted(RENDERED))
@@ -209,13 +243,47 @@ def test_chain_renders(name):
 
 @pytest.mark.parametrize("name", DECLINES)
 def test_chain_declines(name):
-    """Full-long stores and 16-bit folds stay out (v1 boundary)."""
+    """Full-long stores stay out (another family owns them)."""
     assert long_expr_chain(_insns(name), 0, HELPERS) is None
     base = VECTORS[name][0]
     ctx = _ctx(VARS, (base,))
     shapes = _span_shapes(_insns(name), ctx)
     assert shapes is not None
     assert shapes.flats == {}
+
+
+@pytest.mark.parametrize("name", ["L19", "L28"])
+def test_chain_helper_fold(name):
+    """IOResult folds a 16-bit side before the late cwd (L19/L28).
+
+    The helper call renders canonically; the fold evaluates
+    the call first, so the commuted L28 source shares L19's
+    bytes and render.
+    """
+    helpers = dict(HELPERS)
+    helpers[0x28A] = HelperShape("ioresult", 0, False, "")
+    got = long_expr_chain(_insns(name), 0, helpers)
+    assert got is not None
+    assert got[1] == ("bin", "+",
+                      ("bin", "+", ("helpercall", "IOResult"),
+                       ("fmem", 0x50)),
+                      ("random", "imm", 5, 0, 0, 0))
+    base = VECTORS[name][0]
+    ctx = _ctx(VARS, (base,), helpers=helpers)
+    shapes = _span_shapes(_insns(name), ctx)
+    assert shapes is not None
+    assert shapes.flats[base][1] == \
+        ["  I := IOResult + I + Random(5);"]
+
+
+def test_chain_fold_commutes():
+    """Call-first folds share bytes in either source order (L28/L29).
+
+    TPC evaluates the call before the mem side regardless of
+    spelling, so the eval-order render rebuilds byte-identical.
+    """
+    assert VECTORS["L28"][1] == VECTORS["L19"][1]
+    assert VECTORS["L29"][1] == VECTORS["L21"][1]
 
 
 def _func_ctx(base, cname, slots, result):
@@ -232,9 +300,15 @@ def _func_ctx(base, cname, slots, result):
      "  I := I + FF(5) + Random(5);"),
     ("L23", "FZ", [], "Word",
      "  I := I + FZ + Random(5);"),
+    ("L21", "FI", [(4, 2, False, "Word", None)], "Integer",
+     "  I := FI(5) + I + Random(5);"),
+    ("L27", "FI", [(4, 2, False, "Word", None)], "Integer",
+     "  I := FI(5) - I + Random(5);"),
+    ("L29", "FI", [(4, 2, False, "Word", None)], "Integer",
+     "  I := FI(5) + I + Random(5);"),
 ])
 def test_chain_value_calls(name, cname, slots, result, line):
-    """Value calls compose like Random (near, manual-far, bare)."""
+    """Value calls compose like Random (near, manual-far, bare, folds)."""
     base = VECTORS[name][0]
     ctx = _func_ctx(base, cname, slots, result)
     shapes = _span_shapes(_insns(name), ctx)
@@ -276,5 +350,5 @@ def test_chain_smierc_island():
         "bin", "-",
         ("bin", "+",
          ("mem", 0x56, "-", 250, "cwd"),
-         ("random", "imm", 50, 0)),
+         ("random", "imm", 50, 0, 0, 0)),
         ("byteprod", 0xDE, 5, True))

@@ -5827,16 +5827,17 @@ def test_random_head_and_tail_shapes():
     doubling, transfer and addend; `random_arith_tail` reads the
     word operations TPC applies to the result still in ax;
     `random_word_sink` names the global/frame/far/push
-    destinations; the combine matchers cover the stashed,
-    reversed, two-call, call-argument, compare, and div/mod
-    forms. Only the Random helper matches; relocated setups
+    destinations; the stashed long forms converted
+    piece-wise through long_expr_chain (RNDAR A10/A11/A15
+    windows below); the other matchers cover the reversed,
+    two-call, call-argument, compare, and div/mod forms.
+    Only the Random helper matches; relocated setups
     decline.
     """
-    from tpdecomp.disasm import (random_arith_tail, random_call_push,
-                                 random_cond_cmp, random_divmod,
-                                 random_index_use, random_long_combine,
-                                 random_long_rsub, random_pushed_trunc_long,
-                                 random_rev_sub,
+    from tpdecomp.disasm import (long_expr_chain, random_arith_tail,
+                                 random_call_push, random_cond_cmp,
+                                 random_divmod, random_index_use,
+                                 random_pushed_trunc_long, random_rev_sub,
                                  random_two_call, random_word_sink,
                                  _random_head)
     from tpdecomp.helpers import HelperShape
@@ -5940,14 +5941,16 @@ def test_random_head_and_tail_shapes():
     push = list(disassemble(bytes.fromhex("50 9a c9 10 ae 1b"),
                             0, set()))
     assert random_word_sink(push, 0) == ("push", 0, 2, 1)
-    # Combines.
+    # Combines (retired monolith windows, now chain trees).
     stash = list(disassemble(bytes.fromhex("b8 0a 00 50") + call
                              + bytes.fromhex("05 14 00 31 d2 8b c8 "
                                              "8b da a1 34 12 99 03 c1 "
-                                             "13 d3"),
+                                             "13 d3 a3 34 12"),
                              0, set()))
-    assert random_long_combine(stash, 0, helpers) == (
-        "imm", 10, 20, ("mem", 0x1234), None, True, 26)
+    assert long_expr_chain(stash, 0, helpers)[1] == (
+        "bin", "+",
+        ("mem", 0x1234, "", 0, "cwd"),
+        ("random", "imm", 10, 0, 0, 20))
     # Pushed-limit long combine (probe RNDAR Q05): a trunc
     # pushed as the limit, the call combined 32-bit beside a
     # second trunc.
@@ -5978,9 +5981,25 @@ def test_random_head_and_tail_shapes():
         "imm", 10, ("mem", 0x1234), "+", 18)
     rsub = list(disassemble(
         bytes.fromhex("a1 34 12 99 52 50 b8 0a 00 50") + call
-        + bytes.fromhex("31 d2 59 5b 2b c1 1b d3"), 0, set()))
-    assert random_long_rsub(rsub, 0, helpers)[:3] == (
-        "imm", 10, 0x1234)
+        + bytes.fromhex("31 d2 59 5b 2b c1 1b d3 a3 34 12"),
+        0, set()))
+    assert long_expr_chain(rsub, 0, helpers)[1] == (
+        "bin", "-",
+        ("random", "imm", 10, 0, 0, 0),
+        ("mem", 0x1234, "", 0, "cwd"))
+    # Param side plus far sink (game 13ED `.523` window).
+    far = list(disassemble(bytes.fromhex("b8 14 00 50") + call
+                           + bytes.fromhex("05 14 00 31 d2 8b c8 "
+                                           "8b da 8b 46 5e 99 2b c1 "
+                                           "1b d3 c4 7e 36 26 89 05"),
+                           0, set()))
+    got = long_expr_chain(far, 0, helpers)
+    assert got is not None
+    assert got[0] == ("far", 0x36)
+    assert got[1] == (
+        "bin", "-",
+        ("param", 0x5E, "", 0),
+        ("random", "imm", 20, 0, 0, 20))
     two = list(disassemble(bytes.fromhex("b8 14 00 50") + call
                            + bytes.fromhex("50 b8 0a 00 50") + call
                            + bytes.fromhex("5a 03 c2"), 0, set()))

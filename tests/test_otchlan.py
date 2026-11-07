@@ -478,21 +478,22 @@ def test_random_call_arg_and_seed_rows(otchlan_bundle):
     assert "  P66A7 := Random(A0);" in text
 
 
-def test_random_long_combine_rows(otchlan_bundle):
+def test_chain_combine_rows(otchlan_bundle):
     """Word minuends stashed 32-bit render through Integer() (RNDAR G01-G03).
 
     Game 13ED `.523/.564/.902/.1018` combine a widened Word
-    side with a stashed Random expression; the source spells
-    the widening through Integer() (probe rndw_probe.py
-    W2/W4/W5: the cast widens with cwd exactly like the game),
-    and the addend stays inside the Random group. The
-    `.902`-form keeps its `(M - C)` parentheses against
-    left-associative `-` (probe RNDAR G02).
+    side with a stashed Random expression through the
+    piece-wise chain; the source spells the widening
+    through Integer() (probe rndw_probe.py W2/W4/W5: the
+    cast widens with cwd exactly like the game), and the
+    addend stays inside the Random group. The `.902`-form
+    drops its redundant `(M - C)` parentheses (left-assoc
+    `-` regroups them; probe RNDAR G02).
     """
     text = otchlan_bundle["TPD13ED.PAS"]
     assert "  A18 := Integer(A6) - (Random(20) + 20);" in text
     assert "  A18 := Integer(A6) - (Random(10) + 10);" in text
-    assert "  A18 := Integer((A6 - 40)) - Random(10);" in text
+    assert "  A18 := Integer(A6 - 40) - Random(10);" in text
     assert "  A18 := Integer(A6) - (Random(10) + 15);" in text
 
 

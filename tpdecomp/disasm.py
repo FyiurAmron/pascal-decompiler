@@ -7400,33 +7400,38 @@ def _long_byteprod_leaf(insns: List[Insn], index: int
 
 def _long_random_leaf(insns: List[Insn], index: int,
                       helpers: Dict[int, HelperShape]
-                      ) -> Optional[Tuple[str, int, int, int]]:
-    """(kind, value, doublings, byte length) for a widened Random call.
+                      ) -> Optional[Tuple[str, int, int, int, int, int]]:
+    """(kind, value, doublings, computed, addend, byte length) for Random.
 
     Item 4 long-expression parts catalog: the shared
     _random_head (constant, variable, or self-pushed limit)
-    with a helper callee, then `xor dx, dx`. Only unscaled
+    with a helper callee, then `xor dx, dx`. Unscaled
     constants, at-most-once-doubled variables, and undoubled
     self-pushed limits (probes LONGEXPR L01/L06, MONFREE,
-    SIGRAND, SIGCALL2); a 16-bit addend declines (long
-    chains carry addends 32-bit, probes LONGEXPR L02/L03).
-    Any relocated setup rejects; the call itself carries
-    the transfer reloc.
+    SIGRAND, SIGCALL2); one decoration at most: a computed
+    `Random(V + C)` limit (probe LONGEXPR L25; TPC folds
+    constant limits, and pushed limits take no add), or a
+    parenthesized 16-bit `(Random(N) + C)` group (probe
+    LONGEXPR L26; unparenthesized chains carry addends
+    32-bit, probes LONGEXPR L02/L03). Any relocated setup
+    rejects; the call itself carries the transfer reloc.
     """
     got = _random_head(insns, index, helpers)
     if got is None:
         return None
     kind, value, doublings, computed, addend, callee, head_len = got
-    if computed or addend or callee != ("helper", "random_limit"):
+    if callee != ("helper", "random_limit"):
+        return None
+    if sum(1 for part in (doublings, computed, addend) if part) > 1:
         return None
     if kind == "imm":
-        if doublings != 0:
+        if doublings != 0 or computed:
             return None
     elif kind == "mem":
         if doublings not in (0, 1):
             return None
     elif kind == "varpush":
-        if doublings != 0:
+        if doublings != 0 or computed:
             return None
     else:
         return None
@@ -7443,8 +7448,106 @@ def _long_random_leaf(insns: List[Insn], index: int,
             or widen.raw != b"\x31\xd2":
         return None
     pos += 1
-    return kind, value, doublings, \
+    return kind, value, doublings, computed, addend, \
         sum(len(ins.raw) for ins in insns[index:pos])
+
+
+def _long_fold_side(insns: List[Insn], index: int
+                    ) -> Optional[Tuple[str, int]]:
+    """(op, mem offset) for a 16-bit fold after a call, else None.
+
+    TPC evaluates a 16-bit `call +/- mem` group before the
+    late widening (probes LONGEXPR L19/L21/L27): `add/sub
+    ax, [mem]` with no reloc. Immediate folds are unprobed
+    and decline.
+    """
+    if index >= len(insns):
+        return None
+    fold = insns[index]
+    if fold.reloc or len(fold.raw) != 4:
+        return None
+    if fold.raw[:1] == b"\x03":
+        op = "+"
+    elif fold.raw[:1] == b"\x2b":
+        op = "-"
+    else:
+        return None
+    if fold.raw[1:2] != b"\x06":
+        return None
+    return op, int.from_bytes(fold.raw[2:4], "little")
+
+
+def _long_paramside_leaf(insns: List[Insn], index: int
+                         ) -> Optional[Tuple[int, str, int, int]]:
+    """(disp, op, const, byte length) for a widened param side.
+
+    The _widened_minteger shape over a value parameter
+    (retired random_long_combine minuend, game 13ED
+    `.523/.564/.902/.1018`): `mov ax, [bp+N]`, an optional
+    `sub`/`add ax, imm16`, then `cwd`. N must be positive
+    (a parameter, never a frame local).
+    """
+    if index + 2 > len(insns):
+        return None
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov" \
+            or len(first.raw) != 3 or first.raw[:2] != b"\x8b\x46":
+        return None
+    disp = int.from_bytes(first.raw[2:3], "little", signed=True)
+    if disp <= 0:
+        return None
+    op = ""
+    const = 0
+    pos = index + 1
+    if pos < len(insns) and not insns[pos].reloc \
+            and insns[pos].mnemonic in ("sub", "add") \
+            and len(insns[pos].raw) == 3 \
+            and insns[pos].raw[:1] in (b"\x2d", b"\x05"):
+        op = "-" if insns[pos].raw[:1] == b"\x2d" else "+"
+        const = int.from_bytes(insns[pos].raw[1:3], "little")
+        pos += 1
+    if pos >= len(insns) or insns[pos].reloc \
+            or insns[pos].mnemonic != "cdq" \
+            or insns[pos].raw != b"\x99":
+        return None
+    pos += 1
+    return disp, op, const, \
+        sum(len(ins.raw) for ins in insns[index:pos])
+
+
+def _long_helpcall_leaf(insns: List[Insn], index: int,
+                        helpers: Dict[int, HelperShape]
+                        ) -> Optional[Tuple[str, str, int, int]]:
+    """(name, fold op, fold offset, byte length) for a helper fold side.
+
+    Item 4 value-call leaf for fingerprinted System helpers
+    (probe LONGEXPR L19): an `lcall` to the IOResult core
+    (no arguments, Integer result in ax), a 16-bit mem fold,
+    then `cwd`. Solo helper calls without a fold decline:
+    unprobed in chains. The call carries its transfer
+    reloc; setup is absolute.
+    """
+    if index >= len(insns):
+        return None
+    call = insns[index]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "ioresult":
+        return None
+    got = _long_fold_side(insns, index + 1)
+    if got is None:
+        return None
+    op, off = got
+    pos = index + 2
+    if pos >= len(insns):
+        return None
+    widen = insns[pos]
+    if widen.reloc or widen.mnemonic != "cdq" \
+            or widen.raw != b"\x99":
+        return None
+    return "IOResult", op, off, \
+        sum(len(ins.raw) for ins in insns[index:pos + 1])
 
 
 def long_expr_chain(insns: List[Insn], index: int,
@@ -7452,15 +7555,20 @@ def long_expr_chain(insns: List[Insn], index: int,
                     extra_leaf: Optional[Callable[
                         [int], Optional[Tuple[tuple, int]]]] = None
                     ) -> Optional[Tuple[int, tuple, int]]:
-    """(dst offset, tree, byte length) for a long +/- chain, else None.
+    """(dst, tree, byte length) for a long +/- chain, else None.
+
+    dst is a global offset or ("far", disp) for a var-param
+    low-only store.
 
     Item 4 statement catalog, piece-wise (probe LONGEXPR in
-    probes/py/longexpr_probe.py banks L01-L24): TPC lowers a
+    probes/py/longexpr_probe.py banks L01-L29): TPC lowers a
     LongInt-valued `+`/`-` chain right-first over dx:ax
     (acc), bx:cx (stash), and a spill stack. Leaves widen
     solo into acc (an Integer side with optional const, a
     zero-widened Word side, a widened constant, a shift
-    product, a Random call, or the caller's extra leaf);
+    product, a Random call with at most one decoration, a
+    helper call with a 16-bit fold side, or the caller's
+    extra leaf);
     moves shuttle acc to stash (`mov cx, ax ; mov bx, dx`)
     or the spill stack (`push dx ; push ax`, restored by
     `pop cx ; pop bx`); combines fold stash into acc
@@ -7469,9 +7577,11 @@ def long_expr_chain(insns: List[Insn], index: int,
     low-only store ends the chain. The tree nests ("bin",
     op, left, right) and ("adj", op, const, sub) over
     ("mem", off, op, const, widen), ("const", value),
-    ("random", kind, value, shl), ("byteprod", off, factor,
-    signed), and the extra leaf's nodes; callers render
-    names and decline unnameable operands. A full-long
+    ("random", kind, value, shl, computed, addend),
+    ("byteprod", off, factor, signed), ("helpercall",
+    name), ("fmem", off), ("param", disp, op, const),
+    and the extra leaf's nodes; callers render names and
+    decline unnameable operands. A full-long
     store (`mov [D+2], dx` right after) declines - that
     family owns it - as does any leftover stash, spill, or
     pre-combine tail.
@@ -7484,6 +7594,10 @@ def long_expr_chain(insns: List[Insn], index: int,
         if got is not None:
             mem, op, const, length = got
             return ("mem", mem, op, const, "cwd"), length
+        got = _long_paramside_leaf(insns, pos)
+        if got is not None:
+            disp, op, const, length = got
+            return ("param", disp, op, const), length
         got = _long_wordside_leaf(insns, pos)
         if got is not None:
             mem, length = got
@@ -7498,8 +7612,14 @@ def long_expr_chain(insns: List[Insn], index: int,
             return ("byteprod", off, factor, signed), length
         got = _long_random_leaf(insns, pos, helpers)
         if got is not None:
-            kind, value, shl, length = got
-            return ("random", kind, value, shl), length
+            kind, value, shl, computed, addend, length = got
+            return ("random", kind, value, shl, computed,
+                    addend), length
+        got = _long_helpcall_leaf(insns, pos, helpers)
+        if got is not None:
+            name, op, off, length = got
+            return ("bin", op, ("helpercall", name),
+                    ("fmem", off)), length
         if extra_leaf is not None:
             return extra_leaf(pos)
         return None
@@ -7598,6 +7718,29 @@ def long_expr_chain(insns: List[Insn], index: int,
             end = pos + 1
             return dst, acc, sum(
                 len(ins.raw) for ins in insns[index:end])
+        if pos + 1 < total and stash is None and not spills \
+                and did_combine:
+            # Far low-only store through a var parameter
+            # (retired random_long_combine sink, game 13ED
+            # `.523/.564/.902/.1018`); a high-word store
+            # right after declines like the global form.
+            les, mov = insns[pos], insns[pos + 1]
+            if les.mnemonic == "les" and not les.reloc \
+                    and len(les.raw) == 3 \
+                    and les.raw[:2] == b"\xc4\x7e" \
+                    and mov.mnemonic == "mov" and not mov.reloc \
+                    and mov.raw == b"\x26\x89\x05":
+                disp = int.from_bytes(les.raw[2:3], "little",
+                                      signed=True)
+                if disp <= 0:
+                    return None
+                nxt = pos + 2
+                if nxt < total and not insns[nxt].reloc \
+                        and insns[nxt].raw == b"\x26\x89\x55\x02":
+                    return None
+                end = pos + 2
+                return ("far", disp), acc, sum(
+                    len(ins.raw) for ins in insns[index:end])
         return None
 
 
@@ -8617,134 +8760,6 @@ def random_rev_sub(insns: List[Insn], index: int,
         op = "+"
     return kind, value, subtr, op, sum(
         len(ins.raw) for ins in insns[index:width + 1])
-
-
-def random_long_rsub(insns: List[Insn], index: int,
-                     helpers: Dict[int, HelperShape]
-                     ) -> Optional[Tuple[str, int, int, int, int]]:
-    """(limit kind, limit, minuend, byte length...) for `X := Random(N) - X`.
-
-    A widened Integer minuend spilled across the call (RNDAR
-    A15): `mov ax, [X] ; cwd ; push dx ; push ax`, the head,
-    `xor dx, dx`, `pop cx ; pop bx`, `sub ax, cx ; sbb dx, bx`.
-    Only the Random helper matches; the minuend must be the
-    same offset the row later stores.
-    """
-    total = len(insns)
-    if index + 4 > total:
-        return None
-    load, cwd, hi, lo = insns[index:index + 4]
-    if load.reloc or load.mnemonic != "mov" \
-            or load.raw[:1] != b"\xa1" or len(load.raw) != 3:
-        return None
-    if cwd.reloc or cwd.raw != b"\x99":
-        return None
-    if hi.reloc or hi.raw != b"\x52" or lo.reloc or lo.raw != b"\x50":
-        return None
-    minuend = int.from_bytes(load.raw[1:3], "little")
-    got = _random_head(insns, index + 4, helpers)
-    if got is None:
-        return None
-    kind, value, doublings, computed, addend, callee, head_len = got
-    if doublings or computed or addend or callee != ("helper", "random_limit") \
-            or kind not in ("imm", "mem", "varpush"):
-        return None
-    pos = index + 4
-    seen = 0
-    while seen < head_len:
-        seen += len(insns[pos].raw)
-        pos += 1
-    if seen != head_len or pos + 4 >= total:
-        return None
-    zero, popcx, popbx, sub, sbb = insns[pos:pos + 5]
-    if zero.reloc or zero.raw != b"\x31\xd2":
-        return None
-    if popcx.reloc or popcx.raw != b"\x59":
-        return None
-    if popbx.reloc or popbx.raw != b"\x5b":
-        return None
-    if sub.reloc or sub.raw != b"\x2b\xc1":
-        return None
-    if sbb.reloc or sbb.raw != b"\x1b\xd3":
-        return None
-    return kind, value, minuend, sum(
-        len(ins.raw) for ins in insns[index:pos + 5])
-
-
-def random_long_combine(insns: List[Insn], index: int,
-                        helpers: Dict[int, HelperShape]
-                        ) -> Optional[Tuple]:
-    """(...) for long `X := X +/- <Random expr>` combines.
-
-    TPC stashes the (possibly added) Random result and combines
-    it 32-bit with a widened side (RNDAR A10/A11, game 13ED
-    blocks `.523/.902/.1018/.1937`): the head with its addend,
-    `xor dx, dx`, `mov cx, ax ; mov bx, dx`, `mov ax, [M]
-    [sub ax, C]`, `cwd`, `add|sub ax, cx ; adc|sbb dx, bx`.
-    Returns (limit kind, limit, addend, minuend offset,
-    minuend sub-const-or-None, is-add, byte length). Only the
-    Random helper matches. Any relocated setup declines; the
-    head's own transfer reloc is already covered there.
-    """
-    total = len(insns)
-    got = _random_head(insns, index, helpers)
-    if got is None:
-        return None
-    kind, value, doublings, computed, addend, callee, head_len = got
-    if doublings or computed or callee != ("helper", "random_limit") \
-            or kind not in ("imm", "mem", "varpush"):
-        return None
-    pos = index
-    seen = 0
-    while seen < head_len:
-        seen += len(insns[pos].raw)
-        pos += 1
-    if seen != head_len or pos + 6 >= total:
-        return None
-    zero, movcx, movbx, load, cwd, combine = insns[pos:pos + 6]
-    if zero.reloc or zero.raw != b"\x31\xd2":
-        return None
-    if movcx.reloc or movcx.raw != b"\x8b\xc8":
-        return None
-    if movbx.reloc or movbx.raw != b"\x8b\xda":
-        return None
-    if load.reloc or load.mnemonic != "mov" \
-            or len(load.raw) not in (3, 4):
-        return None
-    minuend: object = None
-    if load.raw[:1] == b"\xa1" and len(load.raw) == 3:
-        minuend = ("mem", int.from_bytes(load.raw[1:3], "little"))
-    elif load.raw[:2] == b"\x8b\x46" and len(load.raw) == 3:
-        disp = int.from_bytes(load.raw[2:3], "little", signed=True)
-        if disp <= 0:
-            return None
-        minuend = ("param", disp)
-    else:
-        return None
-    sub_const = None
-    cwd_at = pos + 4
-    if pos + 5 < total and not insns[pos + 4].reloc \
-            and insns[pos + 4].mnemonic == "sub" \
-            and len(insns[pos + 4].raw) == 3 \
-            and insns[pos + 4].raw[:1] == b"\x2d":
-        sub_const = int.from_bytes(insns[pos + 4].raw[1:3],
-                                   "little")
-        cwd_at = pos + 5
-    if cwd_at + 2 >= total:
-        return None
-    cwd = insns[cwd_at]
-    combine = insns[cwd_at + 1]
-    if cwd.reloc or cwd.raw != b"\x99":
-        return None
-    if combine.reloc or combine.raw not in (b"\x03\xc1", b"\x2b\xc1"):
-        return None
-    carry = insns[cwd_at + 2]
-    want = b"\x13\xd3" if combine.raw == b"\x03\xc1" else b"\x1b\xd3"
-    if carry.reloc or carry.raw != want:
-        return None
-    return kind, value, addend, minuend, sub_const, \
-        combine.raw == b"\x03\xc1", sum(
-            len(ins.raw) for ins in insns[index:cwd_at + 3])
 
 
 def random_pushed_trunc_long(insns: List[Insn], index: int,

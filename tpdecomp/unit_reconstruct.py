@@ -46,7 +46,6 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_divmod, random_feed_trunc,
                       random_pushed_trunc_long,
                       random_frame_call, random_index_use,
-                      random_long_combine, random_long_rsub,
                       random_rev_sub, random_sub_call,
                       random_two_call, random_word_sink,
                       random_arith_tail, random_call_push,
@@ -61,6 +60,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       read_frame_array_call,
                       or_ands_chain,
                       long_sub_call_assign, long_expr_chain,
+                      _long_fold_side,
                       upcase_assign,
                       repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
@@ -7476,127 +7476,6 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
-    def attempt_random_long_rsub(pos):
-        first = instructions[pos]
-        # `X := Random(N) - X` (probe RNDAR A15): a widened
-        # Integer minuend spilled across the call, the head,
-        # the pops, `sub ax, cx ; sbb dx, bx`, then the low-word
-        # store to the same global. Weak like the other rows.
-        try:
-            got = random_long_rsub(instructions, pos, ctx.helpers)
-        except Exception:
-            got = None
-        if got is None:
-            return "next"
-        lkind, limit, minuend, rsub_len = got
-        base = _random_limit_text(lkind, limit)
-        if base is None:
-            return "next"
-        entry = ctx.variables.get(minuend)
-        if entry is None or entry[1] != "integer":
-            return "next"
-        name = _var_text(ctx, minuend, entry)
-        end = _walk_stop(instructions, pos, rsub_len)
-        if end is None:
-            return "next"
-        try:
-            sink = random_word_sink(instructions, end)
-        except Exception:
-            sink = None
-        if sink is None or sink != ("global", minuend, 2, 3):
-            return "next"
-        statement = f"  {name} := {base} - {name};"
-        if len(statement) > _STATEMENT_CAP:
-            return "next"
-        stop = take(pos, rsub_len + 3)
-        if stop is None:
-            return "next"
-        consumed.update(range(pos, stop))
-        found.flats[first.addr] = (instructions[stop - 1].end,
-                                   [statement])
-        return ("commit", stop)
-
-    def attempt_random_long_combine(pos):
-        first = instructions[pos]
-        # `D := M [- C] +/- <Random expr>` long (probe RNDAR
-        # A10/A11, game 13ED `.523/.902/.1018/.1937`): the head
-        # with its addend stashed, a widened global/param side
-        # with an optional `- C`, the add/sub combine, then a
-        # global word or far var-word store. Weak like the
-        # other Random rows.
-        try:
-            got = random_long_combine(instructions, pos,
-                                      ctx.helpers)
-        except Exception:
-            got = None
-        if got is None:
-            return "next"
-        lkind, limit, addend, minuend, sub_const, is_add, \
-            comb_len = got
-        base = _random_limit_text(lkind, limit, addend)
-        if base is None:
-            return "next"
-        if minuend[0] == "mem":
-            side = ctx.variables.get(minuend[1])
-            if side is None or side[1] not in ("word", "integer"):
-                return "next"
-            side_text = _var_text(ctx, minuend[1], side)
-        else:
-            got_param = _value_param(ctx, minuend[1])
-            if got_param is None or got_param[1].size != 2:
-                return "next"
-            side_text = got_param[0]
-        if sub_const is not None:
-            # `(M - C) - Random(N)`: the parentheses keep the
-            # game `.902`-form byte-exact under Pascal's
-            # left-associative `-` (probe RNDAR G02).
-            side_text = f"({side_text} - {sub_const})"
-        end = _walk_stop(instructions, pos, comb_len)
-        if end is None:
-            return "next"
-        try:
-            sink = random_word_sink(instructions, end)
-        except Exception:
-            sink = None
-        if sink is None or sink[0] not in ("global", "far"):
-            return "next"
-        named = _random_sink_text(sink)
-        if named is None:
-            return "next"
-        target, _ = named
-        symbol = "+" if is_add else "-"
-        # The addend stays inside the Random group: the bytes
-        # stash Random(N) + C, and `D := D - Random(N) + C`
-        # would combine C after (probe RNDAR G01/G03).
-        if addend:
-            base = f"({base})"
-        # A Word side stashed 32-bit recompiles word-short (`mov
-        # dx, ax`, probe rndw_probe.py W1): the source spells the
-        # widening through Integer() (W2/W4/W5: the cast widens
-        # the minuend with cwd exactly like the game).
-        # source spells the widening through Integer()
-        # (probe rndw_probe.py W2/W4/W5: the cast widens the
-        # minuend with cwd exactly like the game).
-        side_kind = None
-        if minuend[0] == "mem":
-            side_kind = (ctx.variables.get(minuend[1]) or (None, None))[1]
-        elif minuend[0] == "param":
-            got_side = _value_param(ctx, minuend[1])
-            side_kind = got_side[1].typename.lower() \
-                if got_side is not None else None
-        if side_kind == "word":
-            side_text = f"Integer({side_text})"
-        statement = f"  {target} := {side_text} {symbol} {base};"
-        if len(statement) > _STATEMENT_CAP:
-            return "next"
-        stop = take(pos, comb_len + sink[3])
-        if stop is None:
-            return "next"
-        consumed.update(range(pos, stop))
-        found.flats[first.addr] = (instructions[stop - 1].end,
-                                   [statement])
-        return ("commit", stop)
-
     def _longexpr_funccall(pos):
         # (node, byte length) for a value call in a long chain.
         #
@@ -7604,10 +7483,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # (probes LONGEXPR L20/L22/L23/L24 in
         # probes/py/longexpr_probe.py): the shared
         # call_with_args shape, then the result widening (`xor
-        # dx, dx` for Word, `cwd` for Integer). Gates mirror
-        # attempt_param_call (recovered slots, observed or
-        # backward target, arity agreement); cross-unit
-        # callees stay out.
+        # dx, dx` for Word, `cwd` for Integer). An Integer
+        # call may fold a 16-bit mem side first (`call ;
+        # add/sub ax, [mem] ; cwd`, probes LONGEXPR L21/L27);
+        # Word calls with a fold decline (their widening is
+        # unprobed). Gates mirror attempt_param_call
+        # (recovered slots, observed or backward target,
+        # arity agreement); cross-unit callees stay out.
         try:
             hit = call_with_args(instructions, pos, span_set,
                                  ret_of, ctx.paragraph,
@@ -7670,17 +7552,31 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if result == "Word":
             if widen.raw != b"\x31\xd2":
                 return None
-        elif widen.raw != b"\x99":
+            return ("funccall", target, args), \
+                byte_length + len(widen.raw)
+        if widen.raw == b"\x99":
+            return ("funccall", target, args), \
+                byte_length + len(widen.raw)
+        fold = _long_fold_side(instructions, end)
+        if fold is None or end + 1 >= len(instructions):
             return None
-        return ("funccall", target, args), \
-            byte_length + len(widen.raw)
+        op, off = fold
+        widen = instructions[end + 1]
+        if widen.reloc or widen.raw != b"\x99":
+            return None
+        length = byte_length + len(instructions[end].raw) \
+            + len(widen.raw)
+        return ("bin", op, ("funccall", target, args),
+                ("fmem", off)), length
 
     def _longexpr_text(node):
         # Statement source for one long_expr_chain tree, else
         # None. Integer()/ShortInt() casts follow the widening
         # bytes (probes rndw W2/W4/W5, MONFREE, LONGEXPR),
         # composite operands parenthesize, value calls render
-        # through the shared argument speller.
+        # through the shared argument speller, helper calls
+        # spell their canonical name, and fold sides name an
+        # Integer cell (a Word side would widen differently).
         tag = node[0]
         if tag == "mem":
             _, off, op, const, widen = node
@@ -7706,7 +7602,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return str(value - 0x10000
                        if value >= 0x8000 else value)
         if tag == "random":
-            _, kind, value, shl = node
+            _, kind, value, shl, computed, addend = node
             if kind == "imm":
                 limit = str(value)
             else:
@@ -7717,7 +7613,32 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 limit = _var_text(ctx, value, entry)
                 if shl:
                     limit += " * 2"
-            return f"Random({limit})"
+                if computed:
+                    limit += f" + {computed}"
+            text = f"Random({limit})"
+            if addend:
+                text = f"({text} + {addend})"
+            return text
+        if tag == "helpercall":
+            return node[1]
+        if tag == "fmem":
+            entry = ctx.variables.get(node[1])
+            if entry is None or entry[1] != "integer":
+                return None
+            return _var_text(ctx, node[1], entry)
+        if tag == "param":
+            _, disp, op, const = node
+            got_param = _value_param(ctx, disp)
+            if got_param is None or got_param[1].size != 2:
+                return None
+            text, slot = got_param
+            if op:
+                value = const - 0x10000 \
+                    if const >= 0x8000 else const
+                text += f" {op} {value}"
+            if slot.typename.lower() == "word":
+                text = f"Integer({text})"
+            return text
         if tag == "byteprod":
             _, off, factor, signed = node
             entry = ctx.variables.get(off)
@@ -7787,12 +7708,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_long_expr(pos):
         first = instructions[pos]
         # LongInt `+`/`-` chains, piece-wise (probe LONGEXPR
-        # in probes/py/longexpr_probe.py banks L01-L24): the
+        # in probes/py/longexpr_probe.py banks L01-L29): the
         # shared long_expr_chain folds solo-widened leaves,
         # stash/spill moves, combines, and const tails; this
         # row renders the tree and supplies the value-call
-        # leaf. Runs after the banked Random monoliths so
-        # their renders win ties. Weak like the other rows.
+        # leaf. Weak like the other rows.
         try:
             got = long_expr_chain(instructions, pos, ctx.helpers,
                                   extra_leaf=_longexpr_funccall)
@@ -7801,13 +7721,21 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if got is None:
             return "next"
         dst, tree, byte_length = got
-        dentry = ctx.variables.get(dst)
-        if dentry is None or dentry[1] not in ("word", "integer"):
-            return "next"
+        if isinstance(dst, tuple):
+            named = _random_sink_text(("far", dst[1], 2, 0))
+            if named is None:
+                return "next"
+            target = named[0]
+        else:
+            dentry = ctx.variables.get(dst)
+            if dentry is None \
+                    or dentry[1] not in ("word", "integer"):
+                return "next"
+            target = _var_text(ctx, dst, dentry)
         text = _longexpr_text(tree)
         if text is None:
             return "next"
-        statement = f"  {_var_text(ctx, dst, dentry)} := {text};"
+        statement = f"  {target} := {text};"
         if len(statement) > _STATEMENT_CAP:
             return "next"
         stop = take(pos, byte_length)
@@ -11480,8 +11408,6 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("random_arith", attempt_random_arith),
         ("random_divmod", attempt_random_divmod),
         ("random_two", attempt_random_two),
-        ("random_long_rsub", attempt_random_long_rsub),
-        ("random_long_combine", attempt_random_long_combine),
         ("long_expr", attempt_long_expr),
         ("random_pushed_trunc", attempt_random_pushed_trunc),
         ("random_index", attempt_random_index),

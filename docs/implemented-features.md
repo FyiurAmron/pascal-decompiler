@@ -1515,6 +1515,24 @@ compose once in `long_sub_random_assign`; the plain-piece qualifier is the first
 plain numeric family. Game BOMBKI converts its monster; demand 4 to 3, Random
 helpers zero.
 
+## Piece-wise LongInt chains (TP 7.0)
+
+LongInt `+`/`-` chains fold piece-wise over dx:ax/bx:cx
+plus a spill stack (probe LONGEXPR in
+probes/py/longexpr_probe.py banks L01-L29): solo-widened
+leaves (Integer side with optional const, Word side,
+constant, shift product, Random with at most one
+decoration, value call, param side), 16-bit fold sides
+after Integer calls (same-unit callees and the IOResult
+helper fold `call ; add/sub ax, [mem]` before the late
+cwd, rendering call-first), stash/spill moves, 32-bit
+combines, const tails, and low-only stores to globals or
+far var params. Computed `Random(V + C)` limits spell
+inside the call; 16-bit `(Random(N) + C)` groups keep
+their parens (they force 16-bit eval) while redundant
+`(M - C)` parens drop under left-assoc `-`. Full-long
+stores stay out (another family owns them).
+
 ## Word-result functions (TP 7.0)
 
 Spans ending with a computed local stored and reloaded to AX (`mov [bp-N],ax ;

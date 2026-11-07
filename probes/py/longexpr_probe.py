@@ -7,10 +7,14 @@ control), the addend variants (L02/L03: the `+ 1` must fold
 as a piece, not a new monolith), two spills (L04),
 parenthesized composite operands (L05/L08), variable limits
 (L06), Word sides (L07), the old-monolith controls (L09/L10/
-L11), full-long stores (L12), tail constants (L13), and Word
-destinations (L14). Each case prints its main-segment
-disassembly so the engine author can read the exact piece
-bytes without rerunning DOSBox.
+L11), full-long stores (L12), tail constants (L13), Word
+destinations (L14), value-call sides (L19-L24), computed
+limits (L25), parenthesized 16-bit addend groups (L26),
+sub folds (L27), and call-first commutations (L28/L29: the
+fold evaluates the call first in either source order).
+Each case prints its main-segment disassembly so the engine
+author can read the exact piece bytes without rerunning
+DOSBox.
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/longexpr_probe.py
 """
@@ -50,6 +54,11 @@ CASES = {
     "L22": "    I := I + FF(5) + Random(5);\n",
     "L23": "    I := I + FZ + Random(5);\n",
     "L24": "    L := FI(5) + Random(5);\n",
+    "L25": "    I := I + Random(G + 5);\n",
+    "L26": "    I := I - (Random(20) + 20);\n",
+    "L27": "    I := FI(5) - I + Random(5);\n",
+    "L28": "    I := IOResult + I + Random(5);\n",
+    "L29": "    I := FI(5) + I + Random(5);\n",
 }
 
 TEMPLATE = """program %s;

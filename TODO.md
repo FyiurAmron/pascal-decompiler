@@ -3,12 +3,6 @@
 Only actionable items may be placed or remain here.
 No explanations, finished items or narration shall be placed here.
 
-### Exigent
-
-- Extend long_expr_chain leaves (16-bit fold sides per LONGEXPR
-  L19/L21, computed Random limits) and retire the Random long
-  monoliths once the engine proves byte-identical on corpus.
-
 ### 1. OTCHLAN disasm
 
 - Stop linking the extracted System (TPD1BAE), then demote it: convert every raw
