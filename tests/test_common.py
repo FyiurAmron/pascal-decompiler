@@ -812,6 +812,61 @@ def test_cli_project_dir_is_shorthand_for_tpu(tmp_path, capsys):
     assert len(list(outdir2.glob("*.PAS"))) == 1
 
 
+def _require_tpu_verify():
+    """Skip unless a TP 7.x rebuild can run under DOSBox-X."""
+    from tpdecomp import dosbox
+    if dosbox.dosbox_cmd() is None or \
+            (dosbox.compiler_dir("7.0") is None
+             and dosbox.compiler_dir("7.01") is None):
+        pytest.skip("DOSBox-X and/or a TP 7.x compiler not available")
+
+
+@pytest.mark.slow
+def test_cli_tpu_reports_byte_perfect(tmp_path, capsys):
+    """A TPU whose rebuild matches earns the green line plus digests."""
+    import hashlib
+    from tpdecomp.cli import main
+    _require_tpu_verify()
+    t = tmp_path / "MONSTRA.TPU"
+    t.write_bytes(corpus_bytes("BOMBKI", "MONSTRA.TPU"))
+    outdir = tmp_path / "proj"
+    assert main([str(t), "-p", str(outdir)]) == 0
+    assert "Decompiled byte-perfect." in capsys.readouterr().err
+    assert (outdir / "byte-perfect.txt").read_text().count(
+        hashlib.sha256(t.read_bytes()).hexdigest()) == 2
+
+
+@pytest.mark.slow
+def test_cli_tpu_stays_silent_unless_exact(tmp_path, capsys):
+    """A TPU whose rebuild differs earns no byte-perfect claim.
+
+    UNIT4's decompile expands its single-line bodies, shifting
+    the regenerated line tables, so the honest report is none.
+    """
+    from tpdecomp.cli import main
+    _require_tpu_verify()
+    t = tmp_path / "UNIT4.TPU"
+    t.write_bytes(fx("tp70", "UNIT4.TPU"))
+    outdir = tmp_path / "proj"
+    assert main([str(t), "-p", str(outdir)]) == 0
+    assert "byte-perfect" not in capsys.readouterr().err.lower()
+    assert not (outdir / "byte-perfect.txt").exists()
+
+
+def test_cli_tpu_skips_verify_without_toolchain(tmp_path, capsys,
+                                                monkeypatch):
+    """Without DOSBox the TPU path still decompiles, noting the skip."""
+    import tpdecomp.dosbox as dosbox
+    from tpdecomp.cli import main
+    monkeypatch.setattr(dosbox, "dosbox_cmd", lambda: None)
+    t = tmp_path / "u.tpu"
+    t.write_bytes(fx("tp70", "UNIT1.TPU"))
+    assert main([str(t), "-p", str(tmp_path / "proj")]) == 0
+    err = capsys.readouterr().err
+    assert "byte-perfect" not in err
+    assert "verify skipped" in err
+
+
 def test_dots_shift_hue_thirty_degrees():
     """Terse dots cycle twelve hues, wrapping mod 360."""
     from tpdecomp.cli import _hue_dot

@@ -51,6 +51,7 @@ def dosbox_cmd() -> Optional[list]:
 def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
                 objects: Optional[Dict[str, bytes]] = None,
                 mtimes: Optional[Dict[str, datetime.datetime]] = None,
+                extra_units: Optional[Dict[str, bytes]] = None,
                 ) -> Dict[str, bytes]:
     """Compile every source (name -> PAS text, 8.3 names) in one DOSBox session.
 
@@ -62,6 +63,9 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
     `mtimes` pins source-file mtimes (name -> moment) before the
     session runs: TPC stamps each TPU file record from its source
     mtime, so byte-perfect TPU rebuilds touch the recorded moment.
+    `extra_units` stages precompiled dependency TPUs (filename ->
+    bytes) beside the sources, so a unit verifies against its
+    original siblings instead of their reconstructions.
     Recorded toolchain files that mismatch their SHA pin fail loudly.
     """
     tp = compiler_dir(version)
@@ -80,6 +84,8 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
                 shutil.copy(f, work / f.name)
         for filename, contents in (objects or {}).items():
             (work / filename).write_bytes(contents)
+        for filename, blob in (extra_units or {}).items():
+            (work / filename).write_bytes(blob)
         units = compiler_units_dir(version)
         if units:
             for f in units.glob("*.TPU"):

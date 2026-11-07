@@ -2526,6 +2526,25 @@ test_linked_crt_carries_the_patched_code failure under batch load
 passed in isolation and on batch rerun. No verdict beyond the
 rebuilt units (MONSTRA/PRZEDM/SWIAT 7.01, PRINTER, UNIT1-UNIT4
 7.0/5.5).
+
+## 2026-11-07 - CLI reports TPU byte-perfection like the EXE
+
+TPU input now rebuilds its emitted source and claims `Decompiled
+byte-perfect.` only on a byte-equal TPU (tpu.verify_unit_rebuild,
+reported through the same green line and `byte-perfect.txt` digests
+as the ledger path). The rebuild compiles the declared unit against its
+stock TPL plus the input directory's sibling TPUs, shipped
+precompiled so only the target's own text is judged, with the source
+mtime pinned to the input's recorded build stamp; the unit's own
+detected build verifies first and 5.5 never falls back across the
+format break. Both 7.0 and 7.01 toolchains reproduce all three BOMBKI
+TPUs byte-exact from the decompiled sources (build/tmp/tpuverify_probe.py);
+the tp70 UNIT4 fixture honestly stays silent (its expanded layout
+shifts the regenerated line tables) and a missing toolchain notes
+`verify skipped`. Covered by one fast skip test plus two slow CLI
+tests (MONSTRA claims, UNIT4 silent). No verdict beyond the rebuilt
+units.
+
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins the current row

@@ -18,7 +18,7 @@ from .ledger import (doc_only_name, link_ledger_with_image, stdlib_shim,
 from .project import (build_verified_bundle, main_program_file,
                       reconstruct_bundle)
 from .reconstruct import code_ratio, reconstruct
-from .tpu import _sibling_tpus, load_system_symbols
+from .tpu import _sibling_tpus, load_system_symbols, verify_unit_rebuild
 
 
 #: Hue step between consecutive terse-mode progress dots, in degrees.
@@ -482,12 +482,14 @@ def _relocs_is_red(row, system_shim: bool = False) -> bool:
 
 
 def _report_byte_perfect(original: bytes, rebuilt: bytes,
-                         directory: Path, color: bool) -> None:
+                         directory: Optional[Path], color: bool,
+                         kind: str = "EXE") -> None:
     """Announce an exact rebuild and record both digests.
 
-    Called only when the linked EXE equals the input byte for
-    byte. The screen gets one green line; the digests land in
-    `byte-perfect.txt` under the project directory, one per
+    Called only when the rebuilt image equals the input byte
+    for byte. The screen gets one green line; the digests land
+    in `byte-perfect.txt` under the given directory (None for
+    stdout runs, which keep the screen line only), one per
     line, with no ANSI codes. A run that is not byte-perfect
     removes the stale file, so the artifact always describes
     the latest build.
@@ -498,9 +500,11 @@ def _report_byte_perfect(original: bytes, rebuilt: bytes,
     if color:
         head = _hue_text(head, _CLEAN_HUE_INDEX)
     print(head, file=sys.stderr)
-    (directory / "byte-perfect.txt").write_text(
-        f"SHA256 EXE source: {orig_sha}\nSHA256 EXE decomp: {new_sha}\n",
-        encoding="ascii")
+    if directory is not None:
+        (directory / "byte-perfect.txt").write_text(
+            f"SHA256 {kind} source: {orig_sha}\n"
+            f"SHA256 {kind} decomp: {new_sha}\n",
+            encoding="ascii")
 
 
 def _object_marker(files, filename: str) -> str:
@@ -841,6 +845,13 @@ def main(argv=None) -> int:
             print(file=sys.stderr)
         print(f"tpdecomp: {e}", file=sys.stderr)
         return 2
+    verified = None
+    if is_tpu_input:
+        # The rebuild judges the text just emitted; reporting
+        # waits for the summary below, EXE order (table first,
+        # verdict last).
+        verified = verify_unit_rebuild(data, a.input, text,
+                                       progress=log)
     if a.output:
         with open(a.output, "w", encoding="latin1", newline="\n") as stream:
             stream.write(text)
@@ -854,6 +865,27 @@ def main(argv=None) -> int:
         done(f"{white(name)}: {yellow(len(text.splitlines()))} PAS lines on "
              f"stdout in {yellow(elapsed)}s")
         _report_ratio("<stdout>", text, color=color)
+    if verified is not None:
+        fresh, version, note = verified
+        record = Path(a.output).parent / "byte-perfect.txt" \
+            if a.output else None
+        if fresh is not None and fresh == data:
+            _report_byte_perfect(data, fresh,
+                                 record.parent if record else None,
+                                 color, kind="TPU")
+        else:
+            if record is not None and record.exists():
+                record.unlink()
+            if version is None:
+                print(f"  verify skipped: {note}", file=sys.stderr)
+            elif a.verbose:
+                if note is not None:
+                    log(f"  verify: {note} (TPC {version})")
+                else:
+                    ndiffs = sum(1 for x, y in zip(fresh, data)
+                                 if x != y) + abs(len(fresh) - len(data))
+                    log(f"  verify: rebuilt TPU differs in {ndiffs} "
+                        f"bytes (TPC {version})")
     return 0
 
 

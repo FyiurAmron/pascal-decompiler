@@ -30,7 +30,7 @@ import struct
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import detect
 from .disasm import Insn, basm, disassemble
@@ -823,6 +823,71 @@ def _sibling_tpus(path: str) -> Tuple[Dict[str, Tpu], List[Tuple[str, str]]]:
             continue
         sibs[key] = sib
     return sibs, skipped
+
+
+def verify_unit_rebuild(data: bytes, path: str, text: str,
+                        progress: Optional[Callable[[str], None]] = None,
+                        ) -> Tuple[Optional[bytes], Optional[str],
+                                   Optional[str]]:
+    """Fresh TPU bytes for decompiled text, else the reason it stayed unverified.
+
+    Returns (fresh, version, note): fresh is the rebuilt TPU when
+    TPC produced one (the caller compares it against the input),
+    version the toolchain used, note why a None fresh came back.
+    The declared unit compiles against its stock TPL plus the
+    input directory's sibling TPUs, shipped precompiled so only
+    the target's own text is judged; the source mtime pins the
+    input's recorded build stamp, so an exact text match compares
+    byte-equal. The unit's own detected build verifies first (see
+    ledger.link_ledger_with_image); 5.5 never falls back across
+    the format break.
+    """
+    from . import dosbox
+    try:
+        t = parse_tpu(data)
+    except Exception as err:
+        return None, None, f"input TPU does not parse ({err})"
+    if t.version == "5.5":
+        candidates = ["5.5"]
+    else:
+        candidates = list(dict.fromkeys([t.version, "7.01", "7.0"]))
+    version = next((v for v in candidates
+                    if dosbox.compiler_dir(v) is not None), None)
+    if version is None or dosbox.dosbox_cmd() is None:
+        return None, None, "no Turbo Pascal toolchain or DOSBox-X"
+    name = t.name or os.path.splitext(os.path.basename(path))[0]
+    units: Dict[str, bytes] = {}
+    try:
+        here = os.path.dirname(os.path.abspath(path))
+        names = sorted(os.listdir(here))
+    except OSError:
+        names = []
+    own = os.path.abspath(path)
+    for fn in names:
+        if not fn.lower().endswith(".tpu"):
+            continue
+        full = os.path.join(here, fn)
+        if os.path.abspath(full) == own:
+            continue
+        try:
+            with open(full, "rb") as fh:
+                blob = fh.read()
+            parse_tpu(blob)
+        except Exception:
+            continue
+        units[os.path.splitext(fn)[0].upper() + ".TPU"] = blob
+    mtimes = {name: t.build_time} if t.build_time is not None else None
+    if progress is not None:
+        progress(f"verify: rebuilding {name} (TPC {version})")
+    try:
+        out = dosbox.compile_all(version, {name: text},
+                                 extra_units=units, mtimes=mtimes)
+    except FileNotFoundError:
+        return None, None, "no Turbo Pascal toolchain or DOSBox-X"
+    fresh = out.get(name + ".TPU")
+    if fresh is None:
+        return None, version, "rebuilt source does not compile"
+    return fresh, version, None
 
 
 def reconstruct_unit(data: bytes, name: str,

@@ -1136,7 +1136,12 @@ byte-perfect.` after the ledger in the regular clean green (no rainbow), and
 writes both digests to `byte-perfect.txt` under the project directory, one per
 line, with no ANSI codes (`SHA256 EXE source: ...` then `SHA256 EXE decomp:
 ...`). No digest text goes to the screen; a run that is not byte-perfect removes
-the stale file.
+the stale file. TPU input earns the same verdict by recompiling the emitted
+source against its stock TPL plus the input directory's sibling TPUs (shipped
+precompiled, so only the target's own text is judged) with the source mtime
+pinned to the input's recorded build stamp; the digest file lands beside the
+PAS output (`SHA256 TPU ...`), stdout runs keep the screen line only, and a
+missing toolchain notes `verify skipped` instead of failing the decompile.
 
 ## ReadLn rows and capacities for local dests (TP 7.0)
 
