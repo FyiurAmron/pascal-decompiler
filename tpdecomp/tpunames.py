@@ -221,16 +221,17 @@ _PROC_SIMPLE = re.compile(r"^procedure ([A-Za-z_][A-Za-z0-9_]*);$")
 _UNIT_ID_70 = 0x53
 
 
-def _regroup_interface_vars(text: str, tpu, fitted: Dict[int, int]
-                            ) -> Optional[str]:
-    """Split the interface var section per TPU var block, else None.
+def _interface_decl_blocks(text: str, tpu, fitted: Dict[int, int]
+                         ) -> Optional[Tuple[int, int, List[int],
+                                             List[int]]]:
+    """(var line, first proc line, decl lines, TPU block) per decl.
 
-    Each TPU var block becomes one `var` section (probe VSEC: one
-    `var` keyword per block); declaration order, types, and DS
-    comments stay byte-identical, so the link cannot move. Skips
-    (None) unless every interface var declaration maps to exactly
-    one TPU variable at the same address and size, blocks appear
-    in TPU order, and each block's declarations are contiguous.
+    None unless the interface holds a var area whose every declaration
+    maps to exactly one TPU variable at the same address and size; a
+    name-identical candidate breaks address ties (a link-dropped
+    section shares its cumulative slot with the follower packed
+    over it). Declaration order decides nothing here; callers check
+    block order themselves.
     """
     lines = text.splitlines()
     try:
@@ -264,7 +265,8 @@ def _regroup_interface_vars(text: str, tpu, fitted: Dict[int, int]
     by_addr = {}
     for var in tpu.vars:
         if var.block in fitted:
-            by_addr.setdefault(fitted[var.block] + var.offset, []).append(var)
+            by_addr.setdefault(fitted[var.block] + var.offset,
+                               []).append(var)
     blocks = []
     for i in decl_idx:
         line = lines[i]
@@ -279,8 +281,30 @@ def _regroup_interface_vars(text: str, tpu, fitted: Dict[int, int]
             return None
         cands = [v for v in by_addr.get(addr, []) if v.size == size]
         if len(cands) != 1:
-            return None
+            named = [v for v in cands if v.name == m.group(1)]
+            if len(named) != 1:
+                return None
+            cands = named
         blocks.append(cands[0].block)
+    return var_at, first_proc, decl_idx, blocks
+
+
+def _regroup_interface_vars(text: str, tpu, fitted: Dict[int, int]
+                            ) -> Optional[str]:
+    """Split the interface var section per TPU var block, else None.
+
+    Each TPU var block becomes one `var` section (probe VSEC: one
+    `var` keyword per block); declaration order, types, and DS
+    comments stay byte-identical, so the link cannot move. Skips
+    (None) unless every interface var declaration maps to exactly
+    one TPU variable at the same address and size, blocks appear
+    in TPU order, and each block's declarations are contiguous.
+    """
+    got = _interface_decl_blocks(text, tpu, fitted)
+    if got is None:
+        return None
+    lines = text.splitlines()
+    var_at, first_proc, decl_idx, blocks = got
     seen: List[int] = []
     for b in blocks:
         if not seen or seen[-1] != b:
@@ -433,7 +457,7 @@ def _fix_interface_uses(text: str, tpu, tpu_bytes: bytes) -> Optional[str]:
 
 _TYPE_SIZES = {"integer": 2, "word": 2, "shortint": 1, "byte": 1,
                "boolean": 1, "char": 1, "longint": 4, "string": 256,
-               "pointer": 4, "real": 6}
+               "pointer": 4, "real": 6, "text": 256, "file": 128}
 _ARRAY_DECL = re.compile(r"array\[0\.\.(\d+)\] of Byte$", re.IGNORECASE)
 _STRINGN_DECL = re.compile(r"string\[(\d+)\]$", re.IGNORECASE)
 _DATA_NAME = re.compile(r"[GBF][0-9A-F]+$")
@@ -534,8 +558,10 @@ def _fit_var_base(tpu: Tpu, addrs: Dict[int, int]):
     counts only at its own block's slot. Returns (base, {block: address})
     for every unanimous cluster, or None when fewer than two clusters fit
     or the best base is not unique. Clusters are link truth: unreferenced
-    blocks carry none (the link keeps them: probe D2), and followers keep
-    their cluster addresses.
+    blocks carry none (the link drops whole unreferenced sections:
+    probe D4; D2 keeps only unused vars within referenced sections),
+    and followers keep their cluster addresses. Dropped sections still
+    declare in the source (see _plan_dropped_sections).
     """
     if not tpu.var_blocks:
         return None
@@ -607,16 +633,21 @@ def _plan_var_renames(tpu, fitted: Dict[int, int], decls: List[DataDecl],
         if d is None or d.size != var.size \
                 or data_declared.get(d.name, 0) != 1:
             continue
+        if d.type_text.strip().lower() in ("text", "file") \
+                and (var.kind or "").lower() != d.type_text.strip().lower():
+            continue
         plans.append((d.name, name))
     return plans
 
 
-def _var_decl(name: str, addr: int, size: int, kind: str) -> str:
+def _var_decl(name: str, addr: int, size: int, kind: str,
+              note: str = "") -> str:
     """True-typed declaration for a gap variable.
 
     String kinds size their maximum from the allocation (probes T1 and
     U1T: odd allocations are exact, even ones pad except maximal 256).
     Unknown kinds fall back to byte arrays; layout never changes.
+    `note` rides inside the ds comment (link-dropped markers).
     """
     if kind == "string" and size >= 2:
         if size == 256:
@@ -634,7 +665,7 @@ def _var_decl(name: str, addr: int, size: int, kind: str) -> str:
         type_text = "Word"
     else:
         type_text = f"array[0..{size - 1}] of Byte"
-    return f"  {name}: {type_text}; {{ ds:{addr:04X}h }}"
+    return f"  {name}: {type_text}; {{ ds:{addr:04X}h{note} }}"
 
 
 def _anchor_string_tags(tpu, fitted: Dict[int, int],
@@ -714,6 +745,90 @@ def _plan_gap_splits(tpu, fitted: Dict[int, int], decls: List[DataDecl],
         plans.append((f.lineno, f.lineno, lines,
                       [var.name for var, _ in bucket]))
     return plans
+
+
+@dataclass
+class _DroppedSection:
+    block: int
+    cum: int
+    names: List[str]
+    lines: List[str]
+
+
+def _plan_dropped_sections(tpu, base: int, fitted: Dict[int, int],
+                           anchored: Set[int]) -> List[_DroppedSection]:
+    """Emission plans for provably link-dropped var blocks.
+
+    A TPU var block without a cluster links zero bytes when a kept
+    follower proves the drop: its cumulative slot sits inside a
+    fitted block's span (probe D4 drops whole unreferenced
+    sections; a kept section would sit at cum itself). The source
+    still declares it - the rebuild drops it again - so each
+    dropped block emits its variables with synthetic cumulative
+    ds comments (never real addresses). Blocks whose slot is
+    merely uncovered stay out: a kept-but-unattributed section
+    needs ownership, not emission. Interface blocks only.
+    """
+    spans = [(addr, addr + tpu.var_blocks[idx].size)
+             for idx, addr in fitted.items()
+             if idx < len(tpu.var_blocks)]
+    cum, pos = [], 0
+    for v in tpu.var_blocks:
+        cum.append(pos)
+        pos += v.size
+    plans = []
+    for idx, vb in enumerate(tpu.var_blocks):
+        if idx in fitted or not vb.in_interface:
+            continue
+        slot = base + cum[idx]
+        if not any(lo <= slot < hi for lo, hi in spans):
+            continue
+        names, lines = [], []
+        for var in tpu.vars:
+            if var.block != idx or not _usable(var.name) \
+                    or _DATA_NAME.match(var.name):
+                continue
+            kind = var.kind or ("string" if var.tag in anchored else "")
+            names.append(var.name)
+            lines.append(_var_decl(var.name, slot + var.offset,
+                                   var.size, kind, ", link-dropped"))
+        if lines:
+            plans.append(_DroppedSection(idx, slot, names, lines))
+    return plans
+
+
+def _insert_dropped_lines(text: str, tpu, fitted: Dict[int, int],
+                          plans: List[_DroppedSection]) -> Optional[str]:
+    """Splice dropped-section lines into the interface var area.
+
+    Lines land in TPU block order among the declarations, so the
+    regroup sections them per block. None unless the var area
+    validates exactly like a regroup input (declaration insertion
+    must never rescue or ruin a regroup) with blocks ascending.
+    """
+    if not plans:
+        return text
+    got = _interface_decl_blocks(text, tpu, fitted)
+    if got is None:
+        return None
+    lines = text.splitlines()
+    _, first_proc, decl_idx, blocks = got
+    seen: List[int] = []
+    for b in blocks:
+        if not seen or seen[-1] != b:
+            seen.append(b)
+    if seen != sorted(seen) or len(set(seen)) != len(seen):
+        return None
+    splices = []
+    for plan in plans:
+        pos = next((i for i, b in zip(decl_idx, blocks)
+                    if b > plan.block), first_proc)
+        splices.append((max(pos, decl_idx[0]), plan.block, plan.lines))
+    out = list(lines)
+    for pos, _, plan_lines in sorted(splices, reverse=True):
+        out[pos:pos] = plan_lines
+    ending = "\n" if text.endswith("\n") else ""
+    return "\n".join(out) + ending
 
 
 def _code_mask(text: str) -> bytearray:
@@ -969,6 +1084,15 @@ def apply_tpu_names(files: Dict[str, Union[str, bytes]],
             out_lines.extend(orig_lines[cursor - 1:])
             ending = "\n" if texts[owner].endswith("\n") else ""
             texts[owner] = "\n".join(out_lines) + ending
+        drops = _plan_dropped_sections(tpu, fitted[0], fitted[1], anchored)
+        if drops:
+            new_text = _insert_dropped_lines(texts[owner], tpu, fitted[1],
+                                             drops)
+            if new_text is not None:
+                texts[owner] = new_text
+                for drop in drops:
+                    fitted[1][drop.block] = drop.cum
+                    present.update(n.lower() for n in drop.names)
     if progress is not None:
         for para, match in sorted(matches.items()):
             progress(f"tpu: {match.tpu_file} -> "

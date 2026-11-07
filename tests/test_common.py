@@ -6789,10 +6789,11 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             rows[tokens[0]] = tokens[1:]
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
-    # 2473 (was 2456 raw): TPU names add the provenance header
-    # and regroup var declarations; the 0263h gap models as implicit
-    # alignment padding once the main string-if inversions land.
-    assert rows["PRZEDM.PAS"][:3] == ["2473", "0", "100.0"]
+    # 2475 (was 2456 raw): TPU names add the provenance header,
+    # regroup var declarations, and emit the dropped plik section;
+    # the 0263h gap models as implicit alignment padding once the
+    # main string-if inversions land.
+    assert rows["PRZEDM.PAS"][:3] == ["2475", "0", "100.0"]
     assert rows["PRZEDM.PAS"][3:6] == ["37488", "/", "37488"]
     assert rows["PRZEDM.PAS"][6] == "129D"
     assert rows["PRZEDM.PAS"][7] == "0"
@@ -6858,8 +6859,9 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
         tokens = line.split()
         if tokens and tokens[0].endswith(".PAS"):
             rows[tokens[0]] = tokens[1:]
-    # 2473 (was 2456 raw): TPU names add the provenance header.
-    assert rows["PRZEDM.PAS"] == ["2473", "0", "100.0", "-", "-",
+    # 2475 (was 2456 raw): TPU names add the provenance header
+    # and the dropped plik section.
+    assert rows["PRZEDM.PAS"] == ["2475", "0", "100.0", "-", "-",
                                    "-", "-", "33", "/", "33",
                                    "[symbol", "names", "from", "TPU]"]
     assert rows["_TPD1C0F.PAS"][8:] == [
@@ -9768,7 +9770,7 @@ def test_tpu_bundle_matches_tpu_layout(bombki_data):
     """A tpu_dir splits vars, orders procs, and spells uses per TPU.
 
     Interface var sections split per TPU var block (MONSTRA 3,
-    PRZEDM 14 without unplaced plik, SWIAT none); interface
+    PRZEDM 15 with dropped plik emitted, SWIAT none); interface
     procedures order per TPU entry order (SWIAT POKOJ0 first,
     PRZEDM BRANIE first with impl-only KTO/TARCZA/KASETAZYSK
     promoted); uses clauses spell per TPU unit objects with
@@ -9787,7 +9789,7 @@ def test_tpu_bundle_matches_tpu_layout(bombki_data):
     assert not any(l.startswith("uses ") for l in mon[impl:])
     przed = named["PRZEDM.PAS"].splitlines()
     iface, impl = przed.index("interface"), przed.index("implementation")
-    assert sum(1 for l in przed[iface:impl] if l == "var") == 14
+    assert sum(1 for l in przed[iface:impl] if l == "var") == 15
     procs = [l[10:-1] for l in przed[iface:impl]
              if l.startswith("procedure ")]
     assert procs[:3] == ["BRANIE", "UZYWANIE", "PIERDOLY"]
@@ -9802,6 +9804,27 @@ def test_tpu_bundle_matches_tpu_layout(bombki_data):
     assert sprocs[:2] == ["POKOJ0", "POKOJ1"]
     assert "uses crt, monstra, przedm;" in swiat[iface:impl]
     assert not any(l.startswith("uses ") for l in swiat[impl:])
+
+
+def test_link_drops_unreferenced_var_section(bombki_data):
+    """Bundle PRZEDM declares dropped plik as source-only.
+
+    The linker drops entirely-unreferenced var sections (probe D4:
+    zero stack shift), keeping only unused vars within referenced
+    sections (D2/D3). PRZEDM block 13 (plik, Text) links zero
+    bytes, but the source still declares it - the rebuild drops
+    it again - so the bundle carries it with a synthetic
+    cumulative ds comment. The main-owned Text at ds:007Eh stays
+    anonymous (no TPU names a main variable).
+    """
+    from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.tpu import reconstruct_unit
+    named = reconstruct_bundle(bombki_data, "BOMBKI.EXE",
+                               tpu_dir=corpus("BOMBKI"))
+    assert "  plik: Text; { ds:0564h, link-dropped }" in named["PRZEDM.PAS"]
+    assert "  G007E: Text; { ds:007Eh }" in named["BOMBKI.PAS"]
+    solo = reconstruct_unit(corpus_bytes("BOMBKI", "PRZEDM.TPU"),
+                            "PRZEDM.TPU")
 
 
 def test_reconstruct_unit_splits_tpu_literals():

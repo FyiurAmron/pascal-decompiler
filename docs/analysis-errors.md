@@ -536,3 +536,66 @@ take them (numeric-if-in-piece is future work; word_copy has no main caller,
 and main-only rows retire). No row was written and the sites stay BASM. Reopen
 with unit arithmetic, read, and call coverage for the span.
 ```
+
+## Provided TPUs postdate the image (log 2026-11-05)
+
+Entry "Provided TPUs postdate the image". The measurements stand (1510 TPU
+bytes vs 1254 linked, the DS map, SMIERC unmatched); the verdict is
+superseded - a same-revision link reproduces the image exactly, because the
+linker drops plik's entirely-unreferenced section (probe D4,
+UNUSED-SECTION-SHIFT 0 under 7.0 and 7.01). Postdate is unnecessary; image
+bytes alone cannot exclude an older revision either (dropped is identical to
+absent), but the _ref sources carrying plik reproduce all three TPUs
+shape-identical (build/tmp/ref_compile.py), so they are consistent originals.
+Only the verdict moves.
+
+```
+Provided TPUs postdate the image
+```
+
+```
+The linker keeps unused globals (probe D2, NOZYCE in-image), so the linked
+source predates plik.
+```
+
+## Gap handler assumed incomplete (log 2026-11-05)
+
+The "plik/SMIERC dispute" entry and two later sites assumed the gap handler
+was at fault for leaving plik unplaced. The handler is correct that no
+linked bytes exist to place (probe D4: plik's section links zero bytes);
+the real remainder was source emission, now implemented (the bundle
+declares dropped sections source-only, 15 PRZEDM sections). The same move
+takes the "not the TPUs newer" clause: image bytes alone cannot date the
+TPU against the image (dropped is identical to absent; see the postdate
+entry above).
+
+```
+the gap handler is assumed incomplete, not the TPUs newer
+```
+
+```
+the gap handler stays incomplete as assumed
+```
+
+```
+the slot stays open with gap handling incomplete as assumed
+```
+
+## Plik therefore linked DS bytes (log 2026-11-05)
+
+Entries "Linker keeps unused Text/file" and "Plik DS slot audited empty".
+D3's result stands (unused Text/file within a referenced section is kept);
+its application to plik was wrong - D3's UNUSEDT shares its section with a
+used variable, while plik's section is referenced by no linked code at all
+(zero rblock-104 fixups in all 34 TPU blocks; main's ds:007Eh touches are
+main's own Text by D4-elimination: a main-touched PRZEDM section would sit
+at cum). The 256-byte absence is the correct drop, not a contradiction.
+Only the verdicts move.
+
+```
+PRZEDM plik (Text, unreferenced) is therefore linked DS bytes
+```
+
+```
+so the 256-byte absence contradicts retention
+```

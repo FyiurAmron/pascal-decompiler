@@ -9658,22 +9658,21 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   block 12 holds three 256-byte slots at offsets 0, 256, 512), the slot
   anchored by JAKIEUB. PRZEDM names 128 of 129 variables; plik (block 13,
   Text) stays unplaced.
-- Provided TPUs postdate the image 2026-11-05: PRZEDM.TPU carries 1510 data
+- TPUs vs the image 2026-11-05 [postdate verdict moved to analysis-errors.md]: PRZEDM.TPU carries 1510 data
   bytes while the linked run holds 1254, the difference exactly plik (block 13,
   256 bytes, zero references), and SMIERC code stays unmatched too. The full DS
   map leaves no 256-byte span: System const [0x002..0x050), MAIN to 0x17E,
   PRZEDM to 0x664, MONSTRA to 0x68E, System vars [0x68E..0x8F0) (449 refs hit
-  Input/Output member +20 at 0x6A2/0x7A2, stride 256), stack at 0x8F0. The
-  linker keeps unused globals (probe D2, NOZYCE in-image), so the linked source
-  predates plik. Byte-identity forbids emitting bytes the image lacks, so gap
-  splits place fitted variables at TPU sizes only.
+  Input/Output member +20 at 0x6A2/0x7A2, stride 256), stack at 0x8F0.
+  [moved to analysis-errors.md] Byte-identity forbids emitting bytes the
+  image lacks, so gap splits place fitted variables at TPU sizes only.
 - Game TPUs pack data blocks per declaration 2026-11-05: stock 7.0/7.01 probed
   per-section under $A+ and $A- (probe T1), while the game TPUs split 15/3/0;
   tight packing matches $A-. Producer undetermined.
 - BOMBKI plik/SMIERC dispute parked 2026-11-05: the postdate reading above
   (PRZEDM.TPU carries plik plus SMIERC the image lacks) is suspect per
-  maintainer review; the gap handler is assumed incomplete, not the TPUs
-  newer. No verdict here on any binary beyond BOMBKI PRZEDM. The TPU
+  maintainer review [moved to analysis-errors.md]. No verdict here on any
+  binary beyond BOMBKI PRZEDM. The TPU
   recompilation path arbitrates sideways: TPU ground truth (exact var
   sizes, proc extents) decides the DS fit, not further gap reasoning.
 - TPU var blocks are per `var` section 2026-11-05 (probe VSEC in
@@ -9702,10 +9701,9 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
 - Linker keeps unused Text/file 2026-11-05 (probe D3 in
   probes/py/textdrop_probe.py, exits 0 under 7.01 and 7.0): +256 for
   Text and +128 for file under both $A+ and $A-, like D2's
-  Integer/string. PRZEDM plik (Text, unreferenced) is therefore
-  linked DS bytes, yet the code-pinned PRZEDM range (0x17E..0x664,
-  1254 bytes) leaves no 256-byte span; the gap handler stays
-  incomplete as assumed, and plik's DS slot is the open question
+  Integer/string. [moved to analysis-errors.md], yet the code-pinned
+  PRZEDM range (0x17E..0x664, 1254 bytes) leaves no 256-byte span;
+  [moved to analysis-errors.md] plik's DS slot is the open question
   (not a postdate verdict). No verdict beyond BOMBKI PRZEDM.
 - SMIERC shape recovered 2026-11-05 (PRZEDM.TPU block 3, 321 literal
   + 310 code bytes, 50 relocs): six WriteLn death literals, the 36F4
@@ -9769,9 +9767,8 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   span exists for plik anywhere. System code runs valid through
   image 0x1D390 with data (zeros plus FF FF) at 0x1D490, fixing
   data_seg 0x1D49 and DS 2288 (not 2544). D3 keeps Text under both
-  alignments and toolchains, so the 256-byte absence contradicts
-  retention; the slot stays open with gap handling incomplete as
-  assumed, and TPU variants (with plik, never linked to EXE) meet
+  alignments and toolchains [moved to analysis-errors.md]; [moved to
+  analysis-errors.md] TPU variants (with plik, never linked to EXE) meet
   the TPU bar while the bundle (without plik) meets the EXE bar.
 - MONSTRAM control: same MONSTRA bytes stay OBJ-backed 2026-11-05
   (tests/MONSTRAM.PAS plus tests/MONSTRAM.EXE, TPC 7.01 link
@@ -9966,3 +9963,61 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   f74b121 explicitly reversed the design: the slot recovers
   as a plain Word, which keeps pushes and `ret N`
   byte-exact. Pin now expects the Word; focused test green.
+- Linker drops unreferenced var sections 2026-11-07 (probe D4 in
+  probes/py/linkalloc_probe.py, exits 0 under 7.01 and 7.0):
+  unit data allocates in declaration order - main-only blocks
+  sit at cum (Integer and 256-byte array cases, $A- identical),
+  main's data first - and an entirely-unreferenced middle
+  section shifts the stack by 0 bytes: dropped, not moved. D2/D3
+  retention is intra-section only (their unused vars share a
+  section with used ones). plik's section (PRZEDM block 13) is
+  referenced by no linked code (zero rblock-104 fixups in all
+  34 TPU blocks; main's ds:007Eh touches are main's own Text
+  by D4-elimination, since a main-touched PRZEDM section would
+  sit at cum), so it links zero bytes - the dead-data twin of
+  dead-proc SMIERC (D1). The bundle emits dropped sections
+  source-only (tpunames _plan_dropped_sections: cumulative slot
+  inside a fitted span proves the drop; synthetic ds comment;
+  regroup breaks the follower tie by name): PRZEDM carries 15
+  sections with `plik: Text`, the EXE relink stays byte-perfect
+  (the rebuild drops it again), and the rebuilt TPU matches
+  var_size 1510 with code identical past the SMIERC slot
+  (test_link_drops_unreferenced_var_section pins the line;
+  kept-but-clusterless sections parked with zero BOMBKI cases).
+  The _ref unit sources reproduce all three TPUs shape-identical
+  under both toolchains (build/tmp/ref_compile.py), so they are
+  consistent originals and postdate is unnecessary - though
+  image bytes alone cannot exclude an older revision either
+  (dropped is identical to absent). No verdict beyond BOMBKI.
+- TPU line-info table format 2026-11-07 (probes LINEINFO/LINEINFO2 in
+  probes/py/lineinfo_probe.py and probes/py/lineinfo2_probe.py, exits 0
+  under 7.01; decoded against the _ref originals): the section opens
+  with [00 00 00 00][total_lines:u16], then one record per procedure in
+  implementation order: [A:u16][00 00][C:u16][entry_off:u16][begin:u16]
+  [nlines:u16][pro:u8][sizes...][02]. A is the proc's symbol-table entry
+  offset (name position minus 3 in all 47 game records), entry_off the
+  block-relative code offset, C the implementation procedure line,
+  begin/nlines the body span, pro the prologue code size in bytes (10
+  for every game proc - push bp, mov bp,sp, xor ax,ax, stack-check call;
+  3 under $S-, 14 with a local var). sizes holds one varint per line in
+  [begin+1..end;-1] (nlines-2 lines): values below 128 take one byte,
+  larger ones two (0x80|(v>>8), v&0xFF); each value counts the code
+  bytes of statements starting on that line, multiline statements
+  attribute their full size to the first line with 00 on continuations,
+  codeless lines are 00, and the end; line is uncovered. All 34 PRZEDM,
+  1 MONSTRA and 12 SWIAT records parse exactly (the apparent +2/-1
+  count deltas were 2-byte sizes, never span changes), the three totals
+  equal the _ref file line counts, and a fresh 7.01 compile of the _ref
+  PRZEDM source reproduces the corpus TPU modulo the 4-byte build
+  timestamp (build/tmp/ref_compile.py). No game proc in any of the four
+  originals declares locals, so framed records (which carry an
+  undecoded locals-debug tail after the sizes) never occur here and stay
+  parked; unit-init records (C=1) appear only when the init body has
+  code, which no game unit does. Reproduction needs only the same
+  statement-start lines, begin/end/total lines and identical code - TPC
+  then regenerates A, entry_off, pro and the table by itself; blank-vs-
+  continuation zeros, comment placement and the whole interface layout
+  are free because no record covers them. One micro-attribution nit
+  stays open (POROWNANIE's line-468 WriteLn reads 28 against 24
+  disassembled bytes); it cannot affect regeneration. No verdict beyond
+  the three decoded units.
