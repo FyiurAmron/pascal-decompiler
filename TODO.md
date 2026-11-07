@@ -3,6 +3,12 @@
 Only actionable items may be placed or remain here.
 No explanations, finished items or narration shall be placed here.
 
+### Exigent
+
+- Extend long_expr_chain leaves (16-bit fold sides per LONGEXPR
+  L19/L21, computed Random limits) and retire the Random long
+  monoliths once the engine proves byte-identical on corpus.
+
 ### 1. OTCHLAN disasm
 
 - Stop linking the extracted System (TPD1BAE), then demote it: convert every raw
@@ -76,20 +82,16 @@ No explanations, finished items or narration shall be placed here.
 
 ### 4. TPU decompilation
 
-- Place plik (PRZEDM Text, unreferenced) in linked DS from TPU ground
-  truth (D3 keeps Text, yet code-pinned PRZEDM leaves no 256-byte
-  span).
-- Recover orig body line breaks from TPU line info so clean TPU
-  variants match full-file sizes ($D- line_count record = end.
-  line, reproduced by padding (PRINTER); per-line lengths for
-  $D+ units open; MONSTRA +5 lines, SWIAT +119, PRZEDM +847
-  from formatting).
+- Handle reconstructing the pending TURBO.TPL component TPUs byte-perfect:
+  - [ ] CRT
+  - [ ] DOS
+  - [ ] OVERLAY
+  - [ ] SYSTEM : note it's a stretch goal. It uses hacks. Not handling it is OK.
 
 ## Future work (parked)
 
 - Handle TP 5.5 inputs (separate toolchain, separate System layout).
-- Lift cross-unit calls with arguments through callee TPU param
-  decls (rows decline them to asm; zero cases in BOMBKI units).
-- Extend long_expr_chain leaves (16-bit fold sides per LONGEXPR
-  L19/L21, computed Random limits) and retire the Random long
-  monoliths once the engine proves byte-identical on corpus.
+- Lift cross-unit calls with arguments through callee TPU param decls
+  (rows decline them to asm; zero cases in BOMBKI units).
+- Place kept-but-clusterless TPU sections (main-only-referenced sit at cum per
+  D4; zero BOMBKI cases).

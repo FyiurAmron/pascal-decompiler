@@ -83,7 +83,6 @@ def test_printer_init_lifts_file_intrinsics():
     assert "TPDR" not in text
     assert "{$I-}" in text
     assert "{$D-}" in text
-    assert "{ build timestamp: 1992-08-08 16:58:40 }" in text
     assert text.count(
         "int 21h { non-liftable, no pure Pascal spelling }") == 2
     assert text.index("{$D-}") < text.index("{$I-}") \
@@ -110,19 +109,22 @@ def test_przedm_lifts_with_siblings():
     assert "  until (JAMNIK > 19) and (OWCZAREK > 19) and " \
         "(PIESEK > 19) and (SPANIEL > 19) and (PUDEL > 19);" in text
     assert "MONSTRA." not in text.split("implementation")[1]
-    assert "  _PAD11: Byte;" in text
+    assert "_PAD" not in text
+    assert "var REPORTER, PIGULKA, POTRAWKI, BIGOS, NOZYCE, LISTEK, " \
+        "POZIOM, POR, FIREBALL, POISON, ILEPOI, DUNCAN, " \
+        "DUNQ: ShortInt;" in text
     assert "    REPORTER := Random(7) + 60;" in text
     assert "  KUNSZT := KUNSZT - 250 + Random(50) - 5 * POZIOM;" in text
     assert "  save;" in text
     assert "  ReadLn;" in text
-    assert text.count("procedure ") == 68
+    assert text.count("procedure ") == 67
 
 
 def test_swiat_lifts_with_siblings():
     """SWIAT with siblings: pure Pascal, bare names, no G/B cells."""
     import re
     text = _text_with_siblings("SWIAT.TPU")
-    assert code_ratio(text) == (561, 0)
+    assert code_ratio(text) == (434, 0)
     assert "    Write(ENERGIA, '%.', KUNSZT, '>');" in text
     assert "    ReadLn(wpisz);" in text
     assert "      POISON := 10;" in text
@@ -140,7 +142,7 @@ def test_engine_tolerates_missing_siblings():
     SMIERC's islands need no siblings, so they convert here
     too (island 1 shares ENERGIA's asm wrapper, hence -35).
     """
-    assert code_ratio(_text("PRZEDM.TPU")) == (2257, 440)
+    assert code_ratio(_text("PRZEDM.TPU")) == (1815, 440)
     assert code_ratio(_text("SWIAT.TPU")) == (426, 1964)
 
 

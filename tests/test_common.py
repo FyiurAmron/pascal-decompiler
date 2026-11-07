@@ -738,7 +738,7 @@ def test_unit_reconstruction_shape(sub, ver):
     text = reconstruct(fx(sub, "UNIT4.TPU"), "UNIT4.TPU")
     low = text.lower()
     assert "unit unit4;" in low and "procedure outer;" in low
-    assert "procedure inner; forward;" in low                      # implementation-only routine
+    assert ("procedure inner; forward;" in low) == (ver == "5.5")  # 7.0 tables prune it: Inner precedes Outer
     assert ("call inner" in low) == (ver == "7.0")                 # 5.5 expresses it as `Inner;`
     assert ("  inner;\n" in low) == (ver == "5.5")
     assert "{$S-}" in text and text.rstrip().endswith("end.")
@@ -794,7 +794,7 @@ def test_cli_requires_project_dir_or_only_main(tmp_path, capsys):
     t = tmp_path / "u.tpu"
     t.write_bytes(fx("tp70", "UNIT1.TPU"))
     assert main([str(t)]) == 0
-    assert capsys.readouterr().out.startswith("{ tpdecomp:")
+    assert capsys.readouterr().out.startswith("unit Unit1;")
 
 
 def test_cli_project_dir_is_shorthand_for_tpu(tmp_path, capsys):
@@ -806,7 +806,7 @@ def test_cli_project_dir_is_shorthand_for_tpu(tmp_path, capsys):
     assert main([str(t), "-p", str(outdir)]) == 0
     pas = list(outdir.glob("*.PAS"))
     assert len(pas) == 1
-    assert pas[0].read_text().startswith("{ tpdecomp:")
+    assert pas[0].read_text().startswith("unit Unit1;")
     outdir2 = tmp_path / "proj2"
     assert main([str(t), "-m", "-p", str(outdir2)]) == 0
     assert len(list(outdir2.glob("*.PAS"))) == 1
@@ -9825,6 +9825,7 @@ def test_link_drops_unreferenced_var_section(bombki_data):
     assert "  G007E: Text; { ds:007Eh }" in named["BOMBKI.PAS"]
     solo = reconstruct_unit(corpus_bytes("BOMBKI", "PRZEDM.TPU"),
                             "PRZEDM.TPU")
+    assert "var plik: Text;" in solo
 
 
 def test_reconstruct_unit_splits_tpu_literals():
@@ -9838,8 +9839,8 @@ def test_reconstruct_unit_splits_tpu_literals():
     from tpdecomp.tpu import reconstruct_unit
     data = corpus_bytes("BOMBKI", "MONSTRA.TPU")
     text = reconstruct_unit(data, "MONSTRA.TPU")
-    assert "uses Crt;" in text
-    assert text.count("\nvar\n") == 3
+    assert "uses crt;" in text
+    assert text.count("\nvar ") == 3
     assert "MAXE, JAMNIK" in text and ": Integer;" in text
     assert "555 literal byte(s) before code" not in text
     assert "WriteLn('         |||||| ');" in text

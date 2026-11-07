@@ -8099,7 +8099,8 @@ def _goto_merged_id(text: str, head: _Line, jmp: _Line) -> _Line:
                  stmt=True)
 
 
-def _and_merged_id(text: str, outer: _Line, inner: _Line) -> _Line:
+def _and_merged_id(text: str, outer: _Line, inner: _Line,
+                   parts: tuple = ()) -> _Line:
     """Identity of an `if (A) and (B) then` fused from two headers.
 
     The fused line covers the outer header's compare/branch bytes and
@@ -8107,14 +8108,15 @@ def _and_merged_id(text: str, outer: _Line, inner: _Line) -> _Line:
     body's first instruction), so it meters the outer header's `if`
     extra over the sum of both byte counts and keeps the outer
     header's label edges (the inner header's skip target folds into
-    the consumed inner `end;`).
+    the consumed inner `end;`). `parts` keeps the conjuncts so
+    line recovery can split the header back apart (see tpulines).
     """
     span = None
     if outer.span is not None and inner.span is not None:
         span = (outer.span[0], inner.span[1])
     return _Line(text, nbytes=outer.nbytes + inner.nbytes,
                  span=span, refs=outer.refs, defs=outer.defs,
-                 stmt=True)
+                 stmt=True, and_parts=tuple(parts))
 
 
 def _goto_peephole(lines: List[str], excluded: Set[str],
@@ -8235,7 +8237,7 @@ def _fuse_and_strings(lines: List[str], excluded: Set[str],
                 # begin/end and the consumed inner `end;` are
                 # structural and carry no bytes.
                 ids[o_hdr] = _and_merged_id(merged, ids[o_hdr],
-                                            ids[drop[0]])
+                                            ids[drop[0]], tuple(joint))
             for pos in sorted(drop, reverse=True):
                 del lines[pos]
                 del parts[pos]

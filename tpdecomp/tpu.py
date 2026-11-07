@@ -436,6 +436,27 @@ def load_system_symbols() -> SystemSymbols:
                          hashlib.sha256(path.read_bytes()).hexdigest())
 
 
+def _stored_uses(data: bytes, t: Tpu) -> List[str]:
+    """Uses entries in stored order and case (7.0 0x53 refs).
+
+    The 0x53 objects name this unit plus every uses entry in
+    source order with the author's case; own name and the
+    implicit System drop out (System can never be explicit -
+    TPC rejects it as a duplicate identifier).
+    """
+    objs = _hash_objects(data, t.hdr["full_hash"] or t.hdr["hashtable"])
+    refs = sorted((off, name) for off, typ, name, _ in objs
+                  if typ == 0x53)
+    own = (t.name or "").lower()
+    out = []
+    for _, name in refs:
+        if name.lower() in (own, "system") or not name:
+            continue
+        if name.lower() not in [u.lower() for u in out]:
+            out.append(name)
+    return out
+
+
 def _own_name(data, hdr) -> str:
     """The unit's own name object sits at header.this_unit."""
     o = hdr["this_unit"]
@@ -607,11 +628,12 @@ def _block_var_lines(idx: int, vb: DataBlock,
     """Declaration lines for one var block, layout-exact.
 
     Uniform members tiling the block from zero share one line;
-    a uniform run with tail slack (TPC pads the block past its
-    last member) gains an explicit pad cell so later blocks keep
-    their offsets. Anything else (mixed kinds, gaps, overlaps,
-    no members) stays the anonymous byte array, which is always
-    layout-exact.
+    TPC pads the section to even itself (probe SECPAD: 13 bytes
+    link 14 under default, $A+ and $A-), so an explicit pad cell
+    emits only for slack past TPC's own padding - a block bigger
+    than its even-padded members. Anything else (mixed kinds,
+    gaps, overlaps, no members) stays the anonymous byte array,
+    which is always layout-exact.
     """
     if members:
         uniform = len({(v.size, v.kind) for v in members}) == 1
@@ -622,14 +644,81 @@ def _block_var_lines(idx: int, vb: DataBlock,
             size, kind = members[0].size, members[0].kind
             names = ", ".join(v.name for v in members)
             lines = [f"  {names}: {_var_type_text(size, kind)};"]
-            slack = vb.size - total
+            slack = vb.size - (total + total % 2)
             if slack == 1:
                 lines.append(f"  _PAD{idx}: Byte;")
-            elif slack:
+            elif slack > 1:
                 lines.append(f"  _PAD{idx}: "
                              f"array[0..{slack - 1}] of Byte;")
             return lines
     return [f"  {_array_decl(vb)};"]
+
+
+def _proc_ranges(t: Tpu) -> Dict[str, Tuple[int, int, int]]:
+    """Name -> (block, start, end) code ranges, entries in offset order."""
+    from collections import defaultdict
+    byblock: Dict[int, list] = defaultdict(list)
+    for p in t.procs:
+        e = t.entries[p.entry]
+        if e.block is not None:
+            byblock[e.block].append((e.offset, p.name))
+    ranges = {}
+    for blk, lst in byblock.items():
+        lst = sorted(lst)
+        ends = [o for o, _ in lst[1:]] + [len(t.blocks[blk].code)]
+        for (off, name), end in zip(lst, ends):
+            ranges[name] = (blk, off, end)
+    return ranges
+
+
+def _needs_forward(t: Tpu, proc: ProcSym, c_of: Dict[str, int]) -> bool:
+    """Whether proc needs an implementation forward declaration.
+
+    True unless every same-unit caller is defined at or after
+    proc's own implementation line (interface procs never reach
+    here; the init section follows all bodies, so it needs no
+    forwards either). Near calls resolve exactly; far calls
+    match on offset alone, keeping the forward on any doubt -
+    a missing forward breaks the compile, a spare one only
+    costs a line.
+    """
+    from .disasm import disassemble
+    ranges = _proc_ranges(t)
+    if proc.name not in ranges or proc.name not in c_of:
+        return True
+    pblk, poff, _ = ranges[proc.name]
+    pc = c_of[proc.name]
+    for name, (blk, off, end) in ranges.items():
+        if name not in c_of or c_of[name] >= pc or end <= off:
+            continue
+        try:
+            insns = disassemble(bytes(t.blocks[blk].code[off:end]),
+                                off, set())
+        except Exception:
+            return True
+        for ins in insns:
+            if ins.mnemonic == "call" and ins.branch_target is not None:
+                if blk == pblk and ins.branch_target == poff:
+                    return True
+            elif ins.mnemonic == "lcall" and ins.far_call is not None:
+                if ins.far_call[1] == poff:
+                    return True
+    return False
+
+
+def _var_block_decl(idx: int, vb, members, compact: bool) -> List[str]:
+    """One var block's declaration lines, compacted on the table path.
+
+    A single declaration line folds onto its `var` when it fits
+    TPC's line limit, matching the original tight interfaces;
+    anything else keeps the split shape.
+    """
+    blines = _block_var_lines(idx, vb, members)
+    if compact and len(blines) == 1:
+        one = "var " + blines[0].strip()
+        if len(one) <= 127:
+            return [one]
+    return ["var"] + blines
 
 
 def _sliced_block(t: Tpu, p: ProcSym) -> Tuple[Optional[Block], int]:
@@ -741,9 +830,9 @@ def reconstruct_unit(data: bytes, name: str,
     t = parse_tpu(data)
     prof = PROFILES[t.version]
     uname = t.name or _ident(name)
-    out = [f"{{ tpdecomp: reconstructed from {os.path.basename(name)} (Turbo Pascal {t.version} unit) }}",
-           f"{{ {len(t.blocks)} code block(s) / {len(t.code)} bytes, {len(t.consts)} bytes typed constants, "
-           f"{t.reloc_count} relocation record(s) }}"]
+    # No provenance header: every leading line shifts the
+    # absolute $D+ line numbers the table below must hit.
+    out: List[str] = []
     rendered = []
     saw_check = saw_frame = False
     # Bodies appear in code order (= source order); entry numbers follow declaration order.
@@ -773,29 +862,30 @@ def reconstruct_unit(data: bytes, name: str,
         init_items, hf, hc = body_items(t, sib, True)
         saw_frame |= hf
         saw_check |= hc
+    from .tpulines import decode_tables, tables_by_name
+    try:
+        _total, _recs = decode_tables(t, data)
+        tables = tables_by_name(data, _recs)
+    except ValueError:
+        tables = None
     engine_result = None
     if t.version == "7.0" and (init is None or not rendered):
         from .tpu_engine import engine_implementation
         try:
-            engine_result = engine_implementation(t, siblings)
+            engine_result = engine_implementation(t, siblings,
+                                                  line_tables=tables)
         except Exception:
             engine_result = None
     def _pad(lines: List[str]) -> List[str]:
         if t.source_lines is not None and len(lines) < t.source_lines:
-            # Recorded source line count ($D- single-file shape):
-            # blank lines after the header comment block land
-            # end. on its recorded line. Longer output stays
-            # (shrinking needs the original layout, not just
-            # its count).
-            at = 0
-            while at < len(lines) and lines[at].startswith("{"):
-                at += 1
+            # Recorded source line count: blanks ahead of the
+            # final end. land it on its recorded line. Leading
+            # blanks would shift every absolute $D+ line number
+            # instead; longer output stays (shrinking needs the
+            # original layout, not just its count).
             need = t.source_lines - len(lines)
-            return lines[:at] + [""] * need + lines[at:]
+            return lines[:-1] + [""] * need + lines[-1:]
         return lines
-    if t.build_time is not None:
-        out.append("{ build timestamp: " +
-                   t.build_time.strftime("%Y-%m-%d %H:%M:%S") + " }")
     if not t.debug_info:
         out.append("{$D-}")
     if engine_result is not None:
@@ -827,19 +917,22 @@ def reconstruct_unit(data: bytes, name: str,
         if t.version == "5.5" and any(not hf for _, _, hf, _ in rendered):
             out.append("{ WARNING: frameless routine in a TP 5.5 unit: no `assembler` keyword, output is approximate }")
     out += [f"unit {uname};", "interface"]
-    used = [nm for _, nm in sorted(t.units.items())
-            if nm.lower() not in (uname.lower(), "system")]
+    if t.version == "7.0":
+        used = _stored_uses(data, t)
+    else:
+        used = [nm for _, nm in sorted(t.units.items())
+                if nm.lower() not in (uname.lower(), "system")]
     if used:
         out.append(f"uses {', '.join(used)};")
     by_block: Dict[int, List[VarSym]] = {}
     for v in t.vars:
         by_block.setdefault(v.block, []).append(v)
+    compact = tables is not None
     for idx, vb in enumerate(t.var_blocks):
         if not vb.in_interface:
             continue
         members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
-        out.append("var")
-        out.extend(_block_var_lines(idx, vb, members))
+        out.extend(_var_block_decl(idx, vb, members, compact))
     out += [f"procedure {p.name};"
             for p in t.procs if p.in_interface and t.block_of(p)]
     out.append("implementation")
@@ -847,13 +940,18 @@ def reconstruct_unit(data: bytes, name: str,
         if vb.in_interface:
             continue
         members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
-        out.append("var")
-        out.extend(_block_var_lines(idx, vb, members))
+        out.extend(_var_block_decl(idx, vb, members, compact))
     if t.const_blocks:
         out.append("const")
         out += [f"  {c.name}: array[0..{c.size - 1}] of byte = ({','.join(str(b) for b in c.data)});"
                 for c in t.const_blocks]
     fwd = [p for p in t.procs if not p.in_interface and t.block_of(p)]
+    if tables is not None:
+        # On the table path every line counts: routines no
+        # earlier body calls need no forward (the original
+        # carries none either); anything doubtful keeps its.
+        c_of = {name: rec.c for name, rec in tables.items()}
+        fwd = [p for p in fwd if _needs_forward(t, p, c_of)]
     # Routines only visible in the implementation get a forward declaration so order never matters.
     for p in fwd:
         out.append(f"procedure {p.name}; forward;")
@@ -862,6 +960,18 @@ def reconstruct_unit(data: bytes, name: str,
         # forged in-memory link; anything unresolved keeps asm.
         # Init-only units (no procs) take the same path: the
         # stub calls the init entry and rows lift the section.
+        if tables:
+            first_c = min(rec.c for rec in tables.values())
+            prefix = next((k for k, ln in enumerate(engine_result[1])
+                           if ln.startswith("procedure ")
+                           and "forward" not in ln
+                           or ln.startswith("function ")
+                           and "forward" not in ln), None)
+            if prefix is not None:
+                short = first_c - (len(out) + prefix + 1)
+                if short > 0 and "implementation" in out:
+                    at = out.index("implementation")
+                    out[at:at] = [""] * short
         out.extend(engine_result[1])
         return "\n".join(_pad(out)) + "\n"
     for p, items, hf, litlen in rendered:

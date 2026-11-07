@@ -90,6 +90,7 @@ from .reconstruct import STANDARD_FILES, _array_element, _bp_offset, _bp_operand
 from .reindent import plan as reindent_plan
 from .parallel import run_jobs
 from .segments import UnitAnalysis, analyse_unit, unit_strings
+from .tpulines import ProcLines, reflow_body
 
 if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
@@ -16820,6 +16821,8 @@ def reconstruct_linked_unit(
         rtl_safe: bool = True,
         data_syms: Optional[Dict[int, int]] = None,
         declined_calls: Optional[Dict[int, int]] = None,
+        line_tables: Optional[Dict[str, ProcLines]] = None,
+        rename_map: Optional[Dict[str, str]] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -17540,6 +17543,25 @@ def reconstruct_linked_unit(
         funct, var_decls, source_lines, pascal_labels = (
             conv.funct, conv.var_decls, conv.source_lines,
             conv.pascal_labels)
+        if rename_map:
+            # Final spellings land before any relay: relayed
+            # widths meter names, never placeholders.
+            for row in conv.source_ids:
+                for placeholder, name in rename_map.items():
+                    row.text = row.text.replace(placeholder, name)
+            source_lines = [row.text for row in conv.source_ids]
+        if line_tables:
+            table = line_tables.get(procedure) or line_tables.get(
+                procedure.lower())
+            if table is not None:
+                # Best effort per body: a declined reflow keeps
+                # the emitted lines, so recovery never regresses
+                # a procedure it cannot place.
+                relaid = reflow_body(conv.source_ids, table)
+                if relaid is not None:
+                    source_lines = relaid
+                elif span_census is not None:
+                    span_census.append((start, "lines"))
         procedures.append(procedure)
         headers.append(param_decl_text(slots,
                                        string_aliases=string_aliases))
@@ -17770,9 +17792,32 @@ def reconstruct_linked_unit(
     # and no dead restore (nothing follows the last procedure).
     state = True
     span_procs = list(zip(starts, procedures))
-    for (start, procedure), (source_lines, pascal_labels), needs, \
-            header, funct, decls in zip(span_procs, bodies, needs_check,
-                                        headers, functs, var_sections):
+    slots = list(zip(span_procs, bodies, needs_check,
+                     headers, functs, var_sections))
+
+    def emit_gap(pos, top):
+        # Inter-procedure blanks from the tables: the next
+        # header must land on its recorded C, so the gap is
+        # the C distance minus the lines just laid (plus the
+        # next transition when one fires). Best effort on any
+        # doubt; the file tail stays the caller's (_pad).
+        if not line_tables or pos + 1 >= len(slots):
+            return
+        (_, procedure), _, _, _, _, _ = slots[pos]
+        (_, following), _, follows_needs, _, _, _ = slots[pos + 1]
+        here = line_tables.get(procedure) or line_tables.get(
+            procedure.lower())
+        there = line_tables.get(following) or line_tables.get(
+            following.lower())
+        if here is None or there is None:
+            return
+        taken = len(lines) - top + (follows_needs != state)
+        blanks = there.c - here.c - taken
+        lines.extend([""] * max(0, blanks))
+
+    for pos, ((start, procedure), (source_lines, pascal_labels),
+              needs, header, funct, decls) in enumerate(slots):
+        top = len(lines)
         if needs != state:
             lines.append("{$S+}" if needs else "{$S-}")
             state = needs
@@ -17790,6 +17835,7 @@ def reconstruct_linked_unit(
                 lines.append("end;")
             else:
                 lines.extend(source_lines)
+            emit_gap(pos, top)
             continue
         if start in near_fwd:
             # The forward above carries the header; the body
@@ -17824,6 +17870,7 @@ def reconstruct_linked_unit(
         lines.append("begin")
         lines.extend(source_lines)
         lines.append("end;")
+        emit_gap(pos, top)
     if init_start is None:
         lines.append("end.")
     text, _, _ = reindent_plan("\n".join(lines) + "\n", 127)

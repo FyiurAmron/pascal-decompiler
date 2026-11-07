@@ -621,7 +621,8 @@ def _patch_fixups(owner: Tpu, owner_name: str, code: bytearray,
                         (off + r.roffset) & 0xFFFF
 
 
-def engine_implementation(t: Tpu, siblings: Optional[Dict[str, Tpu]] = None
+def engine_implementation(t: Tpu, siblings: Optional[Dict[str, Tpu]] = None,
+                          line_tables=None
                           ) -> Optional[Tuple[List[str], List[str]]]:
     """(header directives, implementation lines) via the row engine.
 
@@ -632,6 +633,8 @@ def engine_implementation(t: Tpu, siblings: Optional[Dict[str, Tpu]] = None
     directives ({$I-}, {$G+}) plus the implementation section
     (bodies plus init and final end, TPU names restored). None
     (or any exception) means the caller keeps its asm path.
+    `line_tables` maps procedure names to their $D+ records;
+    bodies relay onto them best-effort (see tpulines).
     """
     from .extract_signatures_from_tpus import signatures_for_segment
     from .reconstruct import set_standard_files
@@ -659,6 +662,40 @@ def engine_implementation(t: Tpu, siblings: Optional[Dict[str, Tpu]] = None
     var_size = max((off + size for _, off, size in forged.global_items
                     if off not in forged.skip_vars),
                    default=0)
+    # Sibling vars render bare (their interface declares them and
+    # the uses clause sees them, exactly like the author's source);
+    # only a real collision (main scope or two siblings exporting
+    # one name) keeps the qualifier. Standard files qualify on a
+    # main-scope collision the same way. Computed ahead so the
+    # assembly renames rows before relaying them onto line tables
+    # (relayed widths must meter the final spellings, not the
+    # placeholders).
+    main_scope = {v.name.lower() for v in t.vars}
+    main_scope.update(p.name.lower() for p in t.procs)
+    sib_of_name: Dict[str, Set[str]] = {}
+    split_name: Dict[int, Tuple[str, str]] = {}
+    for off, name in forged.var_names.items():
+        if "." in name:
+            sib, base = name.split(".", 1)
+            split_name[off] = (sib, base)
+            sib_of_name.setdefault(base.lower(), set()).add(sib.lower())
+    final_names: Dict[int, str] = {}
+    for off, name in forged.var_names.items():
+        if off in split_name:
+            sib, base = split_name[off]
+            if base.lower() in main_scope \
+                    or len(sib_of_name[base.lower()]) > 1:
+                final_names[off] = name
+            else:
+                final_names[off] = base
+        elif name.lower() in ("input", "output") \
+                and name.lower() in main_scope:
+            final_names[off] = f"System.{name}"
+        else:
+            final_names[off] = name
+    rename_map = {f"G{off:04X}": name for off, name in final_names.items()}
+    rename_map.update({f"B{off:04X}": name
+                       for off, name in final_names.items()})
     census: List[tuple] = []
     try:
         emission = reconstruct_linked_unit(
@@ -668,7 +705,8 @@ def engine_implementation(t: Tpu, siblings: Optional[Dict[str, Tpu]] = None
             string_caps=dict(forged.string_caps),
             span_census=census, fields_range=(0, var_size),
             data_syms=dict(forged.data_syms),
-            declined_calls=dict(forged.declined_calls))
+            declined_calls=dict(forged.declined_calls),
+            line_tables=line_tables, rename_map=rename_map)
     except Exception:
         return None
     forged.census.extend(census)
@@ -714,9 +752,8 @@ def engine_implementation(t: Tpu, siblings: Optional[Dict[str, Tpu]] = None
             final_names[off] = name
     out = []
     for line in impl:
-        for off, name in final_names.items():
-            line = line.replace(f"G{off:04X}", name)
-            line = line.replace(f"B{off:04X}", name)
+        for placeholder, name in rename_map.items():
+            line = line.replace(placeholder, name)
         out.append(line)
     if any(len(line) > 127 for line in out):
         # A rename overflowed TPC's line limit and no safe

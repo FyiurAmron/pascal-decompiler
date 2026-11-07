@@ -2494,6 +2494,38 @@ param-recovery failure, ratchet green in 115s, all three --only-main plus
 BOMBKI/OTCHLAN unit files plus DIGIWARR main identical (fair HEAD worktree),
 smoke 5.8s against the 13.0s baseline.
 
+## 2026-11-07 - Line-break recovery closes the direct-TPU round trip
+
+The $D+ line tables decoded earlier now drive break recovery on the
+direct-TPU path (tpulines.reflow_body, hooked into the row engine):
+each lifted body relays its statements onto the recorded per-line
+code sizes, so the emitted break layout equals the original and a
+fresh 7.01 compile regenerates every line-table record field-exact.
+MONSTRA matches its 53-line total with 1 record, PRZEDM its 1575
+with 34, SWIAT its 445 with 12; all three rebuilt TPUs equal the
+corpus bytes modulo the 4-byte DOS file-record stamp TPC takes from
+the source mtime (test_direct_tpu_rebuild_matches_modulo_build_stamp).
+The interface follows the same source-fidelity rule: the provenance
+banner is gone, uses spellings come from the stored 0x53 refs (which
+match the _ref `uses crt;` / `uses crt, monstra, dos;` lines), tight
+single-declaration var blocks fold onto their `var`, and
+implementation-only routines no earlier body calls lose their
+forward (PRZEDM renders 67 `procedure ` lines with no forward, as
+its _ref). Single-line bodies store a bare 13-byte record with no
+entries and no 02 terminator (UNIT4's three records; two-line bodies
+keep an empty terminated record), which the decoder now parses:
+reconstructing UNIT4 is a fixed point again on both toolchains.
+`plik: Text` renders as its own `var plik: Text;` line in the solo
+PRZEDM reconstruction.
+
+Verified: fast suite 558, all 114 slow tests (dosbox_common 80,
+otchlan link batch 14, bombki/common 16, printer roundtrip,
+direct-TPU rebuild, units roundtrip both toolchains), smoke 6.0s
+against the 13.0s baseline. One transient
+test_linked_crt_carries_the_patched_code failure under batch load
+passed in isolation and on batch rerun. No verdict beyond the
+rebuilt units (MONSTRA/PRZEDM/SWIAT 7.01, PRINTER, UNIT1-UNIT4
+7.0/5.5).
 ## Metrics history (`code_ratio` per PAS unit: pascal lines, asm lines)
 
 Each conversion landing extends this table; the test suite pins the current row
