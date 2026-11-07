@@ -6134,11 +6134,20 @@ def _asm_groups_once(data: bytes,
             word_names = {off: (name, kind)
                           for off, (name, kind) in (var_names or {}).items()
                           if kind in ("word", "integer")}
-            plain_spans, hoisted = _plain_spans(
-                split.pre_entry, pre_entry_relocs, writeln_sites,
-                literals, text_names, assign_sites, string_names,
-                mixed_sites, int_names, cond_sites,
-                g_plus=split.g_plus)
+            # The main-only plain rows are off by default: the
+            # unit route renders every candidate span and the
+            # chunk families keep the rest, so plain spans convert
+            # nowhere and hoist nothing. TPDECOMP_MAIN_PLAIN_SPANS=1
+            # restores them, for measuring the two against each
+            # other.
+            if os.environ.get("TPDECOMP_MAIN_PLAIN_SPANS") == "1":
+                plain_spans, hoisted = _plain_spans(
+                    split.pre_entry, pre_entry_relocs, writeln_sites,
+                    literals, text_names, assign_sites, string_names,
+                    mixed_sites, int_names, cond_sites,
+                    g_plus=split.g_plus)
+            else:
+                plain_spans, hoisted = set(), set()
             # File statements convert wherever their guards hold
             # (plain pieces keep their five families): the file must
             # name a Text variable, an Assign name a known record,

@@ -17,11 +17,13 @@ No explanations, finished items or narration shall be placed here.
   - PREFIX_07 746/765 parked (placement absent from the main layout: TABLE at
     ds:2 is unplaceable while user data starts at ds:0050h; reopen on
     main-const layout).
-- Retire the main-only `_plain_spans` rows as unit-side coverage lands (str_eq
-  hoisting, numeric/LongInt ifs, record hoisting already exist): the spans lost
-  under TPDECOMP_MAIN_PROCS_AS_UNITS=0 name the rows still missing (OTCHLAN
-  396E/3EED, BOMBKI 10 incl. 36F4, DIGIWARR 0). BOMBKI renders pure PAS through
-  the plain path, so no row goes until its sites convert unit-side.
+- Retire the main-only `_plain_spans` rows: the unit route already wins every
+  candidate span in BOMBKI (19/19) and OTCHLAN (39/39; the 40th group is
+  trailing data), so the plain path goes off by default behind
+  TPDECOMP_MAIN_PLAIN_SPANS=1, then deletes once the gates stay green without
+  it. DIGIWARR stays structural (1/10) until the {$G+} unit support lands.
+  The flip is output-neutral on the corpus (flag on/off identical, gates
+  green).
 - Add a caller-locals row for Boolean call-condition bodies whose transfers pass
   the join (0D57 0C13/0FC7: a native `TPD13ED.P3645` call followed by BASM
   `or al, al; je` plus the if/else body).
@@ -29,6 +31,8 @@ No explanations, finished items or narration shall be placed here.
   `call TPD_CODE_PREFIX_XX` declines in OTCHLAN.PAS (pushes-behind shapes stay
   BASM; `_piece_call_span` declines them, pinned in test_common.py). Near calls
   only; the 62 bare far main-to-unit calls are a separate row.
+- Grind until byte-perfect 100% Pascal, or <100% with strongly-proven
+  non-Pascal injected asm.
 
 ### 2. DIGIWARR disasm
 
@@ -57,6 +61,8 @@ No explanations, finished items or narration shall be placed here.
 - Gate parked-entry function sharpening on a result-using call site (P9833's
   7-pointer guess sharpens today with no call evidence; procedures already need
   hot_cross).
+- Grind until byte-perfect 100% Pascal, or <100% with strongly-proven
+  non-Pascal injected asm.
 
 ### 3. General
 
