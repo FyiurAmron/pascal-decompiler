@@ -56,10 +56,12 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       reset_rewrite_unchecked,
                       reset_rewrite_sized_call, seek_const_call,
                       readln_frame_array_call, readln_farparam_call,
+                      read_bare_call,
                       read_str_call, read_str_local_call, long_div_assign,
                       read_frame_array_call,
                       or_ands_chain,
-                      long_sub_call_assign, upcase_assign,
+                      long_sub_call_assign, long_expr_chain,
+                      upcase_assign,
                       repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
                       repeat_cond_or_end,
@@ -864,6 +866,12 @@ class _SpanCtx:
     # offsets, so helper-fingerprint
     # conversions must stay BASM there. The project drive
     # sets this from the demotion outcome.
+    declined_calls: Dict[int, int] = field(default_factory=dict)
+    # near-call address -> reloc target for relocs the forge
+    # declined (target past the near range keeps its on-disk
+    # zero displacement): the near-call row rescues these
+    # under its span-start rule. Empty outside the TPU path,
+    # where no reloc ground truth survives the link.
 
     def own_name(self, target: int) -> str:
         """Declared name of a same-unit span start.
@@ -7588,6 +7596,227 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def _longexpr_funccall(pos):
+        # (node, byte length) for a value call in a long chain.
+        #
+        # A same-unit Word/Integer callee with simple word args
+        # (probes LONGEXPR L20/L22/L23/L24 in
+        # probes/py/longexpr_probe.py): the shared
+        # call_with_args shape, then the result widening (`xor
+        # dx, dx` for Word, `cwd` for Integer). Gates mirror
+        # attempt_param_call (recovered slots, observed or
+        # backward target, arity agreement); cross-unit
+        # callees stay out.
+        try:
+            hit = call_with_args(instructions, pos, span_set,
+                                 ret_of, ctx.paragraph,
+                                 cross_bytes=ctx.cross_bytes)
+        except Exception:
+            hit = None
+        if hit is not None:
+            target, args, byte_length = hit
+        else:
+            # Bare near or manual-far call: call_with_args
+            # only shapes calls with arguments, so a Word /
+            # Integer zero-arg callee (probe LONGEXPR L23)
+            # resolves here under the same gates (manual-far
+            # zero-arg unprobed in chains).
+            ins = instructions[pos]
+            if ins.reloc:
+                return None
+            span_hit = None
+            if ins.mnemonic == "call" \
+                    and ins.raw[:1] == b"\xE8" \
+                    and len(ins.raw) == 3:
+                span_hit = (ins.branch_target, len(ins.raw))
+            elif ins.mnemonic == "push" and ins.raw == b"\x0E" \
+                    and pos + 1 < len(instructions):
+                nxt = instructions[pos + 1]
+                if nxt.mnemonic == "call" \
+                        and not nxt.reloc \
+                        and nxt.raw[:1] == b"\xE8" \
+                        and len(nxt.raw) == 3:
+                    span_hit = (nxt.branch_target,
+                                len(ins.raw) + len(nxt.raw))
+            if span_hit is None:
+                return None
+            target, byte_length = span_hit
+            if target is None or target not in span_set:
+                return None
+            if ret_of.get(target) != 0:
+                return None
+            args = []
+        if target >= 1 << 16:
+            return None
+        slots = ctx.params.get(target)
+        result = ctx.results.get(target)
+        if slots is None or result not in ("Word", "Integer"):
+            return None
+        observed = ctx.entries.get(ctx.paragraph, {})
+        if target not in observed \
+                and target >= ctx.body_start - 3:
+            return None
+        declarable = [s for s in slots
+                      if not s.is_link and not s.is_result]
+        if len(declarable) != len(args):
+            return None
+        end = _adv_chain(instructions, pos, byte_length)
+        if end is None or end >= len(instructions):
+            return None
+        widen = instructions[end]
+        if widen.reloc:
+            return None
+        if result == "Word":
+            if widen.raw != b"\x31\xd2":
+                return None
+        elif widen.raw != b"\x99":
+            return None
+        return ("funccall", target, args), \
+            byte_length + len(widen.raw)
+
+    def _longexpr_text(node):
+        # Statement source for one long_expr_chain tree, else
+        # None. Integer()/ShortInt() casts follow the widening
+        # bytes (probes rndw W2/W4/W5, MONFREE, LONGEXPR),
+        # composite operands parenthesize, value calls render
+        # through the shared argument speller.
+        tag = node[0]
+        if tag == "mem":
+            _, off, op, const, widen = node
+            entry = ctx.variables.get(off)
+            if entry is None:
+                return None
+            if widen == "cwd":
+                if entry[1] not in ("word", "integer"):
+                    return None
+                value = const - 0x10000 \
+                    if const >= 0x8000 else const
+                text = _var_text(ctx, off, entry)
+                if op:
+                    text += f" {op} {value}"
+                if entry[1] == "word":
+                    text = f"Integer({text})"
+                return text
+            if entry[1] != "word":
+                return None
+            return _var_text(ctx, off, entry)
+        if tag == "const":
+            value = node[1]
+            return str(value - 0x10000
+                       if value >= 0x8000 else value)
+        if tag == "random":
+            _, kind, value, shl = node
+            if kind == "imm":
+                limit = str(value)
+            else:
+                entry = ctx.variables.get(value)
+                if entry is None \
+                        or entry[1] not in ("word", "integer"):
+                    return None
+                limit = _var_text(ctx, value, entry)
+                if shl:
+                    limit += " * 2"
+            return f"Random({limit})"
+        if tag == "byteprod":
+            _, off, factor, signed = node
+            entry = ctx.variables.get(off)
+            if entry is None:
+                return None
+            if signed:
+                if entry[1] not in ("byte", "shortint"):
+                    return None
+                base = _var_text(ctx, off, entry)
+                if entry[1] == "byte":
+                    base = f"ShortInt({base})"
+            else:
+                if entry[1] != "byte":
+                    return None
+                base = _var_text(ctx, off, entry)
+            return f"{factor} * {base}"
+        if tag == "funccall":
+            _, target, args = node
+            slots = ctx.params.get(target)
+            if slots is None:
+                return None
+            declarable = [s for s in slots
+                          if not s.is_link and not s.is_result]
+            if len(declarable) != len(args):
+                return None
+            mark = len(found.order)
+            items = []
+            for slot, (kind, pushes, start) in zip(declarable,
+                                                   args):
+                if slot.size != 2 \
+                        or (kind, pushes) != ("word", 1):
+                    del found.order[mark:]
+                    return None
+                text = _param_arg_text(
+                    instructions, start, slot, ctx.variables,
+                    ctx.record_text, ctx.prefix, found.order,
+                    ctx.frame_locals, ctx.slots,
+                    ctx.table_layouts, ctx.frame_caps,
+                    ctx.string_caps, sink=ctx.vrelax)
+                if text is None:
+                    del found.order[mark:]
+                    return None
+                items.append(text)
+            name = ctx.own_name(target)
+            if not items:
+                return name
+            return f"{name}({', '.join(items)})"
+        if tag == "bin":
+            _, op, left, right = node
+            ltext = _longexpr_text(left)
+            rtext = _longexpr_text(right)
+            if ltext is None or rtext is None:
+                return None
+            if right[0] in ("bin", "adj"):
+                rtext = f"({rtext})"
+            return f"{ltext} {op} {rtext}"
+        if tag == "adj":
+            _, op, const, sub = node
+            stext = _longexpr_text(sub)
+            if stext is None:
+                return None
+            value = const - 0x10000 \
+                if const >= 0x8000 else const
+            return f"{stext} {op} {value}"
+        return None
+
+    def attempt_long_expr(pos):
+        first = instructions[pos]
+        # LongInt `+`/`-` chains, piece-wise (probe LONGEXPR
+        # in probes/py/longexpr_probe.py banks L01-L24): the
+        # shared long_expr_chain folds solo-widened leaves,
+        # stash/spill moves, combines, and const tails; this
+        # row renders the tree and supplies the value-call
+        # leaf. Runs after the banked Random monoliths so
+        # their renders win ties. Weak like the other rows.
+        try:
+            got = long_expr_chain(instructions, pos, ctx.helpers,
+                                  extra_leaf=_longexpr_funccall)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        dst, tree, byte_length = got
+        dentry = ctx.variables.get(dst)
+        if dentry is None or dentry[1] not in ("word", "integer"):
+            return "next"
+        text = _longexpr_text(tree)
+        if text is None:
+            return "next"
+        statement = f"  {_var_text(ctx, dst, dentry)} := {text};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_random_pushed_trunc(pos):
         first = instructions[pos]
         # `D := M + Trunc(M * C1) + Random(Trunc(M * C0))` long
@@ -7833,7 +8062,28 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     except Exception:
                         far = None
                     if far is None:
-                        return "next"
+                        try:
+                            bare = read_bare_call(
+                                instructions, pos, ctx.helpers)
+                        except Exception:
+                            bare = None
+                        if bare is None:
+                            return "next"
+                        file_off, byte_length = bare
+                        stop = take(pos, byte_length)
+                        file_name = _text_file_name(ctx, file_off)
+                        if stop is None or file_name is None:
+                            return "abort"
+                        if _file_argument(file_name, file_off):
+                            statement = f"  ReadLn({file_name});"
+                        else:
+                            statement = "  ReadLn;"
+                        if len(statement) > _STATEMENT_CAP:
+                            return "abort"
+                        consumed.update(range(pos, stop))
+                        found.flats[first.addr] = (
+                            instructions[stop - 1].end, [statement])
+                        return ("commit", stop)
                     file_off, depth, maxlen, byte_length = far
                     stop = take(pos, byte_length)
                     file_name = _text_file_name(ctx, file_off)
@@ -10145,7 +10395,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
 
     def attempt_near_call(pos):
         first = instructions[pos]
-        hit = near_call_pair(instructions, pos, span_set)
+        hit = near_call_pair(instructions, pos, span_set,
+                             declined=ctx.declined_calls)
         if hit is None:
             return "next"
         target, byte_length = hit
@@ -11230,6 +11481,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("random_two", attempt_random_two),
         ("random_long_rsub", attempt_random_long_rsub),
         ("random_long_combine", attempt_random_long_combine),
+        ("long_expr", attempt_long_expr),
         ("random_pushed_trunc", attempt_random_pushed_trunc),
         ("random_index", attempt_random_index),
         ("random_cond", attempt_random_cond),
@@ -16567,6 +16819,7 @@ def reconstruct_linked_unit(
         pad_base: bool = False,
         rtl_safe: bool = True,
         data_syms: Optional[Dict[int, int]] = None,
+        declined_calls: Optional[Dict[int, int]] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -17255,7 +17508,9 @@ def reconstruct_linked_unit(
                             cross_names=cross_names,
                             cross_results=cross_results,
                             rtl_safe=rtl_safe,
-                            data_syms=dict(data_syms or {}))
+                            data_syms=dict(data_syms or {}),
+                            declined_calls=dict(
+                                declined_calls or {}))
 
         conv = convert_span(
             instructions, slots, sub_sp, body_start, body_end,

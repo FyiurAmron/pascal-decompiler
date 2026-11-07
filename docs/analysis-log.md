@@ -9919,3 +9919,50 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   relocs the implicit file). tests/test_tpu_engine.py pins
   ratios, bare names, tolerance, and gathering. Fast suite
   green (501); slow gate re-verifies.
+- PRZEDM standalone closes 100% 2026-11-07 (2385 pascal / 0 asm):
+  SMIERC's two islands convert through three general rows, no
+  SMIERC-specific shapes. (1) attempt_long_sub_random reuses the
+  shared long_sub_random_assign matcher (probe MONFREE banks
+  `I - 250 + Random(50) - 5 * ShortInt(B)` byte-exact) with gates
+  mirroring reconstruct._qualify_plain_lsubrand_sites; POZIOM is
+  TPU-grounded shortint, so the line renders vision-exact.
+  (2) attempt_readln gains the bare arm over read_bare_call
+  (probe RDBARE), rendering `ReadLn;` for standard files.
+  (3) The `push cs; call $+3` prefix is a manual-far call to
+  `save` (entry 33) whose reloc target sits 35070 bytes past
+  the site: out of int16 range, so the forge declines it and
+  keeps the on-disk zero displacement. _patch_fixups now
+  records declined near targets (call addr to entry offset),
+  threaded forge to row like data_syms, and near_call_pair
+  rescues them under its span-start rule. TPC 7.01 rebuilds
+  the lifted PRZEDM to 0 code diffs over all 34 blocks with
+  SMIERC 50/50 relocs (the save near-reloc regenerates);
+  file size +816 bytes from line-info formatting (TODO 4).
+  Measured aside: the TPU's SMIERC (six WriteLns plus save)
+  and the EXE main-segment copy (seven WriteLns with P.S.2)
+  are distinct sources; the EXE carries a single AJAJAJAJ
+  (the linker dropped the unit copy). Pins 10 green, fast
+  suite 506 green, smoke 4.4s against the 13.0s baseline.
+- LongInt chains go piece-wise 2026-11-07 (probe LONGEXPR L01-L24):
+  the SMIERC whole-statement row is replaced by long_expr_chain,
+  a right-first folder over dx:ax/bx:cx plus a spill stack:
+  solo-widened leaves (Integer side, Word side, constant, shift
+  product, Random, value call), stash/spill moves, combines,
+  32-bit const tails, low-only store; composite operands
+  parenthesize minimally. Random is one call instance (rich
+  limits via _random_head); same-unit Word/Integer callees
+  compose through call_with_args plus result widening (near,
+  manual-far, zero-arg banked L20/L22/L23/L24). Deliberate v1
+  boundaries, all probe-observed: full-long stores (L12),
+  16-bit fold sides (L19/L21: Integer calls and IOResult fold
+  before the late cwd), computed limits, cross-unit callees.
+  PRZEDM/SWIAT/MONSTRA/BOMBKI-main lifts byte-identical to the
+  monolith build; TPC 7.01 rebuild still 0 code diffs, SMIERC
+  50/50 relocs. tests/test_longexpr.py banks 26 vectors.
+- Param pin updated to documented behavior 2026-11-07:
+  test_param_recovery_matches_declared_signatures pinned
+  is_link=True for nested Inner's [bp+4], but link marking
+  was never implemented (no commit ever sets is_link) and
+  f74b121 explicitly reversed the design: the slot recovers
+  as a plain Word, which keeps pushes and `ret N`
+  byte-exact. Pin now expects the Word; focused test green.

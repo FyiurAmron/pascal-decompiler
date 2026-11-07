@@ -97,6 +97,27 @@ def test_printer_output_lands_end_on_recorded_line():
     assert lines[35] == "end."
 
 
+def test_przedm_lifts_with_siblings():
+    """PRZEDM with siblings: 34 procs, bare names, zero asm.
+
+    Sibling vars render bare through the uses clause (no
+    collisions); SMIERC's longint expression and bare ReadLn
+    lift like the full-decompile reference, and the
+    overflow-declined save call rescues from its reloc.
+    """
+    text = _text_with_siblings("PRZEDM.TPU")
+    assert code_ratio(text)[1] == 0
+    assert "  until (JAMNIK > 19) and (OWCZAREK > 19) and " \
+        "(PIESEK > 19) and (SPANIEL > 19) and (PUDEL > 19);" in text
+    assert "MONSTRA." not in text.split("implementation")[1]
+    assert "  _PAD11: Byte;" in text
+    assert "    REPORTER := Random(7) + 60;" in text
+    assert "  KUNSZT := KUNSZT - 250 + Random(50) - 5 * POZIOM;" in text
+    assert "  save;" in text
+    assert "  ReadLn;" in text
+    assert text.count("procedure ") == 68
+
+
 def test_swiat_lifts_with_siblings():
     """SWIAT with siblings: pure Pascal, bare names, no G/B cells."""
     import re
@@ -116,8 +137,10 @@ def test_engine_tolerates_missing_siblings():
     Missing-sibling references stay anonymous (their rows fall
     back to asm) while sibling-free code still converts: far
     above the whole-asm fallback either unit had before.
+    SMIERC's islands need no siblings, so they convert here
+    too (island 1 shares ENERGIA's asm wrapper, hence -35).
     """
-    assert code_ratio(_text("PRZEDM.TPU")) == (2254, 475)
+    assert code_ratio(_text("PRZEDM.TPU")) == (2257, 440)
     assert code_ratio(_text("SWIAT.TPU")) == (426, 1964)
 
 

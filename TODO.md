@@ -78,7 +78,7 @@ No explanations, finished items or narration shall be placed here.
 
 - Place plik (PRZEDM Text, unreferenced) in linked DS from TPU ground
   truth (D3 keeps Text, yet code-pinned PRZEDM leaves no 256-byte
-  span); SMIERC ships only via general dead-proc conversion.
+  span).
 - Recover orig body line breaks from TPU line info so clean TPU
   variants match full-file sizes ($D- line_count record = end.
   line, reproduced by padding (PRINTER); per-line lengths for
@@ -90,3 +90,6 @@ No explanations, finished items or narration shall be placed here.
 - Handle TP 5.5 inputs (separate toolchain, separate System layout).
 - Lift cross-unit calls with arguments through callee TPU param
   decls (rows decline them to asm; zero cases in BOMBKI units).
+- Extend long_expr_chain leaves (16-bit fold sides per LONGEXPR
+  L19/L21, computed Random limits) and retire the Random long
+  monoliths once the engine proves byte-identical on corpus.

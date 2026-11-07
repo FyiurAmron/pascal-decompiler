@@ -77,6 +77,7 @@ class ForgedLink:
     cross_ifaces: dict = field(default_factory=dict)
     all_fakes: Set[int] = field(default_factory=set)
     census: List[tuple] = field(default_factory=list)
+    declined_calls: Dict[int, int] = field(default_factory=dict)
 
 
 def _stock_tpu(name: str) -> Optional[Tpu]:
@@ -314,8 +315,10 @@ def forge_link(t: Tpu,
 
     packed = _concat_bases(t)
     data_syms: Dict[int, int] = {}
+    declined: Dict[int, int] = {}
     _patch_fixups(t, t.name, code, packed, unit_para, seg_of,
-                  entry_off, relocs, es, bases, fakes, data_syms)
+                  entry_off, relocs, es, bases, fakes, data_syms,
+                  declined=declined)
     image[unit_base:unit_base + len(code)] = bytes(code)
     # Embedded stock code keeps its own TPU-relative data
     # addresses (helper fingerprints spell them: io_check reads
@@ -495,7 +498,7 @@ def forge_link(t: Tpu,
                             if p.entry in offs}
     return ForgedLink(bytes(out), unit_para, sys_para, entries, pseudo,
                       seg_names, items, skip, standards, data_syms,
-                      names, caps)
+                      names, caps, declined_calls=declined)
 
 
 def _concat_bases(t: Tpu) -> Dict[int, int]:
@@ -522,7 +525,9 @@ def _patch_fixups(owner: Tpu, owner_name: str, code: bytearray,
                   entry_off, relocs: list, es: int,
                   bases: Sequence[int],
                   fakes: Optional[Dict[Tuple[str, int], int]],
-                  collect: Optional[Dict[int, int]] = None) -> None:
+                  collect: Optional[Dict[int, int]] = None,
+                  declined: Optional[Dict[int, int]] = None
+                  ) -> None:
     """Apply one TPU's relocations over packed forged code, in place.
 
     Far calls re-target forged segments with MZ relocs; literals
@@ -531,7 +536,10 @@ def _patch_fixups(owner: Tpu, owner_name: str, code: bytearray,
     on preallocated per-block forged bases on the unit path
     (fakes given) and keeps on-disk bytes on the stock path
     (shapes only spell self data). Anything unresolvable keeps
-    on-disk bytes; rows decline.
+    on-disk bytes; rows decline. A near reloc whose target
+    overflows the int16 range keeps its on-disk zero
+    displacement too, but records call address to target in
+    `declined` when given, so rows can still name the callee.
     """
     own_offs = _entry_offsets(owner, packed)
     for b in owner.blocks:
@@ -608,6 +616,9 @@ def _patch_fixups(owner: Tpu, owner_name: str, code: bytearray,
                 disp = off + r.roffset - site - 2
                 if -32768 <= disp <= 32767:
                     struct.pack_into("<h", code, site, disp)
+                elif declined is not None:
+                    declined[site - 1] = \
+                        (off + r.roffset) & 0xFFFF
 
 
 def engine_implementation(t: Tpu, siblings: Optional[Dict[str, Tpu]] = None
@@ -656,7 +667,8 @@ def engine_implementation(t: Tpu, siblings: Optional[Dict[str, Tpu]] = None
             skip_vars=frozenset(forged.skip_vars),
             string_caps=dict(forged.string_caps),
             span_census=census, fields_range=(0, var_size),
-            data_syms=dict(forged.data_syms))
+            data_syms=dict(forged.data_syms),
+            declined_calls=dict(forged.declined_calls))
     except Exception:
         return None
     forged.census.extend(census)
