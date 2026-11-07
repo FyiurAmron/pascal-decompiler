@@ -10096,3 +10096,53 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   stays open (POROWNANIE's line-468 WriteLn reads 28 against 24
   disassembled bytes); it cannot affect regeneration. No verdict beyond
   the three decoded units.
+- DIGIWARR main splices 9/10 2026-11-07 (counts via
+  build/tmp/gap_measure.py; ratchet green, 569 fast + 116 slow):
+  the fused enter-head ret-N chain (group 2:
+  0x1a9/0x285/0x2f2/0x601/0x8a3) never took a main-layer cut
+  (_param_cut_ends rejects enter heads by design: no header
+  alone regenerates the fused allocation), so the shell splice
+  cuts them itself (split at the candidate end with entries,
+  starts, bases and backup shifted; revert on decline; 1:1
+  pieces never split). Span-behind-run members (0xd/0xf18/0x1128)
+  join through a containment fallback while the shell boundary
+  vets run plus span, and _run_records_tile requires the
+  claimed run to tile into length-prefixed records (all 68
+  corpus runs tile, so the gate is neutral). 0x160b stays fused
+  behind the uncandidated 0x128c (scan rejects 0x133 as
+  literal-run-owned-elsewhere and 0x128c as
+  not-plain-near-frame). File-intrinsic conversions on the
+  custom 1A34 System re-lower against stock (Assign/Reset/
+  Rewrite/Close: 04ED becomes 0291+028A and friends, +96
+  bytes), so the verify loop now demotes the main program
+  under pseudo-para -1 like any unit, size deltas included
+  (lowering-driven growth is demotion fixable; still-diffing
+  while demoted escalates as before). Demoted file rows render
+  BASM while dead pools grow to cover (20 dead Writes); the
+  shells still apply 9/10 with identical headers.
+  BOMBKI/OTCHLAN verify in round 1 with no demotion. Fast pins
+  see the undemoted text, slow the verified bytes (the units'
+  established split).
+- DIGIWARR main splices 12/12 2026-11-07 (counts via
+  build/tmp/gap_measure.py; ratchet green, 571 fast + 116
+  slow): the last two scan rejects cleared. 0x128c
+  (not-plain-near-frame) was never param-recovered: 13 caller
+  sites push 8 bytes for its ret 8, but the first, straight
+  after 0x160b's frame head, walked back into the caller's
+  own `push bp` and counted 10, and the unanimous
+  caller-push rule vetoed the recovery. _call_push_total now
+  stops at `mov bp, sp` (pushes at or below the frame head
+  are frame setup, never arguments); 0x128c recovers as
+  (A0: Byte; A1: string; A2: Word) - the +6 far slot reads
+  through the length-driven string idiom - and splices,
+  freeing 0x160b behind it. 0x133
+  (literal-run-owned-elsewhere) built a shelled body whose
+  two banner records pooled only through dead statements;
+  the worker reported live order as the owned set, so the
+  run looked uncovered. The dead pool is all-or-nothing over
+  the run (see _run_pool_lines), so the worker now credits
+  it and 0x133 splices. BOMBKI/OTCHLAN counts and the 0176
+  census are unchanged (unit-side recovery uses call shapes,
+  not the shared counter). One slow run flaked the ratchet
+  on a subprocess error under parallel load; the solo rerun
+  is green.

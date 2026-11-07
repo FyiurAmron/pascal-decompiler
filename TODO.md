@@ -21,9 +21,9 @@ No explanations, finished items or narration shall be placed here.
   candidate span in BOMBKI (19/19) and OTCHLAN (39/39; the 40th group is
   trailing data), so the plain path goes off by default behind
   TPDECOMP_MAIN_PLAIN_SPANS=1, then deletes once the gates stay green without
-  it. DIGIWARR stays structural (1/10) until the {$G+} unit support lands.
-  The flip is output-neutral on the corpus (flag on/off identical, gates
-  green).
+  it. DIGIWARR splices 12/12 (every located span candidated and
+  applied). The flip is output-neutral on the corpus (flag on/off
+  identical, gates green).
 - Add a caller-locals row for Boolean call-condition bodies whose transfers pass
   the join (0D57 0C13/0FC7: a native `TPD13ED.P3645` call followed by BASM
   `or al, al; je` plus the if/else body).
@@ -47,7 +47,7 @@ No explanations, finished items or narration shall be placed here.
   the call shapes (far, far, push-imm8, push-bp static link) for caller cover;
   synthesized unanimous shapes prove recovery/conversion to census 96/96 (recon
   2026-11-02, see analysis log).
-- Teach the plain/splice conversion gates the {$G+} frame spellings
+- Teach the unit conversion gates the {$G+} frame spellings
   (enter/leave, push-imm, imul-imm, sar/ror/rol-imm, bt*) alongside the 8086
   ones, so 0BB0/0176 keep their headers instead of declining to BASM (`enter
   2,0` still declines: its locals AboveBp break the frame model). Retire

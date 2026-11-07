@@ -8414,6 +8414,25 @@ def test_call_push_total_counts_across_computes():
     assert _call_push_total(far, 3, False) == 4
 
 
+def test_call_push_total_stops_at_frame_head():
+    """The shared push counter skips the caller's frame setup.
+
+    A call near its caller's head walks back into `push bp`;
+    that word saves the caller's bp, so the count stops at
+    `mov bp, sp` (DIGIWARR 0x160b's first 0x128c call counted
+    10 for 8 that way and vetoed the recovery).
+    """
+    from tpdecomp.reconstruct import _call_push_total
+    code = [Insn(0, b"\x55", "push", "bp"),
+            Insn(1, b"\x89\xE5", "mov", "bp, sp"),
+            Insn(3, b"\x6A\x00", "push", "0"),
+            Insn(5, b"\x0E", "push", "cs"),
+            Insn(6, b"\x57", "push", "di"),
+            Insn(7, b"\x55", "push", "bp"),
+            Insn(8, b"\xE8\x00\x00", "call", "t")]
+    assert _call_push_total(code, 6, False) == 8
+
+
 def test_word_const_spells_longint_half():
     """A const store to a longint base commits Word(V) := N.
 
@@ -8827,6 +8846,131 @@ def test_splice_declines_dangling_p_calls():
         [line.text for line in before]
 
 
+def test_splice_splits_fused_shell_chain():
+    """A fused enter-head ret-N chain splits and splices in order.
+
+    `_param_cut_ends` never cuts an `enter` head (no header alone
+    regenerates its fused allocation), so a chain of them lands in
+    one piece. The shell splice cuts them itself: the head member
+    splits off and applies, and the next member finds its
+    sub-piece through the entry fallback, cascading down the
+    chain (DIGIWARR group 2: 0x1a9/0x285/0x2f2/0x601/0x8a3).
+    """
+    from tpdecomp.reconstruct import _Line, _splice_pre_entry_unit_spans
+    from tpdecomp.unit_reconstruct import PreEntrySpan
+    first = bytes.fromhex("C8040000") + b"\x90\x90\x90\x90" \
+        + bytes.fromhex("C9C20200")
+    second = bytes.fromhex("C8020000") + b"\x90\x90" \
+        + bytes.fromhex("C9C3")
+    data = first + second
+    middle, end = len(first), len(data)
+    group = [_Line("{ head }", is_comment=True),
+             _Line("    enter 4, 0", nbytes=4, span=(0, 4)),
+             _Line("    ret 2", nbytes=3, span=(middle - 3, middle)),
+             _Line("    enter 2, 0", nbytes=4,
+                   span=(middle, middle + 4)),
+             _Line("    ret", nbytes=1, span=(end - 1, end))]
+    head_a = _Line("  A0 := 1;", nbytes=9, span=(4, middle - 3),
+                   stmt=True)
+    head_b = _Line("  A0 := 2;", nbytes=3,
+                   span=(middle + 4, end - 2), stmt=True)
+    cand_a = PreEntrySpan(0, middle, 0, (), (head_a,), (),
+                          False, False, (),
+                          (False, "(A0: Word)", (), None))
+    cand_b = PreEntrySpan(middle, end, middle, (), (head_b,), (),
+                          False, False, (),
+                          (False, "", (), None))
+    groups = [group]
+    entries = {0: 0}
+    starts = {0: 0}
+    applied, headers, bases = _splice_pre_entry_unit_spans(
+        data, groups, entries, [cand_a, cand_b], frozenset(), starts)
+    assert applied == {0, middle}
+    assert len(groups) == 2
+    assert headers == {0: ("(A0: Word)", None)}
+    assert bases == {0: 0, 1: middle}
+    assert [ln.text for ln in groups[0]] == \
+        ["{ head }", "  A0 := 1;"]
+    assert [ln.text for ln in groups[1]] == ["  A0 := 2;"]
+
+
+def test_splice_reverts_declined_split():
+    """A declined head restores the fused piece byte-identically.
+
+    A label the scan did not declare fails the head below the
+    split, so the split reverts (groups, entries and starts
+    restore); the later member still declines on the fused
+    boundary, so the splice stays all-or-nothing down the
+    chain too.
+    """
+    from tpdecomp.reconstruct import _Line, _splice_pre_entry_unit_spans
+    from tpdecomp.unit_reconstruct import PreEntrySpan
+    first = bytes.fromhex("C8040000") + b"\x90\x90\x90\x90" \
+        + bytes.fromhex("C9C20200")
+    second = bytes.fromhex("C8020000") + b"\x90\x90" \
+        + bytes.fromhex("C9C3")
+    data = first + second
+    middle, end = len(first), len(data)
+    group = [_Line("{ head }", is_comment=True),
+             _Line("    enter 4, 0", nbytes=4, span=(0, 4)),
+             _Line("    ret 2", nbytes=3, span=(middle - 3, middle)),
+             _Line("    enter 2, 0", nbytes=4,
+                   span=(middle, middle + 4)),
+             _Line("    ret", nbytes=1, span=(end - 1, end))]
+    before = [ln.text for ln in group]
+    bad = _Line("L0005: nop", nbytes=1, span=(5, 6), defs=(5,),
+                plabel=True)
+    head_b = _Line("  A0 := 2;", nbytes=3,
+                   span=(middle + 4, end - 2), stmt=True)
+    cand_a = PreEntrySpan(0, middle, 0, (), (bad,), (),
+                          False, False, (),
+                          (False, "(A0: Word)", (), None))
+    cand_b = PreEntrySpan(middle, end, middle, (), (head_b,), (),
+                          False, False, (),
+                          (False, "", (), None))
+    groups = [group]
+    entries = {0: 0}
+    starts = {0: 0}
+    applied, headers, bases = _splice_pre_entry_unit_spans(
+        data, groups, entries, [cand_a, cand_b], frozenset(), starts)
+    assert applied == set()
+    assert headers == {}
+    assert bases == {}
+    assert len(groups) == 1
+    assert [ln.text for ln in groups[0]] == before
+    assert entries == {0: 0, middle: 0}
+    assert starts == {0: 0}
+
+
+def test_splice_finds_span_inside_piece():
+    """A span behind its literal run splices through its piece.
+
+    The piece starts on the run, not the span, so no entry names
+    the span head; the containment fallback offers the piece and
+    the boundary vets run plus span (DIGIWARR 0xd: the
+    "digiwarr.dat" record ahead of the Assign body).
+    """
+    from tpdecomp.reconstruct import _Line, _splice_pre_entry_unit_spans
+    from tpdecomp.unit_reconstruct import PreEntrySpan
+    data = b"\x03ABC" + bytes.fromhex("C8020000") + b"\x90\x90" \
+        + bytes.fromhex("C9C3")
+    group = [_Line("    db 03h, 'ABC'", nbytes=4, span=(0, 4)),
+             _Line("    enter 2, 0", nbytes=4, span=(4, 8)),
+             _Line("    ret", nbytes=1, span=(11, 12))]
+    stmt = _Line("  Assign(f, 'ABC');", nbytes=3, span=(8, 11),
+                 stmt=True)
+    cand = PreEntrySpan(4, 12, 0, (0,), (stmt,), (),
+                        False, False, (),
+                        (False, "", (), None))
+    groups = [group]
+    applied, headers, bases = _splice_pre_entry_unit_spans(
+        data, groups, {0: 0}, [cand], frozenset(), {0: 0})
+    assert applied == {4}
+    assert headers == {}
+    assert bases == {0: 4}
+    assert [ln.text for ln in groups[0]] == ["  Assign(f, 'ABC');"]
+
+
 def test_ledger_masked_diffs():
     """Relocation-site words never count; size deltas do."""
     from tpdecomp.ledger import masked_diffs
@@ -8891,7 +9035,8 @@ def test_plan_demotion_picks_units_escalates_rest():
     A diffing TPDxxxx.PAS unit demotes its helper rows; the
     main program, a minted TPU, a size delta, and a unit
     that still diffs while demoted escalate with notes
-    instead of looping. Clean rows plan nothing.
+    instead of looping. Clean rows plan nothing. Without a
+    main filename the main row keeps the old escalation.
     """
     from tpdecomp.ledger import LedgerRow
     from tpdecomp.project import _plan_demotion
@@ -8914,6 +9059,33 @@ def test_plan_demotion_picks_units_escalates_rest():
     assert esc == ["DIGIWARR.PAS: 3 diffs (no row demote)",
                    "TPD0C6B.TPU: 5 diffs (no row demote)",
                    "TPD0176.PAS: size 100/104"]
+
+
+def test_plan_demotion_demotes_main_program():
+    """A diffing main program demotes under pseudo-para -1.
+
+    Lowering-driven growth is demotion fixable (custom-System
+    helper rows re-render BASM), so the main demotes on size
+    deltas too; a main that still diffs while demoted
+    escalates like a unit.
+    """
+    from tpdecomp.ledger import LedgerRow
+    from tpdecomp.project import _plan_demotion
+
+    def row(filename, diffs, orig=100, linked=100):
+        return LedgerRow(filename, orig, linked, 0, diffs, 0, 0)
+
+    demote, esc = _plan_demotion(
+        [row("DIGIWARR.PAS", 3)], frozenset(), "DIGIWARR.PAS")
+    assert demote == {-1} and esc == []
+    demote, esc = _plan_demotion(
+        [row("DIGIWARR.PAS", 3, orig=100, linked=104)], frozenset(),
+        "DIGIWARR.PAS")
+    assert demote == {-1} and esc == []
+    demote, esc = _plan_demotion(
+        [row("DIGIWARR.PAS", 3)], frozenset({-1}), "DIGIWARR.PAS")
+    assert demote == set()
+    assert esc == ["DIGIWARR.PAS: 3 diffs while demoted"]
 
 
 def test_ledger_marks_link_only_segments(bombki_bundle):

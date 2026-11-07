@@ -751,3 +751,34 @@ def test_helper_shapes_kept_system_move_fillchar():
     assert found[0x1CA4].pops == 8 and not found[0x1CA4].framed
     assert helper_shape(bytes(system), 0xC94) is None
     assert helper_shape(bytes(system), 0xDDC) is None
+
+
+def test_digiwarr_main_shell_procedures_keep_headers(digiwarr_bundle):
+    """Twelve spliced main spans keep headers with params and locals.
+
+    The fused enter-head ret-N chain splits in the splice and
+    span-behind-run members join through the containment
+    fallback, so every located span renders a shell procedure:
+    the ret-N spans declare their recovered parameters (0x2f2
+    returns Boolean), the rest their locals. Headers are
+    demotion-proof (only helper-call bodies go BASM), so this
+    pins the verified text too.
+    """
+    main = digiwarr_bundle["DIGIWARR.PAS"]
+    heads = [line for line in main.split("\n")
+             if line.startswith(("procedure TPD_CODE_PREFIX",
+                                 "function TPD_CODE_PREFIX"))]
+    assert heads == [
+        "procedure TPD_CODE_PREFIX_00;",
+        "procedure TPD_CODE_PREFIX_01;",
+        "procedure TPD_CODE_PREFIX_02(A0: Word; A1: Word; A2: Byte; A3: Word);",
+        "procedure TPD_CODE_PREFIX_03(A0: Word; A1: Word; A2: string; A3: Word);",
+        "function TPD_CODE_PREFIX_04(A0: Word): Boolean;",
+        "procedure TPD_CODE_PREFIX_05(A0: Word);",
+        "procedure TPD_CODE_PREFIX_06;",
+        "procedure TPD_CODE_PREFIX_07;",
+        "procedure TPD_CODE_PREFIX_08;",
+        "procedure TPD_CODE_PREFIX_09;",
+        "procedure TPD_CODE_PREFIX_0A(A0: Byte; A1: string; A2: Word);",
+        "procedure TPD_CODE_PREFIX_0B;",
+    ]

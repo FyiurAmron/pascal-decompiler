@@ -12001,7 +12001,8 @@ def _scan_ctx_factory(span_variables, span_tables, run_records,
             cross_slots=shared["cross_slots"],
             cross_names=shared["cross_names"],
             cross_results=shared["cross_results"],
-            local_tables=shared["local_tables"])
+            local_tables=shared["local_tables"],
+            rtl_safe=shared["rtl_safe"])
 
     return make_ctx
 
@@ -12041,12 +12042,20 @@ def _scan_span_job(job):
             if not isinstance(conv, str) \
                     and conv.funct in (None, "Word", "Boolean") \
                     and _chain_temps_land(conv.ctx, sub_sp):
+                owned = tuple(conv.shapes.order)
+                if conv.shapes.pool:
+                    # The dead pool names the whole run in run
+                    # order (all-or-nothing: see _run_pool_lines),
+                    # so it owns what live statements did not
+                    # name (DIGIWARR 0x133's two banner records).
+                    owned = tuple(dict.fromkeys(
+                        owned + tuple(per_span[3])))
                 return (start, "shell", conv.source_ids,
                         sorted(conv.pascal_labels.items()),
                         conv.var_decls, conv.funct,
                         bool(frame.params), check_off is not None,
                         shell_slots, bool(conv.ctx.vrelax),
-                        tuple(conv.shapes.order))
+                        owned)
     if full and full[0].mnemonic == "enter":
         # An `enter` head fuses frame and allocation: only
         # the whole-shell outcome above can regenerate it
@@ -12093,6 +12102,7 @@ def scan_pre_entry_spans(
         record_layouts: Optional[Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
         low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
         low_unit: Optional[str] = None,
+        rtl_safe: bool = True,
         ) -> PreEntryScan:
     """Run the unit statement backend over near pre-entry procedures.
 
@@ -12376,7 +12386,7 @@ def scan_pre_entry_spans(
         crossed_bytes=crossed_bytes, cross_slots=cross_slots,
         cross_names=cross_names, cross_results=cross_results,
         local_tables=frozenset(low_tables or ()),
-        callee_rets=callee_rets)
+        callee_rets=callee_rets, rtl_safe=rtl_safe)
     _init_scan_shared(shared)
     outcomes = {outcome[0]: outcome for outcome in run_jobs(
         _scan_span_job, jobs, initializer=_init_scan_shared,

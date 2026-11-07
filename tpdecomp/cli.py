@@ -824,7 +824,9 @@ def main(argv=None) -> int:
                 print(f"  ledger skipped: {note}", file=sys.stderr)
             if report is not None and (report["rounds"] > 1
                                        or not report["verified"]):
-                detail = (f"demoted {[f'{p:04X}' for p in report['rtl_unsafe']]}"
+                demoted = ['main' if p < 0 else f'{p:04X}'
+                             for p in report["rtl_unsafe"]]
+                detail = (f"demoted {demoted}"
                           if report["rtl_unsafe"] else "no demote")
                 issues = ("; escalated: " + ", ".join(report["escalated"])
                           if report["escalated"] else "")

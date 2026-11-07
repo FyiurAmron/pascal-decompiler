@@ -1640,7 +1640,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     instead be reconstructed as Pascal and BASM. Units whose
     paragraph sits in `rtl_unsafe` render with rtl_safe=False:
     their helper-fingerprint rows stay BASM (see
-    build_verified_bundle, which sets this from the link).
+    build_verified_bundle, which sets this from the link);
+    the main program demotes the same way under -1.
     """
     def note(message: str) -> None:
         if progress is not None:
@@ -3356,7 +3357,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               low_tables=low_all
                               if low_unit_source is not None else None,
                               low_unit=low_unit_name,
-                              drop_padding=False)
+                              drop_padding=False,
+                              rtl_safe=-1 not in rtl_unsafe)
     if low_unit_source is not None:
         unit_sources[low_unit_name + ".PAS"] = low_unit_source
     unit_sources = {stem: _fold_long_headers(source)
@@ -3507,21 +3509,34 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 _UNIT_PAS = re.compile(r"TPD([0-9A-F]{4})\.PAS$")
 
 
-def _plan_demotion(rows, rtl_unsafe: FrozenSet[int]
+def _plan_demotion(rows, rtl_unsafe: FrozenSet[int],
+                   main_file: Optional[str] = None
                    ) -> Tuple[Set[int], List[str]]:
-    """(newly unsafe unit paras, escalations) for one linked ledger.
+    """(newly unsafe paras, escalations) for one linked ledger.
 
     A same-size diffing unit demotes its helper-fingerprint
-    rows (rtl_safe=False re-renders them BASM); anything else
-    diffing - the main program, a minted TPU, a size delta, a
-    unit that still diffs while demoted - escalates with a
-    note instead of looping. Pure over ledger rows.
+    rows (rtl_safe=False re-renders them BASM); the main
+    program demotes the same way under pseudo-para -1, size
+    deltas included (lowering-driven growth is demotion
+    fixable); anything else diffing - a minted TPU, a unit
+    size delta, a row that still diffs while demoted -
+    escalates with a note instead of looping. Pure over
+    ledger rows.
     """
     demote: Set[int] = set()
     escalated: List[str] = []
     for row in rows:
         diffs = row.content_diffs or 0
         if not diffs:
+            continue
+        if main_file is not None and row.filename == main_file \
+                and row.orig_size is not None \
+                and row.linked_size is not None:
+            if -1 in rtl_unsafe:
+                escalated.append(f"{row.filename}: {diffs} diffs "
+                                 "while demoted")
+            else:
+                demote.add(-1)
             continue
         if row.orig_size != row.linked_size:
             escalated.append(f"{row.filename}: size "
@@ -3579,7 +3594,8 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
                     {"verified": False, "rounds": turn + 1,
                      "rtl_unsafe": sorted(unsafe),
                      "escalated": [note or "no link"]})
-        new, esc = _plan_demotion(rows, frozenset(unsafe))
+        new, esc = _plan_demotion(rows, frozenset(unsafe),
+                                  main_program_file(name))
         for item in esc:
             if item not in escalated:
                 escalated.append(item)

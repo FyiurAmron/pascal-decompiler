@@ -3411,11 +3411,16 @@ def _call_push_total(code: Sequence[Insn], n: int, far: bool = False) -> int:
     immediately before the call; that 2 bytes is not an
     argument and is subtracted (a `push cs` feeding a far
     pointer argument is always followed by its offset push,
-    never immediately by the call).
+    never immediately by the call). The walk also stops at
+    the frame head (`mov bp, sp`): pushes at or below it
+    belong to the caller's own frame setup (its saved bp),
+    never to this call's arguments.
     """
     total, k, steps = 0, n - 1, 0
     while k >= 0 and steps < 40:
         if code[k].mnemonic in _FLOW_OPS:
+            break
+        if code[k].raw == b"\x89\xE5":
             break
         if code[k].mnemonic == "push":
             total += 2
@@ -5944,6 +5949,7 @@ def _asm_groups(data: bytes,
                 record_layouts: Optional[Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
                 low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
                 low_unit: Optional[str] = None,
+                rtl_safe: bool = True,
                 ) -> Tuple[List[List[_Line]], List[List[_Line]],
                            Dict[int, str], bool]:
     """(pre-entry chunk groups, body groups, param headers, needs V-).
@@ -5982,7 +5988,8 @@ def _asm_groups(data: bytes,
                                     pointer_layouts=pointer_layouts,
                                     record_layouts=record_layouts,
                                     low_tables=low_tables,
-                                    low_unit=low_unit)
+                                    low_unit=low_unit,
+                                    rtl_safe=rtl_safe)
         except _UncutParam as uncut:
             if uncut.starts <= no_cut:
                 raise RuntimeError("parameterized span cut did not "
@@ -6017,6 +6024,7 @@ def _asm_groups_once(data: bytes,
                      record_layouts: Optional[Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
                      low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
                      low_unit: Optional[str] = None,
+                     rtl_safe: bool = True,
                     ) -> Tuple[List[List[_Line]], List[List[_Line]],
                                Dict[int, str], bool]:
     """One _asm_groups attempt; `goto_skip` leaves heads as bytes.
@@ -6486,7 +6494,8 @@ def _asm_groups_once(data: bytes,
             string_caps=string_caps, table_layouts=table_layouts,
             pointer_layouts=pointer_layouts,
             record_layouts=record_layouts,
-            low_tables=low_tables, low_unit=low_unit)
+            low_tables=low_tables, low_unit=low_unit,
+            rtl_safe=rtl_safe)
         # The default route cuts and declares the ret-N spans
         # _param_cut_ends accepts; the splice takes one of those
         # only whole-shell (its own header and frame), never inside
@@ -6496,7 +6505,7 @@ def _asm_groups_once(data: bytes,
             split.pre_entry, pre_groups, entries,
             [span for span in scan.spans
              if span.start not in cut_starts or span.shell is not None],
-            cut_starts)
+            cut_starts, starts)
         pre_spliced = {start: entries[start] for start in applied
                        if start in entries}
         needs_vrelax = any(span.needs_vrelax for span in scan.spans
@@ -10748,9 +10757,130 @@ def _splice_cost_le(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
     return a[0] <= b[0] and a[1] <= b[1]
 
 
+def _run_records_tile(data: bytes, candidate) -> bool:
+    """Whether the candidate's claimed run tiles into its records.
+
+    The shell replacement drops the victim's run bytes, so the run
+    must be fully owned: every byte from `run_start` to `start`
+    sits in exactly one claimed length-prefixed record. An empty
+    run owns vacuously (records must be empty too).
+    """
+    if candidate.run_start == candidate.start:
+        return not candidate.records
+    pos = candidate.run_start
+    for rec in sorted(candidate.records):
+        if rec != pos or rec >= len(data):
+            return False
+        pos += data[rec] + 1
+    return pos == candidate.start
+
+
+def _split_fused_shell_piece(data: bytes, groups: List[List[_Line]],
+                             entries: Dict[int, int],
+                             starts: Optional[Dict[int, int]],
+                             bases: Dict[int, int],
+                             backup: Dict[int, List[_Line]],
+                             located: List[Tuple[int, int]],
+                             index: int, candidate):
+    """Split a fused piece at a shell candidate's end, else None.
+
+    An `enter`-head `ret N` span never takes a main-layer cut (see
+    _param_cut_ends: no header alone regenerates its fused
+    allocation), so a chain of them lands in one piece and every
+    member fails the shell boundary. Only the shell splice, which
+    declares the locals and parameters, can own those - so it cuts
+    them itself: when the piece runs past the candidate's end into
+    a later located span, the end is a located procedure end, no
+    line straddles it, and the run is fully owned (see
+    _run_records_tile), the piece splits there and the head
+    retries below. Later members find their sub-pieces through
+    the entry fallback (candidates run in span order). The
+    returned record reverts the split (see _revert_shell_split);
+    1:1 pieces never split and behave exactly as before.
+    """
+    if starts is None or not _run_records_tile(data, candidate):
+        return None
+    group = groups[index]
+    ranges = [line.span for line in group if line.span is not None]
+    if not ranges:
+        return None
+    end = candidate.end
+    hi = max(e for _, e in ranges)
+    if hi <= end:
+        return None
+    if end not in {e for _, e in located}:
+        return None
+    if not any(end <= s < hi for s, _ in located):
+        return None
+    for s0, s1 in ranges:
+        if s0 < end < s1:
+            return None
+    head: List[_Line] = []
+    tail: List[_Line] = []
+    seen_tail = False
+    for line in group:
+        if line.span is not None:
+            seen_tail = seen_tail or line.span[0] >= end
+            (tail if line.span[0] >= end else head).append(line)
+        elif line.defs:
+            (tail if min(line.defs) >= end else head).append(line)
+        elif seen_tail:
+            tail.append(line)
+        else:
+            head.append(line)
+    head_spans = [l.span for l in head if l.span is not None]
+    tail_spans = [l.span for l in tail if l.span is not None]
+    if not head_spans or not tail_spans:
+        return None
+    saved = (list(group), dict(entries), dict(starts),
+             dict(bases), dict(backup))
+    new_index = index + 1
+    groups[index] = head
+    groups.insert(new_index, tail)
+    shifted = {}
+    for addr, idx in entries.items():
+        if idx > index:
+            idx += 1
+        elif idx == index and addr >= end:
+            idx = new_index
+        shifted[addr] = idx
+    entries.clear()
+    entries.update(shifted)
+    for table in (starts, bases, backup):
+        shifted_table = {idx + 1 if idx > index else idx: val
+                         for idx, val in table.items()}
+        table.clear()
+        table.update(shifted_table)
+    starts[index] = min(s for s, _ in head_spans)
+    starts[new_index] = min(s for s, _ in tail_spans)
+    return saved
+
+
+def _revert_shell_split(groups: List[List[_Line]],
+                        entries: Dict[int, int],
+                        starts: Optional[Dict[int, int]],
+                        bases: Dict[int, int],
+                        backup: Dict[int, List[_Line]],
+                        index: int, saved) -> None:
+    """Undo a fused-piece split that declined below."""
+    assert starts is not None  # a split needs starts (see above)
+    group, saved_entries, saved_starts, saved_bases, saved_backup = saved
+    groups[index] = group
+    del groups[index + 1]
+    entries.clear()
+    entries.update(saved_entries)
+    starts.clear()
+    starts.update(saved_starts)
+    bases.clear()
+    bases.update(saved_bases)
+    backup.clear()
+    backup.update(saved_backup)
+
+
 def _splice_pre_entry_unit_spans(
         data: bytes, groups: List[List[_Line]], entries: Dict[int, int],
         spans, cut_starts: FrozenSet[int] = frozenset(),
+        starts: Optional[Dict[int, int]] = None,
         ) -> Tuple[Set[int], Dict[int, Tuple[str, Optional[str]]],
                        Dict[int, int]]:
     """Replace eligible raw near-span bodies with unit-backend output.
@@ -10778,7 +10908,9 @@ def _splice_pre_entry_unit_spans(
     that leaves more raw System calls or BASM instructions
     than the default route's lines declines (_splice_cost). A parameterized span without a
     declarable slot stays unspliced: a header-less wrapper
-    could not feed its `ret N`.
+    could not feed its `ret N`. `starts` maps piece index to
+    first byte (kept aligned when a fused piece splits); None
+    disables splitting, for callers without pieces.
     """
     located = []
     for start, end in _procedure_spans(data):
@@ -10789,7 +10921,9 @@ def _splice_pre_entry_unit_spans(
     bases: Dict[int, int] = {}
     backup: Dict[int, List[_Line]] = {}
     located_starts = {start for start, _ in located}
-    for candidate in spans:
+    # Span order: splitting a fused piece uncovers later members
+    # for the entry fallback below, so earlier spans apply first.
+    for candidate in sorted(spans, key=lambda c: c.start):
         index = entries.get(candidate.start)
         if index is None:
             # The default route drops a span's regenerable head
@@ -10810,6 +10944,21 @@ def _splice_pre_entry_unit_spans(
                     index = i
                     entries[candidate.start] = i
                     break
+        if index is None and candidate.shell is not None:
+            # A span living inside its piece (a leading literal
+            # run sits ahead of it): the shell owns the run, so
+            # the boundary below vets the whole piece.
+            for i, group in enumerate(groups):
+                bounds = [line.span for line in group
+                          if line.span is not None]
+                if not bounds:
+                    continue
+                lo_b = min(start for start, _ in bounds)
+                hi_b = max(end for _, end in bounds)
+                if lo_b <= candidate.start < hi_b:
+                    index = i
+                    entries[candidate.start] = i
+                    break
         if index is None or not 0 <= index < len(groups):
             continue
         group = groups[index]
@@ -10825,14 +10974,15 @@ def _splice_pre_entry_unit_spans(
             # probes/py/nearframe_probe.py). The piece must hold
             # this span and its run, nothing else.
             needs, decl, var_decls, funct = candidate.shell
-            if lo < candidate.run_start or hi > candidate.end \
-                    or hi < candidate.end - 3 \
-                    or any(start != candidate.start
-                           and any(not (line_end <= start
-                                        or line_start >= end)
-                                   for line_start, line_end in ranges)
-                           for start, end in located):
-                continue
+            split = _split_fused_shell_piece(
+                data, groups, entries, starts, bases, backup,
+                located, index, candidate)
+            if split is not None:
+                group = groups[index]
+                ranges = [line.span for line in group
+                          if line.span is not None]
+                lo = min(start for start, _ in ranges)
+                hi = max(end for _, end in ranges)
             frame = (needs, tuple(var_decls))
             # The piece's leading notes (`{ code at ... }`) stay.
             notes = []
@@ -10847,20 +10997,31 @@ def _splice_pre_entry_unit_spans(
                            if not line.plabel
                            or dict(candidate.labels).get(line.defs[0])
                            == f"L{line.defs[0]:04X}"]
-            if len(replacement) != len(notes) + len(candidate.lines) \
-                    or len(replacement) == len(notes):
-                continue
-            if not _splice_cost_le(_splice_cost(replacement),
-                                   _splice_cost(group)):
-                continue
-            if _group_metric(replacement) > _STMT_TARGET:
-                continue
-            backup.setdefault(index, list(groups[index]))
-            groups[index][:] = replacement
-            applied.add(candidate.start)
-            if decl:
-                headers[candidate.start] = (decl, funct)
-            bases[index] = candidate.start
+            if _run_records_tile(data, candidate) \
+                    and not (lo < candidate.run_start
+                             or hi > candidate.end
+                             or hi < candidate.end - 3
+                             or any(start != candidate.start
+                                    and any(not (line_end <= start
+                                                 or line_start >= end)
+                                            for line_start, line_end
+                                            in ranges)
+                                    for start, end in located)) \
+                    and len(replacement) \
+                    == len(notes) + len(candidate.lines) \
+                    and len(replacement) != len(notes) \
+                    and _splice_cost_le(_splice_cost(replacement),
+                                        _splice_cost(group)) \
+                    and _group_metric(replacement) <= _STMT_TARGET:
+                backup.setdefault(index, list(groups[index]))
+                groups[index][:] = replacement
+                applied.add(candidate.start)
+                if decl:
+                    headers[candidate.start] = (decl, funct)
+                bases[index] = candidate.start
+            elif split is not None:
+                _revert_shell_split(groups, entries, starts,
+                                    bases, backup, index, split)
             continue
         # The wrapper must own this literal run and this one
         # cuttable near span.  _span_pieces removes its final
@@ -12682,6 +12843,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 low_unit: Optional[str] = None,
                 drop_padding: Optional[bool] = None,
                 siblings: Optional[Dict[str, "Tpu"]] = None,
+                rtl_safe: bool = True,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -12828,7 +12990,8 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             string_caps=string_caps, table_layouts=table_layouts,
             pointer_layouts=pointer_layouts,
             record_layouts=record_layouts,
-            low_tables=low_tables, low_unit=low_unit)
+            low_tables=low_tables, low_unit=low_unit,
+            rtl_safe=rtl_safe)
         # Statement conversion and chunking orphan labels: drop
         # definitions no emitted line references before anything
         # reads declarations or emits text below.
