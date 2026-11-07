@@ -425,161 +425,6 @@ def _file_argument(name: str, offset: int) -> str:
     return name + ", "
 
 
-def _plain_spans(data: bytes, relocs: Set[int],
-                 sites: Dict[int, Tuple[int, int, int]],
-                 literals: Dict[int, bytes],
-                 text_names: Dict[int, str],
-                 assign_sites: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
-                 string_names: Optional[Dict[int, str]] = None,
-                 mixed_sites: Optional[Dict[int, Tuple[int, int, int, int, int, int]]] = None,
-                 int_names: Optional[Dict[int, str]] = None,
-                 conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None,
-                 g_plus: bool = False
-                 ) -> Tuple[Set[int], Set[int]]:
-    """Which pre-entry spans can be emitted as plain procedures.
-
-    Returns (plain, hoisted): `plain` holds span starts whose whole
-    piece the compiler regenerates, `hoisted` the record offsets TPC
-    would hoist for them (so those records are not also emitted as db
-    data). A piece converts only when all of that holds:
-
-    - every string record in the run before the span is the literal of
-      a `WriteLn`, string-assignment, mixed-arity Write, or string
-      compare call inside it. TPC drops an unused constant, so a record
-      no statement names would vanish and shift every later relocation
-      site;
-    - the literals appear in the span in the same first-use order as
-      the run. TPC emits literals in order of first use across
-      statement kinds (probes WL1, MIXU), so a different order
-      relocates the whole run;
-    - each call's variable is a known Text (for WriteLn and the
-      mixed Write), string (for assignment and compare conditions), or
-      Integer (for the mixed Write's long arguments) variable, so it
-      can be named rather than spelled numerically;
-    - every compare's jump target stays inside its own span at an
-      instruction start past the compare, and no other compare starts
-      inside its body. Crossing or nesting conditions cannot share one
-      procedure's byte ranges, so such spans stay assembler;
-    - the span carries its own `55 8B E5` frame and `5D C3` epilogue
-      (under `g_plus`, the `C9 C3` leave spelling of the same
-      zero-local epilogue - probes/py/gplusregen_probe.py GPA).
-      A plain `{$S-}` procedure regenerates exactly those five bytes
-      (probe PFRAME), so dropping the originals lands them back.
-      An `enter` head never qualifies: its locals are fused into
-      the head TPC would have to size from declarations the plain
-      path does not make.
-
-    Overlapping call shapes resolve in address order, the same way the
-    emitter consumes them, so the order checked here is the order
-    emitted. A span that fails any test stays an `assembler;`
-    procedure with its records as db data, exactly as before.
-    """
-    segments, _, _ = _pre_entry_segments(data, relocs)
-    records = sorted(s for kind, s, _, _ in segments if kind == "string")
-    if assign_sites is None:
-        assign_sites = {}
-    if string_names is None:
-        string_names = {}
-    if mixed_sites is None:
-        mixed_sites = {}
-    if int_names is None:
-        int_names = {}
-    if conds is None:
-        conds = {}
-    plain: Set[int] = set()
-    hoisted: Set[int] = set()
-    previous = 0
-    for start, end in _procedure_spans(data):
-        run = [s for s in records if previous <= s < start]
-        previous = end
-        inside = [addr for addr in sorted(sites) if start <= addr < end]
-        inside += [addr for addr in sorted(assign_sites)
-                   if start <= addr < end]
-        inside += [addr for addr in sorted(mixed_sites)
-                   if start <= addr < end]
-        inside += [addr for addr in sorted(conds)
-                   if start <= addr < end]
-        # Instruction starts of this span, for the compare safety rules.
-        span_starts = {i.addr for i in disassemble(data[start:end], start,
-                                                  relocs)}
-        if not run or not inside:
-            continue
-        tails = (bytes.fromhex("5dc3"), bytes.fromhex("c9c3")) \
-            if g_plus else (bytes.fromhex("5dc3"),)
-        if data[start:start + 3] != bytes.fromhex("5589e5") \
-                or data[end - 2:end] not in tails:
-            continue
-        # Candidate statements in address order; a shape starting
-        # inside an accepted shape's bytes is skipped, matching the
-        # emitter's consumption below.
-        order: List[int] = []
-        usable = True
-        accepted_end = start
-        for addr in sorted(set(inside)):
-            if addr in sites:
-                length = sites[addr][2]
-            elif addr in assign_sites:
-                length = assign_sites[addr][3]
-            elif addr in mixed_sites:
-                length = mixed_sites[addr][5]
-            else:
-                length = conds[addr][3]
-            if addr < accepted_end:
-                continue
-            accepted_end = addr + length
-            if addr in sites:
-                file_off, literal, _ = sites[addr]
-                if literal not in literals or file_off not in text_names:
-                    usable = False
-                    break
-                statement = (f"  WriteLn({_file_argument(text_names[file_off], file_off)}"
-                             f"{_pas_string_literal(literals[literal])});")
-            elif addr in assign_sites:
-                var_off, literal, _, _ = assign_sites[addr]
-                if literal not in literals or var_off not in string_names:
-                    usable = False
-                    break
-                statement = (f"  {string_names[var_off]} := "
-                             f"{_pas_string_literal(literals[literal])};")
-            elif addr in mixed_sites:
-                (file_off, long1_off, literal, long2_off, char_byte,
-                 _) = mixed_sites[addr]
-                if (literal not in literals or file_off not in text_names
-                        or long1_off not in int_names
-                        or long2_off not in int_names):
-                    usable = False
-                    break
-                statement = (f"  Write({_file_argument(text_names[file_off], file_off)}"
-                             f"{int_names[long1_off]}, "
-                             f"{_pas_string_literal(literals[literal])}, "
-                             f"{int_names[long2_off]}, "
-                             f"{_pas_string_literal(bytes([char_byte]))});")
-            else:
-                var_off, literal, target, _, cond = conds[addr]
-                if literal not in literals or var_off not in string_names:
-                    usable = False
-                    break
-                statement = (f"  if {string_names[var_off]} {cond} "
-                             f"{_pas_string_literal(literals[literal])} then")
-                if target <= addr + length or target not in span_starts:
-                    usable = False
-                    break
-                if any(other != addr and addr + length <= other < target
-                       for other in conds if start <= other < end):
-                    usable = False
-                    break
-            if len(statement) > 120:
-                # A long source line is not folded across lines: doing
-                # so would need a separately probe-verified shape.
-                usable = False
-                break
-            if literal not in order:
-                order.append(literal)
-        if not usable or order != run:
-            continue
-        plain.add(start)
-        hoisted.update(run)
-    return plain, hoisted
 
 
 def _writeln_sites(data: bytes, relocs: Set[int],
@@ -731,64 +576,10 @@ def _cond_sites(data: bytes, relocs: Set[int],
     return sites, {off: value for off, value in literals.items() if value}
 
 
-def _readln_sites(data: bytes, relocs: Set[int],
-                  helpers: Dict[int, HelperShape]
-                  ) -> Dict[int, Tuple[int, int, int, int]]:
-    """ReadLn call sites of a pre-entry.
-
-    Returns `sites` mapping a site's first address to its (file
-    offset, string offset, maxlen, byte length) per
-    disasm.readln_call. Unlike the WriteLn family no literal is
-    involved, so there is nothing to hoist or merge.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int, int, int]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = readln_call(group, n, helpers)
-            if got is None:
-                continue
-            sites[group[n].addr] = got
-    return sites
 
 
-def _readstr_sites(data: bytes, relocs: Set[int],
-                   helpers: Dict[int, HelperShape]
-                   ) -> Dict[int, Tuple[int, int, int, int]]:
-    """Read (closer-form) call sites of a pre-entry.
-
-    Returns `sites` mapping a site's first address to its (file
-    offset, string offset, maxlen, byte length) per
-    disasm.read_str_call. Like _readln_sites, nothing to hoist.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int, int, int]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = read_str_call(group, n, helpers)
-            if got is None:
-                continue
-            sites[group[n].addr] = got
-    return sites
 
 
-def _bareread_sites(data: bytes, relocs: Set[int],
-                    helpers: Dict[int, HelperShape]
-                    ) -> Dict[int, Tuple[int, int]]:
-    """Bare ReadLn(file) call sites of a pre-entry.
-
-    Returns `sites` mapping a site's first address to its
-    (file offset, byte length) per disasm.read_bare_call.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple[int, int]] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = read_bare_call(group, n, helpers)
-            if got is None:
-                continue
-            sites[group[n].addr] = got
-    return sites
 
 
 def _file_sites(data: bytes, relocs: Set[int],
@@ -893,28 +684,6 @@ def _random_sites(data: bytes, relocs: Set[int],
     return sites
 
 
-def _lsubrand_sites(data: bytes, relocs: Set[int],
-                    helpers: Dict[int, HelperShape]
-                    ) -> Dict[int, Tuple]:
-    """Long-sub-Random sites of a pre-entry.
-
-    Returns `sites` mapping a site's first address to its
-    disasm.long_sub_random_assign tuple (dst, m_op, m_mem,
-    m_const, r_kind, r_val, r_shl, r_callee, byteoff,
-    factor, byte length): `I := M +/- C + Random(L) -
-    F * ShortInt(B)` with a widened M side, a constant or
-    variable Random limit, and a shifted byte product,
-    storing low-only.
-    """
-    _, _, insns = _pre_entry_segments(data, relocs)
-    sites: Dict[int, Tuple] = {}
-    for _, group in sorted(insns.items()):
-        for n in range(len(group)):
-            got = long_sub_random_assign(group, n, helpers)
-            if got is None:
-                continue
-            sites[group[n].addr] = got
-    return sites
 
 
 def _lsubcall_sites(data: bytes, relocs: Set[int],
@@ -1110,10 +879,10 @@ def _qualify_writeln_sites(
     record, no jump may land inside the shape, the shape must sit
     within one procedure span (pieces cut at span ends), and the
     rendered line must fit TPC's 127-column limit (probe LL in
-    probes/py/linelen_probe.py). Unlike plain pieces there is no
-    whole-run rule: each site hoists only its own literal, and
-    chunk literals are disjoint from every other family's
-    (measured per input, pinned by the no-raw-namers test).
+    probes/py/linelen_probe.py). There is no whole-run rule:
+    each site hoists only its own literal, and chunk literals
+    are disjoint from every other family's (measured per input,
+    pinned by the no-raw-namers test).
     """
     qualified: Dict[int, Tuple[int, int, int]] = {}
     for addr, (file_off, literal, length) in _qualify_shape_sites(
@@ -1151,7 +920,7 @@ def _literal_namers(pre_insns) -> Dict[int, List[int]]:
 
 
 def _owned_chunk_literals(chunk_write_stmts: Dict[int, Tuple[str, int, tuple]],
-                            pre_insns, hoisted: Set[int],
+                            pre_insns,
                             write_hoisted: Set[int]) -> Set[int]:
     """Chunk multi-write literals safe to hoist (drop their db).
 
@@ -1167,7 +936,7 @@ def _owned_chunk_literals(chunk_write_stmts: Dict[int, Tuple[str, int, tuple]],
     owned: Set[int] = set()
     for _, (_, _, lits) in chunk_write_stmts.items():
         for lit in lits:
-            if lit in hoisted or lit in write_hoisted or lit in owned:
+            if lit in write_hoisted or lit in owned:
                 continue
             positions = refs.get(lit, [])
             if positions and all(
@@ -1485,7 +1254,6 @@ def _qualify_chunk_expr_sites(
         sites: Dict[int, Tuple],
         var_names: Dict[int, Tuple[str, str]],
         targets: Set[int], spans: list,
-        plain: Set[int]
         ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
     """Word expression stores safe to convert in chunks.
 
@@ -1498,15 +1266,12 @@ def _qualify_chunk_expr_sites(
     constant stays raw (the recognizer admits it only onto
     `mul`, so it fits a Word destination; Integer destinations
     decline high values), and constant addends sign by the
-    destination kind like the other arithmetic arms. Only chunk
-    addresses land here; the shared label/span gates apply.
+    destination kind like the other arithmetic arms; the shared
+    label/span gates apply.
     """
-    plain_ranges = [s for s in spans if s[0] in plain]
     qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
     for addr, site in _qualify_shape_sites(
             sites, targets, spans).items():
-        if any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
         statement = _expr_text(site, var_names)
         if statement is None or len(statement) > 120:
             continue
@@ -1674,15 +1439,13 @@ def _qualify_chunk_assign_sites(
         ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
     """String-assignment sites safe to convert in chunks.
 
-    Item 4: the chunk analogue of the plain assign arm over
-    the shared str_const_assign shape (probes ASGSTR/MIXU in
+    Item 4: chunk string assignment over the shared
+    str_const_assign shape (probes ASGSTR/MIXU in
     probes/py/strassign_probe.py): the destination must name
     a string variable, the literal a known record at maxlen
     0xFF, no jump may land inside the shape, and the shape
-    must sit within one procedure span. Plain pieces keep
-    the plain path, so callers filter to chunk addresses
-    (like chunk_writes); hoisting drops only fully-owned
-    literals at the call site, never here.
+    must sit within one procedure span. Hoisting drops only
+    fully-owned literals at the call site, never here.
     Returns {addr: ((statement,), byte length, (literal,))}.
     """
     qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
@@ -1701,81 +1464,6 @@ def _qualify_chunk_assign_sites(
     return qualified
 
 
-def _qualify_plain_lsubrand_sites(
-        sites: Dict[int, Tuple],
-        var_names: Dict[int, Tuple[str, str]],
-        targets: Set[int], spans: list,
-        plain: Set[int]
-        ) -> Dict[int, Tuple[Tuple[str, ...], int, tuple]]:
-    """Long-sub-Random sites safe to convert in plain pieces.
-
-    Item 4: the first plain numeric family (plain pieces had
-    no numeric family yet) over the shared
-    long_sub_random_assign shape (probe MONFREE in
-    probes/py/monfree_probe.py): the destination and M side
-    must name Integers, the byte a Byte cell rendered
-    ShortInt, a variable Random limit an Integer, no jump
-    may land inside the shape, the shape must sit within
-    one procedure span, and the rendered line fits 120
-    columns. Only plain-span addresses land here (chunk
-    pieces keep the chunk families, like chunk_writes).
-    Returns {addr: ((statement,), byte length, ())}.
-    """
-    plain_ranges = [s for s in spans if s[0] in plain]
-    qualified: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
-    for addr, site in _qualify_shape_sites(
-            sites, targets, spans).items():
-        if not any(s0 <= addr < s1 for s0, s1 in plain_ranges):
-            continue
-        (dst, m_op, m_mem, m_const, r_kind, r_val, r_shl,
-         r_callee, byteoff, factor, length) = site
-        if r_callee != ("helper", "random_limit"):
-            # Signature-wide slot (probe SIGRAND in
-            # probes/py/sigrand_probe.py); only the helper
-            # callee renders - unit and near callees need
-            # signature recovery.
-            continue
-        if r_kind not in ("imm", "mem"):
-            # Pushed-variable limits combine only in the
-            # call-assign family below (probe SIGCALL2);
-            # this shape banks constant and doubled-variable
-            # limits (probe MONFREE).
-            continue
-        if (r_kind == "imm" and r_shl != 0) or \
-                (r_kind == "mem" and r_shl != 1):
-            # Unprobed limit scalings (constant-doubled and
-            # plain-variable limits combine only in other
-            # families); the banked members use unscaled
-            # constants and once-doubled variables.
-            continue
-        dentry = var_names.get(dst)
-        mentry = var_names.get(m_mem)
-        bentry = var_names.get(byteoff)
-        rentry = var_names.get(r_val) if r_kind == "mem" \
-            else ("", "integer")
-        if dentry is None or dentry[1] != "integer":
-            continue
-        if mentry is None or mentry[1] != "integer":
-            continue
-        if bentry is None or bentry[1] not in ("byte", "shortint"):
-            continue
-        if r_kind == "mem" and (rentry is None
-                                or rentry[1] != "integer"):
-            continue
-        const = m_const - 0x10000 if m_const >= 0x8000 \
-            else m_const
-        mtext = mentry[0] + (f" {m_op} {const}" if m_op else "")
-        rtext = str(r_val) if r_kind == "imm" \
-            else rentry[0] + (" * 2" if r_shl else "")
-        btext = bentry[0] if bentry[1] == "shortint" \
-            else f"ShortInt({bentry[0]})"
-        statement = (f"  {dentry[0]} := {mtext} + "
-                     f"Random({rtext}) - {factor} * "
-                     f"{btext};")
-        if len(statement) > 120:
-            continue
-        qualified[addr] = ((statement,), length, ())
-    return qualified
 
 
 def _qualify_chunk_write_stmts(
@@ -3699,11 +3387,6 @@ class _Line:
     frame: Optional[Tuple] = None           # whole-shell splice (see
                                             # _splice_pre_entry_unit_spans):
                                             # (needs check, var decls)
-    plain: bool = False                     # the piece holding this line
-                                            # is emitted as a plain
-                                            # procedure, so TPC
-                                            # regenerates its frame and
-                                            # epilogue (see _plain_spans)
     plabel: bool = False                    # a Pascal label definition
                                             # (`  Lxxxx:`): breaks asm
                                             # blocks like a statement so
@@ -4003,7 +3686,6 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
                                   data: bytes, labels: Dict[int, str],
                                   system_seg: Optional[int],
                                   far_names: Optional["SystemSymbols"],
-                                  plain: Set[int],
                                   code_units: Optional[
                                       Dict[int, Tuple[str, str]]] = None,
                                   unit_entries: Optional[
@@ -4021,8 +3703,8 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
     byte-store site would grow by 16 bytes; pieces carrying
     statements already are unaffected). A
     shape line (see `_Line.shape_insns`) inside a span that holds
-    no other statement and outside the plain set renders back as
-    its instructions, exactly as the fallback arm would have.
+    no other statement renders back as its instructions,
+    exactly as the fallback arm would have.
     """
     spans = _procedure_spans(data)
 
@@ -4032,7 +3714,7 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
                 return (s0, s1)
         return None
 
-    flips: Set[Tuple[int, int]] = {s for s in spans if s[0] in plain}
+    flips: Set[Tuple[int, int]] = set()
     for line in pre_items:
         if not line.stmt or line.shape_insns is not None \
                 or line.span is None:
@@ -4081,20 +3763,6 @@ def _unshape_asm_only_span_stmts(pre_items: List[_Line],
     return out
 
 
-def _plain_cond_stop(insns: List[Insn], idx: int, target: int) -> int:
-    """Where a plain-piece string compare's structured block ends.
-
-    The near `and`-chain head (`str_eq ; jcc +3 ; jmp JOIN`) runs to
-    the transfer's target, every other head to its own jump target
-    (the plain arm in _pre_entry_items).
-    """
-    head = insns[idx + 8] if idx + 8 < len(insns) else None
-    if head is not None and head.mnemonic == "jmp" and not head.reloc \
-            and head.raw[:1] == b"\xe9" and len(head.raw) == 3 \
-            and head.branch_target is not None and head.end == target \
-            and head.branch_target > target:
-        return head.branch_target
-    return target
 
 
 def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
@@ -4104,23 +3772,13 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      code_units: Optional[Dict[int, Tuple[str, str]]] = None,
                      system_seg: Optional[int] = None,
                      far_names: Optional[Dict[int, str]] = None,
-                     writeln: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      literals: Optional[Dict[int, bytes]] = None,
                      text_names: Optional[Dict[int, str]] = None,
                      hoisted: Optional[Set[int]] = None,
-                     plain: Optional[Set[int]] = None,
                      unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
-                     assign: Optional[Dict[int, Tuple[int, int, int]]] = None,
                      string_names: Optional[Dict[int, str]] = None,
-                     mixed: Optional[Dict[int, Tuple[int, int, int, int, int, int]]] = None,
-                     int_names: Optional[Dict[int, str]] = None,
                      conds: Optional[Dict[int, Tuple[int, int, int, int, str]]] = None,
-                     word_names: Optional[Dict[int, str]] = None,
-                     readln: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
-                     bareread: Optional[Dict[int, Tuple[int, int]]] = None,
                      files: Optional[Dict[int, Tuple[str, int, int, int]]] = None,
-                     byte_names: Optional[Dict[int, str]] = None,
-                     long_names: Optional[Dict[int, str]] = None,
                      trivial: Optional[Dict[int, Tuple[str, str, int]]] = None,
                      arrays: Optional[Dict[int, Tuple[str, int]]] = None,
                      chunk_writes: Optional[Dict[int, Tuple[int, int, int]]] = None,
@@ -4128,7 +3786,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                      chunk_conds: Optional[Dict[int, Tuple[str, int, int]]] = None,
                      chunk_nums: Optional[Dict[int, Tuple[str, str, int, int]]] = None,
                      chunk_assigns: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
-                     plain_lsubrands: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      chunk_shapes: Optional[Dict[int, Tuple[Tuple[str, ...], int, tuple]]] = None,
                      exits: Optional[Dict[int, Tuple[int, int]]] = None
                      ) -> List[_Line]:
@@ -4145,35 +3802,15 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     by code outside `data` (the main block); each string record's comment
     states whether code references it (see _string_kind).
 
-    `writeln` maps a call site's address to its (file offset, literal
-    offset, byte length) per disasm.writeln_call, `literals` holds the
-    record text behind each literal offset, `text_names` names the
-    data-segment Text variables, `hoisted` the records TPC emits itself,
-    and `plain` the spans whose piece becomes a plain procedure. Inside
-    such a piece a call site whose literal has a known record and whose
-    file variable is a known Text becomes a `WriteLn(F, 'x');` statement
-    covering the whole 28-byte shape, and its record is dropped from the
-    db listing. `assign` maps a string-assignment site's address to its
-    (variable offset, literal offset, byte length) per
-    disasm.str_const_assign and `string_names` names the data-segment
-    string variables; such a site becomes a `G := 'x';` statement
-    covering its 19 bytes under the same hoisting rules. `mixed` maps
-    a mixed-arity Write site per disasm.write_mixed_call and
-    `int_names` names the Integer variables; such a site becomes a
-    five-argument `Write(...);` statement covering its 67 bytes.
-    `conds` maps a string-compare site's address to its (variable
-    offset, literal offset, jump target, byte length, condition) per
-    disasm.str_eq_cmp; such a site becomes an `if` statement whose body
-    runs to the jump target, keeping unconverted bytes numeric.
-    `word_names` maps a data offset to its (Pascal name, kind) for word
-    and Integer variables; a constant store there becomes a `G := N;`
-    statement exactly as in _body_items. That
-    is what lets the procedure be emitted as a plain
-    procedure (see _plain_spans): TPC hoists the literal into the code
-    segment right before that procedure and re-emits the same three
-    helper calls. A call site outside a plain piece stays as data, since
-    an `assembler;` procedure rejects a statement outright (Error 36) -
-    except file statements (`files` maps a site to its (kind, file
+    `literals` holds the record text behind each literal offset,
+    `text_names` names the data-segment Text variables, `hoisted`
+    the records TPC emits itself, and `conds` maps a
+    string-compare site's address to its (variable offset,
+    literal offset, jump target, byte length, condition) per
+    disasm.str_eq_cmp; the chunk string-compare arm reads the
+    variable, literal and condition from it. `string_names`
+    names the data-segment string variables. File statements
+    (`files` maps a site to its (kind, file
     offset, name offset or Rewrite flag, byte length) per
     disasm.assign_call, disasm.reset_rewrite_call and
     disasm.close_call): Assign names a Text file plus a known
@@ -4183,7 +3820,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
     statement wherever it sits; its Assign name joins the hoisted
     set so no db copy doubles the TPC-hoisted literal, and its
     piece emits as a mixed `begin...end` procedure instead.
-    `chunk_writes` maps a 1-arg WriteLn site in a non-plain piece
+    `chunk_writes` maps a 1-arg WriteLn site
     per `_qualify_writeln_sites`; such a site becomes a
     `WriteLn(F, 'x');` statement wherever it sits (hoisting its
     literal like an Assign name), and its piece emits as a mixed
@@ -4242,8 +3879,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
         if kind == "string":
             if hoisted and start in hoisted:
                 # TPC emits this record itself, hoisted ahead of the
-                # procedure that uses it (see _plain_spans), so a db
-                # copy here would double it.
+                # procedure that uses it, so a db copy here would
+                # double it.
                 continue
             put_note(f"{{ {_string_kind(start, payload, referenced)} "
                      f"at {start:04X}h }}")
@@ -4262,7 +3899,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             run_db(start, end, byte_items)
             continue
         insns = code_insns[start]
-        in_plain = bool(plain) and start in plain
         body_limits: List[int] = []
 
         def fits(stop: int) -> bool:
@@ -4277,25 +3913,13 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             body_limits.append(stop)
             try:
                 while pos < len(insns) and insns[pos].addr < stop:
-                    pos = emit_one(pos, True)
+                    pos = emit_one(pos)
             finally:
                 body_limits.pop()
             return pos
 
-        def emit_one(idx, nested: bool = False):
-            """Emit insns[idx]; returns the next index. Appends to lines.
-
-            `nested` re-arms the plain shape families inside a
-            structured body a chunk row already committed: the
-            chunk's straight-line check vetted every byte of the
-            body (no jump, no return), so the plain rows'
-            address-keyed shapes self-select exactly the same way
-            they do at statement level. Without it, a plain family
-            such as the word constant store (`mov word ptr [62h]`)
-            strands inside every chunk `if` body and its
-            variable stays invisible to readers.
-            """
-            usable = in_plain or nested
+        def emit_one(idx):
+            """Emit insns[idx]; returns the next index. Appends to lines."""
             i = insns[idx]
             if i.addr in cond_targets and i.addr not in cond_labeled:
                 # A converted chunk goto's target gains its Pascal
@@ -4308,214 +3932,6 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                                    plabel=True))
                 cond_labeled.add(i.addr)
             put_label(i.addr)
-            # A statement can only live in a plain procedure, and only a
-            # plain procedure's records are hoisted; every other piece
-            # keeps the shape as data (see _plain_spans). Committed
-            # structured bodies re-arm it (see the nested note above).
-            site = writeln.get(i.addr) if usable else None
-            if site is not None and site[0] in text_names \
-                    and site[1] in literals:
-                file_off, literal, length = site
-                lines.append(_Line(f"  WriteLn({_file_argument(text_names[file_off], file_off)}"
-                                   f"{_pas_string_literal(literals[literal])});",
-                                   nbytes=length, stmt=True,
-                                   span=(i.addr, i.addr + length)))
-                # The 11 instructions of the shape are consumed here.
-                return idx + 11
-            asite = assign.get(i.addr) if usable else None
-            if asite is not None and asite[0] in string_names \
-                    and asite[1] in literals and asite[2] == 0xFF:
-                var_off, literal, _, length = asite
-                lines.append(_Line(f"  {string_names[var_off]} := "
-                                   f"{_pas_string_literal(literals[literal])};",
-                                   nbytes=length, stmt=True,
-                                   span=(i.addr, i.addr + length)))
-                # The 9 instructions of the shape are consumed here.
-                return idx + 9
-            msite = mixed.get(i.addr) if usable else None
-            if msite is not None and msite[0] in text_names \
-                    and msite[2] in literals and msite[1] in int_names \
-                    and msite[3] in int_names:
-                file_off, long1_off, literal, long2_off, char_byte, \
-                    length = msite
-                lines.append(_Line(f"  Write({_file_argument(text_names[file_off], file_off)}"
-                                   f"{int_names[long1_off]}, "
-                                   f"{_pas_string_literal(literals[literal])}, "
-                                   f"{int_names[long2_off]}, "
-                                   f"{_pas_string_literal(bytes([char_byte]))});",
-                                   nbytes=length, stmt=True,
-                                   span=(i.addr, i.addr + length)))
-                # The 30 instructions of the shape are consumed here.
-                return idx + 30
-            lshit = plain_lsubrands.get(i.addr) \
-                if plain_lsubrands else None
-            if lshit is not None:
-                # Long-sub-Random stores in plain pieces (item 4):
-                # the statement pre-rendered at qualify time over
-                # the shared long_sub_random_assign shape, consumed
-                # by byte length like the arms below.
-                statements, length, _ = lshit
-                lines.append(_Line(statements[0], nbytes=length, stmt=True,
-                                   span=(i.addr, i.addr + length)))
-                advance, total = idx, 0
-                while advance < len(insns) and total < length:
-                    total += len(insns[advance].raw)
-                    advance += 1
-                if total == length:
-                    return advance
-            lconst = long_const_assign(insns, idx) if usable else None
-            if lconst is not None and lconst[0] in (long_names or {}):
-                # LongInt constant init (probe LCONST): two
-                # adjacent C7 stores to a joined pair's halves
-                # spell `L := N` with the signed 32-bit value.
-                # Runs ahead of the word arm: without it the
-                # first half-store would render a word line the
-                # declaration can no longer back.
-                _, value, length = lconst
-                lines.append(_Line(
-                    f"  {long_names[lconst[0]]} := {value};",
-                    nbytes=length, stmt=True,
-                    span=(i.addr, i.addr + length)))
-                advance, total = idx, 0
-                while advance < len(insns) and total < length:
-                    total += len(insns[advance].raw)
-                    advance += 1
-                if total == length:
-                    return advance
-            whit = word_const_assign(i) if usable else None
-            # `_var_name_map` also carries Text, string, and Integer
-            # entries for other statements; a word store never targets
-            # those, and rendering against one would be wrong, so the
-            # kind is checked here exactly as in _body_items.
-            if whit is not None and whit[0] in (word_names or {}) \
-                    and word_names[whit[0]][1] in ("word", "integer"):
-                name, kind = word_names[whit[0]]
-                value = whit[1]
-                if kind == "integer" and value >= 0x8000:
-                    value -= 0x10000
-                lines.append(_Line(f"  {name} := {value};",
-                                   nbytes=len(i.raw), stmt=True,
-                                   span=(i.addr, i.end)))
-                return idx + 1
-            chit = word_copy(insns, idx) if usable else None
-            # Word-to-word copies (probe WC in
-            # probes/py/wordcopy_goto_probe.py, the main arith
-            # arm's shape): both sides name word/integer
-            # globals, like the const arm above.
-            if chit is not None:
-                dst, src, clen = chit
-                dentry = (word_names or {}).get(dst)
-                sentry = (word_names or {}).get(src)
-                if dentry is not None and sentry is not None \
-                        and dentry[1] in ("word", "integer") \
-                        and sentry[1] in ("word", "integer"):
-                    lines.append(_Line(
-                        f"  {dentry[0]} := {sentry[0]};",
-                        nbytes=clen, stmt=True,
-                        span=(i.addr, insns[idx + 1].end)))
-                    return idx + 2
-            for copier, namemap in (
-                    (byte_copy, byte_names),
-                    (dword_copy, long_names)):
-                bhit = copier(insns, idx) if usable else None
-                # Byte and LongInt copies (probe WC2 in
-                # probes/py/wordcopy_goto_probe.py): same
-                # raw-copy reading at the other widths.
-                if bhit is not None:
-                    dst, src, blen = bhit
-                    dname = (namemap or {}).get(dst)
-                    sname = (namemap or {}).get(src)
-                    if dname is not None and sname is not None:
-                        lines.append(_Line(
-                            f"  {dname} := {sname};",
-                            nbytes=blen, stmt=True,
-                            span=(i.addr, insns[idx + 1].end
-                                  if copier is byte_copy
-                                  else insns[idx + 3].end)))
-                        return idx + 2 if copier is byte_copy \
-                            else idx + 4
-            csite = conds.get(i.addr) if usable else None
-            if csite is not None and csite[0] in string_names \
-                    and csite[1] in literals \
-                    and fits(_plain_cond_stop(insns, idx, csite[2])):
-                var_off, literal, target, length, cond = csite
-                # Near `and`-chain head in a plain piece: the same
-                # `str_eq ; jcc +3 ; jmp JOIN` pair as the chunk
-                # path's (probes V15/V16): the natural statement runs
-                # to the transfer's target and the compiler
-                # regenerates the head form.
-                head_jmp = insns[idx + 8] if idx + 8 < len(insns) else None
-                if head_jmp is not None \
-                        and head_jmp.mnemonic == "jmp" \
-                        and not head_jmp.reloc \
-                        and head_jmp.raw[:1] == b"\xe9" \
-                        and len(head_jmp.raw) == 3 \
-                        and head_jmp.branch_target is not None \
-                        and head_jmp.end == target \
-                        and head_jmp.branch_target > target \
-                        and not any(other.branch_target == target
-                                    for pos2, other in enumerate(insns)
-                                    if pos2 != idx + 7) \
-                        and any(other.addr == head_jmp.branch_target
-                                for other in insns):
-                    info = exits.get(head_jmp.branch_target) \
-                        if exits else None
-                    if info is not None and info[0] <= i.addr < info[1]:
-                        # This piece's own regenerated epilogue: the
-                        # early-exit spelling lowers to the same pair
-                        # (probes YG1/XP1), body unindented.
-                        lines.append(_Line(
-                            f"  if {string_names[var_off]} {cond} "
-                            f"{_pas_string_literal(literals[literal])} "
-                            f"then Exit;",
-                            nbytes=length + 3, stmt=True,
-                            span=(i.addr, i.addr + length + 3)))
-                        sub = idx + 9
-                        sub = emit_body(sub, head_jmp.branch_target)
-                        return sub
-                    lines.append(_Line(
-                        f"  if {string_names[var_off]} "
-                        f"{'<>' if cond == '=' else '='} "
-                        f"{_pas_string_literal(literals[literal])} then",
-                        nbytes=length + 3, stmt=True,
-                        span=(i.addr, i.addr + length + 3)))
-                    lines.append(_Line("  begin", stmt=True))
-                    sub = idx + 9
-                    sub = emit_body(sub, head_jmp.branch_target)
-                    lines.append(_Line("  end;", stmt=True))
-                    return sub
-                lines.append(_Line(f"  if {string_names[var_off]} {cond} "
-                                   f"{_pas_string_literal(literals[literal])} then",
-                                   nbytes=length, stmt=True,
-                                   span=(i.addr, i.addr + length)))
-                lines.append(_Line("  begin", stmt=True))
-                # The 8 instructions of the shape are consumed here;
-                # the body runs to the jump target (see _plain_spans
-                # for the safety rules keeping it inside this span).
-                sub = idx + 8
-                sub = emit_body(sub, target)
-                lines.append(_Line("  end;", stmt=True))
-                return sub
-            rsite = readln.get(i.addr) if (usable and readln) else None
-            if rsite is not None and rsite[0] in text_names \
-                    and rsite[1] in string_names and rsite[2] == 0xFF:
-                file_off, str_off, _, length = rsite
-                lines.append(_Line(f"  ReadLn({_file_argument(text_names[file_off], file_off)}"
-                                   f"{string_names[str_off]});",
-                                   nbytes=length, stmt=True,
-                                   span=(i.addr, i.addr + length)))
-                # The 11 instructions of the shape are consumed here.
-                return idx + 11
-            bsite = bareread.get(i.addr) if (usable and bareread) else None
-            if bsite is not None and bsite[0] in text_names:
-                file_off, length = bsite
-                arg = _file_argument(text_names[file_off], file_off)
-                statement = f"  ReadLn({arg});" if arg else "  ReadLn;"
-                lines.append(_Line(statement,
-                                   nbytes=length, stmt=True,
-                                   span=(i.addr, i.addr + length)))
-                # The 5 instructions of the bare shape are consumed here.
-                return idx + 5
             wstmt = chunk_stmts.get(i.addr) if chunk_stmts else None
             if wstmt is not None:
                 # Multi-group Write/WriteLn in chunks (item 4): the
@@ -4539,9 +3955,8 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
             if astmt is not None:
                 # Chunk string assignment (item 4): the statement
                 # pre-rendered at qualify time over the shared
-                # str_const_assign shape (same bytes the plain
-                # path reads as `S := 'lit'`), same advance
-                # pattern as chunk writes above.
+                # str_const_assign shape, same advance pattern
+                # as chunk writes above.
                 statements, length, _ = astmt
                 lines.append(_Line(statements[0], nbytes=length, stmt=True,
                                    span=(i.addr, i.addr + length)))
@@ -5655,11 +5070,11 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
     spliced pieces drop their const run (the unit statements
     re-pool it), so the surviving lines no longer start there.
     `starts` maps each piece to its entry address as captured
-    before _mark_plain drops the plain frame lines (see
-    _piece_entries): without it a call to a dropped-frame entry
-    matches no surviving line and stays data, and the piece gains
-    a `begin` call. A later piece is undeclared at that point and
-    stays data, as does a call whose target carries no label.
+    by _piece_entries (see there): without it a call to a
+    spliced entry matches no surviving line and stays data,
+    and the piece gains a `begin` call. A later piece is
+    undeclared at that point and stays data, as does a call
+    whose target carries no label.
     """
     home: Dict[int, int] = {}
     piece_start: Dict[int, int] = {}
@@ -5770,8 +5185,8 @@ def _rewrite_exits(group: List[_Line],
                    exits: Dict[int, Tuple[int, int]]) -> None:
     """Spell jumps to the procedure's exit as `Exit`, in place.
 
-    The exits are the regenerated epilogues: a plain piece's
-    `pop bp; ret` (see _mark_plain) and the main block's peeled
+    The exits are the procedures' `pop bp; ret` epilogues
+    (`leave; ret` under {$G+}) and the main block's peeled
     glue (see split_main). A `goto` naming one of them - bare or
     as an `if ... then goto L;` row - and `Exit;` compile to the
     same bytes (probes YG1/XP1 in probes/py/exit2_probe.py: both
@@ -6069,19 +5484,13 @@ def _asm_groups_once(data: bytes,
     # Addresses the main block names directly: a string record
     # with such a reference is code-referenced (see _string_kind).
     referenced = _direct_references(split.body)
-    # Pieces the compiler regenerates whole: their string records are
-    # hoisted literals of native WriteLn and string-assignment
-    # statements, so they become plain procedures (see _plain_spans).
-    # Empty when no call site is recognised or the variable model has
-    # no Text or string variable.
+    # Site tables and hoisting sets for the conversion families
+    # below. Empty when no call site is recognised or the variable
+    # model has no Text or string variable.
     writeln_sites: Dict[int, Tuple[int, int, int]] = {}
     assign_sites: Dict[int, Tuple[int, int, int, int]] = {}
     mixed_sites: Dict[int, Tuple[int, int, int, int, int, int]] = {}
     cond_sites: Dict[int, Tuple[int, int, int, int, str]] = {}
-    readln_sites: Dict[int, Tuple[int, int, int, int]] = {}
-    readstr_sites: Dict[int, Tuple[int, int, int, int]] = {}
-    readstr_sites: Dict[int, Tuple[int, int, int, int]] = {}
-    bareread_sites: Dict[int, Tuple[int, int]] = {}
     trivial_pre_sites: Dict[int, Tuple[str, str, int]] = {}
     file_sites: Dict[int, Tuple[str, int, int, int]] = {}
     file_hoisted: Set[int] = set()
@@ -6093,9 +5502,6 @@ def _asm_groups_once(data: bytes,
     record_text: Dict[int, bytes] = {}
     text_names: Dict[int, str] = {}
     string_names: Dict[int, str] = {}
-    int_names: Dict[int, str] = {}
-    plain_spans: Set[int] = set()
-    hoisted: Set[int] = set()
     # Regenerated epilogues (see _rewrite_exits). Filled by the
     # pre-entry pass below; pieces without one rewrite nothing.
     exits: Dict[int, Tuple[int, int]] = {}
@@ -6117,12 +5523,6 @@ def _asm_groups_once(data: bytes,
                 split.pre_entry, pre_entry_relocs, helpers)
             cond_sites, cond_literals = _cond_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
-            readln_sites = _readln_sites(
-                split.pre_entry, pre_entry_relocs, helpers)
-            readstr_sites = _readstr_sites(
-                split.pre_entry, pre_entry_relocs, helpers)
-            bareread_sites = _bareread_sites(
-                split.pre_entry, pre_entry_relocs, helpers)
             file_sites, file_literals = _file_sites(
                 split.pre_entry, pre_entry_relocs, helpers)
             literals = {**literals, **assign_literals, **mixed_literals,
@@ -6135,29 +5535,11 @@ def _asm_groups_once(data: bytes,
                           if kind == "text"}
             string_names = {off: name for off, (name, kind) in (var_names or {}).items()
                             if kind == "string"}
-            int_names = {off: name for off, (name, kind) in (var_names or {}).items()
-                         if kind == "integer"}
-            long_names = {off: name for off, (name, kind) in (var_names or {}).items()
-                          if kind == "longint"}
             word_names = {off: (name, kind)
                           for off, (name, kind) in (var_names or {}).items()
                           if kind in ("word", "integer")}
-            # The main-only plain rows are off by default: the
-            # unit route renders every candidate span and the
-            # chunk families keep the rest, so plain spans convert
-            # nowhere and hoist nothing. TPDECOMP_MAIN_PLAIN_SPANS=1
-            # restores them, for measuring the two against each
-            # other.
-            if os.environ.get("TPDECOMP_MAIN_PLAIN_SPANS") == "1":
-                plain_spans, hoisted = _plain_spans(
-                    split.pre_entry, pre_entry_relocs, writeln_sites,
-                    literals, text_names, assign_sites, string_names,
-                    mixed_sites, int_names, cond_sites,
-                    g_plus=split.g_plus)
-            else:
-                plain_spans, hoisted = set(), set()
-            # File statements convert wherever their guards hold
-            # (plain pieces keep their five families): the file must
+            # File statements convert wherever their guards hold:
+            # the file must
             # name a Text variable, an Assign name a known record,
             # no jump may land inside the shape, and the shape must
             # sit within one procedure span (pieces cut at span
@@ -6174,91 +5556,65 @@ def _asm_groups_once(data: bytes,
             for addr, (kind, _, arg, _) in file_sites.items():
                 if kind == "assign":
                     file_hoisted.add(arg)
-            # 1-arg WriteLn converts in any piece (plain pieces own
-            # their spans' sites through the plain path below, so
-            # only chunk sites land here); each hoists its own
-            # literal and drops its db record like an Assign name.
-            plain_ranges = [s for s in spans if s[0] in plain_spans]
-            # Long-sub-Random stores convert in plain pieces
-            # through the shared long_sub_random_assign shape
-            # (item 4, probe MONFREE): the first plain numeric
-            # family, so only plain sites land here, mirroring
-            # the chunk filters below. No literals ride along,
-            # so nothing hoists.
-            plain_lsubrands = _qualify_plain_lsubrand_sites(
-                _lsubrand_sites(split.pre_entry, pre_entry_relocs,
-                                helpers),
-                var_names or {}, targets, spans, plain_spans)
+            # 1-arg WriteLn converts in any piece; each hoists
+            # its own literal and drops its db record like an
+            # Assign name.
             # Constant inits, zero stores, copies and LongInt
             # arithmetic in chunks (item 4, probe EXPR/EXPR2):
             # the expression family renders through the shared
             # shapes; the arith/const/zero/copy arms retired with
             # the unit-renderer convergence (identical output on
-            # both artifacts with them zeroed). Plain pieces keep
-            # their arms.
+            # both artifacts with them zeroed).
             chunk_shapes: Dict[int, Tuple[Tuple[str, ...], int, tuple]] = {}
             for table in (
                     _qualify_chunk_expr_sites(
                         _expr_sites(split.pre_entry, pre_entry_relocs),
-                        var_names or {}, targets, spans, plain_spans),
+                        var_names or {}, targets, spans),
             ):
                 for addr, hit in table.items():
                     chunk_shapes.setdefault(addr, hit)
             # Early-exit spellings: the regenerated epilogues are the
-            # plain pieces' `pop bp; ret` (see _mark_plain; `leave;
-            # ret` under {$G+}) and the main block's peeled glue, so
-            # exit-targeted jumps read `Exit` (see _rewrite_exits).
+            # span ends' `pop bp; ret` (`leave; ret` under {$G+})
+            # and the main block's peeled glue, so exit-targeted
+            # jumps read `Exit` (see _rewrite_exits).
             body_exit = split.epilogue[0].addr if split.epilogue else None
             exits = {end - 2: (start, end) for start, end in spans
                      if split.pre_entry[end - 2:end]
                      in (b"\x5D\xC3", b"\xC9\xC3")}
             if body_exit is not None:
                 exits[body_exit] = (0, len(split.pre_entry))
-            chunk_writes = {
-                addr: site for addr, site in _qualify_writeln_sites(
-                    writeln_sites, text_names, literals,
-                    targets, spans).items()
-                if not any(s0 <= addr < s1
-                           for s0, s1 in plain_ranges)}
+            chunk_writes = _qualify_writeln_sites(
+                writeln_sites, text_names, literals, targets, spans)
             write_hoisted = {literal for _, literal, _
                              in chunk_writes.values()}
-            # Multi-group Write/WriteLn converts in chunks too, through
-            # the shared write_stmt grammar (item 4: explicit widths
-            # and sub/mul/shl values). Plain pieces keep their own
-            # families, so only chunk sites land here, like above.
+            # Multi-group Write/WriteLn converts through the shared
+            # write_stmt grammar (item 4: explicit widths and
+            # sub/mul/shl values).
             # Hoisting drops only fully-owned literals (see
             # _owned_chunk_literals): 0397h names eleven raw long*
             # sites besides two converting subs, so it stays listed.
-            chunk_write_stmts = {
-                addr: site for addr, site in _qualify_chunk_write_stmts(
-                    stmt_write_sites, text_names,
-                    {**literals, **stmt_write_literals}, var_names or {},
-                    targets, spans).items()
-                if not any(s0 <= addr < s1
-                           for s0, s1 in plain_ranges)}
+            chunk_write_stmts = _qualify_chunk_write_stmts(
+                stmt_write_sites, text_names,
+                {**literals, **stmt_write_literals}, var_names or {},
+                targets, spans)
             for lit in _owned_chunk_literals(
-                    chunk_write_stmts, pre_insns, hoisted, write_hoisted):
+                    chunk_write_stmts, pre_insns, write_hoisted):
                 write_hoisted.add(lit)
             # Chunk string assignment converts through the shared
-            # str_const_assign shape (item 4, probes ASGSTR/MIXU;
-            # the same bytes the plain path reads as `S := 'lit'`
-            # - one shared reading everywhere). Its source record
-            # hoists on ownership exactly like chunk-write
-            # literals.
-            chunk_assigns = {
-                addr: site for addr, site in _qualify_chunk_assign_sites(
-                    assign_sites, literals,
-                    string_names, targets, spans).items()
-                if not any(s0 <= addr < s1
-                           for s0, s1 in plain_ranges)}
+            # str_const_assign shape (item 4, probes ASGSTR/MIXU).
+            # Its source record hoists on ownership exactly like
+            # chunk-write literals.
+            chunk_assigns = _qualify_chunk_assign_sites(
+                assign_sites, literals,
+                string_names, targets, spans)
             for lit in _owned_chunk_literals(
-                    chunk_assigns, pre_insns, hoisted, write_hoisted):
+                    chunk_assigns, pre_insns, write_hoisted):
                 write_hoisted.add(lit)
             # Chunk numeric-compare ifs convert through the shared
-            # num_cond shape (item 4). Plain pieces share this
-            # family: numeric conditions own no string records,
-            # so none of the hoisting rules that keep the other
-            # families apart apply. Straight-line bodies are
+            # num_cond shape (item 4): numeric conditions own no
+            # string records, so the hoisting rules that keep the
+            # other families apart do not apply. Straight-line
+            # bodies are
             # verified at emission; bodies with jumps stay raw
             # (no numeric goto-form in chunks).
             cond_jumps = _cond_jump_targets(split.pre_entry,
@@ -6269,22 +5625,18 @@ def _asm_groups_once(data: bytes,
                 var_names or {}, targets, spans,
                 cond_jumps)
             # Chunk string-compare goto-ifs convert through the
-            # shared str_eq_cmp shape (item 4); plain pieces keep
-            # their structured-if path, so only chunk sites land
-            # here. Fully-owned literals hoist through the same
+            # shared str_eq_cmp shape (item 4). Fully-owned
+            # literals hoist through the same
             # ownership rule as chunk writes (see
             # _owned_cond_literals): the statement names the
             # record, so TPC pools it and a db copy would double
             # it in place.
-            chunk_conds = {
-                addr: site for addr, site in _qualify_chunk_cond_sites(
-                    cond_sites, string_names, literals,
-                    targets, spans).items()
-                if not any(s0 <= addr < s1
-                           for s0, s1 in plain_ranges)}
+            chunk_conds = _qualify_chunk_cond_sites(
+                cond_sites, string_names, literals,
+                targets, spans)
             cond_hoisted = _owned_cond_literals(
                 chunk_conds, cond_sites, pre_insns,
-                hoisted | write_hoisted)
+                write_hoisted)
             # An or-of-ands with string guards takes over its rungs
             # the same way: every string rung must already have
             # qualified as a single compare (literal ownership).
@@ -6304,8 +5656,8 @@ def _asm_groups_once(data: bytes,
                             and insn.mnemonic != "call":
                         jumps.setdefault(insn.branch_target,
                                          set()).add(insn.addr)
-            # Trivial far calls convert in pre-entry pieces too
-            # (the plain families never included one): bare and
+            # Trivial far calls convert in pre-entry pieces too:
+            # bare and
             # single-argument calls to signature-backed unit
             # entries (`TextColor(6);`, `Delay(500);`) through
             # the shared shape-plus-signature rule. The shared
@@ -6334,7 +5686,7 @@ def _asm_groups_once(data: bytes,
     body_items = _body_items(split, labels, system_seg, code_units,
                              far_names, var_names=var_names,
                              unit_entries=unit_entries, helpers=helpers,
-                             literals=record_text, hoisted=hoisted,
+                             literals=record_text,
                              sigs=sigs,
                              unit_ifaces=bridge_ifaces or unit_ifaces,
                              goto_skip=goto_skip,
@@ -6348,32 +5700,25 @@ def _asm_groups_once(data: bytes,
             split.pre_entry, code_offsets=pre_entry_relocs,
             labels=labels, referenced=referenced,
             code_units=code_units, system_seg=system_seg,
-            far_names=far_names, writeln=writeln_sites, literals=literals,
+            far_names=far_names, literals=literals,
             text_names=text_names,
-            hoisted=hoisted | file_hoisted | write_hoisted
+            hoisted=file_hoisted | write_hoisted
             | cond_hoisted | body_write_drops | body_cond_drops,
-            plain=plain_spans,
-            unit_entries=unit_entries, assign=assign_sites,
-            string_names=string_names, mixed=mixed_sites,
-            int_names=int_names, conds=cond_sites,
-            word_names=word_names, readln=readln_sites,
-            bareread=bareread_sites,
+            unit_entries=unit_entries,
+            string_names=string_names,
+            conds=cond_sites,
             files=file_sites,
-            byte_names={o: n for o, (n, k) in (var_names or {}).items()
-                        if k in ("byte", "shortint")},
-            long_names=long_names,
             arrays=arrays,
             trivial=trivial_pre_sites,
             chunk_writes=chunk_writes, chunk_stmts=chunk_write_stmts,
             chunk_conds=chunk_conds,
             chunk_nums=chunk_num_conds,
             chunk_assigns=chunk_assigns,
-            plain_lsubrands=plain_lsubrands,
             chunk_shapes=chunk_shapes,
             exits=exits)
     pre_items = _unshape_asm_only_span_stmts(
         pre_items, split.pre_entry, labels, system_seg, far_names,
-        plain_spans, code_units, unit_entries)
+        code_units, unit_entries)
     if progress is not None:
         progress(f"  groups: {len(pre_items)} pre-entry items, "
                  f"{len(body_items)} body")
@@ -6408,31 +5753,26 @@ def _asm_groups_once(data: bytes,
         split.pre_entry, code_offsets=pre_entry_relocs,
         labels=labels, referenced=referenced,
         code_units=code_units, system_seg=system_seg,
-        far_names=far_names, writeln=writeln_sites, literals=literals,
+        far_names=far_names, literals=literals,
         text_names=text_names,
-        hoisted=hoisted | file_hoisted | write_hoisted
+        hoisted=file_hoisted | write_hoisted
         | cond_hoisted | body_write_drops | body_cond_drops,
-        plain=plain_spans, unit_entries=unit_entries,
-        assign=assign_sites, string_names=string_names,
-        mixed=mixed_sites, int_names=int_names,
-        conds=cond_sites, word_names=word_names,
-        readln=readln_sites, bareread=bareread_sites, files=file_sites,
-        byte_names={o: n for o, (n, k) in (var_names or {}).items()
-                    if k in ("byte", "shortint")},
-        long_names=long_names, arrays=arrays,
+        unit_entries=unit_entries,
+        string_names=string_names,
+        conds=cond_sites, files=file_sites,
+        arrays=arrays,
         chunk_writes=chunk_writes,
         trivial=trivial_pre_sites,
         chunk_stmts=chunk_write_stmts,
         chunk_conds=chunk_conds,
         chunk_nums=chunk_num_conds,
         chunk_assigns=chunk_assigns,
-        plain_lsubrands=plain_lsubrands,
         chunk_shapes=chunk_shapes,
         exits=exits) \
         if split.pre_entry else []
     pre_fresh = _unshape_asm_only_span_stmts(
         pre_fresh, split.pre_entry, labels, system_seg, far_names,
-        plain_spans, code_units, unit_entries) if split.pre_entry else []
+        code_units, unit_entries) if split.pre_entry else []
     pre_param_ends: FrozenSet[int] = frozenset()
     pre_recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     pre_headers: Dict[int, Tuple[str, Optional[str]]] = {}
@@ -6472,12 +5812,7 @@ def _asm_groups_once(data: bytes,
     pre_groups = _span_pieces(
         split.pre_entry, pre_entry_relocs, pre_fresh,
         param_ends=pre_param_ends)
-    # Entries map before _mark_plain drops plain frames: the frame lines
-    # still present name each span start, while after the drop the first
-    # spanned line sits past it and body calls to span entries would
-    # miss, gain `begin` calls, and move every later segment.
     entries, starts = _piece_entries(pre_groups)
-    _mark_plain(split.pre_entry, pre_groups, plain_spans)
     pre_spliced: Dict[int, int] = {}
     needs_vrelax = False
     if gated:
@@ -6515,8 +5850,6 @@ def _asm_groups_once(data: bytes,
         # span itself: calls fold their offset from there.
         for start, index in pre_spliced.items():
             starts[index] = start
-        if applied:
-            _mark_plain(split.pre_entry, pre_groups, plain_spans)
         if progress is not None:
             progress(f"  groups: pre-entry unit {len(applied)} of "
                      f"{len(scan.entries)} hinted spans "
@@ -6535,7 +5868,7 @@ def _asm_groups_once(data: bytes,
         index = piece_at.get(start)
         group = pre_groups[index] if index is not None else []
         tops = [line.span[1] for line in group if line.span is not None]
-        if not group or group[0].plain or not tops \
+        if not group or not tops \
                 or max(tops) != end - 3:
             uncut.add(start)
             continue
@@ -6546,10 +5879,9 @@ def _asm_groups_once(data: bytes,
         split.pre_entry, pre_entry_relocs, pre_groups, entries,
         string_var, cut_starts) if split.pre_entry else set()
     if pooled:
-        # Only the pooled pieces re-map: the rest keep the entries
-        # taken before _mark_plain dropped their plain frames (a
-        # fresh map would put a plain piece's start past its frame,
-        # and calls to it would fall back to data).
+        # Only the pooled pieces re-map: pooling moved their
+        # records, so only their line layout changed; the rest
+        # keep the captured entries.
         fresh_entries, fresh_starts = _piece_entries(pre_groups)
         entries = {addr: index for addr, index in entries.items()
                    if index not in pooled}
@@ -6575,7 +5907,7 @@ def _asm_groups_once(data: bytes,
     body_fresh = _body_items(split, labels, system_seg, code_units,
                              far_names, entries, starts, var_names,
                              unit_entries, helpers=helpers,
-                             literals=record_text, hoisted=hoisted,
+                             literals=record_text,
                              sigs=sigs,
                              unit_ifaces=bridge_ifaces or unit_ifaces,
                              goto_skip=goto_skip,
@@ -6678,7 +6010,7 @@ def _fuse_for_loops(group: List[_Line]) -> None:
     target; the labels and the three control lines go, and the `for`
     header and its closing `end;` take over the covered bytes.
     """
-    if not group or group[0].plain:
+    if not group:
         return
     if not any(line.stmt for line in group):
         return
@@ -6973,7 +6305,7 @@ def _pool_leading_records(data: bytes, relocs: Set[int],
         if index is None:
             continue
         group = groups[index]
-        if not group or group[0].plain:
+        if not group:
             continue
         if start not in cut_starts and not any(line.stmt for line in group):
             continue
@@ -7199,7 +6531,7 @@ def _goto_trivial_jumps(group: List[_Line]) -> None:
     own statement parts by this point, so the target's plabel
     definition must sit in the same list.
     """
-    if not group or group[0].plain:
+    if not group:
         return
     if not any(line.stmt for line in group):
         return
@@ -8384,7 +7716,6 @@ def _body_items(split: Split, labels: Dict[int, str],
                 unit_entries: Optional[Dict[int, Dict[int, str]]] = None,
                 helpers: Optional[Dict[int, HelperShape]] = None,
                 literals: Optional[Dict[int, bytes]] = None,
-                hoisted: Optional[Set[int]] = None,
                 sigs: Optional[Dict[int, Dict[int, "Signature"]]] = None,
                 unit_ifaces: Optional[Dict[Tuple[int, int], Tuple]] = None,
                 goto_skip: Optional[Set[int]] = None,
@@ -9277,8 +8608,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                             entry = (var_names or {}).get(var_off)
                             text = (literals or {}).get(literal)
                             if entry is None or entry[1] != "string" \
-                                    or not text \
-                                    or literal in (hoisted or set()):
+                                    or not text:
                                 terms = []
                                 break
                             rel = "=" if (role == "true") \
@@ -9340,8 +8670,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                         entry = (var_names or {}).get(var_off)
                         text = (literals or {}).get(literal)
                         if entry is None or entry[1] != "string" \
-                                or not text \
-                                or literal in (hoisted or set()):
+                                or not text:
                             break
                         parts.append(f"({entry[0]} = "
                                      f"{_pas_string_literal(text)})")
@@ -9420,7 +8749,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 if sentry is None or sentry[1] != "string":
                     continue
                 text = (literals or {}).get(slit)
-                if not text or slit in (hoisted or set()):
+                if not text:
                     continue
                 sn = 8
                 cond_lit[first] = [slit]
@@ -9768,7 +9097,7 @@ def _body_items(split: Split, labels: Dict[int, str],
         # consumed address (an if/goto header, a repeat end)
         # stays bytes, as does one with a label inside (a
         # jump into the middle would lose its target), an
-        # unnamed variable, or a missing or hoisted literal.
+        # unnamed variable, or a missing literal.
         string_names = {off: name for off, (name, kind)
                         in (var_names or {}).items()
                         if kind == "string"}
@@ -9797,8 +9126,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                     or any(addr in labels for addr in taken[1:]):
                 continue
             if var_off not in string_names \
-                    or literal not in (literals or {}) \
-                    or literal in (hoisted or set()):
+                    or literal not in (literals or {}):
                 continue
             strassign_sites[first] = (
                 string_names[var_off],
@@ -9873,8 +9201,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             if any(addr in consumed for addr in taken) \
                     or any(addr in labels for addr in taken[1:]):
                 continue
-            if src not in (literals or {}) \
-                    or src in (hoisted or set()):
+            if src not in (literals or {}):
                 continue
             strassign_sites[first] = (
                 dest, _pas_string_literal(literals[src]), length)
@@ -10424,7 +9751,7 @@ def _body_items(split: Split, labels: Dict[int, str],
         body_refs = _literal_namers({0: split.body})
         for first, lits in cond_lit.items():
             for lit in lits:
-                if lit in hoisted or lit in cond_drops \
+                if lit in cond_drops \
                         or pre_refs.get(lit):
                     continue
                 positions = body_refs.get(lit, [])
@@ -10565,38 +9892,6 @@ def _chunk_pieces(data: bytes, relocs: Set[int],
     return _fit_range(data, code, items, 0, len(data))
 
 
-def _mark_plain(data: bytes, groups: List[List[_Line]],
-                plain: Set[int]) -> None:
-    """Tag the pieces whose span starts in `plain`, in place.
-
-    A plain piece's own `55 8B E5` frame and `5D C3` epilogue are
-    dropped from its lines: TPC regenerates exactly those five bytes for
-    a plain `{$S-}` procedure (probe PFRAME), so keeping the originals
-    would emit them twice. The remaining lines keep their bytes and
-    order, so every offset inside the piece is unchanged.
-    """
-    for group in groups:
-        spans = [line.span for line in group if line.span is not None]
-        if not spans:
-            continue
-        start = min(s0 for s0, _ in spans)
-        stop = max(e for _, e in spans)
-        if start not in plain:
-            continue
-        kept: List[_Line] = []
-        for line in group:
-            span = line.span
-            # Drop the frame at the piece's head and the epilogue at its
-            # tail; a line covering either is a whole instruction there.
-            if line.is_comment or span is None:
-                kept.append(line)
-                continue
-            if start <= span[0] < start + 3 or stop - 2 <= span[0] < stop:
-                continue
-            kept.append(line)
-        group[:] = kept
-        if group:
-            group[0].plain = True
 
 
 def _span_pieces(data: bytes, relocs: Set[int],
@@ -11038,15 +10333,6 @@ def _splice_pre_entry_unit_spans(
         if candidate.params:
             allowed_ends = (candidate.end - 3, candidate.end - 1,
                             candidate.end)
-        plain = bool(group[0].plain)
-        if plain:
-            # A plain piece already lost its `55 8B E5` frame and
-            # `5D C3` epilogue (_mark_plain: TPC regenerates both
-            # for a plain procedure), so its lines end two bytes
-            # before the span end.
-            if candidate.has_params or candidate.sized_frame:
-                continue
-            allowed_ends = (candidate.end - 2,)
         if lo < candidate.run_start or hi not in allowed_ends:
             continue
         if any(start != candidate.start
@@ -11090,14 +10376,12 @@ def _splice_pre_entry_unit_spans(
             continue
         head = []
         for line in group:
-            if plain and line.span is not None:
-                break
             if line.span is not None:
                 if line.span[0] < candidate.start:
                     # A const-run record: the unit statements
                     # name those literals, so TPC pools them
-                    # itself (see _plain_spans) and a db copy
-                    # here would double the bytes.
+                    # itself and a db copy here would double
+                    # the bytes.
                     continue
                 if candidate.sized_frame:
                     # An explicit frame (see PreEntrySpan):
@@ -11129,11 +10413,11 @@ def _splice_pre_entry_unit_spans(
         # tail: declared parameters regenerate the callee-cleaned
         # epilogue (every PARAM corpus routine ends
         # `mov sp,bp / pop bp / ret N` from its header alone).
-        whole = candidate.sized_frame or bool(candidate.params) or plain
+        whole = candidate.sized_frame or bool(candidate.params)
         tail = [] if whole else [
             line for line in group if line.span is not None
             and candidate.end - 2 <= line.span[0] < candidate.end - 1]
-        if (not head and not plain) or (not tail and not whole):
+        if not head or (not tail and not whole):
             continue
         label_at = dict(candidate.labels)
         replacement = list(head)
@@ -11176,11 +10460,6 @@ def _splice_pre_entry_unit_spans(
             # main-only rows; the spans it loses name the rows it
             # still lacks.
             continue
-        if plain:
-            # The piece stays plain: its first line carries the
-            # flag the emitter reads (see _mark_plain).
-            replacement = [replace(replacement[0], plain=True)] \
-                + replacement[1:]
         backup.setdefault(index, list(groups[index]))
         groups[index][:] = replacement
         applied.add(candidate.start)
@@ -12371,7 +11650,7 @@ def _var_name_map(items, global_unit: Optional[str] = None,
     these kinds qualify, so a C7 06 store never renders against a
     byte array; every converter additionally checks the kind
     (see _body_items), and the Text and string entries exist for
-    `WriteLn` and string-assignment statements (see _plain_spans).
+    `WriteLn` and string-assignment statements.
     Names stay resolvable for offsets the declarations skip
     (see _undeclared_data): standard files render implicitly and
     foreign data numerically, so no statement can dangle.
@@ -13091,19 +12370,18 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # (see _splice_pre_entry_unit_spans headers): TPC
         # regenerates the bare frame and the callee-cleaned
         # `ret N` epilogue from the header alone. Stack checking stays off for the
-        # wrappers, except plain procedures whose prologue pair
+        # wrappers, except checked pieces whose prologue pair
         # regenerates under the ambient `{$S+}` (probe NEARCHECK in
         # probes/py/nearcheck_probe.py): directives are transitions
         # only, since the default needs no emitting; the main block
         # turns it back on (its own startup keeps the check, matching
         # the original's entry sequence).
         #
-        # A piece whose records are hoisted literals of native WriteLn
-        # statements is emitted as a plain procedure instead (see
-        # _plain_spans): TPC then emits the same `55 8B E5` / `5D C3`
-        # frame and epilogue the original carries, which is why _mark_plain
-        # drops the originals, and it hoists each literal right before the
-        # procedure that uses it, where the record run sat.
+        # A piece carrying statements is emitted as a `begin...end`
+        # procedure instead: TPC then emits the `55 8B E5` / `5D C3`
+        # frame and epilogue itself (the drops below remove the
+        # originals), and it hoists each named literal right before
+        # the procedure that uses it, where the record run sat.
         # Pascal declarations must precede procedure bodies that refer to
         # them. Previously this synthetic section followed the procedures,
         # which was harmless while all their code was assembler but made a
@@ -13113,8 +12391,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # Checked prologues regenerate under the ambient
         # `{$S+}` (see above): drop the pair where every checked
         # piece agrees on the helper, else keep the old shape.
-        # Plain pieces already lost their frames to _mark_plain;
-        # mixed pieces carry the original frame ahead of the pair
+        # Statement pieces carry the original frame ahead of the pair
         # (TPC regenerates `55 8B E5` byte-identically per probe
         # PFRAME), so those four lines go together.
         checked: Dict[int, bool] = {}
@@ -13124,8 +12401,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         unchecked: List[int] = []
         entered: Dict[int, int] = {}
         for index, group in enumerate(pre_groups):
-            if not group or not (group[0].plain
-                                 or any(line.stmt for line in group)):
+            if not group or not any(line.stmt for line in group):
                 continue
             code = [pos for pos, line in enumerate(group)
                     if line.insn is not None]
@@ -13146,9 +12422,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     entered[index] = int.from_bytes(
                         head_bytes[1:3], "little")
                     continue
-            if group[0].plain:
-                first, second = (group[code[0]], group[code[1]])
-            elif len(code) >= 4 and group[code[0]].insn is not None \
+            if len(code) >= 4 and group[code[0]].insn is not None \
                     and group[code[0]].insn.raw == b"\x55" \
                     and group[code[1]].insn is not None \
                     and group[code[1]].insn.raw == b"\x89\xE5":
@@ -13162,11 +12436,8 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     and second.insn.far_call is not None \
                     and second.insn.far_call[0] == system_seg:
                 check_offs.add(second.insn.far_call[1])
-                if group[0].plain:
-                    checked[index] = [code[0], code[1]]
-                else:
-                    checked[index] = [code[2], code[3]]
-            elif not group[0].plain and index in framed \
+                checked[index] = [code[2], code[3]]
+            elif index in framed \
                     and first.insn is not None \
                     and first.insn.raw[:1] == b"\xB8" \
                     and len(first.insn.raw) == 3 and not first.insn.reloc \
@@ -13175,7 +12446,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     and second.insn.far_call is not None \
                     and second.insn.far_call[0] == system_seg:
                 sized.append(index)
-            elif not group[0].plain and index in framed:
+            elif index in framed:
                 # No check pair behind the head: an unchecked
                 # begin piece. Its raw frame still doubles
                 # against TPC's regenerated one (the checked
@@ -13195,8 +12466,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # end), so a leftover original epilogue-head line would
         # double it. Drop the line only when it is the piece's
         # last spanned line and its byte is followed by the
-        # trimmed RET - a plain piece already lost its epilogue
-        # (see _mark_plain) and any other epilogue head is real
+        # trimmed RET - any other epilogue head is real
         # body code the appended epilogue does not cover.
         epi_heads = (b"\x5d", b"\xc9") if split.g_plus else (b"\x5d",)
 
@@ -13233,8 +12503,6 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         if check is not None:
             for index in list(checked):
                 group = pre_groups[index]
-                if group and group[0].plain:
-                    continue
                 tail = [pos for pos, line in enumerate(group)
                         if line.span is not None]
                 if len(tail) < 2:
@@ -13364,7 +12632,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 out.append("var")
                 out.extend(f"  {name}: {type_text};"
                            for name, type_text, _ in frame[1])
-            if group and (group[0].plain or frame is not None
+            if group and (frame is not None
                           or any(line.stmt for line in group)):
                 decl = _procedure_labels([group])
                 if decl:

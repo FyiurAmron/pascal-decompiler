@@ -10146,3 +10146,14 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   not the shared counter). One slow run flaked the ratchet
   on a subprocess error under parallel load; the solo rerun
   is green.
+- Main-only plain rows retired 2026-11-07 (0 diffs on 26
+  baseline bundle files, 571 fast + 116 slow green):
+  `_plain_spans`, `_mark_plain`, the read/lsubrand site
+  tables, `_plain_cond_stop` and the eleven `_pre_entry_items`
+  plain arms are deleted with the `_Line.plain` flag, the
+  splice's plain-ends branch, and the emitter's plain-frame
+  drops; the chunk families and the unit splice cover every
+  corpus span, so the deletion is output-neutral. The
+  `whole`/`tail` splice guards kept a use of the loop's
+  `plain` variable past the flag's deletion and needed their
+  own cut.
