@@ -10545,3 +10545,15 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   absolute/overlay mechanism to express. The six calls
   stay raw, pinned. Pin:
   test_13ed_indexed_file_io_parks_on_aliased_bytes.
+- 2026-11-09 demotion remainder re-verified: nothing
+  convertible left. 10C9x4 re-confirmed as injected asm
+  (mid-statement nop runs plus wrong-direction parks;
+  the section goal sanctions the park). P22FD still
+  needs while-and machinery (its far-else E9 strands a
+  bare goto without it, against the pin) and PREFIX_07
+  still needs main-const layout (TABLE base computes to
+  ds:2, below user data at ds:0050h). With those three
+  features the demotion end-state keeps a minimal shim
+  for the four proven-asm Random calls instead of the
+  full 4848-byte extraction. The finished plain_spans
+  retirement item leaves TODO.
