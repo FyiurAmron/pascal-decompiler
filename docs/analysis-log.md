@@ -10524,3 +10524,24 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   test_bundle_table_orders_rows_by_linked_paragraph,
   test_asm_block_trails_db_note_on_out_of_range_branch,
   test_asm_block_leaves_undecodable_bytes_silent.
+- 2026-11-09 13ED indexed file I/O parks on aliased bytes.
+  The P3082 WriteLn/ReadLn loops move integers between
+  L514 and [L257*2+3732h]: text_write_long/text_writeln
+  and text_read_int/text_readln, io_check-closed (helpers
+  fingerprinted). Probe T4 in
+  probes/py/tablewrite_probe.py pins the write lowering
+  exactly (Integer array: shl index, folded word load,
+  cwd, dx:ax, width 0; T1/T2/T3 pin the Word/width
+  twins), and readcell T2 the dx-park shl store twin -
+  but 3732h aliases live scalars (13ED's own code moves
+  and compares B373A/B373B/G3740/B3742 directly), so no
+  flat table can carve there: a folded-base extension
+  carves it in isolation and the overlap veto correctly
+  refuses it against the 34-stride cell. Data addressing
+  is flat across units (cross-unit globals link to
+  identical near-access bytes), so the overlap is
+  physical, not a modeling artifact: the game overlays
+  bulk text save/load on scalar bytes, which needs an
+  absolute/overlay mechanism to express. The six calls
+  stay raw, pinned. Pin:
+  test_13ed_indexed_file_io_parks_on_aliased_bytes.

@@ -2045,6 +2045,25 @@ def test_13ed_readln_tablecell_byte(otchlan_bundle):
     assert host.count("call TPDR1BAE + 0990h") == 1
 
 
+def test_13ed_indexed_file_io_parks_on_aliased_bytes(otchlan_bundle):
+    """Indexed file I/O over aliased bytes stays raw (vision_tablewrite.md).
+
+    The P3082 WriteLn/ReadLn loops move integers between L514
+    and [L257*2+3732h] (probe T4 in
+    probes/py/tablewrite_probe.py pins the write shape, T2 in
+    probes/py/readcell_probe.py the read twin), but those bytes
+    alias live scalars (B373A/B373B/G3740/B3742 carry direct
+    accesses), so no flat table can carve there and the six
+    helper calls stay raw until an overlay (absolute)
+    mechanism exists.
+    """
+    host = otchlan_bundle["TPD13ED.PAS"]
+    assert host.count("call TPDR1BAE + 09ECh") == 1
+    assert host.count("call TPDR1BAE + 0840h") == 1
+    assert host.count("call TPDR1BAE + 0800h") == 1
+    assert host.count("call TPDR1BAE + 04F4h") == 2
+
+
 def test_sized_begin_piece_drops_its_raw_frame(otchlan_bundle):
     """A `begin` piece with a sized frame gets TPC's own `55 89 E5` and `5D C3`.
 

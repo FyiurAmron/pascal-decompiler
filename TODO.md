@@ -9,7 +9,9 @@ No explanations, finished items or narration shall be placed here.
   `call TPDR1BAE + off` site (Source cannot name a System helper;
   `probes/py/sysname_probe.py`) into the Pascal statements TPC lowers to them.
   Family status in docs/analysis-log.md (str_insert done 2026-10-31; the four
-  file helpers leave the census except three unchecked `{$I-}` opens).
+  file helpers leave the census except three unchecked `{$I-}` opens; 13ED
+  indexed file I/O (6 sites) parked 2026-11-09: bulk text I/O aliases live
+  scalars, needs absolute/overlay support to convert).
 - Finish the `str_eq` (0B5Bh) family: 3 sites left (1 in 0D57, 2 in the main
   PREFIX_07 shell). Unit sites and their owners:
   - P22FD parked (a param-cond with a FAR else; only near-else exists
